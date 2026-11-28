@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -154,6 +155,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
             Row.Switch(Icons.Outlined.PowerSettingsNew, "Allow ending the stream", s.allowStreamStop) { x, v -> x.copy(allowStreamStop = v) },
+            // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
+            Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
         Group("Alerts", Tints.orange, listOf(
             Row.Choice(Icons.Outlined.VolumeOff, "Mix goes silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->

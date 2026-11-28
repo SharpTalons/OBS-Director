@@ -334,6 +334,8 @@ object Director {
         startAudio()
         scope.launch {
             loadDeskHistory()
+            // what the PC has made since, and any sync that was cut short
+            SyncManager.onConnected()
             if (Prefs.settings.value.deskPresence) deskFeed("${Prefs.settings.value.deviceName} connected")
         }
     }
@@ -342,6 +344,7 @@ object Director {
 
     private fun onLinkLost() {
         if (linkState.value != LinkState.CONNECTED) return
+        SyncManager.onDisconnected()
         lostSince.value = SystemClock.elapsedRealtime()
         linkState.value = LinkState.LOST
         listenWasOn = listenState.value
@@ -374,6 +377,8 @@ object Director {
         statusState.value = s
         statusSeenState.value = true
         if (!s.recActive) stoppingState.value = 0
+        // a new recording: marked "Sync when it stops" if Settings say so
+        if (s.recActive && s.file.isNotEmpty() && (!prev.recActive || prev.file != s.file)) SyncManager.onRecordingStarted(s.file)
         if (s.recActive && s.file.isNotEmpty()) {
             if (prev.file != s.file || !prev.recActive) ClipStore.ensure(s.file, live = true)
             if (s.fileTimeMs - lastDurationSave > 15_000 || s.fileTimeMs < lastDurationSave) {
@@ -407,7 +412,8 @@ object Director {
                 stoppingState.value = 0
                 stopRequestedHere = false
                 // its sound, saved to this phone straight away, if Recordings says so
-                if (Prefs.settings.value.autoSaveAac && file.isNotBlank()) autoSaveAac(file)
+                // a recording marked "Sync when it stops": the PC makes its copy and SyncManager fetches it
+                if (file.isNotBlank()) SyncManager.onRecordingStopped(file)
                 if (!mine && Prefs.settings.value.alertRecStop) {
                     raise(Alert("rec", true, "Recording stopped on the OBS PC.",
                         if (by.isNotEmpty()) "$by stopped it, not this device." else "It wasn't from this device.",
@@ -421,11 +427,13 @@ object Director {
                 if (job.stage == "converting") setAac(file, job.copy(percent = d["percent"]?.jsonPrimitive?.content?.toIntOrNull() ?: job.percent))
             }
             "aac.ready" -> {
+                SyncManager.onAacReady(d)
                 val file = d["file"]?.jsonPrimitive?.content ?: return
                 if (aacState.value[file]?.stage == "converting") downloadAac(file, d)
             }
             "aac.failed" -> {
                 val file = d["file"]?.jsonPrimitive?.content ?: return
+                SyncManager.onAacFailed(file)
                 if (aacState.value[file]?.stage == "converting") failAac(file, d["error"]?.jsonPrimitive?.content ?: "")
             }
             "desk.message" -> {
@@ -468,7 +476,10 @@ object Director {
                 e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
                 // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
-                e.onLost = { n -> synchronized(dropoutTimes) { repeat(minOf(n, 200)) { dropoutTimes.addLast(SystemClock.elapsedRealtime()) } } }
+                e.onLost = { n ->
+                    lastDropoutAt = SystemClock.elapsedRealtime()
+                    synchronized(dropoutTimes) { repeat(minOf(n, 200)) { dropoutTimes.addLast(SystemClock.elapsedRealtime()) } }
+                }
                 // the saved copy: lost packets are asked for again, so clips stay whole
                 e.onAsk = { from, count -> askAgain(from, count) }
                 scope.launch { e.levels.collect { levelsState.value = it } }
@@ -583,7 +594,7 @@ object Director {
         val cap = capture ?: return
         val spans = cap.spans(); val segs = cap.segments(); val pos = cap.posMs
         ClipStore.update(cap.id) { r ->
-            r.copy(durationMs = pos, obs = spans, segments = segs, envelope = if (withEnvelope) cap.envelope() else r.envelope)
+            r.copy(durationMs = pos, obs = spans, segments = segs, envelope = if (withEnvelope) cap.envelope() else r.envelope, sessionGaps = cap.sessionGaps())
         }
     }
 
@@ -593,7 +604,7 @@ object Director {
         scope.launch(Dispatchers.IO) {
             cap.finish()
             ClipStore.update(cap.id) { r ->
-                r.copy(live = false, durationMs = cap.posMs, obs = cap.spans(), segments = cap.segments(), envelope = cap.envelope())
+                r.copy(live = false, durationMs = cap.posMs, obs = cap.spans(), segments = cap.segments(), envelope = cap.envelope(), sessionGaps = cap.sessionGaps())
             }
         }
     }
@@ -819,29 +830,6 @@ object Director {
         }
     }
 
-    /**
-     * Saves a just-stopped recording's sound without being asked. OBS takes a moment to finish
-     * the file, so it waits a little, and tries again while the PC says it is still recording.
-     */
-    private fun autoSaveAac(file: String) {
-        scope.launch {
-            delay(2000)
-            repeat(5) { attempt ->
-                if (aacState.value[file] != null || aacFile(file).exists()) return@launch
-                val r = connection?.command("recording.aac", mapOf("file" to JsonPrimitive(file))) ?: return@launch
-                if (r.ok()) {
-                    setAac(file, AacJob("converting", 0))
-                    val d = r.data()
-                    if (d?.get("state")?.jsonPrimitive?.content == "ready") downloadAac(file, d)
-                    return@launch
-                }
-                val err = r["error"]?.jsonPrimitive?.content ?: "not_connected"
-                if (err != "still_recording" && err != "busy") return@launch failAac(file, err)
-                delay(3000L * (attempt + 1))
-            }
-        }
-    }
-
     fun cancelAac(file: String) {
         val job = aacState.value[file] ?: return
         aacCopies.remove(file)?.cancel()
@@ -849,7 +837,14 @@ object Director {
         setAac(file, null)
     }
 
-    fun deleteAac(file: String) { aacFile(file).delete() }
+    fun deleteAac(file: String) { aacFile(file).delete(); SyncManager.forget(file) }
+
+    /** When the live mix last lost packets (elapsed ms): syncing stops for a while after one. */
+    @Volatile var lastDropoutAt = 0L
+
+    /** A command to the PC, or null when not connected. For SyncManager. */
+    suspend fun rpc(cmd: String, args: Map<String, kotlinx.serialization.json.JsonElement>): JsonObject? =
+        if (linkState.value == LinkState.CONNECTED) connection?.command(cmd, args) else null
 
     private fun failAac(file: String, error: String) {
         setAac(file, null)

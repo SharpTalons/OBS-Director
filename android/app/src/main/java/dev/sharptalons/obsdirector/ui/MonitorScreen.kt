@@ -1,5 +1,9 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.selection.toggleable
+
+import androidx.compose.material.icons.outlined.Sync
+
 import androidx.compose.ui.semantics.paneTitle
 
 import androidx.compose.foundation.layout.height
@@ -202,6 +206,24 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", holdMs, T.negative, enabled = !lost && !stopping) { Director.recordStop() }
             } else {
                 TapIconButton(Icons.Outlined.FiberManualRecord, "Start recording", T.negative, filled = true, enabled = !lost && seen) { Director.recordStart() }
+            }
+        }
+        // "Sync when it stops": this recording's AAC copy comes to the phone as soon as OBS stops
+        if (seen && !lost && status.recActive && status.file.isNotBlank() && dev.sharptalons.obsdirector.core.SyncManager.supported != false) {
+            val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
+            val marked = (syncs[status.file]?.state ?: "none") != "none"
+            HorizontalDivider(color = T.rule, modifier = Modifier.padding(top = 4.dp))
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(marked, role = Role.Switch) { dev.sharptalons.obsdirector.core.SyncManager.want(status.file, it) },
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Sync, null, tint = if (marked) T.accent else T.muted, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Sync when it stops", style = Type.body.copy(fontSize = 14.sp))
+                    Text(if (marked) "Its sound comes to this phone as soon as OBS stops" else "Off for this recording",
+                        style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DSwitch(marked, { on -> dev.sharptalons.obsdirector.core.SyncManager.want(status.file, on) })
             }
         }
     }

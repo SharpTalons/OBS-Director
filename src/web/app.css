@@ -156,7 +156,21 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 	body:not([data-view="monitor"])[data-link="connected"] .head { display: none; }
 	.nav .long { display: none; }
 	.nav .short { display: inline; }
+	/* the unread count and the recording dot sit on the corner, so the label never moves */
+	.nav button { position: relative; }
+	.nav .count, .nav .badge { position: absolute; top: 4px; left: calc(50% + 10px); margin: 0; }
+	.toast { bottom: 84px; }
+	/* the chat keeps the same side margins as every other page */
+	.main.chat-main { padding: 0; }
+	.chat-head, .chat-list { padding-left: 16px; padding-right: 16px; }
+	/* the stream chips show under the recording row, without scrolling */
+	.chips-side { display: none; }
+	/* one line of three, like the app: the stream, its dropped frames, the disk */
+	.chips-top .chips { flex-wrap: nowrap; gap: 8px; }
+	.chips-top .chip { flex: 1 1 auto; min-width: 0; justify-content: center; padding: 0 10px; font-size: 13px; }
+	.chips-top .chip > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+@media (min-width: 761px) { .chips-top { display: none; } }
 
 .banners { display: flex; flex-direction: column; gap: 8px; padding: 0 20px; }
 .banners:not(:empty) { padding-top: 12px; }
@@ -167,7 +181,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .banner b { color: var(--text); font-weight: 500; }
 .banner .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 
-.toast { position: fixed; left: 50%; top: 16px; transform: translateX(-50%); background: var(--text); color: #000; font-weight: 500; border-radius: 12px; padding: 10px 16px; z-index: 30; max-width: calc(100% - 32px); }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: #000; font-weight: 500; border-radius: 12px; padding: 10px 16px; z-index: 30; max-width: calc(100% - 32px); }
 
 /* ---------- pieces ---------- */
 .section { background: var(--surface); border-radius: 20px; padding: 22px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
@@ -238,16 +252,22 @@ button.switch::before { content: ""; position: absolute; inset: -7px -4px; }
 @media (prefers-reduced-motion: reduce) { .switch::after { transition: none; } }
 
 /* range */
-input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 3px; background: var(--line-strong); outline-offset: 6px; }
-input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 0; }
-input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: #fff; border: 0; }
-input[type=range].boost { background: var(--amber-tint); }
+/* the track is 6px, but the control is 48px tall so a thumb can find it; the handle is 24px */
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 48px; margin: -12px 0; background: transparent; outline-offset: -8px; touch-action: pan-y; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: var(--line-strong); }
+input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--line-strong); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 24px; height: 24px; margin-top: -9px; border-radius: 50%; background: #fff; border: 0; }
+input[type=range]::-moz-range-thumb { width: 24px; height: 24px; border-radius: 50%; background: #fff; border: 0; }
+input[type=range].boost::-webkit-slider-runnable-track { background: var(--amber-tint); }
+input[type=range].boost::-moz-range-track { background: var(--amber-tint); }
 /* the volume: its value, the slider, the loudness scale under it, and a line in words */
-.vol-head { display: flex; align-items: center; justify-content: space-between; }
+.vol-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: -8px; }
+.vol-reset { min-height: 40px; }
+.vol-reset:disabled { color: var(--muted); background: transparent; }
 .vol-value { font-variant-numeric: tabular-nums; color: var(--text); }
 .vol-scale { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: -4px; }
 .vol-scale .mid { color: var(--text-2); }
-.vol-hint { min-height: 2.6em; }
+.vol-hint { min-height: 1.45em; }
 .vol-hint.boost, .vol-value.boost { color: var(--amber-ink); }
 .how-step { display: flex; gap: 12px; }
 .how-n { width: 28px; height: 28px; flex: none; border-radius: 14px; background: var(--blue-tint); color: var(--blue-ink); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; }
@@ -259,7 +279,7 @@ input[type=text]:focus-visible, textarea:focus-visible { border-color: var(--blu
 /* meters, as OBS draws them */
 .meter { display: flex; flex-direction: column; gap: 4px; }
 .meter canvas { width: 100%; height: 26px; display: block; }
-.meter .scale { position: relative; display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); padding-top: 5px; font-variant-numeric: tabular-nums;
+.meter .scale { position: relative; display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); padding-top: 5px; font-variant-numeric: tabular-nums;
 	/* a tick every 5 dB above the numbers */
 	background: repeating-linear-gradient(to right, var(--muted) 0 1px, transparent 1px calc((100% - 1px) / 12)) top left / 100% 4px no-repeat; }
 
@@ -407,6 +427,8 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .stage { flex: 1; background: var(--stage-ground); color: var(--stage-text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; padding: 32px 16px; }
 .stage .top { font-size: 14px; color: var(--stage-muted); display: flex; align-items: center; gap: 8px; }
 .stage .top .dot { width: 8px; height: 8px; background: var(--stage-rec); }
+.stage .top.stale { color: var(--amber-ink); text-align: center; }
+.stage .time.stale { color: var(--stage-muted); }
 .stage .time { font-size: clamp(64px, 14vw, 120px); font-weight: 400; letter-spacing: -4px; line-height: 1; color: var(--stage-time); }
 .stage .meter { width: 100%; max-width: 560px; opacity: .55; }
 .stage .big-clip { width: 100%; max-width: 560px; height: 160px; border-radius: 28px; border: 2px solid var(--stage-clip); background: var(--stage-surface); color: var(--stage-time); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
@@ -427,6 +449,10 @@ body.staged .head, body.staged .banners { display: none; }
 .obs-time.idle { color: var(--muted); }
 .obs-file { margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .obs-row > .grow { min-width: 0; }
+.obs-hint { margin-top: 2px; color: var(--muted); }
+.obs-file.stale { color: var(--amber-ink); white-space: normal; }
+.obs-file.receipt { color: var(--ok-ink); }
+.obs-row.stale .obs-time { color: var(--muted); }
 .obs-btn { width: 48px; height: 48px; border-radius: 24px; color: var(--text); }
 .obs-btn.start { background: var(--text); color: var(--rec); }
 .obs-btn.hold { touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -455,3 +481,5 @@ hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 10
 
 /* a long line of text is cut short, never widens the page */
 .app, .view { min-width: 0; }
+.trim-help summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--blue-ink); font-weight: 500; }
+.trim-help[open] summary { color: var(--text-2); }

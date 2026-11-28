@@ -334,8 +334,13 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, tag: Pair<String, T
             .padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(clipMeta(r, c), style = Type.small.copy(fontSize = 12.sp))
-            Text(tag.first, style = Type.label.copy(fontSize = 11.sp, color = tag.second.ink),
-                modifier = Modifier.clip(CircleShape).background(tag.second.bg).padding(horizontal = 8.dp, vertical = 2.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tag.first, style = Type.label.copy(fontSize = 11.sp, color = tag.second.ink),
+                    modifier = Modifier.clip(CircleShape).background(tag.second.bg).padding(horizontal = 8.dp, vertical = 2.dp))
+                // its sound now comes from the synced OBS recording, not the choppy live copy
+                if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) Text("Clean copy from OBS", style = Type.label.copy(fontSize = 11.sp, color = Tints.ok.ink),
+                    modifier = Modifier.clip(CircleShape).background(Tints.ok.bg).padding(horizontal = 8.dp, vertical = 2.dp))
+            }
         }
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { onOpen() }
             .semantics { contentDescription = "More for $title" }, contentAlignment = Alignment.Center) {
@@ -534,6 +539,7 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                 }, onCancel = { mode = "clip" })
                 else -> {
                     PrimaryButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
+                    SoundSource(r, c)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SheetTile("Edit", Icons.Outlined.ContentCut, Tints.teal, Modifier.weight(1f)) { mode = "trim" }
                         SheetTile("Note", Icons.Outlined.Edit, Tints.amber, Modifier.weight(1f)) { mode = "note" }
@@ -576,7 +582,7 @@ private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
     var active by remember(c.id) { mutableStateOf("start") } // the end ‹ › moves
     var head by remember(c.id) { mutableLongStateOf(c.startMs) }
     val playback by ClipPlayer.playback.collectAsState()
-    val envelope = Director.liveEnvelope(r.file) ?: r.envelope
+    val envelope = dev.sharptalons.obsdirector.core.RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
     val duration = Director.liveLengthMs(r.file) ?: r.durationMs.coerceAtLeast(envelope.size * Trim.ENVELOPE_MS)
     // the view: the clip with 15 s either side, widened when an end is dragged to its side, or zoomed
     var view by remember(c.id) { mutableStateOf(Trim.window(c.startMs, c.endMs, duration)) }
@@ -921,3 +927,34 @@ private val exportFormats = listOf(
     Format("CSV", "CSV", "Spreadsheet", "Start, end, length and note", Tints.ok),
     Format("Text", "TXT", "Plain list", "To paste into a message", Tints.amber),
 )
+
+/**
+ * Where the clip's sound comes from, when a synced OBS copy covers it: how much of the live
+ * copy dropped out, and a choice between the live sound and the clean OBS copy.
+ */
+@Composable
+private fun SoundSource(r: Recording, c: Clip) {
+    val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
+    val spans = r.obs.filter { it.fromMs < c.endMs && it.toMs > c.startMs }
+    val synced = spans.mapNotNull { syncs[it.file] }.firstOrNull { it.state == dev.sharptalons.obsdirector.core.Sync.SYNCED } ?: return
+    val drops = dev.sharptalons.obsdirector.core.ClipRepair.dropoutMs(c, r)
+    val obs = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
+    val line = when {
+        !synced.trackMatchesLive -> "The OBS copy is from track ${synced.track}, not the mix you hear, so this clip keeps the live sound."
+        spans.any { it.alignFailed } -> "Couldn't line up the OBS copy with this clip, so it keeps the live sound."
+        obs && drops > 0 -> "This clip had ${secondsText(drops)} of dropouts. Its sound now comes from the OBS recording."
+        obs -> "Its sound comes from the OBS recording."
+        drops > 0 -> "This clip had ${secondsText(drops)} of dropouts. It plays the live sound."
+        else -> "No dropouts: it plays the live sound, and the OBS copy is there if you want it."
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(line, style = Type.body.copy(fontSize = 14.sp))
+        if (synced.trackMatchesLive && spans.none { it.alignFailed }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val pick = { source: String -> dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, source) }
+            if (obs) OutlineButton("Use live sound", modifier = Modifier.weight(1f)) { pick("live") }
+            else OutlineButton("Use the OBS copy", modifier = Modifier.weight(1f)) { pick("obs") }
+        }
+    }
+}
+
+private fun secondsText(ms: Long): String = if (ms < 1000) "${ms} ms" else if (ms < 10_000) "%.1f s".format(ms / 1000.0) else "${ms / 1000} s"

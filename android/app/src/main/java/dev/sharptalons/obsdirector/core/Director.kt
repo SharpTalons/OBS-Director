@@ -475,6 +475,10 @@ object Director {
                 e.router = router
                 e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
+                if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) {
+                    e.dropPct = Prefs.settings.value.debugDropPct
+                    scope.launch { Prefs.settings.collect { e.dropPct = it.debugDropPct } }
+                }
                 // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
                 e.onLost = { n ->
                     lastDropoutAt = SystemClock.elapsedRealtime()
@@ -636,6 +640,29 @@ object Director {
             cap.flush(toMs)
             ClipStore.audioFor(r, fromMs, toMs, cap.segments())
         } else ClipStore.audioFor(r, fromMs, toMs)
+    }
+
+    /**
+     * The sound of clip [c] for [fromMs]..[toMs]: its clean copy from OBS when it has one that
+     * covers that stretch, the live copy otherwise (always there as the fallback).
+     */
+    suspend fun clipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
+        if (c.obsCovers(fromMs, toMs)) {
+            val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
+            if (f.exists()) return listOf(f to c.repairedFromMs)
+        }
+        return sessionAudio(r, fromMs, toMs)
+    }
+
+    /** Plays [fromMs]..[toMs] of clip [c] (see [clipAudio]). */
+    fun playClip(r: Recording, c: Clip, key: String, fromMs: Long, toMs: Long, atMs: Long = fromMs) {
+        scope.launch {
+            val pieces = clipAudio(r, c, fromMs, toMs)
+            when {
+                pieces.isEmpty() -> toast(if (Prefs.settings.value.saveAudio) "No audio saved for this part." else "No audio saved: Save the session audio is off in Settings.")
+                !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
+            }
+        }
     }
 
     /** Plays saved audio of [r] (see [sessionAudio]); says why when there is none. */

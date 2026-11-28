@@ -18,6 +18,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.Library.init(this)
         // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped
         dev.sharptalons.obsdirector.core.SyncManager.init(this)
+        // choppy clips take the clean sound of a synced OBS copy
+        dev.sharptalons.obsdirector.core.RepairManager.init(this)
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)

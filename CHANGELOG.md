@@ -5,6 +5,24 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-11-28
+
+### Clips stay whole on a poor Wi-Fi
+- **A stutter you hear no longer ends up in your clips.** The plugin keeps the last 30 seconds of the mix. When packets go missing on the way to the phone, the phone asks for them again over the control connection, which doesn't lose things, and puts them back in the saved mix that clips are cut from. Listening still stutters live (it can't wait), but the clip is complete. While a gap is being filled, the saved mix waits up to 10 seconds for it; with no losses nothing waits. A gap the PC can't fill in time is saved as silence, as before.
+- The Wi-Fi line under the meter still counts every dropout you hear.
+- Needs this version on both the phone and the PC. The browser version saves what it plays, so this doesn't apply there; its connection rarely loses sound.
+
+### OBS recordings
+- **Save the sound when OBS stops:** a switch at the top of the OBS recordings tab. With it on, each recording's sound comes to the phone (or browser) as AAC by itself as soon as it ends, ready to play. It waits for OBS to finish the file, and tries again for a little while if OBS is still writing it.
+- **Recordings from before OBS restarted can be saved.** The plugin used to forget its recordings when OBS closed, so Save said "The PC no longer knows that recording". It now keeps the newest 500 in its config folder and, failing that, finds the recording by name in OBS's recording folder.
+
+### Settings
+- **Long values stay on one line**, cut short with "…" (like a long Bluetooth headset name in Play through), instead of moving under the setting's name. The whole value is still read out by TalkBack, and shown on hover in the browser.
+- The switches in the Android settings list are Material's own, like the rest of the app.
+
+### Fixes
+- After a stop made in OBS itself, the recording row could show the length of an earlier stop from the phone. It now shows the right one.
+
 ## [0.9.2] - 2026-11-28
 
 Fixes from a design audit and critique of the app and the browser version.
@@ -405,7 +423,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.0...v0.9.1
 [0.6.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.6.0...v0.6.1

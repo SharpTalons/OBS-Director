@@ -80,12 +80,13 @@ The status carries the recording's file name only, never its full path.
 | `record.stop` | | Stops recording; the plugin remembers who asked |
 | `record.pause` / `record.resume` | | Pauses or resumes |
 | `stream.stop` | | Ends the stream (the app hides this unless allowed in its settings) |
-| `audio.start` | `port` | Starts sending the mix to this device's IP on `port`; result has `rate`, `channels`, `frames` |
+| `audio.start` | `port` | Starts sending the mix to this device's IP on `port`; result has `rate`, `channels`, `frames`, and `resend: true` from 0.9.3 |
+| `audio.resend` | `from`, `count` | Sends packets `from` .. `from` + `count` − 1 again (at most 400), from the last 30 s the plugin keeps. Result has `from` and `packets`: the packets still held, whole and in order, joined and base64-encoded. Error `not_listening`, `bad_range`. Added in 0.9.3 |
 | `audio.stop` | | Stops the mix to this device |
 | `video.start` | | Result has `token`, `port`, `width`, `height` for the video channel |
 | `video.stop` | | Closes this device's video channel |
 | `chapter.add` | `name` | Adds a chapter marker at the current position (OBS 30.2+, Hybrid MP4 only); `ok:false, error:"chapters_unsupported"` otherwise |
-| `clips.write` | `file`, `edl`, `csv` | Saves the clip list next to the recording as `<name>.edl` and `<name>.csv`. `file` is the recording's file name only, and must be a recording OBS made while the plugin was running (`error:"unknown_recording"` otherwise). At most 1 MB each. Result has `files` (the names written) and `pc`. Added in 0.5.0; older plugins answer `unknown_command` |
+| `clips.write` | `file`, `edl`, `csv` | Saves the clip list next to the recording as `<name>.edl` and `<name>.csv`. `file` is the recording's file name only, and must be a recording the plugin saw OBS make (it keeps the newest 500 in `recordings.json` in its config folder, so they survive OBS restarting) or a video file of that name in OBS's recording folder (`error:"unknown_recording"` otherwise). At most 1 MB each. Result has `files` (the names written) and `pc`. Added in 0.5.0; older plugins answer `unknown_command` |
 | `recording.aac` | `file` | Saves the sound of a finished recording as AAC, as `<name>.m4a` next to it: OBS's AAC track is copied as it is; other sound is encoded at 192 kb/s. `file` as for `clips.write`. Result has `state`: `"converting"` (then `aac.progress` and `aac.ready` or `aac.failed` follow) or `"ready"` with the fields of `aac.ready`. Errors: `still_recording`, `unknown_recording`, `recording_missing`, `busy` (another one is being made), `aac_unavailable` (OBS's FFmpeg isn't the version the plugin was built for). Added in 0.9.0 |
 | `recording.aac.cancel` | `file` | Stops making it; `aac.failed` follows with `error:"cancelled"` |
 | `desk.send` | `id`, `text` | Posts a message in the desk chat (up to 1000 characters, line breaks kept). `id` is the app's own message ID (letters, digits, dashes, up to 64); sending the same `id` again doesn't post twice. Result has `id` and `at` |
@@ -134,7 +135,7 @@ The program mix (mix 1), converted to 48 kHz stereo 16-bit, in 5 ms packets of 2
 | 23 | u8 | flags: bit 0 recording, bit 1 paused |
 | 24 | s16[] | interleaved PCM |
 
-984 bytes per packet, 200 packets a second, about 1.6 Mb/s. Because every packet carries its file time, the app knows exactly which moment of the recording is coming out of its speaker, which is how the app maps its clips onto the recording. Clips themselves are timed against the app's own session clock (samples received since the session began), so they work whether or not OBS is recording; the recording flag and file time in each packet record which stretches of the session OBS was recording. A gap in sequence numbers is a lost packet; the app fills it with silence so the saved session audio stays lined up with the recording.
+984 bytes per packet, 200 packets a second, about 1.6 Mb/s. Because every packet carries its file time, the app knows exactly which moment of the recording is coming out of its speaker, which is how the app maps its clips onto the recording. Clips themselves are timed against the app's own session clock (samples received since the session began), so they work whether or not OBS is recording; the recording flag and file time in each packet record which stretches of the session OBS was recording. A gap in sequence numbers is a lost packet. What you hear plays it as a short gap. The saved session audio (what clips are cut from) waits for it instead: the app asks for the missing packets with `audio.resend` over the control channel, which doesn't lose things, and puts them back in place; a gap still empty after 10 s is saved as silence, so the saved audio stays lined up with the recording. With no losses nothing waits.
 
 ## Live output (TCP 4468)
 

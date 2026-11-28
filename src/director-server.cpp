@@ -115,15 +115,16 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 	connect(aac, &AacExport::progress, this, [this](const QString &file, int pct) {
 		event("aac.progress", QJsonObject{{"file", file}, {"percent", pct}});
 	});
-	connect(aac, &AacExport::finished, this, [this](const QString &file, bool ok, const QString &error) {
-		const QString known = ok ? recordingPath(file) : QString();
-		if (!known.isEmpty()) {
-			QFileInfo rec(known);
-			event("aac.ready", aacReady(file, rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a"));
-		} else {
-			event("aac.failed",
-			      QJsonObject{{"file", file}, {"error", ok ? QStringLiteral("unknown_recording") : error}});
-		}
+	connect(aac, &AacExport::finished, this, &DirectorServer::onAacFinished);
+	/* copies that were being made when OBS closed are made again; old ones go after their time */
+	for (CatalogEntry *e : catalog.all())
+		if (e->aac.state == "making")
+			queueAac(e->file);
+	connect(&retentionTimer, &QTimer::timeout, this, &DirectorServer::applyRetention);
+	retentionTimer.start(3600 * 1000);
+	QTimer::singleShot(30 * 1000, this, [this]() {
+		applyRetention();
+		pumpAac();
 	});
 
 	preview = std::make_unique<VideoPreview>([this](const uint8_t *data, size_t size, int64_t ptsUs, bool key,
@@ -855,39 +856,88 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		bool ok = obs_frontend_recording_add_chapter(name.isEmpty() ? nullptr : name.toUtf8().constData());
 		return result(c, id, ok, {}, ok ? QString() : QStringLiteral("chapters_unsupported"));
 	}
+	if (cmd == "recordings.list") {
+		/* The catalog, for this device: each recording, its AAC copy (never a path), and whether
+		 * this device marked it and has it. [since] (ms) gives only what changed after it. */
+		const qint64 since = qint64(args.value("since").toDouble());
+		QJsonArray list;
+		for (CatalogEntry *e : catalog.all())
+			if (since <= 0 || e->updatedAt >= since || e->startedAt >= since)
+				list.append(catalog.forDevice(*e, c.deviceId));
+		return result(c, id, true, QJsonObject{{"recordings", list}, {"port", int(kWebPort)}});
+	}
+	if (cmd == "recording.sync.want") {
+		/* "Sync when it stops": marks a recording for this device, also while it is still running.
+		 * A copy kept for a device that wants it is never deleted before it has it. */
+		const QString file = args.value("file").toString();
+		if (file.isEmpty() || file != QFileInfo(file).fileName())
+			return result(c, id, false, {}, "unknown_recording");
+		CatalogEntry *e = catalog.find(file);
+		if (!e && obs_frontend_recording_active() && QFileInfo(lastFile).fileName() == file)
+			e = &rememberRecording(lastFile);
+		if (!e && !recordingPath(file).isEmpty())
+			e = catalog.find(file);
+		if (!e)
+			return result(c, id, false, {}, "unknown_recording");
+		const bool want = args.value("want").toBool(true);
+		e->syncWanted.removeAll(c.deviceId);
+		if (want)
+			e->syncWanted.append(c.deviceId);
+		e->updatedAt = QDateTime::currentMSecsSinceEpoch();
+		saveRecordings();
+		/* marked after it stopped, and no copy yet (made before 0.10.0, or it failed): make one */
+		const bool running = obs_frontend_recording_active() && QFileInfo(lastFile).fileName() == file;
+		if (want && !running && e->aac.state != "ready" && e->aac.state != "making")
+			queueAac(file, true);
+		return result(c, id, true, catalog.forDevice(*e, c.deviceId));
+	}
+	if (cmd == "recording.sync.done") {
+		/* this device has the copy, and its SHA-256 matched */
+		const QString file = args.value("file").toString();
+		CatalogEntry *e = catalog.find(file);
+		if (!e)
+			return result(c, id, false, {}, "unknown_recording");
+		if (e->aac.sha256.isEmpty() || args.value("sha256").toString().toLower() != e->aac.sha256)
+			return result(c, id, false, {}, "sha256_mismatch");
+		if (!e->syncedBy.contains(c.deviceId))
+			e->syncedBy.append(c.deviceId);
+		e->updatedAt = QDateTime::currentMSecsSinceEpoch();
+		saveRecordings();
+		return result(c, id, true);
+	}
 	if (cmd == "recording.aac" || cmd == "recording.aac.cancel") {
-		/* The sound of a finished recording as AAC (.m4a), taken out on this PC with OBS's own FFmpeg.
-		 * The result says "converting" (then aac.progress and aac.ready or aac.failed follow,
-		 * to everyone) or "ready" with the token to fetch it by. */
+		/* The sound of a finished recording as AAC (.m4a). Since 0.10.0 the plugin makes it when
+		 * the recording stops, so this usually answers "ready" with the token at once; otherwise
+		 * "converting", and aac.progress and aac.ready or aac.failed follow, to everyone. */
 		QString file = args.value("file").toString();
 		const QString known = file.isEmpty() || file != QFileInfo(file).fileName() ? QString()
 											   : recordingPath(file);
 		if (known.isEmpty())
 			return result(c, id, false, {}, "unknown_recording");
+		CatalogEntry *e = catalog.find(file);
+		if (!e)
+			e = &rememberRecording(known);
 		if (cmd == "recording.aac.cancel") {
 			if (aac->busy() && aac->file() == file)
 				aac->cancel();
+			else if (aacQueue.removeAll(file) > 0) {
+				e->aac.state = QStringLiteral("none");
+				saveRecordings();
+			}
 			return result(c, id, true);
 		}
 		if (obs_frontend_recording_active() && QFileInfo(lastFile).fileName() == file)
 			return result(c, id, false, {}, "still_recording");
-		QFileInfo rec(known);
-		if (!rec.exists())
+		if (!QFileInfo::exists(known))
 			return result(c, id, false, {}, "recording_missing");
-		const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a";
-		QFileInfo made(out);
-		if (made.exists() && made.size() > 0 && made.lastModified() >= rec.lastModified()) {
-			QJsonObject d = aacReady(file, out);
+		if (e->aac.state == "ready" && QFileInfo::exists(e->aac.path)) {
+			QJsonObject d = aacReady(*e);
 			d["state"] = "ready";
 			return result(c, id, true, d);
 		}
-		if (aac->busy())
-			return aac->file() == file ? result(c, id, true, QJsonObject{{"state", "converting"}})
-						   : result(c, id, false, {}, "busy");
 		if (!AacExport::available())
 			return result(c, id, false, {}, "aac_unavailable");
-		if (!aac->start(file, rec.absoluteFilePath(), out))
-			return result(c, id, false, {}, "busy");
+		queueAac(file, true);
 		return result(c, id, true, QJsonObject{{"state", "converting"}});
 	}
 	if (cmd == "clips.write") {
@@ -989,27 +1039,146 @@ void DirectorServer::postChat(const ChatMessage &m)
 	dock->addMessage(m.id, m.from, m.text, m.at, m.fromDevice.isEmpty());
 }
 
-QString DirectorServer::aacToken(const QString &file, const QString &path)
-{
-	QString token = aacByFile.value(file);
-	if (token.isEmpty()) {
-		token = QString::number(QRandomGenerator::global()->generate64(), 16) +
-			QString::number(QRandomGenerator::global()->generate64(), 16);
-		aacByFile.insert(file, token);
-	}
-	aacTokens.insert(token, path);
-	return token;
-}
-
-QJsonObject DirectorServer::aacReady(const QString &file, const QString &path)
+QJsonObject DirectorServer::aacReady(CatalogEntry &e)
 {
 	QJsonObject d;
-	d["file"] = file;
-	d["token"] = aacToken(file, path);
+	d["file"] = e.file;
+	d["token"] = catalog.ensureToken(e);
 	d["port"] = int(kWebPort);
-	d["bytes"] = double(QFileInfo(path).size());
-	d["name"] = QFileInfo(path).fileName();
+	d["bytes"] = double(e.aac.bytes);
+	d["name"] = QFileInfo(e.aac.path).fileName();
+	d["sha256"] = e.aac.sha256;
+	d["track"] = e.aac.track;
+	d["trackMatchesLive"] = e.aac.trackMatchesLive;
+	d["durationMs"] = double(e.durationMs);
 	return d;
+}
+
+void DirectorServer::queueAac(const QString &file, bool first)
+{
+	if (aac->busy() && aac->file() == file)
+		return;
+	aacQueue.removeAll(file);
+	if (first)
+		aacQueue.prepend(file);
+	else
+		aacQueue.append(file);
+	if (CatalogEntry *e = catalog.find(file)) {
+		e->aac.state = QStringLiteral("making");
+		e->aac.error.clear();
+		saveRecordings();
+	}
+	pumpAac();
+}
+
+void DirectorServer::pumpAac()
+{
+	/* one at a time, and never while OBS records: the copy waits for the recording to stop */
+	if (aac->busy() || aacQueue.isEmpty() || obs_frontend_recording_active())
+		return;
+	if (!AacExport::available()) {
+		for (const QString &file : aacQueue)
+			onAacFinished(file, false, QStringLiteral("aac_unavailable"), QString(), 0, -1);
+		aacQueue.clear();
+		return;
+	}
+	const QString file = aacQueue.takeFirst();
+	CatalogEntry *e = catalog.find(file);
+	if (!e || !QFileInfo::exists(e->path)) {
+		if (e) {
+			e->aac.state = QStringLiteral("failed");
+			e->aac.error = QStringLiteral("recording_missing");
+			saveRecordings();
+		}
+		event("aac.failed", QJsonObject{{"file", file}, {"error", "recording_missing"}});
+		return pumpAac();
+	}
+	QFileInfo rec(e->path);
+	const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a";
+	/* the mix the phones hear is OBS's track 1; it is the first audio stream when track 1 is recorded */
+	const int ordinal = (e->recTracks & 1) ? 0 : -1;
+	if (!aac->start(file, rec.absoluteFilePath(), out, ordinal))
+		aacQueue.prepend(file);
+	else
+		blog(LOG_INFO, "[obs-director] making the AAC copy of %s", file.toUtf8().constData());
+}
+
+void DirectorServer::onAacFinished(const QString &file, bool ok, const QString &error, const QString &sha256,
+				   qint64 bytes, int ordinal)
+{
+	CatalogEntry *e = catalog.find(file);
+	if (e && ok) {
+		QFileInfo rec(e->path);
+		e->aac.state = QStringLiteral("ready");
+		e->aac.path = rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a";
+		e->aac.bytes = bytes;
+		e->aac.sha256 = sha256;
+		e->aac.track = RecordingCatalog::trackForOrdinal(e->recTracks, ordinal);
+		e->aac.trackMatchesLive = e->aac.track == 1;
+		e->aac.madeAt = QDateTime::currentMSecsSinceEpoch();
+		e->aac.error.clear();
+		e->updatedAt = e->aac.madeAt;
+		catalog.ensureToken(*e);
+		saveRecordings();
+		/* to everyone: a phone that marked it starts fetching straight away */
+		event("aac.ready", aacReady(*e));
+	} else {
+		if (e) {
+			e->aac.state = QStringLiteral("failed");
+			e->aac.error = error.isEmpty() ? QStringLiteral("failed") : error;
+			e->updatedAt = QDateTime::currentMSecsSinceEpoch();
+			saveRecordings();
+		}
+		event("aac.failed",
+		      QJsonObject{{"file", file}, {"error", ok ? QStringLiteral("unknown_recording") : error}});
+	}
+	pumpAac();
+}
+
+void DirectorServer::applyRetention()
+{
+	/* Only the .m4a the plugin made goes, never the recording, and never a copy a phone that
+	 * marked it hasn't got yet. */
+	bool changed = false;
+	for (CatalogEntry *e : catalog.expired(QDateTime::currentMSecsSinceEpoch())) {
+		if (!e->aac.path.isEmpty() && e->aac.path.endsWith(".m4a"))
+			QFile::remove(e->aac.path);
+		e->aac.state = QStringLiteral("deleted");
+		e->updatedAt = QDateTime::currentMSecsSinceEpoch();
+		changed = true;
+	}
+	if (changed)
+		saveRecordings();
+}
+
+void DirectorServer::setKeepAacDays(int days)
+{
+	catalog.keepDays = qMax(0, days);
+	saveRecordings();
+	applyRetention();
+}
+
+int DirectorServer::recordingTracks()
+{
+	/* which of OBS's six audio tracks the recording carries, as its RecTracks bitmask */
+	if (!obs_initialized())
+		return 1;
+	config_t *cfg = obs_frontend_get_profile_config();
+	if (!cfg)
+		return 1;
+	int tracks = 1;
+	const char *mode = config_get_string(cfg, "Output", "Mode");
+	if (mode && strcmp(mode, "Advanced") == 0) {
+		const char *type = config_get_string(cfg, "AdvOut", "RecType");
+		tracks = int(config_get_int(cfg, "AdvOut",
+					    type && strcmp(type, "FFmpeg") == 0 ? "FFAudioMixes" : "RecTracks"));
+	} else {
+		/* Simple mode records only track 1 at "Same as stream", else its own RecTracks */
+		const char *quality = config_get_string(cfg, "SimpleOutput", "RecQuality");
+		if (quality && strcmp(quality, "Stream") != 0)
+			tracks = int(config_get_int(cfg, "SimpleOutput", "RecTracks"));
+	}
+	return tracks > 0 ? (tracks & 0x3f) : 1;
 }
 
 QString DirectorServer::nextRecordingName() const
@@ -1031,79 +1200,34 @@ QString DirectorServer::nextRecordingName() const
 	return out;
 }
 
-void DirectorServer::rememberRecording(const QString &path)
+CatalogEntry &DirectorServer::rememberRecording(const QString &path)
 {
-	if (path.isEmpty())
-		return;
 	const QString name = QFileInfo(path).fileName(), full = QFileInfo(path).absoluteFilePath();
-	if (recordedFiles.value(name) == full)
-		return;
-	recordedFiles.insert(name, full);
-	recordedOrder.removeAll(name);
-	recordedOrder.append(name);
-	/* the newest 500 are kept; the list survives OBS restarting, so a recording made before
-	 * still has its sound saved to a phone and its clip list written next to it */
-	while (recordedOrder.size() > 500)
-		recordedFiles.remove(recordedOrder.takeFirst());
+	CatalogEntry &e = catalog.upsert(name, full);
 	saveRecordings();
+	return e;
 }
 
 void DirectorServer::loadRecordings()
 {
-	char *path = obs_module_config_path("recordings.json");
-	obs_data_t *data = path ? obs_data_create_from_json_file_safe(path, "bak") : nullptr;
-	bfree(path);
-	if (!data)
-		return;
-	obs_data_array_t *arr = obs_data_get_array(data, "recordings");
-	for (size_t i = 0, n = arr ? obs_data_array_count(arr) : 0; i < n; i++) {
-		obs_data_t *d = obs_data_array_item(arr, i);
-		const QString full = QString::fromUtf8(obs_data_get_string(d, "path"));
-		obs_data_release(d);
-		/* a recording that has been moved or deleted since is dropped */
-		if (full.isEmpty() || !QFileInfo::exists(full))
-			continue;
-		const QString name = QFileInfo(full).fileName();
-		recordedFiles.insert(name, full);
-		recordedOrder.removeAll(name);
-		recordedOrder.append(name);
-	}
-	obs_data_array_release(arr);
-	obs_data_release(data);
+	char *dir = obs_module_config_path("");
+	catalog.load(dir ? QString::fromUtf8(dir) : QString());
+	bfree(dir);
 }
 
 void DirectorServer::saveRecordings()
 {
-	char *dir = obs_module_config_path("");
-	if (dir) {
-		os_mkdirs(dir);
-		bfree(dir);
-	}
-	char *path = obs_module_config_path("recordings.json");
-	if (!path)
-		return;
-	obs_data_t *data = obs_data_create();
-	obs_data_array_t *arr = obs_data_array_create();
-	for (const QString &name : recordedOrder) {
-		obs_data_t *d = obs_data_create();
-		obs_data_set_string(d, "path", recordedFiles.value(name).toUtf8().constData());
-		obs_data_array_push_back(arr, d);
-		obs_data_release(d);
-	}
-	obs_data_set_array(data, "recordings", arr);
-	obs_data_array_release(arr);
-	obs_data_save_json_safe(data, path, "tmp", "bak");
-	obs_data_release(data);
-	bfree(path);
+	if (!catalog.save())
+		blog(LOG_WARNING, "[obs-director] couldn't save catalog.json");
 }
 
 QString DirectorServer::recordingPath(const QString &file)
 {
 	if (file.isEmpty() || file != QFileInfo(file).fileName())
 		return QString();
-	const QString known = recordedFiles.value(file);
-	if (!known.isEmpty() && QFileInfo::exists(known))
-		return known;
+	const CatalogEntry *e = catalog.find(file);
+	if (e && QFileInfo::exists(e->path))
+		return e->path;
 	/* Not one this plugin saw being made (it was made before the plugin was installed, or the
 	 * list was lost): look for it by name in the folder OBS records to, and nowhere else. Only
 	 * the video files OBS writes count. */
@@ -1355,6 +1479,9 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 	switch (e) {
 	case OBS_FRONTEND_EVENT_RECORDING_STARTED:
 		audio->recordingStarted();
+		/* for the catalog entry: when it started and which tracks it carries */
+		recStartedAt = QDateTime::currentMSecsSinceEpoch();
+		recTracks = recordingTracks();
 		d["by"] = pendingRecordBy;
 		if (!pendingRecordBy.isEmpty())
 			dock->addFeed(tr("%1 started the recording").arg(pendingRecordBy));
@@ -1362,12 +1489,19 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 		event("record.started", d);
 		break;
 	case OBS_FRONTEND_EVENT_RECORDING_STOPPED: {
+		const qint64 lengthMs = qint64(audio->fileTimeUs() / 1000);
 		audio->recordingStopped();
 		char *last = obs_frontend_get_last_recording();
 		if (last) {
 			lastFile = QString::fromUtf8(last);
 			bfree(last);
-			rememberRecording(lastFile);
+			/* into the catalog, and its AAC copy made now, so a phone can sync it now or later */
+			CatalogEntry &e = rememberRecording(lastFile);
+			e.startedAt = recStartedAt ? recStartedAt : QDateTime::currentMSecsSinceEpoch() - lengthMs;
+			e.durationMs = lengthMs;
+			e.recTracks = recTracks;
+			e.updatedAt = QDateTime::currentMSecsSinceEpoch();
+			queueAac(e.file);
 		}
 		d["by"] = lastStopBy;
 		d["file"] = QFileInfo(lastFile).fileName();

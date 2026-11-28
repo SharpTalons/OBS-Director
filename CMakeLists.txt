@@ -66,6 +66,8 @@ target_sources(
     src/update-check.hpp
     src/aac-export.cpp
     src/aac-export.hpp
+    src/recording-catalog.cpp
+    src/recording-catalog.hpp
     src/web/web.qrc
 )
 

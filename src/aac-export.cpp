@@ -18,6 +18,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include "aac-export.hpp"
 
+#include <QCryptographicHash>
 #include <QFile>
 
 #include <algorithm>
@@ -169,7 +170,7 @@ bool startOutput(Job &j, const std::string &outPath)
 } // namespace
 
 bool extractAac(const std::string &inPath, const std::string &outPath, const std::function<bool(double)> &progress,
-		std::string &error)
+		std::string &error, int audioOrdinal, int *usedOrdinal)
 {
 	Job j;
 	auto fail = [&](const char *why) {
@@ -182,9 +183,37 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 	if (avformat_find_stream_info(j.in, nullptr) < 0)
 		return fail("open_failed");
 	const AVCodec *decoder = nullptr;
-	const int stream = av_find_best_stream(j.in, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+	/* The audio stream that carries the mix the phones hear (mix 1), when the caller knows its
+	 * place: OBS writes the recording's tracks in ascending order. Otherwise FFmpeg's best. */
+	int stream = -1, ordinal = -1;
+	if (audioOrdinal >= 0) {
+		int n = 0;
+		for (unsigned i = 0; i < j.in->nb_streams; i++) {
+			if (j.in->streams[i]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO)
+				continue;
+			if (n == audioOrdinal) {
+				stream = int(i);
+				ordinal = n;
+				decoder = avcodec_find_decoder(j.in->streams[i]->codecpar->codec_id);
+				break;
+			}
+			n++;
+		}
+	}
+	if (stream < 0) {
+		stream = av_find_best_stream(j.in, AVMEDIA_TYPE_AUDIO, -1, -1, &decoder, 0);
+		if (stream >= 0) {
+			int n = 0;
+			for (int i = 0; i < stream; i++)
+				if (j.in->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO)
+					n++;
+			ordinal = n;
+		}
+	}
 	if (stream < 0)
 		return fail("no_audio");
+	if (usedOrdinal)
+		*usedOrdinal = ordinal;
 	AVStream *src = j.in->streams[stream];
 	for (unsigned i = 0; i < j.in->nb_streams; i++)
 		if (int(i) != stream)
@@ -370,7 +399,7 @@ bool AacExport::available()
 #endif
 }
 
-bool AacExport::start(const QString &fileName, const QString &inPath, const QString &outPath)
+bool AacExport::start(const QString &fileName, const QString &inPath, const QString &outPath, int audioOrdinal)
 {
 	if (running)
 		return false;
@@ -379,34 +408,50 @@ bool AacExport::start(const QString &fileName, const QString &inPath, const QStr
 	running = true;
 	stop = false;
 	name = fileName;
-	worker = std::thread([this, fileName, in = inPath.toStdString(), out = outPath.toStdString(), outPath]() {
-		const std::string part = out + ".part";
-		std::string error;
-		int last = -1;
-		bool ok = extractAac(
-			in, part,
-			[&](double at) {
-				const int pct = int(at * 100);
-				if (pct != last) {
-					last = pct;
-					emit progress(fileName, pct);
-				}
-				return !stop.load();
-			},
-			error);
-		/* finished under a temporary name, so a half-made file is never taken for a whole one */
-		if (ok) {
-			QFile::remove(outPath);
-			ok = QFile::rename(QString::fromStdString(part), outPath);
+	worker = std::thread(
+		[this, fileName, in = inPath.toStdString(), out = outPath.toStdString(), outPath, audioOrdinal]() {
+			const std::string part = out + ".part";
+			std::string error;
+			int last = -1;
+			int ordinal = -1;
+			bool ok = extractAac(
+				in, part,
+				[&](double at) {
+					const int pct = int(at * 100);
+					if (pct != last) {
+						last = pct;
+						emit progress(fileName, pct);
+					}
+					return !stop.load();
+				},
+				error, audioOrdinal, &ordinal);
+			/* finished under a temporary name, so a half-made file is never taken for a whole one */
+			if (ok) {
+				QFile::remove(outPath);
+				ok = QFile::rename(QString::fromStdString(part), outPath);
+				if (!ok)
+					error = "write_failed";
+			}
 			if (!ok)
-				error = "write_failed";
-		}
-		if (!ok)
-			QFile::remove(QString::fromStdString(part));
-		if (stop && !ok)
-			error = "cancelled";
-		running = false;
-		emit finished(fileName, ok, QString::fromStdString(error));
-	});
+				QFile::remove(QString::fromStdString(part));
+			if (stop && !ok)
+				error = "cancelled";
+			/* its fingerprint, so a phone can check its copy is whole: read in pieces, never all at once */
+			QString sha;
+			qint64 bytes = 0;
+			if (ok) {
+				QFile made(outPath);
+				QCryptographicHash hash(QCryptographicHash::Sha256);
+				if (made.open(QIODevice::ReadOnly) && hash.addData(&made)) {
+					sha = QString::fromLatin1(hash.result().toHex());
+					bytes = made.size();
+				} else {
+					ok = false;
+					error = "write_failed";
+				}
+			}
+			running = false;
+			emit finished(fileName, ok, QString::fromStdString(error), sha, bytes, ordinal);
+		});
 	return true;
 }

@@ -27,6 +27,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <QDateTime>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -89,6 +90,32 @@ static void showConnectInfo(void *)
 	QObject::connect(server, &DirectorServer::addressChanged, &dlg, showWeb);
 	form->addRow(text("OBSDirector.Tools.InBrowser"), web);
 	form->addRow(text("OBSDirector.Tools.Plugin"), new QLabel(QString::fromUtf8(PLUGIN_VERSION), &dlg));
+	{
+		/* the AAC copies made when recordings stop: how long they are kept, and the space they take */
+		auto *keepRow = new QHBoxLayout();
+		auto *keep = new QComboBox(&dlg);
+		const int days[] = {7, 30, 0};
+		keep->addItem(text("OBSDirector.Tools.Keep7"), 7);
+		keep->addItem(text("OBSDirector.Tools.Keep30"), 30);
+		keep->addItem(text("OBSDirector.Tools.KeepForever"), 0);
+		for (int i = 0; i < 3; i++)
+			if (days[i] == server->keepAacDays())
+				keep->setCurrentIndex(i);
+		auto *space = new QLabel(&dlg);
+		auto showSpace = [server, space]() {
+			const double mb = double(server->aacCopiesBytes()) / (1024.0 * 1024.0);
+			space->setText(mb >= 1024 ? text("OBSDirector.Tools.KeepSpaceGB").arg(mb / 1024.0, 0, 'f', 1)
+						  : text("OBSDirector.Tools.KeepSpaceMB").arg(mb, 0, 'f', 0));
+		};
+		showSpace();
+		QObject::connect(keep, &QComboBox::currentIndexChanged, &dlg, [server, keep, showSpace](int) {
+			server->setKeepAacDays(keep->currentData().toInt());
+			showSpace();
+		});
+		keepRow->addWidget(keep);
+		keepRow->addWidget(space, 1);
+		form->addRow(text("OBSDirector.Tools.Keep"), keepRow);
+	}
 	if (updates) {
 		/* updates: how the last check went, Check now, and the daily check on or off */
 		auto *updateRow = new QHBoxLayout();

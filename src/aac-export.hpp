@@ -35,9 +35,13 @@ with this program. If not, see <https://www.gnu.org/licenses/>
  * at a time on its own thread and reports back on the main thread.
  */
 
-/** Writes the sound of [in] to an .m4a at [out]. [progress] gets 0..1 and returns false to stop. */
+/**
+ * Writes the sound of [in] to an .m4a at [out]. [progress] gets 0..1 and returns false to stop.
+ * [audioOrdinal] picks the audio stream by its place among the file's audio streams (0 = the
+ * first); -1, or one the file doesn't have, takes FFmpeg's best. [usedOrdinal] says which was taken.
+ */
 bool extractAac(const std::string &in, const std::string &out, const std::function<bool(double)> &progress,
-		std::string &error);
+		std::string &error, int audioOrdinal = -1, int *usedOrdinal = nullptr);
 
 class AacExport : public QObject {
 	Q_OBJECT
@@ -52,13 +56,16 @@ public:
 	bool busy() const { return running; }
 	/** The recording being worked on (its file name). */
 	QString file() const { return name; }
-	/** Starts taking [inPath]'s sound out to [outPath]; [fileName] names it in progress reports. */
-	bool start(const QString &fileName, const QString &inPath, const QString &outPath);
+	/** Starts taking [inPath]'s sound out to [outPath]; [fileName] names it in progress reports.
+	 *  [audioOrdinal] is the audio stream to take (see extractAac). */
+	bool start(const QString &fileName, const QString &inPath, const QString &outPath, int audioOrdinal = -1);
 	void cancel() { stop = true; }
 
 signals:
 	void progress(const QString &fileName, int percent);
-	void finished(const QString &fileName, bool ok, const QString &error);
+	/* [sha256] (hex) and [bytes] describe the finished .m4a; [ordinal] is the audio stream taken. */
+	void finished(const QString &fileName, bool ok, const QString &error, const QString &sha256, qint64 bytes,
+		      int ordinal);
 
 private:
 	std::thread worker;

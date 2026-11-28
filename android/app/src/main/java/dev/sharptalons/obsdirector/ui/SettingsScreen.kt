@@ -133,6 +133,9 @@ fun SettingsScreen(onConnect: () -> Unit) {
         Group("Clips and playback", Tints.rec, listOf(
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
             Row.Slider(Icons.Outlined.VolumeDown, "Lower the mix while playing", s.duckPct) { x, v -> x.copy(duckPct = v) },
+            // once a recording is synced, which clips take its clean sound (D3)
+            Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
+                listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
             // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
             Row.Switch(Icons.Outlined.Bookmark, "Chapter markers in the OBS recording", s.chapters) { x, v -> x.copy(chapters = v) },
             Row.Switch(Icons.Outlined.TaskAlt, "Save the clip list on the PC", s.pcClipLists) { x, v -> x.copy(pcClipLists = v) },
@@ -185,7 +188,12 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
                 x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
-        )),
+        ) + (if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) listOf(
+            // test builds only: lose packets on purpose, to try clip repair on a good Wi-Fi
+            Row.Choice(Icons.Outlined.TouchApp, "Drop live packets (test)", if (s.debugDropPct == 0) "Off" else "${s.debugDropPct}%", listOf("Off", "5%", "20%")) { x, v ->
+                x.copy(debugDropPct = if (v == "Off") 0 else v.removeSuffix("%").toInt())
+            },
+        ) else emptyList())),
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

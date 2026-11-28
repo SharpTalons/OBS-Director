@@ -75,7 +75,8 @@ object Library {
             val key = "clip:" + c.id
             wanted += key
             val name = fileName(c.fullName() ?: "${r.file.substringBeforeLast('.')} clip ${Director.tc(c.startMs).replace(':', '-')}")
-            val made = "$name|${c.startMs}|${c.endMs}"
+            // a clip whose sound is put together again from the OBS copy is copied again too
+            val made = "$name|${c.startMs}|${c.endMs}|${c.audioSource}|${c.repairedFile}"
             val had = synchronized(lock) { index[key] }
             if (had != null && had.made == made && stillThere(had)) continue
             // the live session: wait until its sound up to the clip's end is on disk
@@ -102,7 +103,7 @@ object Library {
     }
 
     private suspend fun copyClip(key: String, r: Recording, c: Clip, name: String, made: String) {
-        val pieces = Director.sessionAudio(r, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)
+        val pieces = Director.clipAudio(r, c, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)
         if (pieces.isEmpty()) return
         val tmp = File(app.cacheDir, "library-${c.id}.m4a")
         try {

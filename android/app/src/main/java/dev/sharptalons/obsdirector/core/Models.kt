@@ -18,7 +18,21 @@ data class Clip(
     val number: Int = 0,
     /** saved after the app closed while the clip ran: it ends where the saved sound ends */
     val recovered: Boolean = false,
+    /** where its sound comes from: "live" (the phone's own copy) or "obs" (the synced OBS copy) */
+    val audioSource: String = "live",
+    /** the person chose the source (Use live sound / Use the OBS copy): the app leaves it alone */
+    val sourceChosen: Boolean = false,
+    /** when its sound was last put together from the OBS copy */
+    val repairedAt: Long = 0,
+    /** that sound, an .m4a in filesDir/repaired, and the session time its start stands for */
+    val repairedFile: String = "",
+    val repairedFromMs: Long = 0,
+    val repairedToMs: Long = 0,
 ) {
+    /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
+    fun obsCovers(fromMs: Long, toMs: Long): Boolean =
+        audioSource == "obs" && repairedFile.isNotEmpty() && fromMs >= repairedFromMs && toMs <= repairedToMs
+
     val lengthMs: Long get() = endMs - startMs
 
     /** "2026-11-28 19-02-11 clip 2 – Choir intro"; null for a clip from before names. */
@@ -43,7 +57,17 @@ data class Gap(val atMs: Long, val lengthMs: Long)
  * recording [file] from [fileStartMs] on. A pause in OBS starts a new span.
  */
 @Serializable
-data class ObsSpan(val file: String, val fromMs: Long, val toMs: Long, val fileStartMs: Long)
+data class ObsSpan(
+    val file: String,
+    val fromMs: Long,
+    val toMs: Long,
+    val fileStartMs: Long,
+    /** once its OBS copy is synced: synced time = this span's file time + [alignMs] (0.11.0) */
+    val alignMs: Double? = null,
+    val alignConfidence: Double = 0.0,
+    /** the copies couldn't be lined up: clips in it keep the live sound */
+    val alignFailed: Boolean = false,
+)
 
 /** One piece of a session's saved audio (an .m4a in filesDir/sessions), from [startMs] to [endMs] of the session. */
 @Serializable

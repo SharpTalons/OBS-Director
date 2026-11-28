@@ -32,6 +32,10 @@ data class Settings(
     val exportFormat: String = "Resolve EDL",
     /** Mark each OBS recording "Sync when it stops" as it starts, so its AAC copy comes here (D4). */
     val syncDefault: Boolean = false,
+    /** Which clips take the synced OBS copy's sound: only choppy ones (false), or every clip in a synced recording (D3). */
+    val repairEveryClip: Boolean = false,
+    /** Debug builds only: drop this share of the live packets, to try clip repair (0 = off). */
+    val debugDropPct: Int = 0,
     /** Keep a copy of every clip and saved recording sound in Music › OBS Director, for other apps. */
     val libraryCopy: Boolean = true,
     // alerts
@@ -101,6 +105,8 @@ object Prefs {
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
             // 0.9.3's "Save the sound when OBS stops" carries over
             syncDefault = sp.getBoolean("syncDefault", sp.getBoolean("autoSaveAac", d.syncDefault)),
+            repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
+            debugDropPct = sp.getInt("debugDropPct", d.debugDropPct),
             libraryCopy = sp.getBoolean("libraryCopy", d.libraryCopy),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
@@ -144,6 +150,8 @@ object Prefs {
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)
             putBoolean("syncDefault", s.syncDefault)
+            putBoolean("repairEveryClip", s.repairEveryClip)
+            putInt("debugDropPct", s.debugDropPct)
             putBoolean("libraryCopy", s.libraryCopy)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)

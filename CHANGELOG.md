@@ -5,6 +5,21 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-29
+
+### Choppy clips get the clean sound from OBS
+- **Once a recording is synced, every clip in it that had dropouts takes its sound from the OBS copy.** A clip made while the Wi-Fi was bad now plays without the gaps. Clips with no dropouts keep the live sound.
+- **Lined up to the millisecond.** The phone matches the OBS copy against its own live copy of the same stretch before using it. If they can't be matched (a quiet stretch, or a different mix), the clip keeps the live sound and says why.
+- **Seamless joins.** A clip that starts before OBS started recording, or runs across a pause, plays the live sound for those parts and the OBS sound for the rest, joined with a 5 ms crossfade.
+- **Marked Clean copy from OBS.** The clip's sheet says how much dropped out ("This clip had 2 s of dropouts. Its sound now comes from the OBS recording."), with **Use live sound** and **Use the OBS copy** to switch. A toast says when a sync has repaired clips.
+- **It keeps working after the sync.** A clip made, trimmed or recovered later in a synced recording is repaired too. Sharing, the Music folder and the trimmer's waveform all use the repaired sound.
+- **Settings, Clips and playback, Use the OBS copy for:** only choppy clips (the default) or every clip in a synced recording.
+- **Nothing is lost.** The live sound is always kept as the fallback.
+- Only a copy from OBS's track 1 (the mix you hear) is used for repairs; another track still syncs for playback.
+
+### For testing
+- Test builds have **Drop live packets (test)** in Settings, This phone, to try repairs on a good Wi-Fi.
+
 ## [0.10.0] - 2026-11-29
 
 ### Recordings sync to the phone, whatever happens
@@ -456,7 +471,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.1...v0.9.2

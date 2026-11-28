@@ -160,6 +160,8 @@ When OBS stops a recording, the plugin makes an AAC copy of its sound next to it
 
 The app marks a recording with `recording.sync.want` (from Settings' default when it starts, or the switch on Monitor's recording row, or Sync to this phone afterwards). It fetches the copy on `aac.ready` or when `recordings.list` shows it ready, into `<name>.m4a.part`, resuming with `Range` and `If-Range`, checks its size and SHA-256 against the catalog, and then sends `recording.sync.done`. It waits while you listen during an OBS recording, keeps to 8 Mb/s otherwise, and stops for 10 s after a dropout in the live mix. A plugin before 0.10.0 answers `unknown_command`, and the app falls back to `recording.aac` as before.
 
+From 0.11.0 the app uses a synced copy from track 1 to repair clips (no protocol change): it lines the copy up with its own live copy of each stretch OBS recorded (loudness envelopes cross-correlated over ±500 ms, refined at full rate; accepted at a correlation of 0.6 or more), and puts together the sound of each clip with dropouts in its live copy (`sessionGaps`) from the OBS copy, the live copy covering what OBS didn't record.
+
 ## The browser version (TCP 4470)
 
 Added in 0.6.0. The plugin serves a small web app from its own resources (`src/web/`) and speaks the same protocol to it over a WebSocket, so a browser on any computer on the network can do what the phone app does.

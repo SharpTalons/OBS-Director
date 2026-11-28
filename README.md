@@ -35,6 +35,7 @@ When OBS stops a recording, the plugin makes an AAC copy of its sound on the PC 
 - **It carries on after anything**: Wi-Fi drops, the app closing, OBS closing or the phone switching off. It picks up from where it stopped, and the copy is used only once its size and fingerprint (SHA-256) match the PC's.
 - **It never gets in the way of listening**: it waits while you listen during an OBS recording, keeps to 8 Mb/s otherwise, and pauses for 10 s after a dropout.
 - A copy a phone marked is never deleted from the PC before that phone has it. With a plugin older than 0.10.0, the app falls back to Save as AAC.
+- **Choppy clips are repaired**: once a recording is synced, every clip in it that had dropouts takes its sound from the clean OBS copy, lined up with the live sound to the millisecond and joined to any live part (before OBS started, during a pause) with a 5 ms crossfade. The clip is marked **Clean copy from OBS**; its sheet says how much dropped out, with **Use live sound** to switch back. Settings, Clips and playback: **Use the OBS copy for** only choppy clips (the default) or every clip in a synced recording. The live sound is always kept.
 
 ## Setup
 

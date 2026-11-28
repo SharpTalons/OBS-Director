@@ -8,9 +8,23 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ## [0.9.3] - 2026-11-28
 
 ### Clips stay whole on a poor Wi-Fi
-- **A stutter you hear no longer ends up in your clips.** The plugin keeps the last 30 seconds of the mix. When packets go missing on the way to the phone, the phone asks for them again over the control connection, which doesn't lose things, and puts them back in the saved mix that clips are cut from. Listening still stutters live (it can't wait), but the clip is complete. While a gap is being filled, the saved mix waits up to 10 seconds for it; with no losses nothing waits. A gap the PC can't fill in time is saved as silence, as before.
+- **A stutter you hear no longer ends up in your clips.** The plugin keeps the last 30 seconds of the mix. When packets go missing on the way to the phone, the phone asks for them again over the control connection, which doesn't lose things, and puts them back in the saved mix that clips are cut from. Listening still stutters live (it can't wait), but the clip is complete. While a gap is being filled, the saved mix waits up to 5 seconds for it; with no losses nothing waits. A gap the PC can't fill in time is saved as silence, as before.
 - The Wi-Fi line under the meter still counts every dropout you hear.
 - Needs this version on both the phone and the PC. The browser version saves what it plays, so this doesn't apply there; its connection rarely loses sound.
+
+### A clip is safe the moment something goes wrong
+- **When the connection drops**, whatever sound was waiting for a lost packet is saved at once, and the running clip is ended and saved with it, playable straight away without reconnecting.
+- **When the app is swiped away**, the same happens before it goes.
+- **If the phone dies or the app is killed**, the clip is saved from what is on disk the next time the app opens, with no connection needed. The sound is now pushed to storage every second (it was every 3), so at most a second is lost to a sudden power-off.
+
+### Your audio in a folder other apps can use
+- **Music › OBS Director** in the phone's storage holds a copy of every clip (in **Clips**) and every recording sound saved as AAC (in **OBS recordings**), as .m4a files that any app (a player, an editor, a file manager) can open, offline. A clip that is trimmed or given a note is written again under its new name; one deleted in the app goes from the folder too. Switch it off in Settings, Storage: **Copy audio to Music, OBS Director**. Phone app only.
+
+### The player stays while you switch tabs
+- While a clip or an AAC file plays, its player stays above the tabs on every screen, not only Recordings. It never covers the screen: the screen gets shorter instead. On Desk it sits above the message box.
+
+### Leaving the app
+- **The floating bubble only shows while something is going on:** listening, a clip running, a clip or AAC file playing, or a recording's sound being saved. Otherwise switching to another app closes OBS Director instead (turning the screen off doesn't, and nor does sharing, opening Settings or installing an update from the app).
 
 ### OBS recordings
 - **Save the sound when OBS stops:** a switch at the top of the OBS recordings tab. With it on, each recording's sound comes to the phone (or browser) as AAC by itself as soon as it ends, ready to play. It waits for OBS to finish the file, and tries again for a little while if OBS is still writing it.

@@ -74,6 +74,16 @@ object Director {
     // ---- OBS ----
     private val statusState = MutableStateFlow(Status())
     val status: StateFlow<Status> get() = statusState
+    /** False until OBS has said what it is doing on this connection, so nothing shows STOPPED by default. */
+    private val statusSeenState = MutableStateFlow(false)
+    val statusSeen: StateFlow<Boolean> get() = statusSeenState
+    /** Set while this phone has asked OBS to stop and OBS hasn't yet: when (elapsed ms), 0 otherwise. */
+    private val stoppingState = MutableStateFlow(0L)
+    val stopping: StateFlow<Long> get() = stoppingState
+    /** The last recording this connection saw stop: its length and file, until the next one starts. */
+    data class StopReceipt(val lengthMs: Long, val file: String)
+    private val lastStopState = MutableStateFlow<StopReceipt?>(null)
+    val lastStop: StateFlow<StopReceipt?> get() = lastStopState
 
     // ---- audio ----
     private var engine: AudioEngine? = null
@@ -244,6 +254,7 @@ object Director {
 
     /** Connect to [target]. The first time, OBS asks someone at the PC to press Allow. */
     fun connect(target: FoundPc) {
+        statusSeenState.value = false
         disconnect(keepError = false)
         val s = Prefs.settings.value
         pcState.value = target
@@ -346,6 +357,8 @@ object Director {
     private fun onStatus(s: Status) {
         val prev = statusState.value
         statusState.value = s
+        statusSeenState.value = true
+        if (!s.recActive) stoppingState.value = 0
         if (s.recActive && s.file.isNotEmpty()) {
             if (prev.file != s.file || !prev.recActive) ClipStore.ensure(s.file, live = true)
             if (s.fileTimeMs - lastDurationSave > 15_000 || s.fileTimeMs < lastDurationSave) {
@@ -365,6 +378,17 @@ object Director {
             "record.stopped" -> {
                 val by = d["by"]?.jsonPrimitive?.content ?: ""
                 val mine = stopRequestedHere || by == Prefs.settings.value.deviceName
+                // a receipt for the most important tap of the evening: how long, and where it went
+                val file = d["file"]?.jsonPrimitive?.content?.ifBlank { null } ?: stoppingFile.ifBlank { statusState.value.file }
+                val length = if (stoppingLengthMs > 0) stoppingLengthMs else statusState.value.fileTimeMs
+                lastStopState.value = StopReceipt(length, file)
+                if (stopRequestedHere) {
+                    val pcName = pcState.value?.name ?: "the PC"
+                    toast("Recording stopped · ${tc(length)} · saved on $pcName")
+                    chatNote(DeskMessage("note-${System.currentTimeMillis()}", false,
+                        "You stopped the recording at ${tc(length)}. " + (if (file.isNotBlank()) "Saved on $pcName as $file." else "It is saved on $pcName."), kind = "note"))
+                }
+                stoppingState.value = 0
                 stopRequestedHere = false
                 if (!mine && Prefs.settings.value.alertRecStop) {
                     raise(Alert("rec", true, "Recording stopped on the OBS PC.",
@@ -372,7 +396,7 @@ object Director {
                         deskText = "Recording stopped, please check", offerStartRecording = true))
                 }
             }
-            "record.started" -> clearAlert("rec")
+            "record.started" -> { clearAlert("rec"); lastStopState.value = null }
             "aac.progress" -> {
                 val file = d["file"]?.jsonPrimitive?.content ?: return
                 val job = aacState.value[file] ?: return
@@ -820,14 +844,53 @@ object Director {
     // =============================================================== OBS control
 
     fun recordStart() = command("record.start")
-    fun recordStop() { stopRequestedHere = true; command("record.stop") }
+    private var stoppingFile = ""
+    private var stoppingLengthMs = 0L
+    /** Stop, with a "Stopping…" state until OBS says it has, and a word if it hasn't after 10 s. */
+    fun recordStop() {
+        stopRequestedHere = true
+        stoppingFile = statusState.value.file
+        stoppingLengthMs = nowFileTimeMs()
+        val at = SystemClock.elapsedRealtime()
+        stoppingState.value = at
+        scope.launch {
+            val r = connection?.command("record.stop", emptyMap())
+            if (r == null || !r.ok()) {
+                stoppingState.value = 0
+                stopRequestedHere = false
+                toast(errorWords(r?.get("error")?.jsonPrimitive?.content))
+                return@launch
+            }
+            kotlinx.coroutines.delay(10_000)
+            if (stoppingState.value == at && statusState.value.recActive) {
+                stoppingState.value = 0
+                toast("OBS hasn't stopped the recording yet. Check OBS on ${pcState.value?.name ?: "the PC"}.")
+            }
+        }
+    }
     fun recordPause(pause: Boolean) = command(if (pause) "record.pause" else "record.resume")
     fun streamStop() = command("stream.stop")
 
     private fun command(cmd: String, args: Map<String, JsonPrimitive> = emptyMap()) {
         scope.launch {
             val r = connection?.command(cmd, args) ?: return@launch
-            if (!r.ok()) toast("The PC couldn't do that (${r["error"]?.jsonPrimitive?.content ?: "error"}).")
+            if (!r.ok()) toast(errorWords(r["error"]?.jsonPrimitive?.content))
+        }
+    }
+
+    /** What went wrong, in words, with what to do about it. */
+    fun errorWords(code: String?): String {
+        val pcName = pcState.value?.name
+        return when (code) {
+            "not_connected" -> "Not connected to ${pcName ?: "the OBS PC"}. Wait for it to reconnect, then try again."
+            "timeout" -> "${pcName ?: "The OBS PC"} didn't answer in time. Try again in a moment."
+            "chapters_unsupported" -> "This OBS recording can't take chapter markers (they need OBS 30.2 or later and Hybrid MP4)."
+            "unknown_recording" -> "OBS doesn't know that recording any more."
+            "recording_missing" -> "That recording is no longer on the PC."
+            "still_recording" -> "That recording is still running. Stop it first."
+            "busy" -> "OBS is busy with another one. Try again when it has finished."
+            "aac_unavailable" -> "Save as AAC can't run with this version of OBS."
+            else -> "OBS couldn't do that just now. Try again in a moment."
         }
     }
 

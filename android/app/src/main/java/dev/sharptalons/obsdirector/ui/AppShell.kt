@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -144,12 +145,14 @@ fun AppShell() {
     val deskBadge = if (unread > 0) (if (unread > 99) "99+" else "$unread") else null
     val deskBadgeColor = when (unreadAlert) { 2 -> T.negative; 1 -> T.warning; else -> T.positive }
     val deskBadgeSays = when (unreadAlert) { 2 -> "including a severe alert"; 1 -> "including an alert"; else -> null }
-    val tabs: @Composable (Modifier) -> Unit = { m ->
-        NavItem("Monitor", Icons.Outlined.Headphones, tab == "monitor", null, m, rail = wide) { screen = "monitor" }
-        NavItem("Recordings", Icons.Outlined.VideoLibrary, tab == "recordings", if (obsRecording) "•" else null, m, rail = wide) { screen = "recordings" }
-        NavItem("Desk", Icons.AutoMirrored.Outlined.Chat, tab == "desk", deskBadge, m, badgeColor = deskBadgeColor, badgeSays = deskBadgeSays, rail = wide) { screen = "desk" }
-        NavItem("Settings", Icons.Outlined.Settings, tab == "config", null, m, rail = wide) { screen = "config" }
-    }
+    // Material's own navigation: a bar at the bottom on a phone, a rail at the side when wide
+    val destinations = listOf(
+        Dest("monitor", "Monitor", Icons.Outlined.Headphones, null),
+        Dest("recordings", "Recordings", Icons.Outlined.VideoLibrary, if (obsRecording) "•" else null, says = if (obsRecording) "Recording now" else null),
+        Dest("desk", "Desk", Icons.AutoMirrored.Outlined.Chat, deskBadge, deskBadgeColor, listOfNotNull(deskBadge?.let { "$it unread" }, deskBadgeSays).joinToString(", ").ifEmpty { null }),
+        Dest("config", "Settings", Icons.Outlined.Settings, null),
+    )
+    val go: (String) -> Unit = { screen = it }
 
     // The app draws edge to edge, so Android doesn't shrink it for the keyboard; this lifts the
     // screen above the keyboard instead, so the chat box stays in sight while typing.
@@ -163,10 +166,14 @@ fun AppShell() {
         val top: (@Composable () -> Unit)? = null
         Row(Modifier.weight(1f).fillMaxWidth()) {
         if (wide) {
-            Column(
-                Modifier.width(88.dp).fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars).padding(top = 12.dp).selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally,
-            ) { tabs(Modifier.fillMaxWidth().height(64.dp)) }
+            androidx.compose.material3.NavigationRail(containerColor = T.ground, modifier = Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars)) {
+                Spacer(Modifier.height(4.dp))
+                destinations.forEach { d ->
+                    androidx.compose.material3.NavigationRailItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) }, label = { Text(d.label) },
+                        colors = androidx.compose.material3.NavigationRailItemDefaults.colors(selectedIconColor = T.text, selectedTextColor = T.text, indicatorColor = T.raised, unselectedIconColor = T.muted, unselectedTextColor = T.muted),
+                        modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
+                }
+            }
             androidx.compose.material3.VerticalDivider(color = T.rule)
         }
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
@@ -203,45 +210,28 @@ fun AppShell() {
         val keyboard = WindowInsets.isImeVisible
         if (!wide && !keyboard) {
             HorizontalDivider(color = T.rule)
-            Row(Modifier.fillMaxWidth().background(T.ground).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 6.dp).selectableGroup()) {
-                tabs(Modifier.weight(1f).height(56.dp))
+            androidx.compose.material3.NavigationBar(containerColor = T.ground, tonalElevation = 0.dp) {
+                destinations.forEach { d ->
+                    NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) }, label = { Text(d.label) },
+                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.text, selectedTextColor = T.text, indicatorColor = T.raised, unselectedIconColor = T.muted, unselectedTextColor = T.muted),
+                        modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
+                }
             }
         }
     }
 }
 
+/** A place in the navigation, with its badge: "•" while OBS records, or an unread count. */
+private data class Dest(val id: String, val label: String, val icon: ImageVector, val badge: String?, val badgeColor: Color = T.positive, val says: String? = null)
+
 @Composable
-private fun NavItem(label: String, icon: ImageVector, selected: Boolean, badge: String?, modifier: Modifier,
-                    badgeColor: Color = T.positive, badgeSays: String? = null, rail: Boolean = false, onClick: () -> Unit) {
-    Column(
-        modifier
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .semantics {
-                if (badge != null) stateDescription = when (badge) {
-                    "•" -> "Recording now"
-                    else -> listOfNotNull("$badge unread", badgeSays).joinToString(", ")
-                }
-            }
-            .drawBehind {
-                if (!selected) return@drawBehind
-                // on the rail the mark sits at the inner edge; on the tab bar, along the top
-                if (rail) drawLine(T.accent, Offset(2f, size.height / 2 - 40f), Offset(2f, size.height / 2 + 40f), 4f)
-                else drawLine(T.accent, Offset(size.width / 2 - 40f, 0f), Offset(size.width / 2 + 40f, 0f), 4f)
-            },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box {
-            Icon(icon, null, tint = if (selected) T.text else T.muted, modifier = Modifier.size(22.dp))
-            if (badge == "•") Text(badge, style = Type.mono.copy(fontSize = 10.sp, color = T.text),
-                modifier = Modifier.align(Alignment.TopEnd).padding(start = 24.dp).clearAndSetSemantics { })
-            else if (badge != null) Text(badge, style = Type.label.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold, color = T.onBadge),
-                // an unread count, like a chat app's; amber or red while an alert is among them
-                modifier = Modifier.align(Alignment.TopEnd).offset(x = 14.dp, y = (-6).dp).clip(CircleShape).background(badgeColor)
-                    .padding(horizontal = 5.dp, vertical = 1.dp).clearAndSetSemantics { })
+private fun DestIcon(d: Dest) {
+    androidx.compose.material3.BadgedBox(badge = {
+        when {
+            d.badge == "•" -> androidx.compose.material3.Badge(containerColor = T.negative, modifier = Modifier.clearAndSetSemantics { })
+            d.badge != null -> androidx.compose.material3.Badge(containerColor = d.badgeColor, contentColor = T.onBadge, modifier = Modifier.clearAndSetSemantics { }) { Text(d.badge) }
         }
-        Text(label, style = Type.small.copy(fontSize = 11.sp, color = if (selected) T.text else T.muted))
-    }
+    }) { Icon(d.icon, null) }
 }
 
 /** Monitor while no PC is connected: reconnect to the last PC in one tap, or pick another. */
@@ -302,7 +292,7 @@ private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, 
         else -> "Not connected to OBS · tap to connect" to Tints.neutral
     }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
             .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {

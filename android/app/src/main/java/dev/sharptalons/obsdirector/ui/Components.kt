@@ -1,6 +1,17 @@
 package dev.sharptalons.obsdirector.ui
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -88,58 +99,66 @@ fun CardHeader(title: String, icon: ImageVector?, modifier: Modifier = Modifier,
 
 enum class PillKind { REC, WARN, OK, IDLE }
 
+/**
+ * A press source that plays the app's touch sound and tick. Material's own components draw their
+ * ripple themselves rather than through [androidx.compose.foundation.LocalIndication], so they get
+ * this to sound like every other tap in the app.
+ */
+@Composable
+fun rememberTapSource(): MutableInteractionSource {
+    val source = remember { MutableInteractionSource() }
+    LaunchedEffect(source) {
+        source.interactions.collect { if (it is PressInteraction.Release) dev.sharptalons.obsdirector.core.Feedback.tap() }
+    }
+    return source
+}
+
+/** Material's switch in the app's colours. With [label], the whole row toggles it. */
 @Composable
 fun DSwitch(checked: Boolean, onChange: (Boolean) -> Unit, label: String? = null, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .heightIn(min = 48.dp)
-            .clickable(role = Role.Switch) { onChange(!checked) }
-            .semantics { if (label != null) contentDescription = label },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier.size(52.dp, 30.dp).clip(CircleShape).background(if (checked) T.blue else T.control).padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-        ) { Box(Modifier.size(24.dp).clip(CircleShape).background(Color.White)) }
-        if (label != null) {
+    val colors = SwitchDefaults.colors(
+        checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
+        uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control,
+    )
+    if (label == null) {
+        Switch(checked, onChange, modifier.heightIn(min = 48.dp), colors = colors, interactionSource = rememberTapSource())
+    } else {
+        Row(
+            modifier.heightIn(min = 48.dp)
+                .toggleable(checked, interactionSource = rememberTapSource(), indication = androidx.compose.material3.ripple(), role = Role.Switch, onValueChange = onChange),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(checked, null, colors = colors)
             Spacer(Modifier.width(10.dp))
             Text(label, style = Type.body)
         }
     }
 }
 
+/** Material's filled button, in the app's blue. */
 @Composable
 fun PrimaryButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
-    Row(
-        modifier
-            .height(height.coerceAtLeast(48.dp))
-            .clip(CircleShape)
-            .background(if (enabled) T.blue else T.raised)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    Button(
+        onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
+        colors = ButtonDefaults.buttonColors(containerColor = T.blue, contentColor = Color.White, disabledContainerColor = T.raised, disabledContentColor = T.muted),
+        contentPadding = PaddingValues(horizontal = 20.dp), interactionSource = rememberTapSource(),
     ) {
-        if (icon != null) { Icon(icon, null, tint = if (enabled) Color.White else T.muted, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
-        Text(text, style = Type.body.copy(color = if (enabled) Color.White else T.muted, fontWeight = FontWeight.Medium))
+        if (icon != null) { Icon(icon, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, style = Type.body.copy(color = androidx.compose.ui.graphics.Color.Unspecified, fontWeight = FontWeight.Medium))
     }
 }
 
+/** Material's outlined button, with the app's line colour. */
 @Composable
 fun OutlineButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
-    Row(
-        modifier
-            .height(height.coerceAtLeast(48.dp))
-            .clip(CircleShape)
-            .border(1.dp, T.control, CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 18.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    OutlinedButton(
+        onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = T.text, disabledContentColor = T.muted),
+        border = BorderStroke(1.dp, T.control),
+        contentPadding = PaddingValues(horizontal = 18.dp), interactionSource = rememberTapSource(),
     ) {
-        val c = if (enabled) T.text else T.muted
-        if (icon != null) { Icon(icon, null, tint = c, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }
-        Text(text, style = Type.body.copy(color = c, fontWeight = FontWeight.Medium))
+        if (icon != null) { Icon(icon, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }
+        Text(text, style = Type.body.copy(color = androidx.compose.ui.graphics.Color.Unspecified, fontWeight = FontWeight.Medium))
     }
 }
 
@@ -165,8 +184,12 @@ fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier
                         onDone()
                         progress.snapTo(0f)
                     }
-                    waitForUpOrCancellation()
-                    if (progress.value < 1f) job.cancel()
+                    val up = waitForUpOrCancellation()
+                    if (progress.value < 1f) {
+                        job.cancel()
+                        // a tap, not a hold: say why nothing happened, instead of looking broken
+                        if (up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(text, holdMs))
+                    }
                     scope.launch { progress.animateTo(0f, tween(150)) }
                 }
             }
@@ -247,8 +270,12 @@ fun HoldIconButton(icon: ImageVector, label: String, holdMs: Int, fill: Color, e
                         onDone()
                         progress.snapTo(0f)
                     }
-                    waitForUpOrCancellation()
-                    if (progress.value < 1f) job.cancel()
+                    val up = waitForUpOrCancellation()
+                    if (progress.value < 1f) {
+                        job.cancel()
+                        // a tap, not a hold: say why nothing happened, instead of looking broken
+                        if (up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(label, holdMs))
+                    }
                     scope.launch { progress.animateTo(0f, tween(150)) }
                 }
             },
@@ -270,3 +297,7 @@ fun TapIconButton(icon: ImageVector, label: String, tint: Color, filled: Boolean
         Icon(icon, null, tint = if (!enabled) T.muted else tint, modifier = Modifier.size(22.dp))
     }
 }
+
+/** "Hold to stop recording" becomes "Hold for 1 second to stop the recording." */
+fun holdMessage(label: String, holdMs: Int): String =
+    label.replaceFirst(Regex("^Hold to "), "Hold for ${holdWords(holdMs)} to ").replace(Regex(" recording$"), " the recording") + "."

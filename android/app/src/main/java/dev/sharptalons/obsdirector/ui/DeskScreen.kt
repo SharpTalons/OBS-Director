@@ -200,6 +200,12 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
             Text(m.text, style = Type.body.copy(fontSize = 15.sp, lineHeight = 21.sp, color = T.text))
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 if (failed) Text("Not sent · tap to try again  ", style = Type.small.copy(fontSize = 11.sp, color = T.negative))
+                // a message that takes a moment says what it is waiting for, instead of a silent clock
+                if (m.mine && m.state == "sending") {
+                    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(500)
+                    val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
+                    if (System.currentTimeMillis() - m.at > 1500) Text("Waiting for $pcName…  ", style = Type.small.copy(fontSize = 11.sp, color = T.chatOutMuted))
+                }
                 Text(time, style = Type.small.copy(fontSize = 11.sp, color = if (m.mine) T.chatOutMuted else T.muted))
                 if (m.mine) {
                     Spacer(Modifier.width(4.dp))

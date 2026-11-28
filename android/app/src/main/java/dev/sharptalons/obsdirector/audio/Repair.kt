@@ -22,7 +22,7 @@ class PacketRepair(
 ) {
     companion object {
         /** How long a missing packet is waited for before it is saved as silence. */
-        const val HOLD_MS = 10_000L
+        const val HOLD_MS = 5_000L
         /** The most packets held at once (20 s of sound), whatever the clock says. */
         const val MAX_HELD = 4000
         /** A jump bigger than this (50 s) isn't a loss: the PC started a new stream. */

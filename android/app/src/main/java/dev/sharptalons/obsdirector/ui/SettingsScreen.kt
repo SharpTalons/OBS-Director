@@ -8,6 +8,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -140,6 +141,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Storage on this phone", Tints.purple, listOf(
             Row.Switch(Icons.Outlined.Mic, "Save the session audio", s.saveAudio) { x, v -> x.copy(saveAudio = v) },
+            // clips and saved AAC files as .m4a in shared storage, so any app can use them offline
+            Row.Switch(Icons.Outlined.LibraryMusic, "Copy audio to Music, OBS Director", s.libraryCopy) { x, v -> x.copy(libraryCopy = v) },
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
@@ -170,7 +173,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Switch(Icons.Outlined.PictureInPictureAlt, "Floating bubble when you leave", s.bubble) { x, v -> x.copy(bubble = v) },
         ) + (if (s.bubble && !canBubble) listOf(
             Row.Action(Icons.Outlined.PictureInPictureAlt, "Allow the bubble over other apps", "Allow") {
-                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
             },
         ) else emptyList()) + listOf(
             Row.Choice(Icons.Outlined.Vibration, "Vibration", listOf("Off", "Light", "Medium", "Strong")[s.haptics.coerceIn(0, 3)], listOf("Off", "Light", "Medium", "Strong")) { x, v ->

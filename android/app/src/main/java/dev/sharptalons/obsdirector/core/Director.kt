@@ -204,9 +204,21 @@ object Director {
 
     /** The app's task was swiped away: a running clip is ended and saved before the app goes. */
     fun onAppClosing() {
+        // what was waiting for a lost packet goes to disk first, so the clip has all of it
+        engine?.repair?.flush()
         endClipIfRunning("closed")
         saveSession()
     }
+
+    /**
+     * Something is going on that leaving the app shouldn't stop: listening, a clip running, a clip
+     * or an AAC file playing, or a recording's sound being saved. Otherwise leaving closes the app.
+     */
+    fun busy(): Boolean =
+        (listenState.value && linkState.value != LinkState.DISCONNECTED) ||
+            runningClip.value != null ||
+            dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value.playing ||
+            aacState.value.isNotEmpty()
 
     /** What each recording's clip list looked like the last time it went to the PC. */
     private val sentClipLists = HashMap<String, Int>()
@@ -333,6 +345,9 @@ object Director {
         lostSince.value = SystemClock.elapsedRealtime()
         linkState.value = LinkState.LOST
         listenWasOn = listenState.value
+        // the PC can't send lost packets again now: save what was waiting at once, so a clip
+        // ended by the drop is whole and playable straight away, without reconnecting
+        engine?.repair?.flush()
         endClipIfRunning("net")
         stopVideo()
         stopAudio()

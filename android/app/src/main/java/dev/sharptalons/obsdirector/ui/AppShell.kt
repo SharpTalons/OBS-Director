@@ -205,6 +205,11 @@ fun AppShell() {
         }
         }
 
+        // the player of a clip or an AAC file stays above the tabs on every screen while it plays
+        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.widthIn(max = 640.dp)) { MiniPlayer() }
+        }
+
         // the tabs step aside while the keyboard is up, as in a chat app
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         val keyboard = WindowInsets.isImeVisible

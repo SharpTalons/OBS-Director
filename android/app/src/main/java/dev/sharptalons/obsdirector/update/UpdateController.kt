@@ -125,7 +125,7 @@ object UpdateController {
                 val i = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                ctx.startActivity(i)
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(ctx, i)
                 updatePrompt = false
             } catch (e: IllegalStateException) {
                 toast(e.message ?: "Couldn't download the update. Check your connection and try again.") // Net's messages are written for the person.

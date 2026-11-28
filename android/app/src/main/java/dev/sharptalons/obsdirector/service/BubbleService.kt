@@ -55,6 +55,8 @@ class BubbleService : Service() {
         fun showIfWanted(context: Context) {
             if (shown || !Prefs.settings.value.bubble || !canShow(context)) return
             if (Director.link.value == LinkState.DISCONNECTED) return
+            // only while something is going on; otherwise leaving closes the app
+            if (!Director.busy()) return
             runCatching { context.startService(Intent(context, BubbleService::class.java)) }
         }
 

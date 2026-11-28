@@ -111,7 +111,7 @@ class SessionRecorder(private val file: File, val offsetMs: Long) {
                             // header and frame in one write: a kill leaves at most one frame half-written
                             out.write(frame, 0, info.size + 7)
                             val now = System.currentTimeMillis()
-                            if (now - lastSync > 3000) { runCatching { out.fd.sync() }; lastSync = now }
+                            if (now - lastSync > 1000) { runCatching { out.fd.sync() }; lastSync = now }
                         }
                         codec.releaseOutputBuffer(idx, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) { done = true; return }

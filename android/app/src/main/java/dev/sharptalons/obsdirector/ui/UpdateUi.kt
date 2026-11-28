@@ -97,7 +97,7 @@ fun UpdateRow() {
         HorizontalDivider(color = T.rule)
         SettingRow("Release page") {
             OutlineButton("Open", Icons.AutoMirrored.Outlined.OpenInNew, height = 34.dp) {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u?.page ?: "https://github.com/${Updates.RELEASES_REPO}/releases/latest")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent(Intent.ACTION_VIEW, Uri.parse(u?.page ?: "https://github.com/${Updates.RELEASES_REPO}/releases/latest")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }

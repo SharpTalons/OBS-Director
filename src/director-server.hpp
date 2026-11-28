@@ -183,7 +183,13 @@ private:
 	/* recordings OBS made while the plugin ran: file name -> full path. clips.write may only
 	 * write next to one of these. */
 	QHash<QString, QString> recordedFiles;
+	QStringList recordedOrder; // recordedFiles' names, oldest first
 	void rememberRecording(const QString &path);
+	void loadRecordings();
+	void saveRecordings();
+	/* The full path of a recording OBS made, by its file name: one this plugin saw made (kept
+	 * across OBS restarts), or one in OBS's recording folder. Empty if neither. */
+	QString recordingPath(const QString &file);
 	/* the name OBS would give a recording started now, without its extension */
 	QString nextRecordingName() const;
 

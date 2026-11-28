@@ -26,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <cstring>
 
 #include <QDateTime>
+#include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QHostAddress>
@@ -108,14 +109,16 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 	  audio(std::make_unique<UdpAudio>())
 {
 	loadConfig();
+	loadRecordings();
 
 	aac = new AacExport(this);
 	connect(aac, &AacExport::progress, this, [this](const QString &file, int pct) {
 		event("aac.progress", QJsonObject{{"file", file}, {"percent", pct}});
 	});
 	connect(aac, &AacExport::finished, this, [this](const QString &file, bool ok, const QString &error) {
-		if (ok && recordedFiles.contains(file)) {
-			QFileInfo rec(recordedFiles.value(file));
+		const QString known = ok ? recordingPath(file) : QString();
+		if (!known.isEmpty()) {
+			QFileInfo rec(known);
 			event("aac.ready", aacReady(file, rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a"));
 		} else {
 			event("aac.failed",
@@ -771,6 +774,7 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		d["rate"] = int(UdpAudio::kSampleRate);
 		d["channels"] = int(UdpAudio::kChannels);
 		d["frames"] = int(UdpAudio::kFramesPerPacket);
+		d["resend"] = true;
 		return result(c, id, true, d);
 	}
 	if (cmd == "audio.start") {
@@ -787,6 +791,24 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		d["rate"] = int(UdpAudio::kSampleRate);
 		d["channels"] = int(UdpAudio::kChannels);
 		d["frames"] = int(UdpAudio::kFramesPerPacket);
+		d["resend"] = true;
+		return result(c, id, true, d);
+	}
+	if (cmd == "audio.resend") {
+		/* Packets of the mix this device lost on the network, sent again from the last 30 s so
+		 * its saved copy (the one clips are cut from) stays whole. At most 400 (2 s) a time. */
+		if (!c.listening)
+			return result(c, id, false, {}, "not_listening");
+		const qint64 from = args.value("from").toVariant().toLongLong();
+		const int count = args.value("count").toInt();
+		if (from < 0 || from > 0xffffffffLL || count <= 0 || count > 400)
+			return result(c, id, false, {}, "bad_range");
+		std::vector<uint8_t> packets = audio->resend(uint32_t(from), uint32_t(count));
+		QJsonObject d;
+		d["from"] = from;
+		d["packets"] = QString::fromLatin1(
+			QByteArray(reinterpret_cast<const char *>(packets.data()), qsizetype(packets.size()))
+				.toBase64());
 		return result(c, id, true, d);
 	}
 	if (cmd == "audio.stop") {
@@ -838,7 +860,9 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		 * The result says "converting" (then aac.progress and aac.ready or aac.failed follow,
 		 * to everyone) or "ready" with the token to fetch it by. */
 		QString file = args.value("file").toString();
-		if (file.isEmpty() || file != QFileInfo(file).fileName() || !recordedFiles.contains(file))
+		const QString known = file.isEmpty() || file != QFileInfo(file).fileName() ? QString()
+											   : recordingPath(file);
+		if (known.isEmpty())
 			return result(c, id, false, {}, "unknown_recording");
 		if (cmd == "recording.aac.cancel") {
 			if (aac->busy() && aac->file() == file)
@@ -847,7 +871,7 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		}
 		if (obs_frontend_recording_active() && QFileInfo(lastFile).fileName() == file)
 			return result(c, id, false, {}, "still_recording");
-		QFileInfo rec(recordedFiles.value(file));
+		QFileInfo rec(known);
 		if (!rec.exists())
 			return result(c, id, false, {}, "recording_missing");
 		const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a";
@@ -871,9 +895,11 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		 * so the editor finds it. Only for recordings OBS made while this plugin was running,
 		 * only those two extensions, and at most 1 MB each. */
 		QString file = args.value("file").toString();
-		if (file.isEmpty() || file != QFileInfo(file).fileName() || !recordedFiles.contains(file))
+		const QString known = file.isEmpty() || file != QFileInfo(file).fileName() ? QString()
+											   : recordingPath(file);
+		if (known.isEmpty())
 			return result(c, id, false, {}, "unknown_recording");
-		QFileInfo rec(recordedFiles.value(file));
+		QFileInfo rec(known);
 		QJsonObject written;
 		for (const char *ext : {"edl", "csv"}) {
 			QString text = args.value(QString::fromLatin1(ext)).toString();
@@ -1009,9 +1035,105 @@ void DirectorServer::rememberRecording(const QString &path)
 {
 	if (path.isEmpty())
 		return;
-	if (recordedFiles.size() > 500)
-		recordedFiles.clear();
-	recordedFiles.insert(QFileInfo(path).fileName(), QFileInfo(path).absoluteFilePath());
+	const QString name = QFileInfo(path).fileName(), full = QFileInfo(path).absoluteFilePath();
+	if (recordedFiles.value(name) == full)
+		return;
+	recordedFiles.insert(name, full);
+	recordedOrder.removeAll(name);
+	recordedOrder.append(name);
+	/* the newest 500 are kept; the list survives OBS restarting, so a recording made before
+	 * still has its sound saved to a phone and its clip list written next to it */
+	while (recordedOrder.size() > 500)
+		recordedFiles.remove(recordedOrder.takeFirst());
+	saveRecordings();
+}
+
+void DirectorServer::loadRecordings()
+{
+	char *path = obs_module_config_path("recordings.json");
+	obs_data_t *data = path ? obs_data_create_from_json_file_safe(path, "bak") : nullptr;
+	bfree(path);
+	if (!data)
+		return;
+	obs_data_array_t *arr = obs_data_get_array(data, "recordings");
+	for (size_t i = 0, n = arr ? obs_data_array_count(arr) : 0; i < n; i++) {
+		obs_data_t *d = obs_data_array_item(arr, i);
+		const QString full = QString::fromUtf8(obs_data_get_string(d, "path"));
+		obs_data_release(d);
+		/* a recording that has been moved or deleted since is dropped */
+		if (full.isEmpty() || !QFileInfo::exists(full))
+			continue;
+		const QString name = QFileInfo(full).fileName();
+		recordedFiles.insert(name, full);
+		recordedOrder.removeAll(name);
+		recordedOrder.append(name);
+	}
+	obs_data_array_release(arr);
+	obs_data_release(data);
+}
+
+void DirectorServer::saveRecordings()
+{
+	char *dir = obs_module_config_path("");
+	if (dir) {
+		os_mkdirs(dir);
+		bfree(dir);
+	}
+	char *path = obs_module_config_path("recordings.json");
+	if (!path)
+		return;
+	obs_data_t *data = obs_data_create();
+	obs_data_array_t *arr = obs_data_array_create();
+	for (const QString &name : recordedOrder) {
+		obs_data_t *d = obs_data_create();
+		obs_data_set_string(d, "path", recordedFiles.value(name).toUtf8().constData());
+		obs_data_array_push_back(arr, d);
+		obs_data_release(d);
+	}
+	obs_data_set_array(data, "recordings", arr);
+	obs_data_array_release(arr);
+	obs_data_save_json_safe(data, path, "tmp", "bak");
+	obs_data_release(data);
+	bfree(path);
+}
+
+QString DirectorServer::recordingPath(const QString &file)
+{
+	if (file.isEmpty() || file != QFileInfo(file).fileName())
+		return QString();
+	const QString known = recordedFiles.value(file);
+	if (!known.isEmpty() && QFileInfo::exists(known))
+		return known;
+	/* Not one this plugin saw being made (it was made before the plugin was installed, or the
+	 * list was lost): look for it by name in the folder OBS records to, and nowhere else. Only
+	 * the video files OBS writes count. */
+	static const QStringList kinds = {"mp4", "mkv", "mov", "flv", "ts", "m4v"};
+	if (!kinds.contains(QFileInfo(file).suffix().toLower()) || !obs_initialized())
+		return QString();
+	config_t *cfg = obs_frontend_get_profile_config();
+	if (!cfg)
+		return QString();
+	const char *mode = config_get_string(cfg, "Output", "Mode");
+	QStringList folders;
+	if (mode && strcmp(mode, "Advanced") == 0) {
+		for (const char *key : {"RecFilePath", "FFFilePath"}) {
+			const char *f = config_get_string(cfg, "AdvOut", key);
+			if (f && *f)
+				folders << QString::fromUtf8(f);
+		}
+	} else {
+		const char *f = config_get_string(cfg, "SimpleOutput", "FilePath");
+		if (f && *f)
+			folders << QString::fromUtf8(f);
+	}
+	for (const QString &folder : folders) {
+		const QString candidate = QDir(folder).absoluteFilePath(file);
+		if (QFileInfo(candidate).isFile() && QFileInfo(candidate).fileName() == file) {
+			rememberRecording(candidate);
+			return QFileInfo(candidate).absoluteFilePath();
+		}
+	}
+	return QString();
 }
 
 void DirectorServer::onVideoConnection()

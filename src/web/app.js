@@ -186,6 +186,7 @@ const settings = Object.assign({
 	silenceSeconds: 10,
 	alertClipping: true,
 	alertRecStop: true,
+	autoSaveAac: false, // save each OBS recording's sound to this browser as soon as it stops
 	diskHours: 2,
 	dropsPerMinute: 100,
 	holdMs: 1000,
@@ -485,7 +486,7 @@ function errorWords(code) {
 	case 'not_connected': return 'Not connected to ' + (state.pc || 'the OBS PC') + '. Wait for it to reconnect, then try again.';
 	case 'timeout': return (state.pc || 'The OBS PC') + " didn't answer in time. Try again in a moment.";
 	case 'chapters_unsupported': return 'This OBS recording can\u2019t take chapter markers (they need OBS 30.2 or later and Hybrid MP4).';
-	case 'unknown_recording': return "OBS doesn't know that recording any more.";
+	case 'unknown_recording': return "The PC can't find that recording. It may have been moved or renamed.";
 	case 'recording_missing': return 'That recording is no longer on the PC.';
 	case 'still_recording': return 'That recording is still running. Stop it first.';
 	case 'busy': return 'OBS is busy with another one. Try again when it has finished.';
@@ -584,13 +585,15 @@ function onEvent(name, d) {
 		/* a receipt for the most important tap of the evening: how long, and where it went */
 		const s = state.status || {};
 		const file = d.file || stopping.file || s.file || '';
-		state.lastStop = { file, lengthMs: stopping.lengthMs || s.fileTimeMs || 0, here: stopRequestedHere };
+		state.lastStop = { file, lengthMs: (stopRequestedHere && stopping.lengthMs) || s.fileTimeMs || 0, here: stopRequestedHere };
+		stopping.file = ''; stopping.lengthMs = 0;
 		if (stopRequestedHere) {
 			toast('Recording stopped · ' + tc(state.lastStop.lengthMs) + ' · saved on ' + (state.pc || 'the PC'));
 			chatNote({ kind: 'note', text: 'You stopped the recording at ' + tc(state.lastStop.lengthMs) + '. ' + (file ? 'Saved on ' + (state.pc || 'the PC') + ' as ' + file + '.' : 'It is saved on ' + (state.pc || 'the PC') + '.') });
 		}
 		stopping.at = 0;
 		stopRequestedHere = false;
+		if (settings.autoSaveAac && file) autoSaveAac(file);
 		render();
 	} else if (name === 'record.started') {
 		clearAlert('recstop');
@@ -1463,6 +1466,23 @@ async function saveAac(file) {
 	if (!res.ok) return failAac(file, res.error || 'error');
 	if (res.data && res.data.state === 'ready') downloadAac(file, res.data);
 }
+/** Saves a just-stopped recording's sound without being asked: OBS takes a moment to finish the
+ * file, so it waits a little, and tries again while the PC says it is still recording. */
+async function autoSaveAac(file) {
+	await new Promise((r) => setTimeout(r, 2000));
+	for (let attempt = 0; attempt < 5; attempt++) {
+		if (state.aacJobs[file] || aacSizes[file] !== undefined || state.link !== 'connected') return;
+		const res = await command('recording.aac', { file });
+		if (res.ok) {
+			state.aacJobs[file] = { stage: 'converting', percent: 0 };
+			render();
+			if (res.data && res.data.state === 'ready') downloadAac(file, res.data);
+			return;
+		}
+		if (res.error !== 'still_recording' && res.error !== 'busy') { state.aacJobs[file] = { stage: 'converting', percent: 0 }; return failAac(file, res.error || 'error'); }
+		await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
+	}
+}
 function cancelAac(file) {
 	const j = state.aacJobs[file];
 	if (!j) return;
@@ -1478,7 +1498,7 @@ function failAac(file, error) {
 	toast({
 		still_recording: 'OBS is still making that recording. Save it once it stops.',
 		aac_unavailable: 'The PC can’t make AAC files: OBS’s FFmpeg isn’t the version the plugin expects. Update OBS and the plugin.',
-		unknown_recording: 'The PC no longer knows that recording (OBS was restarted since).',
+		unknown_recording: 'The PC can\u2019t find that recording. It may have been moved or renamed, or the OBS Director plugin on the PC needs updating.',
 		recording_missing: 'That recording isn’t on the PC any more.',
 		no_audio: 'That recording has no sound to save.',
 		busy: 'The PC is making another AAC file. Try again once it’s done.',
@@ -1869,7 +1889,29 @@ function appView() {
 					{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
 					state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
 			h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION)),
-		view.name === 'desk' ? h('main.main.chat-main', deskPage()) : h('main.main', h('div.page', page())));
+		bottomDock(),
+		view.name === 'desk' ? h('main.main.chat-main', deskWithPlayer()) : h('main.main', h('div.page', page())));
+}
+
+/** What is playing now (a clip or an AAC file), if anything: the player shows on every page while it does. */
+const nowPlaying = () => (player.key && player.key.includes(':') ? player.key : null);
+
+/** Undo (on Recordings) and the player, floating at the bottom of every page but Desk. */
+function bottomDock() {
+	const onRecordings = view.name === 'recordings' || view.name === 'recording';
+	const key = view.name === 'desk' ? null : nowPlaying();
+	const undo = onRecordings && undoing ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text),
+		h('button', { type: 'button', onclick: () => { const u = undoing; clearTimeout(undoTimer); undoing = null; u.undo(); render(); } }, 'Undo')) : null;
+	document.body.classList.toggle('docked', !!(undo || key));
+	return undo || key ? h('div.rec-dock', undo, key ? miniPlayer(key) : null) : null;
+}
+
+/** On Desk the player sits above the message box, so it never covers what you type. */
+function deskWithPlayer() {
+	const parts = deskPage();
+	const key = nowPlaying();
+	if (key) parts.splice(parts.length - 1, 0, h('div.desk-player', miniPlayer(key)));
+	return parts;
 }
 
 /**
@@ -2360,6 +2402,11 @@ function recordingsPage() {
 		} }, icon('trash', 18), 'Delete all clips'));
 	} else {
 		out.push(h('div.small', 'The recordings OBS made while this browser was connected. They stay on the PC; save one’s sound as AAC to play it here.'));
+		/* the sound of each recording, here moments after it stops, without pressing Save */
+		out.push(h('section.section.auto-aac', h('div.row',
+			h('div.grow', h('div.card-title', 'Save the sound when OBS stops'), h('div.small', 'Each recording’s sound comes to this browser as AAC as soon as it ends, ready to play.')),
+			h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(settings.autoSaveAac), 'aria-label': 'Save the sound when OBS stops',
+				onclick: () => { settings.autoSaveAac = !settings.autoSaveAac; saveSettings(); feedback.tap(); render(); } }))));
 		if (!obs.length) out.push(h('section.section', h('div.small', 'None yet. Recordings OBS makes while this browser is connected show up here.')));
 		const connected = state.link === 'connected';
 		for (const o of obs) {
@@ -2393,12 +2440,7 @@ function recordingsPage() {
 		}
 	}
 
-	/* Undo, then the small player, floating at the bottom so nothing in the list moves */
-	const dock = h('div.rec-dock',
-		undoing ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text),
-			h('button', { type: 'button', onclick: () => { const u = undoing; clearTimeout(undoTimer); undoing = null; u.undo(); render(); } }, 'Undo')) : null,
-		playingKey ? miniPlayer(playingKey) : null);
-	if (dock.childNodes.length) out.push(dock);
+	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
 	if (view.sheet) out.push(recordingSheet());
 	return out;
 }
@@ -2798,7 +2840,10 @@ function settingsPage() {
 				onchange: (e) => { settings[key] = e.target.value.trim() || defaultName(); saveSettings(); toast('OBS shows the new name from the next connection.'); render(); } });
 			return h('label.setting.with-field', base, tile, h('span.grow', label), input);
 		}
-		return h('div.setting', base, tile, h('span.grow', label), bind(h('span.value', { style: { color: `var(--${t}-ink)` } }), key));
+		/* the whole value on hover, when it's cut short */
+		const v = bind(h('span.value', { style: { color: `var(--${t}-ink)` } }), key);
+		live.push([v, null, () => { if (v.title !== v.textContent) v.title = v.textContent; }]);
+		return h('div.setting', base, tile, h('span.grow', label), v);
 	};
 	return [h('div', h('h1.title', 'Settings'), h('div.sub', 'Saved in this browser as you change them')),
 		groups.map(([title, t, rows]) => [h('div.group-label', { style: { color: `var(--${t}-ink)` } }, title), h('div.list', rows.map((r, i) => item(r, t, i === 0)))]),

@@ -26,6 +26,12 @@ object MainIntents {
     const val ACTION_EXIT = "dev.sharptalons.obsdirector.shortcut.EXIT"
     const val ACTION_DESK = "dev.sharptalons.obsdirector.open.DESK"
     var startScreen by androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** Set just before the app opens another one on purpose (share, settings, the installer), so going there doesn't close it. */
+    @Volatile var leavingOnPurpose = false
+    fun openElsewhere(context: android.content.Context, intent: android.content.Intent) {
+        leavingOnPurpose = true
+        context.startActivity(intent)
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -84,12 +90,29 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         videoWasOn = Director.video.value
         if (videoWasOn) Director.setVideo(false)
-        if (!closing && !isChangingConfigurations && !isFinishing) dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
+        if (!closing && !isChangingConfigurations && !isFinishing) {
+            val screenOn = getSystemService(android.os.PowerManager::class.java)?.isInteractive ?: true
+            when {
+                // listening, clipping, playing or saving: it carries on, with the bubble to come back
+                Director.busy() -> dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
+                // the screen went off, or the app opened another one itself: it waits as it is
+                !screenOn || MainIntents.leavingOnPurpose -> {}
+                // nothing going on and you switched away: the app closes, rather than leave a bubble
+                else -> {
+                    closing = true
+                    Director.onAppClosing()
+                    Director.disconnect()
+                    dev.sharptalons.obsdirector.service.MonitorService.stop(this)
+                    finishAndRemoveTask()
+                }
+            }
+        }
         super.onStop()
     }
 
     override fun onStart() {
         super.onStart()
+        MainIntents.leavingOnPurpose = false
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
         if (videoWasOn) {
             videoWasOn = false

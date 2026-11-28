@@ -57,6 +57,13 @@ public:
 	void recordingStopped();
 	void recordingPaused(bool paused);
 	uint64_t fileTimeUs() const;
+
+	/* The last kRingPackets packets sent (30 s), so a device that lost some on the network can
+	 * ask for them again and keep its saved copy of the mix whole. Returns the packets with
+	 * sequence numbers from..from+count-1 that are still held, each a whole packet, in order. */
+	static constexpr size_t kPacketBytes = 24 + size_t(kFramesPerPacket) * kChannels * 2;
+	static constexpr size_t kRingPackets = 6000;
+	std::vector<uint8_t> resend(uint32_t from, uint32_t count);
 	bool recording() const { return recActive.load(); }
 	bool paused() const { return recPaused.load(); }
 
@@ -83,6 +90,11 @@ private:
 
 	std::vector<int16_t> pending;
 	uint32_t seq = 0;
+
+	std::mutex ringMutex;
+	std::vector<uint8_t> ring;     // kRingPackets slots of kPacketBytes
+	std::vector<uint32_t> ringSeq; // the sequence number in each slot
+	std::vector<bool> ringFull;    // whether the slot holds a packet yet
 	intptr_t sock = -1;
 
 	std::atomic<bool> recActive{false};

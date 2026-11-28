@@ -55,6 +55,26 @@ UdpAudio::UdpAudio()
 #endif
 	sock = (intptr_t)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	pending.reserve(kFramesPerPacket * kChannels * 8);
+	ring.resize(kRingPackets * kPacketBytes);
+	ringSeq.resize(kRingPackets);
+	ringFull.resize(kRingPackets, false);
+}
+
+std::vector<uint8_t> UdpAudio::resend(uint32_t from, uint32_t count)
+{
+	std::vector<uint8_t> out;
+	count = std::min<uint32_t>(count, 400);
+	std::lock_guard<std::mutex> lock(ringMutex);
+	out.reserve(size_t(count) * kPacketBytes);
+	for (uint32_t i = 0; i < count; i++) {
+		const uint32_t s = from + i;
+		const size_t slot = s % kRingPackets;
+		if (!ringFull[slot] || ringSeq[slot] != s)
+			continue;
+		const uint8_t *p = ring.data() + slot * kPacketBytes;
+		out.insert(out.end(), p, p + kPacketBytes);
+	}
+	return out;
 }
 
 UdpAudio::~UdpAudio()
@@ -209,9 +229,10 @@ void UdpAudio::onAudio(const int16_t *pcm, uint32_t frames)
 
 void UdpAudio::sendPacket(const int16_t *pcm)
 {
-	uint8_t buf[24 + kFramesPerPacket * kChannels * 2];
+	uint8_t buf[kPacketBytes];
+	const uint32_t thisSeq = seq++;
 	memcpy(buf, "ODA1", 4);
-	put32(buf + 4, seq++);
+	put32(buf + 4, thisSeq);
 	put64(buf + 8, fileTimeUs());
 	put32(buf + 16, kSampleRate);
 	put16(buf + 20, kFramesPerPacket);
@@ -220,6 +241,15 @@ void UdpAudio::sendPacket(const int16_t *pcm)
 	uint8_t *out = buf + 24;
 	for (size_t i = 0; i < size_t(kFramesPerPacket) * kChannels; i++)
 		put16(out + i * 2, uint16_t(pcm[i]));
+
+	{
+		/* kept 30 s, for a device that lost it on the way to ask again */
+		std::lock_guard<std::mutex> lock(ringMutex);
+		const size_t slot = thisSeq % kRingPackets;
+		memcpy(ring.data() + slot * kPacketBytes, buf, kPacketBytes);
+		ringSeq[slot] = thisSeq;
+		ringFull[slot] = true;
+	}
 
 	if (tapOn) {
 		std::lock_guard<std::mutex> lock(tapMutex);

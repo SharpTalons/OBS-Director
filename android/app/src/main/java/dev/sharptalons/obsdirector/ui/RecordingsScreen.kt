@@ -194,7 +194,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
 
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (playingKey != null || undo != null) 132.dp else 24.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (undo != null) 80.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             top?.let { t -> item { t() } }
             item(key = "title") { ScreenTitle("Recordings", "Clips are kept on this phone; OBS recordings on the PC") }
@@ -237,6 +237,21 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     Text("The recordings OBS made while this phone was connected. They stay on the PC; save one's sound as AAC to play it here.",
                         style = Type.small.copy(fontSize = 13.sp))
                 }
+                item(key = "obs-auto") {
+                    // the sound of each recording, on this phone moments after it stops, without tapping Save
+                    val settings by Prefs.settings.collectAsState()
+                    Section(padding = 14.dp, gap = 4.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Save the sound when OBS stops", style = Type.body.copy(fontWeight = FontWeight.Medium))
+                                Text("Each recording's sound comes to this phone as AAC as soon as it ends, ready to play.", style = Type.small.copy(fontSize = 13.sp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            DSwitch(settings.autoSaveAac, { on -> Prefs.update { it.copy(autoSaveAac = on) } },
+                                modifier = Modifier.semantics { contentDescription = "Save the sound when OBS stops" })
+                        }
+                    }
+                }
                 if (obs.isEmpty()) item(key = "obs-empty") {
                     Section { Text("None yet. Recordings OBS makes while this phone is connected show up here.", style = Type.body.copy(color = T.muted)) }
                 }
@@ -250,7 +265,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
             }
         }
 
-        // Undo, then the small player, floating above the tabs so nothing in the list moves
+        // Undo, floating above the tabs so nothing in the list moves (the player sits in the app's
+        // frame, under every screen, so it stays while you switch tabs)
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             undo?.let { (text, action) ->
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(T.text)
@@ -262,7 +278,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                             .padding(horizontal = 14.dp).wrapContentHeight())
                 }
             }
-            if (playingKey != null && playingKey.contains(':')) MiniPlayer(all, playback)
         }
     }
 
@@ -400,9 +415,20 @@ private fun playTime(ms: Long): String {
     return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60)
 }
 
-/** The player above the tabs while a clip or an AAC file plays: which, pause, stop, and a bar to move through it. */
+/**
+ * The player above the tabs while a clip or an AAC file plays: which, pause, stop, and a bar to
+ * move through it. It belongs to the app's frame, so it stays on every tab until the sound ends.
+ */
 @Composable
-private fun MiniPlayer(all: List<Recording>, p: ClipPlayer.State) {
+fun MiniPlayer() {
+    val p by ClipPlayer.playback.collectAsState()
+    if (!p.playing || !p.key.contains(':')) return
+    val all by ClipStore.recordings.collectAsState()
+    Box(Modifier.padding(bottom = 6.dp)) { MiniPlayerBar(all, p) }
+}
+
+@Composable
+private fun MiniPlayerBar(all: List<Recording>, p: ClipPlayer.State) {
     val title = if (p.key.startsWith("aac:")) p.key.removePrefix("aac:").substringBeforeLast('.') + ".m4a" else {
         val r = all.firstOrNull { p.key.startsWith(it.file + ":") }
         val c = r?.clips?.firstOrNull { clipKey(r, it) == p.key }
@@ -781,7 +807,7 @@ private fun ObsSheet(o: ObsRecording, all: List<Recording>, onDismiss: () -> Uni
                         if (i > 0) HorizontalDivider(color = T.rule)
                         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).heightIn(min = 60.dp).clickable(role = Role.Button, onClickLabel = "Share") {
-                                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, Exporter.export(view, f.id)), "Share clips"))
                                 onDismiss()
                             }.padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

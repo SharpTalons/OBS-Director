@@ -14,6 +14,8 @@ class DirectorApp : Application() {
         ClipStore.init(this)
         Notifier.createChannels(this)
         Director.init(this)
+        // a copy of every clip and saved recording sound in Music › OBS Director, for other apps
+        dev.sharptalons.obsdirector.core.Library.init(this)
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)

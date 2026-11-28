@@ -96,7 +96,7 @@ internal fun shareAac(context: Context, file: String) {
     val f = Director.aacFile(file)
     if (!f.exists()) return
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", f)
-    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
+    dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share the AAC file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
@@ -109,6 +109,6 @@ internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out) }
     if (!ok) { Director.toast("Couldn't cut the clip's audio."); return }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", out)
-    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
+    dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share clip audio").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

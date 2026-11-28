@@ -80,6 +80,8 @@ data class Recording(
     val obs: List<ObsSpan> = emptyList(),
     /** the session's saved audio, in pieces */
     val segments: List<AudioSeg> = emptyList(),
+    /** where the saved audio has holes (lost packets never got back), in session time; [gaps] is the pre-0.9.0 file-time list */
+    val sessionGaps: List<Gap> = emptyList(),
 ) {
     /** The OBS recordings this entry covers, in its own timeline. */
     fun obsSpans(): List<ObsSpan> = if (session) obs else listOf(ObsSpan(file, 0, Long.MAX_VALUE / 4, 0))

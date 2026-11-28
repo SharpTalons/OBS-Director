@@ -21,6 +21,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QObject>
 #include <QPointer>
 #include <QStringList>
+
+#include "recording-catalog.hpp"
 #include <QTimer>
 
 #include <memory>
@@ -72,6 +74,10 @@ public:
 	QString advertisedAddress() const;
 	QString primaryAddress() const;
 	QString pcName() const;
+	/* Tools, OBS Director: how long AAC copies are kept (days, 0 = for ever) and the space they take */
+	int keepAacDays() const { return catalog.keepDays; }
+	void setKeepAacDays(int days);
+	qint64 aacCopiesBytes() const { return catalog.copiesBytes(); }
 	/* where to open the browser version, e.g. http://192.168.1.24:4470 */
 	QString webAddress() const;
 
@@ -180,27 +186,36 @@ private:
 	os_cpu_usage_info_t *cpu = nullptr;
 	double cpuUsage = 0;
 	QString lastFile;
-	/* recordings OBS made while the plugin ran: file name -> full path. clips.write may only
-	 * write next to one of these. */
-	QHash<QString, QString> recordedFiles;
-	QStringList recordedOrder; // recordedFiles' names, oldest first
-	void rememberRecording(const QString &path);
+	/* Every recording OBS made while the plugin ran, and the AAC copy of its sound made when it
+	 * stopped (catalog.json, kept across restarts). clips.write may only write next to one of these. */
+	RecordingCatalog catalog;
+	CatalogEntry &rememberRecording(const QString &path);
 	void loadRecordings();
 	void saveRecordings();
+	/* the recording that is running: when it started and its tracks, for its catalog entry */
+	qint64 recStartedAt = 0;
+	int recTracks = 1;
+	static int recordingTracks();
 	/* The full path of a recording OBS made, by its file name: one this plugin saw made (kept
 	 * across OBS restarts), or one in OBS's recording folder. Empty if neither. */
 	QString recordingPath(const QString &file);
 	/* the name OBS would give a recording started now, without its extension */
 	QString nextRecordingName() const;
 
-	/* Save as AAC: OBS's FFmpeg takes a finished recording's sound out into <name>.m4a next to
-	 * it, then the phone or browser fetches it from GET /aac/<token> on the web port. */
+	/* The AAC copy: when a recording stops, OBS's FFmpeg takes its sound (the track the phones
+	 * hear) out into <name>.m4a next to it, one at a time, never while OBS records; a phone or
+	 * browser fetches it from GET /aac/<token> on the web port, resuming with Range. */
 	AacExport *aac = nullptr;
-	QHash<QString, QString> aacTokens; /* token -> the .m4a's full path */
-	QHash<QString, QString> aacByFile; /* recording file name -> token */
-	QString aacToken(const QString &file, const QString &path);
-	QJsonObject aacReady(const QString &file, const QString &path);
-	void serveAac(QTcpSocket *sock, const QByteArray &token);
+	QStringList aacQueue;
+	void queueAac(const QString &file, bool first = false);
+	void pumpAac();
+	void onAacFinished(const QString &file, bool ok, const QString &error, const QString &sha256, qint64 bytes,
+			   int ordinal);
+	QJsonObject aacReady(CatalogEntry &e);
+	void serveAac(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers);
+	/* copies past Tools, OBS Director's keep-for are deleted (never one a phone still waits for) */
+	QTimer retentionTimer;
+	void applyRetention();
 
 	/* the desk chat: everyone connected sees every message (kept for this OBS session) */
 	struct ChatMessage {

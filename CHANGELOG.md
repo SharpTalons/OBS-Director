@@ -5,6 +5,25 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+### Recordings sync to the phone, whatever happens
+- **The PC makes an AAC copy of every recording as soon as it stops**, and keeps it, so you can sync it straight away or later. It takes the sound from OBS's track 1, the mix you hear on the phone. If track 1 isn't recorded, it takes the best track it has and says so.
+- **Sync when it stops**: a switch on Monitor's recording row while OBS records, with the default in Settings, Recording and stream (off unless you turn it on; 0.9.3's "Save the sound when OBS stops" carries over). The copy comes to the phone as soon as OBS stops.
+- **Sync to this phone** in Recordings, OBS recordings replaces Save as AAC, for any recording after it stops. Each one says where it is: "Syncing 43%", "Waiting for the PC", "Paused while you listen", "Will sync when the PC is back", "No longer on the PC", or "Synced, 72 MB, clean copy from OBS".
+- **Nothing starts again from zero.** If the Wi-Fi drops, the app closes, OBS closes or the phone switches off, the sync picks up from where it stopped, even the next day. A copy is used only once its size and fingerprint (SHA-256) match the PC's.
+- **It never gets in the way of listening.** It waits while you listen during an OBS recording, keeps to 8 Mb/s otherwise, and pauses for 10 s after any dropout in the live mix.
+
+### On the PC
+- **Keep AAC copies for** 7 days, 30 days or Forever, in Tools, OBS Director, with the space they use. A copy a phone marked is never deleted before that phone has it, and the recording itself is never touched.
+- The plugin's list of recordings (now `catalog.json`) carries over from 0.9.3 and survives OBS restarting, with each copy's token, so a phone can fetch it any time.
+
+### Groundwork for clip repair
+- The phone now notes, in each session, exactly where its saved sound has holes (lost packets it couldn't get back), so the next version can replace choppy clips with the clean copy from OBS.
+
+### Compatibility
+- Install the app and the plugin from the same release. With an older plugin the app falls back to Save as AAC; the browser version keeps Save as AAC for now.
+
 ## [0.9.3] - 2026-11-28
 
 ### Clips stay whole on a poor Wi-Fi
@@ -437,7 +456,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.0...v0.9.1

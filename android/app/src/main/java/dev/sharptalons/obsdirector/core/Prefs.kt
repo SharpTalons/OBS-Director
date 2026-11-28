@@ -30,8 +30,8 @@ data class Settings(
     val chapters: Boolean = true,
     val sidecar: Boolean = true,
     val exportFormat: String = "Resolve EDL",
-    /** Save each OBS recording's sound to this phone as AAC as soon as it stops. */
-    val autoSaveAac: Boolean = false,
+    /** Mark each OBS recording "Sync when it stops" as it starts, so its AAC copy comes here (D4). */
+    val syncDefault: Boolean = false,
     /** Keep a copy of every clip and saved recording sound in Music › OBS Director, for other apps. */
     val libraryCopy: Boolean = true,
     // alerts
@@ -99,7 +99,8 @@ object Prefs {
             silenceSeconds = sp.getInt("silenceSeconds", d.silenceSeconds),
             alertClipping = sp.getBoolean("alertClipping", d.alertClipping),
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
-            autoSaveAac = sp.getBoolean("autoSaveAac", d.autoSaveAac),
+            // 0.9.3's "Save the sound when OBS stops" carries over
+            syncDefault = sp.getBoolean("syncDefault", sp.getBoolean("autoSaveAac", d.syncDefault)),
             libraryCopy = sp.getBoolean("libraryCopy", d.libraryCopy),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
@@ -142,7 +143,7 @@ object Prefs {
             putInt("silenceSeconds", s.silenceSeconds)
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)
-            putBoolean("autoSaveAac", s.autoSaveAac)
+            putBoolean("syncDefault", s.syncDefault)
             putBoolean("libraryCopy", s.libraryCopy)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)

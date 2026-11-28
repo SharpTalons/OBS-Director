@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.material.icons.outlined.Sync
+
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -170,6 +172,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
     val jobs by Director.aacJobs.collectAsState()
+    val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
+    val syncPaused by dev.sharptalons.obsdirector.core.SyncManager.paused.collectAsState()
     val playback by ClipPlayer.playback.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -243,12 +247,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     Section(padding = 14.dp, gap = 4.dp) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Save the sound when OBS stops", style = Type.body.copy(fontWeight = FontWeight.Medium))
-                                Text("Each recording's sound comes to this phone as AAC as soon as it ends, ready to play.", style = Type.small.copy(fontSize = 13.sp))
+                                Text("Sync each recording when it stops", style = Type.body.copy(fontWeight = FontWeight.Medium))
+                                Text("The PC makes an AAC copy of every recording. With this on, it comes to this phone as soon as OBS stops, ready to play.", style = Type.small.copy(fontSize = 13.sp))
                             }
                             Spacer(Modifier.width(12.dp))
-                            DSwitch(settings.autoSaveAac, { on -> Prefs.update { it.copy(autoSaveAac = on) } },
-                                modifier = Modifier.semantics { contentDescription = "Save the sound when OBS stops" })
+                            DSwitch(settings.syncDefault, { on -> Prefs.update { it.copy(syncDefault = on) } },
+                                modifier = Modifier.semantics { contentDescription = "Sync each recording when it stops" })
                         }
                     }
                 }
@@ -258,7 +262,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 items(obs, key = { "obs-" + it.file }) { o ->
                     ObsRecordingCard(o, clips = clips.count { it.third == o.file }, job = jobs[o.file], connected = connected,
                         hasAac = Director.aacFile(o.file).exists(), playing = playingKey == "aac:${o.file}",
-                        onSave = { Director.saveAac(o.file) }, onCancel = { Director.cancelAac(o.file) },
+                        sync = syncs[o.file], paused = syncPaused,
+                        onSave = { dev.sharptalons.obsdirector.core.SyncManager.want(o.file, true) },
+                        onCancel = { if (jobs[o.file] != null) Director.cancelAac(o.file) else dev.sharptalons.obsdirector.core.SyncManager.want(o.file, false) },
                         onPlay = { if (playingKey == "aac:${o.file}") ClipPlayer.stop() else playAac(o.file) },
                         onMore = { sheetObs = o.file })
                 }
@@ -344,7 +350,9 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, tag: Pair<String, T
  */
 @Composable
 private fun ObsRecordingCard(o: ObsRecording, clips: Int, job: Director.AacJob?, connected: Boolean, hasAac: Boolean, playing: Boolean,
+                             sync: dev.sharptalons.obsdirector.core.ObsRecordingSync?, paused: String?,
                              onSave: () -> Unit, onCancel: () -> Unit, onPlay: () -> Unit, onMore: () -> Unit) {
+    val st = sync?.state ?: "none"
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)
         .then(if (o.live) Modifier.border(1.dp, Tints.rec.bg, RoundedCornerShape(18.dp)) else Modifier)
         .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -388,6 +396,42 @@ private fun ObsRecordingCard(o: ObsRecording, clips: Int, job: Director.AacJob?,
                                 .padding(horizontal = 12.dp).wrapContentHeight())
                     }
                 }
+                // syncing from the PC's catalog (0.10.0 on): how far, or why it is waiting
+                st == "fetching" || st == "verifying" || ((st == "wanted" || st == "waiting_pc") && !o.live) -> {
+                    val pct = if (sync!!.bytesTotal > 0) (sync.bytesDone * 100 / sync.bytesTotal).toInt() else 0
+                    val line = when {
+                        st == "verifying" -> "Checking the copy…"
+                        st == "waiting_pc" || sync.token.isEmpty() -> "Waiting for the PC"
+                        !connected -> "Will sync when the PC is back"
+                        paused == "listening" -> "Paused while you listen"
+                        paused == "dropout" -> "Paused: the live sound needs the Wi-Fi"
+                        else -> "Syncing $pct%"
+                    }
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken).padding(start = 12.dp, top = 10.dp, bottom = 4.dp, end = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(line, style = Type.body.copy(fontSize = 14.sp), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+                            if (sync.bytesTotal > 0) Text(mb(sync.bytesTotal), style = Type.mono.copy(fontSize = 13.sp, color = T.text2), modifier = Modifier.padding(end = 8.dp))
+                        }
+                        Box(Modifier.padding(end = 8.dp).fillMaxWidth().height(8.dp).clip(CircleShape).background(T.raised)
+                            .semantics { contentDescription = "Syncing, $pct percent" }) {
+                            Box(Modifier.fillMaxWidth(pct / 100f).height(8.dp).clip(CircleShape).background(T.accent))
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Carries on from where it stopped if anything interrupts it", style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.weight(1f))
+                            Text("Stop", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
+                                modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onCancel)
+                                    .padding(horizontal = 12.dp).wrapContentHeight())
+                        }
+                    }
+                }
+                (st == "failed" || st == "gone_on_pc") && !hasAac -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (st == "gone_on_pc") "No longer on the PC" else "The sync didn't finish", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium))
+                    Text(if (st == "gone_on_pc") "The PC deleted its AAC copy before it reached this phone. The recording itself is still on the PC."
+                        else when (sync?.error) { "verify_failed" -> "The copy that came didn't match the PC's. Try again."; "pc_failed" -> "The PC couldn't make the AAC copy."; else -> "Try again when you're connected." },
+                        style = Type.small.copy(fontSize = 12.sp))
+                    OutlineButton("Try again", Icons.Outlined.Sync, Modifier.fillMaxWidth(), enabled = connected, onClick = onSave)
+                }
                 hasAac -> Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (playing) Tints.blue.bg else T.sunken).padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.size(48.dp).clip(CircleShape).background(if (playing) T.accent else T.raised).clickable(role = Role.Button, onClick = onPlay)
@@ -395,14 +439,17 @@ private fun ObsRecordingCard(o: ObsRecording, clips: Int, job: Director.AacJob?,
                         Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, tint = if (playing) T.ground else T.text)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("AAC on this phone", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium))
-                        Text(mb(Director.aacFile(o.file).length()) + " · share or delete from ⋯", style = Type.small.copy(fontSize = 12.sp))
+                        Text(if (st == "synced") "Synced, ${mb(Director.aacFile(o.file).length())}" + if (sync?.trackMatchesLive == true) ", clean copy from OBS" else ""
+                            else "AAC on this phone", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium))
+                        Text(if (st == "synced" && sync?.trackMatchesLive == false && (sync.track) > 0) "From OBS track ${sync.track}, not the mix you hear · share or delete from ⋯"
+                            else mb(Director.aacFile(o.file).length()) + " · share or delete from ⋯", style = Type.small.copy(fontSize = 12.sp))
                     }
                 }
-                o.live -> Text("Save it as AAC once OBS stops recording.", style = Type.small.copy(fontSize = 13.sp))
+                o.live -> Text(if (st != "none") "Syncs to this phone as soon as OBS stops." else "Turn on Sync when it stops on Monitor to have its sound here when it ends.",
+                    style = Type.small.copy(fontSize = 13.sp))
                 else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    PrimaryButton("Save as AAC on this phone", Icons.Outlined.FileDownload, Modifier.fillMaxWidth(), enabled = connected, onClick = onSave)
-                    Text(if (connected) "The PC takes its sound out as AAC (.m4a) and sends it over Wi-Fi." else "Connect to the PC to save it.", style = Type.small.copy(fontSize = 12.sp))
+                    PrimaryButton("Sync to this phone", Icons.Outlined.Sync, Modifier.fillMaxWidth(), enabled = connected, onClick = onSave)
+                    Text(if (connected) "The PC keeps an AAC copy (.m4a) of its sound and sends it over Wi-Fi." else "Connect to the PC to sync it.", style = Type.small.copy(fontSize = 12.sp))
                 }
             }
         }

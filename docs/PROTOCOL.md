@@ -87,7 +87,10 @@ The status carries the recording's file name only, never its full path.
 | `video.stop` | | Closes this device's video channel |
 | `chapter.add` | `name` | Adds a chapter marker at the current position (OBS 30.2+, Hybrid MP4 only); `ok:false, error:"chapters_unsupported"` otherwise |
 | `clips.write` | `file`, `edl`, `csv` | Saves the clip list next to the recording as `<name>.edl` and `<name>.csv`. `file` is the recording's file name only, and must be a recording the plugin saw OBS make (it keeps the newest 500 in `recordings.json` in its config folder, so they survive OBS restarting) or a video file of that name in OBS's recording folder (`error:"unknown_recording"` otherwise). At most 1 MB each. Result has `files` (the names written) and `pc`. Added in 0.5.0; older plugins answer `unknown_command` |
-| `recording.aac` | `file` | Saves the sound of a finished recording as AAC, as `<name>.m4a` next to it: OBS's AAC track is copied as it is; other sound is encoded at 192 kb/s. `file` as for `clips.write`. Result has `state`: `"converting"` (then `aac.progress` and `aac.ready` or `aac.failed` follow) or `"ready"` with the fields of `aac.ready`. Errors: `still_recording`, `unknown_recording`, `recording_missing`, `busy` (another one is being made), `aac_unavailable` (OBS's FFmpeg isn't the version the plugin was built for). Added in 0.9.0 |
+| `recording.aac` | `file` | Saves the sound of a finished recording as AAC, as `<name>.m4a` next to it: OBS's AAC track is copied as it is; other sound is encoded at 192 kb/s. `file` as for `clips.write`. Result has `state`: `"converting"` (then `aac.progress` and `aac.ready` or `aac.failed` follow) or `"ready"` with the fields of `aac.ready`. Errors: `still_recording`, `unknown_recording`, `recording_missing`, `busy` (another one is being made), `aac_unavailable` (OBS's FFmpeg isn't the version the plugin was built for). Added in 0.9.0. From 0.10.0 the plugin makes the copy itself when a recording stops, so this usually answers `"ready"` at once; a request queues it first if it isn't made yet |
+| `recordings.list` | `since` (ms, optional) | Result has `recordings`, the plugin's catalog (newest 500, kept across OBS restarts), each with `file`, `startedAt`, `durationMs`, `aac` (`state`: `none`, `making`, `ready`, `failed` or `deleted`; `bytes`, `sha256`, `track`, `trackMatchesLive`, `madeAt`, `keepUntil` (0 = for ever), `token` when ready, `error`; never a path), `syncWanted` (this device marked it) and `synced` (this device confirmed a verified copy); and `port`, the web port. With `since`, only entries changed or started after it. Added in 0.10.0 |
+| `recording.sync.want` | `file`, `want` (bool) | Marks or unmarks the recording "Sync when it stops" for this device; allowed while it is still recording. Marking a finished recording with no copy yet queues one. Result is its catalog entry, as in `recordings.list`. A copy a device marked is never deleted before that device confirms it. Added in 0.10.0 |
+| `recording.sync.done` | `file`, `sha256` | Confirms this device has a verified copy. Error `sha256_mismatch` if it isn't the catalog's. Added in 0.10.0 |
 | `recording.aac.cancel` | `file` | Stops making it; `aac.failed` follows with `error:"cancelled"` |
 | `desk.send` | `id`, `text` | Posts a message in the desk chat (up to 1000 characters, line breaks kept). `id` is the app's own message ID (letters, digits, dashes, up to 64); sending the same `id` again doesn't post twice. Result has `id` and `at` |
 | `desk.history` | | Result has `messages`: the chat so far in this OBS session (up to 500), each as in `desk.message` |
@@ -113,8 +116,8 @@ A ping keeps the line warm: `{"type":"ping","t":…}` gets `{"type":"pong","t":�
 | `stream.started`, `stream.stopped` | |
 | `scene.changed` | `scene` |
 | `aac.progress` | `file`, `percent` (0–100) while a recording's sound is being saved as AAC |
-| `aac.ready` | `file`, `token`, `port` (the web port), `bytes`, `name` (`<name>.m4a`). Fetch it with `GET /aac/<token>` on that port |
-| `aac.failed` | `file`, `error` (`cancelled`, `no_audio`, `open_failed`, `write_failed`, …) |
+| `aac.ready` | `file`, `token`, `port` (the web port), `bytes`, `name` (`<name>.m4a`). Fetch it with `GET /aac/<token>` on that port. From 0.10.0 also `sha256`, `track` (the OBS track, 1-6, the sound came from), `trackMatchesLive` (it is track 1, the mix the phones hear) and `durationMs`, and sent to every device when the plugin makes a copy as a recording stops |
+| `aac.failed` | `file`, `error` (`cancelled`, `no_audio`, `open_failed`, `write_failed`, `recording_missing`, `aac_unavailable`, …) |
 | `desk.message` | A new chat message, to everyone connected: `id`, `from` (the sender's name, or "Desk"), `text`, `at` (ms), `desk` (written in OBS), `mine` (sent by this device), `seen` (read at the desk) |
 | `desk.seen` | `ids`: messages the desk has now read (the dock was showing with OBS in front). The sender's ticks turn blue |
 
@@ -151,6 +154,12 @@ The app sends the token from `video.start` and a newline. The plugin then sends 
 
 The stream is 640×360, x264 baseline with no B-frames, 1.2 Mb/s, one keyframe a second, at about 24 fps (the canvas frame rate divided down). The encoder runs only while at least one device has the video channel open. A slow device has non-key frames dropped rather than building up delay.
 
+## Synced recording copies (added in 0.10.0)
+
+When OBS stops a recording, the plugin makes an AAC copy of its sound next to it, one at a time and never while OBS records. It takes the audio stream that carries track 1, the mix the phones hear (OBS writes a recording's tracks in ascending order, read from its output settings when the recording starts); if track 1 isn't recorded it takes the best stream and says `trackMatchesLive: false`. It keeps `catalog.json` in its config folder (written whole or not at all) with each recording, its copy's size, SHA-256 and token, and which devices want it and have it. Copies are deleted after the time set in Tools, OBS Director (7 days, 30 days or Forever), checked at start and hourly, but never one a device marked and hasn't confirmed, and never the recording itself.
+
+The app marks a recording with `recording.sync.want` (from Settings' default when it starts, or the switch on Monitor's recording row, or Sync to this phone afterwards). It fetches the copy on `aac.ready` or when `recordings.list` shows it ready, into `<name>.m4a.part`, resuming with `Range` and `If-Range`, checks its size and SHA-256 against the catalog, and then sends `recording.sync.done`. It waits while you listen during an OBS recording, keeps to 8 Mb/s otherwise, and stops for 10 s after a dropout in the live mix. A plugin before 0.10.0 answers `unknown_command`, and the app falls back to `recording.aac` as before.
+
 ## The browser version (TCP 4470)
 
 Added in 0.6.0. The plugin serves a small web app from its own resources (`src/web/`) and speaks the same protocol to it over a WebSocket, so a browser on any computer on the network can do what the phone app does.
@@ -162,7 +171,7 @@ Added in 0.6.0. The plugin serves a small web app from its own resources (`src/w
 | `/` | The page |
 | `/app.js`, `/app.css`, `/icon.svg` | Its script, styles and icon |
 | `/ws` | The WebSocket (below) |
-| `/aac/<token>` | A recording's sound saved by `recording.aac` (`audio/mp4`, with `Content-Length`, sent in pieces). The token comes only to paired devices, in `aac.ready` |
+| `/aac/<token>` | A recording's AAC copy (`audio/mp4`, with `Content-Length`, sent in pieces). The token comes only to paired devices, in `aac.ready` and `recordings.list`, and is kept across OBS restarts. From 0.10.0 it can be resumed: `Range: bytes=N-` gets `206 Partial Content` with `Content-Range` (a start past the end gets `416`); every reply has `Accept-Ranges: bytes` and `ETag: "<sha256>"`, and with `If-Range: "<sha256>"` a copy that was made again since is sent whole (`200`), so it isn't added to an old half |
 
 - **Methods:** only GET; anything else gets 405.
 - **Request size:** at most 8 KB, which must arrive within 10 s.

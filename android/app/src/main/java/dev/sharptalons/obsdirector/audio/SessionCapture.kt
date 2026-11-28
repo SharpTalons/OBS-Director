@@ -41,6 +41,8 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     private var open: ObsSpan? = null
 
     private val segments = ArrayList<AudioSeg>()
+    /** lost packets that couldn't be got back, in session time */
+    private val gapLog = GapLog()
     private var recorder: SessionRecorder? = null
     private var recorderStart = 0L
     private var recorderName = ""
@@ -67,6 +69,8 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
                 open = null
             }
         }
+
+        if (gap) synchronized(lock) { gapLog.add(t, PACKET_MS) }
 
         // loudness, one value per 100 ms
         var i = 0
@@ -123,6 +127,7 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     fun envelope(): List<Float> = synchronized(lock) { ArrayList(envelope) }
     fun spans(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open) }
     fun segments(): List<AudioSeg> = synchronized(lock) { ArrayList(segments) }
+    fun sessionGaps(): List<dev.sharptalons.obsdirector.core.Gap> = synchronized(lock) { gapLog.snapshot() }
 
     /** Ends the session: the last piece is finished and the last OBS stretch closed. Blocks briefly. */
     fun finish() {

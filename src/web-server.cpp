@@ -210,23 +210,57 @@ void DirectorServer::onHttpReadyRead(QTcpSocket *sock)
 		return upgradeToWebSocket(sock, headers.value("sec-websocket-key"), rest);
 	}
 	if (path.startsWith("/aac/"))
-		return serveAac(sock, path.mid(5));
+		return serveAac(sock, path.mid(5), headers);
 	serveFile(sock, path, host);
 }
 
-void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token)
+void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers)
 {
-	/* A recording's sound made by Save as AAC, for whoever has its token (given only to paired devices).
-	 * Sent in pieces as the connection takes them, so a long recording isn't read into memory. */
-	const QString path = aacTokens.value(QString::fromLatin1(token));
+	/* A recording's sound as AAC, for whoever has its token (given only to paired devices). Sent
+	 * in pieces as the connection takes them, so a long recording isn't read into memory. A
+	 * broken download carries on from where it stopped (Range: bytes=N-), and If-Range with the
+	 * file's ETag (its SHA-256) makes sure a copy made again isn't added to an old half. */
+	const QString name = QString::fromLatin1(token);
+	const QString path = catalog.aacPathForToken(name);
+	QString sha;
+	for (CatalogEntry *e : catalog.all())
+		if (e->aac.token == name)
+			sha = e->aac.sha256;
 	auto *file = new QFile(path, sock);
 	if (path.isEmpty() || !file->open(QIODevice::ReadOnly))
 		return respond(sock, 404, "text/plain", "Not found\n");
-	QByteArray head =
-		"HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: " + QByteArray::number(file->size()) +
-		"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
-		"Content-Disposition: attachment; filename=\"" +
-		QFileInfo(path).fileName().toUtf8().replace('"', '_') + "\"\r\nConnection: close\r\n\r\n";
+	const qint64 size = file->size();
+	const QByteArray etag = "\"" + sha.toLatin1() + "\"";
+	qint64 from = 0;
+	const QByteArray range = headers.value("range");
+	const QByteArray ifRange = headers.value("if-range");
+	if (range.startsWith("bytes=") && (ifRange.isEmpty() || ifRange == etag)) {
+		const QByteArray spec = range.mid(6);
+		const int dash = spec.indexOf('-');
+		bool ok = false;
+		const qint64 n = dash > 0 ? spec.left(dash).toLongLong(&ok) : -1;
+		if (ok && n >= 0) {
+			if (n >= size) {
+				sock->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" +
+					    QByteArray::number(size) +
+					    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+				sock->disconnectFromHost();
+				return;
+			}
+			from = n;
+		}
+	}
+	if (from > 0)
+		file->seek(from);
+	QByteArray head = (from > 0 ? QByteArray("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes ") +
+					      QByteArray::number(from) + "-" + QByteArray::number(size - 1) + "/" +
+					      QByteArray::number(size) + "\r\n"
+				    : QByteArray("HTTP/1.1 200 OK\r\n")) +
+			  "Content-Type: audio/mp4\r\nContent-Length: " + QByteArray::number(size - from) +
+			  "\r\nAccept-Ranges: bytes\r\n" + (sha.isEmpty() ? QByteArray() : "ETag: " + etag + "\r\n") +
+			  "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+			  "Content-Disposition: attachment; filename=\"" +
+			  QFileInfo(path).fileName().toUtf8().replace('"', '_') + "\"\r\nConnection: close\r\n\r\n";
 	sock->write(head);
 	auto pump = [sock, file]() {
 		while (sock->bytesToWrite() < 1024 * 1024 && !file->atEnd()) {

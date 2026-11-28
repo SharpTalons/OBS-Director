@@ -16,6 +16,8 @@ class DirectorApp : Application() {
         Director.init(this)
         // a copy of every clip and saved recording sound in Music › OBS Director, for other apps
         dev.sharptalons.obsdirector.core.Library.init(this)
+        // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped
+        dev.sharptalons.obsdirector.core.SyncManager.init(this)
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)

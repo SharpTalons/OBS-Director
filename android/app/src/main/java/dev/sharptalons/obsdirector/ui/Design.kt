@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -316,20 +317,17 @@ fun SettingItem(icon: ImageVector, tint: Tint, label: String, divider: Boolean, 
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             TintTile(icon, tint)
-            // A long value ("Automatic · Bluetooth · oraimo Necklace Lite") goes under the name
-            // instead of squeezing it into a column of single letters.
-            val below = value != null && value.length > 18
-            Column(Modifier.weight(1f)) {
-                Text(label, style = Type.body.copy(fontSize = 15.sp))
-                if (below) Text(value!!, style = Type.small.copy(fontSize = 13.sp, color = tint.ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+            // The name takes the room it needs; a long value ("Automatic · Bluetooth · oraimo
+            // Necklace Lite") stays on its line and is cut short with "…" rather than wrapping.
+            Text(label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
             when {
-                checked != null -> Box(
-                    Modifier.size(52.dp, 30.dp).clip(CircleShape).background(if (checked) T.blue else T.control).padding(3.dp),
-                    contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
-                ) { Box(Modifier.size(24.dp).clip(CircleShape).background(Color.White)) }
-                value != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!below) Text(value, style = Type.body.copy(color = tint.ink), maxLines = 1)
+                checked != null -> androidx.compose.material3.Switch(checked, null,
+                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                        checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
+                        uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control))
+                value != null -> Row(Modifier.widthIn(max = 170.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(value, style = Type.body.copy(color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f, fill = false))
                     // values line up whether or not they have an arrow
                     if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = tint.ink, modifier = Modifier.size(18.dp))
                     else Spacer(Modifier.width(18.dp))

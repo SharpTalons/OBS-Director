@@ -237,6 +237,21 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     Text("The recordings OBS made while this phone was connected. They stay on the PC; save one's sound as AAC to play it here.",
                         style = Type.small.copy(fontSize = 13.sp))
                 }
+                item(key = "obs-auto") {
+                    // the sound of each recording, on this phone moments after it stops, without tapping Save
+                    val settings by Prefs.settings.collectAsState()
+                    Section(padding = 14.dp, gap = 4.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Save the sound when OBS stops", style = Type.body.copy(fontWeight = FontWeight.Medium))
+                                Text("Each recording's sound comes to this phone as AAC as soon as it ends, ready to play.", style = Type.small.copy(fontSize = 13.sp))
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            DSwitch(settings.autoSaveAac, { on -> Prefs.update { it.copy(autoSaveAac = on) } },
+                                modifier = Modifier.semantics { contentDescription = "Save the sound when OBS stops" })
+                        }
+                    }
+                }
                 if (obs.isEmpty()) item(key = "obs-empty") {
                     Section { Text("None yet. Recordings OBS makes while this phone is connected show up here.", style = Type.body.copy(color = T.muted)) }
                 }

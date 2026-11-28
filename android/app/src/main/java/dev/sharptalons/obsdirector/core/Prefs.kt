@@ -30,6 +30,8 @@ data class Settings(
     val chapters: Boolean = true,
     val sidecar: Boolean = true,
     val exportFormat: String = "Resolve EDL",
+    /** Save each OBS recording's sound to this phone as AAC as soon as it stops. */
+    val autoSaveAac: Boolean = false,
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -95,6 +97,7 @@ object Prefs {
             silenceSeconds = sp.getInt("silenceSeconds", d.silenceSeconds),
             alertClipping = sp.getBoolean("alertClipping", d.alertClipping),
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
+            autoSaveAac = sp.getBoolean("autoSaveAac", d.autoSaveAac),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs),
@@ -136,6 +139,7 @@ object Prefs {
             putInt("silenceSeconds", s.silenceSeconds)
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)
+            putBoolean("autoSaveAac", s.autoSaveAac)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

@@ -35,7 +35,28 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
         /** The least cushion kept queued for a Bluetooth output. */
         const val BT_CUSHION_MS = 160
         private const val HEADER = 24
+
+        /** One audio packet as the plugin sends it (docs/PROTOCOL.md), or null if it isn't one. */
+        class Packet(val seq: Long, val fileTimeUs: Long, val recording: Boolean, val pcm: ShortArray)
+        fun decode(buf: ByteArray, off: Int, len: Int): Packet? {
+            if (len < HEADER || buf[off] != 'O'.code.toByte() || buf[off + 1] != 'D'.code.toByte() ||
+                buf[off + 2] != 'A'.code.toByte() || buf[off + 3] != '1'.code.toByte()) return null
+            val bb = ByteBuffer.wrap(buf, off, len).order(ByteOrder.LITTLE_ENDIAN)
+            val frames = bb.getShort(off + 20).toInt() and 0xffff
+            if (buf[off + 22].toInt() != CHANNELS || frames <= 0 || HEADER + frames * CHANNELS * 2 > len) return null
+            val pcm = ShortArray(frames * CHANNELS)
+            bb.position(off + HEADER)
+            bb.asShortBuffer().get(pcm)
+            return Packet(bb.getInt(off + 4).toLong() and 0xffffffffL, bb.getLong(off + 8), buf[off + 23].toInt() and 1 != 0, pcm)
+        }
     }
+
+    /** Packets lost on the network: how many, as it happens (for the Wi-Fi line). */
+    @Volatile var onLost: ((Int) -> Unit)? = null
+    /** Asks the PC to send packets again, for the saved copy (see [PacketRepair]). */
+    @Volatile var onAsk: ((from: Long, count: Int) -> Unit)? = null
+    /** Holds the saved copy back while lost packets are asked for again; what you hear doesn't wait. */
+    val repair = PacketRepair(onPcm, ask = { from, count -> onAsk?.invoke(from, count) })
 
     private var socket: DatagramSocket? = null
     private var thread: Thread? = null
@@ -114,6 +135,7 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
         runCatching { socket?.close() }
         runCatching { thread?.join(1000) }
         thread = null
+        repair.flush() // whatever was waiting for a lost packet is saved as it is
         socket = null
         releaseTrack()
         router?.releaseCallRoute()
@@ -188,6 +210,7 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
             try {
                 s.receive(pkt)
             } catch (_: SocketTimeoutException) {
+                repair.tick()
                 continue
             } catch (_: Exception) {
                 break
@@ -207,25 +230,20 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
             bb.position(HEADER)
             bb.asShortBuffer().get(pcm)
 
-            // lost packets: fill with silence so the timeline stays true (up to 1 s)
-            if (expectedSeq >= 0 && seq > expectedSeq) {
-                val missing = (seq - expectedSeq).coerceAtMost(200)
-                val packetUs = FRAMES_PER_PACKET * 1_000_000L / RATE
-                for (i in 0 until missing) {
-                    val t = if (fileTimeUs > 0) fileTimeUs - (missing - i) * packetUs else 0
-                    onPcm(silence, t, recording, true)
-                }
-                // and keep the cushion steady while listening: a short loss plays as a short gap
-                if (missing <= 20) repeat(missing.toInt()) { play(silence) }
+            // The saved copy goes through the repair: lost packets are asked for again and put back
+            // in their place, so clips stay whole on a poor Wi-Fi. A late packet fills its own gap.
+            val lost = repair.received(seq, pcm, fileTimeUs, recording)
+            if (lost < 0) continue // late: already played as a gap
+            if (lost > 0) {
+                onLost?.invoke(lost)
+                // what you hear can't wait: a short loss plays as a short gap, keeping the cushion steady
+                if (lost <= 20) repeat(lost) { play(silence) }
                 lateCount++
-            } else if (expectedSeq >= 0 && seq < expectedSeq) {
-                continue // late, already covered
             }
             expectedSeq = seq + 1
 
             lastFileTimeUs = fileTimeUs
             lastPacketAt = SystemClock.elapsedRealtime()
-            onPcm(pcm, fileTimeUs, recording, false)
 
             // levels
             var i = 0

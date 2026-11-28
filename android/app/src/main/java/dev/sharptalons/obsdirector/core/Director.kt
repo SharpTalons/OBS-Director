@@ -380,8 +380,9 @@ object Director {
                 val mine = stopRequestedHere || by == Prefs.settings.value.deviceName
                 // a receipt for the most important tap of the evening: how long, and where it went
                 val file = d["file"]?.jsonPrimitive?.content?.ifBlank { null } ?: stoppingFile.ifBlank { statusState.value.file }
-                val length = if (stoppingLengthMs > 0) stoppingLengthMs else statusState.value.fileTimeMs
+                val length = if (stopRequestedHere && stoppingLengthMs > 0) stoppingLengthMs else statusState.value.fileTimeMs
                 lastStopState.value = StopReceipt(length, file)
+                stoppingFile = ""; stoppingLengthMs = 0
                 if (stopRequestedHere) {
                     val pcName = pcState.value?.name ?: "the PC"
                     toast("Recording stopped · ${tc(length)} · saved on $pcName")
@@ -390,6 +391,8 @@ object Director {
                 }
                 stoppingState.value = 0
                 stopRequestedHere = false
+                // its sound, saved to this phone straight away, if Recordings says so
+                if (Prefs.settings.value.autoSaveAac && file.isNotBlank()) autoSaveAac(file)
                 if (!mine && Prefs.settings.value.alertRecStop) {
                     raise(Alert("rec", true, "Recording stopped on the OBS PC.",
                         if (by.isNotEmpty()) "$by stopped it, not this device." else "It wasn't from this device.",
@@ -449,6 +452,10 @@ object Director {
                 e.router = router
                 e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
+                // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
+                e.onLost = { n -> synchronized(dropoutTimes) { repeat(minOf(n, 200)) { dropoutTimes.addLast(SystemClock.elapsedRealtime()) } } }
+                // the saved copy: lost packets are asked for again, so clips stay whole
+                e.onAsk = { from, count -> askAgain(from, count) }
                 scope.launch { e.levels.collect { levelsState.value = it } }
                 scope.launch { e.latencyMs.collect { latencyState.value = it } }
             }
@@ -456,9 +463,45 @@ object Director {
         val port = engine!!.start()
         scope.launch {
             val r = connection?.command("audio.start", mapOf("port" to JsonPrimitive(port)))
-            if (r != null && !r.ok()) toast("The PC didn't start the audio: ${r["error"]?.jsonPrimitive?.content}")
+            if (r != null && !r.ok()) toast(errorWords(r["error"]?.jsonPrimitive?.content))
+            // a plugin from 0.9.3 on can send lost packets again
+            resendSupported = r?.data()?.get("resend")?.jsonPrimitive?.content == "true"
         }
     }
+
+    /** Whether the PC can send lost packets again (plugin 0.9.3 and later). */
+    @Volatile private var resendSupported = false
+
+    /**
+     * Asks the PC for packets [from] .. [from] + [count] − 1 again and puts them back in the saved
+     * copy of the mix. The request goes over the control connection, which doesn't lose things, so
+     * a gap the Wi-Fi made is usually filled within a second; it is tried three times.
+     */
+    private fun askAgain(from: Long, count: Int) {
+        if (!resendSupported) return
+        scope.launch(Dispatchers.IO) {
+            repeat(3) {
+                val r = connection?.command("audio.resend", mapOf("from" to JsonPrimitive(from), "count" to JsonPrimitive(count))) ?: return@launch
+                if (r.ok()) {
+                    val b64 = r.data()?.get("packets")?.jsonPrimitive?.content ?: return@launch
+                    val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                    val repair = engine?.repair ?: return@launch
+                    var off = 0
+                    while (off < bytes.size) {
+                        val len = minOf(PACKET_BYTES, bytes.size - off)
+                        AudioEngine.decode(bytes, off, len)?.let { p -> repair.resent(p.seq, p.pcm, p.fileTimeUs, p.recording) }
+                        off += PACKET_BYTES
+                    }
+                    return@launch
+                }
+                val err = r["error"]?.jsonPrimitive?.content
+                if (err == "unknown_command") { resendSupported = false; return@launch }
+                if (err == "not_connected" || err == "not_listening") return@launch
+                delay(500)
+            }
+        }
+    }
+    private val PACKET_BYTES = 24 + AudioEngine.FRAMES_PER_PACKET * AudioEngine.CHANNELS * 2
 
     private fun stopAudio() {
         engine?.stop()
@@ -502,7 +545,6 @@ object Director {
     }
 
     private fun onPcm(pcm: ShortArray, fileTimeUs: Long, recording: Boolean, gap: Boolean) {
-        if (gap) synchronized(dropoutTimes) { dropoutTimes.addLast(SystemClock.elapsedRealtime()) }
         val now = SystemClock.elapsedRealtime()
         var cap = capture
         // back after a long time away: that was another session
@@ -553,7 +595,8 @@ object Director {
     /** Session time of what you are hearing now (the newest sound, less what is queued to play). */
     fun heardSessionMs(): Long {
         val cap = capture ?: return 0
-        return (cap.posMs - (engine?.queuedMs() ?: 0)).coerceAtLeast(0)
+        // sound held back while a lost packet is asked for again is already on the session's clock
+        return (cap.posMs + (engine?.repair?.heldMs() ?: 0) - (engine?.queuedMs() ?: 0)).coerceAtLeast(0)
     }
 
     /**
@@ -761,6 +804,29 @@ object Director {
         }
     }
 
+    /**
+     * Saves a just-stopped recording's sound without being asked. OBS takes a moment to finish
+     * the file, so it waits a little, and tries again while the PC says it is still recording.
+     */
+    private fun autoSaveAac(file: String) {
+        scope.launch {
+            delay(2000)
+            repeat(5) { attempt ->
+                if (aacState.value[file] != null || aacFile(file).exists()) return@launch
+                val r = connection?.command("recording.aac", mapOf("file" to JsonPrimitive(file))) ?: return@launch
+                if (r.ok()) {
+                    setAac(file, AacJob("converting", 0))
+                    val d = r.data()
+                    if (d?.get("state")?.jsonPrimitive?.content == "ready") downloadAac(file, d)
+                    return@launch
+                }
+                val err = r["error"]?.jsonPrimitive?.content ?: "not_connected"
+                if (err != "still_recording" && err != "busy") return@launch failAac(file, err)
+                delay(3000L * (attempt + 1))
+            }
+        }
+    }
+
     fun cancelAac(file: String) {
         val job = aacState.value[file] ?: return
         aacCopies.remove(file)?.cancel()
@@ -776,7 +842,7 @@ object Director {
         toast(when (error) {
             "still_recording" -> "OBS is still making that recording. Save it once it stops."
             "aac_unavailable" -> "The PC can't make AAC files: OBS's FFmpeg isn't the version the plugin expects. Update OBS and the plugin."
-            "unknown_recording" -> "The PC no longer knows that recording (OBS was restarted since)."
+            "unknown_recording" -> "The PC can't find that recording. It may have been moved or renamed, or the OBS Director plugin on the PC needs updating."
             "recording_missing" -> "That recording isn't on the PC any more."
             "no_audio" -> "That recording has no sound to save."
             "busy" -> "The PC is making another AAC file. Try again once it's done."
@@ -885,7 +951,7 @@ object Director {
             "not_connected" -> "Not connected to ${pcName ?: "the OBS PC"}. Wait for it to reconnect, then try again."
             "timeout" -> "${pcName ?: "The OBS PC"} didn't answer in time. Try again in a moment."
             "chapters_unsupported" -> "This OBS recording can't take chapter markers (they need OBS 30.2 or later and Hybrid MP4)."
-            "unknown_recording" -> "OBS doesn't know that recording any more."
+            "unknown_recording" -> "The PC can't find that recording. It may have been moved or renamed."
             "recording_missing" -> "That recording is no longer on the PC."
             "still_recording" -> "That recording is still running. Stop it first."
             "busy" -> "OBS is busy with another one. Try again when it has finished."

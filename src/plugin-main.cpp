@@ -102,13 +102,13 @@ static void showConnectInfo(void *)
 			if (days[i] == server->keepAacDays())
 				keep->setCurrentIndex(i);
 		auto *space = new QLabel(&dlg);
-		auto showSpace = [server, space]() {
+		auto showSpace = [space]() {
 			const double mb = double(server->aacCopiesBytes()) / (1024.0 * 1024.0);
 			space->setText(mb >= 1024 ? text("OBSDirector.Tools.KeepSpaceGB").arg(mb / 1024.0, 0, 'f', 1)
 						  : text("OBSDirector.Tools.KeepSpaceMB").arg(mb, 0, 'f', 0));
 		};
 		showSpace();
-		QObject::connect(keep, &QComboBox::currentIndexChanged, &dlg, [server, keep, showSpace](int) {
+		QObject::connect(keep, &QComboBox::currentIndexChanged, &dlg, [keep, showSpace](int) {
 			server->setKeepAacDays(keep->currentData().toInt());
 			showSpace();
 		});

@@ -115,7 +115,7 @@ fun rememberTapSource(): MutableInteractionSource {
 
 /** Material's switch in the app's colours. With [label], the whole row toggles it. */
 @Composable
-fun DSwitch(checked: Boolean, onChange: (Boolean) -> Unit, label: String? = null, modifier: Modifier = Modifier) {
+fun DSwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: String? = null) {
     val colors = SwitchDefaults.colors(
         checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
         uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control,

@@ -26,6 +26,12 @@ jobs:
     permissions:
       contents: read
 
+  plugin-tests:
+    name: Plugin Tests 🧪
+    uses: ./.github/workflows/plugin-tests.yaml
+    permissions:
+      contents: read
+
   android:
     name: Android App 🤖
     uses: ./.github/workflows/android.yaml

@@ -75,7 +75,7 @@ fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp,
 
 /** A screen title, announced as a heading. */
 @Composable
-fun ScreenTitle(text: String, sub: String? = null, modifier: Modifier = Modifier) {
+fun ScreenTitle(text: String, modifier: Modifier = Modifier, sub: String? = null) {
     Column(modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         Text(text, style = Type.title.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
         if (sub != null) Text(sub, style = Type.small.copy(fontSize = 13.sp), modifier = Modifier.padding(top = 4.dp))

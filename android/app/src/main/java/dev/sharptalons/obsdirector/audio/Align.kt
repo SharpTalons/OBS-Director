@@ -54,6 +54,26 @@ object Align {
         return Result(alignMs, maxOf(best, fine).coerceAtMost(1.0))
     }
 
+    /**
+     * How many frames later [test] starts than [ref] (0..[maxLag]): an encoder adds a little
+     * silence at the start of what it writes. Null if [ref]'s start is too quiet to tell.
+     */
+    fun startDelay(ref: FloatArray, test: FloatArray, maxLag: Int): Int? {
+        val len = minOf(ref.size, test.size - maxLag)
+        if (len <= 0) return null
+        val a = ref.copyOfRange(0, len)
+        var energy = 0.0
+        for (v in a) energy += v * v
+        if (energy / len < 1e-6) return null
+        var best = -2.0
+        var at = 0
+        for (d in 0..maxLag) {
+            val c = ncc(a, test, d) ?: continue
+            if (c > best) { best = c; at = d }
+        }
+        return if (best >= MIN_CONFIDENCE) at else null
+    }
+
     /** Mean absolute level per millisecond. */
     fun envelope(x: FloatArray, per: Int): FloatArray {
         val n = x.size / per

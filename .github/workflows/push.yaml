@@ -36,6 +36,12 @@ jobs:
     permissions:
       contents: read
 
+  plugin-tests:
+    name: Plugin Tests 🧪
+    uses: ./.github/workflows/plugin-tests.yaml
+    permissions:
+      contents: read
+
   android:
     name: Android App 🤖
     uses: ./.github/workflows/android.yaml
@@ -49,7 +55,7 @@ jobs:
     name: Publish Release 🛫
     if: github.ref_name == 'main' || github.ref_name == 'master'
     runs-on: ubuntu-24.04
-    needs: [check-format, build-project, android]
+    needs: [check-format, build-project, plugin-tests, android]
     defaults:
       run:
         shell: bash

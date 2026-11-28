@@ -20,7 +20,10 @@ import java.io.File
  * The app has no view model, so this lives as a process-wide object next to Director; it is
  * started from DirectorApp, which makes the automatic check run once per process start.
  */
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object UpdateController {
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var ctx: Context
     private lateinit var prefs: SharedPreferences
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

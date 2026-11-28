@@ -71,7 +71,8 @@ class VideoClient(
                     if (!isKey || pendingConfig == null) continue
                     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, 640, 360).apply {
                         setByteBuffer("csd-0", ByteBuffer.wrap(pendingConfig!!))
-                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                        // decode each frame as it comes (Android 11 and later)
+                        if (android.os.Build.VERSION.SDK_INT >= 30) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
                     }
                     codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
                     codec.configure(fmt, surface, null, 0)

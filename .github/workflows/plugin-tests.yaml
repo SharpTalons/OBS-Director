@@ -1,0 +1,20 @@
+name: Plugin Tests 🧪
+on:
+  workflow_call:
+jobs:
+  catalog:
+    name: Recording catalog
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6 📦
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qt6-base-dev
+
+      - name: Build and run the tests 🧪
+        run: |
+          g++ -std=c++17 -fPIC -Wall -Wextra -Isrc $(pkg-config --cflags Qt6Core) \
+            tests/catalog-test.cpp src/recording-catalog.cpp $(pkg-config --libs Qt6Core) -o catalog-test
+          ./catalog-test

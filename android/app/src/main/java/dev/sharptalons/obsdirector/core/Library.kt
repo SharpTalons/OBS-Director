@@ -28,6 +28,7 @@ import java.io.File
  * moments ago, once the sound up to its end is on disk). Clips saved after a crash are copied the
  * next time the app opens, without a connection.
  */
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object Library {
     const val FOLDER = "Music/OBS Director"
     private const val CLIPS = "$FOLDER/Clips/"
@@ -38,6 +39,8 @@ object Library {
     private data class Entry(val uri: String, val made: String)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
     private val json = Json { ignoreUnknownKeys = true }
     private val index = HashMap<String, Entry>()

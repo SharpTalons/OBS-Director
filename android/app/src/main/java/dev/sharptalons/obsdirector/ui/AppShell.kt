@@ -244,7 +244,7 @@ private fun DestIcon(d: Dest) {
 private fun NotConnected(onConnect: () -> Unit) {
     val settings by Prefs.settings.collectAsState()
     val error by Director.error.collectAsState()
-    ScreenTitle("Not connected", "Connect this phone to the OBS PC to listen, watch and mark clips")
+    ScreenTitle("Not connected", sub = "Connect this phone to the OBS PC to listen, watch and mark clips")
     Section {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             TintTile(Icons.Outlined.Cast, Tints.ok, size = 36.dp, iconSize = 20.dp)

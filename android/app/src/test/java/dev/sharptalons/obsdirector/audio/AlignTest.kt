@@ -70,5 +70,13 @@ class AlignTest {
         assertNull(Align.find(live, other, rate, maxLag))
     }
 
+    @Test fun measuresAnEncodersStartDelay() {
+        val ref = programme(2, 5)
+        val delayed = FloatArray(ref.size + 400) { if (it < 170) 0f else ref.getOrElse(it - 170) { 0f } }
+        assertEquals(170, Align.startDelay(ref, delayed, 300))
+        assertEquals(0, Align.startDelay(ref, ref.copyOf(ref.size + 300), 300))
+        assertNull(Align.startDelay(FloatArray(rate), FloatArray(rate + 300), 300)) // silence: can't tell
+    }
+
     private fun <T> assertNotNull_(v: T?, what: String): T { assertNotNull(what, v); return v!! }
 }

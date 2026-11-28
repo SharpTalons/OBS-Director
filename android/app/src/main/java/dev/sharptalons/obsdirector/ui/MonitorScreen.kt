@@ -393,6 +393,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     if (noteOpen && note != null) NoteSheet(note!!.second.id) { noteOpen = false }
 
     // the latest clips, to play straight away (the mix is lowered while one plays)
+    val duckPct = Prefs.settings.collectAsState().value.duckPct
     val latest = recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(2)
     if (latest.isNotEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -412,7 +413,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
                 }
                 Column(Modifier.weight(1f)) {
                     Text(clipTitle(r, c), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(if (playing) "Playing · the mix is lowered ${Prefs.settings.value.duckPct}%" else "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}",
+                    Text(if (playing) "Playing · the mix is lowered ${duckPct}%" else "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}",
                         style = Type.small.copy(fontSize = 12.sp, color = if (playing) T.accent else T.muted))
                 }
             }

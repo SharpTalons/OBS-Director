@@ -45,8 +45,22 @@ object Notifier {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     )
 
-    private fun allowed(context: Context) =
+    /**
+     * Notifications may be shown. The permission only exists from Android 13: asked on Android
+     * 10-12 it always says "denied", which hid every alert there before 0.11.1.
+     */
+    fun allowed(context: Context) = android.os.Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    /** Shows [n]; the person can take the permission back at any moment, so a refusal is expected, not an error. */
+    fun post(context: Context, id: Int, n: android.app.Notification) {
+        if (!allowed(context)) return
+        try {
+            NotificationManagerCompat.from(context).notify(id, n)
+        } catch (_: SecurityException) {
+            // notifications were switched off between the check and now
+        }
+    }
 
     fun alert(context: Context, a: Alert) {
         if (!allowed(context)) return
@@ -63,7 +77,7 @@ object Notifier {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(a.id.hashCode(), n) }
+        post(context, a.id.hashCode(), n)
     }
 
     fun cancelAlert(context: Context, id: String) {
@@ -83,6 +97,6 @@ object Notifier {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(2, n) }
+        post(context, 2, n)
     }
 }

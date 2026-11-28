@@ -81,9 +81,13 @@ The app is dark only. It's used in dim rooms beside a stage.
 ## Size and shape
 
 - **Touch targets:** at least 48 dp, everywhere. Buttons are 48 dp tall, round icon buttons 48 dp across; switches are 52×30 with a 48 dp touch area.
-- **Navigation:** tabs along the bottom on phones; a 88 dp rail down the side when the window is 600 dp wide or more. Content keeps a 640 dp reading width.
+- **Navigation:** Material 3's own navigation bar along the bottom on phones, and its navigation rail down the side when the window is 600 dp wide or more. The selected item gets a neutral pill (`raised`), not a colour. Content keeps a 640 dp reading width. The browser version keeps its tabs at the bottom on a phone and a sidebar on a computer.
+- **Controls:** Material 3's own switch, filled and outlined buttons, in the app's colours. Each one plays the touch sound and tick through `rememberTapSource()`, since Material's components draw their own ripple.
+- **Colour on status:** a tile or chip that judges its value (congestion, dropped frames, disk left, the network) takes the colour of the judgement: green fine, amber look, red act now. Without a connection the Monitor chips go grey and the recording row says **Offline** with what it last saw.
+- **Hold to act:** Pause, Stop and ending the stream act on a hold. A tap says how long to hold in a snackbar, the hold rule has its own line under the file name, and after a stop the row shows **Stopping…**, then the length and the file name.
 - **Unread badge on Desk:** green with the count; amber when an alert is unread, red for a severe one. The same in the app and the browser version. Connection notes don't count.
-- **Confirmations:** a snackbar at the bottom, above the tabs (Android's own in the app; `role="status"` in the browser version).
+- **Confirmations:** a snackbar at the bottom, above the tabs (Android's own in the app; `role="status"` in the browser version, which now also sits at the bottom). Errors say what went wrong and what to do, never a code.
+- **Smallest text:** 11 px (sp), including the meter's numbers.
 - **OBS dock text** follows the PC's text size: the body is OBS's own font size, names 92% of it, notes 85%, times 78%.
 - **OBS dock colours**, for dark screens: background `#0B141A`; others' bubbles `#2B3B45` edged `#3D4E59`; your own `#005C4B` edged `#0A7A63`; message text white (at least 6.5:1); times and notes `#C9D3D8` (at least 5.5:1); sender names from a light set, each at least 6:1 on its bubble.
 - **Top bar:** only on Monitor. Recordings, Desk, Settings and Stream start with their own title; while the connection is lost or connecting they show a slim amber line at the top instead. The browser version does the same at phone width.
@@ -127,7 +131,7 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
 - **When it plays:** on the release of a press on any button, tile, row, switch or tab, and when a hold completes.
   - **App:** through the app's own tap indication, set once in `DirectorTheme`.
   - **Browser version:** on any button, switch, tab, link or menu.
-- **Volume:** Settings, Controls, **Touch sound**, on a loudness scale (`FeedbackTokens.tapGain`):
+- **Volume:** Settings, This phone, **Touch sound**, on a loudness scale (`FeedbackTokens.tapGain`):
 
 | Setting | Off | 25% | 50% (default) | 75% | 100% |
 | --- | --- | --- | --- | --- | --- |
@@ -139,7 +143,7 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
 
 ## Vibration
 
-Settings, Controls, **Vibration** sets the strength: Off, Light, Medium (default) or Strong. Choosing one plays a preview. Android's built-in "click" effects are too faint on many phones, so the app sets each pulse's length and, where the phone can vary it, its strength.
+Settings, This phone, **Vibration** sets the strength: Off, Light, Medium (default) or Strong. Choosing one plays a preview. Android's built-in "click" effects are too faint on many phones, so the app sets each pulse's length and, where the phone can vary it, its strength.
 
 | | Light | Medium | Strong |
 | --- | --- | --- | --- |

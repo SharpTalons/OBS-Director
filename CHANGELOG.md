@@ -5,6 +5,40 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-11-28
+
+Fixes from a design audit and critique of the app and the browser version.
+
+### Recording
+- **Stopping says what happened.** A tap on Pause or Stop says how long to hold them. The hold rule has its own line under the file name, so a long name can't hide it. After the hold the row shows **Stopping…**, then how long the recording ran and the file it was saved as, with a note in the Desk chat. If OBS hasn't stopped after 10 seconds, it says so.
+- **A lost connection no longer looks live** in the browser version. The recording time stops where it was last seen, the row says **Offline** and what it last saw, the network line says there is no connection, the stream chips go grey, and Stage mode says the same in amber. The app already froze the time; it now says **Offline** too. Before OBS's first word, both show "–:–:–" instead of a false STOPPED.
+
+### Listening and Monitor
+- **As set in OBS** is a button beside the volume, so going back to the mix as OBS sends it no longer depends on a hidden double tap (which still works).
+- **The stream chips** sit right under the recording row on a phone, so the stream's health shows without scrolling, on one line.
+
+### Stream and PC
+- **Colours follow the value.** Congestion "Low" is green, not amber; "Some" is amber and "High" red. "Off air" is grey. Disk left turns amber below your alert level, and the network tile goes amber or red when it is weak or poor. The colours update as the values change.
+- **The dropped frames chart** draws its zero line and says when nothing has been counted yet.
+
+### Android
+- **Material 3's own navigation bar** (and its rail on tablets), **switches and buttons**, in the app's colours, with the touch sound and vibration kept.
+- The "Not connected" strip is a full 48 dp to tap.
+
+### Browser
+- **Keyboard focus stays put** when the page redraws (for example when OBS starts recording), instead of going back to the top.
+- **Talks to touch screens in taps:** no "double-click", "Ctrl+Enter" or "press Space" on a phone or tablet.
+- **Sliders and switches** are 48 px tall to touch; the slider handle is 24 px.
+- **Confirmations** show at the bottom, like Undo. The Desk page has the same side margins as the others, and an unread count no longer pushes the tab's label up.
+
+### Everywhere
+- **Errors in words:** "OBS couldn't do that just now. Try again in a moment." instead of "(timeout)", with a specific line for each known problem.
+- **A desk message that takes a moment** says "Waiting for the PC…" instead of showing only a clock.
+- **The clip editor's** nudge buttons say which end they move ("Start −0.5 s"), and its how-to folds away in the browser.
+- **"Settings, Controls"** pointed at a group that no longer exists; it now says "Settings, under Recording and stream".
+- The meter's numbers and the clip editor's time strip are 11 px (sp), up from 10.
+- Monitor no longer shows "See all" twice, and unused code is gone.
+
 ## [0.9.1] - 2026-11-28
 
 ### Clips
@@ -371,7 +405,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.0...v0.9.1
 [0.6.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.5.1...v0.6.0

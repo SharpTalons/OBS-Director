@@ -79,10 +79,12 @@ fun StageScreen(onExit: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (status.recActive) Stage.rec else Stage.muted))
+            // without a connection it says what it last saw, in amber, instead of a REC that looks live
+            Box(Modifier.size(8.dp).clip(CircleShape).background(if (lost) T.warning else if (status.recActive) Stage.rec else Stage.muted))
             Spacer(Modifier.width(10.dp))
-            Text(listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
-                style = Type.body.copy(fontSize = 13.sp, color = Stage.muted), modifier = Modifier.weight(1f))
+            Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
+                else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
+                style = Type.body.copy(fontSize = 13.sp, color = if (lost) T.warning else Stage.muted), modifier = Modifier.weight(1f))
             Text("Exit stage mode", style = Type.body.copy(color = Stage.muted),
                 modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onExit).padding(horizontal = 4.dp, vertical = 12.dp))
         }

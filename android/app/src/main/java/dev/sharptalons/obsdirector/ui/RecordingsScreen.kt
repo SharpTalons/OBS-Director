@@ -516,7 +516,7 @@ private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
     val grab = with(density) { 28.dp.toPx() }
     val rulerH = with(density) { 22.dp.toPx() }
     val measurer = rememberTextMeasurer()
-    val rulerStyle = Type.mono.copy(fontSize = 10.sp, color = T.muted)
+    val rulerStyle = Type.mono.copy(fontSize = 11.sp, color = T.muted)
 
     fun hear(edge: String) {
         if (edge == "start") playClip(r, c, "trim", start, minOf(start + 2000, end))
@@ -688,11 +688,11 @@ private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
             EditTool(Icons.Outlined.AlignHorizontalLeft, "Start here", Modifier.weight(1f), enabled = head < end - Trim.MIN_MS + 1) {
                 start = Trim.moveStart(start, end, head); active = "start"
             }
-            EditTool(Icons.Outlined.ChevronLeft, "−0.5 s", Modifier.weight(1f), description = "Move the $which half a second earlier") {
+            EditTool(Icons.Outlined.ChevronLeft, (if (which == "start") "Start" else "End") + " −0.5 s", Modifier.weight(1f), description = "Move the $which half a second earlier") {
                 if (active == "start") start = Trim.moveStart(start, end, start - 500) else end = Trim.moveEnd(start, end, end - 500, duration)
                 hear(active)
             }
-            EditTool(Icons.Outlined.ChevronRight, "+0.5 s", Modifier.weight(1f), description = "Move the $which half a second later") {
+            EditTool(Icons.Outlined.ChevronRight, (if (which == "start") "Start" else "End") + " +0.5 s", Modifier.weight(1f), description = "Move the $which half a second later") {
                 if (active == "start") start = Trim.moveStart(start, end, start + 500) else end = Trim.moveEnd(start, end, end + 500, duration)
                 hear(active)
             }

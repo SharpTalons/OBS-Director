@@ -66,15 +66,16 @@ fun StreamScreen() {
             "Stream" -> {
                 val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
                 StatGrid(listOf(
-                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", Tints.rec),
+                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", if (status.streamActive) Tints.rec else Tints.neutral),
                     Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", Tints.blue),
                     Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (status.dropped == 0) Tints.ok else Tints.amber),
                     Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
-                        if (status.congestion < 0.1) Tints.ok else Tints.amber),
+                        if (status.congestion < 0.1) Tints.ok else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))
                 Section {
                     Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
-                    Text("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
+                    Text(if (health.isEmpty()) "Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
+                        else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
                     val bars = health.takeLast(30)
                     Canvas(Modifier.fillMaxWidth().height(72.dp).semantics {
                         contentDescription = if (bars.isEmpty()) "No stream data yet" else "Dropped frames per minute, most recent ${bars.lastOrNull() ?: 0}, highest ${bars.maxOrNull() ?: 0}"
@@ -83,6 +84,8 @@ fun StreamScreen() {
                         val gap = 3f
                         val w = (size.width - gap * (n - 1)) / n
                         val top = (bars.maxOrNull() ?: 0).coerceAtLeast(settings.dropsPerMinute).toFloat().coerceAtLeast(1f)
+                        // an empty chart is still a chart: its zero line, so it doesn't read as broken
+                        drawRect(T.chartEmpty, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
                         bars.forEachIndexed { i, d ->
                             val x = (n - bars.size + i) * (w + gap)
                             val h = (size.height * d / top).coerceAtLeast(4f)
@@ -95,7 +98,7 @@ fun StreamScreen() {
                 if (settings.allowStreamStop && status.streamActive) {
                     HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
                 } else {
-                    Text("Ending the stream from this phone is off. Turn it on in Settings, Controls.", style = Type.small)
+                    Text("Ending the stream from this phone is off. Turn it on in Settings, under Recording and stream.", style = Type.small)
                 }
             }
             "Computer" -> {
@@ -105,7 +108,7 @@ fun StreamScreen() {
                     Stat("Frame rate", "%.2f".format(status.fps), Tints.ok),
                     Stat("Render lag", "${status.renderLag} frames", if (status.renderLag == 0L) Tints.ok else Tints.amber),
                     Stat("Encoder lag", "${status.encodeLag} frames", if (status.encodeLag == 0L) Tints.ok else Tints.amber),
-                    Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", Tints.purple),
+                    Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", if (hours != null && hours < settings.diskHours) Tints.amber else Tints.purple),
                     Stat("Scene", status.scene.ifBlank { "–" }, Tints.teal),
                 ))
                 Text("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", style = Type.small)
@@ -114,8 +117,8 @@ fun StreamScreen() {
                 val drops = Director.dropoutsLastMinute()
                 val match = Director.pluginVersion.isNotBlank() && Director.pluginVersion == Updates.CURRENT_VERSION.substringBefore('-')
                 StatList(listOf(
-                    Stat("Phone Wi-Fi", when { drops == 0 && latency < 150 -> "Good"; drops <= 3 -> "Weak"; else -> "Poor" }, if (drops == 0) Tints.ok else Tints.amber),
-                    Stat("Delay to the PC", "$latency ms", Tints.blue),
+                    Stat("Phone Wi-Fi", when { drops == 0 && latency < 150 -> "Good"; drops <= 3 -> "Weak"; else -> "Poor" }, if (drops == 0 && latency < 150) Tints.ok else if (drops <= 3) Tints.amber else Tints.rec),
+                    Stat("Delay to the PC", "$latency ms", if (latency >= 150) Tints.amber else Tints.blue),
                     Stat("Audio dropouts, last minute", "$drops", if (drops == 0) Tints.ok else Tints.amber),
                     Stat("PC address", pc?.ip ?: "–", Tints.purple),
                     Stat("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "",

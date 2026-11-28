@@ -214,7 +214,7 @@ fun ObsMeter(levels: Levels, active: Boolean, modifier: Modifier = Modifier, bar
                 }
             }
             Box(Modifier.fillMaxWidth().height(14.dp).clearAndSetSemantics { }) {
-                val st = Type.label.copy(fontSize = 10.sp)
+                val st = Type.label.copy(fontSize = 11.sp)
                 for (d in 0..6) {
                     val db = -60 + d * 10
                     val text = if (db == 0) "0" else "−${-db}"

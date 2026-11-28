@@ -333,8 +333,10 @@ button.list-row:hover { background: var(--surface-2); }
 .rec-pc { display: flex; align-items: center; gap: 8px; padding: 4px 16px 14px; color: var(--ok-ink); font-size: 12px; }
 /* Undo and the small player float at the bottom, so the list never moves */
 .rec-dock { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); width: min(560px, calc(100% - 16px)); z-index: 20; display: flex; flex-direction: column; gap: 8px; }
-@media (max-width: 760px) { .rec-dock { bottom: 80px; } }
-.page:has(.rec-dock) { padding-bottom: 140px; }
+/* on a phone it sits above the tabs, in the flow: the page gets shorter instead of covered */
+@media (max-width: 760px) { .rec-dock { position: static; transform: none; width: auto; margin: 0 8px 8px; } }
+@media (min-width: 761px) { body.docked .page { padding-bottom: 140px; } }
+.desk-player { padding: 8px 14px 0; background: var(--surface); }
 .undo-snack { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 4px 0 16px; border-radius: 12px; background: var(--text); color: #000; font-weight: 500; }
 .undo-snack button { min-height: 44px; padding: 0 14px; border: 0; border-radius: 10px; background: transparent; color: var(--blue); font: inherit; font-weight: 700; }
 .mini-player { background: var(--control); border-radius: 16px; overflow: hidden; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }

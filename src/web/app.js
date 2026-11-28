@@ -1889,7 +1889,29 @@ function appView() {
 					{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
 					state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
 			h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION)),
-		view.name === 'desk' ? h('main.main.chat-main', deskPage()) : h('main.main', h('div.page', page())));
+		bottomDock(),
+		view.name === 'desk' ? h('main.main.chat-main', deskWithPlayer()) : h('main.main', h('div.page', page())));
+}
+
+/** What is playing now (a clip or an AAC file), if anything: the player shows on every page while it does. */
+const nowPlaying = () => (player.key && player.key.includes(':') ? player.key : null);
+
+/** Undo (on Recordings) and the player, floating at the bottom of every page but Desk. */
+function bottomDock() {
+	const onRecordings = view.name === 'recordings' || view.name === 'recording';
+	const key = view.name === 'desk' ? null : nowPlaying();
+	const undo = onRecordings && undoing ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text),
+		h('button', { type: 'button', onclick: () => { const u = undoing; clearTimeout(undoTimer); undoing = null; u.undo(); render(); } }, 'Undo')) : null;
+	document.body.classList.toggle('docked', !!(undo || key));
+	return undo || key ? h('div.rec-dock', undo, key ? miniPlayer(key) : null) : null;
+}
+
+/** On Desk the player sits above the message box, so it never covers what you type. */
+function deskWithPlayer() {
+	const parts = deskPage();
+	const key = nowPlaying();
+	if (key) parts.splice(parts.length - 1, 0, h('div.desk-player', miniPlayer(key)));
+	return parts;
 }
 
 /**
@@ -2418,12 +2440,7 @@ function recordingsPage() {
 		}
 	}
 
-	/* Undo, then the small player, floating at the bottom so nothing in the list moves */
-	const dock = h('div.rec-dock',
-		undoing ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text),
-			h('button', { type: 'button', onclick: () => { const u = undoing; clearTimeout(undoTimer); undoing = null; u.undo(); render(); } }, 'Undo')) : null,
-		playingKey ? miniPlayer(playingKey) : null);
-	if (dock.childNodes.length) out.push(dock);
+	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
 	if (view.sheet) out.push(recordingSheet());
 	return out;
 }

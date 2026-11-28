@@ -5,6 +5,19 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-11-29
+
+### Fixes
+- **Alerts and desk messages now show on Android 10, 11 and 12.** The app asked for a notification permission that only exists from Android 13; on older phones the answer is always "no", so every alert notification and desk message notification was silently dropped there.
+- **Repaired clips start exactly on time.** The phone's AAC encoder adds a little silence at the start of what it writes, and it differs between phones; the app now measures it on each repaired clip and allows for it, instead of the clip starting a few hundredths of a second late.
+- The volume shown while a clip plays ("the mix is lowered 80%") and the player's line follow the setting as soon as it changes.
+- Turning notifications off for the app while it runs no longer risks an error: the notification is simply not shown.
+
+### Tidier underneath
+- The app's code checks (Android lint) now pass with no errors, and run on every pull request, along with the unit tests.
+- The plugin's recording catalog has its own tests, run on every pull request.
+- Themed app icon on Android 13 and later; nothing in the app is backed up to the cloud or moved to a new phone (as before, now stated for every Android version).
+
 ## [0.11.0] - 2026-11-29
 
 ### Choppy clips get the clean sound from OBS
@@ -471,7 +484,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.1...HEAD
+[0.11.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...v0.10.0
 [0.9.3]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.2...v0.9.3

@@ -83,7 +83,7 @@ jobs:
           chmod +x gradlew
           task=assembleDebug
           [[ "${{ steps.signing.outputs.release }}" == "true" ]] && task=assembleRelease
-          ./gradlew --no-daemon --stacktrace "${task}" testDebugUnitTest 2>&1 | tee "${RUNNER_TEMP}/gradle.log"
+          ./gradlew --no-daemon --stacktrace "${task}" testDebugUnitTest lintDebug 2>&1 | tee "${RUNNER_TEMP}/gradle.log"
 
       - name: Report Build Errors 🪲
         if: failure()

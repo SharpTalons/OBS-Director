@@ -197,7 +197,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenTitle("Settings", "Saved on this phone as you change them")
+        ScreenTitle("Settings", sub = "Saved on this phone as you change them")
         groups.forEach { g ->
             GroupLabel(g.title, g.tint.ink, Modifier.padding(top = 8.dp))
             Section(padding = 0.dp, gap = 0.dp) {

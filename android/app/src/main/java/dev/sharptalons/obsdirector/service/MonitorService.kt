@@ -73,10 +73,7 @@ class MonitorService : Service() {
                 }
                 Triple(text, clip != null, listen)
             }.collect { (text, clipRunning, listen) ->
-                runCatching {
-                    androidx.core.app.NotificationManagerCompat.from(this@MonitorService)
-                        .notify(Notifier.ID_MONITOR, build(text, clipRunning, listen))
-                }
+                Notifier.post(this@MonitorService, Notifier.ID_MONITOR, build(text, clipRunning, listen))
             }
         }
     }

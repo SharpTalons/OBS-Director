@@ -18,10 +18,13 @@ import dev.sharptalons.obsdirector.ui.FeedbackTokens
  * up rather than at the quieter system-sounds volume. It stays quiet when the phone is on silent or
  * vibrate, as system touch sounds do.
  */
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object Feedback {
     private var pool: SoundPool? = null
     private var tapId = 0
     private var loaded = false
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
 
     fun init(context: Context) {

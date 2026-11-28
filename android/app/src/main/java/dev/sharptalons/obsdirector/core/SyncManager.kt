@@ -36,11 +36,14 @@ import java.security.MessageDigest
  *
  * With a plugin from before 0.10.0 (no catalog) it falls back to the manual Save as AAC.
  */
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object SyncManager {
     private const val RATE_BYTES_PER_S = 1_000_000L // 8 Mb/s
     private const val DROPOUT_PAUSE_MS = 10_000L
     private const val RECONCILE_EVERY_MS = 5 * 60_000L
 
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

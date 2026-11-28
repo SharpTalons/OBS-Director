@@ -45,7 +45,10 @@ import kotlinx.coroutines.withContext
 /** Silence from OBS for this long (away, or a long drop) ends a session; the next sound starts a new one. */
 private const val SESSION_BREAK_MS = 10 * 60_000L
 
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object Director {
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

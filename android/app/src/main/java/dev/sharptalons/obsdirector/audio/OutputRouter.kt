@@ -85,7 +85,7 @@ class OutputRouter(context: Context) {
             AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_ACCESSORY, AudioDeviceInfo.TYPE_HDMI,
             AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL, AudioDeviceInfo.TYPE_AUX_LINE, AudioDeviceInfo.TYPE_DOCK,
         )
-        if (Build.VERSION.SDK_INT >= 28) ok += AudioDeviceInfo.TYPE_HEARING_AID
+        ok += AudioDeviceInfo.TYPE_HEARING_AID
         if (Build.VERSION.SDK_INT >= 31) { ok += AudioDeviceInfo.TYPE_BLE_HEADSET; ok += AudioDeviceInfo.TYPE_BLE_SPEAKER }
         return outputs().filter { it.isSink && it.type in ok }.distinctBy { key(it) }
     }
@@ -126,7 +126,7 @@ class OutputRouter(context: Context) {
             d.type == AudioDeviceInfo.TYPE_LINE_ANALOG || d.type == AudioDeviceInfo.TYPE_LINE_DIGITAL ||
                 d.type == AudioDeviceInfo.TYPE_AUX_LINE -> "Line out"
             d.type == AudioDeviceInfo.TYPE_DOCK -> "Dock"
-            Build.VERSION.SDK_INT >= 28 && d.type == AudioDeviceInfo.TYPE_HEARING_AID -> "Hearing aid"
+            d.type == AudioDeviceInfo.TYPE_HEARING_AID -> "Hearing aid"
             else -> "Phone speaker"
         }
         val n = d.productName?.toString()?.takeIf { it.isNotBlank() && it != Build.MODEL }

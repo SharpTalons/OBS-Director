@@ -201,7 +201,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (undo != null) 80.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             top?.let { t -> item { t() } }
-            item(key = "title") { ScreenTitle("Recordings", "Clips are kept on this phone; OBS recordings on the PC") }
+            item(key = "title") { ScreenTitle("Recordings", sub = "Clips are kept on this phone; OBS recordings on the PC") }
             item(key = "tabs") {
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf("clips" to "Clips · ${clips.size}", "obs" to "OBS recordings · ${obs.size}").forEach { (id, label) ->
@@ -490,7 +490,7 @@ private fun MiniPlayerBar(all: List<Recording>, p: ClipPlayer.State) {
     // while the bar is dragged it shows where it will go; the sound moves there on release
     var scrub by remember(p.key) { mutableStateOf<Float?>(null) }
     val done = scrub?.toLong() ?: (p.posMs - p.fromMs).coerceIn(0, span)
-    val duck = Prefs.settings.value.duckPct
+    val duck = Prefs.settings.collectAsState().value.duckPct
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.raised)) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {

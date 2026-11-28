@@ -27,11 +27,14 @@ import java.io.File
  * clip back to "Live sound". This runs again whenever a clip is made, trimmed or recovered, or a
  * recording becomes synced, off the main thread.
  */
+@android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object RepairManager {
     private const val ALIGN_WINDOW_MS = 20_000L
     private const val ALIGN_MARGIN_MS = 500
     private const val CROSSFADE_FRAMES = PcmCodec.RATE / 200 // 5 ms
 
+    // the application context, which lives as long as the app: not a leak
+    @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -84,8 +87,10 @@ object RepairManager {
                 val to = minOf(c.endMs + ClipAudio.SPARE_MS, maxOf(now.durationMs, c.endMs))
                 if (want && sources.isNotEmpty() && !(c.obsCovers(from, to) && File(dir, c.repairedFile).exists())) {
                     val made = render(now, c, from, to, sources) ?: continue
+                    // the file's start stands for [from], less the silence the encoder put in front
+                    val fileStart = from - startDelayMs
                     ClipStore.update(now.file) { r -> r.copy(clips = r.clips.map {
-                        if (it.id == c.id && it.startMs == c.startMs && it.endMs == c.endMs) it.copy(audioSource = "obs", repairedFile = made, repairedFromMs = from,
+                        if (it.id == c.id && it.startMs == c.startMs && it.endMs == c.endMs) it.copy(audioSource = "obs", repairedFile = made, repairedFromMs = fileStart,
                             repairedToMs = to, repairedAt = System.currentTimeMillis()) else it
                     }) }
                     if (!c.sourceChosen) repaired++
@@ -129,6 +134,18 @@ object RepairManager {
     }
 
     /** Puts [c]'s sound together for [fromMs]..[toMs] and keeps it; returns the file's name. */
+    /** The encoder's start delay found by the last [render], in ms (0 if it couldn't be told). */
+    private var startDelayMs = 0L
+
+    private fun measureDelay(pcm: ShortArray, encoded: File): Long {
+        val probe = minOf(pcm.size / 2, PcmCodec.RATE * 2)
+        if (probe <= 0) return 0
+        val ref = PcmCodec.mono(pcm.copyOfRange(0, probe * 2))
+        val back = PcmCodec.decode(encoded, 0.0, probe * 1000.0 / PcmCodec.RATE + 200) ?: return 0
+        val frames = Align.startDelay(ref, PcmCodec.mono(back), PcmCodec.RATE / 5) ?: return 0
+        return Math.round(frames * 1000.0 / PcmCodec.RATE)
+    }
+
     private suspend fun render(rec: Recording, c: Clip, fromMs: Long, toMs: Long, sources: List<ClipRepair.Source>): String? {
         val parts = ClipRepair.plan(fromMs, toMs, sources)
         if (parts.none { it.obs }) return null
@@ -154,7 +171,11 @@ object RepairManager {
         }
         val name = "${c.id}-${System.currentTimeMillis()}.m4a"
         val tmp = File(dir, "$name.part")
-        if (!PcmCodec.encode(out, tmp) || !tmp.renameTo(File(dir, name))) { tmp.delete(); return null }
+        if (!PcmCodec.encode(out, tmp)) { tmp.delete(); return null }
+        // the encoder adds a little silence at the start (it differs between phones): measure it
+        // on the first two seconds, so the clip's sound lands exactly where it was
+        startDelayMs = measureDelay(out, tmp)
+        if (!tmp.renameTo(File(dir, name))) { tmp.delete(); return null }
         // its loudness, one value per 100 ms like the session's, for the trimmer's waveform
         runCatching { File(dir, "$name.env").writeText(envelope(out).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }) }
         return name

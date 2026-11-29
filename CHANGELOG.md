@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.9] - 2026-11-29
+
+### Recordings, after the design review
+- **Clips are grouped under their recording.** On the Clips tab, each day's clips sit under a heading with the recording's name, the PC and its state in words ("OBS recording now", "In the OBS recording", "Not in an OBS recording"). Each row is just the clip: "Clip 4 – Prayer", then its length and time. More clips fit on the screen, and the clip's own name is the line you read first.
+- **A tap means the same on both tabs.** Tapping an OBS recording now opens it, as tapping a clip does; only the round button plays, so nothing lowers the live mix by accident. Both tabs end each row with ›; the ⋯ is gone, since the row opens the same sheet.
+- **Repair only appears when it can repair.** The clip's sound box shows Repair only when the OBS recording is synced and usable. If it isn't on the phone yet, the box says so and offers **Sync it**. If OBS wasn't recording, or the OBS copy can't be used, it says why, with no button. A clean clip with no OBS recording has no box at all.
+- **State in words, not only colour.** Every row says where its sound is, or whether it's in an OBS recording, in words; the colour only backs it up.
+- **Every control is at least 48 dp to tap**, including a recording's clips button.
+
 ## [0.11.8] - 2026-11-29
 
 ### Back on Monitor, one step at a time

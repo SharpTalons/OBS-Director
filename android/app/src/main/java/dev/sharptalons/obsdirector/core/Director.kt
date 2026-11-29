@@ -484,10 +484,6 @@ object Director {
                 e.router = router
                 e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
-                if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) {
-                    e.dropPct = Prefs.settings.value.debugDropPct
-                    scope.launch { Prefs.settings.collect { e.dropPct = it.debugDropPct } }
-                }
                 // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
                 e.onLost = { n ->
                     lastDropoutAt = SystemClock.elapsedRealtime()

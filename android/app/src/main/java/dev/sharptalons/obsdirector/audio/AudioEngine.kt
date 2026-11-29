@@ -51,18 +51,12 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
         }
     }
 
-    /** Debug builds: share of packets to drop on purpose (0 = none). */
-    @Volatile var dropPct = 0
     /** Packets lost on the network: how many, as it happens (for the Wi-Fi line). */
     @Volatile var onLost: ((Int) -> Unit)? = null
     /** Asks the PC to send packets again, for the saved copy (see [PacketRepair]). */
     @Volatile var onAsk: ((from: Long, count: Int) -> Unit)? = null
     /** Holds the saved copy back while lost packets are asked for again; what you hear doesn't wait. */
-    val repair = PacketRepair(onPcm, ask = { from, count ->
-        // debug builds dropping packets on purpose: those stay lost, as on a Wi-Fi the resend
-        // couldn't save, so the saved clip keeps the gaps and the OBS repair can be tried on it
-        if (dropPct == 0) onAsk?.invoke(from, count)
-    })
+    val repair = PacketRepair(onPcm, ask = { from, count -> onAsk?.invoke(from, count) })
 
     private var socket: DatagramSocket? = null
     private var thread: Thread? = null
@@ -236,9 +230,6 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
             bb.position(HEADER)
             bb.asShortBuffer().get(pcm)
 
-            // debug builds can lose packets on purpose, to try clip repair on a good Wi-Fi
-            val drop = dropPct
-            if (drop > 0 && kotlin.random.Random.nextInt(100) < drop) continue
             // The saved copy goes through the repair: lost packets are asked for again and put back
             // in their place, so clips stay whole on a poor Wi-Fi. A late packet fills its own gap.
             val lost = repair.received(seq, pcm, fileTimeUs, recording)

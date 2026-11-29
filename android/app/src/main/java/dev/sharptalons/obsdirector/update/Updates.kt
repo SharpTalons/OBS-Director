@@ -25,11 +25,8 @@ object Updates {
     /** [apk]: the release's APK, downloaded and handed to Android's installer by "Update". */
     class Release(val version: String, val page: String, val apk: String, val apkBytes: Long)
 
-    /**
-     * The APK on a release for this app: OBS-Director-<version>.apk, or for the debug app
-     * OBS-Director-Debug-<version>.apk (each release carries both).
-     */
-    fun apkName(version: String) = if (BuildConfig.DEBUG) "$APP-Debug-$version.apk" else "$APP-$version.apk"
+    /** The app's APK on a release: OBS-Director-<version>.apk. */
+    fun apkName(version: String) = "$APP-$version.apk"
 
     /** The URL CI publishes each APK at; used when the release lists no assets. */
     fun apkUrl(version: String) = "https://github.com/$RELEASES_REPO/releases/download/v$version/${apkName(version)}"

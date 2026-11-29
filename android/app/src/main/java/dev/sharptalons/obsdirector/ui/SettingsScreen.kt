@@ -188,12 +188,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
                 x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
-        ) + (if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) listOf(
-            // test builds only: lose packets on purpose, to try clip repair on a good Wi-Fi
-            Row.Choice(Icons.Outlined.TouchApp, "Drop live packets (test)", if (s.debugDropPct == 0) "Off" else "${s.debugDropPct}%", listOf("Off", "5%", "20%")) { x, v ->
-                x.copy(debugDropPct = if (v == "Off") 0 else v.removeSuffix("%").toInt())
-            },
-        ) else emptyList())),
+        )),
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

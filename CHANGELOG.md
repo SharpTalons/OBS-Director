@@ -15,7 +15,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Long-press the app icon and choose **Exit** (it said "Close" before) to shut OBS Director down completely. A clip that is still running is saved first.
 
 ### Releases
-- The normal app is now always listed first on each release, so phones on older versions update to it rather than to the debug app.
+- The debug app is now called `OBS-Director-Debug-<version>.apk` on each release. GitHub lists release files by name, and the old name (`…-debug.apk`) came before the normal app, so phones on older versions could have updated to the debug app. Now the normal app always comes first.
 
 ## [0.11.4] - 2026-11-29
 
@@ -27,7 +27,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - The tabs read **Clips** and **OBS** with a count, and **Auto-save to this phone** is one compact switch at the top of the OBS tab.
 - **No Pause for OBS recordings, and a bigger Stop.** Monitor (and the browser version) no longer has a Pause button for the OBS recording, so a pause can't happen by mistake. Stop is now a large red button, still held to act. If OBS was paused at the PC, a Resume button shows so you can carry on.
 - **Exit stage mode stands out.** It is now a dim blue button instead of grey text, easy to find in the dark and nothing like the red Clip button (in the app and the browser version).
-- **The debug app comes with every release.** `OBS-Director-<version>-debug.apk` (OBS Director Debug) is now on the releases page next to the real app, signed the same way each time so a newer one installs over the last. Each app's update check takes its own file, so the real app never offers the debug one, and the real APK is listed first for phones on older versions.
+- **The debug app comes with every release.** OBS Director Debug is now on the releases page next to the real app, signed the same way each time so a newer one installs over the last. Each app's update check takes its own file, so the real app never offers the debug one, and the real APK is listed first for phones on older versions.
 - A recording's sheet starts with what you can do (Play, or Save to this phone), then Share, the clip lists for the editor (now folded away until you want them), and Remove from list.
 
 ## [0.11.3] - 2026-11-29

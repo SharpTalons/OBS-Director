@@ -83,14 +83,15 @@ jobs:
           fi
           cp "${apk}" release/
 
-          # The debug app, OBS Director Debug: OBS-Director-<version>-debug.apk
-          dbg="artifacts/obs-director-android-${VER}/OBS-Director-${VER}-debug.apk"
+          # The debug app, OBS Director Debug: OBS-Director-Debug-<version>.apk
+          dbg="artifacts/obs-director-android-${VER}/OBS-Director-Debug-${VER}.apk"
           if [[ ! -f "${dbg}" ]]; then
-            echo "::error::OBS-Director-${VER}-debug.apk is missing from the Android build. Nothing was published."
+            echo "::error::OBS-Director-Debug-${VER}.apk is missing from the Android build. Nothing was published."
             exit 1
           fi
-          # kept apart and uploaded before the real APK: GitHub lists the newest upload first, and
-          # apps up to 0.11.4 take the first .apk on the release, which must be the real one
+          # kept apart and uploaded before the real APK. Apps up to 0.11.4 update to the first .apk
+          # on the release, which must be the real one: GitHub lists files by name, and
+          # OBS-Director-Debug-… sorts after OBS-Director-<version>.apk (checked after publishing)
           mkdir -p extra
           cp "${dbg}" extra/
 
@@ -122,7 +123,7 @@ jobs:
             echo ""
             echo "### Install"
             echo "- **Phone:** download \`OBS-Director-${VER}.apk\` on your Android phone and open it. It updates an earlier OBS Director in place and keeps your clips and settings. The app also offers this update by itself."
-            echo "- **Debug app (for testing):** \`OBS-Director-${VER}-debug.apk\` is OBS Director Debug, the same version with the test tools. It installs beside the real app, with its own name, colours and icon."
+            echo "- **Debug app (for testing):** \`OBS-Director-Debug-${VER}.apk\` is OBS Director Debug, the same version with the test tools. It installs beside the real app, with its own name, colours and icon."
             echo "- **OBS (Windows):** close OBS, run \`OBS-Director-${VER}-Windows-Setup.exe\` and follow the steps. Needs OBS Studio 33 or later. It installs to \`C:\\ProgramData\\obs-studio\\plugins\\obs-director\` as OBS expects, and removes any older copy."
             if [[ "${SIGNED}" == "true" ]]; then
               echo "  The installer and plugin are code-signed by SharpTalons."

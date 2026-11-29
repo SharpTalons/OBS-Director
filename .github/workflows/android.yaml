@@ -113,12 +113,13 @@ jobs:
           # <App>-<version>.apk: the name the in-app update check looks for on the release.
           version="${{ steps.version.outputs.version }}"
           mkdir -p release
-          # the debug app always: OBS Director Debug, beside the real one (<App>-<version>-debug.apk)
-          cp android/app/build/outputs/apk/debug/app-debug.apk "release/${APP}-${version}-debug.apk"
+          # the debug app always: OBS Director Debug, beside the real one (<App>-Debug-<version>.apk,
+          # a name that sorts after the real APK: GitHub lists release files by name)
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release/${APP}-Debug-${version}.apk"
           if [[ "${{ steps.signing.outputs.release }}" == "true" ]]; then
             cp android/app/build/outputs/apk/release/app-release.apk "release/${APP}-${version}.apk"
           fi
-          echo "name=${APP}-${version}*.apk" >> "$GITHUB_OUTPUT"
+          echo "name=${APP}-*${version}.apk" >> "$GITHUB_OUTPUT"
           ls -la release
 
       - name: Upload APK 📡

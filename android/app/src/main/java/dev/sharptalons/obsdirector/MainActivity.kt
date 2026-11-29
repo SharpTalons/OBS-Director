@@ -67,6 +67,8 @@ class MainActivity : ComponentActivity() {
         when (intent?.action) {
             MainIntents.ACTION_EXIT -> {
                 closing = true
+                // a clip still running is saved, as when the app closes any other way
+                Director.onAppClosing()
                 Director.disconnect()
                 dev.sharptalons.obsdirector.service.BubbleService.hide(this)
                 dev.sharptalons.obsdirector.service.MonitorService.stop(this)

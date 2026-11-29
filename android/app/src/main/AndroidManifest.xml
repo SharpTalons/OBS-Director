@@ -50,7 +50,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- long-press the app icon: Start clip, Stage mode, Close OBS Director -->
+            <!-- long-press the app icon: Start clip, Stage mode, Exit OBS Director -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 

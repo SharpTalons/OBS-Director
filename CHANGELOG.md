@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-11-29
+
+### OBS recordings and their clips
+- **Tap an OBS recording to play it.** Once its sound is on the phone, tapping anywhere on the row plays it (tap again to stop). If it isn't here yet, the tap opens it, with **Save to this phone**. ⋯ opens everything else (Share, clip lists, Remove from list).
+- **Its clips, right under it.** A recording with clips shows a "3 clips" button on its row. Tap it and the clips appear underneath: play each with its own button, or tap one to edit, trim, add a note, share or delete it. Tap again to fold them away.
+
+### Exit from the app icon
+- Long-press the app icon and choose **Exit** (it said "Close" before) to shut OBS Director down completely. A clip that is still running is saved first.
+
+### Releases
+- The normal app is now always listed first on each release, so phones on older versions update to it rather than to the debug app.
+
 ## [0.11.4] - 2026-11-29
 
 ### Recordings, simpler
@@ -15,7 +27,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - The tabs read **Clips** and **OBS** with a count, and **Auto-save to this phone** is one compact switch at the top of the OBS tab.
 - **No Pause for OBS recordings, and a bigger Stop.** Monitor (and the browser version) no longer has a Pause button for the OBS recording, so a pause can't happen by mistake. Stop is now a large red button, still held to act. If OBS was paused at the PC, a Resume button shows so you can carry on.
 - **Exit stage mode stands out.** It is now a dim blue button instead of grey text, easy to find in the dark and nothing like the red Clip button (in the app and the browser version).
-- **The debug app comes with every release.** `OBS-Director-<version>-debug.apk` (OBS Director Debug) is now on the releases page next to the real app, signed the same way each time so a newer one installs over the last. Each app's update check takes its own file, so the real app never offers the debug one.
+- **The debug app comes with every release.** `OBS-Director-<version>-debug.apk` (OBS Director Debug) is now on the releases page next to the real app, signed the same way each time so a newer one installs over the last. Each app's update check takes its own file, so the real app never offers the debug one, and the real APK is listed first for phones on older versions.
 - A recording's sheet starts with what you can do (Play, or Save to this phone), then Share, the clip lists for the editor (now folded away until you want them), and Remove from list.
 
 ## [0.11.3] - 2026-11-29

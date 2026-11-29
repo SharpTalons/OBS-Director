@@ -224,6 +224,11 @@ object Director {
             dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value.playing ||
             aacState.value.isNotEmpty()
 
+    /** Going on besides listening: a clip running, something playing, or a recording's sound being saved. */
+    fun busyBesidesListening(): Boolean =
+        runningClip.value != null || dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value.playing || aacState.value.isNotEmpty() ||
+            SyncManager.syncs.value.values.any { it.state == Sync.FETCHING || it.state == Sync.VERIFYING }
+
     /** What each recording's clip list looked like the last time it went to the PC. */
     private val sentClipLists = HashMap<String, Int>()
 

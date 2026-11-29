@@ -62,19 +62,21 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
+    /** Shuts the app down: from Exit on the app icon, or Back pressed twice on Monitor with nothing going on. */
+    fun exitApp() {
+        closing = true
+        // a clip still running is saved, as when the app closes any other way
+        Director.onAppClosing()
+        Director.disconnect()
+        dev.sharptalons.obsdirector.service.BubbleService.hide(this)
+        dev.sharptalons.obsdirector.service.MonitorService.stop(this)
+        finishAndRemoveTask()
+    }
+
     /** Long-press shortcuts on the app icon. Returns true when the app is closing. */
     private fun handle(intent: android.content.Intent?): Boolean {
         when (intent?.action) {
-            MainIntents.ACTION_EXIT -> {
-                closing = true
-                // a clip still running is saved, as when the app closes any other way
-                Director.onAppClosing()
-                Director.disconnect()
-                dev.sharptalons.obsdirector.service.BubbleService.hide(this)
-                dev.sharptalons.obsdirector.service.MonitorService.stop(this)
-                finishAndRemoveTask()
-                return true
-            }
+            MainIntents.ACTION_EXIT -> { exitApp(); return true }
             MainIntents.ACTION_STAGE -> MainIntents.startScreen = "stage"
             MainIntents.ACTION_DESK -> MainIntents.startScreen = "desk"
             MainIntents.ACTION_CLIP -> {

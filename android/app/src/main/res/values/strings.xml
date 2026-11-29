@@ -5,6 +5,6 @@
     <string name="shortcut_clip_long">Start a clip</string>
     <string name="shortcut_stage">Stage mode</string>
     <string name="shortcut_stage_long">Open stage mode</string>
-    <string name="shortcut_exit">Close</string>
-    <string name="shortcut_exit_long">Close OBS Director</string>
+    <string name="shortcut_exit">Exit</string>
+    <string name="shortcut_exit_long">Exit OBS Director</string>
 </resources>

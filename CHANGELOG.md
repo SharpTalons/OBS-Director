@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.5] - 2026-11-29
+
+### OBS recordings and their clips
+- **Tap an OBS recording to play it.** Once its sound is on the phone, tapping anywhere on the row plays it (tap again to stop). If it isn't here yet, the tap opens it, with **Save to this phone**. ⋯ opens everything else (Share, clip lists, Remove from list).
+- **Its clips, right under it.** A recording with clips shows a "3 clips" button on its row. Tap it and the clips appear underneath: play each with its own button, or tap one to edit, trim, add a note, share or delete it. Tap again to fold them away.
+
+### Exit from the app icon
+- Long-press the app icon and choose **Exit** (it said "Close" before) to shut OBS Director down completely. A clip that is still running is saved first.
+
+### Releases
+- The normal app is now always listed first on each release, so phones on older versions update to it rather than to the debug app.
+
 ## [0.11.4] - 2026-11-29
 
 ### Recordings, simpler

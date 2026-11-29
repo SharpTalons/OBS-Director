@@ -199,7 +199,8 @@ object Director {
         val r = ClipStore.recordings.value.firstOrNull { it.file == c.session } ?: return
         if (r.clips.any { it.startMs == c.startMs }) return
         val end = maxOf(c.startMs + 1000, r.durationMs)
-        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true)
+        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true,
+            pc = Prefs.settings.value.lastPcName)
         ClipStore.addClip(r.file, clip)
         lastSaved.value = "${clip.fullName()} saved after the app closed, ${len(end - c.startMs)} long"
         toast("${clip.fullName()} was running when the app closed. It's saved in Recordings.")
@@ -767,7 +768,7 @@ object Director {
         runningName = null
         val recording = statusState.value.recActive
         val clip = Clip(ClipStore.newId(), start, end, chapterWritten = Prefs.settings.value.chapters && statusState.value.container == "mp4" && recording,
-            name = name, number = number)
+            name = name, number = number, pc = pcState.value?.name ?: Prefs.settings.value.lastPcName)
         saveSession()
         ClipStore.addClip(file, clip)
         // close the audio piece being written, so the new clip can be played straight away

@@ -242,6 +242,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                     val live = file != null && status.recActive && file == status.file
                                     ClipRow(r, c, playing = playingKey == key,
                                         where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In an OBS recording" to Tints.ok.ink; else -> null },
+                                        obsFile = file,
                                         onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
                                         onOpen = { sheetClip = "${r.file}|${c.id}" })
                                 }
@@ -385,26 +386,34 @@ private fun RowButton(icon: ImageVector, description: String, on: Boolean = fals
     }
 }
 
-/** One clip: Play, its name, length and time, and where it is. Tap the row for everything else. */
+/**
+ * One clip, in three short lines: the PC it was made with, the OBS recording it belongs to, and
+ * the clip itself with its length and time. A dot before the PC says if it's in an OBS recording
+ * (green), in one that's still running (red), or has the clean sound from OBS. Tap the row for
+ * everything else.
+ */
 @Composable
-private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, onPlay: () -> Unit, onOpen: () -> Unit) {
-    val title = clipTitle(r, c)
+private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, obsFile: String?, onPlay: () -> Unit, onOpen: () -> Unit) {
+    val pc = c.pc.ifBlank { r.savedOnPc ?: Prefs.settings.value.lastPcName }.ifBlank { "OBS PC" }
+    val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
+    val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
+    val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
+    val status = if (clean) "Clean sound from OBS" to Tints.ok.ink else where
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }
-        .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+        .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(pc, recording, third, status?.first).joinToString(", ") }
+        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + title, on = playing, onClick = onPlay)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(clipMeta(r, c), style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
-            if (where != null || clean) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val (text, color) = if (clean) "Clean sound from OBS" to Tints.ok.ink else where!!
-                Box(Modifier.size(6.dp).clip(CircleShape).background(color))
-                Text(text, style = Type.small.copy(fontSize = 12.sp, color = color), maxLines = 1)
+        RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, onClick = onPlay)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (status != null) Box(Modifier.size(6.dp).clip(CircleShape).background(status.second))
+                Text(pc, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            Text(recording, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(third, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(Icons.Outlined.ChevronRight, null, tint = T.muted)
+        Icon(Icons.Outlined.ChevronRight, null, tint = T.muted, modifier = Modifier.size(20.dp))
     }
 }
 

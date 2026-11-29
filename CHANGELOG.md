@@ -14,6 +14,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Clip rows are calmer: one line says whether the clip is in an OBS recording or has the clean sound from OBS, instead of a coloured tag on every clip. Tap anywhere on a row to open it.
 - The tabs read **Clips** and **OBS** with a count, and **Auto-save to this phone** is one compact switch at the top of the OBS tab.
 - **No Pause for OBS recordings, and a bigger Stop.** Monitor (and the browser version) no longer has a Pause button for the OBS recording, so a pause can't happen by mistake. Stop is now a large red button, still held to act. If OBS was paused at the PC, a Resume button shows so you can carry on.
+- **Exit stage mode stands out.** It is now a dim blue button instead of grey text, easy to find in the dark and nothing like the red Clip button (in the app and the browser version).
 - A recording's sheet starts with what you can do (Play, or Save to this phone), then Share, the clip lists for the editor (now folded away until you want them), and Remove from list.
 
 ## [0.11.3] - 2026-11-29

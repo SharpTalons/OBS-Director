@@ -157,6 +157,11 @@ fun AppShell() {
     // The app draws edge to edge, so Android doesn't shrink it for the keyboard; this lifts the
     // screen above the keyboard instead, so the chat box stays in sight while typing.
     Column(Modifier.fillMaxSize().background(T.ground).windowInsetsPadding(WindowInsets.statusBars).imePadding()) {
+        // the debug build says so on every screen
+        if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) Text("DEBUG BUILD · ${dev.sharptalons.obsdirector.BuildConfig.VERSION_NAME}",
+            style = Type.label.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1A0E02), letterSpacing = 1.sp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().background(Color(0xFFFFB454)).padding(vertical = 3.dp))
         // The top bar (connection, Stage mode, connect) belongs to Monitor. The other screens have
         // their own title and give the room to their content; Settings has the OBS PC row.
         if (screen == "monitor") HeadBar(link, pc, latency, awaiting, onStage = { screen = "stage" }, onConnect = { connectOpen = true })

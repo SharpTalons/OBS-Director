@@ -89,7 +89,19 @@ static void showConnectInfo(void *)
 	showWeb();
 	QObject::connect(server, &DirectorServer::addressChanged, &dlg, showWeb);
 	form->addRow(text("OBSDirector.Tools.InBrowser"), web);
-	form->addRow(text("OBSDirector.Tools.Plugin"), new QLabel(QString::fromUtf8(PLUGIN_VERSION), &dlg));
+	{
+		/* the version, and every release (installers, phone app, what changed) on GitHub */
+		auto *version =
+			new QLabel(QStringLiteral("%1 &nbsp;·&nbsp; <a href=\"%2\">%3</a>")
+					   .arg(QString::fromUtf8(PLUGIN_VERSION),
+						QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"),
+						text("OBSDirector.Tools.Releases").toHtmlEscaped()),
+				   &dlg);
+		version->setTextFormat(Qt::RichText);
+		version->setOpenExternalLinks(true);
+		version->setToolTip(QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"));
+		form->addRow(text("OBSDirector.Tools.Plugin"), version);
+	}
 	{
 		/* the AAC copies made when recordings stop: how long they are kept, and the space they take */
 		auto *keepRow = new QHBoxLayout();

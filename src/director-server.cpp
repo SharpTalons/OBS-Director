@@ -1094,6 +1094,12 @@ void DirectorServer::pumpAac()
 		return pumpAac();
 	}
 	QFileInfo rec(e->path);
+	/* still being written (OBS finishing it, or remuxing): try again in a moment */
+	if (rec.lastModified().msecsTo(QDateTime::currentDateTime()) < 3000) {
+		aacQueue.prepend(file);
+		QTimer::singleShot(2000, this, &DirectorServer::pumpAac);
+		return;
+	}
 	const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + ".m4a";
 	/* the mix the phones hear is OBS's track 1; it is the first audio stream when track 1 is recorded */
 	const int ordinal = (e->recTracks & 1) ? 0 : -1;
@@ -1107,6 +1113,12 @@ void DirectorServer::onAacFinished(const QString &file, bool ok, const QString &
 				   qint64 bytes, int ordinal)
 {
 	CatalogEntry *e = catalog.find(file);
+	if (ok)
+		blog(LOG_INFO, "[obs-director] AAC copy of %s made (%lld bytes)", file.toUtf8().constData(),
+		     (long long)bytes);
+	else
+		blog(error.startsWith("crashed") ? LOG_ERROR : LOG_WARNING, "[obs-director] AAC copy of %s failed: %s",
+		     file.toUtf8().constData(), error.toUtf8().constData());
 	if (e && ok) {
 		QFileInfo rec(e->path);
 		e->aac.state = QStringLiteral("ready");
@@ -1501,7 +1513,19 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 			e.durationMs = lengthMs;
 			e.recTracks = recTracks;
 			e.updatedAt = QDateTime::currentMSecsSinceEpoch();
-			queueAac(e.file);
+			/* A few seconds after OBS has stopped, so it has finished writing the file; and only
+			 * while copies haven't failed inside FFmpeg this session (then only on request). */
+			const QString file = e.file;
+			if (AacExport::faulted) {
+				blog(LOG_WARNING,
+				     "[obs-director] not making the AAC copy of %s: an earlier copy failed "
+				     "inside FFmpeg this session; Sync to this phone still asks for one",
+				     file.toUtf8().constData());
+			} else {
+				blog(LOG_INFO, "[obs-director] recording stopped: the AAC copy of %s starts shortly",
+				     file.toUtf8().constData());
+				QTimer::singleShot(4000, this, [this, file]() { queueAac(file); });
+			}
 		}
 		d["by"] = lastStopBy;
 		d["file"] = QFileInfo(lastFile).fileName();

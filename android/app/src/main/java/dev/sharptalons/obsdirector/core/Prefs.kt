@@ -38,6 +38,8 @@ data class Settings(
     val debugDropPct: Int = 0,
     /** Keep a copy of every clip and saved recording sound in Music › OBS Director, for other apps. */
     val libraryCopy: Boolean = true,
+    /** OBS recordings taken off the Recordings list on this phone (they stay on the PC). */
+    val hiddenObs: Set<String> = emptySet(),
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -108,6 +110,7 @@ object Prefs {
             repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
             debugDropPct = sp.getInt("debugDropPct", d.debugDropPct),
             libraryCopy = sp.getBoolean("libraryCopy", d.libraryCopy),
+            hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs),
@@ -153,6 +156,7 @@ object Prefs {
             putBoolean("repairEveryClip", s.repairEveryClip)
             putInt("debugDropPct", s.debugDropPct)
             putBoolean("libraryCopy", s.libraryCopy)
+            putStringSet("hiddenObs", s.hiddenObs)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

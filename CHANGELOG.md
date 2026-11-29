@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.3] - 2026-11-29
+
+### Fixes
+- **OBS really no longer crashes when a recording stops.** When the AAC copy couldn't be made, the plugin marked it failed and then tried the same recording again straight away, over and over, until OBS ran out of room and closed. It now marks it failed once and stops. OBS also crashed the next time it opened, for the same reason; that is fixed too.
+- **The AAC copy works with OBS 33 and later.** The plugin used the FFmpeg that comes with OBS, but newer OBS ships a newer FFmpeg, so the copy failed with "OBS's FFmpeg isn't the version the plugin expects". The plugin now brings its own FFmpeg (in its own folder, `obs-director\ffmpeg`), so the copy works whatever version of OBS is installed. If it still can't load, the OBS log says which file and why.
+
+### Small things
+- Tools › OBS Director now has an **All releases** link next to the plugin's version: it opens the GitHub releases page, with every installer, the phone app and what changed.
+
 ## [0.11.2] - 2026-11-29
 
 ### Fixes

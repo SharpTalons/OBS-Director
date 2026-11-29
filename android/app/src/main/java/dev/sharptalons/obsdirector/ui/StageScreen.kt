@@ -85,8 +85,9 @@ fun StageScreen(onExit: () -> Unit) {
             Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
                 else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
                 style = Type.body.copy(fontSize = 13.sp, color = if (lost) T.warning else Stage.muted), modifier = Modifier.weight(1f))
-            Text("Exit stage mode", style = Type.body.copy(color = Stage.muted),
-                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onExit).padding(horizontal = 4.dp, vertical = 12.dp))
+            Text("Exit stage mode", style = Type.body.copy(color = Stage.exitInk, fontWeight = FontWeight.Medium),
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
+                    .clickable(role = Role.Button, onClick = onExit).padding(horizontal = 16.dp, vertical = 12.dp))
         }
         // landscape: the time and meter on the left, the Clip button filling the right
         val wide = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }

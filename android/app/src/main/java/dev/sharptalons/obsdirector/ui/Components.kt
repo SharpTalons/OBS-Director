@@ -244,15 +244,17 @@ fun Banner(kind: PillKind, icon: ImageVector, title: String, body: String, onDis
 
 
 /**
- * A round 48 dp icon button that acts only when held for [holdMs]: the button fills with [fill] as
- * you hold, and letting go early does nothing. With a screen reader, a double tap acts.
+ * A round icon button ([size], 48 dp unless bigger) that acts only when held for [holdMs]: the
+ * button fills with [fill] as you hold, and letting go early does nothing. With a screen reader, a
+ * double tap acts. [tint] colours the icon and [base] the button at rest.
  */
 @Composable
-fun HoldIconButton(icon: ImageVector, label: String, holdMs: Int, fill: Color, enabled: Boolean = true, onDone: () -> Unit) {
+fun HoldIconButton(icon: ImageVector, label: String, holdMs: Int, fill: Color, enabled: Boolean = true, size: Dp = 48.dp,
+                   tint: Color = T.text, base: Color = T.raised, onDone: () -> Unit) {
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     Box(
-        Modifier.size(48.dp).clip(CircleShape).background(T.raised)
+        Modifier.size(size).clip(CircleShape).background(if (enabled) base else T.raised)
             .drawBehind { if (progress.value > 0f) drawArc(fill, -90f, 360f * progress.value, useCenter = true) }
             .semantics {
                 contentDescription = label
@@ -281,7 +283,7 @@ fun HoldIconButton(icon: ImageVector, label: String, holdMs: Int, fill: Color, e
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, tint = if (!enabled) T.muted else if (progress.value > 0.5f) Color.White else T.text, modifier = Modifier.size(22.dp))
+        Icon(icon, null, tint = if (!enabled) T.muted else if (progress.value > 0.5f) Color.White else tint, modifier = Modifier.size(size * 0.46f))
     }
 }
 

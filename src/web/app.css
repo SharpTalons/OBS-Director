@@ -46,6 +46,8 @@
 	--stage-time: #e2e3e6;
 	--stage-label: #b5b7bc;
 	--stage-muted: #9a9ca2;
+	--stage-exit: #172a40;
+	--stage-exit-ink: #8dbbf0;
 	--stage-hint: #8e9096;
 	--video: #0b0b0d;
 	--nav-current: #1f2a3a;
@@ -440,7 +442,7 @@ dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .stage .big-clip.running .b { font-size: 72px; letter-spacing: -2px; }
 .stage .big-clip .s { font-size: 17px; color: var(--stage-label); }
 .stage .hint { font-size: 13px; color: var(--stage-hint); }
-.stage .exit { min-height: 44px; padding: 0 18px; border-radius: 22px; border: 1px solid var(--line-strong); background: transparent; color: var(--stage-label); font-size: 14px; }
+.stage .exit { min-height: 44px; padding: 0 18px; border-radius: 22px; border: 0; background: var(--stage-exit); color: var(--stage-exit-ink); font-size: 14px; font-weight: 500; }
 body.staged { background: var(--stage-ground); }
 body.staged .head, body.staged .banners { display: none; }
 .export-head { font-size: 13px; font-weight: 500; color: var(--muted); margin: 4px 2px -4px; }
@@ -459,6 +461,8 @@ body.staged .head, body.staged .banners { display: none; }
 .obs-btn { width: 48px; height: 48px; border-radius: 24px; color: var(--text); }
 .obs-btn.start { background: var(--text); color: var(--rec); }
 .obs-btn.hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+/* Stop: big and red, so it is easy to find and hold */
+.obs-btn.hold.big { width: 72px; height: 72px; border-radius: 36px; background: var(--rec-bg, #3a1b22); color: var(--rec); }
 .obs-btn:disabled { color: var(--muted); }
 hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 100%; }
 .latest { display: flex; flex-direction: column; gap: 6px; }

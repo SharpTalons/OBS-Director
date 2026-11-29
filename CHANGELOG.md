@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.4] - 2026-11-29
+
+### Recordings, simpler
+- **Remove an OBS recording from the list.** Open it (tap the row) and choose **Remove from list**; Undo brings it back. This works for recordings that never synced, which you couldn't get rid of before. The recording stays on the PC and the clips made during it stay on the phone. If its sound is on the phone, the app asks first, because that copy is deleted too.
+- **One button per row.** Each OBS recording has a single round button that does the next thing: ▶ play it once its sound is on the phone, ⬇ save it here, a ring showing how far a save has got (tap to stop), or ↻ try again. Below it, one line says where the sound is: on this phone, on the PC, saving, or recording now.
+- OBS recordings are grouped by day, like clips, with the time and length first and the file name under them.
+- **Clip rows are three short lines:** the PC the clip was made with, the OBS recording it belongs to, then the clip itself with its length and time ("Clip 2 – Choir intro · 0:15 · 09:05:35"). The text is a little smaller and each line stays on one line, so more clips fit on the screen. A small dot before the PC name says whether the clip is in an OBS recording or has the clean sound from OBS. Tap anywhere on a row to open it.
+- The tabs read **Clips** and **OBS** with a count, and **Auto-save to this phone** is one compact switch at the top of the OBS tab.
+- **No Pause for OBS recordings, and a bigger Stop.** Monitor (and the browser version) no longer has a Pause button for the OBS recording, so a pause can't happen by mistake. Stop is now a large red button, still held to act. If OBS was paused at the PC, a Resume button shows so you can carry on.
+- **Exit stage mode stands out.** It is now a dim blue button instead of grey text, easy to find in the dark and nothing like the red Clip button (in the app and the browser version).
+- A recording's sheet starts with what you can do (Play, or Save to this phone), then Share, the clip lists for the editor (now folded away until you want them), and Remove from list.
+
 ## [0.11.3] - 2026-11-29
 
 ### Fixes

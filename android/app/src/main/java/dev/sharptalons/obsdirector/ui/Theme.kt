@@ -99,6 +99,9 @@ object Stage {
     val surface = Color(0xFF0D0D0D)
     val track = Color(0xFF141414)
     val green = Color(0xFF2E7D3A)
+    /** Exit stage mode: a dim blue pill, easy to find in the dark and nothing like the red Clip button */
+    val exit = Color(0xFF172A40)
+    val exitInk = Color(0xFF8DBBF0)
     val yellow = Color(0xFF8C8A2E)
     val red = Color(0xFF8C2E3A)
 }

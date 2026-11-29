@@ -199,7 +199,8 @@ object Director {
         val r = ClipStore.recordings.value.firstOrNull { it.file == c.session } ?: return
         if (r.clips.any { it.startMs == c.startMs }) return
         val end = maxOf(c.startMs + 1000, r.durationMs)
-        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true)
+        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true,
+            pc = Prefs.settings.value.lastPcName)
         ClipStore.addClip(r.file, clip)
         lastSaved.value = "${clip.fullName()} saved after the app closed, ${len(end - c.startMs)} long"
         toast("${clip.fullName()} was running when the app closed. It's saved in Recordings.")
@@ -767,7 +768,7 @@ object Director {
         runningName = null
         val recording = statusState.value.recActive
         val clip = Clip(ClipStore.newId(), start, end, chapterWritten = Prefs.settings.value.chapters && statusState.value.container == "mp4" && recording,
-            name = name, number = number)
+            name = name, number = number, pc = pcState.value?.name ?: Prefs.settings.value.lastPcName)
         saveSession()
         ClipStore.addClip(file, clip)
         // close the audio piece being written, so the new clip can be played straight away
@@ -834,7 +835,9 @@ object Director {
             for (span in r.obs) add(ObsRecording(span.file, r.startedAt + span.fromMs - span.fileStartMs, span.fileStartMs + span.toMs - span.fromMs, false))
         }
         if (s.recActive && s.file.isNotBlank()) add(ObsRecording(s.file, System.currentTimeMillis() - s.fileTimeMs, s.fileTimeMs, true))
-        return found.values.map { it.copy(live = s.recActive && it.file == s.file && linkState.value == LinkState.CONNECTED) }.sortedByDescending { it.startedAt }
+        val hidden = Prefs.settings.value.hiddenObs
+        return found.values.filter { it.file !in hidden || (s.recActive && it.file == s.file) }
+            .map { it.copy(live = s.recActive && it.file == s.file && linkState.value == LinkState.CONNECTED) }.sortedByDescending { it.startedAt }
     }
 
     /** Saving an OBS recording as AAC: converting on the PC, then copying to the phone. */
@@ -868,6 +871,20 @@ object Director {
     }
 
     fun deleteAac(file: String) { aacFile(file).delete(); SyncManager.forget(file) }
+
+    /**
+     * Takes an OBS recording off this phone's Recordings list: stops any sync, deletes its sound
+     * from the phone if it came, and hides it. The recording on the PC, and the clips made during
+     * it, aren't touched. [restore] puts it back (Undo).
+     */
+    fun removeObs(file: String) {
+        if (aacState.value[file] != null) cancelAac(file)
+        SyncManager.want(file, false)
+        deleteAac(file)
+        Prefs.update { it.copy(hiddenObs = it.hiddenObs + file) }
+    }
+
+    fun restoreObs(file: String) = Prefs.update { it.copy(hiddenObs = it.hiddenObs - file) }
 
     /** When the live mix last lost packets (elapsed ms): syncing stops for a while after one. */
     @Volatile var lastDropoutAt = 0L

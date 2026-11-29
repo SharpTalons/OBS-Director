@@ -28,12 +28,21 @@ data class Clip(
     val repairedFile: String = "",
     val repairedFromMs: Long = 0,
     val repairedToMs: Long = 0,
+    /** the name of the PC the phone was connected to when the clip was made (0.11.4 on) */
+    val pc: String = "",
 ) {
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =
         audioSource == "obs" && repairedFile.isNotEmpty() && fromMs >= repairedFromMs && toMs <= repairedToMs
 
     val lengthMs: Long get() = endMs - startMs
+
+    /** "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
+    fun shortName(): String = when {
+        number > 0 -> "Clip $number" + (if (note.isNotBlank()) " – ${note.trim()}" else "")
+        note.isNotBlank() -> note.trim()
+        else -> "Clip"
+    }
 
     /** "2026-11-28 19-02-11 clip 2 – Choir intro"; null for a clip from before names. */
     fun fullName(): String? = if (name.isBlank() || number <= 0) null

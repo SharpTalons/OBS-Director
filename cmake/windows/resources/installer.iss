@@ -86,9 +86,12 @@ Type: filesandordirs; Name: "{commonpf64}\obs-studio\data\obs-plugins\{#PluginNa
 ; Legacy ProgramData layout with bin\64bit, and anything left from an earlier version.
 Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\data"
+Type: filesandordirs; Name: "{app}\ffmpeg"
 
 [Files]
 Source: "{#SourceDir}\{#PluginName}.dll"; DestDir: "{app}"; Flags: ignoreversion
+; the plugin's own FFmpeg for Save as AAC (OBS's own changes version with OBS)
+Source: "{#SourceDir}\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
 Source: "{#SourceDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "firewall.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 

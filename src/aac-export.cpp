@@ -20,6 +20,8 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 
 #include <QCryptographicHash>
 #include <cstdio>
+#include <string>
+#include <util/base.h>
 #include <QFile>
 
 #include <algorithm>
@@ -37,6 +39,7 @@ extern "C" {
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <delayimp.h>
 #endif
 
 namespace {
@@ -431,19 +434,67 @@ AacExport::~AacExport()
 		worker.join();
 }
 
+#ifdef _WIN32
+namespace {
+/* The plugin's own copy of FFmpeg, in obs-director\ffmpeg next to obs-director.dll. OBS ships its
+ * own FFmpeg too, but its version changes with OBS: the plugin was built for this one. */
+std::wstring ownFfmpegDir()
+{
+	HMODULE self = nullptr;
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+			   reinterpret_cast<LPCWSTR>(&ownFfmpegDir), &self);
+	wchar_t path[MAX_PATH];
+	const DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+	if (n == 0 || n >= MAX_PATH)
+		return std::wstring();
+	std::wstring dir(path, n);
+	const size_t slash = dir.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? std::wstring() : dir.substr(0, slash) + L"\\ffmpeg\\";
+}
+
+HMODULE loadFfmpeg(const char *name)
+{
+	if (HMODULE m = GetModuleHandleA(name))
+		return m;
+	const std::wstring dir = ownFfmpegDir();
+	if (!dir.empty()) {
+		std::wstring path = dir;
+		for (const char *c = name; *c; ++c)
+			path += wchar_t(*c);
+		/* altered search path: what it needs (avutil, zlib...) comes from the same folder first */
+		if (HMODULE m = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
+			return m;
+	}
+	return LoadLibraryA(name);
+}
+
+/* Delay loading asks here first, so FFmpeg comes from the plugin's folder even if nothing loaded it yet. */
+FARPROC WINAPI delayHook(unsigned notify, PDelayLoadInfo info)
+{
+	if (notify == dliNotePreLoadLibrary && info && info->szDll)
+		return reinterpret_cast<FARPROC>(loadFfmpeg(info->szDll));
+	return nullptr;
+}
+} // namespace
+
+extern "C" const PfnDliHook __pfnDliNotifyHook2 = delayHook;
+#endif
+
 bool AacExport::available()
 {
 #ifdef _WIN32
-	/* The plugin loads OBS's FFmpeg on first use: it must be the version this was built with,
-	 * or nothing is loaded and Save as AAC says it can't here. */
 	static const int ok = [] {
 		const std::string names[] = {"avutil-" + std::to_string(LIBAVUTIL_VERSION_MAJOR) + ".dll",
+					     "swresample-" + std::to_string(LIBSWRESAMPLE_VERSION_MAJOR) + ".dll",
 					     "avcodec-" + std::to_string(LIBAVCODEC_VERSION_MAJOR) + ".dll",
-					     "avformat-" + std::to_string(LIBAVFORMAT_VERSION_MAJOR) + ".dll",
-					     "swresample-" + std::to_string(LIBSWRESAMPLE_VERSION_MAJOR) + ".dll"};
+					     "avformat-" + std::to_string(LIBAVFORMAT_VERSION_MAJOR) + ".dll"};
 		for (const std::string &n : names)
-			if (!LoadLibraryA(n.c_str()))
+			if (!loadFfmpeg(n.c_str())) {
+				blog(LOG_WARNING,
+				     "[obs-director] Save as AAC is off: %s could not be loaded (error %lu)", n.c_str(),
+				     GetLastError());
 				return 0;
+			}
 		return 1;
 	}();
 	return ok == 1;

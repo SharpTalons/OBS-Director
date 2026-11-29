@@ -10,6 +10,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "director-server.hpp"
 
+#include <utility>
+
 #include "desk-dock.hpp"
 #include "udp-audio.hpp"
 #include "video-preview.hpp"
@@ -1077,9 +1079,11 @@ void DirectorServer::pumpAac()
 	if (aac->busy() || aacQueue.isEmpty() || obs_frontend_recording_active())
 		return;
 	if (!AacExport::available()) {
-		for (const QString &file : aacQueue)
+		/* take the queue first: onAacFinished pumps again, and with the queue still full that
+		 * recursed without end and crashed OBS */
+		const QStringList failed = std::exchange(aacQueue, QStringList());
+		for (const QString &file : failed)
 			onAacFinished(file, false, QStringLiteral("aac_unavailable"), QString(), 0, -1);
-		aacQueue.clear();
 		return;
 	}
 	const QString file = aacQueue.takeFirst();

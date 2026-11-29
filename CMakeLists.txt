@@ -29,8 +29,9 @@ set_target_properties(
 
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
 
-# Save as AAC uses the FFmpeg that OBS ships (from obs-deps). It is loaded on first use
-# (delay-loaded), so OBS still loads the plugin if its FFmpeg is a different version.
+# Save as AAC uses FFmpeg from obs-deps, delay-loaded on first use. OBS ships its own FFmpeg, but
+# its version changes with OBS, so the plugin brings the copy it was built with, in
+# obs-director/ffmpeg (src/aac-export.cpp loads it from there).
 find_path(FFMPEG_INCLUDE_DIR NAMES libavcodec/avcodec.h REQUIRED)
 set(_ffmpeg_dlls)
 foreach(_lib IN ITEMS avutil avcodec avformat swresample)
@@ -44,10 +45,22 @@ foreach(_lib IN ITEMS avutil avcodec avformat swresample)
   file(STRINGS "${_header}" _major REGEX "#define LIB${_upper}_VERSION_MAJOR[ \t]+[0-9]+")
   string(REGEX REPLACE ".*VERSION_MAJOR[ \t]+([0-9]+).*" "\\1" _major "${_major}")
   message(STATUS "OBS Director: FFmpeg ${_lib}-${_major}")
+  list(APPEND _ffmpeg_dlls "${_lib}-${_major}.dll")
   target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "/DELAYLOAD:${_lib}-${_major}.dll")
 endforeach()
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE "${FFMPEG_INCLUDE_DIR}")
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE delayimp)
+# the DLLs sit in obs-deps' bin, next to its lib; with what they need themselves
+get_filename_component(_ffmpeg_bin "${FFMPEG_avcodec_LIBRARY}" DIRECTORY)
+get_filename_component(_ffmpeg_bin "${_ffmpeg_bin}/../bin" ABSOLUTE)
+file(GLOB _ffmpeg_extra "${_ffmpeg_bin}/libx264-*.dll")
+foreach(_dll IN LISTS _ffmpeg_dlls ITEMS zlib.dll librist.dll srt.dll)
+  if(NOT EXISTS "${_ffmpeg_bin}/${_dll}")
+    message(FATAL_ERROR "OBS Director: ${_dll} not found in ${_ffmpeg_bin}")
+  endif()
+  list(APPEND _ffmpeg_extra "${_ffmpeg_bin}/${_dll}")
+endforeach()
+install(FILES ${_ffmpeg_extra} DESTINATION "${CMAKE_PROJECT_NAME}/ffmpeg")
 
 target_sources(
   ${CMAKE_PROJECT_NAME}

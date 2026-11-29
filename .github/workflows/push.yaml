@@ -89,7 +89,8 @@ jobs:
             echo "::error::OBS-Director-${VER}-debug.apk is missing from the Android build. Nothing was published."
             exit 1
           fi
-          # kept apart and uploaded last: apps up to 0.11.4 take the first .apk on the release
+          # kept apart and uploaded before the real APK: GitHub lists the newest upload first, and
+          # apps up to 0.11.4 take the first .apk on the release, which must be the real one
           mkdir -p extra
           cp "${dbg}" extra/
 
@@ -151,8 +152,10 @@ jobs:
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
             # Same version pushed again without a bump: refresh the files on that release,
             # and remove files this build no longer makes, so the release holds only current ones.
-            gh release upload "${tag}" release/* --clobber --repo "${GITHUB_REPOSITORY}"
             gh release upload "${tag}" extra/* --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release upload "${tag}" release/* --clobber --repo "${GITHUB_REPOSITORY}"
+            # the real APK once more, on its own, so it is the newest upload of all
+            gh release upload "${tag}" "release/OBS-Director-${VER}.apk" --clobber --repo "${GITHUB_REPOSITORY}"
             gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' | while read -r name; do
               if [[ ! -f "release/${name}" && ! -f "extra/${name}" ]]; then
                 echo "Removing ${name}, which this build no longer makes"
@@ -161,8 +164,10 @@ jobs:
             done
             gh release edit "${tag}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
           else
-            gh release create "${tag}" release/* --target "${GITHUB_SHA}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
-            gh release upload "${tag}" extra/* --repo "${GITHUB_REPOSITORY}"
+            gh release create "${tag}" extra/* --target "${GITHUB_SHA}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
+            gh release upload "${tag}" "release/OBS-Director-${VER}-Windows-Setup.exe" --repo "${GITHUB_REPOSITORY}"
+            # the real APK last, so GitHub lists it first
+            gh release upload "${tag}" "release/OBS-Director-${VER}.apk" --repo "${GITHUB_REPOSITORY}"
           fi
           echo "Published ${title}: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
 
@@ -182,3 +187,8 @@ jobs:
           head=$(curl -sL "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VER}/OBS-Director-${VER}.apk" -r 0-1 | head -c 2)
           [[ "${head}" == "PK" ]] || { echo "::error::The APK did not download"; exit 1; }
           echo "The APK downloads."
+          # apps up to 0.11.4 update to the first .apk listed: it must be the real app, not the debug one
+          first=$(curl -s -H "Authorization: Bearer ${GH_TOKEN}" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/latest" \
+            | jq -r '[.assets[].name | select(endswith(".apk"))][0]')
+          echo "First .apk listed: ${first}"
+          [[ "${first}" == "OBS-Director-${VER}.apk" ]] || { echo "::error::The first .apk on the release is ${first}, so older apps would update to it"; exit 1; }

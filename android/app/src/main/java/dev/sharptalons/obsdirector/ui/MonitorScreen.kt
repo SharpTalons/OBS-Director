@@ -45,7 +45,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Wifi
@@ -149,7 +148,8 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
 
 /**
  * The OBS recording, small: its state, time and name (or the name OBS will give the next one),
- * and icon buttons. Pause and Stop act only when held, so a stray tap can't touch the take.
+ * and a big Stop button that acts only when held, so a stray tap can't touch the take. There is
+ * no Pause; if OBS was paused at the PC, Resume shows.
  */
 @Composable
 private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, lost: Boolean, fileTime: Long, holdMs: Int) {
@@ -193,7 +193,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     status.recActive -> {
                         Text(status.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                         // the hold rule on its own line, so a long file name can't hide it
-                        Text(if (status.recPaused) "Hold Stop for $holdWords to end it" else "Hold Pause or Stop for $holdWords", style = Type.small.copy(fontSize = 12.sp))
+                        Text("Hold Stop for $holdWords to end it", style = Type.small.copy(fontSize = 12.sp))
                     }
                     receipt != null && receipt.lengthMs > 0 -> Text("Stopped at ${Director.tc(receipt.lengthMs)}" + (if (receipt.file.isNotBlank()) " · saved as ${receipt.file}" else " · saved on the PC"),
                         style = Type.small.copy(fontSize = 12.sp, color = Tints.ok.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -201,9 +201,10 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 }
             }
             if (status.recActive) {
+                // paused at the PC: the only way to carry on from here
                 if (status.recPaused) TapIconButton(Icons.Outlined.PlayArrow, "Resume recording", Tints.amber.ink, enabled = !lost) { Director.recordPause(false) }
-                else HoldIconButton(Icons.Outlined.Pause, "Hold to pause recording", holdMs, T.warning, enabled = !lost && !stopping) { Director.recordPause(true) }
-                HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", holdMs, T.negative, enabled = !lost && !stopping) { Director.recordStop() }
+                HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", holdMs, T.negative, enabled = !lost && !stopping,
+                    size = 72.dp, tint = Tints.rec.ink, base = Tints.rec.bg) { Director.recordStop() }
             } else {
                 TapIconButton(Icons.Outlined.FiberManualRecord, "Start recording", T.negative, filled = true, enabled = !lost && seen) { Director.recordStart() }
             }

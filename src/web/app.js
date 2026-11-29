@@ -1916,7 +1916,8 @@ function deskWithPlayer() {
 
 /**
  * The OBS recording, small: its state, time and name (or the name OBS will give the next one),
- * and round buttons. Pause and Stop act only when held, so a stray click can't touch the take.
+ * and a big Stop button that acts only when held, so a stray click can't touch the take. No Pause:
+ * if OBS was paused at the PC, Resume shows.
  */
 function obsRow() {
 	const known = !!state.status;
@@ -1939,7 +1940,7 @@ function obsRow() {
 	} else if (s.recActive) {
 		pill = s.recPaused ? h('span.pill.paused', h('span.dot'), 'PAUSED') : h('span.pill.rec', h('span.dot'), 'REC');
 		line = [h('div.small.obs-file', s.file),
-			h('div.small.obs-hint', s.recPaused ? 'Hold Stop for ' + holdWords() + ' to end it' : 'Hold Pause or Stop for ' + holdWords())];
+			h('div.small.obs-hint', 'Hold Stop for ' + holdWords() + ' to end it')];
 	} else {
 		pill = h('span.pill.off', 'STOPPED');
 		const last = state.lastStop;
@@ -1952,10 +1953,11 @@ function obsRow() {
 			h('div.obs-top', pill, known ? bind(h('span.obs-time' + (s.recActive && !off ? '' : '.idle')), () => tc(nowFileTimeMs())) : h('span.obs-time.idle', '–:–:–')),
 			line),
 		s.recActive
-			? [s.recPaused
-				? h('button.round.obs-btn', { type: 'button', 'aria-label': 'Resume recording', disabled: off, onclick: () => act('record.resume') }, icon('play', 20))
-				: holdIconButton('pause', 'Hold to pause recording', settings.holdMs, () => act('record.pause'), 'var(--amber-ink)', off || isStopping),
-				holdIconButton('stop', 'Hold to stop recording', settings.holdMs, stopRecording, 'var(--rec)', off || isStopping)]
+			? [/* no Pause; paused at the PC, Resume is the only way on from here */
+				s.recPaused
+					? h('button.round.obs-btn', { type: 'button', 'aria-label': 'Resume recording', disabled: off, onclick: () => act('record.resume') }, icon('play', 20))
+					: null,
+				holdIconButton('stop', 'Hold to stop recording', settings.holdMs, stopRecording, 'var(--rec)', off || isStopping, true)]
 			: h('button.round.obs-btn.start', { type: 'button', 'aria-label': 'Start recording', disabled: off || !known, onclick: () => act('record.start') }, icon('rec', 20)));
 }
 
@@ -1966,8 +1968,8 @@ function holdWords() {
 }
 
 /** A round button that acts only when held for [ms]: it fills with [fill] as you hold. */
-function holdIconButton(ic, label, ms, done, fill, disabled) {
-	const btn = h('button.round.obs-btn.hold', { type: 'button', 'aria-label': label, disabled: !!disabled }, icon(ic, 20));
+function holdIconButton(ic, label, ms, done, fill, disabled, big) {
+	const btn = h('button.round.obs-btn.hold' + (big ? '.big' : ''), { type: 'button', 'aria-label': label, disabled: !!disabled }, icon(ic, big ? 30 : 20));
 	let timer = 0, started = 0, raf = 0;
 	const reset = () => { clearTimeout(timer); cancelAnimationFrame(raf); btn.style.background = ''; };
 	/* let go early: say why nothing happened, instead of looking broken */

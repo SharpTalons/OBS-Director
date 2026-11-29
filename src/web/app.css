@@ -459,6 +459,8 @@ body.staged .head, body.staged .banners { display: none; }
 .obs-btn { width: 48px; height: 48px; border-radius: 24px; color: var(--text); }
 .obs-btn.start { background: var(--text); color: var(--rec); }
 .obs-btn.hold { touch-action: none; user-select: none; -webkit-user-select: none; }
+/* Stop: big and red, so it is easy to find and hold */
+.obs-btn.hold.big { width: 72px; height: 72px; border-radius: 36px; background: var(--rec-bg, #3a1b22); color: var(--rec); }
 .obs-btn:disabled { color: var(--muted); }
 hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 100%; }
 .latest { display: flex; flex-direction: column; gap: 6px; }

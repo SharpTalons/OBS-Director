@@ -5,6 +5,20 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.6] - 2026-11-29
+
+### Repair a clip when you choose
+- **A Repair button on every clip.** Open a clip: under Play, a box says how much of it dropped out and where its sound comes from, with **Repair**.
+  - If the OBS recording made at the same time is synced to this phone, Repair swaps in its clean sound.
+  - If that recording isn't on the phone yet, the app says so, and **Sync it** fetches it; tap Repair once it's here.
+  - If OBS wasn't recording during the clip, the app says there's no OBS recording to repair it from, and the clip keeps the phone's sound.
+  - It also says when the synced copy is a different OBS track from the mix you hear, or couldn't be lined up.
+  - **Use the phone's sound** puts the original back.
+- Clips are still repaired by themselves once their OBS recording is synced, as before; Repair is for doing it now, or for a clip with no dropouts.
+
+### Debug app
+- **Drop live packets (test)** now keeps the dropped packets lost in the saved copy too. Before, the phone asked the PC for them again and the saved clip came out whole, so a test clip never sounded choppy. Now a clip made with drops on plays with its gaps, and you can try Repair on it.
+
 ## [0.11.5] - 2026-11-29
 
 ### OBS recordings and their clips

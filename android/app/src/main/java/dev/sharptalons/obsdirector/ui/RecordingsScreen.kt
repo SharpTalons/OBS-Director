@@ -996,30 +996,61 @@ private val exportFormats = listOf(
 )
 
 /**
- * Where the clip's sound comes from, when a synced OBS copy covers it: how much of the live
- * copy dropped out, and a choice between the live sound and the clean OBS copy.
+ * The clip's sound and its repair: how much of the phone's copy dropped out, where the sound
+ * comes from, and a Repair button. Repair takes the clean sound from the OBS recording made at
+ * the same time, once that is synced to this phone; if there is none, or it isn't here yet, the
+ * button says why (and offers to sync it).
  */
 @Composable
 private fun SoundSource(r: Recording, c: Clip) {
     val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
+    val link by Director.link.collectAsState()
     val spans = r.obs.filter { it.fromMs < c.endMs && it.toMs > c.startMs }
-    val synced = spans.mapNotNull { syncs[it.file] }.firstOrNull { it.state == dev.sharptalons.obsdirector.core.Sync.SYNCED } ?: return
+    val synced = spans.mapNotNull { syncs[it.file] }.firstOrNull { it.state == dev.sharptalons.obsdirector.core.Sync.SYNCED }
     val drops = dev.sharptalons.obsdirector.core.ClipRepair.dropoutMs(c, r)
-    val obs = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
-    val line = when {
-        !synced.trackMatchesLive -> "The OBS copy is from track ${synced.track}, not the mix you hear, so this clip keeps the live sound."
-        spans.any { it.alignFailed } -> "Couldn't line up the OBS copy with this clip, so it keeps the live sound."
-        obs && drops > 0 -> "This clip had ${secondsText(drops)} of dropouts. Its sound now comes from the OBS recording."
-        obs -> "Its sound comes from the OBS recording."
-        drops > 0 -> "This clip had ${secondsText(drops)} of dropouts. It plays the live sound."
-        else -> "No dropouts: it plays the live sound, and the OBS copy is there if you want it."
+    val repaired = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
+    val waiting = c.audioSource == "obs" && !repaired
+    val obsFile = spans.firstOrNull()?.file
+    val dropLine = if (drops > 0) "This clip had ${secondsText(drops)} of dropouts." else "No dropouts in this clip."
+    val (line, tint) = when {
+        repaired -> "$dropLine Its sound now comes from the OBS recording." to Tints.ok
+        waiting -> "Repairing from the OBS recording…" to Tints.blue
+        spans.isEmpty() -> "$dropLine OBS wasn't recording during it, so there's no OBS recording to repair it from." to Tints.neutral
+        synced == null -> "$dropLine Its OBS recording isn't on this phone yet: sync it to repair this clip." to Tints.amber
+        !synced.trackMatchesLive -> "$dropLine The synced OBS copy is track ${synced.track}, not the mix you hear, so it can't repair this clip." to Tints.amber
+        spans.any { it.alignFailed } -> "$dropLine The OBS copy couldn't be lined up with this clip, so it can't repair it." to Tints.amber
+        else -> "$dropLine The OBS recording is on this phone: Repair swaps in its clean sound." to Tints.neutral
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(line, style = Type.body.copy(fontSize = 14.sp))
-        if (synced.trackMatchesLive && spans.none { it.alignFailed }) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val pick = { source: String -> dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, source) }
-            if (obs) OutlineButton("Use live sound", modifier = Modifier.weight(1f)) { pick("live") }
-            else OutlineButton("Use the OBS copy", modifier = Modifier.weight(1f)) { pick("obs") }
+        Text(line, style = Type.body.copy(fontSize = 14.sp, color = if (tint == Tints.neutral) T.text else tint.ink),
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                repaired || waiting -> OutlineButton("Use the phone's sound", modifier = Modifier.weight(1f)) {
+                    dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, "live")
+                    Director.toast("This clip plays the phone's own sound again.")
+                }
+                spans.isEmpty() -> OutlineButton("Repair", Icons.Outlined.Restore, Modifier.weight(1f)) {
+                    Director.toast("This clip has no OBS recording, so it can't be repaired.")
+                }
+                synced == null -> {
+                    OutlineButton("Repair", Icons.Outlined.Restore, Modifier.weight(1f)) {
+                        Director.toast("Its OBS recording isn't synced to this phone yet. Sync it first, then tap Repair.")
+                    }
+                    PrimaryButton("Sync it", Icons.Outlined.Sync, Modifier.weight(1f), enabled = obsFile != null && link == dev.sharptalons.obsdirector.core.LinkState.CONNECTED) {
+                        obsFile?.let { dev.sharptalons.obsdirector.core.SyncManager.want(it, true) }
+                        Director.toast("Syncing the OBS recording. Tap Repair once it's on this phone.")
+                    }
+                }
+                !synced.trackMatchesLive || spans.any { it.alignFailed } -> OutlineButton("Repair", Icons.Outlined.Restore, Modifier.weight(1f)) {
+                    Director.toast(if (!synced.trackMatchesLive) "The synced OBS copy isn't the mix you hear, so it can't repair this clip."
+                        else "The OBS copy couldn't be lined up with this clip, so it can't repair it.")
+                }
+                else -> PrimaryButton("Repair", Icons.Outlined.Restore, Modifier.weight(1f)) {
+                    dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, "obs")
+                    Director.toast("Repairing this clip from the OBS recording…")
+                }
+            }
         }
     }
 }

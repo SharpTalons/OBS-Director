@@ -22,8 +22,10 @@ class UpdatesTest {
     }
 
     @Test fun apkUrlMatchesWhatCiPublishes() {
+        // each release carries both apps; each takes its own (the tests run as the debug build)
+        val name = if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) "OBS-Director-0.2.0-debug.apk" else "OBS-Director-0.2.0.apk"
         assertEquals(
-            "https://github.com/SharpTalons/OBS-Director/releases/download/v0.2.0/OBS-Director-0.2.0.apk",
+            "https://github.com/SharpTalons/OBS-Director/releases/download/v0.2.0/$name",
             Updates.apkUrl("0.2.0"),
         )
     }

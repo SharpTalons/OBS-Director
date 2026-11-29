@@ -288,7 +288,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                         }
                                     }
                                     val showing = o.file in openClips
-                                    ObsRow(o, v, playing = playingKey == "aac:${o.file}", clipCount = its.size, clipsOpen = showing,
+                                    // the PC it was made on: from its clips, else the last PC this phone used
+                                    val pc = its.firstNotNullOfOrNull { (r, c, _) -> c.pc.ifBlank { r.savedOnPc } }
+                                        ?: settings.lastPcName.ifBlank { "OBS PC" }
+                                    ObsRow(o, v, pc, playing = playingKey == "aac:${o.file}", clipCount = its.size, clipsOpen = showing,
                                         onAction = action,
                                         // tapping the recording plays it once its sound is here; otherwise it opens it
                                         onTap = { if (v.action == ObsAction.PLAY) action() else sheetObs = o.file },
@@ -479,17 +482,19 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 }
 
 /**
- * One OBS recording: its button (play, save, stop, try again), when and how long, and where its
- * sound is. Tapping the row plays it once its sound is here (otherwise it opens it); its clips
- * chip shows them underneath; ⋯ opens everything else.
+ * One OBS recording, laid out like a clip: the PC it was made on, the recording's name, then its
+ * time, length and where its sound is. Then what only a recording has: its clips (a tap shows
+ * them underneath) and ⋯ for everything else. Its button plays, saves, stops a save or tries
+ * again; tapping the row plays it once its sound is here (otherwise it opens it).
  */
 @Composable
-private fun ObsRow(o: ObsRecording, v: ObsView, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
+private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
                    onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit, onMore: () -> Unit) {
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(o.startedAt))
+    val third = time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "") + " · " + v.line
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
         .clickable(role = Role.Button, onClickLabel = if (v.action == ObsAction.PLAY) (if (playing) "Stop" else "Play") else "Open") { onTap() }
-        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (o.live) Box(Modifier.size(48.dp).clip(CircleShape).background(Tints.rec.bg).semantics { contentDescription = "Recording now" }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(14.dp).clip(CircleShape).background(T.negative))
@@ -499,15 +504,15 @@ private fun ObsRow(o: ObsRecording, v: ObsView, playing: Boolean, clipCount: Int
             ObsAction.RETRY -> RowButton(Icons.Outlined.Sync, "Try saving ${o.baseName} again", enabled = v.enabled, onClick = onAction)
             else -> RowButton(Icons.Outlined.FileDownload, "Save ${o.baseName} to this phone", enabled = v.enabled, onClick = onAction)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(time, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
-                Text(" · " + Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.body.copy(fontSize = 15.sp, color = T.text2))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(if (o.live) T.negative else v.lineColor))
+                Text(pc, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(o.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(v.line, style = Type.small.copy(fontSize = 12.sp, color = v.lineColor), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(o.baseName, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(third, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            // its clips: how many, and a tap shows them under the recording
+            // only a recording has these: its clips, shown underneath on a tap
             if (clipCount > 0) Row(Modifier.padding(top = 4.dp).heightIn(min = 36.dp).clip(CircleShape).background(Tints.rec.bg)
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
                 .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }
@@ -516,9 +521,9 @@ private fun ObsRow(o: ObsRecording, v: ObsView, playing: Boolean, clipCount: Int
                 Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = Tints.rec.ink, modifier = Modifier.size(18.dp))
             }
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore)
+        Box(Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore)
             .semantics { contentDescription = "More for ${o.baseName}" }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.MoreHoriz, null, tint = T.text2)
+            Icon(Icons.Outlined.MoreHoriz, null, tint = T.muted, modifier = Modifier.size(22.dp))
         }
     }
 }

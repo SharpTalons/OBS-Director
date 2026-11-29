@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.7] - 2026-11-29
+
+### OBS recordings look like clips
+- Each OBS recording on the OBS tab now has the same three lines as a clip: the PC it was made on, the recording's name, then its time, length and where its sound is ("11:52 · 1:27 · On this phone · 3.2 MB"), in the same type sizes. A dot before the PC name shows the state at a glance: green on this phone, blue saving, amber needs another try, red recording now.
+- Below them, what only a recording has: its **clips** button, which shows them underneath, and **⋯** for Share, the clip lists and Remove from list.
+
 ## [0.11.6] - 2026-11-29
 
 ### Repair a clip when you choose

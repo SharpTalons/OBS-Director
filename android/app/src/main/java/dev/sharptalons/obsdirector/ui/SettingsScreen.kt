@@ -188,12 +188,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
                 x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
-        ) + (if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) listOf(
-            // test builds only: lose packets on purpose, to try clip repair on a good Wi-Fi
-            Row.Choice(Icons.Outlined.TouchApp, "Drop live packets (test)", if (s.debugDropPct == 0) "Off" else "${s.debugDropPct}%", listOf("Off", "5%", "20%")) { x, v ->
-                x.copy(debugDropPct = if (v == "Off") 0 else v.removeSuffix("%").toInt())
-            },
-        ) else emptyList())),
+        )),
     )
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -229,6 +224,11 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 )
             }
             UpdateRow()
+            Column {
+                Text("Back on Monitor", style = Type.body)
+                Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
+                    style = Type.small.copy(fontSize = 13.sp))
+            }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
             Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
         }

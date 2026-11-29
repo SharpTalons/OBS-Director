@@ -114,6 +114,22 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
 
     Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
 
+        // ---------------- once: what Back does here (it steps down, rather than leaving the app) ----------------
+        val listeningNow by Director.listening.collectAsState()
+        if (!settings.backTipSeen && listeningNow && link == LinkState.CONNECTED) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tints.blue.bg)
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
+                .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 4.dp)) {
+                Text(androidx.compose.ui.text.buildAnnotatedString {
+                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = T.text)); append("Back twice"); pop()
+                    append(" stops monitoring. Back twice again disconnects, then exits the app.")
+                }, style = Type.body.copy(fontSize = 14.sp, color = androidx.compose.ui.graphics.Color(0xFFCFE2FA)), modifier = Modifier.padding(end = 10.dp))
+                Text("Got it", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.accent),
+                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { Prefs.update { it.copy(backTipSeen = true) } }.padding(horizontal = 14.dp).wrapContentHeight())
+            }
+        }
+
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, fileTime, settings.holdMs)
 

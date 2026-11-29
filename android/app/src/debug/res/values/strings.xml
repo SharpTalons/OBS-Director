@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The test build: its name ends with Debug, so it can't be mistaken for the real app. -->
-<resources>
-    <string name="app_name">OBS Director Debug</string>
-</resources>

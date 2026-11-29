@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- The test build: a brown status bar and icon background, instead of the real app's near-black. -->
-<resources>
-    <color name="ground">#2A1606</color>
-</resources>

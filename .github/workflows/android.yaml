@@ -81,9 +81,8 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          # with the key: the real app and the debug app (both published on the release)
           tasks=(assembleDebug)
-          [[ "${{ steps.signing.outputs.release }}" == "true" ]] && tasks=(assembleRelease assembleDebug)
+          [[ "${{ steps.signing.outputs.release }}" == "true" ]] && tasks=(assembleRelease)
           ./gradlew --no-daemon --stacktrace "${tasks[@]}" testDebugUnitTest lintDebug 2>&1 | tee "${RUNNER_TEMP}/gradle.log"
 
       - name: Report Build Errors 🪲
@@ -113,13 +112,15 @@ jobs:
           # <App>-<version>.apk: the name the in-app update check looks for on the release.
           version="${{ steps.version.outputs.version }}"
           mkdir -p release
-          # the debug app always: OBS Director Debug, beside the real one (<App>-Debug-<version>.apk,
-          # a name that sorts after the real APK: GitHub lists release files by name)
-          cp android/app/build/outputs/apk/debug/app-debug.apk "release/${APP}-Debug-${version}.apk"
           if [[ "${{ steps.signing.outputs.release }}" == "true" ]]; then
-            cp android/app/build/outputs/apk/release/app-release.apk "release/${APP}-${version}.apk"
+            name="${APP}-${version}.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "release/${name}"
+          else
+            # no key (a pull request from a fork): a debug build, for checking only, never published
+            name="${APP}-${version}-debug.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "release/${name}"
           fi
-          echo "name=${APP}-*${version}.apk" >> "$GITHUB_OUTPUT"
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
           ls -la release
 
       - name: Upload APK 📡

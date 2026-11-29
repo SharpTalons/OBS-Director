@@ -83,18 +83,6 @@ jobs:
           fi
           cp "${apk}" release/
 
-          # The debug app, OBS Director Debug: OBS-Director-Debug-<version>.apk
-          dbg="artifacts/obs-director-android-${VER}/OBS-Director-Debug-${VER}.apk"
-          if [[ ! -f "${dbg}" ]]; then
-            echo "::error::OBS-Director-Debug-${VER}.apk is missing from the Android build. Nothing was published."
-            exit 1
-          fi
-          # kept apart and uploaded before the real APK. Apps up to 0.11.4 update to the first .apk
-          # on the release, which must be the real one: GitHub lists files by name, and
-          # OBS-Director-Debug-… sorts after OBS-Director-<version>.apk (checked after publishing)
-          mkdir -p extra
-          cp "${dbg}" extra/
-
           # The plugin: OBS-Director-<version>-Windows-Setup.exe
           exe="artifacts/obs-director-windows-${VER}/OBS-Director-${VER}-Windows-Setup.exe"
           if [[ ! -f "${exe}" ]]; then
@@ -123,7 +111,6 @@ jobs:
             echo ""
             echo "### Install"
             echo "- **Phone:** download \`OBS-Director-${VER}.apk\` on your Android phone and open it. It updates an earlier OBS Director in place and keeps your clips and settings. The app also offers this update by itself."
-            echo "- **Debug app (for testing):** \`OBS-Director-Debug-${VER}.apk\` is OBS Director Debug, the same version with the test tools. It installs beside the real app, with its own name, colours and icon."
             echo "- **OBS (Windows):** close OBS, run \`OBS-Director-${VER}-Windows-Setup.exe\` and follow the steps. Needs OBS Studio 33 or later. It installs to \`C:\\ProgramData\\obs-studio\\plugins\\obs-director\` as OBS expects, and removes any older copy."
             if [[ "${SIGNED}" == "true" ]]; then
               echo "  The installer and plugin are code-signed by SharpTalons."
@@ -138,9 +125,6 @@ jobs:
             for f in release/*; do
               echo "    ${f##*/}: $(sha256sum "${f}" | cut -d ' ' -f 1)"
             done
-            for f in extra/*; do
-              echo "    ${f##*/}: $(sha256sum "${f}" | cut -d ' ' -f 1)"
-            done
           } >> notes.md
           cat notes.md
 
@@ -153,22 +137,16 @@ jobs:
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
             # Same version pushed again without a bump: refresh the files on that release,
             # and remove files this build no longer makes, so the release holds only current ones.
-            gh release upload "${tag}" extra/* --clobber --repo "${GITHUB_REPOSITORY}"
             gh release upload "${tag}" release/* --clobber --repo "${GITHUB_REPOSITORY}"
-            # the real APK once more, on its own, so it is the newest upload of all
-            gh release upload "${tag}" "release/OBS-Director-${VER}.apk" --clobber --repo "${GITHUB_REPOSITORY}"
             gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' | while read -r name; do
-              if [[ ! -f "release/${name}" && ! -f "extra/${name}" ]]; then
+              if [[ ! -f "release/${name}" ]]; then
                 echo "Removing ${name}, which this build no longer makes"
                 gh release delete-asset "${tag}" "${name}" --yes --repo "${GITHUB_REPOSITORY}"
               fi
             done
             gh release edit "${tag}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
           else
-            gh release create "${tag}" extra/* --target "${GITHUB_SHA}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
-            gh release upload "${tag}" "release/OBS-Director-${VER}-Windows-Setup.exe" --repo "${GITHUB_REPOSITORY}"
-            # the real APK last, so GitHub lists it first
-            gh release upload "${tag}" "release/OBS-Director-${VER}.apk" --repo "${GITHUB_REPOSITORY}"
+            gh release create "${tag}" release/* --target "${GITHUB_SHA}" --title "${title}" --notes-file notes.md "${latest[@]}" --repo "${GITHUB_REPOSITORY}"
           fi
           echo "Published ${title}: https://github.com/${GITHUB_REPOSITORY}/releases/tag/${tag}"
 

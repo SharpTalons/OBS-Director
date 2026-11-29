@@ -5,6 +5,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.10] - 2026-11-29
+
+### Recordings, second design review
+- **Clip rows are one per clip again, with the clip in bold.** Each row: the PC and the recording small and grey, then "Clip 4 – Prayer · 7:49" in bold, then its time and state in words ("OBS recording now", "In the OBS recording", "Not in an OBS recording"). This replaces the grouped list from 0.11.9.
+- **One blue button in a clip's sheet.** Play stays the blue button; Repair and Sync it are now outline buttons inside their box.
+- **The clips button on an OBS recording is grey.** Red is kept for recording now, Stop and Delete.
+- **An OBS recording's line starts with where its sound is** ("On this phone · 10:01 · 1:27"), so a narrow phone cuts the time rather than the state. The file size moved to the recording's sheet.
+- **No debug app any more.** Releases carry only the Windows installer and the app, and the test-only pieces are gone: the orange look, the DEBUG strip and *Drop live packets (test)*. If you installed OBS Director Debug, you can uninstall it. The Repair button stays in the app.
+- **Back on Monitor is explained once.** The first time you're monitoring, a tip says that Back twice stops monitoring, then disconnects, then exits; "Got it" hides it for good. Settings › About says the same.
+
 ## [0.11.9] - 2026-11-29
 
 ### Recordings, after the design review

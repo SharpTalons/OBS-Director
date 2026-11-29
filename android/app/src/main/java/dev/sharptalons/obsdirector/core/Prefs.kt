@@ -34,12 +34,12 @@ data class Settings(
     val syncDefault: Boolean = false,
     /** Which clips take the synced OBS copy's sound: only choppy ones (false), or every clip in a synced recording (D3). */
     val repairEveryClip: Boolean = false,
-    /** Debug builds only: drop this share of the live packets, to try clip repair (0 = off). */
-    val debugDropPct: Int = 0,
     /** Keep a copy of every clip and saved recording sound in Music › OBS Director, for other apps. */
     val libraryCopy: Boolean = true,
     /** OBS recordings taken off the Recordings list on this phone (they stay on the PC). */
     val hiddenObs: Set<String> = emptySet(),
+    /** The one-time tip about Back twice on Monitor has been seen. */
+    val backTipSeen: Boolean = false,
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -108,9 +108,9 @@ object Prefs {
             // 0.9.3's "Save the sound when OBS stops" carries over
             syncDefault = sp.getBoolean("syncDefault", sp.getBoolean("autoSaveAac", d.syncDefault)),
             repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
-            debugDropPct = sp.getInt("debugDropPct", d.debugDropPct),
             libraryCopy = sp.getBoolean("libraryCopy", d.libraryCopy),
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
+            backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs),
@@ -154,9 +154,9 @@ object Prefs {
             putBoolean("alertRecStop", s.alertRecStop)
             putBoolean("syncDefault", s.syncDefault)
             putBoolean("repairEveryClip", s.repairEveryClip)
-            putInt("debugDropPct", s.debugDropPct)
             putBoolean("libraryCopy", s.libraryCopy)
             putStringSet("hiddenObs", s.hiddenObs)
+            putBoolean("backTipSeen", s.backTipSeen)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

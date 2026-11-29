@@ -40,9 +40,9 @@ object T {
     val text2 = Color(0xFFC9CBD0)
     val muted = Color(0xFFA6A8AE)
     /** Blue for text and outlines on dark (orange in the debug build, so it can't be mistaken for the real app). */
-    val accent = if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) Color(0xFFFFB454) else Color(0xFF7FB0EC)
+    val accent = Color(0xFF7FB0EC)
     /** Blue for filled buttons: white text on it is 5.8:1. */
-    val blue = if (dev.sharptalons.obsdirector.BuildConfig.DEBUG) Color(0xFFA34A0B) else Color(0xFF2B66B0)
+    val blue = Color(0xFF2B66B0)
     val positive = Color(0xFF4CC38A)
     val negative = Color(0xFFFF5C76)
     val warning = Color(0xFFF2C46B)

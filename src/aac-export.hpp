@@ -50,6 +50,9 @@ public:
 	explicit AacExport(QObject *parent = nullptr);
 	~AacExport() override;
 
+	/** A copy failed inside FFmpeg in this OBS session (caught): copies are then only made on request. */
+	static std::atomic<bool> faulted;
+
 	/** Whether OBS's FFmpeg is there to use (on Windows, the exact DLLs this was built for). */
 	static bool available();
 

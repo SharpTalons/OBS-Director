@@ -41,6 +41,8 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     private var open: ObsSpan? = null
 
     private val segments = ArrayList<AudioSeg>()
+    /** Guards the piece being written: the audio thread writes it, [flush] may close it. */
+    private val recLock = Any()
     /** lost packets that couldn't be got back, in session time */
     private val gapLog = GapLog()
     private var recorder: SessionRecorder? = null
@@ -84,18 +86,20 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
             i += 2
         }
 
-        // the audio, in pieces
-        if (saveAudio) {
-            if (recorder != null && (flushWanted || t - recorderStart >= SEGMENT_MS)) closeSegment(t)
-            val r = recorder ?: run {
-                recorderStart = t
-                recorderName = "$id-${"%03d".format(segmentCount++)}.aac"
-                SessionRecorder(File(dir, recorderName), t).also { it.start(); recorder = it }
+        // the audio, in pieces (the piece being written can also be closed by [flush], so under [recLock])
+        synchronized(recLock) {
+            if (saveAudio) {
+                if (recorder != null && (flushWanted || t - recorderStart >= SEGMENT_MS)) closeSegment(t)
+                val r = recorder ?: run {
+                    recorderStart = t
+                    recorderName = "$id-${"%03d".format(segmentCount++)}.aac"
+                    SessionRecorder(File(dir, recorderName), t).also { it.start(); recorder = it }
+                }
+                r.write(pcm, t, gap)
             }
-            r.write(pcm, t, gap)
+            flushWanted = false
+            frames += pcm.size / 2
         }
-        flushWanted = false
-        frames += pcm.size / 2
     }
 
     /** Hands the piece being written to its own thread to finish, and starts a new one with the next packet. */
@@ -121,7 +125,18 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
         if (!saveAudio || savedUntilMs() >= untilMs) return
         flushWanted = true
         val deadline = System.currentTimeMillis() + 3000
-        while (savedUntilMs() < minOf(untilMs, posMs) && System.currentTimeMillis() < deadline) Thread.sleep(30)
+        // Normally the next packet closes the piece. When no more are coming (the Wi-Fi dropped,
+        // listening stopped), close it here: otherwise a clip ended by the drop has "no audio" until
+        // the phone reconnects, though its sound is safely on disk.
+        val nudgeAt = System.currentTimeMillis() + 250
+        var nudged = false
+        while (savedUntilMs() < minOf(untilMs, posMs) && System.currentTimeMillis() < deadline) {
+            if (!nudged && System.currentTimeMillis() >= nudgeAt) {
+                nudged = true
+                synchronized(recLock) { if (flushWanted && recorder != null) { closeSegment(posMs); flushWanted = false } }
+            }
+            Thread.sleep(30)
+        }
     }
 
     fun envelope(): List<Float> = synchronized(lock) { ArrayList(envelope) }
@@ -134,10 +149,12 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
         if (finished) return
         finished = true
         synchronized(lock) { open?.let { spans.add(it) }; open = null }
-        recorder?.let { r ->
-            r.finish()
-            synchronized(lock) { segments.add(AudioSeg(recorderName, recorderStart, posMs)); segments.sortBy { it.startMs } }
+        synchronized(recLock) {
+            recorder?.let { r ->
+                r.finish()
+                synchronized(lock) { segments.add(AudioSeg(recorderName, recorderStart, posMs)); segments.sortBy { it.startMs } }
+            }
+            recorder = null
         }
-        recorder = null
     }
 }

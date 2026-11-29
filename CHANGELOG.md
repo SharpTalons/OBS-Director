@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.2] - 2026-11-29
+
+### Fixes
+- **A clip cut short by the Wi-Fi dropping plays straight away.** Its sound was safely on the phone, but the last piece of it was only closed when the next sound arrived, so until the phone reconnected the clip said "No audio saved for this part". The phone now closes it itself when no more sound is coming.
+- **OBS no longer goes down when a recording stops.** If making the AAC copy fails inside OBS's own FFmpeg, the plugin now catches it: the copy is marked failed, the OBS log says where it failed, and copies are made only on request (Sync to this phone) for the rest of that OBS session. The copy also waits until OBS has finished writing the file (a few seconds after the stop) before it starts.
+
 ## [0.11.1] - 2026-11-29
 
 ### Fixes
@@ -484,7 +490,8 @@ First release of the plugin and the Android app.
 - The browser version (WebRTC and WebSocket modes) is not built yet; the app uses Direct UDP.
 - Audio missing from the phone's copy during a Wi-Fi drop is not yet refilled from the PC.
 
-[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.1...HEAD
+[Unreleased]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.2...HEAD
+[0.11.2]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.1...v0.11.2
 [0.11.1]: https://github.com/SharpTalons/OBS-Director/compare/v0.11.0...v0.11.1
 [0.11.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/SharpTalons/OBS-Director/compare/v0.9.3...v0.10.0

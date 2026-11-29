@@ -19,6 +19,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "aac-export.hpp"
 
 #include <QCryptographicHash>
+#include <cstdio>
 #include <QFile>
 
 #include <algorithm>
@@ -41,6 +42,13 @@ extern "C" {
 namespace {
 
 constexpr int kBitrate = 192000;
+
+/* How far the job on this thread has got, so a failure can say where (in the OBS log). */
+thread_local const char *g_stage = "start";
+inline void stage(const char *s)
+{
+	g_stage = s;
+}
 
 /* Everything FFmpeg hands out, freed in one place whatever happens. */
 struct Job {
@@ -178,10 +186,13 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 		return false;
 	};
 
+	stage("open_input");
 	if (avformat_open_input(&j.in, inPath.c_str(), nullptr, nullptr) < 0)
 		return fail("open_failed");
+	stage("find_stream_info");
 	if (avformat_find_stream_info(j.in, nullptr) < 0)
 		return fail("open_failed");
+	stage("pick_stream");
 	const AVCodec *decoder = nullptr;
 	/* The audio stream that carries the mix the phones hear (mix 1), when the caller knows its
 	 * place: OBS writes the recording's tracks in ascending order. Otherwise FFmpeg's best. */
@@ -247,6 +258,7 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 
 	/* ---- AAC already (what OBS records): copy it across as it is ---- */
 	if (src->codecpar->codec_id == AV_CODEC_ID_AAC) {
+		stage("open_output");
 		AVStream *dst = nullptr;
 		if (!openOutput(j, outPath, &dst) || avcodec_parameters_copy(dst->codecpar, src->codecpar) < 0)
 			return fail("write_failed");
@@ -256,6 +268,7 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 		dst->time_base = AVRational{1, rate};
 		if (!startOutput(j, outPath))
 			return fail("write_failed");
+		stage("copy");
 		/* Each AAC packet is one frame of samples: time them by count, so the file plays evenly
 		 * whatever the source container's clock (Matroska's is in milliseconds). */
 		int64_t n = 0;
@@ -284,6 +297,7 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 	}
 
 	/* ---- anything else: decode it and encode AAC ---- */
+	stage("transcode");
 	if (!decoder)
 		return fail("no_audio");
 	j.dec = avcodec_alloc_context3(decoder);
@@ -369,6 +383,45 @@ bool extractAac(const std::string &inPath, const std::string &outPath, const std
 
 /* ---------------- on its own thread ---------------- */
 
+namespace {
+
+struct ExtractCall {
+	const std::string *in;
+	const std::string *out;
+	const std::function<bool(double)> *progress;
+	std::string *error;
+	int ordinal;
+	int *used;
+	bool ok;
+};
+
+void runExtract(ExtractCall *c)
+{
+	c->ok = extractAac(*c->in, *c->out, *c->progress, *c->error, c->ordinal, c->used);
+}
+
+/* On Windows a fault inside FFmpeg (or OBS's FFmpeg failing to load) is caught here, so it ends
+ * the copy, not OBS. Returns the exception code, or 0. No C++ objects live in this function, as
+ * structured exception handling requires. */
+unsigned long guardedExtract(ExtractCall *c)
+{
+#ifdef _WIN32
+	__try {
+		runExtract(c);
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		return GetExceptionCode();
+	}
+	return 0;
+#else
+	runExtract(c);
+	return 0;
+#endif
+}
+
+} // namespace
+
+std::atomic<bool> AacExport::faulted{false};
+
 AacExport::AacExport(QObject *parent) : QObject(parent) {}
 
 AacExport::~AacExport()
@@ -414,17 +467,26 @@ bool AacExport::start(const QString &fileName, const QString &inPath, const QStr
 			std::string error;
 			int last = -1;
 			int ordinal = -1;
-			bool ok = extractAac(
-				in, part,
-				[&](double at) {
-					const int pct = int(at * 100);
-					if (pct != last) {
-						last = pct;
-						emit progress(fileName, pct);
-					}
-					return !stop.load();
-				},
-				error, audioOrdinal, &ordinal);
+			const std::function<bool(double)> onProgress = [&](double at) {
+				const int pct = int(at * 100);
+				if (pct != last) {
+					last = pct;
+					emit progress(fileName, pct);
+				}
+				return !stop.load();
+			};
+			g_stage = "start";
+			ExtractCall call{&in, &part, &onProgress, &error, audioOrdinal, &ordinal, false};
+			const unsigned long code = guardedExtract(&call);
+			bool ok = call.ok;
+			if (code != 0) {
+				/* caught: say where, and stop making copies by themselves for this OBS session */
+				ok = false;
+				char buf[96];
+				snprintf(buf, sizeof(buf), "crashed_%s_0x%08lx", g_stage, code);
+				error = buf;
+				faulted = true;
+			}
 			/* finished under a temporary name, so a half-made file is never taken for a whole one */
 			if (ok) {
 				QFile::remove(outPath);

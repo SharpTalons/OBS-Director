@@ -58,7 +58,11 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
     /** Asks the PC to send packets again, for the saved copy (see [PacketRepair]). */
     @Volatile var onAsk: ((from: Long, count: Int) -> Unit)? = null
     /** Holds the saved copy back while lost packets are asked for again; what you hear doesn't wait. */
-    val repair = PacketRepair(onPcm, ask = { from, count -> onAsk?.invoke(from, count) })
+    val repair = PacketRepair(onPcm, ask = { from, count ->
+        // debug builds dropping packets on purpose: those stay lost, as on a Wi-Fi the resend
+        // couldn't save, so the saved clip keeps the gaps and the OBS repair can be tried on it
+        if (dropPct == 0) onAsk?.invoke(from, count)
+    })
 
     private var socket: DatagramSocket? = null
     private var thread: Thread? = null

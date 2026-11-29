@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.8] - 2026-11-29
+
+### Back on Monitor, one step at a time
+- On Monitor, **press Back twice** to step down. The first press says what the second will do:
+  - while you're monitoring, it **stops monitoring**;
+  - with monitoring off and nothing else going on, it **disconnects** from the PC;
+  - once disconnected, with nothing going on, it **exits** the app.
+- While a clip is running, something is playing or a recording's sound is being saved to the phone (and monitoring is off), Back leaves the app as before and that carries on, with the bubble to come back.
+
+### Clip editor
+- Opening a clip's editor stops whatever was playing (another clip, or an OBS recording), so only the editor's sound plays.
+
 ## [0.11.7] - 2026-11-29
 
 ### OBS recordings look like clips

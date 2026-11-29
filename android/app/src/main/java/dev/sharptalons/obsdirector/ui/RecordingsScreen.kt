@@ -644,6 +644,8 @@ private fun SheetTile(label: String, icon: ImageVector, tint: Tint, modifier: Mo
  */
 @Composable
 private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
+    // opening the editor stops whatever was playing (a clip, a recording), so only the editor sounds
+    LaunchedEffect(c.id) { if (ClipPlayer.playback.value.playing && ClipPlayer.playback.value.key != "trim") ClipPlayer.stop() }
     var start by remember(c.id) { mutableLongStateOf(c.startMs) }
     var end by remember(c.id) { mutableLongStateOf(c.endMs) }
     var active by remember(c.id) { mutableStateOf("start") } // the end ‹ › moves

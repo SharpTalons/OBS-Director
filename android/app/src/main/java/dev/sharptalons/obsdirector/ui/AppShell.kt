@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material.icons.automirrored.outlined.Chat
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -123,11 +124,45 @@ fun AppShell() {
         Director.clearToast()
     }
 
-    // Back steps out to Monitor from the other tabs. On Monitor, Back is Android's own: the app
-    // goes to the background (with the predictive back-to-home preview) and keeps listening and
-    // recording, with the bubble and notification to come back.
+    // Back steps out to Monitor from the other tabs. On Monitor, Back pressed twice steps down one
+    // thing at a time: listening stops; then, with nothing else going on, the PC is disconnected;
+    // then the app closes. While a clip runs, something plays or a recording is being saved (and
+    // the mix isn't on), Back is Android's own: the app goes to the background and carries on.
     androidx.activity.compose.BackHandler(enabled = screen != "monitor") {
         screen = "monitor"
+    }
+    val activity = LocalContext.current as? dev.sharptalons.obsdirector.MainActivity
+    val listeningNow by Director.listening.collectAsState()
+    var backArmed by remember { mutableStateOf("") }
+    var backAt by remember { mutableLongStateOf(0L) }
+    androidx.activity.compose.BackHandler(enabled = screen == "monitor") {
+        val action = when {
+            listeningNow && link != LinkState.DISCONNECTED -> "stop"
+            Director.busyBesidesListening() -> null
+            link != LinkState.DISCONNECTED -> "disconnect"
+            else -> "exit"
+        }
+        val t = android.os.SystemClock.elapsedRealtime()
+        when {
+            action == null -> activity?.moveTaskToBack(true)
+            action == backArmed && t - backAt < 2500 -> {
+                backArmed = ""
+                when (action) {
+                    "stop" -> { Director.setListening(false); Director.toast("Monitoring stopped") }
+                    "disconnect" -> { Director.disconnect(); Director.toast("Disconnected") }
+                    else -> activity?.exitApp()
+                }
+            }
+            else -> {
+                backArmed = action
+                backAt = t
+                Director.toast(when (action) {
+                    "stop" -> "Press Back again to stop monitoring"
+                    "disconnect" -> "Press Back again to disconnect"
+                    else -> "Press Back again to exit"
+                })
+            }
+        }
     }
 
     if (screen == "stage") {

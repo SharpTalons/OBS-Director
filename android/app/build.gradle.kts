@@ -60,6 +60,10 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            // With the permanent key (in CI), the debug app on each release is signed the same way
+            // every time, so a newer one installs over the last. Its package differs, so it never
+            // replaces the real app. Without the key: Android's usual debug key.
+            if (hasReleaseKey) signingConfig = signingConfigs.getByName("release")
         }
     }
 

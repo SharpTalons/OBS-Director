@@ -25,8 +25,14 @@ object Updates {
     /** [apk]: the release's APK, downloaded and handed to Android's installer by "Update". */
     class Release(val version: String, val page: String, val apk: String, val apkBytes: Long)
 
+    /**
+     * The APK on a release for this app: OBS-Director-<version>.apk, or for the debug app
+     * OBS-Director-<version>-debug.apk (each release carries both).
+     */
+    fun apkName(version: String) = if (BuildConfig.DEBUG) "$APP-$version-debug.apk" else "$APP-$version.apk"
+
     /** The URL CI publishes each APK at; used when the release lists no assets. */
-    fun apkUrl(version: String) = "https://github.com/$RELEASES_REPO/releases/download/v$version/$APP-$version.apk"
+    fun apkUrl(version: String) = "https://github.com/$RELEASES_REPO/releases/download/v$version/${apkName(version)}"
 
     /**
      * True when [latest] (e.g. "0.18.0" or "v0.18.0") is a higher MAJOR.MINOR.PATCH than
@@ -58,13 +64,13 @@ object Updates {
                 val o = JSONObject(c.inputStream.bufferedReader().readText())
                 val tag = o.optString("tag_name")
                 val v = tag.removePrefix("v")
-                // The release also carries the OBS plugin for each OS; the APK is the only .apk.
+                // The release also carries the OBS plugin and the other app (real or debug): take this app's APK by name.
                 val assets = o.optJSONArray("assets")
                 var apk = apkUrl(v)
                 var size = 0L
                 if (assets != null) for (i in 0 until assets.length()) {
                     val a = assets.getJSONObject(i)
-                    if (a.optString("name").endsWith(".apk")) { apk = a.optString("browser_download_url", apk); size = a.optLong("size"); break }
+                    if (a.optString("name") == apkName(v)) { apk = a.optString("browser_download_url", apk); size = a.optLong("size"); break }
                 }
                 if (tag.isBlank()) null else Release(v, o.optString("html_url", "https://github.com/$RELEASES_REPO/releases/latest"), apk, size)
             }

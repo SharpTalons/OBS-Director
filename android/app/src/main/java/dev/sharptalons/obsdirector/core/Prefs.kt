@@ -40,6 +40,8 @@ data class Settings(
     val libraryCopy: Boolean = true,
     /** OBS recordings taken off the Recordings list on this phone (they stay on the PC). */
     val hiddenObs: Set<String> = emptySet(),
+    /** The one-time tip about Back twice on Monitor has been seen. */
+    val backTipSeen: Boolean = false,
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -111,6 +113,7 @@ object Prefs {
             debugDropPct = sp.getInt("debugDropPct", d.debugDropPct),
             libraryCopy = sp.getBoolean("libraryCopy", d.libraryCopy),
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
+            backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs),
@@ -157,6 +160,7 @@ object Prefs {
             putInt("debugDropPct", s.debugDropPct)
             putBoolean("libraryCopy", s.libraryCopy)
             putStringSet("hiddenObs", s.hiddenObs)
+            putBoolean("backTipSeen", s.backTipSeen)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

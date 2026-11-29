@@ -238,34 +238,15 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         Column {
                             GroupLabel(day.uppercase(), T.muted, Modifier.padding(top = 0.dp))
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
-                                // grouped under their recording: its name, PC and state once, then just the clips
-                                list.groupBy { (_, c, file) -> file ?: ("phone:" + c.name) }.entries.forEachIndexed { g, (_, group) ->
-                                    val (_, c0, file) = group.first()
+                                list.forEachIndexed { i, (r, c, file) ->
+                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
+                                    val key = clipKey(r, c)
                                     val live = file != null && status.recActive && file == status.file
-                                    val pc = group.firstNotNullOfOrNull { (r, c, _) -> c.pc.ifBlank { r.savedOnPc } }
-                                        ?: settings.lastPcName.ifBlank { "OBS PC" }
-                                    val name = c0.name.ifBlank { file?.substringBeforeLast('.') ?: "" }.ifBlank { "Clips on this phone" }
-                                    val (state, tint) = when {
-                                        live -> "OBS recording now" to Tints.rec.ink
-                                        file != null -> "In the OBS recording" to Tints.ok.ink
-                                        else -> "Not in an OBS recording" to T.muted
-                                    }
-                                    if (g > 0) HorizontalDivider(color = T.rule)
-                                    Column(Modifier.fillMaxWidth().background(T.sunken).padding(horizontal = 14.dp, vertical = 10.dp)
-                                        .semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(name, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(androidx.compose.ui.text.buildAnnotatedString {
-                                            append("$pc · ")
-                                            pushStyle(androidx.compose.ui.text.SpanStyle(color = tint)); append(state); pop()
-                                        }, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    group.forEach { (r, c, f) ->
-                                        HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
-                                        val key = clipKey(r, c)
-                                        ClipRow(r, c, playing = playingKey == key, where = null, obsFile = f, inRecording = true,
-                                            onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
-                                            onOpen = { sheetClip = "${r.file}|${c.id}" })
-                                    }
+                                    ClipRow(r, c, playing = playingKey == key,
+                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to Tints.ok.ink; else -> "Not in an OBS recording" to T.muted },
+                                        obsFile = file,
+                                        onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
+                                        onOpen = { sheetClip = "${r.file}|${c.id}" })
                                 }
                             }
                         }
@@ -454,12 +435,11 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
                     (if (c.recovered) " · saved after the app closed" else ""),
                     style = Type.small.copy(fontSize = 12.sp, color = if (status != null) status.second else T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (status != null) Box(Modifier.size(6.dp).clip(CircleShape).background(status.second))
-                    Text(pc, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Text(recording, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(third, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // PC and recording small, the clip in bold, then its time and state in words
+                Text("$pc · $recording", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.shortName() + " · " + clipLength(c.lengthMs), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") + (if (c.recovered) " · saved after the app closed" else ""),
+                    style = Type.small.copy(fontSize = 12.sp, color = status?.second ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = T.muted, modifier = Modifier.size(20.dp))
@@ -479,7 +459,7 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
         o.live -> ObsView(ObsAction.NONE, (if (st != "none") "Recording now · saves here when it stops" else "Recording now") + tail, Tints.rec.ink, enabled = false)
         job != null -> {
             val total = if (job.stage == "converting") job.percent * 0.2f else 20f + job.percent * 0.8f
-            ObsView(ObsAction.STOP, "Saving to this phone ${total.toInt()}%", Tints.blue.ink, progress = total / 100f)
+            ObsView(ObsAction.STOP, "Saving ${total.toInt()}%", Tints.blue.ink, progress = total / 100f)
         }
         st == "fetching" || st == "verifying" || st == "wanted" || st == "waiting_pc" -> {
             val pct = if ((sync?.bytesTotal ?: 0) > 0) sync!!.bytesDone.toFloat() / sync.bytesTotal else 0f
@@ -489,14 +469,14 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
                 !connected -> "Saves when the PC is back"
                 paused == "listening" -> "Paused while you listen"
                 paused == "dropout" -> "Paused for the live sound"
-                else -> "Saving to this phone ${(pct * 100).toInt()}%"
+                else -> "Saving ${(pct * 100).toInt()}%"
             }
             ObsView(ObsAction.STOP, line, Tints.blue.ink, progress = pct)
         }
-        hasAac -> ObsView(ObsAction.PLAY, "On this phone · " + mb(Director.aacFile(o.file).length()) + tail, Tints.ok.ink)
+        hasAac -> ObsView(ObsAction.PLAY, "On this phone" + tail, Tints.ok.ink)
         st == "failed" || st == "gone_on_pc" -> ObsView(ObsAction.RETRY,
             (if (st == "gone_on_pc") "The PC no longer has its sound" else "Didn't save · tap to try again") + tail, Tints.amber.ink, enabled = connected)
-        else -> ObsView(ObsAction.SAVE, (if (connected) "On the PC · tap ⬇ to save here" else "On the PC · connect to save") + tail, T.text2, enabled = connected)
+        else -> ObsView(ObsAction.SAVE, (if (connected) "On the PC" else "On the PC · connect to save") + tail, T.text2, enabled = connected)
     }
 }
 
@@ -509,7 +489,8 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
                    onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit) {
     val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(o.startedAt))
-    val third = time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "") + " · " + v.line
+    // the state first, so a narrow phone cuts the time, not where the sound is
+    val third = v.line + " · " + time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "")
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onTap() }
         .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -532,10 +513,11 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
                 .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }, contentAlignment = Alignment.CenterStart) {
-                Row(Modifier.height(32.dp).clip(CircleShape).background(Tints.rec.bg).padding(start = 12.dp, end = 8.dp),
+                // grey: red stays for recording now, Stop and Delete
+                Row(Modifier.height(32.dp).clip(CircleShape).background(T.raised).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Tints.rec.ink))
-                    Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = Tints.rec.ink, modifier = Modifier.size(18.dp))
+                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = T.text2))
+                    Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -937,7 +919,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(o.file, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
                 Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 13.sp))
-                Text(v.line, style = Type.small.copy(fontSize = 13.sp, color = v.lineColor))
+                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 13.sp, color = v.lineColor))
             }
             when (v.action) {
                 ObsAction.PLAY -> PrimaryButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
@@ -1054,12 +1036,12 @@ private fun SoundSource(r: Recording, c: Clip) {
                 Director.toast("This clip plays the phone's own sound again.")
             }
             spans.isEmpty() -> {}
-            synced == null -> if (connected && obsFile != null) PrimaryButton("Sync it", Icons.Outlined.Sync, Modifier.fillMaxWidth()) {
+            synced == null -> if (connected && obsFile != null) OutlineButton("Sync it", Icons.Outlined.Sync, Modifier.fillMaxWidth()) {
                 dev.sharptalons.obsdirector.core.SyncManager.want(obsFile, true)
                 Director.toast("Syncing the OBS recording. Repair appears here once it's on this phone.")
             }
             !synced.trackMatchesLive || spans.any { it.alignFailed } -> {}
-            else -> PrimaryButton("Repair", Icons.Outlined.Restore, Modifier.fillMaxWidth()) {
+            else -> OutlineButton("Repair", Icons.Outlined.Restore, Modifier.fillMaxWidth()) {
                 dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, "obs")
                 Director.toast("Repairing this clip from the OBS recording…")
             }

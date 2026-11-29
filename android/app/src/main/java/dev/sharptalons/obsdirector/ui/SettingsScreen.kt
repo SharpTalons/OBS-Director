@@ -229,6 +229,11 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 )
             }
             UpdateRow()
+            Column {
+                Text("Back on Monitor", style = Type.body)
+                Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
+                    style = Type.small.copy(fontSize = 13.sp))
+            }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
             Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
         }

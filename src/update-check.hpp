@@ -21,6 +21,9 @@ the Free Software Foundation; either version 2 of the License, or
  * newer than this plugin, it offers Download (the Windows installer), Skip this version or Later.
  * It never interrupts a stream or a recording: then it leaves a note in the dock and asks once
  * both have stopped. Tools, OBS Director has "Check now" and a switch to turn the daily check off.
+ *
+ * On Windows it asks through Windows' own HTTPS (WinHTTP): OBS ships no TLS plugin for Qt, so
+ * Qt's network requests to https:// fail there ("TLS initialization failed").
  */
 class UpdateCheck : public QObject {
 	Q_OBJECT
@@ -49,6 +52,8 @@ signals:
 
 private:
 	void fetch(bool manual);
+	/* the reply arrived (on the main thread): code 0 and error set when it never got through */
+	void handleReply(bool manual, int code, const QByteArray &body, const QString &error);
 	void offer(bool manual);
 	void setStatus(const QString &s);
 	void load();

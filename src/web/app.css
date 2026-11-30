@@ -490,3 +490,24 @@ hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 10
 .app, .view { min-width: 0; }
 .trim-help summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; color: var(--blue-ink); font-weight: 500; }
 .trim-help[open] summary { color: var(--text-2); }
+
+/* Recordings rows, as in the app (0.11.11): PC and recording small, the clip or recording in bold,
+   then the state in words; the round button plays; the rest of the row opens it */
+.rec-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.tab-count { font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 10px; background: var(--control); }
+.rec-tabs button.on .tab-count { background: rgba(255, 255, 255, .18); }
+.clip-row .clip-open { gap: 1px; min-height: 48px; }
+.line-small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line-main { font-size: 14px; font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row-chev { flex: none; width: 40px; height: 48px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+.clip-row + .clip-row { border-top: 1px solid var(--rule); }
+.clip-row.inside { background: var(--sunken); padding-left: 28px; }
+.obs-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.obs-text .clip-open { flex: none; width: 100%; }
+.clips-chip { align-self: flex-start; min-height: 48px; padding: 0; border: 0; background: transparent; color: var(--text-2); font: inherit; display: inline-flex; align-items: center; }
+.clips-chip span { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border-radius: 16px; background: var(--control); font-size: 13px; font-weight: 500; }
+.clips-chip:focus-visible span { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+.live-dot { flex: none; width: 48px; height: 48px; border-radius: 24px; background: var(--rec-tint); display: inline-flex; align-items: center; justify-content: center; }
+.live-dot i { width: 14px; height: 14px; border-radius: 7px; background: var(--rec); }
+.clip-play.ring { background: conic-gradient(var(--blue-ink) 0 var(--pct), var(--control) var(--pct) 100%); }
+.clip-play:disabled { color: var(--muted); }

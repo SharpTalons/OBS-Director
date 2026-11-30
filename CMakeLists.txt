@@ -27,7 +27,7 @@ set_target_properties(
   PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
 )
 
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winhttp)
 
 # Save as AAC uses FFmpeg from obs-deps, delay-loaded on first use. OBS ships its own FFmpeg, but
 # its version changes with OBS, so the plugin brings the copy it was built with, in

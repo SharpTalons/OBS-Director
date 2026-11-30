@@ -25,6 +25,17 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPushButton>
 #include <QTimer>
 #include <QUrl>
+#include <QPointer>
+
+#include <thread>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <winhttp.h>
+#endif
 
 namespace {
 
@@ -43,6 +54,64 @@ QString configFile()
 	bfree(p);
 	return path;
 }
+
+#ifdef _WIN32
+/* GET https://<host><path> with Windows' own HTTPS stack and proxy settings. Blocking: run it
+ * off the main thread. Returns the HTTP status (0 when it never got through, with error set). */
+int winHttpsGet(const wchar_t *host, const wchar_t *path, QByteArray &body, QString &error)
+{
+	auto fail = [&error](const char *what) {
+		error = QStringLiteral("%1 failed (%2)").arg(QLatin1String(what)).arg(GetLastError());
+		return 0;
+	};
+	HINTERNET session = WinHttpOpen(L"OBS-Director-plugin", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+					WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!session) /* before Windows 8.1 */
+		session = WinHttpOpen(L"OBS-Director-plugin", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+				      WINHTTP_NO_PROXY_BYPASS, 0);
+	if (!session)
+		return fail("WinHttpOpen");
+	WinHttpSetTimeouts(session, 10000, 10000, 10000, 10000);
+	int status = 0;
+	HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+	HINTERNET request = connect ? WinHttpOpenRequest(connect, L"GET", path, nullptr, WINHTTP_NO_REFERER,
+							 WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+				    : nullptr;
+	if (!connect)
+		fail("WinHttpConnect");
+	else if (!request)
+		fail("WinHttpOpenRequest");
+	else if (!WinHttpSendRequest(request, L"Accept: application/vnd.github+json\r\n", (DWORD)-1L,
+				     WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+		 !WinHttpReceiveResponse(request, nullptr))
+		fail("The request");
+	else {
+		DWORD code = 0, size = sizeof(code);
+		WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+				    WINHTTP_HEADER_NAME_BY_INDEX, &code, &size, WINHTTP_NO_HEADER_INDEX);
+		status = int(code);
+		for (;;) {
+			DWORD avail = 0;
+			if (!WinHttpQueryDataAvailable(request, &avail) || avail == 0)
+				break;
+			/* a release's JSON is a few kB; stop at 4 MB whatever happens */
+			if (body.size() + qint64(avail) > 4 * 1024 * 1024)
+				break;
+			QByteArray chunk(int(avail), Qt::Uninitialized);
+			DWORD got = 0;
+			if (!WinHttpReadData(request, chunk.data(), avail, &got) || got == 0)
+				break;
+			body.append(chunk.constData(), int(got));
+		}
+	}
+	if (request)
+		WinHttpCloseHandle(request);
+	if (connect)
+		WinHttpCloseHandle(connect);
+	WinHttpCloseHandle(session);
+	return status;
+}
+#endif
 
 } // namespace
 
@@ -119,6 +188,25 @@ void UpdateCheck::fetch(bool manual)
 		return;
 	busy = true;
 	setStatus(text("OBSDirector.Update.Checking"));
+#ifdef _WIN32
+	/* off the main thread; the answer comes back to it (and is dropped if the plugin has gone) */
+	const QString path = QStringLiteral("/repos/%1/releases/latest").arg(QLatin1String(kRepo));
+	QPointer<UpdateCheck> self(this);
+	std::thread([self, manual, path]() {
+		QByteArray body;
+		QString error;
+		const int code =
+			winHttpsGet(L"api.github.com", reinterpret_cast<const wchar_t *>(path.utf16()), body, error);
+		if (self)
+			QMetaObject::invokeMethod(
+				self.data(),
+				[self, manual, code, body, error]() {
+					if (self)
+						self->handleReply(manual, code, body, error);
+				},
+				Qt::QueuedConnection);
+	}).detach();
+#else
 	QNetworkRequest req(
 		QUrl(QStringLiteral("https://api.github.com/repos/%1/releases/latest").arg(QLatin1String(kRepo))));
 	req.setRawHeader("Accept", "application/vnd.github+json");
@@ -127,44 +215,51 @@ void UpdateCheck::fetch(bool manual)
 	QNetworkReply *reply = net.get(req);
 	connect(reply, &QNetworkReply::finished, this, [this, reply, manual]() {
 		reply->deleteLater();
-		busy = false;
 		const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-		if (reply->error() != QNetworkReply::NoError || code != 200) {
-			obs_log(LOG_INFO, "update check failed: %s", reply->errorString().toUtf8().constData());
-			setStatus(text("OBSDirector.Update.Failed"));
-			return;
-		}
-		const QJsonObject o = QJsonDocument::fromJson(reply->readAll()).object();
-		const QString tag = o.value("tag_name").toString();
-		if (tag.isEmpty()) {
-			setStatus(text("OBSDirector.Update.Failed"));
-			return;
-		}
-		lastCheck = QDateTime::currentMSecsSinceEpoch();
-		save();
-		latest = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
-		page = o.value("html_url")
-			       .toString(QStringLiteral("https://github.com/%1/releases/latest")
-						 .arg(QLatin1String(kRepo)));
-		notes = o.value("body").toString().trimmed();
-		installer = page;
-		/* the Windows installer on the release, if it is there */
-		for (const auto &a : o.value("assets").toArray()) {
-			const QJsonObject asset = a.toObject();
-			if (asset.value("name").toString().endsWith(QStringLiteral("-Windows-Setup.exe"))) {
-				installer = asset.value("browser_download_url").toString(page);
-				break;
-			}
-		}
-		if (!newer(latest, QString::fromUtf8(PLUGIN_VERSION))) {
-			setStatus(text("OBSDirector.Update.UpToDate").arg(QString::fromUtf8(PLUGIN_VERSION)));
-			return;
-		}
-		setStatus(text("OBSDirector.Update.Available").arg(latest));
-		/* a version the desk chose to skip only comes up again when someone checks by hand */
-		if (manual || latest != skipped)
-			offer(manual);
+		handleReply(manual, reply->error() == QNetworkReply::NoError ? code : 0, reply->readAll(),
+			    reply->error() == QNetworkReply::NoError ? QString() : reply->errorString());
 	});
+#endif
+}
+
+void UpdateCheck::handleReply(bool manual, int code, const QByteArray &body, const QString &error)
+{
+	busy = false;
+	if (code != 200) {
+		obs_log(LOG_INFO, "update check failed: %s",
+			(error.isEmpty() ? QStringLiteral("HTTP %1").arg(code) : error).toUtf8().constData());
+		setStatus(text("OBSDirector.Update.Failed"));
+		return;
+	}
+	const QJsonObject o = QJsonDocument::fromJson(body).object();
+	const QString tag = o.value("tag_name").toString();
+	if (tag.isEmpty()) {
+		setStatus(text("OBSDirector.Update.Failed"));
+		return;
+	}
+	lastCheck = QDateTime::currentMSecsSinceEpoch();
+	save();
+	latest = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
+	page = o.value("html_url")
+		       .toString(QStringLiteral("https://github.com/%1/releases/latest").arg(QLatin1String(kRepo)));
+	notes = o.value("body").toString().trimmed();
+	installer = page;
+	/* the Windows installer on the release, if it is there */
+	for (const auto &a : o.value("assets").toArray()) {
+		const QJsonObject asset = a.toObject();
+		if (asset.value("name").toString().endsWith(QStringLiteral("-Windows-Setup.exe"))) {
+			installer = asset.value("browser_download_url").toString(page);
+			break;
+		}
+	}
+	if (!newer(latest, QString::fromUtf8(PLUGIN_VERSION))) {
+		setStatus(text("OBSDirector.Update.UpToDate").arg(QString::fromUtf8(PLUGIN_VERSION)));
+		return;
+	}
+	setStatus(text("OBSDirector.Update.Available").arg(latest));
+	/* a version the desk chose to skip only comes up again when someone checks by hand */
+	if (manual || latest != skipped)
+		offer(manual);
 }
 
 void UpdateCheck::obsIdle()

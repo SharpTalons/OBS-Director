@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.12] - 2026-11-30
+
+### Recordings, third design review
+- **Colour only for what's unusual.** A clip in its OBS recording (the normal case) now says so in grey. Red is kept for a recording OBS is still making, and amber marks a clip that isn't in any OBS recording, the kind that can't be repaired. In the app and the browser version.
+- **One clock.** The browser version shows OBS recordings' times in 24 hours ("11:25"), as the app and OBS's file names do.
+
 ## [0.11.11] - 2026-11-30
 
 ### Fixes

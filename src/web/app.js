@@ -187,6 +187,7 @@ const settings = Object.assign({
 	alertClipping: true,
 	alertRecStop: true,
 	autoSaveAac: false, // save each OBS recording's sound to this browser as soon as it stops
+	hiddenObs: [], // OBS recordings taken off the list in this browser (they stay on the PC)
 	diskHours: 2,
 	dropsPerMinute: 100,
 	holdMs: 1000,
@@ -1399,7 +1400,7 @@ function endClip(why = '', auto = false) {
 	state.clipName = null;
 	store.set('runningClip', null);
 	const s = state.status || {};
-	const c = { id: newId(), startMs: Math.round(start), endMs: Math.round(end), note: '', createdAt: Date.now(), name: n.name, number: n.number };
+	const c = { id: newId(), startMs: Math.round(start), endMs: Math.round(end), note: '', createdAt: Date.now(), name: n.name, number: n.number, pc: state.pc || '' };
 	r.clips.push(c);
 	r.clips.sort((a, b) => a.startMs - b.startMs);
 	state.lastSaved = fullName(c) + ' saved, ' + len(end - start) + why;
@@ -1447,7 +1448,9 @@ function obsRecordings() {
 	const s = state.status || {};
 	const connected = state.link === 'connected';
 	if (connected && s.recActive && s.file) add({ file: s.file, startedAt: Date.now() - s.fileTimeMs, durationMs: s.fileTimeMs });
-	return [...found.values()].map((o) => Object.assign(o, { live: connected && !!s.recActive && o.file === s.file })).sort((a, b) => b.startedAt - a.startedAt);
+	const hidden = new Set(settings.hiddenObs || []);
+	return [...found.values()].map((o) => Object.assign(o, { live: connected && !!s.recActive && o.file === s.file }))
+		.filter((o) => o.live || !hidden.has(o.file)).sort((a, b) => b.startedAt - a.startedAt);
 }
 /** The clips (or their parts) inside one OBS recording, from every session that overlaps it, in its times. */
 function obsClips(file) {
@@ -2351,8 +2354,82 @@ function dayLabel(at) {
 }
 const mb = (n) => (n >= 10 * 1048576 ? Math.round(n / 1048576) + ' MB' : (n / 1048576).toFixed(1) + ' MB');
 
+/** "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
+const shortName = (c) => (c.number ? 'Clip ' + c.number + (c.note ? ' – ' + c.note : '') : c.note || 'Clip');
+
 /**
- * Recordings, in two tabs, kept apart because they are:
+ * One clip, as in the app: the PC and the recording small, the clip and its length in bold, then
+ * its time and state in words. Under an OBS recording (inside): just the clip, length and time.
+ * The round button plays; the rest of the row opens the clip.
+ */
+function clipRow(r, c, file, playingKey, inside, st) {
+	const key = clipKey(r, c), playing = playingKey === key;
+	const open = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
+	const pc = c.pc || r.savedOnPc || state.pc || 'OBS PC';
+	const rec = c.name || (file ? fileBase(file) : '') || 'Not in an OBS recording';
+	const len = clipLength(c.endMs - c.startMs);
+	const extra = c.recovered ? ' · saved after the page closed' : '';
+	const lines = inside
+		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra)]
+		: [h('span.line-small', pc + ' · ' + rec), h('span.line-main', shortName(c) + ' · ' + len),
+			h('span.line-small', { style: { color: st ? `var(--${st[1]}-ink)` : '' } }, clockAt(r, c.startMs) + (st ? ' · ' + st[0] : '') + extra)];
+	return h('div.clip-row' + (playing ? '.playing' : '') + (inside ? '.inside' : ''),
+		h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
+		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) }, lines),
+		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
+}
+
+/** Where an OBS recording's sound is, in words, and what its round button does. */
+function obsState(o) {
+	const job = state.aacJobs[o.file];
+	if (o.live) return { action: 'none', line: 'Recording now', ink: 'rec', pct: 0 };
+	if (job) { const pct = Math.round(job.stage === 'converting' ? job.percent * 0.2 : 20 + job.percent * 0.8); return { action: 'stop', line: 'Saving ' + pct + '%', ink: 'blue', pct }; }
+	if (aacSizes[o.file] !== undefined) return { action: 'play', line: 'In this browser', ink: 'ok', pct: 0 };
+	return { action: 'save', line: state.link === 'connected' ? 'On the PC' : 'On the PC · connect to save', ink: 'neutral', pct: 0 };
+}
+
+/**
+ * One OBS recording, laid out like a clip: the PC, its name, then where its sound is, its time
+ * and length. The round button plays, saves or stops a save; a tap on the row opens it; the clips
+ * button shows its clips underneath.
+ */
+function obsRow_(o, clipCount, showing) {
+	const v = obsState(o), key = 'aac:' + o.file, playing = player.key === key;
+	const pc = state.pc || 'OBS PC';
+	const time = new Date(o.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const open = () => { view.sheet = { obs: o.file }; render(); };
+	let btn;
+	if (v.action === 'none') btn = h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'));
+	else if (v.action === 'play') btn = h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + fileBase(o.file), onclick: () => (playing ? player.stop() : player.playAac(o.file)) }, icon(playing ? 'stop' : 'play', 22));
+	else if (v.action === 'stop') btn = h('button.clip-play.ring', { type: 'button', 'aria-label': 'Stop saving ' + fileBase(o.file) + ', ' + v.pct + ' percent', style: { '--pct': v.pct + '%' }, onclick: () => cancelAac(o.file) }, icon('close', 18));
+	else btn = h('button.clip-play', { type: 'button', disabled: state.link !== 'connected', 'aria-label': 'Save ' + fileBase(o.file) + ' to this browser', onclick: () => saveAac(o.file) }, icon('down', 20));
+	return h('div.clip-row' + (playing ? '.playing' : ''),
+		btn,
+		h('div.obs-text',
+			h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + fileBase(o.file) },
+				h('span.line-small', pc),
+				h('span.line-main', fileBase(o.file)),
+				h('span.line-small', { style: { color: `var(--${v.ink}-ink)` } }, v.line + ' · ' + time + ' · ' + durationText(o.durationMs) + (o.live ? ' so far' : ''))),
+			clipCount ? h('button.clips-chip', { type: 'button', 'aria-expanded': String(showing), onclick: () => { if (showing) view.openClips.delete(o.file); else view.openClips.add(o.file); render(); } },
+				h('span', clipsText(clipCount) + (showing ? ' ▴' : ' ▾'))) : null),
+		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
+}
+
+/** Takes an OBS recording off this browser's list (Undo puts it back); its AAC here goes too. */
+function removeObs(file) {
+	const had = aacSizes[file] !== undefined;
+	if (had && !confirm('Remove from the list? Its sound saved in this browser is deleted too. The recording stays on the PC, and the clips made during it stay here.')) return false;
+	if (state.aacJobs[file]) cancelAac(file);
+	if (player.key === 'aac:' + file) player.stop();
+	if (had) { idb.aacDelete(file); delete aacSizes[file]; }
+	settings.hiddenObs = [...new Set([...(settings.hiddenObs || []), file])];
+	saveSettings();
+	offerUndo('Removed from the list', () => { settings.hiddenObs = settings.hiddenObs.filter((f) => f !== file); saveSettings(); });
+	return true;
+}
+
+/**
+ * Recordings, in two tabs:
  * - Clips: recordings of the mix made in this browser, whatever OBS was doing, newest first, by day.
  * - OBS recordings: what OBS recorded on the PC while this browser was connected. They stay on the
  *   PC; Save as AAC has the PC take one's sound out and copies it here to play.
@@ -2371,26 +2448,19 @@ function recordingsPage() {
 	const obs = obsRecordings();
 
 	const tabs = h('div.rec-tabs', { role: 'tablist', 'aria-label': 'Show' },
-		[['clips', 'Clips · ' + clips.length], ['obs', 'OBS recordings · ' + obs.length]].map(([id, label]) =>
-			h('button' + (tab === id ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(tab === id), onclick: () => { view.recTab = id; render(); } }, label)));
+		[['clips', 'Clips', clips.length], ['obs', 'OBS', obs.length]].map(([id, label, n]) =>
+			h('button' + (tab === id ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(tab === id), 'aria-label': label + ', ' + n, onclick: () => { view.recTab = id; render(); } },
+				label, h('span.tab-count', String(n)))));
 
-	const out = [h('div', h('h1.title', 'Recordings'), h('div.sub', 'Clips are kept in this browser; OBS recordings on the PC')), tabs];
+	const out = [h('div', h('h1.title', 'Recordings')), tabs];
+	const byDay = (list, at) => { const days = new Map(); for (const x of list) { const d = dayLabel(at(x)); if (!days.has(d)) days.set(d, []); days.get(d).push(x); } return days; };
 	if (tab === 'clips') {
-		if (!clips.length) out.push(h('section.section', h('div.small', 'No clips yet. Press Start clip on Monitor: it records the mix in this browser, whether or not OBS is recording.')));
-		const days = new Map();
-		for (const x of clips) { const d = dayLabel(x[1].createdAt || x[0].startedAt); if (!days.has(d)) days.set(d, []); days.get(d).push(x); }
-		for (const [day, list] of days) {
+		if (!clips.length) out.push(h('section.section', h('div.card-title', 'No clips yet'), h('div.small', 'Press Start clip on Monitor. It records the mix in this browser, whether or not OBS is recording.')));
+		for (const [day, list] of byDay(clips, (x) => x[1].createdAt || x[0].startedAt)) {
 			out.push(h('div.group-label', { style: { color: 'var(--muted)' } }, day));
 			out.push(h('section.rec-card', list.map(([r, c, file]) => {
-				const key = clipKey(r, c), playing = playingKey === key;
-				const tag = file && s.recActive && file === s.file ? ['OBS recording now', 'rec'] : file ? ['In the OBS recording', 'ok'] : ['Not recorded in OBS', 'neutral'];
-				const open = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
-				return h('div.clip-row' + (playing ? '.playing' : ''),
-					h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
-					h('button.clip-open', { type: 'button', onclick: open },
-						h('span.clip-note', clipName(c, r)), h('span.small', clipLength(c.endMs - c.startMs) + ' · ' + clockAt(r, c.startMs)),
-						h('span.tag', { style: { background: `var(--${tag[1]}-tint)`, color: `var(--${tag[1]}-ink)` } }, tag[0])),
-					h('button.round.plain', { type: 'button', 'aria-label': 'More for ' + clipName(c, r), onclick: open }, icon('more', 22)));
+				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'rec'] : file ? ['In the OBS recording', 'ok'] : ['Not in an OBS recording', 'neutral'];
+				return clipRow(r, c, file, playingKey, false, st);
 			})));
 		}
 		if (clips.length) out.push(h('button.btn.danger', { type: 'button', onclick: () => {
@@ -2403,42 +2473,22 @@ function recordingsPage() {
 			toast('All clips deleted');
 		} }, icon('trash', 18), 'Delete all clips'));
 	} else {
-		out.push(h('div.small', 'The recordings OBS made while this browser was connected. They stay on the PC; save one’s sound as AAC to play it here.'));
 		/* the sound of each recording, here moments after it stops, without pressing Save */
 		out.push(h('section.section.auto-aac', h('div.row',
-			h('div.grow', h('div.card-title', 'Save the sound when OBS stops'), h('div.small', 'Each recording’s sound comes to this browser as AAC as soon as it ends, ready to play.')),
-			h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(settings.autoSaveAac), 'aria-label': 'Save the sound when OBS stops',
+			h('div.grow', h('div.card-title', 'Auto-save to this browser'), h('div.small', 'Each recording’s sound comes here when OBS stops')),
+			h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(settings.autoSaveAac), 'aria-label': 'Auto-save to this browser',
 				onclick: () => { settings.autoSaveAac = !settings.autoSaveAac; saveSettings(); feedback.tap(); render(); } }))));
-		if (!obs.length) out.push(h('section.section', h('div.small', 'None yet. Recordings OBS makes while this browser is connected show up here.')));
-		const connected = state.link === 'connected';
-		for (const o of obs) {
-			const job = state.aacJobs[o.file], has = aacSizes[o.file] !== undefined, key = 'aac:' + o.file, playing = player.key === key;
-			const n = obsClips(o.file).clips.length;
-			let aac;
-			if (job) {
-				const total = job.stage === 'converting' ? job.percent * 0.2 : 20 + job.percent * 0.8;
-				aac = h('div.aac-progress',
-					h('div.row', h('span.grow', job.stage === 'converting' ? 'Getting it ready on the PC…' : 'Copying to this browser…'), h('span', job.percent + '%')),
-					h('div.aac-track', { role: 'progressbar', 'aria-label': 'Saving as AAC', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(total)) },
-						h('div.aac-fill', { style: { width: total + '%' } })),
-					h('div.row', h('span.small.grow', 'Keeps going while this page is open'), h('button.line-action', { type: 'button', onclick: () => cancelAac(o.file) }, 'Cancel')));
-			} else if (has) {
-				aac = h('div.aac-saved' + (playing ? '.playing' : ''),
-					h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + fileBase(o.file), onclick: () => (playing ? player.stop() : player.playAac(o.file)) }, icon(playing ? 'stop' : 'play', 22)),
-					h('div.grow', h('div', 'AAC in this browser'), h('div.small', mb(aacSizes[o.file]) + ' · download or delete from ⋯')));
-			} else if (o.live) {
-				aac = h('div.small', 'Save it as AAC once OBS stops recording.');
-			} else {
-				aac = [h('button.btn.primary', { type: 'button', disabled: !connected, onclick: () => saveAac(o.file) }, icon('down', 18), 'Save as AAC in this browser'),
-					h('div.small', connected ? 'The PC takes its sound out as AAC (.m4a) and sends it over.' : 'Connect to the PC to save it.')];
-			}
-			out.push(h('section.rec-card.obs-card' + (o.live ? '.live' : ''),
-				h('div.row',
-					h('div.grow',
-						h('div.small', o.live ? h('span.rec-pill', h('span.dot', { style: { background: 'var(--rec)' } }), 'REC') : null, ' ' + recordingTitle(o) + ' · ' + durationText(o.durationMs) + (o.live ? ' so far' : '')),
-						h('h2.rec-title', o.file), h('div.small', clipsText(n))),
-					h('button.round.plain', { type: 'button', 'aria-label': 'More for ' + o.file, onclick: () => { view.sheet = { obs: o.file }; render(); } }, icon('more', 22))),
-				aac));
+		if (!obs.length) out.push(h('section.section', h('div.card-title', 'No OBS recordings'), h('div.small', 'Recordings OBS makes while this browser is connected show up here. They stay on the PC; press ⬇ to save one’s sound here.')));
+		view.openClips = view.openClips || new Set();
+		for (const [day, list] of byDay(obs, (o) => o.startedAt)) {
+			out.push(h('div.group-label', { style: { color: 'var(--muted)' } }, day));
+			out.push(h('section.rec-card', list.flatMap((o) => {
+				const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+				const showing = view.openClips.has(o.file);
+				const rows = [obsRow_(o, its.length, showing)];
+				if (showing) for (const [r, c] of its) rows.push(clipRow(r, c, o.file, playingKey, true, null));
+				return rows;
+			})));
 		}
 	}
 
@@ -2759,7 +2809,11 @@ function recordingSheet() {
 				try { await navigator.clipboard.writeText(Exporter.export(v, f.id)); toast('Copied'); } catch { toast("This browser didn't allow copying."); }
 			} }, 'Copy'));
 		const has = aacSizes[o.file] !== undefined;
+		const st = obsState(o);
+		sub += ' · ' + st.line + (has ? ' · ' + mb(aacSizes[o.file]) : '');
 		body = [
+			st.action === 'play' ? h('button.btn.primary.big', { type: 'button', onclick: () => { player.playAac(o.file); close(); } }, icon('play', 18), 'Play')
+				: st.action === 'save' ? h('button.btn.primary.big', { type: 'button', disabled: state.link !== 'connected', onclick: () => { saveAac(o.file); close(); } }, icon('down', 18), 'Save to this browser') : null,
 			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times. Choose a format to download it, or Copy to paste it.') : h('div.small', 'No clips in this recording.'),
 			v.clips.length ? h('div.export-list', Exporter.formats.map(exportRow)) : null,
 			has ? h('div.row',
@@ -2768,7 +2822,8 @@ function recordingSheet() {
 					if (player.key === 'aac:' + o.file) player.stop();
 					idb.aacDelete(o.file); delete aacSizes[o.file]; toast('AAC file deleted from this browser'); close();
 				} }, icon('trash', 18), 'Delete AAC')) : null,
-			h('div.small', { style: { textAlign: 'center' } }, 'The recording itself stays on the PC.')];
+			o.live ? null : h('button.btn.danger', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list'),
+			h('div.small', { style: { textAlign: 'center' } }, has ? 'Removing deletes its sound from this browser. The recording itself stays on the PC.' : 'The recording itself stays on the PC.')];
 	}
 	dlg.append(h('div.sheet-body',
 		h('div', h('h2.card-title#sheet-title', title), h('div.small', sub)),

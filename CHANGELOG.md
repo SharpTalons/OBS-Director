@@ -5,6 +5,19 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.11.11] - 2026-11-30
+
+### Fixes
+- **The plugin's update check works on Windows.** Every check failed with "TLS initialization failed": OBS ships no secure-connection support for its plugins' Qt network code. The plugin now asks GitHub through Windows' own HTTPS (WinHTTP), with the PC's proxy settings, so **Check now** in Tools › OBS Director and the daily check find new versions again.
+
+### The browser version catches up with the phone
+- **Recordings looks and works like the app.** Clip rows show the PC and recording small, the clip and its length in bold, and its time and state in words. OBS recordings are grouped by day, with one round button (play, save to this browser, or stop a save), their state first in words, a grey clips button that shows their clips underneath, and › at the end. Tapping a row opens it; only the round button plays. The tabs read **Clips** and **OBS** with a count.
+- **Remove an OBS recording from the list** in its sheet, with Undo, as in the app. Its sheet starts with Play or Save to this browser.
+- New clips remember the PC they were made with.
+
+### Tidier underneath
+- The design notes (docs/DESIGN.md) describe the Recordings screens as they are now.
+
 ## [0.11.10] - 2026-11-29
 
 ### Recordings, second design review

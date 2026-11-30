@@ -2372,7 +2372,7 @@ function clipRow(r, c, file, playingKey, inside, st) {
 	const lines = inside
 		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra)]
 		: [h('span.line-small', pc + ' · ' + rec), h('span.line-main', shortName(c) + ' · ' + len),
-			h('span.line-small', { style: { color: st ? `var(--${st[1]}-ink)` : '' } }, clockAt(r, c.startMs) + (st ? ' · ' + st[0] : '') + extra)];
+			h('span.line-small', { style: { color: st ? st[1] : '' } }, clockAt(r, c.startMs) + (st ? ' · ' + st[0] : '') + extra)];
 	return h('div.clip-row' + (playing ? '.playing' : '') + (inside ? '.inside' : ''),
 		h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
 		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) }, lines),
@@ -2396,7 +2396,7 @@ function obsState(o) {
 function obsRow_(o, clipCount, showing) {
 	const v = obsState(o), key = 'aac:' + o.file, playing = player.key === key;
 	const pc = state.pc || 'OBS PC';
-	const time = new Date(o.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	const d = new Date(o.startedAt), time = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); // 24-hour, as in the app
 	const open = () => { view.sheet = { obs: o.file }; render(); };
 	let btn;
 	if (v.action === 'none') btn = h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'));
@@ -2459,7 +2459,8 @@ function recordingsPage() {
 		for (const [day, list] of byDay(clips, (x) => x[1].createdAt || x[0].startedAt)) {
 			out.push(h('div.group-label', { style: { color: 'var(--muted)' } }, day));
 			out.push(h('section.rec-card', list.map(([r, c, file]) => {
-				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'rec'] : file ? ['In the OBS recording', 'ok'] : ['Not in an OBS recording', 'neutral'];
+				// colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
+				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'var(--rec-ink)'] : file ? ['In the OBS recording', 'var(--muted)'] : ['Not in an OBS recording', 'var(--amber-ink)'];
 				return clipRow(r, c, file, playingKey, false, st);
 			})));
 		}

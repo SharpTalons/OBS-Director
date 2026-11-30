@@ -243,7 +243,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                     val key = clipKey(r, c)
                                     val live = file != null && status.recActive && file == status.file
                                     ClipRow(r, c, playing = playingKey == key,
-                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to Tints.ok.ink; else -> "Not in an OBS recording" to T.muted },
+                                        // colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
+                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to T.muted; else -> "Not in an OBS recording" to Tints.amber.ink },
                                         obsFile = file,
                                         onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
                                         onOpen = { sheetClip = "${r.file}|${c.id}" })

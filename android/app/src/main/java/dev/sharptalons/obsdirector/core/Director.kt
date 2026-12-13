@@ -663,7 +663,12 @@ object Director {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)
         }
-        return sessionAudio(r, fromMs, toMs)
+        val live = sessionAudio(r, fromMs, toMs)
+        if (live.isNotEmpty()) return live
+        // the session audio is gone (cleared after the days chosen, or never finished): the clip's own copy
+        val own = ClipKeeper.fileOf(c)
+        if (own != null) return listOf(own to c.ownFromMs)
+        return live
     }
 
     /** Plays [fromMs]..[toMs] of clip [c] (see [clipAudio]). */

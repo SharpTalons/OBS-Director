@@ -14,6 +14,7 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.AppLog.init(this)
         Prefs.init(this)
         ClipStore.init(this)
+        dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)
         // a copy of every clip and saved recording sound in Music › OBS Director, for other apps
@@ -25,6 +26,10 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
+        // clips made before this version, or whose copy was never finished, get their own sound now
+        dev.sharptalons.obsdirector.core.ClipKeeper.catchUp()
+        // session audio past the days chosen goes, once every clip in it has its own copy
+        ClipStore.pruneOldAudio(Prefs.settings.value.keepDays)
         dev.sharptalons.obsdirector.core.AppLog.unexpectedExit?.let {
             Director.toast("Android closed the app last time ($it). Settings › Troubleshooting has the log.")
         }

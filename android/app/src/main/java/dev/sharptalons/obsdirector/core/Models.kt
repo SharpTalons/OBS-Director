@@ -30,6 +30,10 @@ data class Clip(
     val repairedToMs: Long = 0,
     /** the name of the PC the phone was connected to when the clip was made (0.11.4 on) */
     val pc: String = "",
+    /** the clip's own copy of its sound (an .m4a in filesDir/clipaudio) and the session time it covers; see [ClipKeeper] */
+    val ownFile: String = "",
+    val ownFromMs: Long = 0,
+    val ownToMs: Long = 0,
 ) {
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =

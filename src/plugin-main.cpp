@@ -159,38 +159,54 @@ static void showConnectInfo(void *)
 	auto *removeRow = new QHBoxLayout();
 	auto *remove = new QPushButton(text("OBSDirector.Tools.Remove"), &dlg);
 	auto *removeAll = new QPushButton(text("OBSDirector.Tools.RemoveAll"), &dlg);
+	/* one device at a time may start and stop the recording: chosen here, on the desk */
+	auto *makeController = new QPushButton(text("OBSDirector.Tools.MakeController"), &dlg);
+	auto *anyoneControls = new QPushButton(text("OBSDirector.Tools.AnyoneControls"), &dlg);
+	removeRow->addWidget(makeController);
+	removeRow->addWidget(anyoneControls);
 	removeRow->addWidget(remove);
 	removeRow->addWidget(removeAll);
 	removeRow->addStretch(1);
 	root->addLayout(removeRow);
 
-	auto refresh = [list, empty, remove, removeAll]() {
+	auto refresh = [list, empty, remove, removeAll, makeController, anyoneControls]() {
 		list->clear();
+		const QString controller = server->controller();
 		for (const auto &t : server->trustedDevices()) {
 			QString when = t.approvedAt ? QDateTime::fromMSecsSinceEpoch(t.approvedAt)
 							      .toString(QStringLiteral("d MMM yyyy"))
 						    : QString();
-			auto *item = new QListWidgetItem(
-				when.isEmpty() ? t.name
-					       : t.name + QStringLiteral("  ·  ") +
-							 text("OBSDirector.Tools.AllowedOn").arg(when),
-				list);
+			QString line = when.isEmpty() ? t.name
+						      : t.name + QStringLiteral("  ·  ") +
+								text("OBSDirector.Tools.AllowedOn").arg(when);
+			if (t.id == controller)
+				line += QStringLiteral("  ·  ") + text("OBSDirector.Tools.Controls");
+			auto *item = new QListWidgetItem(line, list);
 			item->setData(Qt::UserRole, t.id);
-			item->setData(Qt::AccessibleTextRole,
-				      when.isEmpty() ? t.name
-						     : t.name + QStringLiteral(", ") +
-							       text("OBSDirector.Tools.AllowedOn").arg(when));
+			item->setData(Qt::AccessibleTextRole, line);
 		}
 		bool none = list->count() == 0;
 		list->setVisible(!none);
 		empty->setVisible(none);
 		remove->setEnabled(false);
 		removeAll->setEnabled(!none);
+		makeController->setEnabled(false);
+		anyoneControls->setEnabled(!controller.isEmpty());
 	};
 	refresh();
 	QObject::connect(server, &DirectorServer::devicesChanged, &dlg, refresh);
-	QObject::connect(list, &QListWidget::itemSelectionChanged, &dlg,
-			 [list, remove]() { remove->setEnabled(!list->selectedItems().isEmpty()); });
+	QObject::connect(list, &QListWidget::itemSelectionChanged, &dlg, [list, remove, makeController]() {
+		const auto sel = list->selectedItems();
+		remove->setEnabled(!sel.isEmpty());
+		makeController->setEnabled(sel.size() == 1 &&
+					   sel.first()->data(Qt::UserRole).toString() != server->controller());
+	});
+	QObject::connect(makeController, &QPushButton::clicked, &dlg, [list]() {
+		const auto sel = list->selectedItems();
+		if (sel.size() == 1)
+			server->setController(sel.first()->data(Qt::UserRole).toString());
+	});
+	QObject::connect(anyoneControls, &QPushButton::clicked, &dlg, []() { server->setController(QString()); });
 	QObject::connect(remove, &QPushButton::clicked, &dlg, [list]() {
 		for (auto *item : list->selectedItems())
 			server->forgetDevice(item->data(Qt::UserRole).toString());

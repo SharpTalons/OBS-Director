@@ -90,6 +90,10 @@ object Director {
 
     // ---- audio ----
     private var engine: AudioEngine? = null
+    /** This device may start, stop and pause the recording and end the stream: the PC allows one device at a time. */
+    private val canControlState = MutableStateFlow(true)
+    val canControl: StateFlow<Boolean> get() = canControlState
+
     private val listenState = MutableStateFlow(true)
     val listening: StateFlow<Boolean> get() = listenState
     private val levelsState = MutableStateFlow(Levels())
@@ -155,6 +159,11 @@ object Director {
     fun init(context: Context) {
         app = context.applicationContext
         router = dev.sharptalons.obsdirector.audio.OutputRouter(app).also { it.start() }
+        AppLog.stateLine = {
+            "link ${linkState.value}, listening ${listenState.value}, clip running ${runningClip.value != null}, " +
+                "session ${capture?.id ?: "none"}${capture?.let { " (${it.posMs / 1000} s)" } ?: ""}, " +
+                "recording ${statusState.value.recActive}, monitor service ${MonitorService.running}"
+        }
         // the output chosen in Settings follows the setting as it changes
         scope.launch { Prefs.settings.collect { router.preferredKey = it.outputPref } }
         scope.launch { alertLoop() }
@@ -239,10 +248,10 @@ object Director {
      */
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private suspend fun clipListLoop() {
-        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings) { recs, link, s -> Triple(recs, link, s.pcClipLists) }
+        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings) { recs, link, s -> Pair(recs, link) }
             .debounce(1500)
-            .collect { (recs, link, on) ->
-                if (!on || link != LinkState.CONNECTED) return@collect
+            .collect { (recs, link) ->
+                if (link != LinkState.CONNECTED) return@collect
                 val conn = connection ?: return@collect
                 // each OBS recording gets the clips (or their parts) from every session that overlaps it
                 val byFile = LinkedHashMap<String, MutableList<Clip>>()
@@ -268,7 +277,7 @@ object Director {
             }
     }
 
-    fun toast(msg: String) { toastState.value = msg }
+    fun toast(msg: String) { AppLog.i("toast", msg); toastState.value = msg }
     fun clearToast() { toastState.value = null }
 
     // =============================================================== connect
@@ -276,6 +285,7 @@ object Director {
     /** Connect to [target]. The first time, OBS asks someone at the PC to press Allow. */
     fun connect(target: FoundPc) {
         statusSeenState.value = false
+        AppLog.i("link", "Connecting to ${target.name}.")
         disconnect(keepError = false)
         val s = Prefs.settings.value
         pcState.value = target
@@ -292,6 +302,7 @@ object Director {
             override fun onLost(reason: String) = onLinkLost()
             override fun onPending(message: String) { approvalState.value = message }
             override fun onRejected(message: String) {
+                AppLog.w("link", "The PC refused this phone: $message")
                 approvalState.value = null
                 linkError.value = message
                 linkState.value = LinkState.DISCONNECTED
@@ -306,6 +317,7 @@ object Director {
     }
 
     fun disconnect(keepError: Boolean = false) {
+        if (connection != null) AppLog.i("link", "Disconnected from the PC by this phone.")
         connection?.close()
         connection = null
         endClipIfRunning("disconnect")
@@ -322,6 +334,8 @@ object Director {
     private fun onWelcomed(info: JsonObject) {
         welcomed = true
         approvalState.value = null
+        // plugins before the controller was added don't say, and let every device control
+        canControlState.value = info["canControl"]?.jsonPrimitive?.content != "false"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
@@ -338,6 +352,7 @@ object Director {
             chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
         }
         linkState.value = LinkState.CONNECTED
+        AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
         startAudio()
@@ -355,6 +370,7 @@ object Director {
         if (linkState.value != LinkState.CONNECTED) return
         SyncManager.onDisconnected()
         lostSince.value = SystemClock.elapsedRealtime()
+        AppLog.w("link", "Connection to the PC lost. Clip running: ${runningClip.value != null}.")
         linkState.value = LinkState.LOST
         listenWasOn = listenState.value
         // the PC can't send lost packets again now: save what was waiting at once, so a clip
@@ -404,6 +420,13 @@ object Director {
 
     private fun onEvent(name: String, d: JsonObject) {
         when (name) {
+            // the desk chose another device to control the recording, or let every device
+            "control" -> {
+                val can = d["canControl"]?.jsonPrimitive?.content != "false"
+                canControlState.value = can
+                AppLog.i("control", if (can) "This phone may start and stop the recording." else "Another device now controls the recording.")
+                toast(if (can) "This phone can start and stop the recording." else "Another device now controls the recording.")
+            }
             "record.stopped" -> {
                 val by = d["by"]?.jsonPrimitive?.content ?: ""
                 val mine = stopRequestedHere || by == Prefs.settings.value.deviceName
@@ -482,7 +505,6 @@ object Director {
             engine = AudioEngine { pcm, fileTimeUs, recording, gap -> onPcm(pcm, fileTimeUs, recording, gap) }.also { e ->
                 e.volume = Loudness.gain(Prefs.settings.value.volumePct)
                 e.router = router
-                e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
                 // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
                 e.onLost = { n ->
@@ -545,6 +567,7 @@ object Director {
     }
 
     fun setListening(on: Boolean) {
+        AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
         engine?.listening = on
     }
@@ -554,11 +577,6 @@ object Director {
         val p = percent.coerceIn(1, 100)
         engine?.volume = Loudness.gain(p)
         if (save) Prefs.update { it.copy(volumePct = p) }
-    }
-
-    fun setBuffer(ms: Int) {
-        engine?.targetBufferMs = ms
-        Prefs.update { it.copy(bufferMs = ms) }
     }
 
     /** Audio thread: hand packets to the session recorder for the recording they belong to. */
@@ -593,7 +611,8 @@ object Director {
     private fun beginSession(): SessionCapture {
         val id = "session-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         ClipStore.startSession(id)
-        val cap = SessionCapture(id, ClipStore.sessionsDir, Prefs.settings.value.saveAudio) { saveSession(withEnvelope = true) }
+        AppLog.i("session", "Session $id started.")
+        val cap = SessionCapture(id, ClipStore.sessionsDir, true) { saveSession(withEnvelope = true) }
         capture = cap
         return cap
     }
@@ -609,6 +628,7 @@ object Director {
 
     private fun endSession() {
         val cap = capture ?: return
+        AppLog.i("session", "Session ${cap.id} ended after ${cap.posMs / 1000} s.")
         capture = null
         scope.launch(Dispatchers.IO) {
             cap.finish()
@@ -656,7 +676,12 @@ object Director {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)
         }
-        return sessionAudio(r, fromMs, toMs)
+        val live = sessionAudio(r, fromMs, toMs)
+        if (live.isNotEmpty()) return live
+        // the session audio is gone (cleared after the days chosen, or never finished): the clip's own copy
+        val own = ClipKeeper.fileOf(c)
+        if (own != null) return listOf(own to c.ownFromMs)
+        return live
     }
 
     /** Plays [fromMs]..[toMs] of clip [c] (see [clipAudio]). */
@@ -664,7 +689,7 @@ object Director {
         scope.launch {
             val pieces = clipAudio(r, c, fromMs, toMs)
             when {
-                pieces.isEmpty() -> toast(if (Prefs.settings.value.saveAudio) "No audio saved for this part." else "No audio saved: Save the session audio is off in Settings.")
+                pieces.isEmpty() -> { AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}."); toast("No audio saved for this part.") }
                 !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
             }
         }
@@ -675,7 +700,7 @@ object Director {
         scope.launch {
             val pieces = sessionAudio(r, fromMs, toMs)
             when {
-                pieces.isEmpty() -> toast(if (Prefs.settings.value.saveAudio) "No audio saved for this part." else "No audio saved: Save the session audio is off in Settings.")
+                pieces.isEmpty() -> toast("No audio saved for this part.")
                 !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
             }
         }
@@ -708,6 +733,7 @@ object Director {
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)
         runningClip.value = heardSessionMs().coerceAtLeast(0)
+        AppLog.i("clip", "Clip started at ${runningClip.value!! / 1000} s of ${capture?.id}.")
         val (name, number) = nextClip()
         runningName = name to number
         keepRunning(RunningClip(capture!!.id, runningClip.value!!, name, number, Prefs.settings.value.chapters && s.recActive && s.container == "mp4"))
@@ -760,6 +786,7 @@ object Director {
 
     private fun finishClip(auto: String?) {
         val start = runningClip.value ?: return
+        AppLog.i("clip", "Clip ended${if (auto != null) " by itself ($auto)" else ""}; it began at ${start / 1000} s.")
         val cap = capture ?: run { runningClip.value = null; return }
         val file = cap.id
         val end = maxOf(start + 1000, heardSessionMs())
@@ -1012,6 +1039,7 @@ object Director {
             "unknown_recording" -> "The PC can't find that recording. It may have been moved or renamed."
             "recording_missing" -> "That recording is no longer on the PC."
             "still_recording" -> "That recording is still running. Stop it first."
+            "not_controller" -> "Another device controls the recording. At the desk, choose this phone under Tools, OBS Director to use it here."
             "busy" -> "OBS is busy with another one. Try again when it has finished."
             "aac_unavailable" -> "Save as AAC can't run with this version of OBS."
             else -> "OBS couldn't do that just now. Try again in a moment."

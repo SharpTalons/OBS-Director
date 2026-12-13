@@ -1,0 +1,93 @@
+package dev.sharptalons.obsdirector.core
+
+import android.content.Context
+import dev.sharptalons.obsdirector.audio.ClipAudio
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * Gives every clip its own copy of its sound (10 s either side), cut from the session audio as soon
+ * as the clip exists and again whenever its times change. The session audio is what a clip is
+ * trimmed against, but it is cleared after "Keep it for" days (or lost if the app was killed
+ * before a piece was finished); the clip's own copy means a clip always plays.
+ *
+ * Playback uses the session audio when it has the part asked for, and the clip's own copy when it
+ * doesn't ([Director.clipAudio]).
+ */
+object ClipKeeper {
+    private lateinit var dir: File
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val lock = Mutex()
+
+    fun init(context: Context) {
+        dir = File(context.filesDir, "clipaudio").apply { mkdirs() }
+    }
+
+    fun fileOf(c: Clip): File? = if (c.ownFile.isEmpty() || !::dir.isInitialized) null else File(dir, c.ownFile).takeIf { it.exists() }
+
+    /** Takes in a clip's own copy from a backup, unless this phone has it already. */
+    fun importFile(name: String, from: java.io.InputStream) {
+        if (!::dir.isInitialized) return
+        val f = File(dir, name)
+        if (f.exists()) return
+        val part = File(dir, "$name.part")
+        part.outputStream().use { from.copyTo(it) }
+        part.renameTo(f)
+    }
+
+    /** Cuts (or recuts) the clip's own copy when it is missing or no longer matches the clip's times. */
+    fun schedule(recording: String, clipId: String) {
+        if (!::dir.isInitialized) return
+        scope.launch { lock.withLock { runCatching { keep(recording, clipId) }.onFailure { AppLog.e("clipaudio", "Couldn't keep a clip's own audio", it) } } }
+    }
+
+    private suspend fun keep(recording: String, clipId: String) {
+        val r = ClipStore.recordings.value.firstOrNull { it.file == recording } ?: return
+        val c = r.clips.firstOrNull { it.id == clipId } ?: return
+        val from = (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0)
+        val to = c.endMs + ClipAudio.SPARE_MS
+        // already holds this clip's stretch
+        if (fileOf(c) != null && c.ownFromMs <= from && c.ownToMs >= to) return
+        val pieces = Director.sessionAudio(r, from, to)
+        if (pieces.isEmpty()) {
+            // nothing to cut from: keep what is there, the clip plays from its own copy
+            AppLog.w("clipaudio", "No session audio to keep for clip ${c.id} of $recording (${from / 1000}-${to / 1000} s).")
+            return
+        }
+        val name = "$recording-${c.id}-${System.currentTimeMillis()}.m4a"
+        val out = File(dir, name)
+        val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out) }
+        if (!ok) { out.delete(); AppLog.w("clipaudio", "Couldn't cut clip ${c.id} of $recording."); return }
+        val old = c.ownFile
+        ClipStore.update(recording) { rec ->
+            rec.copy(clips = rec.clips.map {
+                if (it.id == c.id && it.startMs == c.startMs && it.endMs == c.endMs) it.copy(ownFile = name, ownFromMs = from, ownToMs = to) else it
+            })
+        }
+        val stillThere = ClipStore.recordings.value.firstOrNull { it.file == recording }?.clips?.firstOrNull { it.id == c.id }?.ownFile == name
+        if (!stillThere) out.delete() // the clip changed while this was cut; the next schedule does it again
+        else if (old.isNotEmpty() && old != name) File(dir, old).delete()
+    }
+
+    /** Deletes own copies that no clip uses any more (a clip or recording deleted, or recut). */
+    fun sweep() {
+        if (!::dir.isInitialized) return
+        scope.launch {
+            lock.withLock {
+                val used = ClipStore.recordings.value.flatMap { r -> r.clips.map { it.ownFile } }.toSet()
+                dir.listFiles()?.forEach { if (it.name !in used) it.delete() }
+            }
+        }
+    }
+
+    /** Every clip of every recording that has no copy of its own yet: done once after the update, and after a crash. */
+    fun catchUp() {
+        for (r in ClipStore.recordings.value) for (c in r.clips) if (c.ownFile.isEmpty() || fileOf(c) == null) schedule(r.file, c.id)
+    }
+}

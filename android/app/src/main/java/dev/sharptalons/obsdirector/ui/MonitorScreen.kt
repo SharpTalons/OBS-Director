@@ -49,6 +49,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -147,6 +149,9 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
                 if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber else Tints.purple, modifier = Modifier.weight(1f))
         }
 
+        // the phone's own room, apart from the PC's disk above: clips and saved sound live here
+        PhoneSpaceRow()
+
         ListenSection(lost, onOpenRecording)
         // the stream chip opens it too, but this says so
         Row(
@@ -173,6 +178,8 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
     val stoppingAt by Director.stopping.collectAsState()
     val lastStop by Director.lastStop.collectAsState()
     val lostAt by Director.lostAt.collectAsState()
+    // one device at a time controls the recording; the others watch and clip
+    val canControl by Director.canControl.collectAsState()
     val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
     val stopping = stoppingAt > 0 && status.recActive && !lost
     val holdWords = holdWords(holdMs)
@@ -209,14 +216,16 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     status.recActive -> {
                         Text(status.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                         // the hold rule on its own line, so a long file name can't hide it
-                        Text("Hold Stop for $holdWords to end it", style = Type.small.copy(fontSize = 12.sp))
+                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(fontSize = 12.sp))
                     }
                     receipt != null && receipt.lengthMs > 0 -> Text("Stopped at ${Director.tc(receipt.lengthMs)}" + (if (receipt.file.isNotBlank()) " · saved as ${receipt.file}" else " · saved on the PC"),
                         style = Type.small.copy(fontSize = 12.sp, color = Tints.ok.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     else -> Text("OBS recording · next: " + status.nextName.ifBlank { "–" }, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                 }
             }
-            if (status.recActive) {
+            if (!canControl) {
+                Icon(Icons.Outlined.Lock, "Another device controls the recording", tint = T.muted, modifier = Modifier.size(24.dp).padding(end = 0.dp))
+            } else if (status.recActive) {
                 // paused at the PC: the only way to carry on from here
                 if (status.recPaused) TapIconButton(Icons.Outlined.PlayArrow, "Resume recording", Tints.amber.ink, enabled = !lost) { Director.recordPause(false) }
                 HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", holdMs, T.negative, enabled = !lost && !stopping,
@@ -488,6 +497,36 @@ private fun NoteSheet(key: String, onClose: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlineButton("Skip", modifier = Modifier.weight(1f)) { Director.skipNote(); onClose() }
                 PrimaryButton("Save note", modifier = Modifier.weight(1f)) { Director.saveNote(text, emptyList()); onClose() }
+            }
+        }
+    }
+}
+
+/**
+ * How much room is left on this phone, in its own box so it can't be taken for the PC's disk: a
+ * phone icon, the free space in words and a bar of how full the phone is. Amber under 1 GB, red
+ * under 300 MB.
+ */
+@Composable
+private fun PhoneSpaceRow() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var space by remember { mutableStateOf(dev.sharptalons.obsdirector.core.PhoneStorage.read(context)) }
+    LaunchedEffect(Unit) { while (true) { delay(30_000); space = dev.sharptalons.obsdirector.core.PhoneStorage.read(context) } }
+    if (space.totalBytes <= 0) return
+    val tint = if (space.veryLow) Tints.rec else if (space.low) Tints.amber else Tints.teal
+    val free = dev.sharptalons.obsdirector.core.PhoneStorage.text(space.freeBytes)
+    val total = dev.sharptalons.obsdirector.core.PhoneStorage.text(space.totalBytes)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 10.dp)
+        .semantics(mergeDescendants = true) { contentDescription = "Space left on this phone: $free of $total" + if (space.low) ". Running low." else "" },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Outlined.PhoneAndroid, null, tint = tint.ink, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row {
+                Text("This phone", style = Type.body.copy(fontSize = 13.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                Text("$free free of $total", style = Type.body.copy(fontSize = 13.sp, color = tint.ink))
+            }
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(T.sunken)) {
+                Box(Modifier.fillMaxWidth(space.usedFraction.coerceAtLeast(0.02f)).height(6.dp).clip(CircleShape).background(tint.ink))
             }
         }
     }

@@ -6,6 +6,7 @@
     <file>app.js</file>
     <file>app.css</file>
     <file>icon.svg</file>
+    <file>apple-touch-icon.png</file>
     <file>tap.wav</file>
   </qresource>
 </RCC>

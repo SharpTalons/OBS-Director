@@ -10,12 +10,15 @@ import dev.sharptalons.obsdirector.update.UpdateController
 class DirectorApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // first, so anything that goes wrong while starting is in the log
+        dev.sharptalons.obsdirector.core.AppLog.init(this)
         Prefs.init(this)
         ClipStore.init(this)
+        dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)
-        // a copy of every clip and saved recording sound in Music › OBS Director, for other apps
-        dev.sharptalons.obsdirector.core.Library.init(this)
+        // files the old automatic copy left in Music › OBS Director go; only exported files stay there now
+        dev.sharptalons.obsdirector.core.Exports.removeOldCopies(this)
         // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped
         dev.sharptalons.obsdirector.core.SyncManager.init(this)
         // choppy clips take the clean sound of a synced OBS copy
@@ -23,5 +26,22 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
+        // clips made before this version, or whose copy was never finished, get their own sound now
+        dev.sharptalons.obsdirector.core.ClipKeeper.catchUp()
+        // session audio past the days chosen goes, once every clip in it has its own copy
+        ClipStore.pruneOldAudio(Prefs.settings.value.keepDays)
+        dev.sharptalons.obsdirector.core.AppLog.unexpectedExit?.let {
+            Director.toast("Android closed the app last time ($it). Settings › Troubleshooting has the log.")
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        dev.sharptalons.obsdirector.core.AppLog.w("memory", "Android asked the app to free memory (level $level).")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        dev.sharptalons.obsdirector.core.AppLog.w("memory", "The phone is low on memory.")
     }
 }

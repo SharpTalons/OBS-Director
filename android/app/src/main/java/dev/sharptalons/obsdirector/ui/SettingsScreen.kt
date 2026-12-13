@@ -6,10 +6,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.core.Director
+import kotlinx.coroutines.launch
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Settings
@@ -95,7 +97,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
     var choosingOutput by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val outputs by Director.router.available.collectAsState()
-    val onBluetooth = remember(output) { !Director.router.current().lowLatency }
     val recordings by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
     val playThrough = when {
@@ -105,10 +106,26 @@ fun SettingsScreen(onConnect: () -> Unit) {
     }
     var help by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // one file with every clip, its note and its sound, to keep somewhere safe or move to another phone
+    val backupTo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            val n = dev.sharptalons.obsdirector.core.Backup.write(context, uri)
+            Director.toast(if (n < 0) "Couldn't save the backup." else if (n == 1) "Backed up 1 clip." else "Backed up $n clips.")
+        }
+    }
+    val restoreFrom = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val n = dev.sharptalons.obsdirector.core.Backup.restore(context, uri)
+            Director.toast(when { n < 0 -> "That file couldn't be restored."; n == 0 -> "Nothing new: this phone has those clips already."; n == 1 -> "Restored 1 clip."; else -> "Restored $n clips." })
+        }
+    }
     // checked again each time Settings comes back to the front, after the person visits Android's page
     var canBubble by remember { mutableStateOf(dev.sharptalons.obsdirector.service.BubbleService.canShow(context)) }
+    var batteryOk by remember { mutableStateOf(dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         canBubble = dev.sharptalons.obsdirector.service.BubbleService.canShow(context)
+        batteryOk = dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)
         onPauseOrDispose { }
     }
 
@@ -121,12 +138,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Listening", Tints.teal, listOf(
             Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
-            // Bluetooth always keeps at least 160 ms queued to play smoothly; say so beside the choice
-            Row.Choice(Icons.Outlined.Schedule, "Delay",
-                (if (s.bufferMs == 0) "Auto" else "${s.bufferMs} ms") + (if (onBluetooth && s.bufferMs < dev.sharptalons.obsdirector.audio.AudioEngine.BT_CUSHION_MS) " · 160 ms on Bluetooth" else ""),
-                listOf("Auto", "20 ms", "40 ms", "80 ms", "160 ms")) { x, v ->
-                x.copy(bufferMs = if (v == "Auto") 0 else v.removeSuffix(" ms").toInt())
-            },
             Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
         )),
@@ -138,18 +149,18 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
             // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
             Row.Switch(Icons.Outlined.Bookmark, "Chapter markers in the OBS recording", s.chapters) { x, v -> x.copy(chapters = v) },
-            Row.Switch(Icons.Outlined.TaskAlt, "Save the clip list on the PC", s.pcClipLists) { x, v -> x.copy(pcClipLists = v) },
             Row.Choice(Icons.Outlined.IosShare, "Export as", formatLabels[s.exportFormat] ?: s.exportFormat, formatLabels.values.toList()) { x, v ->
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
         )),
         Group("Storage on this phone", Tints.purple, listOf(
-            Row.Switch(Icons.Outlined.Mic, "Save the session audio", s.saveAudio) { x, v -> x.copy(saveAudio = v) },
-            // clips and saved AAC files as .m4a in shared storage, so any app can use them offline
-            Row.Switch(Icons.Outlined.LibraryMusic, "Copy audio to Music, OBS Director", s.libraryCopy) { x, v -> x.copy(libraryCopy = v) },
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
+            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
+                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
+            },
+            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
             Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
                 if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
         )),
@@ -157,7 +168,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s", listOf("0.5 s", "1 s", "2 s")) { x, v ->
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
-            Row.Switch(Icons.Outlined.PowerSettingsNew, "Allow ending the stream", s.allowStreamStop) { x, v -> x.copy(allowStreamStop = v) },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
             Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
@@ -172,6 +182,18 @@ fun SettingsScreen(onConnect: () -> Unit) {
             },
             Row.Choice(Icons.Outlined.BatteryAlert, "Battery below", if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", listOf("Off", "20%", "15%", "10%")) { x, v ->
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
+            },
+        )),
+        Group("Troubleshooting", Tints.teal, listOf(
+            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
+            Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
+            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
+            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
+                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
+                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
             },
         )),
         Group("This phone", Tints.blue, listOf(
@@ -237,8 +259,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     val open = groups.flatMap { it.rows }.filterIsInstance<Row.Choice>().firstOrNull { it.label == sheet }
     if (open != null) {
         ChoiceSheet(open.label, open.options, open.value, onPick = { v ->
-            if (open.label == "Delay") Director.setBuffer(if (v == "Auto") 0 else v.removeSuffix(" ms").toInt())
-            else Prefs.update { x -> open.pick(x, v) }
+            Prefs.update { x -> open.pick(x, v) }
             // feel the new strength straight away
             if (open.label == "Vibration") Director.vibrate(FeedbackTokens.PREVIEW)
             if (open.label == "Touch sound") dev.sharptalons.obsdirector.core.Feedback.playTap(Prefs.settings.value.touchSound)
@@ -322,7 +343,7 @@ private fun HelpDialog(onDone: () -> Unit) {
 /** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 @Composable
 private fun SliderItem(r: Row.Slider, tint: Tint, divider: Boolean) {
-    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(50, 100).toFloat()) }
+    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(80, 100).toFloat()) }
     Column {
         if (divider) HorizontalDivider(color = T.raised)
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
@@ -331,8 +352,8 @@ private fun SliderItem(r: Row.Slider, tint: Tint, divider: Boolean) {
                 Text(r.label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
                 Text("${v.roundToInt()}%", style = Type.body.copy(color = tint.ink))
             }
-            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(50f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
-                valueRange = 50f..100f, steps = 9, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
+            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
+                valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
                 colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = tint.ink, inactiveTrackColor = T.control))
             Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
                 style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))

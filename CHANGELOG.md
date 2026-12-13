@@ -5,6 +5,34 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-13
+
+### Settings that decide for themselves
+- **Session audio is always saved**, the listening delay is always automatic at the lowest steady latency, the clip list is always written next to the recording on the PC, and ending the stream is always possible (by holding the button). Those switches are gone.
+- **Lower the mix while playing** now goes from 80% to 100%.
+
+### Clips
+- **Every clip keeps its own copy of its sound** (10 seconds either side), so it still plays and can be edited a day, a week or a month later, even after the session audio is cleared. This fixes "audio not available".
+- **Export and share after editing.** In the clip editor, **Share this edit** and **Export this edit** use the ends as they are on screen. A clip's sheet is redesigned: a star, Play, the note and tags, then Edit, Note and tags, Share and Export file.
+- **Nothing is copied to your music folder by itself.** Only files you export appear there (Music/OBS Director). The first time, the old automatic copies are removed.
+- **Opening the editor turns listening off** until you turn it on yourself. Clipping and the session audio carry on.
+- **Search, tags and stars.** Search the notes and tags, filter by Starred or a tag, and star the clips that matter.
+- **Back up and restore** clips, notes, tags and their sound (a .zip in the app, a .json in the browser). Restoring adds what isn't there yet.
+
+### One controller
+- **Only one monitoring station can start and stop recordings**, chosen in Tools, OBS Director in OBS. The others can still listen, clip and chat, and see a lock where the buttons were. The default is unchanged: every allowed device may control.
+
+### Logs and your phone
+- **A log of events and errors**, including why Android ended the app, and a crash report with the last minutes of activity. Settings › Share the log sends it for diagnosis.
+- **This phone's free space** is shown on Monitor in its own box, apart from the PC's disk.
+
+### The browser version
+- **Session audio is saved in the browser** so clips can be edited again later, with per-clip copies, search, tags, stars, sharing, exporting and a backup file. There's no Sync and no Repair clip in the browser version.
+- **Made for iPhone and PC.** Add it to the Home Screen from Safari (it has an icon and opens full screen, and Safari then keeps what it saved). Where the browser can't do something on the PC's plain address (sharing, keeping the screen on, telling free space), it says so or downloads a file instead.
+
+### For developers
+- The protocol gains `canControl`, the `control` event and the `not_controller` error, all additive. See docs/PROTOCOL.md.
+
 ## [0.11.12] - 2026-11-30
 
 ### Recordings, third design review

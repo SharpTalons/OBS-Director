@@ -39,6 +39,7 @@ class MonitorService : Service() {
         fun start(context: Context) {
             if (running) return
             runCatching { ContextCompat.startForegroundService(context, Intent(context, MonitorService::class.java)) }
+                .onFailure { dev.sharptalons.obsdirector.core.AppLog.e("service", "Couldn't start the monitor service, so Android may stop the app in the background", it) }
         }
 
         fun stop(context: Context) {
@@ -55,6 +56,7 @@ class MonitorService : Service() {
     override fun onCreate() {
         super.onCreate()
         running = true
+        dev.sharptalons.obsdirector.core.AppLog.i("service", "Monitor service started.")
         ServiceCompat.startForeground(this, Notifier.ID_MONITOR, build("Connecting…", false, true),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
@@ -109,11 +111,13 @@ class MonitorService : Service() {
 
     /** Swiped away from recent apps: save a running clip before Android may stop the app. */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        dev.sharptalons.obsdirector.core.AppLog.i("service", "The app was swiped away from recent apps.")
         Director.onAppClosing()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        dev.sharptalons.obsdirector.core.AppLog.i("service", "Monitor service stopped.")
         Director.onAppClosing()
         running = false
         scope.cancel()

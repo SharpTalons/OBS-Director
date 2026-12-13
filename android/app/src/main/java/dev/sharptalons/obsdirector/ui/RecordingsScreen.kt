@@ -2,6 +2,7 @@ package dev.sharptalons.obsdirector.ui
 
 import androidx.compose.material.icons.outlined.Sync
 
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -63,6 +66,9 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -108,6 +114,8 @@ import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Exporter
+import dev.sharptalons.obsdirector.core.Exports
+import dev.sharptalons.obsdirector.core.Tag
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.ObsRecording
@@ -140,6 +148,16 @@ private fun dayText(at: Long): String? {
 private fun dayLabel(at: Long): String = dayText(at) ?: SimpleDateFormat("EEEE d MMM", Locale.getDefault()).format(java.util.Date(at))
 
 private fun clipsText(n: Int) = when (n) { 0 -> "No clips"; 1 -> "1 clip"; else -> "$n clips" }
+
+/** A tag as shown: the built-in ones by their label, anything typed as typed. */
+private fun tagLabel(t: String) = Tag.of(t)?.label ?: t
+
+/** Whether [c] matches what was typed in the search box: its note, name or tags. */
+private fun clipMatches(c: Clip, query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return true
+    return listOf(c.note, c.name, c.fullName() ?: "", c.tags.joinToString(" ") { tagLabel(it) }).any { it.lowercase().contains(q) }
+}
 
 private fun clipKey(r: Recording, c: Clip) = "${r.file}:${c.id}"
 
@@ -187,6 +205,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     var sheetClip by rememberSaveable { mutableStateOf<String?>(null) } // "entry|clip id"
     var sheetObs by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmAll by rememberSaveable { mutableStateOf(false) }
+    // finding clips again once there are weeks of them: words from the note, one tag, or only the starred
+    var query by rememberSaveable { mutableStateOf("") }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var favOnly by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
     // OBS recordings whose clips are shown under them
     var openClips by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -198,6 +220,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         val inObs = r.obsFiles().flatMap { f -> r.forObsFile(f).clips.map { it.id to f } }.toMap()
         r.clips.map { c -> Triple(r, c, inObs[c.id]) }
     }.sortedByDescending { it.second.createdAt }
+    val tagsInUse = clips.flatMap { it.second.tags }.distinct().sortedBy { tagLabel(it).lowercase() }
+    val filtering = query.isNotBlank() || tagFilter != null || favOnly
+    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (tagFilter == null || tagFilter in c.tags) && clipMatches(c, query) }
     val obs = Director.obsRecordings(all, status)
     val connected = link == dev.sharptalons.obsdirector.core.LinkState.CONNECTED
 
@@ -233,7 +258,27 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 if (clips.isEmpty()) item(key = "clips-empty") {
                     EmptyNote("No clips yet", "Tap Start clip on Monitor. It records the mix on this phone, whether or not OBS is recording.")
                 }
-                clips.groupBy { dayLabel(it.second.createdAt) }.forEach { (day, list) ->
+                if (clips.isNotEmpty()) item(key = "filters") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(query, { query = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors(), textStyle = Type.body,
+                            label = { Text("Search notes and tags") }, leadingIcon = { Icon(Icons.Outlined.Search, null, tint = T.muted) },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                {
+                                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { query = "" }.semantics { contentDescription = "Clear the search" }, contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Outlined.Close, null, tint = T.text2)
+                                    }
+                                }
+                            } else null)
+                        if (clips.any { it.second.favourite } || tagsInUse.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TagPill("Starred", favOnly, Icons.Outlined.Star) { favOnly = !favOnly }
+                            tagsInUse.forEach { t -> TagPill(tagLabel(t), tagFilter == t) { tagFilter = if (tagFilter == t) null else t } }
+                        }
+                    }
+                }
+                if (clips.isNotEmpty() && shown.isEmpty()) item(key = "clips-none") {
+                    EmptyNote("No clips match", "Nothing fits what you typed or chose. Clear the search or the filter to see every clip.")
+                }
+                shown.groupBy { dayLabel(it.second.createdAt) }.forEach { (day, list) ->
                     item(key = "day-$day") {
                         Column {
                             GroupLabel(day.uppercase(), T.muted, Modifier.padding(top = 0.dp))
@@ -253,7 +298,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         }
                     }
                 }
-                if (clips.isNotEmpty()) item(key = "delete-all") { DangerLink("Delete all clips") { confirmAll = true } }
+                if (clips.isNotEmpty() && !filtering) item(key = "delete-all") { DangerLink("Delete all clips") { confirmAll = true } }
             } else {
                 item(key = "obs-auto") {
                     // the sound of each recording, on this phone moments after it stops, without tapping Save
@@ -342,6 +387,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         } else ClipSheet(r, c, playing = playingKey == clipKey(r, c),
             onPlay = { playClip(r, c, clipKey(r, c)); sheetClip = null },
             onShare = { scope.launch { shareClipAudio(context, r, c) }; sheetClip = null },
+            onExport = { scope.launch { exportClip(context, r, c) }; sheetClip = null },
             onDelete = {
                 if (playingKey == clipKey(r, c)) ClipPlayer.stop()
                 ClipStore.removeClip(r.file, c.id)
@@ -421,6 +467,7 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
     val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
     val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
     val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
+    val tagLine = c.tags.joinToString("  ") { "#" + tagLabel(it) }
     val status = if (clean) "Clean sound from OBS" to Tints.ok.ink else where
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else if (inRecording) T.sunken else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }
@@ -441,9 +488,22 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
                 Text(c.shortName() + " · " + clipLength(c.lengthMs), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") + (if (c.recovered) " · saved after the app closed" else ""),
                     style = Type.small.copy(fontSize = 12.sp, color = status?.second ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (tagLine.isNotEmpty()) Text(tagLine, style = Type.small.copy(fontSize = 12.sp, color = Tints.blue.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(20.dp))
         Icon(Icons.Outlined.ChevronRight, null, tint = T.muted, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** A small pill that filters or marks: on when chosen. */
+@Composable
+private fun TagPill(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
+    Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (on) T.blue else T.raised)
+        .toggleable(value = on, role = Role.Checkbox, onValueChange = { onClick() }).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (icon != null) Icon(icon, null, tint = if (on) Color.White else T.text2, modifier = Modifier.size(16.dp))
+        Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2), maxLines = 1)
     }
 }
 
@@ -586,35 +646,61 @@ private fun MiniPlayerBar(all: List<Recording>, p: ClipPlayer.State) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
     var mode by rememberSaveable(c.id) { mutableStateOf("clip") } // clip, trim, note
+    val all by ClipStore.recordings.collectAsState()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column {
-                Text(when (mode) { "trim" -> "Edit clip"; "note" -> "Note"; else -> clipTitle(r, c) },
-                    style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + dayLabel(c.createdAt), style = Type.small.copy(fontSize = 13.sp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(when (mode) { "trim" -> "Edit clip"; "note" -> "Note and tags"; else -> clipTitle(r, c) },
+                        style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                    Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + dayLabel(c.createdAt), style = Type.small.copy(fontSize = 13.sp))
+                }
+                // the star: one tap, so the best clips are easy to find again
+                if (mode == "clip") Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Checkbox) {
+                    ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite))
+                }.semantics { contentDescription = if (c.favourite) "Starred. Tap to remove the star" else "Star this clip" }, contentAlignment = Alignment.Center) {
+                    Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(26.dp))
+                }
             }
             when (mode) {
                 "trim" -> TrimPanel(r, c, onDone = { mode = "clip" })
-                "note" -> NoteEditor(c.note, onSave = { t ->
-                    ClipStore.updateClip(r.file, c.copy(note = t.trim()))
-                    Director.toast(if (t.isBlank()) "Note removed" else "Note saved")
+                "note" -> NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
+                    ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
+                    Director.toast("Saved")
                     mode = "clip"
                 }, onCancel = { mode = "clip" })
                 else -> {
                     PrimaryButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
+                    if (c.note.isNotBlank() || c.tags.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 15.sp))
+                        if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            c.tags.forEach { Text("#" + tagLabel(it), style = Type.small.copy(fontSize = 13.sp, color = Tints.blue.ink)) }
+                        }
+                    }
                     SoundSource(r, c)
+                    // change it, then send it away: Share and Export both use the clip as it is now
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SheetTile("Edit", Icons.Outlined.ContentCut, Tints.teal, Modifier.weight(1f)) { mode = "trim" }
-                        SheetTile("Note", Icons.Outlined.Edit, Tints.amber, Modifier.weight(1f)) { mode = "note" }
-                        SheetTile("Share", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f), onShare)
+                        SheetTile("Note and tags", Icons.Outlined.Edit, Tints.amber, Modifier.weight(1f)) { mode = "note" }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SheetTile("Share", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f), onShare)
+                        SheetTile("Export file", Icons.Outlined.FileDownload, Tints.blue, Modifier.weight(1f), onExport)
+                    }
+                    Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.", style = Type.small.copy(fontSize = 12.sp))
                     DangerLink("Delete clip", onDelete)
                 }
             }
         }
     }
+}
+
+/** Saves the clip, as it is now, into Music › OBS Director and says so. */
+private suspend fun exportClip(context: Context, r: Recording, c: Clip) {
+    val uri = Exports.saveToMusic(context, r, c)
+    Director.toast(if (uri == null) "This clip's sound couldn't be exported." else "Exported to Music › OBS Director")
 }
 
 @Composable
@@ -642,8 +728,15 @@ private fun SheetTile(label: String, icon: ImageVector, tint: Tint, modifier: Mo
  */
 @Composable
 private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
-    // opening the editor stops whatever was playing (a clip, a recording), so only the editor sounds
-    LaunchedEffect(c.id) { if (ClipPlayer.playback.value.playing && ClipPlayer.playback.value.key != "trim") ClipPlayer.stop() }
+    // opening the editor stops whatever was playing (a clip, a recording), so only the editor sounds,
+    // and turns the live mix off: it stays off until it's switched on again on Monitor. The clip
+    // that's recording and the saved sound carry on underneath.
+    LaunchedEffect(c.id) {
+        if (ClipPlayer.playback.value.playing && ClipPlayer.playback.value.key != "trim") ClipPlayer.stop()
+        if (Director.listening.value) Director.setListening(false)
+    }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var start by remember(c.id) { mutableLongStateOf(c.startMs) }
     var end by remember(c.id) { mutableLongStateOf(c.endMs) }
     var active by remember(c.id) { mutableStateOf("start") } // the end ‹ › moves
@@ -850,6 +943,17 @@ private fun TrimPanel(r: Recording, c: Clip, onDone: () -> Unit) {
             else "Tap to place the playhead. Drag the ends (they settle in the nearest pause), or the lit part to move the whole clip. ‹ › move the ${if (active == "start") "start" else "end"}.",
             style = Type.small.copy(fontSize = 12.sp))
     }
+    // send the edit away before saving it, or after: both use the ends as they are on screen now
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlineButton("Share this edit", Icons.Outlined.Share, Modifier.weight(1f)) {
+            ClipPlayer.stop()
+            scope.launch { shareClipAudio(context, r, c.copy(startMs = start, endMs = end)) }
+        }
+        OutlineButton("Export this edit", Icons.Outlined.FileDownload, Modifier.weight(1f)) {
+            ClipPlayer.stop()
+            scope.launch { exportClip(context, r, c.copy(startMs = start, endMs = end)) }
+        }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlineButton("Reset", Icons.Outlined.Restore, modifier = Modifier.weight(1f), enabled = start != c.startMs || end != c.endMs) {
             start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration)
@@ -977,18 +1081,41 @@ fun DangerLink(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NoteEditor(initial: String, onSave: (String) -> Unit, onCancel: () -> Unit) {
+private fun NoteEditor(initial: String, initialTags: List<String>, usedTags: List<String>, onSave: (String, List<String>) -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf(initial) }
     var voice by remember { mutableStateOf("") }
+    var tags by remember { mutableStateOf(initialTags) }
+    var fresh by remember { mutableStateOf("") }
+    // the built-in tags, then any typed before, then this clip's own
+    val choices = (Tag.entries.map { it.id } + usedTags + initialTags + tags).distinct()
+    fun addFresh() {
+        val t = fresh.trim().take(24)
+        if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags = tags + (Tag.entries.firstOrNull { it.label.equals(t, ignoreCase = true) }?.id ?: t)
+        fresh = ""
+    }
     Row(verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(text, { text = it.take(140) }, Modifier.weight(1f), label = { Text("Note for this clip") }, singleLine = true, colors = fieldColors(), textStyle = Type.body)
         Spacer(Modifier.width(8.dp))
         VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voice = it })
     }
     if (voice.isNotEmpty()) Text(voice, style = Type.small)
+    Text("Tags", style = Type.label.copy(fontSize = 12.sp, color = T.muted))
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        choices.forEach { t -> TagPill(tagLabel(t), t in tags) { tags = if (t in tags) tags - t else tags + t } }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(fresh, { fresh = it.take(24) }, Modifier.weight(1f), label = { Text("New tag, such as Sermon") }, singleLine = true, colors = fieldColors(), textStyle = Type.body,
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh() }),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done))
+        OutlineButton("Add", modifier = Modifier.width(88.dp), enabled = fresh.isNotBlank()) { addFresh() }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlineButton("Cancel", Icons.Outlined.Close, Modifier.weight(1f)) { onCancel() }
-        PrimaryButton("Save note", modifier = Modifier.weight(1f)) { onSave(text) }
+        PrimaryButton("Save", modifier = Modifier.weight(1f)) {
+            // a tag typed but not added yet is kept too
+            val t = fresh.trim().take(24)
+            onSave(text, if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags + t else tags)
+        }
     }
 }
 

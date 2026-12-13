@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
     /** Shuts the app down: from Exit on the app icon, or Back pressed twice on Monitor with nothing going on. */
     fun exitApp() {
+        dev.sharptalons.obsdirector.core.AppLog.i("lifecycle", "Exit chosen by the person (Exit on the app icon, or Back).")
         closing = true
         // a clip still running is saved, as when the app closes any other way
         Director.onAppClosing()
@@ -103,6 +104,7 @@ class MainActivity : ComponentActivity() {
                 !screenOn || MainIntents.leavingOnPurpose -> {}
                 // nothing going on and you switched away: the app closes, rather than leave a bubble
                 else -> {
+                    dev.sharptalons.obsdirector.core.AppLog.w("lifecycle", "Closing the app: you switched away while nothing was going on (listening off, no clip running, nothing playing). Connected: ${Director.link.value}.")
                     closing = true
                     Director.onAppClosing()
                     Director.disconnect()

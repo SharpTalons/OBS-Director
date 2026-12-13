@@ -20,12 +20,16 @@ object ClipStore {
     fun init(context: Context) {
         file = File(context.filesDir, "recordings.json")
         sessionsDir = File(context.filesDir, "sessions").apply { mkdirs() }
-        val loaded = runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrDefault(emptyList())
+        val loaded = if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrElse {
+            // the list couldn't be read: keep the unreadable file aside rather than let the next save replace it
+            AppLog.e("store", "The saved clips list couldn't be read, so it was set aside as recordings.broken.json.", it)
+            runCatching { file.copyTo(File(context.filesDir, "recordings.broken.json"), overwrite = true) }
+            emptyList()
+        }
         // a session still marked live: the app was closed or killed while it ran
         interrupted = loaded.firstOrNull { it.live && it.session }?.file
         state.value = loaded.map { if (it.live && it.session) recoverAudio(it) else it.copy(live = false) }
         if (interrupted != null) save(state.value)
-        pruneOldAudio(Prefs.settings.value.keepDays)
     }
 
     /** The session that was running when the app last stopped without ending it, if any. */
@@ -87,21 +91,50 @@ object ClipStore {
         return rec
     }
 
+    /**
+     * Takes in clips from a backup: recordings this phone doesn't have are added, and for those it
+     * has, only the clips it doesn't have yet. Returns how many clips came in.
+     */
+    @Synchronized
+    fun importClips(incoming: List<Recording>): Int {
+        var list = state.value
+        var added = 0
+        for (inc in incoming) {
+            val have = list.firstOrNull { it.file == inc.file }
+            if (have == null) {
+                list = list + inc.copy(live = false)
+                added += inc.clips.size
+            } else {
+                val ids = have.clips.map { it.id }.toSet()
+                val fresh = inc.clips.filter { it.id !in ids }
+                if (fresh.isNotEmpty()) {
+                    added += fresh.size
+                    list = list.map { if (it.file == inc.file) it.copy(clips = (it.clips + fresh).sortedBy { c -> c.startMs }) else it }
+                }
+            }
+        }
+        if (added > 0) save(list.sortedByDescending { it.startedAt })
+        return added
+    }
+
     @Synchronized
     fun update(fileName: String, change: (Recording) -> Recording) {
         save(state.value.map { if (it.file == fileName) change(it) else it })
     }
 
-    fun addClip(fileName: String, clip: Clip) = update(fileName) { r ->
-        r.copy(clips = (r.clips + clip).sortedBy { it.startMs })
+    fun addClip(fileName: String, clip: Clip) {
+        update(fileName) { r -> r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
+        ClipKeeper.schedule(fileName, clip.id)
     }
 
-    fun updateClip(fileName: String, clip: Clip) = update(fileName) { r ->
-        r.copy(clips = r.clips.map { if (it.id == clip.id) clip else it }.sortedBy { it.startMs })
+    fun updateClip(fileName: String, clip: Clip) {
+        update(fileName) { r -> r.copy(clips = r.clips.map { if (it.id == clip.id) clip else it }.sortedBy { it.startMs }) }
+        ClipKeeper.schedule(fileName, clip.id)
     }
 
-    fun removeClip(fileName: String, clipId: String) = update(fileName) { r ->
-        r.copy(clips = r.clips.filterNot { it.id == clipId })
+    fun removeClip(fileName: String, clipId: String) {
+        update(fileName) { r -> r.copy(clips = r.clips.filterNot { it.id == clipId }) }
+        ClipKeeper.sweep()
     }
 
     /** Deletes one recording from this phone: its clips, notes and saved audio. The file on the PC stays. */
@@ -110,6 +143,7 @@ object ClipStore {
         val list = state.value
         list.firstOrNull { it.file == fileName }?.let { deleteAudio(it) }
         save(list.filterNot { it.file == fileName })
+        ClipKeeper.sweep()
     }
 
     /**
@@ -122,6 +156,7 @@ object ClipStore {
         val (live, done) = list.partition { it.live }
         done.forEach { deleteAudio(it) }
         save(live.map { it.copy(clips = emptyList()) })
+        ClipKeeper.sweep()
         return done.size
     }
 
@@ -132,14 +167,19 @@ object ClipStore {
         segments.filter { it.endMs > fromMs && it.startMs < toMs }.sortedBy { it.startMs }
             .map { File(sessionsDir, it.name) to it.startMs }.filter { it.first.exists() }
 
-    /** Session audio older than the chosen number of days is deleted; clips and notes stay. */
+    /**
+     * Session audio older than the chosen number of days is deleted; clips and notes stay, and so
+     * does each clip's own copy of its sound ([ClipKeeper]). A recording whose clips don't all have
+     * their own copy yet keeps its session audio until they do.
+     */
     fun pruneOldAudio(days: Int) {
         if (days <= 0) return
         val cutoff = System.currentTimeMillis() - days * 86_400_000L
         val list = state.value
         var changed = false
         val out = list.map { r ->
-            if (!r.live && r.startedAt < cutoff && r.audioSegments().isNotEmpty()) {
+            if (!r.live && r.startedAt < cutoff && r.audioSegments().isNotEmpty() && r.clips.all { ClipKeeper.fileOf(it) != null }) {
+                AppLog.i("store", "Clearing the session audio of ${r.file} (older than $days days); its ${r.clips.size} clips keep their own sound.")
                 deleteAudio(r)
                 changed = true
                 r.copy(audioFile = null, segments = emptyList())

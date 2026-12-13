@@ -95,10 +95,8 @@ fun StreamScreen() {
                     }
                     Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
                 }
-                if (settings.allowStreamStop && status.streamActive) {
+                if (status.streamActive) {
                     HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
-                } else {
-                    Text("Ending the stream from this phone is off. Turn it on in Settings, under Recording and stream.", style = Type.small)
                 }
             }
             "Computer" -> {

@@ -239,10 +239,10 @@ object Director {
      */
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private suspend fun clipListLoop() {
-        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings) { recs, link, s -> Triple(recs, link, s.pcClipLists) }
+        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings) { recs, link, s -> Pair(recs, link) }
             .debounce(1500)
-            .collect { (recs, link, on) ->
-                if (!on || link != LinkState.CONNECTED) return@collect
+            .collect { (recs, link) ->
+                if (link != LinkState.CONNECTED) return@collect
                 val conn = connection ?: return@collect
                 // each OBS recording gets the clips (or their parts) from every session that overlaps it
                 val byFile = LinkedHashMap<String, MutableList<Clip>>()
@@ -482,7 +482,6 @@ object Director {
             engine = AudioEngine { pcm, fileTimeUs, recording, gap -> onPcm(pcm, fileTimeUs, recording, gap) }.also { e ->
                 e.volume = Loudness.gain(Prefs.settings.value.volumePct)
                 e.router = router
-                e.targetBufferMs = Prefs.settings.value.bufferMs
                 e.listening = listenState.value
                 // what you hear: a lost packet is a dropout, counted for the Wi-Fi line as it happens
                 e.onLost = { n ->
@@ -556,11 +555,6 @@ object Director {
         if (save) Prefs.update { it.copy(volumePct = p) }
     }
 
-    fun setBuffer(ms: Int) {
-        engine?.targetBufferMs = ms
-        Prefs.update { it.copy(bufferMs = ms) }
-    }
-
     /** Audio thread: hand packets to the session recorder for the recording they belong to. */
     /** Hours of recording the OBS PC's disk still has room for, at the current bitrate; null if unknown. */
     fun diskHoursLeft(s: Status): Double? {
@@ -593,7 +587,7 @@ object Director {
     private fun beginSession(): SessionCapture {
         val id = "session-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         ClipStore.startSession(id)
-        val cap = SessionCapture(id, ClipStore.sessionsDir, Prefs.settings.value.saveAudio) { saveSession(withEnvelope = true) }
+        val cap = SessionCapture(id, ClipStore.sessionsDir, true) { saveSession(withEnvelope = true) }
         capture = cap
         return cap
     }
@@ -664,7 +658,7 @@ object Director {
         scope.launch {
             val pieces = clipAudio(r, c, fromMs, toMs)
             when {
-                pieces.isEmpty() -> toast(if (Prefs.settings.value.saveAudio) "No audio saved for this part." else "No audio saved: Save the session audio is off in Settings.")
+                pieces.isEmpty() -> toast("No audio saved for this part.")
                 !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
             }
         }
@@ -675,7 +669,7 @@ object Director {
         scope.launch {
             val pieces = sessionAudio(r, fromMs, toMs)
             when {
-                pieces.isEmpty() -> toast(if (Prefs.settings.value.saveAudio) "No audio saved for this part." else "No audio saved: Save the session audio is off in Settings.")
+                pieces.isEmpty() -> toast("No audio saved for this part.")
                 !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
             }
         }

@@ -95,7 +95,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
     var choosingOutput by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     val outputs by Director.router.available.collectAsState()
-    val onBluetooth = remember(output) { !Director.router.current().lowLatency }
     val recordings by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
     val playThrough = when {
@@ -121,12 +120,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Listening", Tints.teal, listOf(
             Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
-            // Bluetooth always keeps at least 160 ms queued to play smoothly; say so beside the choice
-            Row.Choice(Icons.Outlined.Schedule, "Delay",
-                (if (s.bufferMs == 0) "Auto" else "${s.bufferMs} ms") + (if (onBluetooth && s.bufferMs < dev.sharptalons.obsdirector.audio.AudioEngine.BT_CUSHION_MS) " · 160 ms on Bluetooth" else ""),
-                listOf("Auto", "20 ms", "40 ms", "80 ms", "160 ms")) { x, v ->
-                x.copy(bufferMs = if (v == "Auto") 0 else v.removeSuffix(" ms").toInt())
-            },
             Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
         )),
@@ -138,13 +131,11 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
             // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
             Row.Switch(Icons.Outlined.Bookmark, "Chapter markers in the OBS recording", s.chapters) { x, v -> x.copy(chapters = v) },
-            Row.Switch(Icons.Outlined.TaskAlt, "Save the clip list on the PC", s.pcClipLists) { x, v -> x.copy(pcClipLists = v) },
             Row.Choice(Icons.Outlined.IosShare, "Export as", formatLabels[s.exportFormat] ?: s.exportFormat, formatLabels.values.toList()) { x, v ->
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
         )),
         Group("Storage on this phone", Tints.purple, listOf(
-            Row.Switch(Icons.Outlined.Mic, "Save the session audio", s.saveAudio) { x, v -> x.copy(saveAudio = v) },
             // clips and saved AAC files as .m4a in shared storage, so any app can use them offline
             Row.Switch(Icons.Outlined.LibraryMusic, "Copy audio to Music, OBS Director", s.libraryCopy) { x, v -> x.copy(libraryCopy = v) },
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
@@ -157,7 +148,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s", listOf("0.5 s", "1 s", "2 s")) { x, v ->
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
-            Row.Switch(Icons.Outlined.PowerSettingsNew, "Allow ending the stream", s.allowStreamStop) { x, v -> x.copy(allowStreamStop = v) },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
             Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
@@ -237,8 +227,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     val open = groups.flatMap { it.rows }.filterIsInstance<Row.Choice>().firstOrNull { it.label == sheet }
     if (open != null) {
         ChoiceSheet(open.label, open.options, open.value, onPick = { v ->
-            if (open.label == "Delay") Director.setBuffer(if (v == "Auto") 0 else v.removeSuffix(" ms").toInt())
-            else Prefs.update { x -> open.pick(x, v) }
+            Prefs.update { x -> open.pick(x, v) }
             // feel the new strength straight away
             if (open.label == "Vibration") Director.vibrate(FeedbackTokens.PREVIEW)
             if (open.label == "Touch sound") dev.sharptalons.obsdirector.core.Feedback.playTap(Prefs.settings.value.touchSound)
@@ -322,7 +311,7 @@ private fun HelpDialog(onDone: () -> Unit) {
 /** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 @Composable
 private fun SliderItem(r: Row.Slider, tint: Tint, divider: Boolean) {
-    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(50, 100).toFloat()) }
+    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(80, 100).toFloat()) }
     Column {
         if (divider) HorizontalDivider(color = T.raised)
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
@@ -331,8 +320,8 @@ private fun SliderItem(r: Row.Slider, tint: Tint, divider: Boolean) {
                 Text(r.label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
                 Text("${v.roundToInt()}%", style = Type.body.copy(color = tint.ink))
             }
-            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(50f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
-                valueRange = 50f..100f, steps = 9, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
+            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
+                valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
                 colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = tint.ink, inactiveTrackColor = T.control))
             Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
                 style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))

@@ -15,12 +15,10 @@ data class Settings(
     val deviceId: String = "",
     val lastPcName: String = "",
     // audio
-    val bufferMs: Int = 0, // 0 = auto
     val autoListen: Boolean = true,
     /** The volume slider, 1–100% on the loudness scale ([dev.sharptalons.obsdirector.audio.Loudness]); 50 = as OBS sends it. */
     val volumePct: Int = dev.sharptalons.obsdirector.audio.Loudness.AS_SENT,
-    val saveAudio: Boolean = true,
-    /** How far the mix is turned down while a clip plays, percent (0 = not at all, 100 = silent). */
+    /** How far the mix is turned down while a clip plays, percent (80 to 100, where 100 = silent). */
     val duckPct: Int = 80,
     val keepDays: Int = 30, // 0 = forever
     // clips
@@ -48,7 +46,6 @@ data class Settings(
     val dropsPerMinute: Int = 100,
     // controls
     val holdMs: Int = 1000,
-    val allowStreamStop: Boolean = false,
     // connection
     val autoReconnect: Boolean = true,
     val resumeListen: Boolean = true,
@@ -58,8 +55,6 @@ data class Settings(
     val bubble: Boolean = true,
     /** Warn when the phone's battery drops below this percent; 0 = off. */
     val batteryWarn: Int = 15,
-    /** Have the plugin save each recording's clip list (EDL and CSV) next to the recording. */
-    val pcClipLists: Boolean = true,
     /** Where the mix plays: "auto" (whatever the phone uses) or one output's key. */
     val outputPref: String = "auto",
     /** How strongly the phone vibrates: 0 off, 1 light, 2 medium, 3 strong. */
@@ -88,13 +83,11 @@ object Prefs {
             lastPort = sp.getInt("lastPort", d.lastPort),
             deviceId = sp.getString("deviceId", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit().putString("deviceId", it).remove("lastPin").apply() },
             lastPcName = sp.getString("lastPcName", "") ?: "",
-            bufferMs = sp.getInt("bufferMs", d.bufferMs),
             autoListen = sp.getBoolean("autoListen", d.autoListen),
             // before 0.8.0 the volume was a gain of 0–3; carry it over onto the loudness scale
             volumePct = if (sp.contains("volumePct")) sp.getInt("volumePct", d.volumePct)
                 else if (sp.contains("volume")) dev.sharptalons.obsdirector.audio.Loudness.fromGain(sp.getFloat("volume", 1f)) else d.volumePct,
-            saveAudio = sp.getBoolean("saveAudio", d.saveAudio),
-            duckPct = sp.getInt("duckPct", d.duckPct).coerceIn(50, 100),
+            duckPct = sp.getInt("duckPct", d.duckPct).coerceIn(80, 100),
             keepDays = sp.getInt("keepDays", d.keepDays),
             leadMinutes = sp.getInt("leadMinutes", d.leadMinutes),
             padSeconds = sp.getInt("padSeconds", d.padSeconds),
@@ -114,13 +107,11 @@ object Prefs {
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs),
-            allowStreamStop = sp.getBoolean("allowStreamStop", d.allowStreamStop),
             autoReconnect = sp.getBoolean("autoReconnect", d.autoReconnect),
             resumeListen = sp.getBoolean("resumeListen", d.resumeListen),
             keepScreenOn = sp.getBoolean("keepScreenOn", d.keepScreenOn),
             bubble = sp.getBoolean("bubble", d.bubble),
             batteryWarn = sp.getInt("batteryWarn", d.batteryWarn),
-            pcClipLists = sp.getBoolean("pcClipLists", d.pcClipLists),
             outputPref = sp.getString("outputPref", d.outputPref) ?: d.outputPref,
             haptics = sp.getInt("haptics", d.haptics),
             touchSound = sp.getInt("touchSound", d.touchSound),
@@ -137,10 +128,8 @@ object Prefs {
             putInt("lastPort", s.lastPort)
             putString("deviceId", s.deviceId)
             putString("lastPcName", s.lastPcName)
-            putInt("bufferMs", s.bufferMs)
             putBoolean("autoListen", s.autoListen)
             putInt("volumePct", s.volumePct)
-            putBoolean("saveAudio", s.saveAudio)
             putInt("duckPct", s.duckPct)
             putInt("keepDays", s.keepDays)
             putInt("leadMinutes", s.leadMinutes)
@@ -160,13 +149,11 @@ object Prefs {
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)
-            putBoolean("allowStreamStop", s.allowStreamStop)
             putBoolean("autoReconnect", s.autoReconnect)
             putBoolean("resumeListen", s.resumeListen)
             putBoolean("keepScreenOn", s.keepScreenOn)
             putBoolean("bubble", s.bubble)
             putInt("batteryWarn", s.batteryWarn)
-            putBoolean("pcClipLists", s.pcClipLists)
             putString("outputPref", s.outputPref)
             putInt("haptics", s.haptics)
             putInt("touchSound", s.touchSound)

@@ -24,6 +24,8 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.automirrored.outlined.VolumeDown
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -42,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -55,7 +58,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -135,10 +140,13 @@ fun MiniPlayer() {
     if (full) PlayerSheet(p, what, duck, onDismiss = { full = false })
 }
 
+
 /**
- * The full player: what's playing, its sound to see and move through (tap or drag), the time gone
- * and left, back and forward 5 s round a large Play/Pause, how the live mix is set, and for a clip
- * Edit and Share; Stop ends it.
+ * The full player, built round the sound. From the top: what's playing; the sound itself, tall
+ * enough to grab anywhere (tap or drag to move, with the time under your finger while you drag);
+ * where you are in large figures, with the time left beside it; back and forward 5 s round a large
+ * Play/Pause; how the live mix is set; then, in one row of pills, Edit and Share for a clip (Share
+ * for an AAC file) and Stop, in red.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -150,18 +158,25 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
     val at = scrub ?: p.posMs.coerceIn(p.fromMs, p.toMs)
     val envelope = what.r?.let { r -> what.c?.let { c -> RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope) } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Column {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(what.title, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() })
                 if (what.sub.isNotEmpty()) Text(what.sub, style = Type.small.copy(fontSize = 14.sp))
             }
-            SeekWave(envelope, p.fromMs, p.toMs, at, Modifier.fillMaxWidth().height(88.dp),
-                onScrub = { scrub = it }, onSeek = { scrub = null; ClipPlayer.seek(it) }, title = what.title)
-            Row(Modifier.fillMaxWidth()) {
-                Text(playTime(at - p.fromMs), style = Type.mono.copy(fontSize = 14.sp, color = T.text2), modifier = Modifier.weight(1f))
-                Text("−" + playTime(p.toMs - at), style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
+
+            // the sound, and where you are in it
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SeekWave(envelope, p.fromMs, p.toMs, at, scrub != null, Modifier.fillMaxWidth().height(112.dp),
+                    onScrub = { scrub = it }, onSeek = { scrub = null; ClipPlayer.seek(it) }, title = what.title)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+                    Text(playTime(at - p.fromMs), style = Type.timecode.copy(fontSize = 34.sp, color = if (scrub != null) T.accent else T.text),
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "${playTime(at - p.fromMs)} played" })
+                    Text("−" + playTime(p.toMs - at) + " left", style = Type.mono.copy(fontSize = 14.sp, color = T.text2),
+                        modifier = Modifier.padding(bottom = 6.dp))
+                }
             }
+
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                 PlayerIcon(Icons.Outlined.Replay5, "Back 5 seconds") { ClipPlayer.seek(maxOf(p.fromMs, p.posMs - 5000)) }
                 Box(Modifier.size(72.dp).clip(CircleShape).background(T.accent).clickable(role = Role.Button) { ClipPlayer.toggle() }
@@ -170,22 +185,29 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
                 }
                 PlayerIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { ClipPlayer.seek(minOf(p.toMs, p.posMs + 5000)) }
             }
-            Text(if (p.paused) "Paused · the live mix is back at full level" else "The live mix is lowered $duck% while this plays",
-                style = Type.small.copy(fontSize = 12.sp, color = T.muted), modifier = Modifier.fillMaxWidth()
-                    .semantics { liveRegion = LiveRegionMode.Polite })
+
+            // how the live mix is set, as a quiet line with its own icon
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(T.sunken).padding(horizontal = 12.dp, vertical = 10.dp)
+                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(if (p.paused) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeDown, null, tint = T.muted, modifier = Modifier.size(20.dp))
+                Text(if (p.paused) "Paused · the live mix is back at full level" else "The live mix is lowered $duck% while this plays",
+                    style = Type.small.copy(fontSize = 12.sp, color = T.text2))
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val r = what.r; val c = what.c
                 if (r != null && c != null) {
-                    PlayerTile("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) {
+                    PlayerPill("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) {
                         onDismiss(); ClipEditing.open(r, c)
                     }
-                    PlayerTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) {
+                    PlayerPill("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) {
                         scope.launch { shareClipAudio(context, r, c) }
                     }
                 } else if (what.aac != null) {
-                    PlayerTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, what.aac) }
+                    PlayerPill("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, what.aac) }
                 }
-                PlayerTile("Stop", Icons.Outlined.Stop, Tints.rec, Modifier.weight(1f)) { ClipPlayer.stop(); onDismiss() }
+                PlayerPill("Stop", Icons.Outlined.Stop, Tints.rec, Modifier.weight(1f)) { ClipPlayer.stop(); onDismiss() }
             }
         }
     }
@@ -193,17 +215,20 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
 
 /**
  * The sound of what's playing, to see where you are and move: the part already played in blue, the
- * rest grey, and a white line where it is. Tap or drag to move there; the sound follows on release.
- * Without a waveform (an AAC file) it's a plain bar.
+ * rest grey, and a white playhead with a knob at its foot. Tap or drag anywhere on it to move there;
+ * while you drag, a bubble over the playhead shows the time, and the sound follows on release.
+ * Without a waveform (an AAC file) it's a thick bar with the same playhead.
  */
 @Composable
-private fun SeekWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier,
+private fun SeekWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, scrubbing: Boolean, modifier: Modifier,
                      onScrub: (Long) -> Unit, onSeek: (Long) -> Unit, title: String) {
     val span = (toMs - fromMs).coerceAtLeast(1)
     val scrubber by rememberUpdatedState(onScrub)
     val seeker by rememberUpdatedState(onSeek)
+    val measurer = rememberTextMeasurer()
+    val bubbleStyle = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = T.ground)
     Canvas(
-        modifier.clip(RoundedCornerShape(12.dp)).background(T.sunken)
+        modifier.clip(RoundedCornerShape(14.dp)).background(T.sunken)
             .semantics { contentDescription = "Position in $title"; stateDescription = "${playTime(atMs - fromMs)} of ${playTime(span)}" }
             .pointerInput(fromMs, toMs) {
                 awaitEachGesture {
@@ -225,42 +250,59 @@ private fun SeekWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Lon
                 }
             },
     ) {
-        val px = (atMs - fromMs) / span.toFloat() * size.width
+        val pad = 12.dp.toPx()
+        val inner = size.width - pad * 2
+        val px = pad + (atMs - fromMs) / span.toFloat() * inner
+        val top = 22.dp.toPx()                // room for the time bubble
+        val foot = size.height - 10.dp.toPx() // the knob's line
+        val mid = (top + foot) / 2
         val env = envelope?.takeIf { it.isNotEmpty() }
         if (env == null) {
-            val h = 6.dp.toPx(); val y = size.height / 2 - h / 2
-            drawRect(T.control, Offset(0f, y), Size(size.width, h))
-            drawRect(Tints.blue.ink, Offset(0f, y), Size(px, h))
+            val h = 8.dp.toPx(); val y = mid - h / 2
+            drawRoundRect(T.control, Offset(pad, y), Size(inner, h), CornerRadius(h / 2))
+            drawRoundRect(Tints.blue.ink, Offset(pad, y), Size(px - pad, h), CornerRadius(h / 2))
         } else {
-            val bars = (size.width / 5f).toInt().coerceAtLeast(20)
-            val bw = size.width / bars
+            val bars = (inner / 5f).toInt().coerceAtLeast(20)
+            val bw = inner / bars
+            val room = foot - top - 6.dp.toPx()
             for (k in 0 until bars) {
                 val t = fromMs + span * k / bars
                 val a = (env.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: 0.08f).coerceIn(0.06f, 1f)
-                val h = a * size.height * 0.82f
-                val x = k * bw
-                drawRect(if (x + bw / 2 <= px) Tints.blue.ink else T.waveform, Offset(x + bw * 0.2f, (size.height - h) / 2), Size(bw * 0.6f, h))
+                val h = a * room
+                val x = pad + k * bw
+                drawRoundRect(if (x + bw / 2 <= px) Tints.blue.ink else T.waveform, Offset(x + bw * 0.2f, mid - h / 2), Size(bw * 0.6f, h), CornerRadius(bw * 0.3f))
             }
         }
-        drawRect(Color.White, Offset(px - 1f, 0f), Size(2f, size.height))
+        // the playhead: a line, and a knob at its foot to show it can be grabbed
+        drawRect(Color.White, Offset(px - 1f, top), Size(2f, foot - top))
+        drawCircle(Color.White, if (scrubbing) 7.dp.toPx() else 5.dp.toPx(), Offset(px, foot))
+        // while dragging, the time over the playhead
+        if (scrubbing) {
+            val m = measurer.measure(playTime(atMs - fromMs), bubbleStyle)
+            val bw = m.size.width + 12.dp.toPx(); val bh = m.size.height + 4.dp.toPx()
+            val bx = (px - bw / 2).coerceIn(0f, size.width - bw)
+            drawRoundRect(Color.White, Offset(bx, 2.dp.toPx()), Size(bw, bh), CornerRadius(bh / 2))
+            drawText(m, topLeft = Offset(bx + 6.dp.toPx(), 2.dp.toPx() + 2.dp.toPx()))
+        }
     }
 }
 
 @Composable
 private fun PlayerIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(56.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
+    Box(Modifier.size(56.dp).clip(CircleShape).background(T.raised).clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = T.text, modifier = Modifier.size(30.dp))
+        Icon(icon, null, tint = T.text, modifier = Modifier.size(28.dp))
     }
 }
 
+/** An action under the player: a 48-high pill with an icon beside its name. */
 @Composable
-private fun PlayerTile(label: String, icon: ImageVector, tint: Tint, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.height(72.dp).clip(RoundedCornerShape(14.dp)).background(tint.bg).clickable(role = Role.Button, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+private fun PlayerPill(label: String, icon: ImageVector, tint: Tint, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier.height(48.dp).clip(CircleShape).background(tint.bg).clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = tint.ink, modifier = Modifier.size(22.dp))
-        Text(label, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = 6.dp))
+        Icon(icon, null, tint = tint.ink, modifier = Modifier.size(20.dp))
+        Text(label, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.padding(start = 8.dp))
     }
 }

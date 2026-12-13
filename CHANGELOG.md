@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### A clearer player
+- **The sound is bigger and easier to grab.** Drag anywhere on it and the time shows in a bubble over your finger; the playhead has a knob to show it can be moved.
+- **Where you are is shown in large figures**, with the time left beside it.
+- **Edit, Share and Stop are one row of pills** instead of big tiles, and how the live mix is set has its own quiet line.
+
+### An easier clip editor
+- **Each end has its own controls.** Under the sound, Start and End each get a card with −0.5 s, **Here** (to the playhead) and +0.5 s, so there's no longer a selected end to keep track of.
+- **Dragging an end shows its time** in a bubble at the top of the sound, and dragging the whole clip shows its length and start.
+- **Bigger, rounder handles**, and the length in large figures at the top with the zoom in one pill beside it.
+- **A short how-to sits inside the sound** until the first change, so the controls get the room.
+- App only for now.
+
 ## [0.13.1] - 2026-12-13
 
 ### Calmer colour, in the app and the browser version

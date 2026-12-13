@@ -22,10 +22,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AlignHorizontalLeft
-import androidx.compose.material.icons.outlined.AlignHorizontalRight
-import androidx.compose.material.icons.outlined.ChevronLeft
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FirstPage
@@ -147,7 +143,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
-    var active by remember { mutableStateOf("start") } // the end ‹ › moves
+    var active by remember { mutableStateOf("start") } // the end touched last, drawn white
     var head by remember { mutableLongStateOf(c.startMs) }
     var askDiscard by remember { mutableStateOf(false) }
     val playback by ClipPlayer.playback.collectAsState()
@@ -158,6 +154,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val trimPlaying = playback.playing && playback.key == "trim"
     val sounding = trimPlaying && !playback.paused
     var scrubbing by remember { mutableStateOf(false) }
+    var dragging by remember { mutableStateOf<String?>(null) } // an end or the whole clip, while a finger moves it
     val changed = start != c.startMs || end != c.endMs
     val durationNow by rememberUpdatedState(duration)
 
@@ -237,27 +234,28 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 HorizontalDivider(color = T.rule)
 
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // how long the clip is now, and how much the view shows
+                    // how long the clip is now, and the zoom
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {
                             Text("Length", style = Type.small.copy(fontSize = 12.sp, color = T.muted))
-                            Text(clipLength(end - start) + if (changed) "  (was ${clipLength(c.endMs - c.startMs)})" else "",
-                                style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium))
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                Text(clipLength(end - start), style = Type.timecode.copy(fontSize = 28.sp))
+                                if (changed) Text("was ${clipLength(c.endMs - c.startMs)}", style = Type.small.copy(fontSize = 12.sp, color = T.muted),
+                                    modifier = Modifier.padding(start = 8.dp, bottom = 5.dp))
+                            }
                         }
-                        EditorIcon(Icons.Outlined.ZoomOut, "Zoom out", size = 44.dp) { zoom(2.0) }
-                        Text(clipLength(view.last - view.first), style = Type.mono.copy(fontSize = 12.sp, color = T.text2),
-                            modifier = Modifier.semantics { contentDescription = "Showing ${clipLength(view.last - view.first)}" })
-                        EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", size = 44.dp, enabled = view.last - view.first > 4000) { zoom(0.5) }
+                        ZoomControl(view.last - view.first, canZoomIn = view.last - view.first > 4000, onOut = { zoom(2.0) }, onIn = { zoom(0.5) })
                     }
 
                     // the sound: as tall as the screen allows
                     SoundView(
-                        r, envelope, view, start, end, head, active,
-                        Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp),
+                        r, envelope, view, start, end, head, active, dragging,
+                        hint = if (changed) null else if (envelope.isEmpty()) "Drag an end · pinch to zoom" else "Drag an end · it settles in a pause",
+                        modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp),
                         onGesture = { target, phase, ms, delta ->
                             when (phase) {
                                 GesturePhase.Down -> {
-                                    if (target == "start" || target == "end") { active = target; if (sounding) ClipPlayer.stop() }
+                                    if (target == "start" || target == "end") { active = target; dragging = target; if (sounding) ClipPlayer.stop() }
                                     if (target == "head") { scrubbing = true; head = ms }
                                 }
                                 GesturePhase.Move -> when (target) {
@@ -266,74 +264,62 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                     "head" -> head = ms
                                     "both" -> {
                                         if (sounding) ClipPlayer.stop()
+                                        dragging = "both"
                                         val len = end - start
                                         start = Trim.moveBoth(delta, delta + len, ms - delta, durationNow)
                                         end = start + len
                                     }
                                 }
-                                GesturePhase.Up -> when (target) {
-                                    "start", "end" -> { settle(target); hear(target) }
-                                    "head" -> { scrubbing = false; place(ms) }
+                                GesturePhase.Up -> {
+                                    dragging = null
+                                    when (target) {
+                                        "start", "end" -> { settle(target); hear(target) }
+                                        "head" -> { scrubbing = false; place(ms) }
+                                    }
                                 }
-                                GesturePhase.Cancel -> scrubbing = false
+                                GesturePhase.Cancel -> { scrubbing = false; dragging = null }
                             }
                         },
                         onZoom = { span, anchor, frac -> zoomTo(span, anchor, frac) },
                         viewNow = { view },
                         startNow = { start },
                         endNow = { end },
-                        restore = { s, e -> start = s; end = e },
+                        restore = { s, e -> start = s; end = e; dragging = null },
                     )
 
-                    // the two ends, and the playhead between them
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        EdgeTime("Start", clockAt(r, start), active == "start", Modifier.weight(1f)) { active = "start" }
-                        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }, horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("Playhead", style = Type.small.copy(fontSize = 12.sp, color = T.muted))
-                            Text(clockAt(r, head), style = Type.mono.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium, color = T.text))
-                        }
-                        EdgeTime("End", clockAt(r, end), active == "end", Modifier.weight(1f), alignEnd = true) { active = "end" }
-                    }
-
-                    // play from the playhead, skip, go to the ends
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                        EditorIcon(Icons.Outlined.FirstPage, "Go to the start") { place(start); if (view.first > start) view = Trim.window(start, end, duration) }
-                        EditorIcon(Icons.Outlined.Replay5, "Back 5 seconds") { place(maxOf(0, head - 5000)) }
-                        Box(Modifier.size(64.dp).clip(CircleShape).background(T.accent)
-                            .clickable(role = Role.Button) { when { sounding -> ClipPlayer.pause(); trimPlaying -> ClipPlayer.resume(); else -> playFromHead() } }
-                            .semantics { contentDescription = if (sounding) "Pause" else "Play from the playhead" }, contentAlignment = Alignment.Center) {
-                            Icon(if (sounding) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.ground, modifier = Modifier.size(32.dp))
-                        }
-                        EditorIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) }
-                        // a few seconds before the end, to hear how it ends
-                        EditorIcon(Icons.Outlined.LastPage, "Go to the end") {
-                            place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.window(start, end, duration)
+                    // the playhead's time, then play from it, skip, go to the ends
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                        Text("Playhead  " + clockAt(r, head), style = Type.mono.copy(fontSize = 14.sp, color = T.text2),
+                            modifier = Modifier.padding(bottom = 6.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                            EditorIcon(Icons.Outlined.FirstPage, "Go to the start") { place(start); if (view.first > start) view = Trim.window(start, end, duration) }
+                            EditorIcon(Icons.Outlined.Replay5, "Back 5 seconds") { place(maxOf(0, head - 5000)) }
+                            Box(Modifier.size(64.dp).clip(CircleShape).background(T.accent)
+                                .clickable(role = Role.Button) { when { sounding -> ClipPlayer.pause(); trimPlaying -> ClipPlayer.resume(); else -> playFromHead() } }
+                                .semantics { contentDescription = if (sounding) "Pause" else "Play from the playhead" }, contentAlignment = Alignment.Center) {
+                                Icon(if (sounding) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.ground, modifier = Modifier.size(32.dp))
+                            }
+                            EditorIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) }
+                            // a few seconds before the end, to hear how it ends
+                            EditorIcon(Icons.Outlined.LastPage, "Go to the end") {
+                                place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.window(start, end, duration)
+                            }
                         }
                     }
 
-                    // set the ends from the playhead, or nudge the chosen end
+                    // each end with its own controls: half a second earlier, to the playhead, half a second later
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val which = if (active == "start") "start" else "end"
-                        EditTool(Icons.Outlined.AlignHorizontalLeft, "Start here", Modifier.weight(1f), enabled = head < end - Trim.MIN_MS + 1) {
-                            start = Trim.moveStart(start, end, head); active = "start"; Feedback.detent()
-                        }
-                        EditTool(Icons.Outlined.ChevronLeft, (if (which == "start") "Start" else "End") + " −0.5 s", Modifier.weight(1f), description = "Move the $which half a second earlier") {
-                            if (active == "start") start = Trim.moveStart(start, end, start - 500) else end = Trim.moveEnd(start, end, end - 500, duration)
-                            hear(active)
-                        }
-                        EditTool(Icons.Outlined.ChevronRight, (if (which == "start") "Start" else "End") + " +0.5 s", Modifier.weight(1f), description = "Move the $which half a second later") {
-                            if (active == "start") start = Trim.moveStart(start, end, start + 500) else end = Trim.moveEnd(start, end, end + 500, duration)
-                            hear(active)
-                        }
-                        EditTool(Icons.Outlined.AlignHorizontalRight, "End here", Modifier.weight(1f), enabled = head > start + Trim.MIN_MS - 1) {
-                            end = Trim.moveEnd(start, end, head, duration); active = "end"; Feedback.detent()
-                        }
+                        EndCard("Start", clockAt(r, start), active == "start", Modifier.weight(1f),
+                            hereEnabled = head < end - Trim.MIN_MS + 1,
+                            onEarlier = { active = "start"; start = Trim.moveStart(start, end, start - 500); hear("start") },
+                            onHere = { active = "start"; start = Trim.moveStart(start, end, head); Feedback.detent() },
+                            onLater = { active = "start"; start = Trim.moveStart(start, end, start + 500); hear("start") })
+                        EndCard("End", clockAt(r, end), active == "end", Modifier.weight(1f),
+                            hereEnabled = head > start + Trim.MIN_MS - 1,
+                            onEarlier = { active = "end"; end = Trim.moveEnd(start, end, end - 500, duration); hear("end") },
+                            onHere = { active = "end"; end = Trim.moveEnd(start, end, head, duration); Feedback.detent() },
+                            onLater = { active = "end"; end = Trim.moveEnd(start, end, end + 500, duration); hear("end") })
                     }
-                    Text(
-                        "Tap to place the playhead. Drag an end" + (if (envelope.isEmpty()) "" else " (it settles in the nearest pause)") +
-                            ", or the lit part to move the whole clip. Pinch to zoom.",
-                        style = Type.small.copy(fontSize = 12.sp),
-                    )
                 }
 
                 // the edit as it is on screen: undo it, or send it away before (or without) saving
@@ -377,7 +363,8 @@ internal enum class GesturePhase { Down, Move, Up, Cancel }
  */
 @Composable
 private fun SoundView(
-    r: Recording, envelope: List<Float>, view: LongRange, start: Long, end: Long, head: Long, active: String, modifier: Modifier,
+    r: Recording, envelope: List<Float>, view: LongRange, start: Long, end: Long, head: Long, active: String, dragging: String?,
+    hint: String?, modifier: Modifier,
     onGesture: (target: String, phase: GesturePhase, ms: Long, delta: Long) -> Unit,
     onZoom: (span: Long, anchorMs: Long, frac: Float) -> Unit,
     viewNow: () -> LongRange, startNow: () -> Long, endNow: () -> Long, restore: (Long, Long) -> Unit,
@@ -387,6 +374,8 @@ private fun SoundView(
     val rulerH = with(density) { 24.dp.toPx() }
     val measurer = rememberTextMeasurer()
     val rulerStyle = Type.mono.copy(fontSize = 11.sp, color = T.muted)
+    val bubbleStyle = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = T.ground)
+    val hintStyle = Type.small.copy(fontSize = 12.sp, color = T.muted)
     val gesture by rememberUpdatedState(onGesture)
     val zoomer by rememberUpdatedState(onZoom)
 
@@ -499,13 +488,31 @@ private fun SoundView(
             }
             t += step; n++
         }
-        // the two handles: a line with a grip, white for the end ‹ › moves
+        // the two handles: a line with a rounded grip, white for the end touched last
         for ((x, which) in listOf(sx to "start", ex to "end")) {
-            val col = if (active == which) T.text else Tints.teal.ink
-            val line = 2.dp.toPx(); val gw = 14.dp.toPx(); val gh = 40.dp.toPx()
+            val col = if (active == which || dragging == which) T.text else Tints.teal.ink
+            val line = 2.dp.toPx(); val gw = 16.dp.toPx(); val gh = 44.dp.toPx()
             drawRect(col, Offset(x - line / 2, 0f), Size(line, waveH))
-            drawRoundRect(col, Offset(x - gw / 2, waveH / 2 - gh / 2), Size(gw, gh), CornerRadius(5.dp.toPx()))
+            drawRoundRect(col, Offset(x - gw / 2, waveH / 2 - gh / 2), Size(gw, gh), CornerRadius(gw / 2))
             for (k in listOf(-2.5f, 2.5f)) drawRect(T.sunken, Offset(x + k.dp.toPx() - 0.5.dp.toPx(), waveH / 2 - 9.dp.toPx()), Size(1.dp.toPx(), 18.dp.toPx()))
+        }
+        // a time in a white bubble at the top of the sound, kept inside it
+        fun bubble(x: Float, text: String) {
+            val m = measurer.measure(text, bubbleStyle)
+            val bw = m.size.width + 12.dp.toPx(); val bh = m.size.height + 4.dp.toPx()
+            val bx = (x - bw / 2).coerceIn(0f, size.width - bw)
+            drawRoundRect(Color.White, Offset(bx, 6.dp.toPx()), Size(bw, bh), CornerRadius(bh / 2))
+            drawText(m, topLeft = Offset(bx + 6.dp.toPx(), 8.dp.toPx()))
+        }
+        when (dragging) {
+            "start" -> bubble(sx, clockAt(r, start))
+            "end" -> bubble(ex, clockAt(r, end))
+            "both" -> bubble((sx + ex) / 2, clipLength(end - start) + " from " + clockAt(r, start))
+            else -> if (hint != null) {
+                // a word on how it works, until the first change
+                val m = measurer.measure(hint, hintStyle)
+                drawText(m, topLeft = Offset((size.width - m.size.width) / 2, 8.dp.toPx()))
+            }
         }
         // the playhead: a line through the sound with a knob on the time strip
         if (head in view) {
@@ -527,19 +534,6 @@ private fun EditorIcon(icon: ImageVector, label: String, size: Dp = 48.dp, enabl
     }
 }
 
-/** An editing button: an icon over a short word. */
-@Composable
-private fun EditTool(icon: ImageVector, label: String, modifier: Modifier, enabled: Boolean = true, description: String = label, onClick: () -> Unit) {
-    Column(
-        modifier.height(60.dp).clip(RoundedCornerShape(12.dp)).background(T.raised).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, null, tint = if (enabled) Tints.teal.ink else T.muted, modifier = Modifier.size(22.dp))
-        Text(label, style = Type.small.copy(fontSize = 12.sp, color = if (enabled) T.text else T.muted), modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
 /** An action in the editor's bottom bar: an icon over its name. */
 @Composable
 private fun BarAction(icon: ImageVector, label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
@@ -553,16 +547,50 @@ private fun BarAction(icon: ImageVector, label: String, modifier: Modifier, enab
     }
 }
 
-/** One end's time under the sound; the one ‹ › moves is underlined in blue. */
+/** Zoom out, how much the view shows, zoom in: one pill. */
 @Composable
-private fun EdgeTime(label: String, time: String, active: Boolean, modifier: Modifier, alignEnd: Boolean = false, onPick: () -> Unit) {
+private fun ZoomControl(spanMs: Long, canZoomIn: Boolean, onOut: () -> Unit, onIn: () -> Unit) {
+    Row(Modifier.clip(CircleShape).background(T.raised), verticalAlignment = Alignment.CenterVertically) {
+        EditorIcon(Icons.Outlined.ZoomOut, "Zoom out", onClick = onOut)
+        Text(clipLength(spanMs), style = Type.mono.copy(fontSize = 12.sp, color = T.text2),
+            modifier = Modifier.widthIn(min = 32.dp).semantics { contentDescription = "Showing ${clipLength(spanMs)}" })
+        EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", enabled = canZoomIn, onClick = onIn)
+    }
+}
+
+/**
+ * One end of the clip with its own controls, so each button says what it moves: its time, then
+ * half a second earlier, to the playhead ("Here"), and half a second later. The end touched last
+ * sits on the raised fill, matching its white handle in the sound.
+ */
+@Composable
+private fun EndCard(label: String, time: String, active: Boolean, modifier: Modifier, hereEnabled: Boolean,
+                    onEarlier: () -> Unit, onHere: () -> Unit, onLater: () -> Unit) {
+    val which = label.lowercase()
     Column(
-        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClickLabel = "Fine-tune the ${label.lowercase()}", onClick = onPick)
-            .semantics { stateDescription = if (active) "Selected" else "" }.padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start, verticalArrangement = Arrangement.Center,
+        modifier.clip(RoundedCornerShape(16.dp)).background(if (active) T.raised else T.surface).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(label, style = Type.small.copy(fontSize = 12.sp, color = if (active) T.accent else T.muted))
-        Text(time, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (active) T.text else T.text2))
-        Box(Modifier.width(24.dp).height(2.dp).background(if (active) T.accent else Color.Transparent))
+        Row(Modifier.padding(horizontal = 4.dp).semantics(mergeDescendants = true) { stateDescription = if (active) "Last moved" else "" },
+            verticalAlignment = Alignment.Bottom) {
+            Text(label, style = Type.small.copy(fontSize = 12.sp, color = T.muted), modifier = Modifier.weight(1f))
+            Text(time, style = Type.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            NudgePill("−0.5 s", "Move the $which half a second earlier", Modifier.weight(1f), onClick = onEarlier)
+            NudgePill("Here", "Move the $which to the playhead", Modifier.weight(1f), enabled = hereEnabled, onClick = onHere)
+            NudgePill("+0.5 s", "Move the $which half a second later", Modifier.weight(1f), onClick = onLater)
+        }
+    }
+}
+
+@Composable
+private fun NudgePill(text: String, description: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).background(T.sunken)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = if (enabled) T.text else T.muted), maxLines = 1)
     }
 }

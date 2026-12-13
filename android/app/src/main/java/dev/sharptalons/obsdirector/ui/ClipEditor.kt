@@ -225,7 +225,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     EditorIcon(Icons.Outlined.Close, "Close the editor") { if (changed) askDiscard = true else close() }
                     Column(Modifier.weight(1f).padding(start = 4.dp)) {
                         Text("Edit clip", style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                        Text(clipTitle(r, c), style = Type.small.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(clipTitle(r, c), style = Type.small.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     PrimaryButton("Save", modifier = Modifier.width(96.dp), enabled = changed, height = 44.dp) {
                         ClipPlayer.stop()
@@ -242,7 +242,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {
                             Text("Length", style = Type.small.copy(fontSize = 12.sp, color = T.muted))
                             Text(clipLength(end - start) + if (changed) "  (was ${clipLength(c.endMs - c.startMs)})" else "",
-                                style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium))
+                                style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium))
                         }
                         EditorIcon(Icons.Outlined.ZoomOut, "Zoom out", size = 44.dp) { zoom(2.0) }
                         Text(clipLength(view.last - view.first), style = Type.mono.copy(fontSize = 12.sp, color = T.text2),
@@ -290,7 +290,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         EdgeTime("Start", clockAt(r, start), active == "start", Modifier.weight(1f)) { active = "start" }
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }, horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("Playhead", style = Type.small.copy(fontSize = 12.sp, color = T.muted))
-                            Text(clockAt(r, head), style = Type.mono.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium, color = T.text))
+                            Text(clockAt(r, head), style = Type.mono.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium, color = T.text))
                         }
                         EdgeTime("End", clockAt(r, end), active == "end", Modifier.weight(1f), alignEnd = true) { active = "end" }
                     }
@@ -358,7 +358,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             onDismissRequest = { askDiscard = false },
             containerColor = T.surface,
             title = { Text("Discard your changes?", style = Type.cardTitle.copy(fontSize = 18.sp)) },
-            text = { Text("The clip stays as it was: ${clipLength(c.endMs - c.startMs)}, from ${clockAt(r, c.startMs)}.", style = Type.body.copy(fontSize = 15.sp, color = T.text2)) },
+            text = { Text("The clip stays as it was: ${clipLength(c.endMs - c.startMs)}, from ${clockAt(r, c.startMs)}.", style = Type.body.copy(fontSize = 16.sp, color = T.text2)) },
             confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Discard", color = Tints.rec.ink) } },
             dismissButton = { TextButton({ askDiscard = false }) { Text("Keep editing", color = T.accent) } },
         )

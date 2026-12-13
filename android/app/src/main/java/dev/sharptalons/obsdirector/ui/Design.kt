@@ -77,23 +77,24 @@ fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp,
 @Composable
 fun ScreenTitle(text: String, modifier: Modifier = Modifier, sub: String? = null) {
     Column(modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-        Text(text, style = Type.title.copy(fontSize = 22.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
-        if (sub != null) Text(sub, style = Type.small.copy(fontSize = 13.sp), modifier = Modifier.padding(top = 4.dp))
+        Text(text, style = Type.title.copy(fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
+        if (sub != null) Text(sub, style = Type.small.copy(fontSize = 14.sp), modifier = Modifier.padding(top = 4.dp))
     }
 }
 
 /** A small coloured group label, announced as a heading. */
 @Composable
-fun GroupLabel(text: String, color: Color, modifier: Modifier = Modifier) {
-    Text(text, style = Type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = color),
+fun GroupLabel(text: String, modifier: Modifier = Modifier) {
+    // grey and in sentence case: a label is chrome, so it carries no category colour
+    Text(text, style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.muted),
         modifier = modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp).semantics { heading() })
 }
 
-/** A tinted square with an icon: colour says which category the row belongs to. */
+/** A plain grey icon at the start of a row. Colour is kept for status, so the icon has no tinted square. */
 @Composable
-fun TintTile(icon: ImageVector, tint: Tint, size: Dp = 32.dp, iconSize: Dp = 18.dp) {
-    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.31f)).background(tint.bg), contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = tint.ink, modifier = Modifier.size(iconSize))
+fun LeadIcon(icon: ImageVector, size: Dp = 24.dp, iconSize: Dp = 20.dp) {
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = T.muted, modifier = Modifier.size(iconSize))
     }
 }
 
@@ -108,7 +109,7 @@ fun TintChip(text: String, tint: Tint, dot: Color? = null, modifier: Modifier = 
         horizontalArrangement = Arrangement.Center,
     ) {
         if (dot != null) { Box(Modifier.size(8.dp).clip(CircleShape).background(dot)); Spacer(Modifier.width(6.dp)) }
-        Text(text, style = Type.body.copy(fontSize = 13.sp, color = tint.ink, fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal),
+        Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal),
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = tint.ink, modifier = Modifier.size(16.dp))
     }
@@ -275,7 +276,7 @@ fun ClipButton(running: Boolean, lengthText: String, enabled: Boolean, hint: Str
         ) {
             Column {
                 Text("End clip", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = T.onRec))
-                Text("clip length", style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = T.onRec))
+                Text("clip length", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.onRec))
             }
             Text(lengthText, style = Type.timecode.copy(fontSize = 40.sp, fontWeight = FontWeight.Bold, color = T.onRec, letterSpacing = (-1).sp))
         }
@@ -287,7 +288,7 @@ fun ClipButton(running: Boolean, lengthText: String, enabled: Boolean, hint: Str
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
         ) {
             Text("Start clip", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if (enabled) T.text else T.muted))
-            Text(hint, style = Type.small.copy(fontSize = 13.sp), modifier = Modifier.padding(top = 2.dp))
+            Text(hint, style = Type.small.copy(fontSize = 14.sp), modifier = Modifier.padding(top = 2.dp))
         }
     }
 }
@@ -298,9 +299,9 @@ fun clipLength(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-/** A list row that opens a choice, a switch row, or a plain information row, with a tinted icon. */
+/** A list row that opens a choice, a switch row, or a plain information row, with a grey icon. */
 @Composable
-fun SettingItem(icon: ImageVector, tint: Tint, label: String, divider: Boolean, value: String? = null, checked: Boolean? = null, onClick: (() -> Unit)? = null) {
+fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: String? = null, checked: Boolean? = null, onClick: (() -> Unit)? = null) {
     Column {
         if (divider) HorizontalDivider(color = T.raised)
         Row(
@@ -316,20 +317,20 @@ fun SettingItem(icon: ImageVector, tint: Tint, label: String, divider: Boolean, 
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            TintTile(icon, tint)
+            LeadIcon(icon)
             // The name takes the room it needs; a long value ("Automatic · Bluetooth · oraimo
             // Necklace Lite") stays on its line and is cut short with "…" rather than wrapping.
-            Text(label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
+            Text(label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
             when {
                 checked != null -> androidx.compose.material3.Switch(checked, null,
                     colors = androidx.compose.material3.SwitchDefaults.colors(
                         checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
                         uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control))
                 value != null -> Row(Modifier.widthIn(max = 170.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(value, style = Type.body.copy(color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    Text(value, style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f, fill = false))
                     // values line up whether or not they have an arrow
-                    if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = tint.ink, modifier = Modifier.size(18.dp))
+                    if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.muted, modifier = Modifier.size(18.dp))
                     else Spacer(Modifier.width(18.dp))
                 }
             }
@@ -357,7 +358,7 @@ fun ChoiceSheet(title: String, options: List<String>, current: String, onPick: (
                     Box(Modifier.size(20.dp).clip(CircleShape).border(2.dp, if (on) T.accent else T.control, CircleShape), contentAlignment = Alignment.Center) {
                         if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(T.accent))
                     }
-                    Text(o, style = Type.body.copy(fontSize = 15.sp))
+                    Text(o, style = Type.body.copy(fontSize = 16.sp))
                 }
             }
         }

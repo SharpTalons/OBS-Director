@@ -154,13 +154,13 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
             Column {
                 Text(what.title, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() })
-                if (what.sub.isNotEmpty()) Text(what.sub, style = Type.small.copy(fontSize = 13.sp))
+                if (what.sub.isNotEmpty()) Text(what.sub, style = Type.small.copy(fontSize = 14.sp))
             }
             SeekWave(envelope, p.fromMs, p.toMs, at, Modifier.fillMaxWidth().height(88.dp),
                 onScrub = { scrub = it }, onSeek = { scrub = null; ClipPlayer.seek(it) }, title = what.title)
             Row(Modifier.fillMaxWidth()) {
-                Text(playTime(at - p.fromMs), style = Type.mono.copy(fontSize = 13.sp, color = T.text2), modifier = Modifier.weight(1f))
-                Text("−" + playTime(p.toMs - at), style = Type.mono.copy(fontSize = 13.sp, color = T.text2))
+                Text(playTime(at - p.fromMs), style = Type.mono.copy(fontSize = 14.sp, color = T.text2), modifier = Modifier.weight(1f))
+                Text("−" + playTime(p.toMs - at), style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
                 PlayerIcon(Icons.Outlined.Replay5, "Back 5 seconds") { ClipPlayer.seek(maxOf(p.fromMs, p.posMs - 5000)) }
@@ -176,14 +176,14 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val r = what.r; val c = what.c
                 if (r != null && c != null) {
-                    PlayerTile("Edit", Icons.Outlined.ContentCut, Tints.teal, Modifier.weight(1f)) {
+                    PlayerTile("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) {
                         onDismiss(); ClipEditing.open(r, c)
                     }
-                    PlayerTile("Share", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f)) {
+                    PlayerTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) {
                         scope.launch { shareClipAudio(context, r, c) }
                     }
                 } else if (what.aac != null) {
-                    PlayerTile("Share", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f)) { shareAac(context, what.aac) }
+                    PlayerTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, what.aac) }
                 }
                 PlayerTile("Stop", Icons.Outlined.Stop, Tints.rec, Modifier.weight(1f)) { ClipPlayer.stop(); onDismiss() }
             }

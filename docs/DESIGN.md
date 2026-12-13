@@ -73,9 +73,13 @@ The app is dark only. It's used in dim rooms beside a stage.
 | Style | Size |
 | --- | --- |
 | Screen titles | 24 sp |
-| Card titles | 16–17 sp |
-| Body | 14–15 sp |
-| Captions | 12–13 sp |
+| Card titles, sheet titles | 18 sp |
+| Row labels, large body | 16 sp |
+| Body | 14 sp |
+| Captions, figure labels | 12 sp |
+| Meter numbers, chat times | 11 sp |
+
+That is the whole scale, in the app and the browser version (px there); only the timecode and Stage mode go larger. Section labels (the day over clips, the groups in Settings) are 14, grey and in sentence case, never in capitals or spaced out.
 | Timecode | 46 sp on Monitor, 72 sp in Stage mode |
 
 ## Size and shape
@@ -83,7 +87,8 @@ The app is dark only. It's used in dim rooms beside a stage.
 - **Touch targets:** at least 48 dp, everywhere. Buttons are 48 dp tall, round icon buttons 48 dp across; switches are 52×30 with a 48 dp touch area.
 - **Navigation:** Material 3's own navigation bar along the bottom on phones, and its navigation rail down the side when the window is 600 dp wide or more. The selected item gets a neutral pill (`raised`), not a colour. Content keeps a 640 dp reading width. The browser version keeps its tabs at the bottom on a phone and a sidebar on a computer.
 - **Controls:** Material 3's own switch, filled and outlined buttons, in the app's colours. Each one plays the touch sound and tick through `rememberTapSource()`, since Material's components draw their own ripple.
-- **Colour on status:** a tile or chip that judges its value (congestion, dropped frames, disk left, the network) takes the colour of the judgement: green fine, amber look, red act now. Without a connection the Monitor chips go grey and the recording row says **Offline** with what it last saw.
+- **Colour is for status, data and the one main action, never for chrome.** Navigation, section labels, row icons, setting values, tabs and secondary buttons are grey or white: row icons are plain grey (no tinted square), the selected tab sits on the neutral `raised` fill, and the clip and player sheets' Edit, Note and tags, Share and Export are one neutral set under the blue Play (Stop and Delete stay red).
+- **Figures that judge their value** (congestion, dropped frames, disk left, the network, processor) sit in one neutral strip, divided by a hairline of the ground, and only a value that needs a look (amber) or action (red) takes colour, on the figure alone; a fine value stays white. The Monitor chips work the same: grey while fine, amber when not, red only for the live stream. Without a connection the Monitor chips go grey and the recording row says **Offline** with what it last saw.
 - **Hold to act:** Stop (a 72 dp red button on Monitor; there is no Pause, only Resume when OBS was paused at the PC) and ending the stream act on a hold. A tap says how long to hold in a snackbar, the hold rule has its own line under the file name, and after a stop the row shows **Stopping…**, then the length and the file name.
 - **Unread badge on Desk:** green with the count; amber when an alert is unread, red for a severe one. The same in the app and the browser version. Connection notes don't count.
 - **Confirmations:** a snackbar at the bottom, above the tabs (Android's own in the app; `role="status"` in the browser version, which now also sits at the bottom). Errors say what went wrong and what to do, never a code.
@@ -116,7 +121,7 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
 - **The clip editor (app)** is a page of its own, over everything, so the sound gets the room. Its rules are in [android/app/src/main/java/dev/sharptalons/obsdirector/audio/Trim.kt](../android/app/src/main/java/dev/sharptalons/obsdirector/audio/Trim.kt), and `Trim` in the browser.
   - **Opening it** stops whatever was playing and turns listening off until it's switched on again.
   - **Top bar:** × Close, "Edit clip" over the clip's name, and **Save** (blue, 44 high, lit only once something changed). Back or × with changes asks "Discard your changes?" with Discard (red) and Keep editing.
-  - **Length row:** the length (17, medium), with "(was 1:40)" once changed. Then zoom out, how much the view shows, and zoom in, all 44 round.
+  - **Length row:** the length (18, medium), with "(was 1:40)" once changed. Then zoom out, how much the view shows, and zoom in, all 44 round.
   - **The sound** takes the height that's left, at least 140, with 14 corners. It shows the clip with 15 s either side, the kept part on the teal tint with its bars in teal ink. Each end has a handle: a 2 wide line and a 14×40 grip with two ridges, white for the end ‹ › moves. Under it is a 24-high time strip, with a tick every step and a time under every other one, and a white playhead (a line, a triangle on top, a knob on the strip).
   - **Gestures:** tap anywhere, or drag along the strip, to place the playhead; while playing, the sound follows it. Drag an end, or the lit part to move the whole clip. Pinch with two fingers to zoom round them (4 s at the closest); a second finger undoes what the first had moved. Letting go of an end settles it in the quietest 100 ms within 0.5 s if that is under 60% of the level where it was let go, gives one tap of vibration, and plays 2 s at that edge.
   - **Playing** runs across the clip with its margins and whatever is on screen. The view pages along to keep the playhead in sight.
@@ -124,7 +129,7 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
   - **Bottom bar,** after a rule: Reset, Share this edit and Export this edit, each an icon over its name. They use the ends as they are on screen. The minimum clip is 1 s.
 - **At the bottom**, floating so the list never moves, is Undo after a delete or a removal (6 s).
 - **The player bar** sits above the tabs on every screen while something plays. It has a 3-high progress line along its top (blue on the control fill), then the name (14, medium) over "Live mix lowered 80% · 0:12 / 0:45" (or "Paused · …"), a 48 round blue Play/Pause, and a 48 × that stops. A tap anywhere else on the bar opens the full player.
-- **The full player** is a sheet with the name (18, medium) and "start time · day". The sound is 88 high: bars already played in blue ink, the rest grey, and a white line where it is. Tap or drag on it to move; the sound moves there on release. An AAC file has no waveform, so it gets a plain 6-high bar. Under it are the time gone and "−" the time left (mono 13), then back 5 s, a 72 round blue Play/Pause and forward 5 s. A line says how the live mix is set. Last come tiles: Edit (teal, opens the editor) and Share (purple) for a clip, Share for an AAC file, and Stop (red).
+- **The full player** is a sheet with the name (18, medium) and "start time · day". The sound is 88 high: bars already played in blue ink, the rest grey, and a white line where it is. Tap or drag on it to move; the sound moves there on release. An AAC file has no waveform, so it gets a plain 6-high bar. Under it are the time gone and "−" the time left (mono 14), then back 5 s, a 72 round blue Play/Pause and forward 5 s. A line says how the live mix is set. Last come tiles: Edit (opens the editor) and Share for a clip, Share for an AAC file, all on the neutral fill, and Stop (red).
 
 ## Floating bubble
 

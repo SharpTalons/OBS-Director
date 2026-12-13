@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.13.2] - 2026-12-13
+
 ### A clearer player
 - **The sound is bigger and easier to grab.** Drag anywhere on it and the time shows in a bubble over your finger; the playhead has a knob to show it can be moved.
 - **Where you are is shown in large figures**, with the time left beside it.

@@ -237,8 +237,10 @@ void DirectorServer::loadConfig()
 	char *path = obs_module_config_path("config.json");
 	obs_data_t *data = path ? obs_data_create_from_json_file_safe(path, "bak") : nullptr;
 	bfree(path);
-	if (data)
+	if (data) {
 		pcId = QString::fromUtf8(obs_data_get_string(data, "pcId"));
+		controllerId = QString::fromUtf8(obs_data_get_string(data, "controller"));
+	}
 	if (pcId.isEmpty()) {
 		pcId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 		saveConfig();
@@ -272,6 +274,7 @@ void DirectorServer::saveConfig()
 		return;
 	obs_data_t *data = obs_data_create();
 	obs_data_set_string(data, "pcId", pcId.toUtf8().constData());
+	obs_data_set_string(data, "controller", controllerId.toUtf8().constData());
 	obs_data_array_t *arr = obs_data_array_create();
 	for (const TrustedDevice &t : trusted) {
 		obs_data_t *d = obs_data_create();
@@ -288,11 +291,47 @@ void DirectorServer::saveConfig()
 	bfree(path);
 }
 
+bool DirectorServer::mayControl(const Client &c) const
+{
+	return controllerId.isEmpty() || c.deviceId == controllerId;
+}
+
+void DirectorServer::sendControl()
+{
+	for (auto it = clients.begin(); it != clients.end(); ++it) {
+		if (!it->authed)
+			continue;
+		QJsonObject m;
+		m["type"] = "event";
+		m["event"] = "control";
+		m["data"] = QJsonObject{{"canControl", mayControl(*it)}};
+		send(it->sock, m);
+	}
+}
+
+void DirectorServer::setController(const QString &id)
+{
+	if (controllerId == id)
+		return;
+	controllerId = id;
+	saveConfig();
+	QString name;
+	for (const TrustedDevice &t : trusted)
+		if (t.id == id)
+			name = t.name;
+	dock->addFeed(id.isEmpty() ? tr("Every allowed device may start and stop the recording")
+				   : tr("%1 now controls the recording").arg(name));
+	sendControl();
+	emit devicesChanged();
+}
+
 void DirectorServer::forgetDevice(const QString &id)
 {
 	for (int i = trusted.size() - 1; i >= 0; i--)
 		if (trusted[i].id == id)
 			trusted.removeAt(i);
+	if (controllerId == id)
+		controllerId.clear();
 	saveConfig();
 	/* a forgotten phone that's connected now is let go at once */
 	for (auto it = clients.begin(); it != clients.end(); ++it)
@@ -304,6 +343,7 @@ void DirectorServer::forgetDevice(const QString &id)
 void DirectorServer::forgetAllDevices()
 {
 	trusted.clear();
+	controllerId.clear();
 	saveConfig();
 	for (auto it = clients.begin(); it != clients.end(); ++it)
 		if (it->authed)
@@ -561,6 +601,7 @@ void DirectorServer::admit(Client &c)
 	w["plugin"] = QString::fromUtf8(PLUGIN_VERSION);
 	w["audioRate"] = int(UdpAudio::kSampleRate);
 	w["videoPort"] = kVideoPort;
+	w["canControl"] = mayControl(c);
 	send(c.sock, w);
 	send(c.sock, buildStatus());
 	updatePresence();
@@ -739,6 +780,11 @@ void DirectorServer::handleMessage(Client &c, const QJsonObject &msg)
 
 void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const QJsonObject &args)
 {
+	/* only the chosen device starts, stops or pauses the recording, or ends the stream */
+	if ((cmd == "record.start" || cmd == "record.stop" || cmd == "record.pause" || cmd == "record.resume" ||
+	     cmd == "stream.stop") &&
+	    !mayControl(c))
+		return result(c, id, false, {}, "not_controller");
 	if (cmd == "record.start") {
 		if (obs_frontend_recording_active())
 			return result(c, id, true);

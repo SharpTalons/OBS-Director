@@ -55,6 +55,15 @@ Other refusals: `update_app` (a hello without a valid `deviceId`, from a version
 
 The status carries the recording's file name only, never its full path.
 
+### The controller (added in 0.12.0)
+
+Only one monitoring station at a time may start, stop, pause or resume a recording, or end the stream. In OBS, Tools, OBS Director, an operator picks it from the list of allowed devices (**Make it the controller**), or chooses **Let every device control** (the default, as before; nothing is stored then). The choice is kept in the plugin's config as `controller`, and forgetting that device clears it.
+
+- `welcome` carries `"canControl": true|false`. A plugin before 0.12.0 doesn't send it, and an app treats a missing field as `true`.
+- When the choice changes, the plugin sends each connected device `{"type":"event","event":"control","data":{"canControl":false}}`.
+- `record.start`, `record.stop`, `record.pause`, `record.resume` and `stream.stop` from any other device answer `error:"not_controller"`. Every other command, and listening, clipping and the desk, work for all.
+- Apps hide the buttons for these when `canControl` is false, and show a lock.
+
 ### Status (plugin → app, every 250 ms)
 
 ```json
@@ -76,10 +85,10 @@ The status carries the recording's file name only, never its full path.
 
 | Command | Args | Does |
 | --- | --- | --- |
-| `record.start` | | Starts recording |
+| `record.start` | | Starts recording. From 0.12.0 only the controller may send this (see *The controller*) |
 | `record.stop` | | Stops recording; the plugin remembers who asked |
 | `record.pause` / `record.resume` | | Pauses or resumes |
-| `stream.stop` | | Ends the stream (the app hides this unless allowed in its settings) |
+| `stream.stop` | | Ends the stream. From 0.12.0 only the controller may send this (see *The controller*) |
 | `audio.start` | `port` | Starts sending the mix to this device's IP on `port`; result has `rate`, `channels`, `frames`, and `resend: true` from 0.9.3 |
 | `audio.resend` | `from`, `count` | Sends packets `from` .. `from` + `count` − 1 again (at most 400), from the last 30 s the plugin keeps. Result has `from` and `packets`: the packets still held, whole and in order, joined and base64-encoded. Error `not_listening`, `bad_range`. Added in 0.9.3 |
 | `audio.stop` | | Stops the mix to this device |

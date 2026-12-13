@@ -239,7 +239,7 @@ private fun AlertCard(m: DeskMessage) {
             }
             Text(m.text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink))
             if (m.deskText != null || m.offerStart) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                if (m.offerStart) PrimaryButton("Start recording") { Director.recordStart() }
+                if (m.offerStart && Director.canControl.collectAsState().value) PrimaryButton("Start recording") { Director.recordStart() }
                 m.deskText?.let { t -> OutlineButton("Tell the desk") { Director.sendDesk(t) } }
             }
         }

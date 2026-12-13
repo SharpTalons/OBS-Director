@@ -95,7 +95,7 @@ fun StreamScreen() {
                     }
                     Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
                 }
-                if (status.streamActive) {
+                if (status.streamActive && Director.canControl.collectAsState().value) {
                     HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
                 }
             }

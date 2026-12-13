@@ -90,6 +90,10 @@ object Director {
 
     // ---- audio ----
     private var engine: AudioEngine? = null
+    /** This device may start, stop and pause the recording and end the stream: the PC allows one device at a time. */
+    private val canControlState = MutableStateFlow(true)
+    val canControl: StateFlow<Boolean> get() = canControlState
+
     private val listenState = MutableStateFlow(true)
     val listening: StateFlow<Boolean> get() = listenState
     private val levelsState = MutableStateFlow(Levels())
@@ -330,6 +334,8 @@ object Director {
     private fun onWelcomed(info: JsonObject) {
         welcomed = true
         approvalState.value = null
+        // plugins before the controller was added don't say, and let every device control
+        canControlState.value = info["canControl"]?.jsonPrimitive?.content != "false"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
@@ -414,6 +420,13 @@ object Director {
 
     private fun onEvent(name: String, d: JsonObject) {
         when (name) {
+            // the desk chose another device to control the recording, or let every device
+            "control" -> {
+                val can = d["canControl"]?.jsonPrimitive?.content != "false"
+                canControlState.value = can
+                AppLog.i("control", if (can) "This phone may start and stop the recording." else "Another device now controls the recording.")
+                toast(if (can) "This phone can start and stop the recording." else "Another device now controls the recording.")
+            }
             "record.stopped" -> {
                 val by = d["by"]?.jsonPrimitive?.content ?: ""
                 val mine = stopRequestedHere || by == Prefs.settings.value.deviceName
@@ -1026,6 +1039,7 @@ object Director {
             "unknown_recording" -> "The PC can't find that recording. It may have been moved or renamed."
             "recording_missing" -> "That recording is no longer on the PC."
             "still_recording" -> "That recording is still running. Stop it first."
+            "not_controller" -> "Another device controls the recording. At the desk, choose this phone under Tools, OBS Director to use it here."
             "busy" -> "OBS is busy with another one. Try again when it has finished."
             "aac_unavailable" -> "Save as AAC can't run with this version of OBS."
             else -> "OBS couldn't do that just now. Try again in a moment."

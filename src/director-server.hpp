@@ -68,6 +68,10 @@ public:
 	};
 	QList<TrustedDevice> trustedDevices() const { return trusted; }
 	void forgetDevice(const QString &id);
+	/* The one device that may start, stop, pause and resume the recording and end the stream,
+	 * chosen in Tools, OBS Director. Empty until one is chosen: then every allowed device may. */
+	QString controller() const { return controllerId; }
+	void setController(const QString &id);
 	void forgetAllDevices();
 	/* the one address to show and advertise: the one phones have reached this PC on,
 	 * or before any phone has, the PC's main LAN address */
@@ -131,6 +135,9 @@ private:
 	void sendVideoFrame(const QByteArray &frame);
 	void loadConfig();
 	void saveConfig();
+	QString controllerId;
+	bool mayControl(const Client &c) const;
+	void sendControl(); /* tells every device whether it may control the recording */
 
 	/* the browser version (web-server.cpp) */
 	void acceptClient(QTcpSocket *sock, bool ws);

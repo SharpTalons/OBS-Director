@@ -127,7 +127,7 @@ object Type {
     val label = TextStyle(fontFamily = Sans, fontSize = 12.sp, color = T.muted)
     val timecode = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontWeight = FontWeight.Medium, fontSize = 34.sp, letterSpacing = (-0.5).sp, color = T.text)
     val figure = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 16.sp, color = T.text)
-    val mono = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 13.sp, color = T.text)
+    val mono = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 14.sp, color = T.text)
 }
 
 @Composable

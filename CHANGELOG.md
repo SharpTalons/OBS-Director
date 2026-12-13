@@ -5,6 +5,22 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
+### Calmer colour, in the app and the browser version
+- **Colour now means something.** It's kept for status (recording, live, a warning), for figures and for the one main button. The navigation, section labels, setting icons and values, tabs and the clip and player buttons are plain grey and white, so a red or amber figure stands out at once.
+- **The navigation has plain icons** in the browser version, instead of a coloured square for each page, and the current page is shown in grey, not blue.
+- **Section labels are grey and in normal case** ("Today", "Connection"), not coloured capitals.
+- **Settings rows have plain grey icons**, without the coloured squares.
+- **Stream and PC shows its figures as one strip** that fills the width. A figure is coloured only when it needs a look (amber) or action (red); the processor turns amber above 75% and red above 90% in the browser version.
+- **The Monitor chips stay grey while all is well**: "0 dropped" and the disk no longer turn green and purple.
+- **The selected tab is grey**, not blue, and on a computer the tabs are only as wide as their names.
+- **Edit, Note and tags, Share and Export** on a clip's sheet and in the player are one neutral set under the blue Play; Stop stays red.
+
+### Tidier layout and text
+- **Fewer text sizes:** 11, 12, 14, 16, 18 and 24, plus the big clocks.
+- **Monitor on a computer is balanced:** This device moved under Live picture, and Live picture switched off is a short line instead of a big black box.
+
 ## [0.13.0] - 2026-12-13
 
 ### The clip editor gets the whole screen

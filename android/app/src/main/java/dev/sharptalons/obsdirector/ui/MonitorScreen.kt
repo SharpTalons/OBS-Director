@@ -143,10 +143,10 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
             if (status.streamActive) TintChip("Live ${clipLength(status.streamDurationMs)}", if (lost) quiet else Tints.rec, dot = if (lost) null else T.negative, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
             else TintChip("Off air", Tints.neutral, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
             TintChip(if (status.streamActive) "${status.dropped} dropped" else "– dropped",
-                if (lost) quiet else if (!status.streamActive) Tints.neutral else if (status.dropped == 0) Tints.ok else Tints.amber, modifier = Modifier.weight(1f))
+                if (lost) quiet else if (!status.streamActive || status.dropped == 0) Tints.neutral else Tints.amber, modifier = Modifier.weight(1f))
             val h = Director.diskHoursLeft(status)
             TintChip(if (h == null) "Disk –" else "Disk ${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
-                if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber else Tints.purple, modifier = Modifier.weight(1f))
+                if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber else Tints.neutral, modifier = Modifier.weight(1f))
         }
 
         // the phone's own room, apart from the PC's disk above: clips and saved sound live here
@@ -201,7 +201,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                         if (seen && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(5.dp)) }
                         Text(label, style = Type.label.copy(color = tint.ink, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
                     }
-                    Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 22.sp, color = if (seen && status.recActive && !lost) T.text else T.muted))
+                    Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 24.sp, color = if (seen && status.recActive && !lost) T.text else T.muted))
                 }
                 val receipt = lastStop
                 when {
@@ -275,10 +275,10 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
 
     Section {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TintTile(Icons.Outlined.Headphones, Tints.teal, size = 36.dp, iconSize = 20.dp)
+            LeadIcon(Icons.Outlined.Headphones)
             Column(Modifier.weight(1f)) {
-                Text("Listen", style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                Text(if (active) output else if (lost) "Paused until the connection is back" else "Off", style = Type.small.copy(fontSize = 13.sp),
+                Text("Listen", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                Text(if (active) output else if (lost) "Paused until the connection is back" else "Off", style = Type.small.copy(fontSize = 14.sp),
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DSwitch(listening, { Director.setListening(it) }, modifier = Modifier.semantics { contentDescription = "Listen" })
@@ -361,7 +361,7 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.Wifi, null, tint = tint.ink, modifier = Modifier.size(18.dp))
-                Text(text, style = Type.body.copy(fontSize = 13.sp, color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         HorizontalDivider(color = T.rule)
@@ -423,7 +423,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     val latest = recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(2)
     if (latest.isNotEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Latest clips", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
+            Text("Latest clips", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
             Text("See all", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
                 modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { onOpenRecording("") }
                     .padding(horizontal = 12.dp).wrapContentHeight())
@@ -458,7 +458,7 @@ private fun LivePicture(lost: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Live picture", style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
-            Text(if (on) "Hide" else "Off · tap to show", style = Type.small.copy(fontSize = 13.sp))
+            Text(if (on) "Hide" else "Off · tap to show", style = Type.small.copy(fontSize = 14.sp))
         }
         if (on && !lost) {
             Box(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp).fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp)).background(T.video), contentAlignment = Alignment.Center) {
@@ -522,8 +522,8 @@ private fun PhoneSpaceRow() {
         Icon(Icons.Outlined.PhoneAndroid, null, tint = tint.ink, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row {
-                Text("This phone", style = Type.body.copy(fontSize = 13.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                Text("$free free of $total", style = Type.body.copy(fontSize = 13.sp, color = tint.ink))
+                Text("This phone", style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                Text("$free free of $total", style = Type.body.copy(fontSize = 14.sp, color = tint.ink))
             }
             Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(T.sunken)) {
                 Box(Modifier.fillMaxWidth(space.usedFraction.coerceAtLeast(0.02f)).height(6.dp).clip(CircleShape).background(tint.ink))

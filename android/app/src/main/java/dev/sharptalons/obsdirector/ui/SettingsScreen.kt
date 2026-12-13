@@ -76,7 +76,7 @@ private sealed class Row(val icon: ImageVector, val label: String) {
     class Slider(icon: ImageVector, label: String, val percent: Int, val set: (Settings, Int) -> Settings) : Row(icon, label)
 }
 
-private class Group(val title: String, val tint: Tint, val rows: List<Row>)
+private class Group(val title: String, val rows: List<Row>)
 
 private val formatLabels = mapOf("Resolve EDL" to "DaVinci Resolve", "CSV" to "Spreadsheet", "Text" to "Plain list")
 
@@ -131,17 +131,17 @@ fun SettingsScreen(onConnect: () -> Unit) {
 
     // In the order you meet them: connect, listen, clip and play back, keep, run the show, be told, the phone itself.
     val groups = listOf(
-        Group("Connection", Tints.ok, listOf(
+        Group("Connection", listOf(
             Row.Action(Icons.Outlined.DesktopWindows, "OBS PC",
                 if (link == LinkState.DISCONNECTED) "Find PCs" else pc?.name ?: pc?.ip ?: "OBS PC", onConnect),
             Row.Action(Icons.Outlined.PhoneAndroid, "This phone in OBS", s.deviceName) { renaming = true },
         )),
-        Group("Listening", Tints.teal, listOf(
+        Group("Listening", listOf(
             Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
             Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
         )),
-        Group("Clips and playback", Tints.rec, listOf(
+        Group("Clips and playback", listOf(
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
             Row.Slider(Icons.Outlined.VolumeDown, "Lower the mix while playing", s.duckPct) { x, v -> x.copy(duckPct = v) },
             // once a recording is synced, which clips take its clean sound (D3)
@@ -153,7 +153,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
         )),
-        Group("Storage on this phone", Tints.purple, listOf(
+        Group("Storage on this phone", listOf(
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
@@ -164,14 +164,14 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
                 if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
         )),
-        Group("Recording and stream", Tints.amber, listOf(
+        Group("Recording and stream", listOf(
             Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s", listOf("0.5 s", "1 s", "2 s")) { x, v ->
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
             Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
-        Group("Alerts", Tints.orange, listOf(
+        Group("Alerts", listOf(
             Row.Choice(Icons.Outlined.VolumeOff, "Mix goes silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->
                 x.copy(silenceSeconds = if (v == "Off") 0 else secs(v).toInt())
             },
@@ -184,7 +184,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
         )),
-        Group("Troubleshooting", Tints.teal, listOf(
+        Group("Troubleshooting", listOf(
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
             Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
             // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
@@ -196,7 +196,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
             },
         )),
-        Group("This phone", Tints.blue, listOf(
+        Group("This phone", listOf(
             Row.Switch(Icons.Outlined.LightMode, "Keep the screen on", s.keepScreenOn) { x, v -> x.copy(keepScreenOn = v) },
             Row.Switch(Icons.Outlined.PictureInPictureAlt, "Floating bubble when you leave", s.bubble) { x, v -> x.copy(bubble = v) },
         ) + (if (s.bubble && !canBubble) listOf(
@@ -216,21 +216,21 @@ fun SettingsScreen(onConnect: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ScreenTitle("Settings", sub = "Saved on this phone as you change them")
         groups.forEach { g ->
-            GroupLabel(g.title, g.tint.ink, Modifier.padding(top = 8.dp))
+            GroupLabel(g.title, Modifier.padding(top = 8.dp))
             Section(padding = 0.dp, gap = 0.dp) {
                 g.rows.forEachIndexed { i, r ->
                     val divider = i > 0
                     when (r) {
-                        is Row.Switch -> SettingItem(r.icon, g.tint, r.label, divider, checked = r.on, onClick = { Prefs.update { x -> r.set(x, !r.on) } })
-                        is Row.Choice -> SettingItem(r.icon, g.tint, r.label, divider, value = r.value, onClick = { sheet = r.label })
-                        is Row.Action -> SettingItem(r.icon, g.tint, r.label, divider, value = r.value, onClick = r.onClick)
-                        is Row.Info -> SettingItem(r.icon, g.tint, r.label, divider, value = r.value)
-                        is Row.Slider -> SliderItem(r, g.tint, divider)
+                        is Row.Switch -> SettingItem(r.icon, r.label, divider, checked = r.on, onClick = { Prefs.update { x -> r.set(x, !r.on) } })
+                        is Row.Choice -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = { sheet = r.label })
+                        is Row.Action -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = r.onClick)
+                        is Row.Info -> SettingItem(r.icon, r.label, divider, value = r.value)
+                        is Row.Slider -> SliderItem(r, divider)
                     }
                 }
             }
         }
-        GroupLabel("About", T.muted, Modifier.padding(top = 8.dp))
+        GroupLabel("About", Modifier.padding(top = 8.dp))
         Section {
             Column {
                 Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
@@ -242,14 +242,14 @@ fun SettingsScreen(onConnect: () -> Unit) {
                         plugin == app -> "Same version as the plugin"
                         else -> "The plugin on the PC is $plugin. Install both from the same release so they match."
                     },
-                    style = Type.small.copy(fontSize = 13.sp, color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
+                    style = Type.small.copy(fontSize = 14.sp, color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
                 )
             }
             UpdateRow()
             Column {
                 Text("Back on Monitor", style = Type.body)
                 Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
-                    style = Type.small.copy(fontSize = 13.sp))
+                    style = Type.small.copy(fontSize = 14.sp))
             }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
             Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
@@ -342,19 +342,19 @@ private fun HelpDialog(onDone: () -> Unit) {
 
 /** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 @Composable
-private fun SliderItem(r: Row.Slider, tint: Tint, divider: Boolean) {
+private fun SliderItem(r: Row.Slider, divider: Boolean) {
     var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(80, 100).toFloat()) }
     Column {
         if (divider) HorizontalDivider(color = T.raised)
         Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
             androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                TintTile(r.icon, tint)
-                Text(r.label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
-                Text("${v.roundToInt()}%", style = Type.body.copy(color = tint.ink))
+                LeadIcon(r.icon)
+                Text(r.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+                Text("${v.roundToInt()}%", style = Type.body.copy(color = T.text2))
             }
             androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
                 valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
-                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = tint.ink, inactiveTrackColor = T.control))
+                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = T.blue, inactiveTrackColor = T.control))
             Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
                 style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))
         }

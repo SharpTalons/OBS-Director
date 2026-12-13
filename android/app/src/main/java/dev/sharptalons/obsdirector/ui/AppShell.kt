@@ -285,12 +285,12 @@ private fun NotConnected(onConnect: () -> Unit) {
     ScreenTitle("Not connected", sub = "Connect this phone to the OBS PC to listen, watch and mark clips")
     Section {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            TintTile(Icons.Outlined.Cast, Tints.ok, size = 36.dp, iconSize = 20.dp)
+            LeadIcon(Icons.Outlined.Cast)
             Column(Modifier.weight(1f)) {
                 val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-                Text(if (settings.lastIp.isNotBlank()) name else "No PC yet", style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium),
+                Text(if (settings.lastIp.isNotBlank()) name else "No PC yet", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
                     modifier = Modifier.semantics { heading() })
-                Text(if (settings.lastIp.isNotBlank()) "The last PC this phone used" else "Find the OBS PC on this Wi-Fi", style = Type.small.copy(fontSize = 13.sp))
+                Text(if (settings.lastIp.isNotBlank()) "The last PC this phone used" else "Find the OBS PC on this Wi-Fi", style = Type.small.copy(fontSize = 14.sp))
             }
         }
         if (settings.lastIp.isNotBlank()) {
@@ -304,7 +304,7 @@ private fun NotConnected(onConnect: () -> Unit) {
         }
         error?.let { Text(it, style = Type.small.copy(color = T.negative)) }
     }
-    GroupLabel("How it works", T.muted, Modifier.padding(top = 4.dp))
+    GroupLabel("How it works", Modifier.padding(top = 4.dp))
     Section {
         HowStep("1", "Open OBS on the PC", "The OBS Director plugin has to be installed there.")
         HowStep("2", "Use the same Wi-Fi", "This phone and the PC need to be on the same network.")
@@ -321,7 +321,7 @@ fun HowStep(n: String, title: String, body: String) {
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
-            Text(body, style = Type.small.copy(fontSize = 13.sp))
+            Text(body, style = Type.small.copy(fontSize = 14.sp))
         }
     }
 }
@@ -340,6 +340,6 @@ private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
-        Text(text, style = Type.small.copy(fontSize = 13.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        Text(text, style = Type.small.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
     }
 }

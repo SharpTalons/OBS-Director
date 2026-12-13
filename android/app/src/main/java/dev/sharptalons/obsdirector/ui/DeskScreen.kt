@@ -105,7 +105,7 @@ fun DeskScreen(modifier: Modifier) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Desk", style = Type.title.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
-                Text(if (connected) "Everyone connected to OBS sees these" else "Connect to OBS to chat", style = Type.small.copy(fontSize = 13.sp))
+                Text(if (connected) "Everyone connected to OBS sees these" else "Connect to OBS to chat", style = Type.small.copy(fontSize = 14.sp))
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -196,8 +196,8 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
                     }
                 },
         ) {
-            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
-            Text(m.text, style = Type.body.copy(fontSize = 15.sp, lineHeight = 21.sp, color = T.text))
+            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
+            Text(m.text, style = Type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = T.text))
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 if (failed) Text("Not sent · tap to try again  ", style = Type.small.copy(fontSize = 11.sp, color = T.negative))
                 // a message that takes a moment says what it is waiting for, instead of a silent clock

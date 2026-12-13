@@ -84,7 +84,7 @@ fun StageScreen(onExit: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
                 else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
-                style = Type.body.copy(fontSize = 13.sp, color = if (lost) T.warning else Stage.muted), modifier = Modifier.weight(1f))
+                style = Type.body.copy(fontSize = 14.sp, color = if (lost) T.warning else Stage.muted), modifier = Modifier.weight(1f))
             Text("Exit stage mode", style = Type.body.copy(color = Stage.exitInk, fontWeight = FontWeight.Medium),
                 modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
                     .clickable(role = Role.Button, onClick = onExit).padding(horizontal = 16.dp, vertical = 12.dp))
@@ -115,7 +115,7 @@ fun StageScreen(onExit: () -> Unit) {
             } else {
                 Text("Clip", style = Type.body.copy(fontSize = 26.sp, fontWeight = FontWeight.Medium, color = if (enabled) Stage.text else Stage.muted))
                 Text(if (enabled) Director.nextClipName() else "Waiting for sound from OBS",
-                    style = Type.body.copy(fontSize = 15.sp, color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
+                    style = Type.body.copy(fontSize = 16.sp, color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }
         } }
         if (wide) {

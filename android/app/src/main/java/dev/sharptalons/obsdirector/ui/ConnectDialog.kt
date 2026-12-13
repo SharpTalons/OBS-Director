@@ -116,7 +116,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                 .verticalScroll(rememberScrollState()).padding(20.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Connect to OBS", style = Type.title.copy(fontSize = 20.sp), modifier = Modifier.weight(1f))
+                Text("Connect to OBS", style = Type.title, modifier = Modifier.weight(1f))
                 Icon(Icons.Outlined.Close, "Close", tint = T.muted, modifier = Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() }.padding(12.dp))
             }
             Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.small, modifier = Modifier.padding(top = 4.dp))

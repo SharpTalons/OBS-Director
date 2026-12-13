@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,6 +34,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.core.Director
@@ -51,12 +54,12 @@ fun StreamScreen() {
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("Stream and PC")
-        // tabs: 48 dp tall, the selected one filled blue
+        // tabs: 48 dp tall, the selected one on a neutral fill, not a coloured one
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("Stream", "Computer", "Network").forEach { t ->
                 val on = t == tab
-                Text(t, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (on) T.blue else Color.Transparent)
+                Text(t, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (on) T.text else T.text2),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (on) T.raised else Color.Transparent)
                         .clickable(role = Role.Tab) { tab = t }.semantics { selected = on }.padding(top = 14.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
@@ -66,14 +69,14 @@ fun StreamScreen() {
             "Stream" -> {
                 val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
                 StatGrid(listOf(
-                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", if (status.streamActive) Tints.rec else Tints.neutral),
-                    Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", Tints.blue),
-                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (status.dropped == 0) Tints.ok else Tints.amber),
+                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", if (status.streamActive) Tints.rec else null),
+                    Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", null),
+                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (status.dropped == 0) null else Tints.amber),
                     Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
-                        if (status.congestion < 0.1) Tints.ok else if (status.congestion < 0.5) Tints.amber else Tints.rec),
+                        if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))
                 Section {
-                    Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
+                    Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
                     Text(if (health.isEmpty()) "Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
                         else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
                     val bars = health.takeLast(30)
@@ -102,12 +105,12 @@ fun StreamScreen() {
             "Computer" -> {
                 val hours = Director.diskHoursLeft(status)
                 StatList(listOf(
-                    Stat("Processor", "%.0f%%".format(status.cpu), if (status.cpu < 70) Tints.blue else Tints.amber),
-                    Stat("Frame rate", "%.2f".format(status.fps), Tints.ok),
-                    Stat("Render lag", "${status.renderLag} frames", if (status.renderLag == 0L) Tints.ok else Tints.amber),
-                    Stat("Encoder lag", "${status.encodeLag} frames", if (status.encodeLag == 0L) Tints.ok else Tints.amber),
-                    Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", if (hours != null && hours < settings.diskHours) Tints.amber else Tints.purple),
-                    Stat("Scene", status.scene.ifBlank { "–" }, Tints.teal),
+                    Stat("Processor", "%.0f%%".format(status.cpu), if (status.cpu < 70) null else Tints.amber),
+                    Stat("Frame rate", "%.2f".format(status.fps), null),
+                    Stat("Render lag", "${status.renderLag} frames", if (status.renderLag == 0L) null else Tints.amber),
+                    Stat("Encoder lag", "${status.encodeLag} frames", if (status.encodeLag == 0L) null else Tints.amber),
+                    Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", if (hours != null && hours < settings.diskHours) Tints.amber else null),
+                    Stat("Scene", status.scene.ifBlank { "–" }, null),
                 ))
                 Text("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", style = Type.small)
             }
@@ -115,12 +118,12 @@ fun StreamScreen() {
                 val drops = Director.dropoutsLastMinute()
                 val match = Director.pluginVersion.isNotBlank() && Director.pluginVersion == Updates.CURRENT_VERSION.substringBefore('-')
                 StatList(listOf(
-                    Stat("Phone Wi-Fi", when { drops == 0 && latency < 150 -> "Good"; drops <= 3 -> "Weak"; else -> "Poor" }, if (drops == 0 && latency < 150) Tints.ok else if (drops <= 3) Tints.amber else Tints.rec),
-                    Stat("Delay to the PC", "$latency ms", if (latency >= 150) Tints.amber else Tints.blue),
-                    Stat("Audio dropouts, last minute", "$drops", if (drops == 0) Tints.ok else Tints.amber),
-                    Stat("PC address", pc?.ip ?: "–", Tints.purple),
+                    Stat("Phone Wi-Fi", when { drops == 0 && latency < 150 -> "Good"; drops <= 3 -> "Weak"; else -> "Poor" }, if (drops == 0 && latency < 150) null else if (drops <= 3) Tints.amber else Tints.rec),
+                    Stat("Delay to the PC", "$latency ms", if (latency >= 150) Tints.amber else null),
+                    Stat("Audio dropouts, last minute", "$drops", if (drops == 0) null else Tints.amber),
+                    Stat("PC address", pc?.ip ?: "–", null),
                     Stat("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "",
-                        if (match) Tints.ok else Tints.amber),
+                        if (match) null else Tints.amber),
                 ))
                 Text("This is the link between this phone and the OBS PC, not the stream's internet connection.", style = Type.small)
             }
@@ -128,17 +131,20 @@ fun StreamScreen() {
     }
 }
 
-private data class Stat(val label: String, val value: String, val tint: Tint)
+/** A figure; [tint] is set only when the value needs a look (amber) or action (rec), and colours the value alone. */
+private data class Stat(val label: String, val value: String, val tint: Tint? = null)
 
 @Composable
 private fun StatGrid(stats: List<Stat>) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // one neutral strip of figures, divided by a hairline of the ground; an odd last figure takes the whole row
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.ground), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         stats.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 row.forEach { s ->
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(18.dp)).background(s.tint.bg).padding(14.dp)) {
-                        Text(s.label, style = Type.label.copy(color = s.tint.ink))
-                        Text(s.value, style = Type.figure.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = 4.dp))
+                    Column(Modifier.weight(1f).fillMaxHeight().background(T.surface).padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Text(s.label, style = Type.label)
+                        Text(s.value, style = Type.figure.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium, color = s.tint?.ink ?: T.text),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
             }
@@ -152,8 +158,8 @@ private fun StatList(stats: List<Stat>) {
         stats.forEachIndexed { i, s ->
             if (i > 0) HorizontalDivider(color = T.raised)
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(s.label, style = Type.body.copy(fontSize = 15.sp), modifier = Modifier.weight(1f))
-                Text(s.value, style = Type.figure.copy(color = s.tint.ink, fontWeight = FontWeight.Medium))
+                Text(s.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+                Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.Medium))
             }
         }
     }

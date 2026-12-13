@@ -246,7 +246,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).background(if (on) T.blue else Color.Transparent)
                             .clickable(role = Role.Tab) { tab = id }.semantics { selected = on; contentDescription = "$label, $n" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                            Text(label, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2))
+                            Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2))
                             Spacer(Modifier.width(8.dp))
                             Text("$n", style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else T.text2),
                                 modifier = Modifier.clip(CircleShape).background(if (on) Color.White.copy(alpha = 0.18f) else T.raised).padding(horizontal = 8.dp, vertical = 1.dp))
@@ -281,7 +281,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 shown.groupBy { recordingDay(it.second.createdAt) }.forEach { (day, list) ->
                     item(key = "day-$day") {
                         Column {
-                            GroupLabel(day.uppercase(), T.muted, Modifier.padding(top = 0.dp))
+                            GroupLabel(day, Modifier.padding(top = 0.dp))
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
                                 list.forEachIndexed { i, (r, c, file) ->
                                     if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
@@ -306,7 +306,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         .toggleable(settings.syncDefault, role = Role.Switch) { on -> Prefs.update { it.copy(syncDefault = on) } }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Auto-save to this phone", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
+                            Text("Auto-save to this phone", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
                             Text("Each recording's sound comes here when OBS stops", style = Type.small.copy(fontSize = 12.sp))
                         }
                         Spacer(Modifier.width(10.dp))
@@ -319,7 +319,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 obs.groupBy { recordingDay(it.startedAt) }.forEach { (day, list) ->
                     item(key = "obs-day-$day") {
                         Column {
-                            GroupLabel(day.uppercase(), T.muted, Modifier.padding(top = 0.dp))
+                            GroupLabel(day, Modifier.padding(top = 0.dp))
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
                                 list.forEachIndexed { i, o ->
                                     if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
@@ -436,7 +436,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
 private fun EmptyNote(title: String, body: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface).padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
-        Text(body, style = Type.small.copy(fontSize = 13.sp))
+        Text(body, style = Type.small.copy(fontSize = 14.sp))
     }
 }
 
@@ -577,7 +577,7 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
                 // grey: red stays for recording now, Stop and Delete
                 Row(Modifier.height(32.dp).clip(CircleShape).background(T.raised).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = T.text2))
+                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.text2))
                     Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.size(18.dp))
                 }
             }
@@ -597,7 +597,7 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                 Column(Modifier.weight(1f)) {
                     Text(if (mode == "note") "Note and tags" else clipTitle(r, c),
                         style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                    Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 13.sp))
+                    Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 14.sp))
                 }
                 // the star: one tap, so the best clips are easy to find again
                 if (mode == "clip") Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Checkbox) {
@@ -615,21 +615,21 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                 else -> {
                     PrimaryButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
                     if (c.note.isNotBlank() || c.tags.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 15.sp))
+                        if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 16.sp))
                         if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            c.tags.forEach { Text("#" + tagLabel(it), style = Type.small.copy(fontSize = 13.sp, color = Tints.blue.ink)) }
+                            c.tags.forEach { Text("#" + tagLabel(it), style = Type.small.copy(fontSize = 14.sp, color = Tints.blue.ink)) }
                         }
                     }
                     SoundSource(r, c)
                     // change it, then send it away: Share and Export both use the clip as it is now
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // the editor is a page of its own over this sheet; closing it comes back here
-                        SheetTile("Edit", Icons.Outlined.ContentCut, Tints.teal, Modifier.weight(1f)) { ClipEditing.open(r, c) }
-                        SheetTile("Note and tags", Icons.Outlined.Edit, Tints.amber, Modifier.weight(1f)) { mode = "note" }
+                        SheetTile("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) { ClipEditing.open(r, c) }
+                        SheetTile("Note and tags", Icons.Outlined.Edit, Tints.neutral, Modifier.weight(1f)) { mode = "note" }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SheetTile("Share", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f), onShare)
-                        SheetTile("Export file", Icons.Outlined.FileDownload, Tints.blue, Modifier.weight(1f), onExport)
+                        SheetTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f), onShare)
+                        SheetTile("Export file", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f), onExport)
                     }
                     Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.", style = Type.small.copy(fontSize = 12.sp))
                     DangerLink("Delete clip", onDelete)
@@ -675,8 +675,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(o.file, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 13.sp))
-                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 13.sp, color = v.lineColor))
+                Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 14.sp))
+                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 14.sp, color = v.lineColor))
             }
             when (v.action) {
                 ObsAction.PLAY -> PrimaryButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
@@ -685,11 +685,11 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 else -> {}
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (aac.exists()) SheetTile("Share sound", Icons.Outlined.Share, Tints.purple, Modifier.weight(1f)) { shareAac(context, o.file); onDismiss() }
-                if (view.clips.isNotEmpty()) SheetTile("Clip lists", Icons.Outlined.FileDownload, Tints.blue, Modifier.weight(1f)) { lists = !lists }
+                if (aac.exists()) SheetTile("Share sound", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, o.file); onDismiss() }
+                if (view.clips.isNotEmpty()) SheetTile("Clip lists", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f)) { lists = !lists }
             }
             if (lists && view.clips.isNotEmpty()) {
-                Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.small.copy(fontSize = 13.sp))
+                Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.small.copy(fontSize = 14.sp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken)) {
                     exportFormats.forEachIndexed { i, f ->
                         if (i > 0) HorizontalDivider(color = T.rule)
@@ -699,11 +699,11 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                                     .putExtra(Intent.EXTRA_TEXT, Exporter.export(view, f.id)), "Share clips"))
                                 onDismiss()
                             }.padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(f.tint.bg), contentAlignment = Alignment.Center) {
-                                    Text(f.badge, style = Type.label.copy(fontWeight = FontWeight.Bold, color = f.tint.ink))
+                                Box(Modifier.size(width = 40.dp, height = 28.dp).clip(RoundedCornerShape(8.dp)).background(T.raised), contentAlignment = Alignment.Center) {
+                                    Text(f.badge, style = Type.label.copy(fontWeight = FontWeight.Bold, color = T.text2))
                                 }
                                 Column(Modifier.weight(1f)) {
-                                    Text(f.label, style = Type.body.copy(fontSize = 15.sp))
+                                    Text(f.label, style = Type.body.copy(fontSize = 16.sp))
                                     Text(f.hint, style = Type.small.copy(fontSize = 12.sp))
                                 }
                             }
@@ -771,12 +771,12 @@ private fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Lis
     }
 }
 
-private data class Format(val id: String, val badge: String, val label: String, val hint: String, val tint: Tint)
+private data class Format(val id: String, val badge: String, val label: String, val hint: String)
 
 private val exportFormats = listOf(
-    Format("Resolve EDL", "EDL", "DaVinci Resolve", "Markers spanning each clip", Tints.blue),
-    Format("CSV", "CSV", "Spreadsheet", "Start, end, length and note", Tints.ok),
-    Format("Text", "TXT", "Plain list", "To paste into a message", Tints.amber),
+    Format("Resolve EDL", "EDL", "DaVinci Resolve", "Markers spanning each clip"),
+    Format("CSV", "CSV", "Spreadsheet", "Start, end, length and note"),
+    Format("Text", "TXT", "Plain list", "To paste into a message"),
 )
 
 /**

@@ -106,8 +106,10 @@ fun SettingsScreen(onConnect: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     // checked again each time Settings comes back to the front, after the person visits Android's page
     var canBubble by remember { mutableStateOf(dev.sharptalons.obsdirector.service.BubbleService.canShow(context)) }
+    var batteryOk by remember { mutableStateOf(dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
         canBubble = dev.sharptalons.obsdirector.service.BubbleService.canShow(context)
+        batteryOk = dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)
         onPauseOrDispose { }
     }
 
@@ -162,6 +164,18 @@ fun SettingsScreen(onConnect: () -> Unit) {
             },
             Row.Choice(Icons.Outlined.BatteryAlert, "Battery below", if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", listOf("Off", "20%", "15%", "10%")) { x, v ->
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
+            },
+        )),
+        Group("Troubleshooting", Tints.teal, listOf(
+            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
+            Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
+            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
+            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
+                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
+                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
             },
         )),
         Group("This phone", Tints.blue, listOf(

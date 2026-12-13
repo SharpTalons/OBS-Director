@@ -155,6 +155,11 @@ object Director {
     fun init(context: Context) {
         app = context.applicationContext
         router = dev.sharptalons.obsdirector.audio.OutputRouter(app).also { it.start() }
+        AppLog.stateLine = {
+            "link ${linkState.value}, listening ${listenState.value}, clip running ${runningClip.value != null}, " +
+                "session ${capture?.id ?: "none"}${capture?.let { " (${it.posMs / 1000} s)" } ?: ""}, " +
+                "recording ${statusState.value.recActive}, monitor service ${MonitorService.running}"
+        }
         // the output chosen in Settings follows the setting as it changes
         scope.launch { Prefs.settings.collect { router.preferredKey = it.outputPref } }
         scope.launch { alertLoop() }
@@ -268,7 +273,7 @@ object Director {
             }
     }
 
-    fun toast(msg: String) { toastState.value = msg }
+    fun toast(msg: String) { AppLog.i("toast", msg); toastState.value = msg }
     fun clearToast() { toastState.value = null }
 
     // =============================================================== connect
@@ -276,6 +281,7 @@ object Director {
     /** Connect to [target]. The first time, OBS asks someone at the PC to press Allow. */
     fun connect(target: FoundPc) {
         statusSeenState.value = false
+        AppLog.i("link", "Connecting to ${target.name}.")
         disconnect(keepError = false)
         val s = Prefs.settings.value
         pcState.value = target
@@ -292,6 +298,7 @@ object Director {
             override fun onLost(reason: String) = onLinkLost()
             override fun onPending(message: String) { approvalState.value = message }
             override fun onRejected(message: String) {
+                AppLog.w("link", "The PC refused this phone: $message")
                 approvalState.value = null
                 linkError.value = message
                 linkState.value = LinkState.DISCONNECTED
@@ -306,6 +313,7 @@ object Director {
     }
 
     fun disconnect(keepError: Boolean = false) {
+        if (connection != null) AppLog.i("link", "Disconnected from the PC by this phone.")
         connection?.close()
         connection = null
         endClipIfRunning("disconnect")
@@ -338,6 +346,7 @@ object Director {
             chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
         }
         linkState.value = LinkState.CONNECTED
+        AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
         startAudio()
@@ -355,6 +364,7 @@ object Director {
         if (linkState.value != LinkState.CONNECTED) return
         SyncManager.onDisconnected()
         lostSince.value = SystemClock.elapsedRealtime()
+        AppLog.w("link", "Connection to the PC lost. Clip running: ${runningClip.value != null}.")
         linkState.value = LinkState.LOST
         listenWasOn = listenState.value
         // the PC can't send lost packets again now: save what was waiting at once, so a clip
@@ -544,6 +554,7 @@ object Director {
     }
 
     fun setListening(on: Boolean) {
+        AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
         engine?.listening = on
     }
@@ -587,6 +598,7 @@ object Director {
     private fun beginSession(): SessionCapture {
         val id = "session-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         ClipStore.startSession(id)
+        AppLog.i("session", "Session $id started.")
         val cap = SessionCapture(id, ClipStore.sessionsDir, true) { saveSession(withEnvelope = true) }
         capture = cap
         return cap
@@ -603,6 +615,7 @@ object Director {
 
     private fun endSession() {
         val cap = capture ?: return
+        AppLog.i("session", "Session ${cap.id} ended after ${cap.posMs / 1000} s.")
         capture = null
         scope.launch(Dispatchers.IO) {
             cap.finish()
@@ -658,7 +671,7 @@ object Director {
         scope.launch {
             val pieces = clipAudio(r, c, fromMs, toMs)
             when {
-                pieces.isEmpty() -> toast("No audio saved for this part.")
+                pieces.isEmpty() -> { AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}."); toast("No audio saved for this part.") }
                 !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
             }
         }
@@ -702,6 +715,7 @@ object Director {
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)
         runningClip.value = heardSessionMs().coerceAtLeast(0)
+        AppLog.i("clip", "Clip started at ${runningClip.value!! / 1000} s of ${capture?.id}.")
         val (name, number) = nextClip()
         runningName = name to number
         keepRunning(RunningClip(capture!!.id, runningClip.value!!, name, number, Prefs.settings.value.chapters && s.recActive && s.container == "mp4"))
@@ -754,6 +768,7 @@ object Director {
 
     private fun finishClip(auto: String?) {
         val start = runningClip.value ?: return
+        AppLog.i("clip", "Clip ended${if (auto != null) " by itself ($auto)" else ""}; it began at ${start / 1000} s.")
         val cap = capture ?: run { runningClip.value = null; return }
         val file = cap.id
         val end = maxOf(start + 1000, heardSessionMs())

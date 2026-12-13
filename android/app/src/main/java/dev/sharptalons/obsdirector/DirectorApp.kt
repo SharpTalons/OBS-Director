@@ -10,6 +10,8 @@ import dev.sharptalons.obsdirector.update.UpdateController
 class DirectorApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // first, so anything that goes wrong while starting is in the log
+        dev.sharptalons.obsdirector.core.AppLog.init(this)
         Prefs.init(this)
         ClipStore.init(this)
         Notifier.createChannels(this)
@@ -23,5 +25,18 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
+        dev.sharptalons.obsdirector.core.AppLog.unexpectedExit?.let {
+            Director.toast("Android closed the app last time ($it). Settings › Troubleshooting has the log.")
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        dev.sharptalons.obsdirector.core.AppLog.w("memory", "Android asked the app to free memory (level $level).")
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        dev.sharptalons.obsdirector.core.AppLog.w("memory", "The phone is low on memory.")
     }
 }

@@ -91,6 +91,32 @@ object ClipStore {
         return rec
     }
 
+    /**
+     * Takes in clips from a backup: recordings this phone doesn't have are added, and for those it
+     * has, only the clips it doesn't have yet. Returns how many clips came in.
+     */
+    @Synchronized
+    fun importClips(incoming: List<Recording>): Int {
+        var list = state.value
+        var added = 0
+        for (inc in incoming) {
+            val have = list.firstOrNull { it.file == inc.file }
+            if (have == null) {
+                list = list + inc.copy(live = false)
+                added += inc.clips.size
+            } else {
+                val ids = have.clips.map { it.id }.toSet()
+                val fresh = inc.clips.filter { it.id !in ids }
+                if (fresh.isNotEmpty()) {
+                    added += fresh.size
+                    list = list.map { if (it.file == inc.file) it.copy(clips = (it.clips + fresh).sortedBy { c -> c.startMs }) else it }
+                }
+            }
+        }
+        if (added > 0) save(list.sortedByDescending { it.startedAt })
+        return added
+    }
+
     @Synchronized
     fun update(fileName: String, change: (Recording) -> Recording) {
         save(state.value.map { if (it.file == fileName) change(it) else it })

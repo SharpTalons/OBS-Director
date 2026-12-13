@@ -34,6 +34,8 @@ data class Clip(
     val ownFile: String = "",
     val ownFromMs: Long = 0,
     val ownToMs: Long = 0,
+    /** starred, so the best clips are easy to find */
+    val favourite: Boolean = false,
 ) {
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =

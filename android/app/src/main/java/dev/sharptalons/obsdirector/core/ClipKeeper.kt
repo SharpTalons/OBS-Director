@@ -31,6 +31,16 @@ object ClipKeeper {
 
     fun fileOf(c: Clip): File? = if (c.ownFile.isEmpty() || !::dir.isInitialized) null else File(dir, c.ownFile).takeIf { it.exists() }
 
+    /** Takes in a clip's own copy from a backup, unless this phone has it already. */
+    fun importFile(name: String, from: java.io.InputStream) {
+        if (!::dir.isInitialized) return
+        val f = File(dir, name)
+        if (f.exists()) return
+        val part = File(dir, "$name.part")
+        part.outputStream().use { from.copyTo(it) }
+        part.renameTo(f)
+    }
+
     /** Cuts (or recuts) the clip's own copy when it is missing or no longer matches the clip's times. */
     fun schedule(recording: String, clipId: String) {
         if (!::dir.isInitialized) return

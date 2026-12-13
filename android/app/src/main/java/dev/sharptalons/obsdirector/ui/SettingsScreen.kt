@@ -6,10 +6,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.core.Director
+import kotlinx.coroutines.launch
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Settings
@@ -104,6 +106,20 @@ fun SettingsScreen(onConnect: () -> Unit) {
     }
     var help by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // one file with every clip, its note and its sound, to keep somewhere safe or move to another phone
+    val backupTo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) scope.launch {
+            val n = dev.sharptalons.obsdirector.core.Backup.write(context, uri)
+            Director.toast(if (n < 0) "Couldn't save the backup." else if (n == 1) "Backed up 1 clip." else "Backed up $n clips.")
+        }
+    }
+    val restoreFrom = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val n = dev.sharptalons.obsdirector.core.Backup.restore(context, uri)
+            Director.toast(when { n < 0 -> "That file couldn't be restored."; n == 0 -> "Nothing new: this phone has those clips already."; n == 1 -> "Restored 1 clip."; else -> "Restored $n clips." })
+        }
+    }
     // checked again each time Settings comes back to the front, after the person visits Android's page
     var canBubble by remember { mutableStateOf(dev.sharptalons.obsdirector.service.BubbleService.canShow(context)) }
     var batteryOk by remember { mutableStateOf(dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)) }
@@ -138,11 +154,13 @@ fun SettingsScreen(onConnect: () -> Unit) {
             },
         )),
         Group("Storage on this phone", Tints.purple, listOf(
-            // clips and saved AAC files as .m4a in shared storage, so any app can use them offline
-            Row.Switch(Icons.Outlined.LibraryMusic, "Copy audio to Music, OBS Director", s.libraryCopy) { x, v -> x.copy(libraryCopy = v) },
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
+            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
+                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
+            },
+            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
             Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
                 if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
         )),

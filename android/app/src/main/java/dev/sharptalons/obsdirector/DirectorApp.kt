@@ -17,8 +17,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)
-        // a copy of every clip and saved recording sound in Music › OBS Director, for other apps
-        dev.sharptalons.obsdirector.core.Library.init(this)
+        // files the old automatic copy left in Music › OBS Director go; only exported files stay there now
+        dev.sharptalons.obsdirector.core.Exports.removeOldCopies(this)
         // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped
         dev.sharptalons.obsdirector.core.SyncManager.init(this)
         // choppy clips take the clean sound of a synced OBS copy

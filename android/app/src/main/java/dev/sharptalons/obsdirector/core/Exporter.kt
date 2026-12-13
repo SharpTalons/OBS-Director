@@ -11,7 +11,7 @@ object Exporter {
         return "%02d:%02d:%02d:%02d".format(s / 3600, (s / 60) % 60, s % 60, f)
     }
 
-    private fun tagNames(c: Clip) = c.tags.mapNotNull { Tag.of(it)?.label }
+    private fun tagNames(c: Clip) = c.tags.map { Tag.of(it)?.label ?: it }
 
     fun export(rec: Recording, format: String): String = when (format) {
         "Resolve EDL" -> edl(rec)

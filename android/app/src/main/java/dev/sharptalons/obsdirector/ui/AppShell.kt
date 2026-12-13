@@ -245,6 +245,8 @@ fun AppShell() {
         Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.widthIn(max = 640.dp)) { MiniPlayer() }
         }
+        // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
+        ClipEditorHost()
 
         // the tabs step aside while the keyboard is up, as in a chat app
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

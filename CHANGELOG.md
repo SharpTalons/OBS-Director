@@ -5,6 +5,22 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-13
+
+### The clip editor gets the whole screen
+- **Edit opens a page of its own** instead of filling the clip's sheet, so the sound is as tall as the phone allows and the handles are bigger to grab. Close and **Save** are at the top, and Save lights up only once something has changed. Closing it brings you back to the clip's sheet.
+- **Pinch to zoom** on the sound, as well as − and +.
+- **Playing goes past what's on screen.** When you're zoomed in, the view follows the playhead instead of stopping at its edge.
+- **The length is shown at the top**, with what it was before ("1:12 (was 1:40)").
+- **A buzz when an end settles**, and when Start here or End here sets it.
+- **Back or Close with unsaved changes asks first**: Discard, or Keep editing.
+- **Reset, Share this edit and Export this edit** sit in a bar along the bottom.
+
+### A bigger player
+- **The bar along the bottom is simpler.** It shows a thin progress line, the name, "Live mix lowered 80% · 0:12 / 0:45", Play/Pause, and × to stop.
+- **Tap the bar for the full player.** It shows the clip's sound, with the part already played in blue. Tap or drag on it to move. It also has the time gone and left, back and forward 5 seconds round a large Play/Pause, and **Edit**, **Share** and **Stop**. An OBS recording's sound saved on the phone gets a plain bar, Share and Stop.
+- App only for now. The browser version keeps its editor and player as they were.
+
 ## [0.12.0] - 2026-12-13
 
 ### Settings that decide for themselves

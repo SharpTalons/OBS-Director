@@ -5,6 +5,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Fixes
+- **The clip editor's time strip stays readable.** A time under the playhead's knob is left out while the knob is over it, instead of showing half-hidden behind it. In the app and the browser version.
+
 ## [0.15.0] - 2026-12-14
 
 ### Ready for Android 17

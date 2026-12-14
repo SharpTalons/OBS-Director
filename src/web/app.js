@@ -3127,12 +3127,15 @@ function editorPage() {
 		g.fillStyle = tokenColour('--control'); g.fillRect(0, waveH, W, RULER);
 		const step = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000].find((x) => (W * x) / sp >= 28) || 600000;
 		g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
+		/* a time under the playhead's knob would be hidden by it: leave that one out */
+		const knobX = t.head >= t.from && t.head <= t.to ? xAt(t.head) : null, knobClear = 6 + 3;
 		for (let n = Math.floor(t.from / step) + 1; n * step < t.to; n++) {
 			const x = xAt(n * step), major = n % 2 === 0;
 			g.fillStyle = tokenColour('--muted'); g.fillRect(x - 0.5, waveH, 1, major ? 6 : 3);
 			if (major) {
 				const label = clockAt(r, n * step).replace(/^\d\d:(?=\d\d:\d\d$)/, ''), lw = g.measureText(label).width;
-				g.fillText(label, Math.max(0, Math.min(W - lw, x - lw / 2)), waveH + 8);
+				const lx = Math.max(0, Math.min(W - lw, x - lw / 2));
+				if (knobX === null || lx >= knobX + knobClear || lx + lw <= knobX - knobClear) g.fillText(label, lx, waveH + 8);
 			}
 		}
 		/* the two handles: a line with a rounded grip, white for the end touched last */

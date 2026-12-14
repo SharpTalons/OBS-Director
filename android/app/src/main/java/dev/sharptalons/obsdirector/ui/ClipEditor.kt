@@ -476,6 +476,9 @@ private fun SoundView(
             .firstOrNull { size.width * it / span >= 28.dp.toPx() } ?: 600_000L
         var t = (view.first / step + 1) * step
         var n = (view.first / step + 1)
+        // a time under the playhead's knob would be hidden by it: leave that one out
+        val knobX = if (head in view) xAt(head) else null
+        val knobClear = 6.dp.toPx() + 3.dp.toPx()
         while (t < view.last) {
             val x = xAt(t)
             val major = n % 2 == 0L
@@ -484,7 +487,8 @@ private fun SoundView(
                 val label = clockAt(r, t).let { if (it.length >= 8) it.substring(3) else it }
                 val m = measurer.measure(label, rulerStyle)
                 val lx = (x - m.size.width / 2).coerceIn(0f, size.width - m.size.width)
-                drawText(m, topLeft = Offset(lx, waveH + 8.dp.toPx()))
+                val underKnob = knobX != null && lx < knobX + knobClear && lx + m.size.width > knobX - knobClear
+                if (!underKnob) drawText(m, topLeft = Offset(lx, waveH + 8.dp.toPx()))
             }
             t += step; n++
         }

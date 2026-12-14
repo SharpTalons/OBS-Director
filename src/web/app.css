@@ -602,7 +602,7 @@ h2[tabindex="-1"]:focus { outline: none; }
 .col { display: flex; flex-direction: column; gap: 0; min-width: 0; }
 .net-line:empty { display: none; }
 /* the Clip button, pinned to the bottom of Monitor */
-.clip-dock { position: sticky; bottom: 0; z-index: 5; display: flex; flex-direction: column; background: var(--ground); padding: 4px 0 4px; margin-top: auto; border-top: 1px solid var(--rule); }
+.clip-dock { position: sticky; bottom: 0; z-index: 5; display: flex; flex-direction: column; background: var(--ground); box-shadow: 0 12px 0 var(--ground); padding: 4px 0 4px; margin-top: auto; border-top: 1px solid var(--rule); }
 .clip-dock .status-line { height: 40px; }
 body[data-view="monitor"] .page { min-height: 100%; gap: 0; }
 body[data-view="monitor"] .main { padding-bottom: 0; }

@@ -80,6 +80,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -114,55 +119,94 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
     val lost = link == LinkState.LOST
     val fileTime = if (status.recActive && !lost) Director.nowFileTimeMs() else status.fileTimeMs
 
-    Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Monitor, during a show: the OBS recording with a big timecode, one row of figures, listening
+    // and the latest clips. The Clip button is pinned under the screen (ClipDock, in AppShell); the
+    // live picture and this phone's storage are in Settings; the how-to sentences are in the tips.
+    Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(0.dp)) {
 
-        // ---------------- once: what Back does here (it steps down, rather than leaving the app) ----------------
-        val listeningNow by Director.listening.collectAsState()
-        if (!settings.backTipSeen && listeningNow && link == LinkState.CONNECTED) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tints.blue.bg)
-                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
-                .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 4.dp)) {
-                Text(androidx.compose.ui.text.buildAnnotatedString {
-                    pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = T.text)); append("Back twice"); pop()
-                    append(" stops monitoring. Back twice again disconnects, then exits the app.")
-                }, style = Type.body.copy(fontSize = 14.sp, color = androidx.compose.ui.graphics.Color(0xFFCFE2FA)), modifier = Modifier.padding(end = 10.dp))
-                Text("Got it", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.accent),
-                    modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) { Prefs.update { it.copy(backTipSeen = true) } }.padding(horizontal = 14.dp).wrapContentHeight())
-            }
-        }
+        // ---------------- once: what used to be explained in sentences on the screens ----------------
+        if (!settings.backTipSeen && link == LinkState.CONNECTED) TipsCard(settings.holdMs) { Prefs.update { it.copy(backTipSeen = true) } }
 
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, fileTime, settings.holdMs)
 
-        // ---------------- Status line: three equal chips, always the same three ----------------
-        // Right under the recording, so the stream's health shows without scrolling. Without a
-        // connection the figures are old: shown, but quiet, so nothing looks live.
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val quiet = Tints.neutral.copy(ink = T.muted)
-            if (status.streamActive) TintChip("Live ${clipLength(status.streamDurationMs)}", if (lost) quiet else Tints.rec, dot = if (lost) null else T.negative, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
-            else TintChip("Off air", Tints.neutral, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
-            TintChip(if (status.streamActive) "${status.dropped} dropped" else "– dropped",
-                if (lost) quiet else if (!status.streamActive || status.dropped == 0) Tints.neutral else Tints.amber, modifier = Modifier.weight(1f))
-            val h = Director.diskHoursLeft(status)
-            TintChip(if (h == null) "Disk –" else "Disk ${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
-                if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber else Tints.neutral, modifier = Modifier.weight(1f))
+        // ---------------- one plain row of figures; the whole row opens Stream and PC ----------------
+        StatsRow(status, lost, settings.diskHours, settings.dropsPerMinute, onOpenStream)
+
+        ListenSection(lost)
+        LatestClips(onOpenRecording)
+    }
+}
+
+/**
+ * The first-run tips: Back, the hold to stop, what a clip records, where clips are. Shown until
+ * Got it; Settings, Help and about brings them back.
+ */
+@Composable
+private fun TipsCard(holdMs: Int, onDone: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, T.rule, RoundedCornerShape(16.dp))
+        .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
+        .padding(start = 16.dp, end = 6.dp, top = 14.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("Tips", style = Type.cardTitle, modifier = Modifier.semantics { heading() })
+        @Composable fun tip(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(end = 10.dp)) {
+                Icon(icon, null, tint = T.muted, modifier = Modifier.size(18.dp))
+                Text(text, style = Type.body.copy(fontSize = 14.sp, color = T.text2))
+            }
         }
+        tip(Icons.Outlined.Stop, "Hold Stop for ${holdWords(holdMs)} to end the OBS recording, so a stray tap can't.")
+        tip(Icons.Outlined.ContentCut, "Start clip records the mix on this phone, whether or not OBS records. Trim it later to take in more.")
+        tip(Icons.AutoMirrored.Outlined.ArrowBack, "Back twice stops listening. Back twice again disconnects, then exits.")
+        tip(Icons.Outlined.VideoLibrary, "Open a clip in Recordings to play, trim, note, share or export it.")
+        Text("Got it", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.accent),
+            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Button, onClick = onDone).padding(horizontal = 14.dp).wrapContentHeight())
+    }
+}
 
-        // the phone's own room, apart from the PC's disk above: clips and saved sound live here
-        PhoneSpaceRow()
+/** Dropped frames as a share of all frames, in percent. */
+fun droppedPct(s: dev.sharptalons.obsdirector.core.Status): Double = if (s.totalFrames > 0) s.dropped * 100.0 / s.totalFrames else 0.0
 
-        ListenSection(lost, onOpenRecording)
-        // the stream chip opens it too, but this says so
-        Row(
-            Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onOpenStream).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Stream and PC details", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.accent)
+/** A few dropped frames are normal on a long stream: amber from 1% of all frames, or when the last
+ *  minute crossed the alert level in Settings, not at the first one. */
+fun droppedWarn(s: dev.sharptalons.obsdirector.core.Status, lastMinute: Int?, alertPerMinute: Int): Boolean =
+    droppedPct(s) >= 1.0 || (lastMinute != null && lastMinute >= alertPerMinute)
+
+/**
+ * One plain row of figures under the recording: the stream, dropped frames, the disk and the
+ * processor. White while fine; a figure turns amber only when it needs a look. Without a
+ * connection the figures are old, so they are all grey.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StatsRow(status: dev.sharptalons.obsdirector.core.Status, lost: Boolean, diskHours: Int, dropsPerMinute: Int, onOpen: () -> Unit) {
+    val health by Director.health.collectAsState()
+    val h = Director.diskHoursLeft(status)
+    val dropWarn = status.streamActive && droppedWarn(status, health.lastOrNull(), dropsPerMinute)
+    val diskWarn = h != null && h < diskHours
+    val cpuWarn = status.cpu >= 75
+    val live = if (status.streamActive) "Live ${clipLength(status.streamDurationMs)}" else "Off air"
+    val dropped = if (status.streamActive) "%.1f%% dropped".format(droppedPct(status)) else "– dropped"
+    val disk = if (h == null) "Disk –" else "Disk ${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h"
+    val cpu = "CPU ${status.cpu.roundToInt()}%"
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
+        .drawBehind { drawLine(T.rule, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) }
+        .clickable(role = Role.Button, onClick = onOpen)
+        .semantics(mergeDescendants = true) { contentDescription = "Stream and PC: $live, $dropped, $disk, $cpu" }
+        .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            @Composable fun item(text: String, warn: Boolean, dot: Boolean = false) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (dot && !lost) { Box(Modifier.size(8.dp).clip(CircleShape).background(T.negative)); Spacer(Modifier.width(6.dp)) }
+                    Text(text, style = Type.mono.copy(fontSize = 15.sp, color = if (lost) T.muted else if (warn) T.warning else T.text))
+                }
+            }
+            item(live, false, dot = status.streamActive)
+            item(dropped, dropWarn)
+            item(disk, diskWarn)
+            item(cpu, cpuWarn)
         }
-
-        LivePicture(lost)
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.muted)
     }
 }
 
@@ -182,8 +226,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
     val canControl by Director.canControl.collectAsState()
     val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
     val stopping = stoppingAt > 0 && status.recActive && !lost
-    val holdWords = holdWords(holdMs)
-    Section(padding = 14.dp, gap = 6.dp) {
+    Section(padding = 10.dp, gap = 6.dp, divider = false) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // Without a live link the row can't know what OBS is doing, so it says what it last saw;
             // before the first status it promises nothing.
@@ -196,13 +239,13 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 else -> "REC" to Tints.rec
             }
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (seen && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(5.dp)) }
-                        Text(label, style = Type.label.copy(color = tint.ink, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
-                    }
-                    Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 24.sp, color = if (seen && status.recActive && !lost) T.text else T.muted))
+                // the state above, the time big under it: it is what you glance at during a show
+                Row(Modifier.clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (seen && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(5.dp)) }
+                    Text(label, style = Type.label.copy(color = tint.ink, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
                 }
+                Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 48.sp, lineHeight = 52.sp, letterSpacing = (-1).sp, color = if (seen && status.recActive && !lost) T.text else T.muted),
+                    maxLines = 1, modifier = Modifier.padding(top = 6.dp))
                 val receipt = lastStop
                 when {
                     !seen -> Text("Waiting for OBS to say whether it is recording", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -215,8 +258,8 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     stopping -> Text("Asking OBS to stop and save ${status.file.ifBlank { "the recording" }}…", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     status.recActive -> {
                         Text(status.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                        // the hold rule on its own line, so a long file name can't hide it
-                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(fontSize = 12.sp))
+                        // how long to hold Stop is in the tips; only a fact that changes what you can do stays here
+                        if (!canControl) Text("Another device controls the recording", style = Type.small.copy(fontSize = 12.sp))
                     }
                     receipt != null && receipt.lengthMs > 0 -> Text("Stopped at ${Director.tc(receipt.lengthMs)}" + (if (receipt.file.isNotBlank()) " · saved as ${receipt.file}" else " · saved on the PC"),
                         style = Type.small.copy(fontSize = 12.sp, color = Tints.ok.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -263,7 +306,7 @@ fun holdWords(holdMs: Int): String {
 }
 
 @Composable
-private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
+private fun ListenSection(lost: Boolean) {
     val levels by Director.levels.collectAsState()
     val listening by Director.listening.collectAsState()
     val settings by Prefs.settings.collectAsState()
@@ -284,7 +327,7 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
             DSwitch(listening, { Director.setListening(it) }, modifier = Modifier.semantics { contentDescription = "Listen" })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Mix level, like the OBS meter", style = Type.label, modifier = Modifier.weight(1f))
+            Text("Mix", style = Type.label, modifier = Modifier.weight(1f))
             Text("Peak ${peakLabel(levels, active)}", style = Type.mono)
         }
         ObsMeter(levels, active)
@@ -347,43 +390,65 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
         val am = remember { context.getSystemService(android.media.AudioManager::class.java) }
         val phonePct = am?.let { it.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / it.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1) } ?: 100
         val phoneLow = active && phonePct < 70
-        // Always shown, so moving the slider doesn't push anything down.
-        Text(if (phoneLow) "The phone's own volume is at $phonePct%. Press volume up for more." else Loudness.describe(vol),
-            style = Type.small.copy(color = if (boosting || phoneLow) T.warning else T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // Said only when it matters: the phone's own volume is down, or the app is boosting the mix.
+        if (phoneLow || boosting) Text(if (phoneLow) "The phone's own volume is at $phonePct%. Press volume up for more." else Loudness.describe(vol),
+            style = Type.small.copy(color = T.warning), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // the Wi-Fi only takes a line when it isn't good
         run {
             val drops = Director.dropoutsLastMinute()
             val (text, tint) = when {
-                !active -> "Wi-Fi quality shows here while you listen" to Tints.neutral
-                drops == 0 && latency < 150 -> "Wi-Fi good · no dropouts" to Tints.ok
+                !active || (drops == 0 && latency < 150) -> null to Tints.neutral
                 drops <= 3 -> "Wi-Fi weak · $drops dropout${if (drops == 1) "" else "s"} in the last minute" to Tints.amber
                 else -> "Wi-Fi poor · audio keeps breaking up. Move closer to the router." to Tints.rec
             }
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 8.dp),
+            if (text != null) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.Wifi, null, tint = tint.ink, modifier = Modifier.size(18.dp))
                 Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        HorizontalDivider(color = T.rule)
-        Clipping(lost, onOpenRecording)
     }
 }
 
 /**
  * Clips: recordings of the mix on this phone, started and ended here, whatever OBS is doing.
- * The Clip button, one line under it, and the latest clips with their Play buttons.
+ * The Clip button with one line above it, pinned under Monitor so the main action of a show never
+ * scrolls away. The line sits above the button, so the button itself never moves.
  */
 @Composable
-private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
+fun ClipDock() {
+    val link by Director.link.collectAsState()
+    val lost = link == LinkState.LOST
     val recordings by ClipStore.recordings.collectAsState()
     val clipStart by Director.clipStart.collectAsState()
     val note by Director.noteFor.collectAsState()
     val saved by Director.savedMessage.collectAsState()
-    val playback by dev.sharptalons.obsdirector.audio.ClipPlayer.playback.collectAsState()
     @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
     val sessionId = Director.sessionId
     val running = clipStart != null
     val nextName = if (sessionId != null) Director.nextClipName() else ""
+    var noteOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(note) { noteOpen = note != null }
+    val session = recordings.firstOrNull { it.file == sessionId }
+    val (lineText, action) = when {
+        running -> "Recording $nextName from ${session?.let { clockAt(it, clipStart ?: 0) } ?: ""}" to ("Cancel" to { Director.cancelClip() })
+        note != null -> (saved ?: "Clip saved") to ("Add note" to { noteOpen = true })
+        saved != null -> saved!! to null
+        // nothing to say: the line stays, empty, so the button under it never moves
+        else -> "" to null
+    }
+    Column(Modifier.fillMaxWidth().background(T.ground)
+        .drawBehind { drawLine(T.rule, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) }
+        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)) {
+    Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(lineText, style = Type.body.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        action?.let { (label, onClick) ->
+            Text(label, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
+                modifier = Modifier.height(44.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
+                    .padding(horizontal = 12.dp).wrapContentHeight())
+        }
+    }
     ClipButton(
         running = running,
         lengthText = clipLength(Director.runningClipMs()),
@@ -395,33 +460,20 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
             else -> nextName
         },
     ) { if (running) Director.endClip() else Director.startClip() }
-
-    // One line under the Clip button, always the same height: what just happened and the one
-    // thing to do about it. Nothing appears or disappears, so nothing below moves.
-    var noteOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(note) { noteOpen = note != null }
-    val session = recordings.firstOrNull { it.file == sessionId }
-    val (lineText, action) = when {
-        running -> "Recording $nextName from ${session?.let { clockAt(it, clipStart ?: 0) } ?: ""}" to ("Cancel" to { Director.cancelClip() })
-        note != null -> (saved ?: "Clip saved") to ("Add note" to { noteOpen = true })
-        saved != null -> saved!! to null
-        else -> "Starts at your tap. Trim it later to take in more." to null
-    }
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(lineText, style = Type.body.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-        action?.let { (label, onClick) ->
-            Text(label, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
-                modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
-                    .padding(horizontal = 12.dp).wrapContentHeight())
-        }
     }
     if (noteOpen && note != null) NoteSheet(note!!.second.id) { noteOpen = false }
+}
+
+/** The latest two clips, to play straight away (the mix is lowered while one plays). */
+@Composable
+private fun LatestClips(onOpenRecording: (String) -> Unit) {
+    val recordings by ClipStore.recordings.collectAsState()
+    val playback by dev.sharptalons.obsdirector.audio.ClipPlayer.playback.collectAsState()
 
     // the latest clips, to play straight away (the mix is lowered while one plays)
     val duckPct = Prefs.settings.collectAsState().value.duckPct
     val latest = recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(2)
-    if (latest.isNotEmpty()) {
+    if (latest.isNotEmpty()) Section(gap = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Latest clips", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
             Text("See all", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
@@ -448,9 +500,11 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
 }
 
 @Composable
-private fun LivePicture(lost: Boolean) {
+fun LivePicture(lost: Boolean) {
     val on by Director.video.collectAsState()
     val frames by Director.videoFrameCount.collectAsState()
+    // the picture costs about 540 MB an hour: it stops when you leave the screen it's on
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { if (Director.video.value) Director.setVideo(false) } }
     Section(padding = 0.dp, gap = 0.dp) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(enabled = !lost, role = Role.Switch) { Director.setVideo(!on) }
@@ -508,12 +562,12 @@ private fun NoteSheet(key: String, onClose: () -> Unit) {
  * under 300 MB.
  */
 @Composable
-private fun PhoneSpaceRow() {
+fun PhoneSpaceRow() {
     val context = androidx.compose.ui.platform.LocalContext.current
     var space by remember { mutableStateOf(dev.sharptalons.obsdirector.core.PhoneStorage.read(context)) }
     LaunchedEffect(Unit) { while (true) { delay(30_000); space = dev.sharptalons.obsdirector.core.PhoneStorage.read(context) } }
     if (space.totalBytes <= 0) return
-    val tint = if (space.veryLow) Tints.rec else if (space.low) Tints.amber else Tints.teal
+    val tint = if (space.veryLow) Tints.rec else if (space.low) Tints.amber else Tints.neutral
     val free = dev.sharptalons.obsdirector.core.PhoneStorage.text(space.freeBytes)
     val total = dev.sharptalons.obsdirector.core.PhoneStorage.text(space.totalBytes)
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 10.dp)

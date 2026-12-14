@@ -133,6 +133,7 @@ function icon(name, size = 20) {
 		upload: '<path d="M12 4v11M8 11l4 4 4-4M5 19h14"/>',
 		log: '<path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h7M9 8h3"/>',
 		install: '<path d="M12 4v10M8 10l4 4 4-4"/><rect x="4" y="16" width="16" height="4" rx="1.5"/>',
+		film: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 4v16M17 4v16M3 9h4M3 15h4M17 9h4M17 15h4"/>',
 	};
 	return h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex' }, html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24">${paths[name] || ''}</svg>` });
 }
@@ -245,8 +246,11 @@ const settings = Object.assign({
 	duckPct: 80,
 	keepScreenOn: true,
 	installHintSeen: false,
+	/** the first-run tips on Monitor, put away with Got it (Settings can bring them back) */
+	tipsSeen: false,
 }, store.get('settings', {}));
-settings.duckPct = Math.max(80, Math.min(100, Number(settings.duckPct) || 80));
+/* three steps since 0.16: 80, 90 or 100% */
+settings.duckPct = [80, 90, 100].reduce((a, b) => (Math.abs(b - (Number(settings.duckPct) || 80)) < Math.abs(a - (Number(settings.duckPct) || 80)) ? b : a));
 /* always on, as in the app: the session audio is saved, the clip list goes to the PC, and the controlling device can end the stream */
 settings.saveAudio = true;
 settings.pcClipLists = true;
@@ -1889,7 +1893,7 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, view.edit ? view.edit.key + view.edit.ask : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.settingsGroup || '', settings.tipsSeen, !!view.connectHelp, view.info ? view.info.title : '', view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, view.edit ? view.edit.key + view.edit.ask : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -1984,7 +1988,7 @@ function connectView() {
 	let headline, sub, steps;
 	if (state.link === 'pending') {
 		headline = 'Waiting for Allow in OBS';
-		sub = state.pendingMessage || 'OBS is asking whether this browser may connect.';
+		sub = state.pendingMessage || 'Press Allow in OBS on the PC to let this browser in.';
 		steps = [
 			step(icon('check', 16), tint('ok'), 'You opened ', h('b', 'http://' + host), ', the address in OBS under ', h('b', 'Tools, OBS Director'), '.'),
 			step('2', tint('amber'), 'At the PC, press ', h('b', 'Allow'), ' on ', h('i', 'Allow "' + settings.deviceName + '" to connect?'), " Check the taskbar if you don't see it."),
@@ -1999,14 +2003,18 @@ function connectView() {
 		sub = 'Looking for the OBS Director plugin at ' + host + '.';
 		steps = [step(icon('info', 16), tint('blue'), 'OBS needs to be open on that PC with the OBS Director plugin. If this takes long, check the address under Tools, OBS Director in OBS.')];
 	}
+	/* a title, the address and one line; the steps and the rest are behind Help */
+	const help = !!view.connectHelp;
 	return h('main.center', h('section.connect', { 'aria-labelledby': 'connect-title' },
-		h('div.row', h('span.tint-tile', { style: { width: '32px', height: '48px' } }, icon('pc', 26)),
-			h('div.grow', h('h1.title#connect-title', headline), h('div.sub', sub))),
-		h('ol.steps', steps),
-		h('div.foot-note', 'Works in Chrome, Edge and Firefox on any computer on the same network, including the OBS PC itself. Nothing to install. Everything the phone app does works here too.'),
-		h('label.row', { style: { gap: '10px' } }, h('span.small', 'Name in OBS'),
-			h('input', { type: 'text', value: settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', style: { maxWidth: '280px' },
-				onchange: (e) => { settings.deviceName = e.target.value.trim() || defaultName(); saveSettings(); } }))));
+		h('h1.title#connect-title', headline),
+		h('div.connect-host', host),
+		h('div.sub', sub),
+		h('button.line-action.connect-help', { type: 'button', 'aria-expanded': String(help), onclick: () => { view.connectHelp = !help; render(); } }, help ? 'Hide help' : 'Help'),
+		help ? [h('ol.steps', steps),
+			h('div.foot-note', 'Works in Chrome, Edge and Firefox on any computer on the same network, including the OBS PC itself. Nothing to install.'),
+			h('label.row', { style: { gap: '10px' } }, h('span.small', 'Name in OBS'),
+				h('input', { type: 'text', value: settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', style: { maxWidth: '280px' },
+					onchange: (e) => { settings.deviceName = e.target.value.trim() || defaultName(); saveSettings(); } }))] : null));
 }
 
 /* ---------- the app: navigation and pages ---------- */
@@ -2018,7 +2026,11 @@ function appView() {
 	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; }
 	return h('div.app',
 		h('nav.nav', { 'aria-label': 'Main' },
-			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-current': current === id ? 'page' : 'false', onclick: () => { view.name = id; view.open = null; render(); } },
+			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-current': current === id ? 'page' : 'false', onclick: () => {
+				view.name = id; view.open = null; view.settingsGroup = null;
+				/* the live picture shows in Settings, and stops when you leave it */
+				if (state.video) video.stop(); else render();
+			} },
 				h('span.nav-icon', icon(sw, 20)), id === 'stream' ? [h('span.long', label), h('span.short', 'Stream')] : label,
 				id === 'recordings' && state.link === 'connected' && state.status && state.status.recActive ? h('span.badge', h('span.dot', { style: { background: 'var(--rec)' } }), h('span.sr', ', recording now')) : null,
 				id === 'desk' && state.deskUnread ? h('span.count' + (state.deskAlert === 2 ? '.severe' : state.deskAlert === 1 ? '.alert' : ''),
@@ -2076,8 +2088,9 @@ function obsRow() {
 		line = h('div.small.obs-file', 'Asking OBS to stop and save ' + (s.file || 'the recording') + '…');
 	} else if (s.recActive) {
 		pill = s.recPaused ? h('span.pill.paused', h('span.dot'), 'PAUSED') : h('span.pill.rec', h('span.dot'), 'REC');
+		/* how long to hold Stop is in the first-run tips; only a fact that changes what you can do stays here */
 		line = [h('div.small.obs-file', s.file),
-			h('div.small.obs-hint', state.canControl ? 'Hold Stop for ' + holdWords() + ' to end it' : 'Another device controls the recording')];
+			state.canControl ? null : h('div.small.obs-hint', 'Another device controls the recording')];
 	} else {
 		pill = h('span.pill.off', 'STOPPED');
 		const last = state.lastStop;
@@ -2135,8 +2148,11 @@ function holdIconButton(ic, label, ms, done, fill, disabled, big) {
 	return btn;
 }
 
-/** Clips: the Clip button, one line under it, and the latest clips with Play. */
-function clippingBlock() {
+/**
+ * The Clip button and the one line about it, pinned to the bottom of Monitor so the main action of a
+ * show never scrolls away. The line sits above the button, so the button itself never moves.
+ */
+function clipDock() {
 	const running = state.clipStart !== null;
 	const r = sessionEntry();
 	const clipBtn = running
@@ -2145,12 +2161,16 @@ function clippingBlock() {
 			bind(h('span.len'), () => clipLength(runningClipMs())))
 		: h('button.clip', { type: 'button', onclick: toggleClip, disabled: !canClip() },
 			h('span.big', 'Start clip'),
-			h('span.hint', canClip() ? nextClipName() + (settings.spaceForClip && !touchScreen() ? ' · or press Space' : '') : 'Waiting for OBS'));
+			h('span.hint', canClip() ? nextClipName() : 'Waiting for OBS'));
 	if (running) live.push([clipBtn, null, () => clipBtn.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long')]);
+	return h('div.clip-dock', { role: 'region', 'aria-label': 'Clipping' }, statusLine(r, running), clipBtn);
+}
+
+/** The latest two clips, to play straight away. */
+function latestClips() {
 	const all = recordings.flatMap((x) => x.clips.map((c) => [x, c])).sort((a, b) => (b[1].createdAt || b[0].startedAt) - (a[1].createdAt || a[0].startedAt)).slice(0, 2);
 	const playingKey = player.key;
-	return [clipBtn, statusLine(r, running),
-		all.length ? h('div.latest',
+	return all.length ? h('section.section.latest',
 			h('div.row', h('h3.grow.latest-title', 'Latest clips'), h('button.line-action', { type: 'button', onclick: () => { view.name = 'recordings'; view.recTab = 'clips'; render(); } }, 'See all')),
 			all.map(([x, c]) => {
 				const key = clipKey(x, c), playing = playingKey === key;
@@ -2158,7 +2178,7 @@ function clippingBlock() {
 					h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x), onclick: () => (playing ? player.stop() : player.play(key, x.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 20)),
 					h('div.grow', h('div.latest-name', clipName(c, x)),
 						h('div.small', playing && settings.duckPct ? 'Playing · the live mix is lowered ' + settings.duckPct + '%' : clipLength(c.endMs - c.startMs) + ' · ' + clockAt(x, c.startMs))));
-			})) : null];
+			})) : null;
 }
 
 /**
@@ -2182,7 +2202,8 @@ function statusLine(r, running) {
 		}
 		state.noteFor = null;
 	}
-	const text = state.lastSaved || 'Starts at your click. Trim it later to take in more.';
+	/* nothing to say: the line stays, empty, so the button below it never moves */
+	const text = state.lastSaved || '';
 	/* "See all" lives once, on the Latest clips heading just below */
 	return h('div.status-line', h('span.grow', { role: 'status' }, text));
 }
@@ -2227,7 +2248,8 @@ function listenSection() {
 	if (pct > Loudness.AS_SENT) vol.classList.add('boost');
 	const volLabel = h('span.small.vol-value' + (pct > Loudness.AS_SENT ? '.boost' : ''), pct + '%');
 	/* always there, so dragging changes the words, not the layout */
-	const hint = h('div.small.vol-hint' + (pct > Loudness.AS_SENT ? '.boost' : ''), Loudness.describe(pct));
+	/* only said when it matters: above the mix as OBS sends it, the limiter is working */
+	const hint = h('div.small.vol-hint' + (pct > Loudness.AS_SENT ? '.boost' : ''), { hidden: pct <= Loudness.AS_SENT }, Loudness.describe(pct));
 	let lastVol = pct;
 	vol.addEventListener('input', () => {
 		let p = Number(vol.value);
@@ -2239,6 +2261,7 @@ function listenSection() {
 		vol.setAttribute('aria-valuetext', p + ' percent. ' + Loudness.describe(p));
 		vol.classList.toggle('boost', p > Loudness.AS_SENT);
 		hint.classList.toggle('boost', p > Loudness.AS_SENT);
+		hint.hidden = p <= Loudness.AS_SENT;
 		volLabel.classList.toggle('boost', p > Loudness.AS_SENT);
 		hint.textContent = Loudness.describe(p);
 	});
@@ -2254,16 +2277,22 @@ function listenSection() {
 	return h('section.section', { 'aria-label': 'Monitoring' },
 		h('div.row', h('span.tint-tile', icon('head', 18)),
 			h('div.grow', h('h2.card-title', 'Listen in this browser'),
-				bind(h('div.small'), () => (state.link !== 'connected' ? 'Paused until the connection is back' : "This computer's sound output · about " + (audio.delayMs() + state.latencyMs || 120) + ' ms behind'))),
+				bind(h('div.small'), () => (state.link !== 'connected' ? 'Paused until the connection is back' : 'About ' + (audio.delayMs() + state.latencyMs || 120) + ' ms behind'))),
 			sw),
 		bind(h('div.small'), () => meters.label()),
 		meterBlock(false),
 		h('div.vol-head', h('span.small.grow', 'Volume'), resetVol, volLabel),
 		vol, scale,
 		hint,
-		bind(h('div.small'), () => networkLine()),
-		h('hr.rule'),
-		clippingBlock());
+		/* the network only takes a line when it isn't good */
+		bind(h('div.small.net-line'), () => networkProblem()));
+}
+
+/** The network in words when something is wrong with it, otherwise nothing. */
+function networkProblem() {
+	if (state.link !== 'connected') return networkLine();
+	if (audio.dropoutsLastMinute() === 0 && state.latencyMs < 150) return '';
+	return networkLine();
 }
 
 function networkLine() {
@@ -2278,19 +2307,36 @@ function networkLine() {
 
 /** The phone layout (one column, tabs at the bottom), as the stylesheet draws it. */
 const narrow = () => window.matchMedia('(max-width: 760px)').matches;
-function chipsRow() {
+
+/** Dropped frames as a share of all frames, in percent. */
+const droppedPct = (s) => (s.totalFrames ? (s.dropped * 100) / s.totalFrames : 0);
+/* A few dropped frames are normal on a long stream: amber from 1% of all frames, or when the last
+ * minute crossed the alert level in Settings, not at the first one. */
+const droppedWarn = (s) => droppedPct(s) >= 1 || (state.health.length > 0 && state.health[state.health.length - 1] >= settings.dropsPerMinute);
+
+/**
+ * One plain row of figures under the recording: the stream, dropped frames, the disk and the
+ * processor. White while fine; a figure turns amber only when it needs a look. The whole row opens
+ * Stream and PC.
+ */
+function statsRow() {
 	const S = () => state.status || {};
-	/* without a connection the figures are old: shown, but quiet, so nothing looks live */
 	const offline = state.link !== 'connected';
-	const chip = (t, textFn, dot) => h('button.chip', { type: 'button', style: offline ? { background: 'var(--control)', color: 'var(--muted)' } : { background: t.bg, color: t.ink }, onclick: () => { view.name = 'stream'; render(); } },
-		dot && !offline && h('span.dot', { style: { background: dot } }), bind(h('span'), textFn));
-	/* a figure that is fine stays plain; only the live stream and a figure that needs a look take colour */
-	const fine = { bg: 'var(--control)', ink: 'var(--text-2)' };
-	return h('div.chips',
-		S().streamActive ? chip(tint('rec'), () => (narrow() ? 'Live ' : 'Stream live ') + tc(S().streamDurationMs) + (narrow() ? '' : ' ›'), 'var(--rec)')
-			: chip(fine, () => (narrow() ? 'Off air' : 'Stream off ›')),
-		chip(S().dropped ? tint('amber') : fine, () => (S().dropped || 0) + ' dropped'),
-		chip((() => { const hh = diskHoursLeft(S()); return hh !== null && hh < settings.diskHours ? tint('amber') : fine; })(), () => { const hh = diskHoursLeft(S()); return 'Disk ' + (hh === null ? '–' : (hh >= 10 ? Math.round(hh) : hh.toFixed(1)) + (narrow() ? ' h' : ' h left')); }));
+	const item = (fn, warn) => {
+		const el = bind(h('span.stat-item'), fn);
+		if (warn) live.push([el, null, () => el.classList.toggle('warn', !offline && !!warn())]);
+		return el;
+	};
+	return h('button.stats-row' + (offline ? '.offline' : ''), { type: 'button', onclick: () => { view.name = 'stream'; render(); } },
+		h('span.sr', 'Stream and PC: '),
+		S().streamActive
+			? h('span.stat-item.live', h('span.dot'), bind(h('span'), () => 'Live ' + tc(S().streamDurationMs)))
+			: h('span.stat-item', 'Off air'),
+		item(() => droppedPct(S()).toFixed(1) + '% dropped', () => droppedWarn(S())),
+		item(() => { const hh = diskHoursLeft(S()); return 'Disk ' + (hh === null ? '–' : (hh >= 10 ? Math.round(hh) : hh.toFixed(1)) + ' h'); },
+			() => { const hh = diskHoursLeft(S()); return hh !== null && hh < settings.diskHours; }),
+		item(() => 'CPU ' + Math.round(S().cpu || 0) + '%', () => (S().cpu || 0) >= 75),
+		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 18)));
 }
 
 function pictureSection() {
@@ -2304,10 +2350,10 @@ function pictureSection() {
 		box = h('div.video', el);
 	} else {
 		video.attach(null);
-		box = h('div.video.off', video.supported ? 'Off. About 540 MB an hour while on.' : "This browser can't show the live picture.");
+		box = video.supported ? null : h('div.small', "This browser can't show the live picture.");
 	}
 	return h('section.section', { 'aria-label': 'Live picture' },
-		h('div.row', h('div.grow', h('h2.card-title', 'Live picture'), h('div.small', '640×360, to check framing. It never delays the audio.')), sw),
+		h('div.row', h('div.grow', h('h2.card-title', 'Live picture'), h('div.small', 'To check framing · about 540 MB an hour')), sw),
 		box);
 }
 
@@ -2351,7 +2397,7 @@ function deskPage() {
 		const tick = m.mine ? ({ sending: ['clock', 'Sending'], failed: ['alert', 'Not sent, ' + press + ' to try again'], seen: ['ticks', 'Seen at the desk'] }[m.state] || ['ticks', 'Sent']) : null;
 		const bubble = h('div.bubble' + (m.mine ? '.out' : '.in') + (m.state === 'failed' ? '.failed' : ''),
 			{ onclick: m.state === 'failed' ? () => postDesk(m) : null, title: m.state === 'failed' ? 'Not sent: ' + press + ' to try again' : null },
-			showName && h('div.who', { style: { color: m.desk ? 'var(--ok-ink)' : nameInk(m.from) } }, m.from || 'Someone'),
+			showName && h('div.who', { style: { color: m.desk ? 'var(--blue-ink)' : nameInk(m.from) } }, m.from || 'Someone'),
 			h('div.text', m.text),
 			h('div.meta', m.state === 'failed' && h('span.fail', 'Not sent · ' + press + ' to try again'),
 				/* a message that takes a moment says what it is waiting for, instead of a silent clock */
@@ -2373,14 +2419,34 @@ function deskPage() {
 		list, h('div.composer', box, sendBtn)];
 }
 
+/*
+ * Monitor, during a show: the OBS recording with a big timecode, one row of figures, listening, the
+ * latest clips, and the Clip button pinned at the bottom. The live picture and this device's storage
+ * are in Settings; the how-to sentences are in the first-run tips.
+ */
 function monitorPage() {
 	return [h('h1.sr', 'Monitor'),
 		installCard(),
+		tipsCard(),
 		obsRow(),
-		h('div.chips-top', chipsRow()),
-		/* listening takes the left column; the picture and this device's own state balance it on the right */
-		h('div.cols', h('div', { style: { display: 'flex', flexDirection: 'column', gap: '16px' } }, listenSection()),
-			h('div', { style: { display: 'flex', flexDirection: 'column', gap: '16px' } }, h('div.chips-side', chipsRow()), pictureSection(), deviceBox()))];
+		statsRow(),
+		h('div.cols', h('div.col', listenSection()), h('div.col', latestClips())),
+		clipDock()];
+}
+
+/** What the screens used to explain in sentences, said once, until Got it. Settings shows them again. */
+function tipsCard() {
+	if (settings.tipsSeen) return null;
+	const tip = (ic, text) => h('li', h('span.tint-tile', icon(ic, 18)), h('span', text));
+	return h('section.section.tips', { 'aria-labelledby': 'tips-title' },
+		h('h2.card-title#tips-title', 'Tips'),
+		h('ul.tip-list',
+			tip('stop', 'Hold Stop for ' + holdWords() + ' to end the OBS recording, so a stray click can’t.'),
+			tip('cut', 'Start clip records the mix here, whether or not OBS records. Trim it later to take in more.'),
+			touchScreen() ? null : tip('keyboard', 'Space starts and ends a clip.'),
+			tip('head', 'Browsers play sound only after a click or tap.'),
+			tip('library', 'Open a clip in Recordings to play, trim, note, share or export it.')),
+		h('button.btn.outline', { type: 'button', onclick: () => { settings.tipsSeen = true; saveSettings(); render(); } }, 'Got it'));
 }
 
 /* ---------- this device: keeping awake, what's saved here, installing, backing up ---------- */
@@ -2525,6 +2591,28 @@ function restoreBackup() {
 	pick.click();
 }
 
+/**
+ * A small (i) button that says [text] in a short dialog: the explanations that used to sit under
+ * the figures, kept one tap away. With [label], a text button instead of the icon alone.
+ */
+function infoButton(title, text, label) {
+	return h('button.info-btn', { type: 'button', 'aria-label': label ? null : title, onclick: () => { view.info = { title, text }; render(); } },
+		icon('info', 20), label ? h('span', label) : null);
+}
+
+/** The dialog an info button opens. */
+function infoDialog() {
+	if (!view.info) return null;
+	const dlg = h('dialog', { 'aria-labelledby': 'info-title' });
+	const close = () => { view.info = null; dlg.close(); render(); };
+	dlg.append(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '12px' } },
+		h('h2.card-title#info-title', view.info.title), h('p.small', { style: { margin: 0 } }, view.info.text),
+		h('button.btn.primary', { type: 'button', onclick: close }, 'OK')));
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	return dlg;
+}
+
 /* ---------- stream and PC ---------- */
 function streamPage() {
 	const tabs = ['Stream', 'Computer', 'Network'];
@@ -2547,15 +2635,16 @@ function streamPage() {
 		const chart = h('canvas.chart', { role: 'img', 'aria-label': 'Dropped frames per minute' });
 		requestAnimationFrame(() => drawHealth(chart));
 		body = [strip(
-			stat('Live for', () => (S().streamActive ? tc(S().streamDurationMs) : 'Off air'), () => (S().streamActive ? 'rec' : null)),
+			/* white: being live is the normal state, not a problem */
+			stat('Live for', () => (S().streamActive ? tc(S().streamDurationMs) : 'Off air')),
 			stat('Bitrate', () => (S().streamActive ? Math.round(S().streamKbps).toLocaleString() + ' kb/s' : '–')),
-			stat('Dropped frames', () => S().dropped + ' · ' + (S().totalFrames ? ((S().dropped * 100) / S().totalFrames).toFixed(1) : '0.0') + '%', () => (S().dropped ? 'amber' : null)),
+			stat('Dropped frames', () => S().dropped + ' · ' + droppedPct(S()).toFixed(1) + '%', () => (droppedWarn(S()) ? 'amber' : null)),
 			stat('Congestion', () => (S().congestion < 0.1 ? 'Low' : S().congestion < 0.5 ? 'Some' : 'High'), () => (S().congestion < 0.1 ? null : S().congestion < 0.5 ? 'amber' : 'rec'))),
-		h('section.section', h('h2.card-title', 'Dropped frames, last 30 minutes'),
-			h('div.small', state.health.length ? 'One bar a minute. Amber means it crossed your alert level (' + settings.dropsPerMinute + ' a minute).'
-				: 'Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (' + settings.dropsPerMinute + ' a minute).'), chart),
-		state.canControl && S().streamActive ? holdButton('Hold to end the stream', 2000, () => act('stream.stop'))
-			: h('div.small', state.canControl ? '' : 'Another device controls the recording and the stream.')];
+		h('section.section', h('div.row', h('h2.card-title.grow', 'Dropped frames, last 30 minutes'),
+			infoButton('About the chart', 'One bar a minute while OBS streams. A bar turns amber when it crosses your alert level, ' + settings.dropsPerMinute + ' a minute.')), chart),
+		/* at the very bottom, away from everything else, so it isn't pressed by mistake */
+		state.canControl && S().streamActive ? h('div.end-zone', holdButton('Hold to end the stream', 2000, () => act('stream.stop')))
+			: state.canControl ? null : h('div.small', 'Another device controls the recording and the stream.')];
 	} else if (view.streamTab === 'Computer') {
 		body = [strip(
 			stat('Processor', () => Math.round(S().cpu) + '%', () => (S().cpu >= 90 ? 'rec' : S().cpu >= 75 ? 'amber' : null)),
@@ -2564,7 +2653,7 @@ function streamPage() {
 			stat('Encoder lag', () => S().encodeLag + ' frames', () => (S().encodeLag ? 'amber' : null)),
 			stat('Disk left for recording', () => { const hh = diskHoursLeft(S()); return hh === null ? '–' : hh.toFixed(1) + ' h'; }, () => { const hh = diskHoursLeft(S()); return hh !== null && hh < settings.diskHours ? 'amber' : null; }),
 			stat('Scene', () => S().scene || '–')),
-		h('div.small', "Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.")];
+		h('div.row', infoButton('About lag', "Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", 'About render and encoder lag'))];
 	} else {
 		const match = state.plugin && state.plugin === VERSION;
 		body = [strip(
@@ -2573,7 +2662,7 @@ function streamPage() {
 			stat('Audio dropouts', () => audio.dropoutsLastMinute() + ' a minute', () => (audio.dropoutsLastMinute() ? 'amber' : null)),
 			stat('PC address', () => location.hostname),
 			stat('Plugin and page', () => (state.plugin || '–') + (match ? ' · match' : state.plugin ? ' · page ' + VERSION : ''), () => (match ? null : 'amber'))),
-		h('div.small', "This is the link between this computer and the OBS PC, not the stream's internet connection.")];
+		h('div.row', infoButton('About these figures', "This is the link between this computer and the OBS PC, not the stream's internet connection.", 'About the network'))];
 	}
 	return [h('h1.title', 'Stream and PC'),
 		h('div.tabs', { role: 'tablist' }, tabs.map((t) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.streamTab === t), onclick: () => { view.streamTab = t; render(); } }, t))),
@@ -2593,7 +2682,8 @@ function drawHealth(canvas) {
 	g.fillRect(0, hgt - 1, w, 1);
 	bars.forEach((d, i) => {
 		const x = (n - bars.length + i) * (bw + gap), bh = Math.max(4, (hgt * d) / top);
-		g.fillStyle = tokenColour(d >= settings.dropsPerMinute ? '--amber-ink' : d > 0 ? '--ok-ink' : '--chart-empty');
+		/* grey while fine; only a minute over the alert level takes colour */
+		g.fillStyle = tokenColour(d >= settings.dropsPerMinute ? '--amber-ink' : d > 0 ? '--text-2' : '--chart-empty');
 		g.fillRect(x, hgt - bh, bw, bh);
 	});
 	canvas.setAttribute('aria-label', bars.length ? 'Dropped frames per minute, most recent ' + bars[bars.length - 1] + ', highest ' + Math.max(...bars) : 'No stream data yet');
@@ -2641,29 +2731,29 @@ const mb = (n) => (n >= 10 * 1048576 ? Math.round(n / 1048576) + ' MB' : (n / 10
 /** "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
 const shortName = (c) => (c.number ? 'Clip ' + c.number + (c.note ? ' – ' + c.note : '') : c.note || 'Clip');
 
+/** "Clip 2", or "Clip" for a clip from before numbers. */
+const clipNumber = (c) => (c.number ? 'Clip ' + c.number : 'Clip');
+
 /**
- * One clip, as in the app: the PC and the recording small, the clip and its length in bold, then
- * its time and state in words. Under an OBS recording (inside): just the clip, length and time.
- * The round button plays; the rest of the row opens the clip.
+ * One clip in two lines: its note as the title (or its number when it has none), then its number,
+ * time and tags, with the length on the right. The PC and the OBS recording it belongs to are in the
+ * clip's sheet; a state shows here only when it is an exception ([st]: OBS still recording it, or no
+ * OBS recording has it). The round button plays; the rest of the row opens the clip.
  */
 function clipRow(r, c, file, playingKey, inside, st) {
 	const key = clipKey(r, c), playing = playingKey === key;
 	const open = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
-	const pc = c.pc || r.savedOnPc || state.pc || 'OBS PC';
-	const rec = c.name || (file ? fileBase(file) : '') || 'Not in an OBS recording';
 	const len = clipLength(c.endMs - c.startMs);
-	const extra = c.recovered ? ' · saved after the page closed' : '';
-	const tagLine = (c.tags || []).map((t) => '#' + t).join('  ');
-	const lines = inside
-		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra)]
-		: [h('span.line-small', pc + ' · ' + rec), h('span.line-main', shortName(c) + ' · ' + len),
-			h('span.line-small', { style: { color: st ? st[1] : '' } }, clockAt(r, c.startMs) + (st ? ' · ' + st[0] : '') + extra),
-			tagLine ? h('span.line-small.tags', tagLine) : null];
+	const tags = (c.tags || []).map((t) => '#' + t).join(' ');
+	const second = [c.note ? clipNumber(c) : null, clockAt(r, c.startMs), tags || null].filter(Boolean).join(' · ');
+	const exception = st ? st[0] : c.recovered ? 'saved after the page closed' : '';
 	return h('div.clip-row' + (playing ? '.playing' : '') + (inside ? '.inside' : ''),
 		h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
-		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) + (c.fav ? ', starred' : '') }, lines),
+		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) + ', ' + len + (c.fav ? ', starred' : '') },
+			h('span.line-main', c.note || clipNumber(c)),
+			h('span.line-small', second, exception ? h('span', { style: { color: st ? st[1] : '' } }, ' · ' + exception) : null)),
 		c.fav ? h('span.row-star', { role: 'img', 'aria-label': 'Starred' }, icon('starOn', 18)) : null,
-		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
+		h('span.row-len', { 'aria-hidden': 'true' }, len));
 }
 
 /** Where an OBS recording is, in words. It stays on the PC: this browser keeps its clip list, not its sound. */
@@ -2673,26 +2763,24 @@ function obsState(o) {
 }
 
 /**
- * One OBS recording, laid out like a clip: the PC, its name, then its time and length. A tap on the
+ * One OBS recording: when it was as the title ("Yesterday · 19:02"), then its file name, smaller,
+ * with its length on the right. A film icon, so it can't be taken for a radio button. A tap on the
  * row opens it; the clips button shows its clips underneath.
  */
 function obsRow_(o, clipCount, showing) {
-	const v = obsState(o);
-	const pc = state.pc || 'OBS PC';
 	const d = new Date(o.startedAt), time = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); // 24-hour, as in the app
 	const open = () => { view.sheet = { obs: o.file }; render(); };
-	const btn = v.action === 'none' ? h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'))
-		: h('span.obs-mark', { 'aria-hidden': 'true' }, icon('rec', 20));
+	const btn = o.live ? h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'))
+		: h('span.obs-mark', { 'aria-hidden': 'true' }, icon('film', 20));
 	return h('div.clip-row',
 		btn,
 		h('div.obs-text',
-			h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + fileBase(o.file) },
-				h('span.line-small', pc),
-				h('span.line-main', fileBase(o.file)),
-				h('span.line-small', { style: { color: `var(--${v.ink}-ink)` } }, v.line + ' · ' + time + ' · ' + durationText(o.durationMs) + (o.live ? ' so far' : ''))),
+			h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open the OBS recording of ' + dayLabel(o.startedAt) + ' at ' + time + ', ' + fileBase(o.file) },
+				h('span.line-main', dayLabel(o.startedAt) + ' · ' + time),
+				h('span.line-small', o.live ? h('span', { style: { color: 'var(--rec-ink)' } }, 'Recording now · ') : null, fileBase(o.file))),
 			clipCount ? h('button.clips-chip', { type: 'button', 'aria-expanded': String(showing), onclick: () => { if (showing) view.openClips.delete(o.file); else view.openClips.add(o.file); render(); } },
 				h('span', clipsText(clipCount) + (showing ? ' ▴' : ' ▾'))) : null),
-		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
+		h('span.row-len', { 'aria-hidden': 'true' }, durationText(o.durationMs)));
 }
 
 /** Takes an OBS recording off this browser's list (Undo puts it back); its AAC here goes too. */
@@ -2750,8 +2838,8 @@ function recordingsPage() {
 		for (const [day, list] of byDay(clips, (x) => x[1].createdAt || x[0].startedAt)) {
 			out.push(h('div.group-label', day));
 			out.push(h('section.rec-card', list.map(([r, c, file]) => {
-				// colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
-				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'var(--rec-ink)'] : file ? ['In the OBS recording', 'var(--muted)'] : ['Not in an OBS recording', 'var(--amber-ink)'];
+				// only the exceptions are said: red while OBS still records it, amber when no OBS recording has it
+				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'var(--rec-ink)'] : file ? null : ['not in an OBS recording', 'var(--amber-ink)'];
 				return clipRow(r, c, file, playingKey, false, st);
 			})));
 		}
@@ -2767,16 +2855,14 @@ function recordingsPage() {
 	} else {
 		if (!obs.length) out.push(h('section.section', h('div.card-title', 'No OBS recordings'), h('div.small', 'Recordings OBS makes while this browser is connected show up here. They stay on the PC. Open one to export its clip list for your editor.')));
 		view.openClips = view.openClips || new Set();
-		for (const [day, list] of byDay(obs, (o) => o.startedAt)) {
-			out.push(h('div.group-label', day));
-			out.push(h('section.rec-card', list.flatMap((o) => {
-				const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
-				const showing = view.openClips.has(o.file);
-				const rows = [obsRow_(o, its.length, showing)];
-				if (showing) for (const [r, c] of its) rows.push(clipRow(r, c, o.file, playingKey, true, null));
-				return rows;
-			})));
-		}
+		/* each row's title says its day, so the list needs no day headings */
+		if (obs.length) out.push(h('section.rec-card', obs.flatMap((o) => {
+			const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
+			const showing = view.openClips.has(o.file);
+			const rows = [obsRow_(o, its.length, showing)];
+			if (showing) for (const [r, c] of its) rows.push(clipRow(r, c, o.file, playingKey, true, null));
+			return rows;
+		})));
 	}
 
 	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
@@ -3170,6 +3256,7 @@ function editorPage() {
 			if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
 			feedback.detent(); paint();
 		} }, 'Here');
+		/* one row per end: its name and time, with the nudges right beside them */
 		const el = h('div.end-card',
 			h('div.end-head', h('span.small', label), time),
 			h('div.end-pills',
@@ -3179,7 +3266,9 @@ function editorPage() {
 		return { el, time, here };
 	};
 	const cs = card('start', 'Start'), ce = card('end', 'End');
-	const reset = h('button.bar-action', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; [t.from, t.to] = Trim.window(c.startMs, c.endMs, dur); render(); } }, icon('restore', 22), h('span', 'Reset'));
+	/* in the top bar, beside Save; Share and Export are on the clip's sheet, for the saved clip */
+	const reset = h('button.editor-icon', { type: 'button', 'aria-label': 'Undo all changes', title: 'Undo all changes', onclick: () => { t.start = c.startMs; t.end = c.endMs; [t.from, t.to] = Trim.window(c.startMs, c.endMs, dur); render(); } }, icon('restore', 22));
+	top.insertBefore(reset, save);
 	const paint = () => {
 		const ch = changed();
 		lenT.textContent = clipLength(t.end - t.start);
@@ -3306,16 +3395,8 @@ function editorPage() {
 			/* a few seconds before the end, to hear how it ends */
 			round('last', 'Go to the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { [t.from, t.to] = Trim.window(t.start, t.end, dur); render(); } })));
 
-	/* the edit as it is on screen: undo it, or send it away before (or without) saving */
-	const edited = () => Object.assign({}, c, { startMs: t.start, endMs: t.end });
-	const bottom = h('div.editor-bar',
-		reset,
-		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); shareClipAudio(r, edited()); } }, icon('share', 22), h('span', 'Share this edit')),
-		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); downloadClipAudio(r, edited()); } }, icon('down', 22), h('span', 'Export this edit')));
-
 	dlg.append(h('div.editor-col', top,
-		h('div.editor-body', lengthRow, sound, transport, h('div.end-cards', cs.el, ce.el)),
-		bottom));
+		h('div.editor-body', lengthRow, sound, transport, h('div.end-cards', cs.el, ce.el))));
 
 	let ask = null;
 	if (t.ask) {
@@ -3342,7 +3423,7 @@ function editorPage() {
 function overlays() {
 	const key = nowPlaying();
 	if (!key) view.fullPlayer = false;
-	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null];
+	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, infoDialog()];
 }
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
@@ -3357,9 +3438,9 @@ function recordingSheet() {
 		if (!c) { view.sheet = null; return null; }
 		const mode = view.sheetMode || 'clip';
 		title = mode === 'note' ? 'Note and tags' : clipName(c, r);
-		sub = clipMeta(c, r) + ' · ' + recordingTitle(r);
+		sub = clipMeta(c, r) + ' · ' + (c.pc || r.savedOnPc || state.pc || 'OBS PC') + ' · ' + (c.name || recordingTitle(r));
 		/* the secondary actions are one neutral set; Play above is the one coloured action */
-		const tile = (label, ic, t, onclick) => h('button.sheet-tile', { type: 'button', onclick }, icon(ic, 22), label);
+		const tile = (label, ic, onclick) => h('button.icon-action', { type: 'button', onclick }, icon(ic, 22), h('span', label));
 		if (mode === 'note') {
 			const input = h('input', { type: 'text', value: c.note || '', maxlength: 140, 'aria-label': 'Note for this clip', placeholder: 'What happens in this clip?' });
 			/* tags are chosen here and kept when it's saved; the built-in few, any used before, and new ones typed */
@@ -3389,12 +3470,11 @@ function recordingSheet() {
 					h('button.star-btn' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': c.fav ? 'Starred. Remove the star' : 'Star this clip',
 						onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
 				(c.note || (c.tags && c.tags.length)) ? h('div.clip-about', c.note ? h('div', c.note) : null, (c.tags && c.tags.length) ? h('div.small.tags', c.tags.map((t) => '#' + t).join('  ')) : null) : null,
-				h('div.sheet-tiles.two',
-					tile('Edit', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Note and tags', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
-					tile('Share', 'share', 'purple', () => shareClipAudio(r, c)),
-					tile('Export file', 'down', 'blue', () => downloadClipAudio(r, c))),
-				h('div.small', { style: { textAlign: 'center' } }, 'Share and Export use the clip as it is now. Export saves a file in your downloads.'),
+				h('div.icon-actions',
+					tile('Edit', 'cut', () => openEditor(r, c)),
+					tile('Note', 'edit', () => { view.sheetMode = 'note'; render(); }),
+					tile('Share', 'share', () => shareClipAudio(r, c)),
+					tile('Export', 'down', () => downloadClipAudio(r, c))),
 				h('button.btn.danger', { type: 'button', onclick: () => {
 					if (player.key === key) player.stop();
 					r.clips = r.clips.filter((x) => x.id !== c.id);
@@ -3409,24 +3489,26 @@ function recordingSheet() {
 		const v = obsClips(o.file);
 		title = o.file;
 		sub = recordingTitle(o) + ' · ' + durationText(o.durationMs) + ' · ' + clipsText(v.clips.length);
-		const exportRow = (f) => h('div.export-row',
-			h('button.export-main', { type: 'button', onclick: () => {
-				settings.exportFormat = f.id; saveSettings();
-				download(fileBase(o.file) + '.' + Exporter.ext(f.id), new Blob([Exporter.export(v, f.id)], { type: 'text/plain' }));
-				close();
-			} },
-				h('span.format-badge', f.badge),
-				h('span.grow', h('div', f.label), h('div.small', f.hint))),
-			h('button.copy', { type: 'button', 'aria-label': 'Copy the ' + f.label + ' list', onclick: async () => {
-				try { await navigator.clipboard.writeText(Exporter.export(v, f.id)); toast('Copied'); } catch { toast("This browser didn't allow copying."); }
-			} }, 'Copy'));
 		const st = obsState(o);
 		sub += ' · ' + st.line;
+		const fmt = Exporter.formats.find((f) => f.id === settings.exportFormat) || Exporter.formats[0];
+		const picker = h('select.choice.format-pick', { 'aria-label': 'Format', onchange: (e) => { settings.exportFormat = Exporter.formats[e.target.selectedIndex].id; saveSettings(); } },
+			Exporter.formats.map((f) => h('option', { selected: f.id === fmt.id }, f.label)));
+		const chosen = () => Exporter.formats.find((f) => f.id === settings.exportFormat) || Exporter.formats[0];
 		body = [
-			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times. Choose a format to download it, or Copy to paste it.') : h('div.small', 'No clips in this recording.'),
-			v.clips.length ? h('div.export-list', Exporter.formats.map(exportRow)) : null,
-			o.live ? null : h('button.btn.danger', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list'),
-			h('div.small', { style: { textAlign: 'center' } }, 'The recording itself stays on the PC.')];
+			v.clips.length ? [
+				h('label.setting.format-row', h('span.grow', 'Format'), picker),
+				h('div.row',
+					h('button.btn.primary.big.grow', { type: 'button', onclick: () => {
+						const f = chosen();
+						download(fileBase(o.file) + '.' + Exporter.ext(f.id), new Blob([Exporter.export(v, f.id)], { type: 'text/plain' }));
+						close();
+					} }, icon('down', 18), 'Export clip list'),
+					h('button.btn.outline.big', { type: 'button', 'aria-label': 'Copy the clip list', onclick: async () => {
+						try { await navigator.clipboard.writeText(Exporter.export(v, chosen().id)); toast('Copied'); } catch { toast("This browser didn't allow copying."); }
+					} }, 'Copy'))]
+				: h('div.small', 'No clips in this recording.'),
+			o.live ? null : h('button.btn.danger', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from this list')];
 	}
 	dlg.append(h('div.sheet-body',
 		h('div', h('h2.card-title#sheet-title', title), h('div.small', sub)),
@@ -3438,51 +3520,70 @@ function recordingSheet() {
 }
 
 /* ---------- settings ---------- */
-function settingsPage() {
-	/* in the order you meet them: connect, listen, clip and play back, keep, run the show, be told, the device itself */
-	const groups = [
-		['Connection', 'ok', [
+/*
+ * Settings is a short list of groups; each opens a screen of its own with a back button. The live
+ * picture and what this browser has saved live here, off Monitor.
+ */
+function settingsGroups() {
+	return [
+		{ id: 'connection', title: 'Connection', icon: 'pc', summary: () => state.pc || location.host, rows: [
 			['info', 'pc', 'OBS PC', () => state.pc + ' · ' + location.host],
 			['text', 'name', 'This browser in OBS', 'deviceName'],
-		]],
-		['Listening', 'teal', [
+		] },
+		{ id: 'listening', title: 'Listening and picture', icon: 'head', summary: () => (settings.autoListen ? 'Listens when connected' : 'Listen by hand') + (state.video ? ' · picture on' : ''), rows: [
 			['switch', 'head', 'Start listening when connected', 'autoListen'],
-		]],
-		['Clips and playback', 'rec', [
-			['range', 'mute', 'Lower the mix while playing', 'duckPct', 'A clip plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.'],
+		], extra: () => pictureSection() },
+		{ id: 'clips', title: 'Clips and playback', icon: 'cut', summary: () => 'Export as ' + ((Exporter.formats.find((f) => f.id === settings.exportFormat) || Exporter.formats[0]).label), rows: [
+			['choice', 'mute', 'Lower the mix while a clip plays', 'duckPct', [[80, '80%'], [90, '90%'], [100, '100% (silent)']]],
 			['switch', 'bookmark', 'Chapter markers in the OBS recording', 'chapters'],
 			['choice', 'export', 'Export as', 'exportFormat', Exporter.formats.map((f) => [f.id, f.label])],
 			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
-		]],
-		['Storage in this browser', 'purple', [
-			['choice', 'calendar', 'Keep session audio for', 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
-			['info', 'disk', 'Sound saved here', () => deviceSpace.line()],
-			['action', 'upload', 'Back up clips and notes', 'Save a file', () => backupAll()],
-			['action', 'down', 'Restore from a backup', 'Choose a file', () => restoreBackup()],
-		]],
-		['Recording and stream', 'amber', [
+		] },
+		{ id: 'alerts', title: 'Recording and alerts', icon: 'alert', summary: () => 'Hold Stop ' + holdWords(), rows: [
 			['choice', 'timer', 'Hold to stop recording', 'holdMs', [[500, '0.5 s'], [1000, '1 s'], [2000, '2 s']]],
-		]],
-		['Alerts', 'orange', [
 			['choice', 'mute', 'Mix goes silent for', 'silenceSeconds', [[0, 'Off'], [10, '10 s'], [20, '20 s'], [30, '30 s']]],
 			['switch', 'peak', 'Mix clips (peaks at 0 dB)', 'alertClipping'],
 			['switch', 'stop', 'Someone else stops the recording', 'alertRecStop'],
 			['choice', 'disk', 'Disk space below', 'diskHours', [[1, '1 h'], [2, '2 h'], [4, '4 h']]],
 			['choice', 'chart', 'Dropped frames over', 'dropsPerMinute', [[50, '50 a minute'], [100, '100 a minute'], [500, '500 a minute']]],
-		]],
-		['This device', 'blue', [
+		] },
+		{ id: 'device', title: 'This device', icon: 'device', summary: () => deviceSpace.line(), rows: [
+			['choice', 'calendar', 'Keep session audio for', 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
+			['action', 'upload', 'Back up clips and notes', 'Save a file', () => backupAll()],
+			['action', 'down', 'Restore from a backup', 'Choose a file', () => restoreBackup()],
 			['choice', 'tap', 'Touch sound', 'touchSound', [[0, 'Off'], [25, '25%'], [50, '50%'], [75, '75%'], [100, '100%']]],
 			/* iPhones don't let a page vibrate, so the choice isn't offered there */
 			...(navigator.vibrate ? [['choice', 'vibrate', 'Vibration (phones only)', 'haptics', [[0, 'Off'], [1, 'Light'], [2, 'Medium'], [3, 'Strong']]]] : []),
 			...(navigator.wakeLock ? [['switch', 'device', 'Keep the screen on while connected', 'keepScreenOn']] : []),
-		]],
-		['Troubleshooting', 'orange', [
+		], first: () => deviceBox() },
+		{ id: 'help', title: 'Help and about', icon: 'info', summary: () => 'Page ' + VERSION + (state.plugin ? ' · plugin ' + state.plugin : ''), rows: [
+			['action', 'info', 'How OBS Director works', 'Open', () => { view.help = true; render(); }],
+			['action', 'check', 'Show the tips on Monitor again', settings.tipsSeen ? 'Show' : 'Showing', () => { settings.tipsSeen = false; saveSettings(); toast('The tips are back on Monitor'); render(); }],
 			['info', 'log', 'Page log', () => applog.items.length + ' lines · ' + applog.kb() + ' KB'],
 			['action', 'share', 'Share the log', 'Send it', () => shareLog()],
 			['action', 'trash', 'Clear the log', 'Clear', () => { applog.clear(); toast('Log cleared'); render(); }],
-		]],
+		], extra: () => aboutSection() },
 	];
-	const item = ([kind, ic, label, key, options], t, first) => {
+}
+
+/** Leaves the settings screen that shows the live picture: the picture stops with it. */
+function leaveSettingsGroup() {
+	view.settingsGroup = null;
+	if (state.video) video.stop(); else render();
+}
+
+function settingsPage() {
+	const groups = settingsGroups();
+	const open = groups.find((g) => g.id === view.settingsGroup);
+	if (!open) {
+		return [h('h1.title', 'Settings'),
+			h('div.list', groups.map((g) => h('button.setting.group-row', { type: 'button', onclick: () => { view.settingsGroup = g.id; render(); } },
+				h('span.tint-tile', icon(g.icon, 20)),
+				h('span.grow', h('span.group-title', g.title), bind(h('span.small.group-sum'), g.summary)),
+				h('span.chev', { 'aria-hidden': 'true' }, icon('chev', 20))))),
+			view.help ? helpDialog() : null];
+	}
+	const item = ([kind, ic, label, key, options], first) => {
 		const tile = h('span.tint-tile', icon(ic, 18));
 		const base = { style: first ? { borderTop: 0 } : null };
 		if (kind === 'switch') {
@@ -3498,13 +3599,6 @@ function settingsPage() {
 		if (kind === 'action') {
 			return h('button.setting', Object.assign({ type: 'button', onclick: options }, base), tile, h('span.grow', label), h('span.value', key));
 		}
-		if (kind === 'range') {
-			const val = h('span.value.info', settings[key] + '%');
-			const r = h('input', { type: 'range', min: 80, max: 100, step: 5, value: settings[key], 'aria-label': label, 'aria-valuetext': settings[key] + ' percent' });
-			r.addEventListener('input', () => { settings[key] = Number(r.value); val.textContent = settings[key] + '%'; r.setAttribute('aria-valuetext', settings[key] + ' percent'); });
-			r.addEventListener('change', saveSettings);
-			return h('div.setting.with-range', base, h('div.row', tile, h('span.grow', label), val), r, h('div.small', options));
-		}
 		if (kind === 'text') {
 			const input = h('input', { type: 'text', value: settings[key], maxlength: 40, 'aria-label': label,
 				onchange: (e) => { settings[key] = e.target.value.trim() || defaultName(); saveSettings(); toast('OBS shows the new name from the next connection.'); render(); } });
@@ -3515,20 +3609,26 @@ function settingsPage() {
 		live.push([v, null, () => { if (v.title !== v.textContent) v.title = v.textContent; }]);
 		return h('div.setting', base, tile, h('span.grow', label), v);
 	};
-	return [h('div', h('h1.title', 'Settings'), h('div.sub', 'Saved in this browser as you change them')),
-		groups.map(([title, t, rows]) => [h('div.group-label', title), h('div.list', rows.map((r, i) => item(r, t, i === 0)))]),
-		h('div.group-label', 'About'),
-		h('section.section', h('div', { style: { fontWeight: 500 } }, 'OBS Director page ' + VERSION + (state.plugin ? ' · plugin ' + state.plugin : '')),
-			h('div.small', 'This page comes from the plugin, so it updates when you update the plugin on the PC. Settings, clips and saved audio stay in this browser; it talks only to the OBS PC.'),
-			h('div.row', h('button.btn.outline', { type: 'button', onclick: () => {
-				if (confirm('Forget this browser? OBS will ask to allow it again, and the clips and saved audio in this browser are removed.')) {
-					try { Object.keys(localStorage).filter((k) => k.startsWith('obsdirector.')).forEach((k) => localStorage.removeItem(k)); } catch { /* fine */ }
-					try { indexedDB.deleteDatabase('obsdirector'); } catch { /* fine */ }
-					location.reload();
-				}
-			} }, 'Forget this browser'), h('button.btn.outline', { type: 'button', onclick: () => location.reload() }, 'Replay the connect step'),
-				h('button.btn.outline', { type: 'button', onclick: () => { view.help = true; render(); } }, 'How OBS Director works'))),
+	return [h('div.sub-head',
+		h('button.round.plain', { type: 'button', 'aria-label': 'Back to Settings', onclick: leaveSettingsGroup }, icon('back', 22)),
+		h('h1.title', open.title)),
+		open.first ? open.first() : null,
+		h('div.list', open.rows.map((r, i) => item(r, i === 0))),
+		open.extra ? open.extra() : null,
 		view.help ? helpDialog() : null];
+}
+
+/** Which page and plugin this is, and the two ways to start again. */
+function aboutSection() {
+	return h('section.section', h('div', { style: { fontWeight: 500 } }, 'OBS Director page ' + VERSION + (state.plugin ? ' · plugin ' + state.plugin : '')),
+		h('div.small', 'Updates with the plugin on the PC. Settings, clips and saved audio stay in this browser.'),
+		h('div.row', h('button.btn.outline', { type: 'button', onclick: () => {
+			if (confirm('Forget this browser? OBS will ask to allow it again, and the clips and saved audio in this browser are removed.')) {
+				try { Object.keys(localStorage).filter((k) => k.startsWith('obsdirector.')).forEach((k) => localStorage.removeItem(k)); } catch { /* fine */ }
+				try { indexedDB.deleteDatabase('obsdirector'); } catch { /* fine */ }
+				location.reload();
+			}
+		} }, 'Forget this browser'), h('button.btn.outline', { type: 'button', onclick: () => location.reload() }, 'Replay the connect step')));
 }
 
 /** A short guide to the whole page, from Settings, About. */
@@ -3567,7 +3667,6 @@ function stageView() {
 		meterBlock(true),
 		h('div.hint', (r ? clipsText(r.clips.length) : 'No clips') + ' so far'),
 		btn,
-		h('div.hint', touchScreen() ? 'The screen stays on and dim. Exit stage mode is at the bottom.' : 'Space starts and ends a clip. Esc leaves stage mode.'),
 		h('button.exit', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Exit stage mode'));
 }
 

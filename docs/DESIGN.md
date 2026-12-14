@@ -10,17 +10,23 @@ When one changes, change it in each place and here.
 
 ## Colour
 
-The app is dark only. It's used in dim rooms beside a stage.
+The app is dark only, on a true-black ground. It's used in dim rooms beside a stage.
+
+**One accent colour.** Blue is for actions (filled buttons, links, a switch that is on, the next step). Red is only for recording: the recording itself, Clip, Stop and Delete. Amber and green are status, shown only when something needs a look; a figure that's fine stays white or grey.
+
+**Fewer boxes.** Screens sit on the ground, with sections split by a thin `rule` line rather than drawn as cards. Cards are kept for things that float: sheets, dialogs, the player bar and the one-time tips.
+
+**Less helper text.** Explanations that used to sit on the screens are in the first-run tips on Monitor (Settings, Help and about, brings them back), behind a small ⓘ, or behind **Help** on the connect screen. A line of text on a screen is there because it changes what you do now.
 
 | Token | Value | Use |
 | --- | --- | --- |
-| ground | `#121214` | Screen background |
-| surface | `#1C1C20` | Cards and sections |
-| surface-2 | `#1E1E22` | Round icon buttons |
-| sunken | `#151518` | Fields, export options |
-| raised / control fill | `#2A2A30` | Secondary fills, the other side's chat bubbles |
-| control / line-strong | `#3A3A40` | Strong lines, a switch that is off |
-| rule | `#26262B` | Dividers |
+| ground | `#000000` | Screen background (true black) |
+| surface | `#111113` | Sheets, dialogs, the message bar |
+| surface-2 | `#18181B` | Tab strips, round icon buttons |
+| sunken | `#0C0C0E` | Fields, a recording's clips |
+| raised / control fill | `#222226` | Secondary fills, round buttons, the selected tab |
+| control / line-strong | `#333338` | Strong lines, a switch that is off |
+| rule | `#1F1F23` | Dividers between sections and rows |
 | text | `#FFFFFF` | Primary text |
 | text-2 | `#C9CBD0` | Secondary text |
 | muted | `#A6A8AE` | Captions; at least 4.5:1 on every surface |
@@ -36,7 +42,7 @@ The app is dark only. It's used in dim rooms beside a stage.
 | Tint | bg | ink | Means |
 | --- | --- | --- | --- |
 | rec | `#3A1B22` | `#FF8A9C` | Recording, clips, live, severe alerts |
-| ok | `#183327` | `#6EDDA8` | Good status, connection, the desk's name |
+| ok | `#183327` | `#6EDDA8` | Good status, connection, clean sound from OBS |
 | blue | `#172A40` | `#7FB0EC` | Play, info, bitrate |
 | teal | `#14303A` | `#5FD4E8` | Listening, adjust |
 | amber | `#33291A` | `#F2C46B` | Warnings, notes, controls, alerts |
@@ -47,9 +53,9 @@ The app is dark only. It's used in dim rooms beside a stage.
 
 | Token | Value |
 | --- | --- |
-| Your own bubbles | `#005C4B`, with their time and ticks in `#A5D6C9` |
-| Other people's bubbles | `#2A2A30` |
-| Sender names | Each sender keeps one colour from the tint inks |
+| Your own bubbles | `#173A63` (the app's blue), with their time and ticks in `#A9C6EA` |
+| Other people's bubbles | `#1C1C20` |
+| Sender names | The desk in blue ink; other senders keep one colour each from the tint inks |
 
 **Meters** use OBS's own colours:
 
@@ -63,7 +69,7 @@ The app is dark only. It's used in dim rooms beside a stage.
 - **Fall:** 23.53 dB a second.
 - **Peak hold:** 20 s.
 
-**Stage mode** is black (`#000000`), with dimmed versions of the colours above. Time `#E2E3E6`, text `#D4D5D8`, clip `#5A1E28`.
+**Stage mode** is black (`#000000`), with dimmed versions of the colours above. Time `#E2E3E6`, text `#D4D5D8`, clip `#5A1E28`. The idle Clip button has a 3 dp outline in `#A33A4D`, so it's plain to see in a dark room; the meter is 10 dp tall in brighter dimmed colours (`#3E9E4C`, `#B0AD3A`, `#B03A4A` on `#1C1C1C`; 90% opacity in the browser). No sentence under it.
 
 ## Type
 
@@ -80,7 +86,7 @@ The app is dark only. It's used in dim rooms beside a stage.
 | Meter numbers, chat times | 11 sp |
 
 That is the whole scale, in the app and the browser version (px there); only the timecode and Stage mode go larger. Section labels (the day over clips, the groups in Settings) are 14, grey and in sentence case, never in capitals or spaced out.
-| Timecode | 46 sp on Monitor, 72 sp in Stage mode |
+| Timecode | 48 sp on Monitor (40–56 px in the browser), 72 sp in Stage mode |
 
 ## Size and shape
 
@@ -88,8 +94,9 @@ That is the whole scale, in the app and the browser version (px there); only the
 - **Navigation:** Material 3's own navigation bar along the bottom on phones, and its navigation rail down the side when the window is 600 dp wide or more. The selected item gets a neutral pill (`raised`), not a colour. Content keeps a 640 dp reading width. The browser version keeps its tabs at the bottom on a phone and a sidebar on a computer.
 - **Controls:** Material 3's own switch, filled and outlined buttons, in the app's colours. Each one plays the touch sound and tick through `rememberTapSource()`, since Material's components draw their own ripple.
 - **Colour is for status, data and the one main action, never for chrome.** Navigation, section labels, row icons, setting values, tabs and secondary buttons are grey or white: row icons are plain grey (no tinted square), the selected tab sits on the neutral `raised` fill, and the clip and player sheets' Edit, Note and tags, Share and Export are one neutral set under the blue Play (Stop and Delete stay red).
-- **Figures that judge their value** (congestion, dropped frames, disk left, the network, processor) sit in one neutral strip, divided by a hairline of the ground, and only a value that needs a look (amber) or action (red) takes colour, on the figure alone; a fine value stays white. The Monitor chips work the same: grey while fine, amber when not, red only for the live stream. Without a connection the Monitor chips go grey and the recording row says **Offline** with what it last saw.
-- **Hold to act:** Stop (a 72 dp red button on Monitor; there is no Pause, only Resume when OBS was paused at the PC) and ending the stream act on a hold. A tap says how long to hold in a snackbar, the hold rule has its own line under the file name, and after a stop the row shows **Stopping…**, then the length and the file name.
+- **Figures that judge their value** (congestion, dropped frames, disk left, the network, processor) sit on the ground split by `rule` lines, and only a value that needs a look (amber) or action (red) takes colour, on the figure alone; a fine value stays white. **Live for** is white. **Dropped frames** turn amber from 1% of all frames, or when the last minute crossed the alert level in Settings, not at the first one. On Monitor the same figures are one plain row of numbers under the recording ("● Live 1:02:14 · 0.1% dropped · Disk 6 h · CPU 18%"): white while fine, amber only when not, and the whole row opens Stream and PC. Without a connection the row goes grey and the recording row says **Offline** with what it last saw.
+- **ⓘ buttons** stand in for explaining paragraphs (the dropped-frames chart, render and encoder lag, what Network measures). The chart's bars are grey, amber over the alert level; an empty chart is just its flat line.
+- **Hold to act:** Stop (a 72 dp red button on Monitor; there is no Pause, only Resume when OBS was paused at the PC) and ending the stream act on a hold. A tap says how long to hold in a snackbar, and the tips say it once; after a stop the row shows **Stopping…**, then the length and the file name. **Hold to end the stream** sits at the bottom of Stream and PC, well away from the tabs.
 - **Unread badge on Desk:** green with the count; amber when an alert is unread, red for a severe one. The same in the app and the browser version. Connection notes don't count.
 - **Confirmations:** a snackbar at the bottom, above the tabs (Android's own in the app; `role="status"` in the browser version, which now also sits at the bottom). Errors say what went wrong and what to do, never a code.
 - **Smallest text:** 11 px (sp), including the meter's numbers.
@@ -101,32 +108,33 @@ That is the whole scale, in the app and the browser version (px there); only the
 
 | Element | Radius |
 | --- | --- |
-| Cards | 18–20 dp |
+| Cards (sheets, tips) | 16–20 dp |
 | Buttons, the message box and the chat send button | Fully round |
 | Tiles | 10–14 dp |
 | Chat bubbles | 14 dp, with 4 dp on the corner nearest the sender |
 
-- **Spacing:** 16 dp page margins, 12 dp between cards, 8–10 dp inside groups.
+- **Spacing:** 16 dp page margins; sections 18 dp above and below their rule; 8–10 dp inside groups.
 - **Fixed slots:** controls that come and go (the status line under the Clip button, chips, captions) have a fixed place and height, so nothing else moves.
 
 ## Recordings
 
-Two tabs, the same in the app and the browser version: **Clips** (made on the phone or browser) and **OBS** (recordings kept on the PC), each with its count in a small badge. A tap on any row opens it; only its round button plays (or saves), so nothing lowers the live mix by accident. Every row ends with ›, and says its state in words; colour only backs the words up. Red is kept for recording now, Stop and Delete.
+Two tabs, the same in the app and the browser version: **Clips** (made on the phone or browser) and **OBS** (recordings kept on the PC), each with its count in a small badge. A tap on any row opens it; only its round button plays (or saves), so nothing lowers the live mix by accident. Rows sit on the ground with `rule` lines between them, and end with their length, not a ›. A row says its state in words only when it's an exception; colour only backs the words up. Red is kept for recording now, Stop and Delete.
 
-- **A clip row:** its Play button (48, round), then three one-line lines: "PC · recording name" (12, muted), "Clip 4 – Prayer · 7:49" (14, medium), and "start time · state", coloured only for the exceptions: "OBS recording now" (rec), "Not in an OBS recording" (amber); the normal "In the OBS recording" stays muted. Times are 24-hour everywhere. Clips are under a day heading, newest first. The row turns blue while it plays.
-- **An OBS recording row:** its round button (play once its sound is here, ⬇ save, a progress ring with × while saving, ↻ try again, or a red dot while OBS records it), then "PC" (12, muted), the recording's name (14, medium), and "state · time · length" with the state first ("On this phone", "On the PC", "Saving 42%", "Recording now"), so a narrow screen cuts the time, not the state. A recording with clips has a grey "N clips" button (48 tall, 32 pill) that shows them underneath on the sunken fill, each as "Clip 4 – Prayer" over "length · time". Rows are under a day heading. **Auto-save to this phone** (or browser) is one compact switch row at the top.
-- **A recording's sheet:** its name, "when · length · clips", and its state (with the AAC's size once it's here); Play or Save to this phone (the one blue button); Share or Download the sound; the clip lists for the editor (folded away in the app); **Remove from list** (Undo; asks first when its sound is saved here, as that goes too; the recording stays on the PC).
-- **Monitor:** a compact OBS recording row (pill, 22 sp time, file or next name, a 72 dp red hold-to-Stop, Resume only when OBS was paused at the PC; Start is a red dot on white). The first time you monitor, a blue tip explains Back twice (stop monitoring, then disconnect, then exit), until "Got it". Clipping sits in the Monitoring card under the listening controls, after a rule: the Clip button (its hint is the next clip's name), the status line, and the two latest clips with Play.
-- **One sheet** for a clip: Play (the one blue button), then in the app the sound box when there is something to say (dropouts, where the sound comes from; **Repair** and **Sync it** as outline buttons, only when they can act; nothing for a clean clip with no OBS recording), then three tiles (Edit in teal, Note in amber, Share or Download in purple), then Delete clip. Edit opens the clip editor over the sheet; closing it comes back to the sheet.
+- **A clip row:** its Play button (48, round), then two lines: the note as the title (15, medium), or "Clip 4" when it has none; under it "Clip 4 · 19:02:11 #prayer" (12, muted), with an exception after it in colour: "OBS recording now" (rec), "not in an OBS recording" (amber), "Clean sound from OBS" (green). The length is on the right (mono 14). The PC and the OBS recording's name are on the clip's sheet. Times are 24-hour everywhere. Clips are under a day heading, newest first. The row turns blue while it plays.
+- **An OBS recording row:** its round button in the app (play once its sound is here, ⬇ save, a progress ring with × while saving, ↻ try again, or a red dot while OBS records it; a film icon in the browser, where the row itself opens), then "Yesterday · 19:02" as the title (15, medium), the file name small under it (12, muted), and where its sound is ("On this phone", "On the PC", "Saving 42%"; red for "Recording now", amber when it didn't save). The length is on the right. A recording with clips has a grey "N clips" button (48 tall, 32 pill) that shows them underneath on the sunken fill. One list, newest first, with no day headings: the day is in each title. **Auto-save to this phone** (or browser) is one compact switch row at the top.
+- **A recording's sheet:** "Yesterday · 19:02", the file name small, "length · clips", and its state (with the AAC's size once it's here); Play or Save to this phone (the one blue button); Share or Download the sound; then the clip list for the editor: a **Clip list format** picker (DaVinci Resolve, Spreadsheet or Plain list; Export as in Settings is the default) and one **Export clip list** button, with Share (Copy in the browser) beside it; **Remove from this list** (Undo; asks first when its sound is saved here, as that goes too; the recording stays on the PC).
+- **Monitor:** the OBS recording (its state pill above a 48 sp timecode, the file or next name, a 72 dp red hold-to-Stop, Resume only when OBS was paused at the PC; Start is a red dot on white), then the one row of figures, then listening (the meter, volume, and a line only when the phone's volume is low, the mix is boosted or the Wi-Fi isn't good), then the two latest clips with Play. **Start clip is pinned at the bottom** of Monitor, above the tabs, with its status line above it ("Recording Clip 3 from 19:02:11 · Cancel", "Clip saved · Add note"), so the main action of a show never scrolls away and never moves. The live picture and this phone's storage are in Settings. Until "Got it", a **Tips** card at the top says what the screens used to: hold Stop, what Start clip records, Back twice, and where clips are.
+- **One sheet** for a clip: its name and "length · time · day", then the PC and OBS recording small; Play (the one blue button), then in the app the sound box when there is something to say (dropouts, where the sound comes from; **Repair** and **Sync it** as outline buttons, only when they can act; nothing for a clean clip with no OBS recording), then **one row of icon buttons**: Edit, Note, Share, Export (a 44 round neutral icon over its word), then Delete clip. Edit opens the clip editor over the sheet; closing it comes back to the sheet.
 - **The clip editor** is a page of its own, over everything, so the sound gets the room, the same in the app and the browser version. Its rules are in [android/app/src/main/java/dev/sharptalons/obsdirector/audio/Trim.kt](../android/app/src/main/java/dev/sharptalons/obsdirector/audio/Trim.kt), and `Trim` in the browser.
   - **Opening it** stops whatever was playing and turns listening off until it's switched on again.
-  - **Top bar:** × Close, "Edit clip" over the clip's name, and **Save** (blue, 44 high, lit only once something changed). Back or × with changes asks "Discard your changes?" with Discard (red) and Keep editing.
+  - **Top bar:** × Close, "Edit clip" over the clip's name, ↺ **Undo all changes** (an icon, lit once something changed), and **Save** (blue, 44 high, lit only once something changed). Back or × with changes asks "Discard your changes?" with Discard (red) and Keep editing. Share and Export are on the clip's sheet, not here.
   - **Length row:** "Length" (12, muted) over the length in timecode figures (28), with "was 1:40" (12, muted) beside it once changed. On the right, one `raised` pill: zoom out, how much the view shows, zoom in (48 round each).
   - **The sound** takes the height that's left, at least 140, with 14 corners. It shows the clip with 15 s either side, the kept part on the teal tint with its bars in teal ink. Each end has a handle: a 2 wide line and a fully round 16×44 grip with two ridges, white for the end touched last. While an end is dragged, its time sits in a white bubble at the top of the sound (the whole clip shows "0:45 from 19:02:10"). Until the first change, a 12 muted line at the top says how it works ("Drag an end · it settles in a pause"). Under it is a 24-high time strip, with a tick every step and a time under every other one, and a white playhead (a line, a triangle on top, a knob on the strip).
   - **Gestures:** tap anywhere, or drag along the strip, to place the playhead; while playing, the sound follows it. Drag an end, or the lit part to move the whole clip. Pinch with two fingers to zoom round them (4 s at the closest); a second finger undoes what the first had moved. In the browser a trackpad pinch (or Ctrl and the wheel) zooms too, and with the sound focused the arrow keys move the playhead 1 s (Shift 5 s) and Space plays. Letting go of an end settles it in the quietest 100 ms within 0.5 s if that is under 60% of the level where it was let go, gives one tap of vibration, and plays 2 s at that edge.
   - **Playing** runs across the clip with its margins and whatever is on screen. The view pages along to keep the playhead in sight.
-  - **Below the sound:** "Playhead 19:02:14" (mono 14, text-2), then a transport: go to the start, back 5 s, a 64 round Play/Pause in blue, forward 5 s, and go to 3 s before the end. Then one card for each end, side by side (16 corners, `surface`, or `raised` for the end touched last): "Start" or "End" (12, muted) with its time (mono 16, medium), over three 48-high pills on `sunken`: **−0.5 s**, **Here** (to the playhead; also vibrates once) and **+0.5 s**. Each button moves only its own end, so there's no selected end to keep track of.
-  - **Bottom bar,** after a rule: Reset, Share this edit and Export this edit, each an icon over its name. They use the ends as they are on screen. The minimum clip is 1 s.
+  - **Below the sound:** "Playhead 19:02:14" (mono 14, text-2), then a transport: go to the start, back 5 s, a 64 round Play/Pause in blue, forward 5 s, and go to 3 s before the end. Then one line for each end, Start over End (on `raised` for the end touched last): "Start" or "End" (12, muted) over its time (mono 16, medium), with its three 48-high pills right beside it on `sunken`: **−0.5**, **Here** (to the playhead; also vibrates once) and **+0.5**. Each button moves only its own end, so there's no selected end to keep track of. The minimum clip is 1 s.
+- **Settings** is a short list of groups, each a row with what it holds now, opening its own screen with a back arrow: Connection; Listening and picture (with the live picture, which stops when you leave); Clips and playback; Recording and stream; Alerts; This phone (its storage first); Help and about (how it works, show the tips again, the log, the version). **Lower the mix while playing** is three choices, 80%, 90% and 100% (silent), not a slider. The Settings tab always opens the list.
+- **Connecting:** the title, the address, one line ("Tap a PC. The first time, press Allow in OBS on it."), the PCs; what to check when none shows, and where the phone's name comes from, are behind **Help**. A PC found by the scan has a blue dot.
 - **At the bottom**, floating so the list never moves, is Undo after a delete or a removal (6 s).
 - **The player bar** sits above the tabs on every screen while something plays. It has a 3-high progress line along its top (blue on the control fill), then the name (14, medium) over "Live mix lowered 80% · 0:12 / 0:45" (or "Paused · …"), a 48 round blue Play/Pause, and a 48 × that stops. A tap anywhere else on the bar opens the full player.
 - **The full player** is a sheet with the name (18, medium) and "start time · day". The sound is 112 high with 14 corners: rounded bars, those already played in blue ink, the rest grey, and a white playhead with a knob at its foot. Tap or drag anywhere on it to move; while dragging, the knob grows and the time sits in a white bubble over it, and the sound moves there on release. An AAC file has no waveform, so it gets a rounded 8-high bar with the same playhead. Under it the time gone in timecode figures (34; blue while dragging) and "−0:33 left" (mono 14). Then back 5 s and forward 5 s (56 round, on `raised`) round a 72 round blue Play/Pause. A `sunken` line with a speaker icon says how the live mix is set. Last, one row of 48-high pills with an icon beside the name: Edit (opens the editor) and Share for a clip, Share for an AAC file, all neutral, and Stop (red).

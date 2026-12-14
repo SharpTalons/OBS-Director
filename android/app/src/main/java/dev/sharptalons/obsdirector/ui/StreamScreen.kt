@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,18 +68,21 @@ fun StreamScreen() {
 
         when (tab) {
             "Stream" -> {
-                val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
+                val pct = droppedPct(status)
+                // red is for recording; how long you've been live is plain white
                 StatGrid(listOf(
-                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", if (status.streamActive) Tints.rec else null),
+                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", null),
                     Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", null),
-                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (status.dropped == 0) null else Tints.amber),
+                    // a few dropped frames are normal on a long stream: amber from 1%, or when the last minute crossed the alert level
+                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (droppedWarn(status, health.lastOrNull(), settings.dropsPerMinute)) Tints.amber else null),
                     Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
                         if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))
                 Section {
-                    Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-                    Text(if (health.isEmpty()) "Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
-                        else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                        InfoButton("Dropped frames", "One bar a minute while OBS is streaming. A bar turns amber when that minute crossed your alert level (${settings.dropsPerMinute} a minute, in Settings).")
+                    }
                     val bars = health.takeLast(30)
                     Canvas(Modifier.fillMaxWidth().height(72.dp).semantics {
                         contentDescription = if (bars.isEmpty()) "No stream data yet" else "Dropped frames per minute, most recent ${bars.lastOrNull() ?: 0}, highest ${bars.maxOrNull() ?: 0}"
@@ -92,13 +96,15 @@ fun StreamScreen() {
                         bars.forEachIndexed { i, d ->
                             val x = (n - bars.size + i) * (w + gap)
                             val h = (size.height * d / top).coerceAtLeast(4f)
-                            val c = when { d >= settings.dropsPerMinute -> T.warning; d > 0 -> Tints.ok.ink; else -> T.chartEmpty }
-                            drawRect(c, Offset(x, size.height - h), Size(w, h))
+                            // grey while fine, amber over the alert level; a minute with none adds nothing to the flat line
+                            if (d > 0) drawRect(if (d >= settings.dropsPerMinute) T.warning else T.text2, Offset(x, size.height - h), Size(w, h))
                         }
                     }
                     Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
                 }
+                // well away from the tabs and the figures, at the end of the page, so it's never pressed by mistake
                 if (status.streamActive && Director.canControl.collectAsState().value) {
+                    Spacer(Modifier.height(40.dp))
                     HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
                 }
             }
@@ -112,7 +118,7 @@ fun StreamScreen() {
                     Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", if (hours != null && hours < settings.diskHours) Tints.amber else null),
                     Stat("Scene", status.scene.ifBlank { "–" }, null),
                 ))
-                Text("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", style = Type.small)
+                InfoButton("Render and encoder lag", "They count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", label = "About render and encoder lag")
             }
             else -> {
                 val drops = Director.dropoutsLastMinute()
@@ -125,7 +131,7 @@ fun StreamScreen() {
                     Stat("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "",
                         if (match) null else Tints.amber),
                 ))
-                Text("This is the link between this phone and the OBS PC, not the stream's internet connection.", style = Type.small)
+                InfoButton("Network", "This is the link between this phone and the OBS PC, not the stream's internet connection.", label = "About these figures")
             }
         }
     }
@@ -136,12 +142,12 @@ private data class Stat(val label: String, val value: String, val tint: Tint? = 
 
 @Composable
 private fun StatGrid(stats: List<Stat>) {
-    // one neutral strip of figures, divided by a hairline of the ground; an odd last figure takes the whole row
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.ground), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    // figures on the ground, split by thin rules rather than boxes; an odd last figure takes the whole row
+    Column(Modifier.fillMaxWidth().background(T.rule), verticalArrangement = Arrangement.spacedBy(1.dp)) {
         stats.chunked(2).forEach { row ->
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                 row.forEach { s ->
-                    Column(Modifier.weight(1f).fillMaxHeight().background(T.surface).padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight().background(T.ground).padding(horizontal = 4.dp, vertical = 14.dp)) {
                         Text(s.label, style = Type.label)
                         Text(s.value, style = Type.figure.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium, color = s.tint?.ink ?: T.text),
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
@@ -156,8 +162,8 @@ private fun StatGrid(stats: List<Stat>) {
 private fun StatList(stats: List<Stat>) {
     Section(padding = 0.dp, gap = 0.dp) {
         stats.forEachIndexed { i, s ->
-            if (i > 0) HorizontalDivider(color = T.raised)
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (i > 0) HorizontalDivider(color = T.rule)
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(s.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
                 Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.Medium))
             }

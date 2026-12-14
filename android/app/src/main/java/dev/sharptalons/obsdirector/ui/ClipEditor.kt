@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FirstPage
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.LastPage
@@ -31,7 +30,6 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -46,7 +44,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,7 +56,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -85,7 +81,6 @@ import dev.sharptalons.obsdirector.core.RepairManager
 import dev.sharptalons.obsdirector.core.Recording
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -139,8 +134,6 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         if (ClipPlayer.playback.value.playing && ClipPlayer.playback.value.key != "trim") ClipPlayer.stop()
         if (Director.listening.value) Director.setListening(false)
     }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
     var active by remember { mutableStateOf("start") } // the end touched last, drawn white
@@ -217,12 +210,16 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     ) {
         Box(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.fillMaxSize().widthIn(max = 720.dp)) {
-                // the top bar: Close, what's being edited, Save
+                // the top bar: Close, what's being edited, Undo all changes, Save. Sharing and exporting
+                // are on the clip's sheet, once the edit is saved, so there's one place for each.
                 Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     EditorIcon(Icons.Outlined.Close, "Close the editor") { if (changed) askDiscard = true else close() }
                     Column(Modifier.weight(1f).padding(start = 4.dp)) {
                         Text("Edit clip", style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
                         Text(clipTitle(r, c), style = Type.small.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    EditorIcon(Icons.Outlined.Restore, "Undo all changes", enabled = changed) {
+                        start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration)
                     }
                     PrimaryButton("Save", modifier = Modifier.width(96.dp), enabled = changed, height = 44.dp) {
                         ClipPlayer.stop()
@@ -307,14 +304,14 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         }
                     }
 
-                    // each end with its own controls: half a second earlier, to the playhead, half a second later
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        EndCard("Start", clockAt(r, start), active == "start", Modifier.weight(1f),
+                    // each end on its own line, its nudges right beside its time: earlier, to the playhead, later
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        EndCard("Start", clockAt(r, start), active == "start", Modifier.fillMaxWidth(),
                             hereEnabled = head < end - Trim.MIN_MS + 1,
                             onEarlier = { active = "start"; start = Trim.moveStart(start, end, start - 500); hear("start") },
                             onHere = { active = "start"; start = Trim.moveStart(start, end, head); Feedback.detent() },
                             onLater = { active = "start"; start = Trim.moveStart(start, end, start + 500); hear("start") })
-                        EndCard("End", clockAt(r, end), active == "end", Modifier.weight(1f),
+                        EndCard("End", clockAt(r, end), active == "end", Modifier.fillMaxWidth(),
                             hereEnabled = head > start + Trim.MIN_MS - 1,
                             onEarlier = { active = "end"; end = Trim.moveEnd(start, end, end - 500, duration); hear("end") },
                             onHere = { active = "end"; end = Trim.moveEnd(start, end, head, duration); Feedback.detent() },
@@ -322,21 +319,6 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     }
                 }
 
-                // the edit as it is on screen: undo it, or send it away before (or without) saving
-                HorizontalDivider(color = T.rule)
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    BarAction(Icons.Outlined.Restore, "Reset", Modifier.weight(1f), enabled = changed) {
-                        start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration)
-                    }
-                    BarAction(Icons.Outlined.Share, "Share this edit", Modifier.weight(1f)) {
-                        ClipPlayer.stop()
-                        scope.launch { shareClipAudio(context, r, c.copy(startMs = start, endMs = end)) }
-                    }
-                    BarAction(Icons.Outlined.FileDownload, "Export this edit", Modifier.weight(1f)) {
-                        ClipPlayer.stop()
-                        scope.launch { exportClip(context, r, c.copy(startMs = start, endMs = end)) }
-                    }
-                }
             }
         }
 
@@ -534,19 +516,6 @@ private fun EditorIcon(icon: ImageVector, label: String, size: Dp = 48.dp, enabl
     }
 }
 
-/** An action in the editor's bottom bar: an icon over its name. */
-@Composable
-private fun BarAction(icon: ImageVector, label: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
-    Column(
-        modifier.height(56.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(label, style = Type.small.copy(fontSize = 12.sp, color = if (enabled) T.text2 else T.muted))
-    }
-}
-
 /** Zoom out, how much the view shows, zoom in: one pill. */
 @Composable
 private fun ZoomControl(spanMs: Long, canZoomIn: Boolean, onOut: () -> Unit, onIn: () -> Unit) {
@@ -559,28 +528,25 @@ private fun ZoomControl(spanMs: Long, canZoomIn: Boolean, onOut: () -> Unit, onI
 }
 
 /**
- * One end of the clip with its own controls, so each button says what it moves: its time, then
- * half a second earlier, to the playhead ("Here"), and half a second later. The end touched last
- * sits on the raised fill, matching its white handle in the sound.
+ * One end of the clip on one line, so each button says what it moves: its name and time, then
+ * half a second earlier, to the playhead ("Here"), and half a second later, right beside it. The
+ * end touched last sits on the raised fill, matching its white handle in the sound.
  */
 @Composable
 private fun EndCard(label: String, time: String, active: Boolean, modifier: Modifier, hereEnabled: Boolean,
                     onEarlier: () -> Unit, onHere: () -> Unit, onLater: () -> Unit) {
     val which = label.lowercase()
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(if (active) T.raised else T.surface).padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    Row(
+        modifier.clip(RoundedCornerShape(14.dp)).background(if (active) T.raised else Color.Transparent).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(Modifier.padding(horizontal = 4.dp).semantics(mergeDescendants = true) { stateDescription = if (active) "Last moved" else "" },
-            verticalAlignment = Alignment.Bottom) {
-            Text(label, style = Type.small.copy(fontSize = 12.sp, color = T.muted), modifier = Modifier.weight(1f))
-            Text(time, style = Type.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { stateDescription = if (active) "Last moved" else "" }) {
+            Text(label, style = Type.small.copy(fontSize = 12.sp, color = T.muted))
+            Text(time, style = Type.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), maxLines = 1)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            NudgePill("−0.5 s", "Move the $which half a second earlier", Modifier.weight(1f), onClick = onEarlier)
-            NudgePill("Here", "Move the $which to the playhead", Modifier.weight(1f), enabled = hereEnabled, onClick = onHere)
-            NudgePill("+0.5 s", "Move the $which half a second later", Modifier.weight(1f), onClick = onLater)
-        }
+        NudgePill("−0.5", "Move the $which half a second earlier", Modifier.width(56.dp), onClick = onEarlier)
+        NudgePill("Here", "Move the $which to the playhead", Modifier.width(56.dp), enabled = hereEnabled, onClick = onHere)
+        NudgePill("+0.5", "Move the $which half a second later", Modifier.width(56.dp), onClick = onLater)
     }
 }
 

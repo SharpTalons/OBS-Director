@@ -17,25 +17,28 @@ import dev.sharptalons.obsdirector.R
 /**
  * Design tokens, the same names as the design canvas (DESIGN.md). Dark only, by design: the app
  * is used in dark rooms. Text colours meet WCAG AA on [ground] and [surface].
+ *
+ * Since 0.16 the ground is true black, sections are divided by [rule] hairlines instead of sitting
+ * in grey cards, and blue is the one accent: red is for recording, amber only for a real warning.
  */
 object T {
-    // the desk chat: this phone's bubbles in green, everyone else's in grey, like a messaging app
-    val chatOut = Color(0xFF005C4B)
-    val chatOutMuted = Color(0xFFA5D6C9)
-    val chatIn = Color(0xFF2A2A30)
+    // the desk chat: this phone's bubbles in the accent's dark blue, everyone else's in grey
+    val chatOut = Color(0xFF173A63)
+    val chatOutMuted = Color(0xFFA9C6EA)
+    val chatIn = Color(0xFF1C1C20)
     // the Adjust waveform and the dropped-frames chart
     val waveform = Color(0xFF55555C)
     val waveGap = Color(0x40D9A441)
     val waveSelection = Color(0x2944A282)
-    val chartEmpty = Color(0xFF2E3A33)
-    val ground = Color(0xFF121214)
-    val surface = Color(0xFF1C1C20)
-    val surface2 = Color(0xFF1E1E22)
-    val sunken = Color(0xFF151518)
-    val raised = Color(0xFF2A2A30) // the "control" fill: secondary buttons, tracks
-    val border = Color(0xFF26262B)
-    val rule = Color(0xFF26262B)
-    val control = Color(0xFF3A3A40) // strong lines, switch off
+    val chartEmpty = Color(0xFF2A2A2E)
+    val ground = Color(0xFF000000)
+    val surface = Color(0xFF111113) // sheets and dialogs
+    val surface2 = Color(0xFF18181B)
+    val sunken = Color(0xFF0C0C0E)
+    val raised = Color(0xFF222226) // the "control" fill: secondary buttons, tracks
+    val border = Color(0xFF1F1F23)
+    val rule = Color(0xFF1F1F23) // the hairline between sections
+    val control = Color(0xFF333338) // strong lines, switch off
     val text = Color(0xFFFFFFFF)
     val text2 = Color(0xFFC9CBD0)
     val muted = Color(0xFFA6A8AE)
@@ -46,17 +49,17 @@ object T {
     val positive = Color(0xFF4CC38A)
     val negative = Color(0xFFFF5C76)
     val warning = Color(0xFFF2C46B)
-    val idle = Color(0xFF3A3A40)
+    val idle = Color(0xFF333338)
     val onRec = Color(0xFF1A0B0E)
     /** Dark text on a green, amber or red badge. */
     val onBadge = Color(0xFF0B1A12)
-    val video = Color(0xFF0B0B0D)
+    val video = Color(0xFF000000)
     val meter = Color(0xFFD8D8DC)
     val pillNegBg = Color(0xFF3A1B22)
     val pillWarnBg = Color(0xFF33291A)
     val pillOkBg = Color(0xFF183327)
     val pillOkInk = Color(0xFF6EDDA8)
-    val pillNeutralBg = Color(0xFF2A2A30)
+    val pillNeutralBg = Color(0xFF222226)
     val pillNeutralInk = Color(0xFFC9CBD0)
     val clipGreen = Color(0xFF4CC38A)
 }
@@ -72,7 +75,7 @@ object Tints {
     val amber = Tint(Color(0xFF33291A), Color(0xFFF2C46B))    // warnings, notes, controls
     val orange = Tint(Color(0xFF3A2614), Color(0xFFF7A35C))   // alerts
     val purple = Tint(Color(0xFF2A2340), Color(0xFFB9A2FF))   // disk, audio on the phone, share
-    val neutral = Tint(Color(0xFF2A2A30), Color(0xFFFFFFFF))
+    val neutral = Tint(Color(0xFF222226), Color(0xFFFFFFFF))
 }
 
 /** OBS's own meter colours: green to -20 dB, yellow to -9 dB, red above; dim when unlit. */
@@ -94,16 +97,19 @@ object Stage {
     val hint = Color(0xFF8E9096)
     val rec = Color(0xFFB23A4D)
     val clip = Color(0xFF5A1E28)
+    /** The idle Clip button's outline: dim, but plain to see in a dark room. */
+    val clipLine = Color(0xFFA33A4D)
     val clipInk = Color(0xFFF0C9CF)
     val clipLabel = Color(0xFFE3B5BD)
     val surface = Color(0xFF0D0D0D)
-    val track = Color(0xFF141414)
-    val green = Color(0xFF2E7D3A)
+    // the meter: still dim for a dark room, but bright enough to read at a glance
+    val track = Color(0xFF1C1C1C)
+    val green = Color(0xFF3E9E4C)
     /** Exit stage mode: a dim blue pill, easy to find in the dark and nothing like the red Clip button */
     val exit = Color(0xFF172A40)
     val exitInk = Color(0xFF8DBBF0)
-    val yellow = Color(0xFF8C8A2E)
-    val red = Color(0xFF8C2E3A)
+    val yellow = Color(0xFFB0AD3A)
+    val red = Color(0xFFB03A4A)
 }
 
 /** Roboto throughout (Apache 2.0, bundled so every phone shows the same type). */

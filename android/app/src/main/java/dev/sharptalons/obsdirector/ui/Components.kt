@@ -303,3 +303,12 @@ fun TapIconButton(icon: ImageVector, label: String, tint: Color, filled: Boolean
 /** "Hold to stop recording" becomes "Hold for 1 second to stop the recording." */
 fun holdMessage(label: String, holdMs: Int): String =
     label.replaceFirst(Regex("^Hold to "), "Hold for ${holdWords(holdMs)} to ").replace(Regex(" recording$"), " the recording") + "."
+
+/** "14:05" for [at], in the phone's language; read so the text follows a language change. */
+@androidx.compose.runtime.Composable
+internal fun clockText(at: Long): String {
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+    return androidx.compose.runtime.remember(at, locale) {
+        java.text.SimpleDateFormat("HH:mm", locale).format(java.util.Date(at))
+    }
+}

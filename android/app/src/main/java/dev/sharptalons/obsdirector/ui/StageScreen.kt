@@ -62,7 +62,7 @@ fun StageScreen(onExit: () -> Unit) {
     val clips = recordings.firstOrNull { it.file == Director.sessionId }?.clips?.size ?: 0
 
     // Dim the screen and keep it on while Stage mode is up.
-    val activity = LocalContext.current as? android.app.Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     DisposableEffect(Unit) {
         val w = activity?.window
         val before = w?.attributes?.screenBrightness

@@ -124,6 +124,9 @@ function icon(name, size = 20) {
 		star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>',
 		starOn: '<path fill="currentColor" d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>',
 		search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/>',
+		cut: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/>',
+		volUp: '<path d="M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
+		volDown: '<path d="M4 9h4l5-4v14l-5-4H4zM16.5 8.5a5 5 0 0 1 0 7"/>',
 		share: '<path d="M12 15V4M8 8l4-4 4 4M5 13v6h14v-6"/>',
 		lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
 		device: '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
@@ -1886,7 +1889,7 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, view.edit ? view.edit.key + view.edit.ask : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -2023,7 +2026,8 @@ function appView() {
 					state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
 			h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION)),
 		bottomDock(),
-		view.name === 'desk' ? h('main.main.chat-main', deskWithPlayer()) : h('main.main', h('div.page', page())));
+		view.name === 'desk' ? h('main.main.chat-main', deskWithPlayer()) : h('main.main', h('div.page', page())),
+		overlays());
 }
 
 /** What is playing now (a clip or an AAC file), if anything: the player shows on every page while it does. */
@@ -2776,7 +2780,7 @@ function recordingsPage() {
 	}
 
 	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
-	if (view.sheet) out.push(recordingSheet());
+	if (view.sheet && !view.edit) out.push(recordingSheet());
 	return out;
 }
 
@@ -2784,40 +2788,214 @@ const cssId = (s) => s.replace(/[^\w-]/g, '_');
 
 const playTime = (ms) => { const t = Math.floor(ms / 1000); return t >= 3600 ? Math.floor(t / 3600) + ':' + pad2(Math.floor(t / 60) % 60) + ':' + pad2(t % 60) : Math.floor(t / 60) + ':' + pad2(t % 60); };
 
-/** The player at the bottom while something plays: which, pause, stop, and a bar to move through it. */
-function miniPlayer(key) {
-	const isAac = key.startsWith('aac:');
-	const r = isAac ? null : recordings.find((x) => key.startsWith(x.file + ':'));
+/** What is playing, by the player's key: a clip with its recording, or an AAC file. */
+function playingNow(key) {
+	if (key.startsWith('aac:')) return { title: fileBase(key.slice(4)) + '.m4a', sub: 'OBS recording, saved in this browser', r: null, c: null, aac: key.slice(4) };
+	const r = recordings.find((x) => key.startsWith(x.file + ':'));
 	const c = r && r.clips.find((x) => clipKey(r, x) === key);
-	const title = isAac ? fileBase(key.slice(4)) + '.m4a' : c ? clipName(c, r) : 'Playing';
+	return r && c ? { title: clipName(c, r), sub: clockAt(r, c.startMs) + ' · ' + recordingTitle(r), r, c, aac: null } : { title: 'Playing', sub: '', r: null, c: null, aac: null };
+}
+
+/** Runs [step] every frame while [el] is on the page; the screen's rebuilds end it. */
+function whileShown(el, step) {
+	const loop = () => { if (!el.isConnected) return; step(); requestAnimationFrame(loop); };
+	requestAnimationFrame(loop);
+}
+
+/**
+ * The bar above the tabs while a clip or an AAC file plays: a thin progress line along its top,
+ * what's playing, "Live mix lowered 80% · 0:12 / 0:45", Play/Pause and ×. Clicking the bar opens
+ * the full player. The same as the app's.
+ */
+function miniPlayer(key) {
+	const what = playingNow(key);
 	const span = () => Math.max(1, player.toMs - player.fromMs);
 	const done = () => Math.min(span(), Math.max(0, player.posMs() - player.fromMs));
-	/* while the bar is dragged it shows where it will go; the sound moves there on release */
-	let dragging = false;
-	const bar = h('input.mini-seek', { type: 'range', min: 0, max: span(), step: 100, value: done(), 'aria-label': 'Position in ' + title });
-	const at = h('span.mini-time', playTime(done())), total = h('span.mini-time', playTime(span()));
-	bar.addEventListener('input', () => { dragging = true; at.textContent = playTime(Number(bar.value)); });
-	bar.addEventListener('change', () => { dragging = false; player.seek(player.fromMs + Number(bar.value)); });
-	live.push([bar, null, () => {
-		if (bar.max != span()) { bar.max = span(); total.textContent = playTime(span()); }
-		if (!dragging) { bar.value = done(); at.textContent = playTime(done()); }
-		bar.setAttribute('aria-valuetext', playTime(done()) + ' of ' + playTime(span()));
-	}]);
-	return h('div.mini-player',
-		h('div.mini-row', h('span.grow', h('div.mini-title', title),
-			h('span.small', player.paused ? 'Paused · live mix at full level' : 'Live mix lowered ' + settings.duckPct + '%')),
-			h('button.mini-play', { type: 'button', 'aria-label': player.paused ? 'Play' : 'Pause', onclick: () => player.toggle() }, icon(player.paused ? 'play' : 'pause', 18)),
-			h('button.mini-stop', { type: 'button', 'aria-label': 'Stop', onclick: () => player.stop() }, icon('stop', 18))),
-		h('div.mini-bar', at, bar, total));
+	const fill = h('div.mini-fill');
+	const line = h('div.mini-sub');
+	const paint = () => {
+		fill.style.transform = 'scaleX(' + done() / span() + ')';
+		const t = (player.paused ? 'Paused' : 'Live mix lowered ' + settings.duckPct + '%') + ' · ' + playTime(done()) + ' / ' + playTime(span());
+		if (line.textContent !== t) line.textContent = t;
+	};
+	paint();
+	const bar = h('div.mini-player',
+		h('div.mini-progress', { 'aria-hidden': 'true' }, fill),
+		h('div.mini-row',
+			h('button.mini-open', { type: 'button', 'aria-label': 'Open the player: ' + what.title, onclick: () => { view.fullPlayer = true; render(); } },
+				h('span.mini-title', what.title), line),
+			h('button.mini-play', { type: 'button', 'aria-label': player.paused ? 'Play' : 'Pause', onclick: () => player.toggle() }, icon(player.paused ? 'play' : 'pause', 20)),
+			h('button.mini-stop', { type: 'button', 'aria-label': 'Stop', onclick: () => player.stop() }, icon('close', 20))));
+	whileShown(bar, paint);
+	return bar;
+}
+
+/* ---------- the sound's picture ----------
+ * Loudness per 100 ms of the saved audio between two times, for the player's and the editor's
+ * pictures and the editor's pauses. Decoded once per stretch and kept for a few. */
+const waves = { cache: new Map(), loading: new Set() };
+function waveFor(file, from, to) {
+	const key = file + ':' + from + ':' + to;
+	if (waves.cache.has(key)) return waves.cache.get(key);
+	if (!waves.loading.has(key)) {
+		waves.loading.add(key);
+		savedAudio(file, from, to).then((got) => {
+			const n = Math.max(1, Math.ceil((to - from) / Trim.STEP)), env = new Float32Array(n);
+			if (got) for (const p of got.pieces) {
+				const ch = p.buffer.getChannelData(0), rate = p.buffer.sampleRate;
+				const first = Math.floor(p.offsetS * rate), count = Math.floor(p.durS * rate), per = rate * Trim.STEP / 1000;
+				for (let k = 0; k < count; k++) {
+					const bin = Math.floor((p.atMs - from) / Trim.STEP + k / per);
+					const v = Math.abs(ch[first + k] || 0);
+					if (bin >= 0 && bin < n && v > env[bin]) env[bin] = v;
+				}
+			}
+			waves.loading.delete(key);
+			if (waves.cache.size > 6) waves.cache.delete(waves.cache.keys().next().value);
+			waves.cache.set(key, got ? { env, from } : { env: null, from });
+			if (view.edit || view.fullPlayer) render();
+		});
+	}
+	return null;
+}
+/** How loud [ms] is in [w] (0..1), or null where nothing is known. */
+const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.STEP)] : null);
+
+/** A canvas sized to its box at the screen's density, ready to draw on in CSS pixels. */
+function canvasPen(canvas) {
+	const w = canvas.clientWidth, hgt = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
+	if (!w || !hgt) return null;
+	if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(hgt * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr); }
+	const g = canvas.getContext('2d');
+	g.setTransform(dpr, 0, 0, dpr, 0, 0);
+	g.clearRect(0, 0, w, hgt);
+	return { g, w, h: hgt };
+}
+function roundRect(g, x, y, w, hgt, r) {
+	g.beginPath();
+	if (g.roundRect) g.roundRect(x, y, w, hgt, r); else g.rect(x, y, w, hgt);
+	g.fill();
+}
+/** A time in a white bubble at [y], kept inside the width. */
+function timeBubble(g, w, x, y, text) {
+	g.font = '500 12px ' + getComputedStyle(document.body).fontFamily;
+	const tw = g.measureText(text).width, bw = tw + 14, bh = 20, bx = Math.max(0, Math.min(w - bw, x - bw / 2));
+	g.fillStyle = '#fff'; roundRect(g, bx, y, bw, bh, bh / 2);
+	g.fillStyle = tokenColour('--ground'); g.textBaseline = 'middle'; g.fillText(text, bx + 7, y + bh / 2 + 0.5);
+}
+
+/** An AAC file saved in this browser, to the share sheet where there is one, otherwise downloaded. */
+async function shareAacFile(file) {
+	const rec = await idb.aacGet(file);
+	if (!rec) return toast('That AAC file isn’t saved in this browser.');
+	const name = fileBase(file) + '.m4a', f = new File([rec.blob], name, { type: 'audio/mp4' });
+	if (navigator.canShare && navigator.canShare({ files: [f] })) {
+		try { await navigator.share({ files: [f], title: name }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+	}
+	download(name, rec.blob);
+	toast('Sharing isn’t available here, so the file was downloaded.');
+}
+
+/**
+ * The full player, built round the sound, the same as the app's. What's playing; the sound, tall
+ * enough to grab anywhere (click or drag to move, with the time over the playhead while you drag;
+ * arrow keys move 5 s); where you are in large figures with the time left; back and forward 5 s
+ * round a large Play/Pause; how the live mix is set; then Edit and Share (Share for an AAC file)
+ * and Stop.
+ */
+function playerSheet(key) {
+	const what = playingNow(key);
+	const dlg = h('dialog.sheet.player-sheet', { 'aria-labelledby': 'player-title' });
+	const close = () => { view.fullPlayer = false; dlg.close(); render(); };
+	const span = () => Math.max(1, player.toMs - player.fromMs);
+	let scrub = null;
+	const at = () => (scrub !== null ? scrub : Math.max(player.fromMs, Math.min(player.toMs, player.posMs())));
+	const w = what.r ? waveFor(what.r.file, player.fromMs, player.toMs) : null;
+
+	const canvas = h('canvas.seek-canvas', { 'aria-hidden': 'true' });
+	const seek = h('div.seek-wave', { role: 'slider', tabindex: '0', 'aria-label': 'Position in ' + what.title, 'aria-valuemin': '0' }, canvas);
+	const big = h('span.player-time'), left = h('span.player-left');
+	const draw = () => {
+		const p = canvasPen(canvas);
+		const now = at(), sp = span();
+		big.textContent = playTime(now - player.fromMs); big.classList.toggle('scrubbing', scrub !== null);
+		left.textContent = '−' + playTime(player.toMs - now) + ' left';
+		seek.setAttribute('aria-valuemax', String(Math.round(sp / 1000)));
+		seek.setAttribute('aria-valuenow', String(Math.round((now - player.fromMs) / 1000)));
+		seek.setAttribute('aria-valuetext', playTime(now - player.fromMs) + ' of ' + playTime(sp));
+		if (!p) return;
+		const { g, w: W, h: H } = p, pad = 12, inner = W - pad * 2;
+		const px = pad + (now - player.fromMs) / sp * inner, top = 22, foot = H - 10, mid = (top + foot) / 2;
+		if (!w || !w.env) {
+			const bh = 8, y = mid - bh / 2;
+			g.fillStyle = tokenColour('--control'); roundRect(g, pad, y, inner, bh, bh / 2);
+			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, pad, y, Math.max(bh, px - pad), bh, bh / 2);
+		} else {
+			const bars = Math.max(20, Math.floor(inner / 5)), bw = inner / bars, room = foot - top - 6;
+			for (let k = 0; k < bars; k++) {
+				const t = player.fromMs + sp * k / bars;
+				const a = Math.max(0.06, Math.min(1, (loudAt(w, t) || 0.05) * 1.6));
+				const x = pad + k * bw, bh = a * room;
+				g.fillStyle = tokenColour(x + bw / 2 <= px ? '--blue-ink' : '--line-strong');
+				roundRect(g, x + bw * 0.2, mid - bh / 2, bw * 0.6, bh, bw * 0.3);
+			}
+		}
+		/* the playhead: a line, and a knob at its foot to show it can be grabbed */
+		g.fillStyle = '#fff';
+		g.fillRect(px - 1, top, 2, foot - top);
+		g.beginPath(); g.arc(px, foot, scrub !== null ? 7 : 5, 0, Math.PI * 2); g.fill();
+		if (scrub !== null) timeBubble(g, W, px, 1, playTime(now - player.fromMs));
+	};
+	seek.addEventListener('pointerdown', (e) => {
+		if (e.button !== 0) return;
+		const rect = seek.getBoundingClientRect(), pad = 12;
+		const msAt = (x) => Math.round(player.fromMs + Math.max(0, Math.min(1, (x - rect.left - pad) / (rect.width - pad * 2))) * span());
+		scrub = msAt(e.clientX);
+		seek.setPointerCapture(e.pointerId);
+		const move = (ev) => { scrub = msAt(ev.clientX); draw(); };
+		const up = () => {
+			seek.removeEventListener('pointermove', move); seek.removeEventListener('pointerup', up); seek.removeEventListener('pointercancel', up);
+			const to = scrub; scrub = null; player.seek(to);
+		};
+		seek.addEventListener('pointermove', move); seek.addEventListener('pointerup', up); seek.addEventListener('pointercancel', up);
+		draw(); e.preventDefault();
+	});
+	seek.addEventListener('keydown', (e) => {
+		const d = { ArrowLeft: -5000, ArrowDown: -5000, ArrowRight: 5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key];
+		if (e.key === 'Home') player.seek(player.fromMs); else if (e.key === 'End') player.seek(player.toMs - 1000); else if (d) player.seek(player.posMs() + d); else return;
+		e.preventDefault();
+	});
+	whileShown(dlg, draw);
+
+	const round = (ic, label, onclick) => h('button.player-round', { type: 'button', 'aria-label': label, onclick }, icon(ic, 28));
+	const pill = (ic, label, kind, onclick) => h('button.player-pill' + (kind ? '.' + kind : ''), { type: 'button', onclick }, icon(ic, 20), label);
+	const actions = [];
+	if (what.r && what.c) {
+		const { r, c } = what;
+		actions.push(pill('cut', 'Edit', '', () => { view.fullPlayer = false; openEditor(r, c); }));
+		actions.push(pill('share', 'Share', '', () => shareClipAudio(r, c)));
+	} else if (what.aac) actions.push(pill('share', 'Share', '', () => shareAacFile(what.aac)));
+	actions.push(pill('stop', 'Stop', 'stop', () => { player.stop(); close(); }));
+
+	dlg.append(h('div.sheet-body',
+		h('div', h('h2.card-title#player-title', { tabindex: '-1', autofocus: true }, what.title), what.sub ? h('div.small', what.sub) : null),
+		h('div.player-sound', seek, h('div.player-times', big, left)),
+		h('div.player-transport',
+			round('back5', 'Back 5 seconds', () => player.seek(Math.max(player.fromMs, player.posMs() - 5000))),
+			h('button.player-play', { type: 'button', 'aria-label': player.paused ? 'Play' : 'Pause', onclick: () => player.toggle() }, icon(player.paused ? 'play' : 'pause', 34)),
+			round('fwd5', 'Forward 5 seconds', () => player.seek(Math.min(player.toMs, player.posMs() + 5000)))),
+		h('div.mix-line', { role: 'status' }, icon(player.paused ? 'volUp' : 'volDown', 20),
+			h('span', player.paused ? 'Paused · the live mix is back at full level' : 'The live mix is lowered ' + settings.duckPct + '% while this plays')),
+		h('div.player-pills', actions)));
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	return dlg;
 }
 
 /* ---------- trim ----------
- * The way phones trim video: the sound of the clip with 15 s either side, the kept part lit, and a
- * handle at each end. Drag a handle to move that end, or the lit part to move the whole clip;
- * click elsewhere to bring the nearer end there. The handles are sliders too: arrow keys move
- * them 1 s, Page Up and Down 5 s. Letting go settles an end in the nearest pause and plays a
- * moment at that edge, so you hear the cut. Nothing changes until Save. The same rules as the
- * app (audio/Trim.kt). */
+ * The same rules as the app (audio/Trim.kt): the clip with 15 s either side, at least a second
+ * long, an end let go settles in the nearest pause within half a second. */
 const Trim = {
 	MIN: 1000, PAD: 15000, SNAP: 500, STEP: 100,
 	window(s, e, dur) { const from = Math.max(0, s - this.PAD); let to = e + this.PAD; if (dur > 0) to = Math.min(to, dur); return [from, Math.max(to, from + this.MIN)]; },
@@ -2837,214 +3015,340 @@ const Trim = {
 	},
 };
 
-/** The loudness of the saved audio around a clip, per 100 ms, for the trimmer's picture and pauses. */
-const trimWave = { key: '', env: null, from: 0, loading: false };
-async function loadTrimWave(r, from, to) {
-	const key = r.file + ':' + from + ':' + to;
-	if (trimWave.key === key || trimWave.loading) return;
-	trimWave.loading = true;
-	const got = await savedAudio(r.file, from, to);
-	const n = Math.ceil((to - from) / Trim.STEP), env = new Float32Array(n);
-	if (got) for (const p of got.pieces) {
-		const ch = p.buffer.getChannelData(0), rate = p.buffer.sampleRate;
-		const first = Math.floor(p.offsetS * rate), count = Math.floor(p.durS * rate), per = rate * Trim.STEP / 1000;
-		for (let k = 0; k < count; k++) {
-			const bin = Math.floor((p.atMs - from) / Trim.STEP + k / per);
-			const v = Math.abs(ch[first + k] || 0);
-			if (bin >= 0 && bin < n && v > env[bin]) env[bin] = v;
-		}
-	}
-	Object.assign(trimWave, { key, env: got ? env : null, from, loading: false });
-	if (view.sheetMode === 'trim') render();
+/** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
+function openEditor(r, c) {
+	if (player.key && player.key !== 'trim') player.stop();
+	if (state.listening) audio.stop();
+	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
+	const [from, to] = Trim.window(c.startMs, c.endMs, dur);
+	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, active: 'start', from, to, head: c.startMs, ask: false };
+	render();
 }
 
 /**
- * The clip editor, the same as the app's: the clip with 15 s either side, the kept part lit, a
- * handle at each end and a white playhead. Drag a handle (it settles in the nearest pause and plays
- * a moment there), or set an end from the playhead; ‹ › nudge the chosen end. Click anywhere, or
- * drag along the time strip, to move the playhead; while playing, the sound follows. Drag the lit
- * part to move the whole clip. Zoom in and out around the playhead. Keys: the handles are
- * sliders (arrows 1 s, Page Up/Down 5 s). Nothing changes until Save.
+ * The clip editor, a page of its own so the sound gets the room, the same as the app's. The clip
+ * with 15 s either side, the kept part lit, a handle at each end and a white playhead.
+ *
+ * - Ends: drag a handle; it settles in the nearest pause, buzzes and plays a moment there. Or each
+ *   end's card: −0.5 s, Here (to the playhead) and +0.5 s.
+ * - Playhead: click anywhere, or drag along the time strip; while playing, the sound follows and
+ *   the view pages along. Keys on the sound: arrows 1 s (Shift 5 s), Space plays.
+ * - Whole clip: drag the lit part.
+ * - Zoom: two fingers, a trackpad pinch (or Ctrl and the wheel), or − and +.
+ *
+ * Nothing changes until Save. Close or Escape with changes asks first.
  */
-function trimmer(r, c) {
+function editorPage() {
+	const t = view.edit;
+	const r = recordings.find((x) => t.key.startsWith(x.file + ':'));
+	const c = r && r.clips.find((x) => clipKey(r, x) === t.key);
+	if (!c) { view.edit = null; return null; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
-	if (!view.trim) {
-		const [from, to] = Trim.window(c.startMs, c.endMs, dur);
-		view.trim = { start: c.startMs, end: c.endMs, active: 'start', from, to, head: c.startMs };
-	}
-	const t = view.trim;
-	loadTrimWave(r, t.from, t.to);
-	const env = trimWave.key === r.file + ':' + t.from + ':' + t.to ? trimWave.env : null;
-	const trimPlaying = player.key === 'trim';
-	const sounding = trimPlaying && !player.paused;
-	const RULER = 22;
+	const w = waveFor(r.file, t.from, t.to);
+	const env = w && w.env;
+	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
+	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
+	const RULER = 24, GRAB = 28;
+	let dragging = null; // 'start', 'end' or 'both' while a pointer moves it
+
+	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
+	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; dlg.close(); render(); };
+	const askOrLeave = () => { if (changed()) { t.ask = true; render(); } else leave(); };
 	const hear = (edge) => (edge === 'start' ? player.play('trim', r.file, t.start, Math.min(t.start + 2000, t.end)) : player.play('trim', r.file, Math.max(t.start, t.end - 2000), t.end));
 	const settle = (edge) => {
 		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, env, t.from));
 		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, env, t.from), dur);
+		feedback.detent();
 		/* an end pushed to the side of the view: show more */
 		if (t.start - t.from < 1500 || t.to - t.end < 1500) [t.from, t.to] = Trim.window(t.start, t.end, dur);
 	};
 	/** the playhead to [ms]; the sound follows if it's playing */
-	const placeHead = (ms) => { t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms); if (player.key === 'trim') player.seek(t.head); place(); };
-	const playFromHead = () => { if (t.head < t.from || t.head > t.to) t.head = t.start; player.play('trim', r.file, t.from, t.to, t.head); };
-	const zoom = (factor) => {
-		const max = Math.max(4000, dur > 0 ? dur : 600000);
-		const span = Math.round(Math.max(4000, Math.min(max, (t.to - t.from) * factor)));
-		let a = t.head - span / 2;
-		if (dur > 0) a = Math.min(a, dur - span);
+	const placeHead = (ms) => { t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms); if (player.key === 'trim') player.seek(t.head); paint(); };
+	const playFromHead = () => {
+		/* across the clip with its margins and whatever is on screen, so zooming in doesn't cut it short */
+		const [pf, pt] = Trim.window(t.start, t.end, dur);
+		const from = Math.min(pf, t.from), to = Math.max(pt, t.to);
+		if (t.head < from || t.head > to) t.head = t.start;
+		player.play('trim', r.file, from, to, t.head);
+	};
+	/** shows [span] ms with [anchor] staying at [frac] across the view */
+	const zoomTo = (span, anchor, frac) => {
+		const s = Math.round(Math.max(4000, Math.min(Math.max(4000, dur > 0 ? dur : 600000), span)));
+		let a = anchor - s * frac;
+		if (dur > 0) a = Math.min(a, dur - s);
 		a = Math.max(0, Math.round(a));
-		t.from = a; t.to = a + span;
+		t.from = a; t.to = a + s;
+	};
+	const zoom = (factor) => {
+		const sp = t.to - t.from, anchor = t.head >= t.from && t.head <= t.to ? t.head : (t.from + t.to) / 2;
+		zoomTo(sp * factor, anchor, (anchor - t.from) / sp);
 		render();
 	};
 
-	const canvas = h('canvas.trim-wave', { 'aria-hidden': 'true' });
-	const kept = h('div.trim-kept');
-	const headEl = h('div.trim-head', { 'aria-hidden': 'true' });
-	const handle = (which) => h('div.trim-handle.' + which + (t.active === which ? '.active' : ''), {
-		role: 'slider', tabindex: '0', 'aria-label': which === 'start' ? 'Start of the clip' : 'End of the clip',
-		'aria-valuemin': String(t.from), 'aria-valuemax': String(t.to), 'aria-valuenow': String(t[which]), 'aria-valuetext': clockAt(r, t[which]),
-		onkeydown: (e) => {
-			const d = { ArrowLeft: -1000, ArrowDown: -1000, ArrowRight: 1000, ArrowUp: 1000, PageDown: -5000, PageUp: 5000 }[e.key];
-			if (!d) return;
-			e.preventDefault();
-			/* moved in place, without rebuilding the sheet, so focus and quick repeats are kept */
-			t.active = which;
-			if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur);
-			place();
-		},
-	}, h('span.grip'));
-	const hs = handle('start'), he = handle('end');
-	const box = h('div.trimmer', kept, canvas, hs, he, headEl);
-	const startT = h('span.trim-time'), endT = h('span.trim-time'), headT = h('span.trim-headtime'), lenT = h('span.small');
-	const place = () => {
-		const sp = t.to - t.from;
-		const sx = (t.start - t.from) / sp * 100, ex = (t.end - t.from) / sp * 100;
-		kept.style.left = sx + '%'; kept.style.width = (ex - sx) + '%';
-		hs.style.left = sx + '%'; he.style.left = ex + '%';
-		headEl.style.left = ((t.head - t.from) / sp * 100) + '%';
-		headEl.hidden = t.head < t.from || t.head > t.to;
-		startT.textContent = clockAt(r, t.start); endT.textContent = clockAt(r, t.end);
-		headT.textContent = clockAt(r, t.head); lenT.textContent = 'Length ' + clipLength(t.end - t.start);
-		for (const [el, v] of [[hs, t.start], [he, t.end]]) { el.setAttribute('aria-valuenow', String(Math.round(v))); el.setAttribute('aria-valuetext', clockAt(r, v)); }
-		hs.classList.toggle('active', t.active === 'start'); he.classList.toggle('active', t.active === 'end');
-		for (const [b, w] of [[edgeS, 'start'], [edgeE, 'end']]) { b.classList.toggle('active', t.active === w); b.setAttribute('aria-pressed', String(t.active === w)); }
-		setStartBtn.disabled = t.head > t.end - Trim.MIN; setEndBtn.disabled = t.head < t.start + Trim.MIN;
-		draw();
-	};
+	/* the top bar: Close, what's being edited, Save */
+	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
+		player.stop(); c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs);
+		view.edit = null; saveRecordings(); toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
+	} }, 'Save');
+	const top = h('div.editor-top',
+		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
+		h('div.grow', h('h2.card-title#editor-title', { tabindex: '-1', autofocus: true }, 'Edit clip'), h('div.small.editor-name', clipName(c, r))),
+		save);
+
+	/* how long the clip is now, and the zoom */
+	const lenT = h('span.editor-len'), wasT = h('span.small.editor-was');
+	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
+	const lengthRow = h('div.editor-length',
+		h('div.grow', h('div.small', 'Length'), h('div.editor-lenline', lenT, wasT)),
+		h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out', onclick: () => zoom(2) }, icon('zoomOut', 22)),
+			h('span.zoom-span', { 'aria-label': 'Showing ' + clipLength(t.to - t.from) }, clipLength(t.to - t.from)), zoomIn));
+
+	/* the sound: as tall as the screen allows */
+	const canvas = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
+	const sound = h('div.editor-sound', { tabindex: '0', role: 'group' }, canvas);
+	const hint = touchScreen() ? 'Drag an end · pinch to zoom' : env ? 'Drag an end · it settles in a pause' : 'Drag an end · click to place the playhead';
 	const draw = () => {
-		const w = canvas.clientWidth, hgt = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
-		if (!w) return;
-		canvas.width = Math.round(w * dpr); canvas.height = Math.round(hgt * dpr);
-		const g = canvas.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
-		const waveH = hgt - RULER, sp = t.to - t.from;
-		const bars = Math.max(20, Math.floor(w / 5)), bw = w / bars;
+		const p = canvasPen(canvas);
+		if (!p) return;
+		const { g, w: W, h: H } = p, sp = Math.max(1, t.to - t.from), waveH = H - RULER;
+		const xAt = (ms) => (ms - t.from) / sp * W;
+		const sx = xAt(t.start), ex = xAt(t.end);
+		/* outside the clip dimmed, the kept part lit */
+		g.fillStyle = tokenColour('--teal-tint'); g.fillRect(sx, 0, ex - sx, waveH);
+		const bars = Math.max(20, Math.floor(W / 5)), bw = W / bars;
 		for (let k = 0; k < bars; k++) {
 			const at = t.from + sp * k / bars;
-			const a = Math.max(0.06, Math.min(1, env ? env[Math.floor((at - t.from) / Trim.STEP)] * 1.6 || 0.06 : 0.12));
-			const bh = a * waveH * 0.78;
+			const a = Math.max(0.06, Math.min(1, env ? (loudAt(w, at) || 0.05) * 1.6 : 0.12));
+			const bh = a * waveH * 0.8;
 			g.fillStyle = tokenColour(at >= t.start && at <= t.end ? '--teal-ink' : '--line-strong');
 			g.fillRect(k * bw + bw * 0.2, (waveH - bh) / 2, bw * 0.6, bh);
 		}
 		/* the time strip: a tick every step, a time under every other one */
-		g.fillStyle = tokenColour('--control');
-		g.fillRect(0, waveH, w, RULER);
-		const step = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000].find((x) => (w * x) / sp >= 28) || 600000;
-		g.font = '10px ' + getComputedStyle(document.body).fontFamily;
-		g.textBaseline = 'top';
+		g.fillStyle = tokenColour('--control'); g.fillRect(0, waveH, W, RULER);
+		const step = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000].find((x) => (W * x) / sp >= 28) || 600000;
+		g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
 		for (let n = Math.floor(t.from / step) + 1; n * step < t.to; n++) {
-			const x = ((n * step - t.from) / sp) * w, major = n % 2 === 0;
-			g.fillStyle = tokenColour('--muted');
-			g.fillRect(x - 0.5, waveH, 1, major ? 6 : 3);
+			const x = xAt(n * step), major = n % 2 === 0;
+			g.fillStyle = tokenColour('--muted'); g.fillRect(x - 0.5, waveH, 1, major ? 6 : 3);
 			if (major) {
-				const label = clockAt(r, n * step).replace(/^\d\d:(?=\d\d:\d\d$)/, '');
-				const lw = g.measureText(label).width;
-				g.fillText(label, Math.max(0, Math.min(w - lw, x - lw / 2)), waveH + 8);
+				const label = clockAt(r, n * step).replace(/^\d\d:(?=\d\d:\d\d$)/, ''), lw = g.measureText(label).width;
+				g.fillText(label, Math.max(0, Math.min(W - lw, x - lw / 2)), waveH + 8);
 			}
 		}
+		/* the two handles: a line with a rounded grip, white for the end touched last */
+		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
+			g.fillStyle = t.active === which || dragging === which ? tokenColour('--text') : tokenColour('--teal-ink');
+			g.fillRect(x - 1, 0, 2, waveH);
+			roundRect(g, x - 8, waveH / 2 - 22, 16, 44, 8);
+			g.fillStyle = tokenColour('--sunken');
+			g.fillRect(x - 3, waveH / 2 - 9, 1, 18); g.fillRect(x + 2, waveH / 2 - 9, 1, 18);
+		}
+		if (dragging === 'start') timeBubble(g, W, sx, 6, clockAt(r, t.start));
+		else if (dragging === 'end') timeBubble(g, W, ex, 6, clockAt(r, t.end));
+		else if (dragging === 'both') timeBubble(g, W, (sx + ex) / 2, 6, clipLength(t.end - t.start) + ' from ' + clockAt(r, t.start));
+		else if (!changed()) {
+			/* a word on how it works, until the first change */
+			g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.fillStyle = tokenColour('--muted');
+			g.fillText(hint, (W - g.measureText(hint).width) / 2, 8);
+		}
+		/* the playhead: a line through the sound, a mark at the top and a knob on the time strip */
+		if (t.head >= t.from && t.head <= t.to) {
+			const px = xAt(t.head);
+			g.fillStyle = '#fff'; g.fillRect(px - 1, 0, 2, H);
+			g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 7); g.closePath(); g.fill();
+			g.beginPath(); g.arc(px, waveH + RULER / 2, 6, 0, Math.PI * 2); g.fill();
+		}
 	};
-	/* drag: an end, the kept part (move it), or the time strip and elsewhere (the playhead); a click puts the playhead there */
-	box.addEventListener('pointerdown', (e) => {
-		if (e.target.closest('.trim-handle') && e.button !== 0) return;
-		const rect = box.getBoundingClientRect(), sp = t.to - t.from;
-		const msAt = (x) => Math.round(t.from + (Math.max(0, Math.min(rect.width, x - rect.left)) / rect.width) * sp);
-		const sx = rect.left + (t.start - t.from) / sp * rect.width, ex = rect.left + (t.end - t.from) / sp * rect.width;
-		const x0 = e.clientX, grab = 22, inRuler = e.clientY > rect.bottom - RULER;
+
+	/* the times and buttons that change as you edit, updated in place */
+	const headT = h('div.editor-headtime');
+	const card = (which, label) => {
+		const time = h('span.end-time');
+		const nudge = (d) => { t.active = which; if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); hear(which); paint(); };
+		const here = h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' to the playhead', onclick: () => {
+			t.active = which;
+			if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
+			feedback.detent(); paint();
+		} }, 'Here');
+		const el = h('div.end-card',
+			h('div.end-head', h('span.small', label), time),
+			h('div.end-pills',
+				h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' half a second earlier', onclick: () => nudge(-500) }, '−0.5 s'),
+				here,
+				h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' half a second later', onclick: () => nudge(500) }, '+0.5 s')));
+		return { el, time, here };
+	};
+	const cs = card('start', 'Start'), ce = card('end', 'End');
+	const reset = h('button.bar-action', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; [t.from, t.to] = Trim.window(c.startMs, c.endMs, dur); render(); } }, icon('restore', 22), h('span', 'Reset'));
+	const paint = () => {
+		const ch = changed();
+		lenT.textContent = clipLength(t.end - t.start);
+		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : '';
+		save.disabled = !ch; reset.disabled = !ch;
+		headT.textContent = 'Playhead  ' + clockAt(r, t.head);
+		cs.time.textContent = clockAt(r, t.start); ce.time.textContent = clockAt(r, t.end);
+		cs.el.classList.toggle('active', t.active === 'start'); ce.el.classList.toggle('active', t.active === 'end');
+		cs.here.disabled = t.head > t.end - Trim.MIN; ce.here.disabled = t.head < t.start + Trim.MIN;
+		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + clockAt(r, t.start) + ' to ' + clockAt(r, t.end) + ', ' + clipLength(t.end - t.start) +
+			'. Playhead at ' + clockAt(r, t.head) + '. Arrow keys move the playhead; use the buttons below to move the ends.');
+		draw();
+	};
+
+	/* one pointer: an end, the time strip (the playhead), the lit part (the whole clip), or a click for
+	 * the playhead. Two pointers: pinch to zoom around them; what the first had moved goes back. */
+	const pointers = new Map();
+	let gesture = null;
+	sound.addEventListener('pointerdown', (e) => {
+		if (e.pointerType === 'mouse' && e.button !== 0) return;
+		sound.setPointerCapture(e.pointerId);
+		pointers.set(e.pointerId, e.clientX);
+		const rect = sound.getBoundingClientRect();
+		if (pointers.size === 2) {
+			/* a second finger: this is a zoom */
+			if (gesture && gesture.moved && gesture.target !== 'head') { t.start = gesture.s0; t.end = gesture.e0; }
+			const [a, b] = [...pointers.values()];
+			dragging = null;
+			gesture = { target: 'zoom', gap: Math.max(1, Math.abs(a - b)), from: t.from, to: t.to, cx: (a + b) / 2 - rect.left, rect };
+			paint(); e.preventDefault(); return;
+		}
+		if (pointers.size > 2) return;
+		const sp = t.to - t.from, x0 = e.clientX - rect.left;
+		const sx = (t.start - t.from) / sp * rect.width, ex = (t.end - t.from) / sp * rect.width;
 		let target;
-		if (inRuler) target = 'head';
-		else if (Math.abs(x0 - sx) <= grab && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
-		else if (Math.abs(x0 - ex) <= grab) target = 'end';
+		if (e.clientY > rect.bottom - RULER) target = 'head';
+		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
+		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
 		else if (x0 > sx && x0 < ex) target = 'both';
 		else target = 'head';
-		if (target === 'start' || target === 'end') { t.active = target; if (player.key === 'trim') player.stop(); }
-		if (target === 'head') { t.head = msAt(x0); place(); }
-		const s0 = t.start, len = t.end - t.start;
-		let moved = false;
-		box.setPointerCapture(e.pointerId);
-		const moveAt = (ev) => {
-			if (Math.abs(ev.clientX - x0) > 4) moved = true;
-			if (!moved) return;
-			if (target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(ev.clientX));
-			else if (target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(ev.clientX), dur);
-			else if (target === 'head') t.head = msAt(ev.clientX);
-			else { if (player.key === 'trim') player.stop(); t.start = Trim.moveBoth(s0, s0 + len, Math.round((ev.clientX - x0) / rect.width * sp), dur); t.end = t.start + len; }
-			place();
-		};
-		const up = () => {
-			box.removeEventListener('pointermove', moveAt); box.removeEventListener('pointerup', up); box.removeEventListener('pointercancel', up);
-			if (!moved && target === 'both') target = 'head';
-			if ((target === 'start' || target === 'end') && moved) { settle(target); hear(target); }
-			if (target === 'head') placeHead(moved ? t.head : msAt(x0));
-			render();
-		};
-		box.addEventListener('pointermove', moveAt); box.addEventListener('pointerup', up); box.addEventListener('pointercancel', up);
-		e.preventDefault();
+		gesture = { target, x0, s0: t.start, e0: t.end, moved: false, rect, sp, from: t.from };
+		if (target === 'start' || target === 'end') { t.active = target; dragging = target; if (sounding) player.stop(); }
+		if (target === 'head') { t.head = Math.round(t.from + Math.max(0, Math.min(1, x0 / rect.width)) * sp); }
+		paint(); e.preventDefault();
 	});
-	/* the playhead follows the sound while it plays */
-	live.push([headEl, null, () => { if (player.key === 'trim' && !player.paused) { t.head = player.posMs(); place(); } }]);
-	const edgeTime = (which, label) => h('button.trim-edge' + (t.active === which ? '.active' : ''), { type: 'button', 'aria-pressed': String(t.active === which), onclick: () => { t.active = which; render(); } },
-		h('span.small', label), which === 'start' ? startT : endT);
-	const edgeS = edgeTime('start', 'Start'), edgeE = edgeTime('end', 'End');
-	const nudge = (d) => { if (t.active === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); hear(t.active); render(); };
-	const tool = (ic, label, aria, onclick) => h('button.trim-tool', { type: 'button', 'aria-label': aria, onclick }, icon(ic, 22), h('span', label));
-	const round = (ic, aria, onclick, big) => h('button.trim-round' + (big ? '.big' : ''), { type: 'button', 'aria-label': aria, onclick }, icon(ic, big ? 26 : 22));
-	const setStartBtn = tool('setStart', 'Start here', 'Start the clip at the playhead', () => { t.start = Trim.moveStart(t.start, t.end, t.head); t.active = 'start'; render(); });
-	const setEndBtn = tool('setEnd', 'End here', 'End the clip at the playhead', () => { t.end = Trim.moveEnd(t.start, t.end, t.head, dur); t.active = 'end'; render(); });
-	const which = t.active === 'start' ? 'start' : 'end';
-	setTimeout(place, 0);
-	return [
-		h('div.trim-top', h('span.small.grow', 'Showing ' + clipLength(t.to - t.from)),
-			round('zoomOut', 'Zoom out', () => zoom(2)), round('zoomIn', 'Zoom in', () => zoom(0.5))),
-		box,
-		h('div.trim-times', edgeS, h('div.trim-mid', headT, lenT), edgeE),
-		h('div.trim-transport',
-			round('first', 'Go to the start', () => placeHead(t.start)),
-			round('back5', 'Back 5 seconds', () => placeHead(Math.max(t.from, t.head - 5000))),
-			h('button.trim-round.big.play', { type: 'button', 'aria-label': sounding ? 'Pause' : 'Play from the playhead',
-				onclick: () => (sounding ? player.pause() : trimPlaying ? player.resume() : playFromHead()) }, icon(sounding ? 'pause' : 'play', 26)),
-			round('fwd5', 'Forward 5 seconds', () => placeHead(Math.min(t.to, t.head + 5000))),
-			round('last', 'Go to the end', () => placeHead(Math.max(t.start, t.end - 3000)))),
-		h('div.trim-tools', setStartBtn,
-			tool('back', (which === 'start' ? 'Start' : 'End') + ' −0.5 s', 'Move the ' + which + ' half a second earlier', () => nudge(-500)),
-			tool('chev', (which === 'start' ? 'Start' : 'End') + ' +0.5 s', 'Move the ' + which + ' half a second later', () => nudge(500)),
-			setEndBtn),
-		/* the how-to is there when wanted, not in the way every time */
-		h('details.trim-help', h('summary.small', 'How to trim'),
-			h('div.small', (touchScreen() ? 'Tap' : 'Click') + ' the strip to place the playhead. Drag the ends' + (env ? ' (they settle in the nearest pause)' : '') + ', or the lit part to move the whole clip. Choose Start or End above, then nudge it half a second at a time.')),
-		/* send the edit away before saving it, or after: both use the ends as they are on screen now */
-		h('div.row',
-			h('button.btn.outline.grow', { type: 'button', onclick: () => { player.stop(); shareClipAudio(r, Object.assign({}, c, { startMs: t.start, endMs: t.end })); } }, icon('share', 18), 'Share this edit'),
-			h('button.btn.outline.grow', { type: 'button', onclick: () => { player.stop(); downloadClipAudio(r, Object.assign({}, c, { startMs: t.start, endMs: t.end })); } }, icon('down', 18), 'Export this edit')),
-		h('div.row',
-			h('button.btn.outline.grow', { type: 'button', disabled: t.start === c.startMs && t.end === c.endMs, onclick: () => { view.trim = null; render(); } }, icon('restore', 18), 'Reset'),
-			h('button.btn.outline.grow', { type: 'button', onclick: () => { if (trimPlaying) player.stop(); view.trim = null; view.sheetMode = 'clip'; render(); } }, 'Cancel'),
-			h('button.btn.primary.grow', { type: 'button', onclick: () => { player.stop(); c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs); view.trim = null; view.sheetMode = 'clip'; saveRecordings(); toast('Clip trimmed to ' + clipLength(t.end - t.start)); render(); } }, 'Save'))];
+	sound.addEventListener('pointermove', (e) => {
+		if (!gesture || !pointers.has(e.pointerId)) return;
+		pointers.set(e.pointerId, e.clientX);
+		if (gesture.target === 'zoom') {
+			if (pointers.size < 2) return;
+			const [a, b] = [...pointers.values()], gap = Math.max(1, Math.abs(a - b)), cx = Math.max(0, Math.min(gesture.rect.width, (a + b) / 2 - gesture.rect.left));
+			const psp = gesture.to - gesture.from, anchor = gesture.from + gesture.cx / gesture.rect.width * psp;
+			zoomTo(psp * gesture.gap / gap, anchor, cx / gesture.rect.width);
+			draw(); return;
+		}
+		const x = e.clientX - gesture.rect.left;
+		if (Math.abs(x - gesture.x0) > 4) gesture.moved = true;
+		if (!gesture.moved) return;
+		const msAt = (px) => Math.round(gesture.from + Math.max(0, Math.min(1, px / gesture.rect.width)) * gesture.sp);
+		if (gesture.target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(x));
+		else if (gesture.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
+		else if (gesture.target === 'head') t.head = msAt(x);
+		else {
+			if (sounding) player.stop();
+			dragging = 'both';
+			const len = gesture.e0 - gesture.s0;
+			t.start = Trim.moveBoth(gesture.s0, gesture.e0, Math.round((x - gesture.x0) / gesture.rect.width * gesture.sp), dur);
+			t.end = t.start + len;
+		}
+		paint();
+	});
+	const lift = (e) => {
+		if (!pointers.has(e.pointerId)) return;
+		pointers.delete(e.pointerId);
+		if (!gesture) return;
+		if (gesture.target === 'zoom') { if (pointers.size === 0) { gesture = null; render(); } return; }
+		const g0 = gesture; gesture = null; dragging = null;
+		if (e.type === 'pointercancel') { paint(); return; }
+		if (!g0.moved && g0.target === 'both') g0.target = 'head';
+		if ((g0.target === 'start' || g0.target === 'end') && g0.moved) { settle(g0.target); hear(g0.target); render(); return; }
+		if (g0.target === 'head') placeHead(g0.moved ? t.head : Math.round(g0.from + Math.max(0, Math.min(1, g0.x0 / g0.rect.width)) * g0.sp));
+		paint();
+	};
+	sound.addEventListener('pointerup', lift);
+	sound.addEventListener('pointercancel', lift);
+	/* a trackpad pinch arrives as the wheel with Ctrl held */
+	sound.addEventListener('wheel', (e) => {
+		if (!e.ctrlKey) return;
+		e.preventDefault();
+		const rect = sound.getBoundingClientRect(), frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+		const sp = t.to - t.from;
+		zoomTo(sp * Math.exp(e.deltaY * 0.01), t.from + frac * sp, frac);
+		draw();
+		clearTimeout(sound.wheelEnd); sound.wheelEnd = setTimeout(render, 250);
+	}, { passive: false });
+	sound.addEventListener('keydown', (e) => {
+		const d = { ArrowLeft: -1000, ArrowRight: 1000 }[e.key];
+		if (d) { e.preventDefault(); placeHead(t.head + d * (e.shiftKey ? 5 : 1)); }
+		else if (e.key === ' ') { e.preventDefault(); if (sounding) player.pause(); else if (trimPlaying) player.resume(); else playFromHead(); }
+	});
+
+	/* the playhead follows the sound while it plays, and the view pages along to keep it in sight */
+	whileShown(dlg, () => {
+		if (player.key !== 'trim' || player.paused || gesture) return;
+		t.head = player.posMs();
+		const sp = t.to - t.from;
+		if (t.head > t.to || t.head < t.from) {
+			let a = t.head - sp / 10;
+			if (dur > 0) a = Math.min(a, dur - sp);
+			t.from = Math.max(0, Math.round(a)); t.to = t.from + sp;
+		}
+		paint();
+	});
+
+	const round = (ic, label, onclick) => h('button.editor-icon.big', { type: 'button', 'aria-label': label, onclick }, icon(ic, 26));
+	const transport = h('div.editor-transport',
+		headT,
+		h('div.editor-buttons',
+			round('first', 'Go to the start', () => { placeHead(t.start); if (t.from > t.start) { [t.from, t.to] = Trim.window(t.start, t.end, dur); render(); } }),
+			round('back5', 'Back 5 seconds', () => placeHead(Math.max(0, t.head - 5000))),
+			h('button.editor-play', { type: 'button', 'aria-label': sounding ? 'Pause' : 'Play from the playhead',
+				onclick: () => (sounding ? player.pause() : trimPlaying ? player.resume() : playFromHead()) }, icon(sounding ? 'pause' : 'play', 30)),
+			round('fwd5', 'Forward 5 seconds', () => placeHead(t.head + 5000)),
+			/* a few seconds before the end, to hear how it ends */
+			round('last', 'Go to the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { [t.from, t.to] = Trim.window(t.start, t.end, dur); render(); } })));
+
+	/* the edit as it is on screen: undo it, or send it away before (or without) saving */
+	const edited = () => Object.assign({}, c, { startMs: t.start, endMs: t.end });
+	const bottom = h('div.editor-bar',
+		reset,
+		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); shareClipAudio(r, edited()); } }, icon('share', 22), h('span', 'Share this edit')),
+		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); downloadClipAudio(r, edited()); } }, icon('down', 22), h('span', 'Export this edit')));
+
+	dlg.append(h('div.editor-col', top,
+		h('div.editor-body', lengthRow, sound, transport, h('div.end-cards', cs.el, ce.el)),
+		bottom));
+
+	let ask = null;
+	if (t.ask) {
+		ask = h('dialog.confirm', { 'aria-labelledby': 'discard-title' },
+			h('h2.card-title#discard-title', 'Discard your changes?'),
+			h('p', 'The clip stays as it was: ' + clipLength(c.endMs - c.startMs) + ', from ' + clockAt(r, c.startMs) + '.'),
+			h('div.row.end',
+				h('button.btn.outline', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
+				h('button.btn.danger', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));
+		ask.addEventListener('cancel', (e) => { e.preventDefault(); t.ask = false; render(); });
+		dlg.append(ask);
+	}
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!t.ask) askOrLeave(); });
+	setTimeout(() => {
+		if (dlg.isConnected && !dlg.open) dlg.showModal();
+		/* the question goes over the editor, so it opens after it */
+		if (ask && ask.isConnected && !ask.open) ask.showModal();
+		paint();
+	}, 0);
+	return dlg;
+}
+
+/** The player and the clip editor, over every page while they're open. */
+function overlays() {
+	const key = nowPlaying();
+	if (!key) view.fullPlayer = false;
+	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null];
 }
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
 function recordingSheet() {
 	const dlg = h('dialog.sheet', { 'aria-labelledby': 'sheet-title' });
-	const close = () => { if (view.sheetMode === 'trim' && player.key === 'trim') player.stop(); view.sheet = null; view.sheetMode = 'clip'; view.trim = null; dlg.close(); render(); };
+	const close = () => { view.sheet = null; view.sheetMode = 'clip'; dlg.close(); render(); };
 	let title = '', sub = '', body = [];
 	if (view.sheet.clip) {
 		const key = view.sheet.clip;
@@ -3052,13 +3356,11 @@ function recordingSheet() {
 		const c = r && r.clips.find((x) => clipKey(r, x) === key);
 		if (!c) { view.sheet = null; return null; }
 		const mode = view.sheetMode || 'clip';
-		title = mode === 'trim' ? 'Edit clip' : mode === 'note' ? 'Note and tags' : clipName(c, r);
+		title = mode === 'note' ? 'Note and tags' : clipName(c, r);
 		sub = clipMeta(c, r) + ' · ' + recordingTitle(r);
 		/* the secondary actions are one neutral set; Play above is the one coloured action */
 		const tile = (label, ic, t, onclick) => h('button.sheet-tile', { type: 'button', onclick }, icon(ic, 22), label);
-		if (mode === 'trim') {
-			body = trimmer(r, c);
-		} else if (mode === 'note') {
+		if (mode === 'note') {
 			const input = h('input', { type: 'text', value: c.note || '', maxlength: 140, 'aria-label': 'Note for this clip', placeholder: 'What happens in this clip?' });
 			/* tags are chosen here and kept when it's saved; the built-in few, any used before, and new ones typed */
 			const picked = new Set(c.tags || []);
@@ -3088,7 +3390,7 @@ function recordingSheet() {
 						onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
 				(c.note || (c.tags && c.tags.length)) ? h('div.clip-about', c.note ? h('div', c.note) : null, (c.tags && c.tags.length) ? h('div.small.tags', c.tags.map((t) => '#' + t).join('  ')) : null) : null,
 				h('div.sheet-tiles.two',
-					tile('Edit', 'tune', 'teal', () => { view.sheetMode = 'trim'; view.trim = null; if (state.listening) audio.stop(); render(); }),
+					tile('Edit', 'cut', 'teal', () => openEditor(r, c)),
 					tile('Note and tags', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
 					tile('Share', 'share', 'purple', () => shareClipAudio(r, c)),
 					tile('Export file', 'down', 'blue', () => downloadClipAudio(r, c))),

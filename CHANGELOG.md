@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-14
+
+### The browser version catches up
+- **The clip editor gets the whole screen** in the browser too, as in the app: Close and **Save** at the top (Save lights up once something has changed), the length with what it was, the sound as tall as the window allows, the transport, and a card for each end with **−0.5 s**, **Here** and **+0.5 s**. Reset, Share this edit and Export this edit sit along the bottom.
+- **Drag an end** and its time shows in a bubble; drag the whole clip and it shows its length and start. The grips are bigger and round.
+- **Zoom with two fingers**, a trackpad pinch, or − and +. Playing follows the playhead and the view pages along with it.
+- **Closing with unsaved changes asks first**: Discard, or Keep editing. Escape works the same way.
+- **A simpler player bar:** a thin progress line, the name, "Live mix lowered 80% · 0:12 / 0:45", Play/Pause and ×. **Click it for the full player**: the clip's sound with a knob to drag, the time gone in large figures and the time left, back and forward 5 seconds round a large Play/Pause, how the live mix is set, and **Edit**, **Share** and **Stop**. An OBS recording's AAC file saved in the browser gets a plain bar and can be shared from there.
+
 ### Under the hood
 - **Newer build tools for the app:** Gradle 9.9, the Android Gradle Plugin 9.5 and Kotlin 2.5, compiled against Android 17 (API 37.1), with current Compose, AndroidX, coroutines and serialization libraries. The app still targets Android 15 (API 35), so it behaves as before.
 - **Times follow a language change straight away**, and three small fixes the newer checks asked for (how the app finds its own window, and how a clip row reads the PC name).

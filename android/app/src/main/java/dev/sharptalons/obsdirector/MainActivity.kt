@@ -37,13 +37,21 @@ object MainIntents {
 class MainActivity : ComponentActivity() {
     private var closing = false
 
-    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    /* notifications (Android 13 and later) and the local network (Android 17 and later), asked together */
+    private val askFirst = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        dev.sharptalons.obsdirector.net.LocalNetwork.refresh(this)
+    }
     private var videoWasOn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        dev.sharptalons.obsdirector.net.LocalNetwork.refresh(this)
+        val ask = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (!dev.sharptalons.obsdirector.net.LocalNetwork.allowed.value) add(dev.sharptalons.obsdirector.net.LocalNetwork.PERMISSION)
+        }
+        if (ask.isNotEmpty()) askFirst.launch(ask.toTypedArray())
         if (handle(intent)) return
         setContent { DirectorTheme { AppShell() } }
 
@@ -119,6 +127,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         MainIntents.leavingOnPurpose = false
+        // allowed in Android's settings while the app was away: picked up here
+        dev.sharptalons.obsdirector.net.LocalNetwork.refresh(this)
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
         if (videoWasOn) {
             videoWasOn = false

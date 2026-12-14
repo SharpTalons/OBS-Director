@@ -90,7 +90,7 @@ fun StageScreen(onExit: () -> Unit) {
                     .clickable(role = Role.Button, onClick = onExit).padding(horizontal = 16.dp, vertical = 12.dp))
         }
         // landscape: the time and meter on the left, the Clip button filling the right
-        val wide = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+        val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let { it.width > it.height }
         val running = clipStart != null
         val enabled = !lost && Director.sessionId != null
         val length = clipLength(Director.runningClipMs())

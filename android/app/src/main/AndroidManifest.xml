@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Android 17 and later: finding the OBS PC and talking to it on this Wi-Fi. A runtime
+         permission ("Nearby devices"), asked when the app opens and again from Connect. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Bluetooth headsets that only do calls: switch the call route to them while listening -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

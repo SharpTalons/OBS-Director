@@ -171,7 +171,7 @@ fun AppShell() {
     }
 
     // phones get tabs at the bottom; tablets, unfolded phones and landscape get a rail at the side
-    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val wide = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     // the dot on Recordings: OBS is recording now (sessions are always live while connected)
     val obsRecording = Director.status.collectAsState().value.recActive && link == LinkState.CONNECTED
     val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "monitor", "stream" -> "monitor"; else -> "monitor" }
@@ -295,12 +295,12 @@ private fun NotConnected(onConnect: () -> Unit) {
         }
         if (settings.lastIp.isNotBlank()) {
             val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-            PrimaryButton("Connect again", Icons.Outlined.Power, Modifier.fillMaxWidth()) {
+            PrimaryButton("Connect again", icon = Icons.Outlined.Power, modifier = Modifier.fillMaxWidth()) {
                 Director.connect(dev.sharptalons.obsdirector.core.FoundPc(name, settings.lastIp, settings.lastPort, lastSeen = 0))
             }
-            OutlineButton("Choose another PC", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
+            OutlineButton("Choose another PC", icon = Icons.Outlined.Cast, modifier = Modifier.fillMaxWidth()) { onConnect() }
         } else {
-            PrimaryButton("Find PCs", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
+            PrimaryButton("Find PCs", icon = Icons.Outlined.Cast, modifier = Modifier.fillMaxWidth()) { onConnect() }
         }
         error?.let { Text(it, style = Type.small.copy(color = T.negative)) }
     }

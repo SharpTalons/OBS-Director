@@ -100,7 +100,7 @@ fun LeadIcon(icon: ImageVector, size: Dp = 24.dp, iconSize: Dp = 20.dp) {
 
 /** A tinted chip. With [onClick] it's a button and shows a chevron. */
 @Composable
-fun TintChip(text: String, tint: Tint, dot: Color? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+fun TintChip(text: String, tint: Tint, modifier: Modifier = Modifier, dot: Color? = null, onClick: (() -> Unit)? = null) {
     Row(
         modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)

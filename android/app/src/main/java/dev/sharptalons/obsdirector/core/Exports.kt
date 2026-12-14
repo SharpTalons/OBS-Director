@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.core
 
+import androidx.core.net.toUri
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
@@ -67,7 +68,7 @@ object Exports {
                 Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, Map<String, String>>>(index.readText()).values.mapNotNull { it["uri"] }
             }.getOrDefault(emptyList())
             var left = 0
-            for (u in uris) if (runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }.getOrDefault(0) == 0) left++
+            for (u in uris) if (runCatching { context.contentResolver.delete(u.toUri(), null, null) }.getOrDefault(0) == 0) left++
             AppLog.i("store", "Removed ${uris.size - left} files the automatic copy had put in $FOLDER.")
             index.delete()
         }

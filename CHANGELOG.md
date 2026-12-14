@@ -5,6 +5,10 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Under the hood
+- **Newer build tools for the app:** Gradle 9.9, the Android Gradle Plugin 9.5 and Kotlin 2.5, compiled against Android 17 (API 37.1), with current Compose, AndroidX, coroutines and serialization libraries. The app still targets Android 15 (API 35), so it behaves as before.
+- **Times follow a language change straight away**, and three small fixes the newer checks asked for (how the app finds its own window, and how a clip row reads the PC name).
+
 ## [0.13.2] - 2026-12-13
 
 ### A clearer player

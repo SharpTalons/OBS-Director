@@ -463,7 +463,8 @@ private fun RowButton(icon: ImageVector, description: String, on: Boolean = fals
 @Composable
 private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, obsFile: String?, inRecording: Boolean = false,
                     onPlay: () -> Unit, onOpen: () -> Unit) {
-    val pc = c.pc.ifBlank { r.savedOnPc ?: Prefs.settings.value.lastPcName }.ifBlank { "OBS PC" }
+    val settings by Prefs.settings.collectAsState()
+    val pc = c.pc.ifBlank { r.savedOnPc ?: settings.lastPcName }.ifBlank { "OBS PC" }
     val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
     val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
     val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
@@ -549,7 +550,7 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 @Composable
 private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
                    onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit) {
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(java.util.Date(o.startedAt))
+    val time = clockText(o.startedAt)
     // the state first, so a narrow phone cuts the time, not where the sound is
     val third = v.line + " · " + time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "")
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)

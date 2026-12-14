@@ -180,7 +180,7 @@ private fun DayChip(text: String) {
 
 @Composable
 private fun Bubble(m: DeskMessage, showName: Boolean) {
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.at))
+    val time = clockText(m.at)
     val failed = m.state == "failed"
     Row(Modifier.fillMaxWidth().padding(top = if (showName) 6.dp else 0.dp), horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start) {
         if (m.mine) Spacer(Modifier.width(48.dp))
@@ -227,7 +227,7 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
 @Composable
 private fun AlertCard(m: DeskMessage) {
     val tint = if (m.severe) Tints.rec else Tints.amber
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.at))
+    val time = clockText(m.at)
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 340.dp).fillMaxWidth(0.88f).clip(RoundedCornerShape(14.dp)).background(tint.bg).padding(horizontal = 14.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) { contentDescription = "Alert at $time: ${m.from} ${m.text}" },
@@ -249,7 +249,7 @@ private fun AlertCard(m: DeskMessage) {
 /** A connection note: a small centred line, like a chat's "joined" message. */
 @Composable
 private fun NoteChip(m: DeskMessage) {
-    val time = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(m.at))
+    val time = clockText(m.at)
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         Text("$time  ${m.text}", style = Type.small.copy(fontSize = 12.sp, color = T.text2),
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(T.surface).padding(horizontal = 12.dp, vertical = 5.dp))

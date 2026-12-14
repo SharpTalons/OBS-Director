@@ -123,7 +123,7 @@ What a browser keeps (settings, clips and the session audio for playing clips ba
 
 ## Building from source
 
-**Android app**: needs JDK 17 and the Android SDK 35.
+**Android app**: needs JDK 17 or newer and the Android SDK 37.1 (Gradle downloads the SDK platform if it is missing).
 
 ```bash
 cd android && ./gradlew assembleDebug

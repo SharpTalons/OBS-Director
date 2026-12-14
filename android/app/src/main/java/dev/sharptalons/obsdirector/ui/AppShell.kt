@@ -131,7 +131,7 @@ fun AppShell() {
     androidx.activity.compose.BackHandler(enabled = screen != "monitor") {
         screen = "monitor"
     }
-    val activity = LocalContext.current as? dev.sharptalons.obsdirector.MainActivity
+    val activity = androidx.activity.compose.LocalActivity.current as? dev.sharptalons.obsdirector.MainActivity
     val listeningNow by Director.listening.collectAsState()
     var backArmed by remember { mutableStateOf("") }
     var backAt by remember { mutableLongStateOf(0L) }

@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Disconnect and close from the top bar
+- **Hold the app's mark** (top left) to disconnect from the PC; keep holding and the app closes. A ring round it fills as you hold, white until it disconnects and red until it closes, and letting go stops it. A tap says how it works.
+
+### Fixes
+- **"Couldn't line up the OBS copy…" no longer repeats.** It's said once, when lining up actually fails, instead of every few seconds while recording.
+
 ## [0.15.1] - 2026-12-15
 
 ### Back to 0.14.0

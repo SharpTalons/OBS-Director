@@ -5,6 +5,14 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-15
+
+### Back to 0.14.0
+- **Everything is as it was in 0.14.0.** 0.15.0 changed and removed things in the app that weren't wanted, so this release brings 0.14.0 back exactly, under a higher number so that phones on 0.15.0 are offered it as an update.
+- **Back in the app:** Share and Export in the clip editor, the live picture and this phone's storage on Monitor, the how-to text on the screens, the Settings list and the clip rows, as they were in 0.14.0.
+- **Gone again:** the "calmer, clearer look", the Android 17 target with its Nearby devices permission, and the layout that follows the window size. The app targets Android 15 (API 35) again, as in 0.14.0.
+- Your clips, notes, tags and settings stay as they are when you update.
+
 ## [0.14.0] - 2026-12-14
 
 ### The browser version catches up

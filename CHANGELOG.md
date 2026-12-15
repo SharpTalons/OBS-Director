@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-15
+
 ### Disconnect and close from the top bar
 - **Hold the app's mark** (top left) to disconnect from the PC; keep holding and the app closes. A ring round it fills as you hold, white until it disconnects and red until it closes, and letting go stops it. A tap says how it works.
 

@@ -282,14 +282,14 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     item(key = "day-$day") {
                         Column {
                             GroupLabel(day, Modifier.padding(top = 0.dp))
-                            Column(Modifier.fillMaxWidth()) {
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
                                 list.forEachIndexed { i, (r, c, file) ->
-                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 64.dp))
+                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
                                     val key = clipKey(r, c)
                                     val live = file != null && status.recActive && file == status.file
                                     ClipRow(r, c, playing = playingKey == key,
                                         // colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
-                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> null; else -> "not in an OBS recording" to Tints.amber.ink },
+                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to T.muted; else -> "Not in an OBS recording" to Tints.amber.ink },
                                         obsFile = file,
                                         onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
                                         onOpen = { sheetClip = "${r.file}|${c.id}" })
@@ -302,9 +302,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
             } else {
                 item(key = "obs-auto") {
                     // the sound of each recording, on this phone moments after it stops, without tapping Save
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)
                         .toggleable(settings.syncDefault, role = Role.Switch) { on -> Prefs.update { it.copy(syncDefault = on) } }
-                        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Auto-save to this phone", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
                             Text("Each recording's sound comes here when OBS stops", style = Type.small.copy(fontSize = 12.sp))
@@ -316,12 +316,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 if (obs.isEmpty()) item(key = "obs-empty") {
                     EmptyNote("No OBS recordings", "Recordings OBS makes while this phone is connected show up here. They stay on the PC; tap ⬇ to save one's sound here.")
                 }
-                if (obs.isNotEmpty()) listOf(obs).forEach { list ->
-                    item(key = "obs-list") {
+                obs.groupBy { recordingDay(it.startedAt) }.forEach { (day, list) ->
+                    item(key = "obs-day-$day") {
                         Column {
-                            Column(Modifier.fillMaxWidth()) {
+                            GroupLabel(day, Modifier.padding(top = 0.dp))
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
                                 list.forEachIndexed { i, o ->
-                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 64.dp))
+                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
                                     val its = clips.filter { it.third == o.file }.sortedBy { it.second.createdAt }
                                     val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, Director.aacFile(o.file).exists(), 0)
                                     val action = {
@@ -433,7 +434,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
 /** A quiet card for an empty list: what goes here, and how it gets there. */
 @Composable
 private fun EmptyNote(title: String, body: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface).padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
         Text(body, style = Type.small.copy(fontSize = 14.sp))
     }
@@ -454,39 +455,45 @@ private fun RowButton(icon: ImageVector, description: String, on: Boolean = fals
 }
 
 /**
- * One clip, in two lines: its note (or its number when it has none) as the title, then its number,
- * time and tags; the length on the right. Colour only for the exceptions: red while OBS still
- * records it, amber when no OBS recording has it, green for the clean sound from OBS. The PC and
- * the OBS recording are on the clip's sheet. Tap the row for everything else.
+ * One clip, in three short lines: the PC it was made with, the OBS recording it belongs to, and
+ * the clip itself with its length and time. A dot before the PC says if it's in an OBS recording
+ * (green), in one that's still running (red), or has the clean sound from OBS. Tap the row for
+ * everything else.
  */
 @Composable
-private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, @Suppress("UNUSED_PARAMETER") obsFile: String?, inRecording: Boolean = false,
+private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, obsFile: String?, inRecording: Boolean = false,
                     onPlay: () -> Unit, onOpen: () -> Unit) {
+    val settings by Prefs.settings.collectAsState()
+    val pc = c.pc.ifBlank { r.savedOnPc ?: settings.lastPcName }.ifBlank { "OBS PC" }
+    val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
+    val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
     val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
+    val tagLine = c.tags.joinToString("  ") { "#" + tagLabel(it) }
     val status = if (clean) "Clean sound from OBS" to Tints.ok.ink else where
-    val note = c.note.trim().lineSequence().firstOrNull()?.takeIf { it.isNotBlank() }
-    val title = note ?: c.shortName()
-    val small = listOfNotNull(if (note != null) c.shortName() else null, clockAt(r, c.startMs)).joinToString(" · ") +
-        c.tags.joinToString("") { "  #" + tagLabel(it) }
-    val extra = listOfNotNull(status?.first, if (c.recovered) "saved after the app closed" else null)
-    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else if (inRecording) T.sunken else Color.Transparent)
+    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else if (inRecording) T.sunken else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }
-        .semantics(mergeDescendants = true) { contentDescription = listOf(title, small, clipLength(c.lengthMs)).plus(extra).joinToString(", ") }
-        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(if (inRecording) null else pc, if (inRecording) null else recording, third, status?.first).joinToString(", ") }
+        .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, onClick = onPlay)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(androidx.compose.ui.text.buildAnnotatedString {
-                append(small)
-                if (extra.isNotEmpty()) {
-                    append(" · ")
-                    pushStyle(androidx.compose.ui.text.SpanStyle(color = status?.second ?: T.muted)); append(extra.joinToString(" · ")); pop()
-                }
-            }, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (inRecording) {
+                // under its recording: just the clip, its length and time
+                Text(c.shortName(), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") +
+                    (if (c.recovered) " · saved after the app closed" else ""),
+                    style = Type.small.copy(fontSize = 12.sp, color = if (status != null) status.second else T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                // PC and recording small, the clip in bold, then its time and state in words
+                Text("$pc · $recording", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.shortName() + " · " + clipLength(c.lengthMs), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") + (if (c.recovered) " · saved after the app closed" else ""),
+                    style = Type.small.copy(fontSize = 12.sp, color = status?.second ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (tagLine.isNotEmpty()) Text(tagLine, style = Type.small.copy(fontSize = 12.sp, color = Tints.blue.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
-        if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(18.dp))
-        Text(clipLength(c.lengthMs), style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
+        if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(20.dp))
+        Icon(Icons.Outlined.ChevronRight, null, tint = T.muted, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -543,12 +550,12 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 @Composable
 private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
                    onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit) {
-    // "Yesterday · 19:02" as the title: that's how a recording is found again; the file name is small under it
-    val title = recordingDay(o.startedAt) + " · " + clockText(o.startedAt)
-    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else Color.Transparent)
+    val time = clockText(o.startedAt)
+    // the state first, so a narrow phone cuts the time, not where the sound is
+    val third = v.line + " · " + time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "")
+    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onTap() }
-        .semantics(mergeDescendants = true) { contentDescription = "$title, ${o.baseName}, ${Director.len(o.durationMs)}, ${v.line}" }
-        .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         if (o.live) Box(Modifier.size(48.dp).clip(CircleShape).background(Tints.rec.bg).semantics { contentDescription = "Recording now" }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(14.dp).clip(CircleShape).background(T.negative))
@@ -559,11 +566,11 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
             else -> RowButton(Icons.Outlined.FileDownload, "Save ${o.baseName} to this phone", enabled = v.enabled, onClick = onAction)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(o.baseName, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // where its sound is, in words; colour only when it needs a look (recording now, didn't save)
-            Text(v.line, style = Type.small.copy(fontSize = 12.sp, color = if (o.live) Tints.rec.ink else if (v.lineColor == Tints.amber.ink) v.lineColor else T.muted),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text(pc, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(o.baseName, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // where its sound is, in words; the colour only backs it up
+            Text(third, style = Type.small.copy(fontSize = 12.sp, color = if (o.live) Tints.rec.ink else v.lineColor), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             // its clips: a 48 dp tap area around a smaller pill
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
@@ -576,7 +583,7 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
                 }
             }
         }
-        Text(Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ChevronRight, null, tint = T.muted) }
     }
 }
 
@@ -592,10 +599,6 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     Text(if (mode == "note") "Note and tags" else clipTitle(r, c),
                         style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
                     Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 14.sp))
-                    // where it came from: the PC and the OBS recording, here rather than on every row
-                    if (mode == "clip") Text(listOf(c.pc.ifBlank { r.savedOnPc ?: "" }.ifBlank { "OBS PC" },
-                        c.name.ifBlank { "not in an OBS recording" }).joinToString(" · "),
-                        style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 // the star: one tap, so the best clips are easy to find again
                 if (mode == "clip") Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Checkbox) {
@@ -620,14 +623,16 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     }
                     SoundSource(r, c)
                     // change it, then send it away: Share and Export both use the clip as it is now
-                    // one row of icon buttons; Export saves a file in Music › OBS Director and says so when done
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         // the editor is a page of its own over this sheet; closing it comes back here
-                        IconAction("Edit", Icons.Outlined.ContentCut, Modifier.weight(1f)) { ClipEditing.open(r, c) }
-                        IconAction("Note", Icons.Outlined.Edit, Modifier.weight(1f)) { mode = "note" }
-                        IconAction("Share", Icons.Outlined.Share, Modifier.weight(1f), onShare)
-                        IconAction("Export", Icons.Outlined.FileDownload, Modifier.weight(1f), onExport)
+                        SheetTile("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) { ClipEditing.open(r, c) }
+                        SheetTile("Note and tags", Icons.Outlined.Edit, Tints.neutral, Modifier.weight(1f)) { mode = "note" }
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SheetTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f), onShare)
+                        SheetTile("Export file", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f), onExport)
+                    }
+                    Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.", style = Type.small.copy(fontSize = 12.sp))
                     DangerLink("Delete clip", onDelete)
                 }
             }
@@ -641,20 +646,16 @@ internal suspend fun exportClip(context: Context, r: Recording, c: Clip) {
     Director.toast(if (uri == null) "This clip's sound couldn't be exported." else "Exported to Music › OBS Director")
 }
 
-/** An icon over a short word, in a row of four on a sheet. */
 @Composable
-private fun IconAction(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
+private fun SheetTile(label: String, icon: ImageVector, tint: Tint, modifier: Modifier, onClick: () -> Unit) {
     Column(
-        modifier.heightIn(min = 64.dp).clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 6.dp),
+        modifier.height(76.dp).clip(RoundedCornerShape(14.dp)).background(tint.bg).clickable(role = Role.Button, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(T.raised), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = T.text, modifier = Modifier.size(22.dp))
-        }
-        Text(label, style = Type.small.copy(fontSize = 13.sp, color = T.text2, fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = 4.dp))
+        Icon(icon, null, tint = tint.ink, modifier = Modifier.size(22.dp))
+        Text(label, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = 6.dp))
     }
 }
-
 
 /** Everything about an OBS recording: play or save it, share it, its clip lists for the editor, and Remove from list. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -662,6 +663,7 @@ private fun IconAction(label: String, icon: ImageVector, modifier: Modifier, onC
 private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing: Boolean, onPlay: () -> Unit, onSave: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var saving by remember { mutableStateOf("") }
+    var lists by rememberSaveable { mutableStateOf(false) }
     // the clips (or their parts) inside this recording, from every session that overlaps it
     val view = Recording(file = o.file, startedAt = o.startedAt, clips = all.flatMap { it.forObsFile(o.file).clips }.sortedBy { it.startMs })
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -673,9 +675,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(recordingDay(o.startedAt) + " · " + clockText(o.startedAt), style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                Text(o.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 14.sp))
+                Text(o.file, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 14.sp))
                 Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 14.sp, color = v.lineColor))
             }
             when (v.action) {
@@ -684,38 +685,42 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                     modifier = Modifier.fillMaxWidth(), height = 52.dp, enabled = v.enabled, onClick = onSave)
                 else -> {}
             }
-            if (aac.exists()) OutlineButton("Share sound", icon = Icons.Outlined.Share, modifier = Modifier.fillMaxWidth()) { shareAac(context, o.file); onDismiss() }
-            // its clips as one list for the editor: pick the format, then one button saves the file
-            if (view.clips.isNotEmpty()) {
-                val settings by Prefs.settings.collectAsState()
-                var format by rememberSaveable(o.file) { mutableStateOf(settings.exportFormat.takeIf { id -> exportFormats.any { it.id == id } } ?: exportFormats[0].id) }
-                var picking by remember { mutableStateOf(false) }
-                val f = exportFormats.first { it.id == format }
-                HorizontalDivider(color = T.rule)
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Choose the format") { picking = true }
-                    .semantics(mergeDescendants = true) { contentDescription = "Clip list format, ${f.label}" }.padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text("Clip list format", style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
-                    Text(f.label, style = Type.body.copy(color = T.text2))
-                    Icon(Icons.Outlined.ExpandMore, null, tint = T.muted, modifier = Modifier.size(20.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryButton("Export clip list", icon = Icons.Outlined.FileDownload, modifier = Modifier.weight(1f), height = 52.dp) {
-                        saving = f.id
-                        save.launch("${o.baseName}.${Exporter.extension(f.id)}")
-                    }
-                    OutlineButton("Share", icon = Icons.Outlined.Share, height = 52.dp) {
-                        dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-                            .putExtra(Intent.EXTRA_TEXT, Exporter.export(view, f.id)), "Share clips"))
-                        onDismiss()
-                    }
-                }
-                if (picking) ChoiceSheet("Clip list format", exportFormats.map { it.label }, f.label, onPick = { label ->
-                    format = exportFormats.first { it.label == label }.id; picking = false
-                }, onDismiss = { picking = false })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (aac.exists()) SheetTile("Share sound", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, o.file); onDismiss() }
+                if (view.clips.isNotEmpty()) SheetTile("Clip lists", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f)) { lists = !lists }
             }
-            // what Remove does to its saved sound is asked in its confirmation, not said here
-            if (!o.live) DangerLink("Remove from this list", onRemove)
+            if (lists && view.clips.isNotEmpty()) {
+                Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.small.copy(fontSize = 14.sp))
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken)) {
+                    exportFormats.forEachIndexed { i, f ->
+                        if (i > 0) HorizontalDivider(color = T.rule)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).heightIn(min = 60.dp).clickable(role = Role.Button, onClickLabel = "Share") {
+                                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                    .putExtra(Intent.EXTRA_TEXT, Exporter.export(view, f.id)), "Share clips"))
+                                onDismiss()
+                            }.padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(Modifier.size(width = 40.dp, height = 28.dp).clip(RoundedCornerShape(8.dp)).background(T.raised), contentAlignment = Alignment.Center) {
+                                    Text(f.badge, style = Type.label.copy(fontWeight = FontWeight.Bold, color = T.text2))
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(f.label, style = Type.body.copy(fontSize = 16.sp))
+                                    Text(f.hint, style = Type.small.copy(fontSize = 12.sp))
+                                }
+                            }
+                            Box(Modifier.padding(end = 6.dp).size(48.dp).clip(CircleShape).clickable(role = Role.Button) {
+                                saving = f.id
+                                save.launch("${o.baseName}.${Exporter.extension(f.id)}")
+                            }.semantics { contentDescription = "Save the ${f.label} file to the phone" }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Outlined.FileDownload, null, tint = T.text2)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!o.live) DangerLink("Remove from list", onRemove)
+            Text(if (aac.exists()) "Removing deletes its sound from this phone. The recording itself stays on the PC."
+                else "The recording itself stays on the PC.", style = Type.small.copy(fontSize = 12.sp), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
 }

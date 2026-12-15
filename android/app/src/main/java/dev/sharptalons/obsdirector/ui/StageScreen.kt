@@ -98,13 +98,13 @@ fun StageScreen(onExit: () -> Unit) {
             Text(Director.tc(if (status.recActive && !lost) Director.nowFileTimeMs() else status.fileTimeMs),
                 style = Type.timecode.copy(fontSize = 72.sp, fontWeight = FontWeight.Normal, letterSpacing = (-2).sp, color = Stage.time),
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-            ObsMeter(levels, listening && !lost, barHeight = 10.dp, showScale = false, dim = true)
+            ObsMeter(levels, listening && !lost, barHeight = 6.dp, showScale = false, dim = true)
             Text(if (clips == 1) "1 clip so far" else "$clips clips so far", style = Type.body.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         } }
         val clipButton: @Composable (Modifier) -> Unit = { m -> Column(
             m.clip(RoundedCornerShape(28.dp))
                 .background(if (running) Stage.clip else Stage.surface)
-                .border(3.dp, if (running) Stage.clip else Stage.clipLine.copy(alpha = if (enabled) 1f else 0.4f), RoundedCornerShape(28.dp))
+                .border(2.dp, if (running) Stage.clip else Stage.clip.copy(alpha = if (enabled) 1f else 0.4f), RoundedCornerShape(28.dp))
                 .clickable(enabled = enabled, role = Role.Button) { if (running) Director.endClip() else Director.startClip() }
                 .semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
@@ -127,5 +127,6 @@ fun StageScreen(onExit: () -> Unit) {
             info(Modifier.weight(1f).fillMaxWidth())
             clipButton(Modifier.fillMaxWidth().height(180.dp))
         }
+        Text("The screen stays on and dim. Exit stage mode is at the top.", style = Type.small.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     }
 }

@@ -23,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.TheaterComedy
 import androidx.compose.material.icons.outlined.Cast
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -43,7 +42,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -67,12 +65,9 @@ import kotlin.math.max
 
 /** The rounded card every section sits in. */
 @Composable
-fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp, divider: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
-    // no grey card: the section sits on the black ground, a hairline above it (DESIGN.md, 0.16)
+fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth()
-            .then(if (divider) Modifier.drawBehind { drawLine(T.rule, androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f), 1.dp.toPx()) } else Modifier)
-            .padding(vertical = padding),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface).padding(padding),
         verticalArrangement = Arrangement.spacedBy(gap),
         content = content,
     )
@@ -308,7 +303,7 @@ fun clipLength(ms: Long): String {
 @Composable
 fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: String? = null, checked: Boolean? = null, onClick: (() -> Unit)? = null) {
     Column {
-        if (divider) HorizontalDivider(color = T.rule)
+        if (divider) HorizontalDivider(color = T.raised)
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 .then(
@@ -368,31 +363,4 @@ fun ChoiceSheet(title: String, options: List<String>, current: String, onPick: (
             }
         }
     }
-}
-
-/**
- * A quiet "i" in place of an explaining sentence: the screen keeps only the figures, and the
- * explanation is one tap away. With [label], it reads as a small text button instead of the icon alone.
- */
-@Composable
-fun InfoButton(title: String, text: String, label: String? = null) {
-    var open by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-    androidx.compose.foundation.layout.Row(
-        Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "Explain") { open = true }
-            .semantics(mergeDescendants = true) { contentDescription = label ?: "About $title" }
-            .padding(horizontal = if (label != null) 4.dp else 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Icon(Icons.Outlined.Info, null, tint = T.muted, modifier = Modifier.size(20.dp))
-        if (label != null) Text(label, style = Type.body.copy(fontSize = 14.sp, color = T.text2))
-    }
-    if (open) androidx.compose.material3.AlertDialog(
-        onDismissRequest = { open = false },
-        confirmButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text("OK", color = T.accent) } },
-        title = { Text(title, style = Type.cardTitle) },
-        text = { Text(text, style = Type.body.copy(color = T.text2)) },
-        containerColor = T.surface2,
-    )
 }

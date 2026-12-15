@@ -187,8 +187,7 @@ fun AppShell() {
         Dest("desk", "Desk", Icons.AutoMirrored.Outlined.Chat, deskBadge, deskBadgeColor, listOfNotNull(deskBadge?.let { "$it unread" }, deskBadgeSays).joinToString(", ").ifEmpty { null }),
         Dest("config", "Settings", Icons.Outlined.Settings, null),
     )
-    // a tab always opens at its top: Settings at its list of groups
-    val go: (String) -> Unit = { screen = it; settingsGroup.value = null }
+    val go: (String) -> Unit = { screen = it }
 
     // The app draws edge to edge, so Android doesn't shrink it for the keyboard; this lifts the
     // screen above the keyboard instead, so the chat box stays in sight while typing.
@@ -221,8 +220,7 @@ fun AppShell() {
                 // one screen for recordings and their clips; "recording" opens one of them
                 "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null)
                 "desk" -> DeskScreen(content)
-                else -> Column(content) {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
                     when {
                         screen == "stream" -> {
@@ -234,9 +232,6 @@ fun AppShell() {
                         else -> MonitorScreen(onOpenRecording = { openFile = it; screen = "recording" }, onOpenStream = { screen = "stream" })
                     }
                     Spacer(Modifier.height(24.dp))
-                }
-                // the Clip button stays put under Monitor, so the main action of a show never scrolls away
-                if (screen == "monitor" && !disconnectedMonitor) ClipDock()
                 }
             }
 

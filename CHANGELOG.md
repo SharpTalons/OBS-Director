@@ -5,21 +5,6 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
-### A calmer, clearer look (app and browser version)
-- **True-black, with fewer boxes.** Screens sit on a black background, with sections split by thin lines instead of grey cards. Sheets, dialogs and the player still float on their own surface.
-- **One accent colour.** Blue is for actions; red is only for recording, Clip, Stop and Delete. Figures stay white until they need a look: dropped frames turn amber from 1% of all frames, or when a minute crosses your alert level, not at the first dropped frame. **Live for** is white.
-- **Less text on the screens.** The how-to sentences are now first-run **Tips** on Monitor (hold Stop, what Start clip records, Back twice, where clips are), with **Show the tips again** in Settings. Explanations on Stream and PC are behind a small ⓘ, and the connect screen keeps the rest behind **Help**.
-- **Monitor:** **Start clip is pinned at the bottom**, with its status line above it, so it never scrolls away or moves. The recording's time is much bigger. The three chips are one plain row of numbers (live time, % dropped, disk, CPU) that opens Stream and PC. The live picture and this phone's storage moved to Settings.
-- **Recordings:** a clip is two lines, its note as the title, then its number, time and tags, with the length on the right; the PC and OBS recording are on its sheet. An OBS recording is titled by when it was made ("Yesterday · 19:02"), with the file name small under it. The clip sheet has one row of icon buttons (Edit, Note, Share, Export). A recording's sheet has one **Export clip list** button with a format picker, instead of a button per format.
-- **Clip editor:** Share and Export left the editor (they're on the clip's sheet); **Undo all changes** is an icon in the top bar; each end's −0.5, Here and +0.5 sit right beside its time.
-- **Stream and PC:** the chart's bars are grey (amber over the alert level), an empty chart is just its line, and **Hold to end the stream** moved to the bottom.
-- **Desk:** your messages are in the app's blue, not green.
-- **Settings** is a short list of groups, each opening its own screen. **Lower the mix while playing** is three choices: 80%, 90% or 100% (silent).
-- **Stage mode:** a brighter meter and a stronger outline on the Clip button, without the sentence underneath.
-
-### Android versions
-- The app runs on **Android 10 and newer** (as before; checked again for this release, including notifications, the playback service and the Nearby devices permission on each version).
-
 ## [0.15.0] - 2026-12-14
 
 ### Ready for Android 17

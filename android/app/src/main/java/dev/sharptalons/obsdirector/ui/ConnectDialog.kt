@@ -4,10 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.material.icons.outlined.Info
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,8 +32,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,9 +55,7 @@ import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.FoundPc
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
-import dev.sharptalons.obsdirector.MainIntents
 import dev.sharptalons.obsdirector.net.Discovery
-import dev.sharptalons.obsdirector.net.LocalNetwork
 import dev.sharptalons.obsdirector.net.Protocol
 import kotlinx.coroutines.delay
 
@@ -86,17 +78,11 @@ fun ConnectDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val discovery = remember { Discovery(context) }
     val settings by Prefs.settings.collectAsState()
-    val netAllowed by LocalNetwork.allowed.collectAsState()
-    // after a "Don't allow", Android stops asking, so the button opens the app's settings instead
-    var netBlocked by remember { mutableStateOf(false) }
-    val askNet = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        LocalNetwork.refresh(context)
-        val activity = context as? android.app.Activity
-        if (!ok && activity != null && !activity.shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION)) netBlocked = true
+    DisposableEffect(Unit) {
+        // A fresh list every time: only PCs that answer now are shown.
+        discovery.search()
+        onDispose { discovery.stop() }
     }
-    DisposableEffect(Unit) { onDispose { discovery.stop() } }
-    // A fresh list every time: only PCs that answer now are shown. It waits for local network access.
-    LaunchedEffect(netAllowed) { if (netAllowed) discovery.search() }
     val found by discovery.pcs.collectAsState()
     val link by Director.link.collectAsState()
     val current by Director.pc.collectAsState()
@@ -108,8 +94,6 @@ fun ConnectDialog(onDismiss: () -> Unit) {
     var ip by remember { mutableStateOf("") }
     var ipError by remember { mutableStateOf<String?>(null) }
     var tapped by remember { mutableStateOf<String?>(null) }
-    // what to check when nothing shows up, and where the phone's name comes from: one tap away
-    var help by rememberSaveable { mutableStateOf(false) }
     // Counts down while a search runs, so the button can say so.
     var searching by remember { mutableIntStateOf(6) }
     var searchRun by remember { mutableIntStateOf(0) }
@@ -135,33 +119,23 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                 Text("Connect to OBS", style = Type.title, modifier = Modifier.weight(1f))
                 Icon(Icons.Outlined.Close, "Close", tint = T.muted, modifier = Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() }.padding(12.dp))
             }
-            Text("Tap a PC. The first time, press Allow in OBS on it.", style = Type.small, modifier = Modifier.padding(top = 4.dp))
-
-            if (!netAllowed) {
-                Spacer(Modifier.height(14.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tints.amber.bg).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Allow local network access", style = Type.cardTitle.copy(color = Tints.amber.ink))
-                    Text(LocalNetwork.WHY + if (netBlocked) " Android won't ask again here: open the app's settings, then Permissions, Nearby devices, and choose Allow." else "",
-                        style = Type.small.copy(color = T.text2))
-                    PrimaryButton(if (netBlocked) "Open settings" else "Allow", height = 48.dp) {
-                        if (netBlocked) MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", context.packageName, null)))
-                        else askNet.launch(LocalNetwork.PERMISSION)
-                    }
-                }
-            }
+            Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.small, modifier = Modifier.padding(top = 4.dp))
 
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("PCs on this network", style = Type.cardTitle, modifier = Modifier.weight(1f))
-                OutlineButton(if (searching > 0) "Searching…" else "Search", icon = Icons.Outlined.Refresh, enabled = searching == 0, height = 34.dp) {
+                OutlineButton(if (searching > 0) "Searching…" else "Search", Icons.Outlined.Refresh, enabled = searching == 0, height = 34.dp) {
                     discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
                 }
             }
             Spacer(Modifier.height(8.dp))
+            if (pcs.isNotEmpty()) Text("A yellow dot means the PC answered the scan and is ready. Tap it to connect.", style = Type.small, modifier = Modifier.padding(bottom = 6.dp))
             if (pcs.isEmpty()) {
-                Text(if (searching > 0) "Looking for OBS…" else "No PC found.", style = Type.small, modifier = Modifier.padding(vertical = 8.dp))
+                Text(
+                    if (searching > 0) "Looking for OBS… Make sure OBS is open on the PC, with the plugin installed, on the same Wi-Fi as this phone."
+                    else "No PC found. Check OBS is open and on the same network, press Search, or enter the address below.",
+                    style = Type.small, modifier = Modifier.padding(vertical = 8.dp),
+                )
             }
             pcs.forEach { p ->
                 val isTarget = current?.ip == p.ip && link != LinkState.DISCONNECTED
@@ -205,32 +179,13 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { go() }))
                     Spacer(Modifier.width(10.dp))
-                    PrimaryButton("Connect", icon = Icons.Outlined.Power, height = 52.dp) { go() }
+                    PrimaryButton("Connect", Icons.Outlined.Power, height = 52.dp) { go() }
                 }
                 ipError?.let { Text(it, style = Type.small.copy(color = T.negative), modifier = Modifier.padding(top = 6.dp)) }
             }
 
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp))
-                    .clickable(role = androidx.compose.ui.semantics.Role.Button) { help = !help }
-                    .semantics { stateDescription = if (help) "Shown" else "Hidden" }.padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.Info, null, tint = T.muted, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (help) "Hide help" else "Help", style = Type.body.copy(color = T.text2))
-            }
-            if (help) Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
-                listOf(
-                    "OBS has to be open on the PC, with the OBS Director plugin installed.",
-                    "The PC and this phone have to be on the same Wi-Fi or network.",
-                    "A blue dot means the PC answered the scan and is ready. Tap it to connect.",
-                    "The first time, someone at the PC presses Allow in OBS. After that a tap is enough.",
-                    "No PC in the list? Press Search, or enter the address shown in OBS under Tools, OBS Director.",
-                    "This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.",
-                ).forEach { Text(it, style = Type.small.copy(color = T.text2)) }
-            }
+            Spacer(Modifier.height(14.dp))
+            Text("This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.", style = Type.small)
         }
     }
 }
@@ -254,17 +209,17 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
     }
     Column(
         Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp))
-            .background(if (active) T.raised else T.surface2)
+            .background(if (active) T.raised else T.surface)
             .border(1.dp, edge, RoundedCornerShape(6.dp))
             .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Blue: found by the scan, ready to connect. Green: connected. Grey: typed in, not found.
+            // Yellow: found by the scan, ready to connect. Green: connected. Grey: typed in, not found.
             val found = p.lastSeen > 0L
             val dot = when (status) {
                 is RowStatus.Connected -> T.positive
                 is RowStatus.Failed -> T.negative
-                else -> if (found) T.accent else T.idle
+                else -> if (found) T.warning else T.idle
             }
             Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.size(12.dp).clip(CircleShape).background(dot))
@@ -273,12 +228,12 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
             Column(Modifier.weight(1f)) {
                 Text(p.name, style = Type.body.copy(fontWeight = FontWeight.Medium))
                 Text(
-                    listOfNotNull(p.ip, if (p.lastSeen > 0L) null else "not found by the scan").joinToString("  ·  "),
+                    listOfNotNull(p.ip, if (p.lastSeen > 0L) "ready to connect" else "typed in, not found by the scan").joinToString("  ·  "),
                     style = Type.mono.copy(color = T.muted),
                 )
             }
             when (status) {
-                is RowStatus.Connected -> OutlineButton("Disconnect", icon = Icons.Outlined.WifiOff, height = 34.dp) { onDisconnect() }
+                is RowStatus.Connected -> OutlineButton("Disconnect", Icons.Outlined.WifiOff, height = 34.dp) { onDisconnect() }
                 is RowStatus.Connecting -> Text("Connecting…", style = Type.small.copy(color = T.warning))
                 is RowStatus.Waiting -> Text("Waiting…", style = Type.small.copy(color = T.warning))
                 else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Connect", tint = T.muted, modifier = Modifier.size(22.dp))

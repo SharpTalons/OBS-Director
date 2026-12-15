@@ -196,7 +196,7 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
                     }
                 },
         ) {
-            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) T.accent else nameInk(m.from)))
+            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
             Text(m.text, style = Type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = T.text))
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 if (failed) Text("Not sent · tap to try again  ", style = Type.small.copy(fontSize = 11.sp, color = T.negative))

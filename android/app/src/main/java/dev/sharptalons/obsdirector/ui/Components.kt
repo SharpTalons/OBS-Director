@@ -137,7 +137,7 @@ fun DSwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = 
 
 /** Material's filled button, in the app's blue. */
 @Composable
-fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
+fun PrimaryButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
     Button(
         onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
         colors = ButtonDefaults.buttonColors(containerColor = T.blue, contentColor = Color.White, disabledContainerColor = T.raised, disabledContentColor = T.muted),
@@ -150,7 +150,7 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector
 
 /** Material's outlined button, with the app's line colour. */
 @Composable
-fun OutlineButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
+fun OutlineButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
     OutlinedButton(
         onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = T.text, disabledContentColor = T.muted),

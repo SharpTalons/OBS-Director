@@ -1,11 +1,5 @@
 package dev.sharptalons.obsdirector.ui
 
-import androidx.compose.ui.semantics.heading
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.Lightbulb
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,21 +73,18 @@ private sealed class Row(val icon: ImageVector, val label: String) {
     class Choice(icon: ImageVector, label: String, val value: String, val options: List<String>, val pick: (Settings, String) -> Settings) : Row(icon, label)
     class Action(icon: ImageVector, label: String, val value: String, val onClick: () -> Unit) : Row(icon, label)
     class Info(icon: ImageVector, label: String, val value: String) : Row(icon, label)
+    class Slider(icon: ImageVector, label: String, val percent: Int, val set: (Settings, Int) -> Settings) : Row(icon, label)
 }
 
-/** A sub-screen of Settings: its row on the first screen shows [summary], what it holds now. */
-private class Group(val id: String, val title: String, val icon: ImageVector, val summary: String, val rows: List<Row>)
-
-/** The open sub-screen of Settings; the Settings tab clears it, so the tab always opens the list. */
-val settingsGroup = androidx.compose.runtime.mutableStateOf<String?>(null)
+private class Group(val title: String, val rows: List<Row>)
 
 private val formatLabels = mapOf("Resolve EDL" to "DaVinci Resolve", "CSV" to "Spreadsheet", "Text" to "Plain list")
 
 private fun secs(v: String) = v.removeSuffix(" s").toFloat()
 
 /**
- * Settings: a short list of groups, each opening its own screen. Switches flip in place; a choice
- * opens a short sheet from the bottom. Everything is saved on this phone as soon as it changes.
+ * Settings: one list in coloured groups. Switches flip in place; a choice opens a short sheet
+ * from the bottom. Everything is saved on this phone as soon as it changes.
  */
 @Composable
 fun SettingsScreen(onConnect: () -> Unit) {
@@ -138,26 +129,21 @@ fun SettingsScreen(onConnect: () -> Unit) {
         onPauseOrDispose { }
     }
 
-    // Grouped into short sub-screens, in the order you meet them: connect, listen, clip, the show,
-    // be told, the phone itself, then help. The first screen is just the groups, each with what it holds now.
-    val duckLabel = { p: Int -> if (p >= 100) "100% (silent)" else "$p%" }
+    // In the order you meet them: connect, listen, clip and play back, keep, run the show, be told, the phone itself.
     val groups = listOf(
-        Group("connection", "Connection", Icons.Outlined.DesktopWindows,
-            if (link == LinkState.DISCONNECTED) "Not connected" else pc?.name ?: pc?.ip ?: "OBS PC", listOf(
+        Group("Connection", listOf(
             Row.Action(Icons.Outlined.DesktopWindows, "OBS PC",
                 if (link == LinkState.DISCONNECTED) "Find PCs" else pc?.name ?: pc?.ip ?: "OBS PC", onConnect),
             Row.Action(Icons.Outlined.PhoneAndroid, "This phone in OBS", s.deviceName) { renaming = true },
         )),
-        Group("listening", "Listening and picture", Icons.Outlined.Headphones, playThrough, listOf(
+        Group("Listening", listOf(
             Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
             Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
         )),
-        Group("clips", "Clips and playback", Icons.Outlined.ContentCut, "Export as ${formatLabels[s.exportFormat] ?: s.exportFormat}", listOf(
+        Group("Clips and playback", listOf(
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
-            Row.Choice(Icons.Outlined.VolumeDown, "Lower the mix while playing", duckLabel(s.duckPct), listOf(80, 90, 100).map(duckLabel)) { x, v ->
-                x.copy(duckPct = v.substringBefore('%').toInt())
-            },
+            Row.Slider(Icons.Outlined.VolumeDown, "Lower the mix while playing", s.duckPct) { x, v -> x.copy(duckPct = v) },
             // once a recording is synced, which clips take its clean sound (D3)
             Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
                 listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
@@ -167,14 +153,25 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
         )),
-        Group("show", "Recording and stream", Icons.Outlined.Timer, "Hold Stop ${if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s"}", listOf(
+        Group("Storage on this phone", listOf(
+            Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
+                x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
+            },
+            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
+                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
+            },
+            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
+            Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
+                if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
+        )),
+        Group("Recording and stream", listOf(
             Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s", listOf("0.5 s", "1 s", "2 s")) { x, v ->
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
             Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
-        Group("alerts", "Alerts", Icons.Outlined.NotificationsNone, "Disk below ${s.diskHours} h", listOf(
+        Group("Alerts", listOf(
             Row.Choice(Icons.Outlined.VolumeOff, "Mix goes silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->
                 x.copy(silenceSeconds = if (v == "Off") 0 else secs(v).toInt())
             },
@@ -187,22 +184,24 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
         )),
-        Group("phone", "This phone", Icons.Outlined.PhoneAndroid,
-            if (recordings.isEmpty()) "No recordings stored" else if (recordings.size == 1) "1 recording stored" else "${recordings.size} recordings stored", listOf(
-            Row.Choice(Icons.Outlined.CalendarMonth, "Keep recordings for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
-                x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
+        Group("Troubleshooting", listOf(
+            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
+            Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
+            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
+            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
+                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             },
-            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
-                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
+            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
+                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
             },
-            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
-            Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
-                if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
+        )),
+        Group("This phone", listOf(
             Row.Switch(Icons.Outlined.LightMode, "Keep the screen on", s.keepScreenOn) { x, v -> x.copy(keepScreenOn = v) },
             Row.Switch(Icons.Outlined.PictureInPictureAlt, "Floating bubble when you leave", s.bubble) { x, v -> x.copy(bubble = v) },
         ) + (if (s.bubble && !canBubble) listOf(
             Row.Action(Icons.Outlined.PictureInPictureAlt, "Allow the bubble over other apps", "Allow") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:" + context.packageName).toUri()))
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
             },
         ) else emptyList()) + listOf(
             Row.Choice(Icons.Outlined.Vibration, "Vibration", listOf("Off", "Light", "Medium", "Strong")[s.haptics.coerceIn(0, 3)], listOf("Off", "Light", "Medium", "Strong")) { x, v ->
@@ -211,45 +210,14 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
                 x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
-            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
-            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
-                if (batteryOk) "Unrestricted" else "Optimised · tap to change") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            },
-        )),
-        Group("help", "Help and about", Icons.AutoMirrored.Outlined.HelpOutline, "Version ${Updates.CURRENT_VERSION}", listOf(
-            Row.Action(Icons.AutoMirrored.Outlined.HelpOutline, "How OBS Director works", "Open") { help = true },
-            // the tips that replaced the sentences on Monitor, back on Monitor until Got it
-            Row.Action(Icons.Outlined.Lightbulb, "Show the tips again", if (s.backTipSeen) "Show" else "On Monitor") {
-                Prefs.update { it.copy(backTipSeen = false) }; Director.toast("The tips are back on Monitor.")
-            },
-            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
-            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
-                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
-            },
         )),
     )
 
-    // Back on a group returns to the list of groups, not to Monitor
-    var group by settingsGroup
-    androidx.activity.compose.BackHandler(enabled = group != null) { group = null }
-    val g = groups.firstOrNull { it.id == group }
-
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (g == null) {
-            ScreenTitle("Settings")
-            Section(padding = 0.dp, gap = 0.dp, divider = false) {
-                groups.forEachIndexed { i, grp -> SettingItem(grp.icon, grp.title, i > 0, value = grp.summary, onClick = { group = grp.id }) }
-            }
-        } else {
-            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RoundIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to Settings", T.text) { group = null }
-                Text(g.title, style = Type.title, modifier = Modifier.semantics { heading() })
-            }
-            // how full the phone is comes first on This phone: clips and saved sound live here
-            if (g.id == "phone") PhoneSpaceRow()
-            Section(padding = 0.dp, gap = 0.dp, divider = false) {
+        ScreenTitle("Settings", sub = "Saved on this phone as you change them")
+        groups.forEach { g ->
+            GroupLabel(g.title, Modifier.padding(top = 8.dp))
+            Section(padding = 0.dp, gap = 0.dp) {
                 g.rows.forEachIndexed { i, r ->
                     val divider = i > 0
                     when (r) {
@@ -257,12 +225,34 @@ fun SettingsScreen(onConnect: () -> Unit) {
                         is Row.Choice -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = { sheet = r.label })
                         is Row.Action -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = r.onClick)
                         is Row.Info -> SettingItem(r.icon, r.label, divider, value = r.value)
+                        is Row.Slider -> SliderItem(r, divider)
                     }
                 }
             }
-            // the live picture moved here from Monitor: it's for checking framing, now and then
-            if (g.id == "listening") LivePicture(link == LinkState.LOST)
-            if (g.id == "help") AboutSection()
+        }
+        GroupLabel("About", Modifier.padding(top = 8.dp))
+        Section {
+            Column {
+                Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+                val plugin = Director.pluginVersion
+                val app = Updates.CURRENT_VERSION.substringBefore('-')
+                Text(
+                    when {
+                        plugin.isBlank() -> "Released together with the OBS plugin, same version number"
+                        plugin == app -> "Same version as the plugin"
+                        else -> "The plugin on the PC is $plugin. Install both from the same release so they match."
+                    },
+                    style = Type.small.copy(fontSize = 14.sp, color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
+                )
+            }
+            UpdateRow()
+            Column {
+                Text("Back on Monitor", style = Type.body)
+                Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
+                    style = Type.small.copy(fontSize = 14.sp))
+            }
+            OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
+            Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
         }
     }
 
@@ -350,24 +340,23 @@ private fun HelpDialog(onDone: () -> Unit) {
     )
 }
 
-/** Version, updates and what the app talks to: the end of Help and about. */
+/** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 @Composable
-private fun AboutSection() {
-    Section {
-        Column {
-            Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-            val plugin = Director.pluginVersion
-            val app = Updates.CURRENT_VERSION.substringBefore('-')
-            Text(
-                when {
-                    plugin.isBlank() -> "Released together with the OBS plugin, same version number"
-                    plugin == app -> "Same version as the plugin"
-                    else -> "The plugin on the PC is $plugin. Install both from the same release so they match."
-                },
-                style = Type.small.copy(fontSize = 14.sp, color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
-            )
+private fun SliderItem(r: Row.Slider, divider: Boolean) {
+    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(80, 100).toFloat()) }
+    Column {
+        if (divider) HorizontalDivider(color = T.raised)
+        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
+            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                LeadIcon(r.icon)
+                Text(r.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+                Text("${v.roundToInt()}%", style = Type.body.copy(color = T.text2))
+            }
+            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
+                valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
+                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = T.blue, inactiveTrackColor = T.control))
+            Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
+                style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))
         }
-        UpdateRow()
-        Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
     }
 }

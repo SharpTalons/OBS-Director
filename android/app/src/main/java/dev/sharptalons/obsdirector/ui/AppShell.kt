@@ -171,7 +171,7 @@ fun AppShell() {
     }
 
     // phones get tabs at the bottom; tablets, unfolded phones and landscape get a rail at the side
-    val wide = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
     // the dot on Recordings: OBS is recording now (sessions are always live while connected)
     val obsRecording = Director.status.collectAsState().value.recActive && link == LinkState.CONNECTED
     val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "monitor", "stream" -> "monitor"; else -> "monitor" }
@@ -187,8 +187,7 @@ fun AppShell() {
         Dest("desk", "Desk", Icons.AutoMirrored.Outlined.Chat, deskBadge, deskBadgeColor, listOfNotNull(deskBadge?.let { "$it unread" }, deskBadgeSays).joinToString(", ").ifEmpty { null }),
         Dest("config", "Settings", Icons.Outlined.Settings, null),
     )
-    // a tab always opens at its top: Settings at its list of groups
-    val go: (String) -> Unit = { screen = it; settingsGroup.value = null }
+    val go: (String) -> Unit = { screen = it }
 
     // The app draws edge to edge, so Android doesn't shrink it for the keyboard; this lifts the
     // screen above the keyboard instead, so the chat box stays in sight while typing.
@@ -221,8 +220,7 @@ fun AppShell() {
                 // one screen for recordings and their clips; "recording" opens one of them
                 "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null)
                 "desk" -> DeskScreen(content)
-                else -> Column(content) {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
                     when {
                         screen == "stream" -> {
@@ -234,9 +232,6 @@ fun AppShell() {
                         else -> MonitorScreen(onOpenRecording = { openFile = it; screen = "recording" }, onOpenStream = { screen = "stream" })
                     }
                     Spacer(Modifier.height(24.dp))
-                }
-                // the Clip button stays put under Monitor, so the main action of a show never scrolls away
-                if (screen == "monitor" && !disconnectedMonitor) ClipDock()
                 }
             }
 
@@ -300,12 +295,12 @@ private fun NotConnected(onConnect: () -> Unit) {
         }
         if (settings.lastIp.isNotBlank()) {
             val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-            PrimaryButton("Connect again", icon = Icons.Outlined.Power, modifier = Modifier.fillMaxWidth()) {
+            PrimaryButton("Connect again", Icons.Outlined.Power, Modifier.fillMaxWidth()) {
                 Director.connect(dev.sharptalons.obsdirector.core.FoundPc(name, settings.lastIp, settings.lastPort, lastSeen = 0))
             }
-            OutlineButton("Choose another PC", icon = Icons.Outlined.Cast, modifier = Modifier.fillMaxWidth()) { onConnect() }
+            OutlineButton("Choose another PC", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
         } else {
-            PrimaryButton("Find PCs", icon = Icons.Outlined.Cast, modifier = Modifier.fillMaxWidth()) { onConnect() }
+            PrimaryButton("Find PCs", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
         }
         error?.let { Text(it, style = Type.small.copy(color = T.negative)) }
     }

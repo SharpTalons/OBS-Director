@@ -1,7 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
-import androidx.core.net.toUri
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -87,17 +87,17 @@ fun UpdateRow() {
                 )
             }
             when {
-                prog != null -> OutlineButton("Downloading", icon = Icons.Outlined.SystemUpdate, enabled = false, height = 34.dp) {}
-                u != null -> PrimaryButton("Update to ${u.version}", icon = Icons.Outlined.SystemUpdate, height = 34.dp) { vm.installUpdate() }
-                else -> OutlineButton(if (vm.updateChecking) "Checking…" else "Check for updates", icon = Icons.Outlined.Refresh, enabled = !vm.updateChecking, height = 34.dp) {
+                prog != null -> OutlineButton("Downloading", Icons.Outlined.SystemUpdate, enabled = false, height = 34.dp) {}
+                u != null -> PrimaryButton("Update to ${u.version}", Icons.Outlined.SystemUpdate, height = 34.dp) { vm.installUpdate() }
+                else -> OutlineButton(if (vm.updateChecking) "Checking…" else "Check for updates", Icons.Outlined.Refresh, enabled = !vm.updateChecking, height = 34.dp) {
                     vm.checkForUpdates(manual = true)
                 }
             }
         }
         HorizontalDivider(color = T.rule)
         SettingRow("Release page") {
-            OutlineButton("Open", icon = Icons.AutoMirrored.Outlined.OpenInNew, height = 34.dp) {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent(Intent.ACTION_VIEW, (u?.page ?: "https://github.com/${Updates.RELEASES_REPO}/releases/latest").toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            OutlineButton("Open", Icons.AutoMirrored.Outlined.OpenInNew, height = 34.dp) {
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent(Intent.ACTION_VIEW, Uri.parse(u?.page ?: "https://github.com/${Updates.RELEASES_REPO}/releases/latest")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }

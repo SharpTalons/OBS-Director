@@ -1,7 +1,5 @@
 package dev.sharptalons.obsdirector.core
 
-import android.annotation.SuppressLint
-import androidx.core.content.edit
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -28,7 +26,6 @@ import java.util.Locale
  *
  * [export] gathers all of it, with the phone and app versions, into one text file to share.
  */
-@SuppressLint("StaticFieldLeak") // it keeps only the application context
 object AppLog {
     private const val MAX_FILE = 512 * 1024L
     private const val KEEP_FILES = 3
@@ -45,8 +42,6 @@ object AppLog {
 
     private val ring = java.util.ArrayDeque<Entry>()
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "obs-director-log").apply { isDaemon = true } }
-    // only ever the application context (see init), which lives as long as the process
-    @SuppressLint("StaticFieldLeak")
     private var app: Context? = null
     private var dir: File? = null
 
@@ -172,7 +167,7 @@ object AppLog {
                     "Status ${e.status}, importance ${e.importance}, memory use ${e.rss / 1024} MB.", null)
                 if (on == 'W') unexpectedExit = why
             }
-            sp.edit { putLong("lastExitAt", newest) }
+            sp.edit().putLong("lastExitAt", newest).apply()
         } catch (t: Throwable) {
             w("exit", "Couldn't read why the previous run ended", t)
         }

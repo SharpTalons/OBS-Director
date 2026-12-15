@@ -1,6 +1,5 @@
 package dev.sharptalons.obsdirector.update
 
-import androidx.core.content.edit
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -76,8 +75,8 @@ object UpdateController {
                 }
                 return@launch
             }
-            prefs.edit { putLong("updateCheckedAt", now).putString("updateFound", r.version).putString("updatePage", r.page)
-                .putString("updateApk", r.apk).putLong("updateApkBytes", r.apkBytes) }
+            prefs.edit().putLong("updateCheckedAt", now).putString("updateFound", r.version).putString("updatePage", r.page)
+                .putString("updateApk", r.apk).putLong("updateApkBytes", r.apkBytes).apply()
             if (Updates.isNewer(r.version, current)) {
                 update = r
                 updateStatus = "${Updates.NAME} ${r.version} is available. You have $current."
@@ -99,7 +98,7 @@ object UpdateController {
 
     /** Ignore: no more asking at start for this version; Settings still offers it. The next version asks again. */
     fun ignoreUpdate() {
-        update?.let { prefs.edit { putString("updateIgnored", it.version) } }
+        update?.let { prefs.edit().putString("updateIgnored", it.version).apply() }
         updatePrompt = false
     }
 

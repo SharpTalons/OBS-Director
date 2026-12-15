@@ -64,12 +64,16 @@ object RepairManager {
         var failedLineUp = 0
         for (rec in ClipStore.recordings.value) {
             if (!rec.session || rec.clips.isEmpty()) continue
+            // the stretches whose line-up failed in this pass: a failure is told once, when it
+            // happens, not again on every later pass (they run whenever anything changes)
+            val failedNow = mutableListOf<ObsSpan>()
             // 1. line up each stretch of a synced, matching recording, once
             for ((i, sp) in rec.obs.withIndex()) {
                 val s = syncs[sp.file] ?: continue
                 if (s.state != Sync.SYNCED || !s.trackMatchesLive || sp.alignMs != null || sp.alignFailed) continue
                 if (rec.clips.none { it.startMs < sp.toMs && it.endMs > sp.fromMs }) continue
                 val res = runCatching { lineUp(rec, sp, File(s.localPath)) }.getOrNull()
+                if (res == null) failedNow += sp
                 ClipStore.update(rec.file) { r ->
                     r.copy(obs = r.obs.mapIndexed { k, o ->
                         if (k == i && o == sp) (if (res != null) o.copy(alignMs = res.alignMs, alignConfidence = res.confidence) else o.copy(alignFailed = true)) else o
@@ -82,7 +86,7 @@ object RepairManager {
             for (c in now.clips) {
                 val inside = now.obs.any { sp -> sp.fromMs < c.endMs && sp.toMs > c.startMs && syncs[sp.file]?.state == Sync.SYNCED && syncs[sp.file]?.trackMatchesLive == true }
                 val want = if (c.sourceChosen) c.audioSource == "obs" else ClipRepair.qualifies(c, now, sources, every)
-                if (!c.sourceChosen && inside && now.obs.any { it.alignFailed && it.fromMs < c.endMs && it.toMs > c.startMs } && ClipRepair.choppy(c, now)) failedLineUp++
+                if (!c.sourceChosen && inside && failedNow.any { it.fromMs < c.endMs && it.toMs > c.startMs } && ClipRepair.choppy(c, now)) failedLineUp++
                 val from = (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0)
                 val to = minOf(c.endMs + ClipAudio.SPARE_MS, maxOf(now.durationMs, c.endMs))
                 if (want && sources.isNotEmpty() && !(c.obsCovers(from, to) && File(dir, c.repairedFile).exists())) {

@@ -1,6 +1,19 @@
 package dev.sharptalons.obsdirector.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.Feedback
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -120,16 +133,14 @@ fun TintChip(text: String, tint: Tint, dot: Color? = null, modifier: Modifier = 
  * the connect icon. [waiting] is the "Waiting for Allow in OBS" text while that's happening.
  */
 @Composable
-fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onStage: () -> Unit, onConnect: () -> Unit) {
+fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onStage: () -> Unit, onConnect: () -> Unit,
+            onDisconnect: () -> Unit = {}, onExit: () -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // the app's own mark: a white rounded square with a red record dot
-        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(T.surface).border(2.dp, T.text, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(T.negative))
-        }
+        AppMark(link, onDisconnect, onExit)
         Column(Modifier.weight(1f)) {
             Text("OBS Director", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
@@ -156,6 +167,79 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
         RoundIcon(icon, label, tint, onConnect)
     }
     HorizontalDivider(color = T.rule)
+}
+
+/** How long the app's mark is held to disconnect, and to close the app. */
+private const val HOLD_DISCONNECT_MS = 1000L
+private const val HOLD_EXIT_MS = 2500L
+
+/**
+ * The app's own mark, a white rounded square with a red record dot, and a hold-to-act button:
+ * held for 1 s it disconnects from the PC (when connected), and held on to 2.5 s it closes the
+ * app, as Back does. A ring round it fills while it's held, white up to the disconnect and red
+ * on to the close, so it shows what letting go now would leave done. A tap says how it works.
+ */
+@Composable
+private fun AppMark(link: LinkState, onDisconnect: () -> Unit, onExit: () -> Unit) {
+    var held by remember { mutableFloatStateOf(0f) } // 0..1 of HOLD_EXIT_MS
+    val linkNow by rememberUpdatedState(link)
+    val disconnect by rememberUpdatedState(onDisconnect)
+    val exit by rememberUpdatedState(onExit)
+    val split = HOLD_DISCONNECT_MS.toFloat() / HOLD_EXIT_MS
+    Box(
+        Modifier.size(48.dp)
+            .semantics {
+                contentDescription = "OBS Director. Hold to disconnect; keep holding to close the app"
+                customActions = listOfNotNull(
+                    if (link != LinkState.DISCONNECTED) CustomAccessibilityAction("Disconnect") { disconnect(); true } else null,
+                    CustomAccessibilityAction("Close the app") { exit(); true },
+                )
+            }
+            .pointerInput(Unit) {
+                coroutineScope {
+                    awaitEachGesture {
+                        awaitFirstDown()
+                        val t0 = android.os.SystemClock.uptimeMillis()
+                        val job = launch {
+                            var disconnected = false
+                            while (true) {
+                                val t = withFrameNanos { android.os.SystemClock.uptimeMillis() } - t0
+                                held = (t.toFloat() / HOLD_EXIT_MS).coerceIn(0f, 1f)
+                                if (!disconnected && t >= HOLD_DISCONNECT_MS) {
+                                    disconnected = true
+                                    if (linkNow != LinkState.DISCONNECTED) {
+                                        Feedback.detent()
+                                        disconnect()
+                                        Director.toast("Disconnected. Keep holding to close the app")
+                                    }
+                                }
+                                if (t >= HOLD_EXIT_MS) { Feedback.detent(); exit(); break }
+                            }
+                        }
+                        waitForUpOrCancellation()
+                        job.cancel()
+                        held = 0f
+                        if (android.os.SystemClock.uptimeMillis() - t0 < 400)
+                            Director.toast("Hold to disconnect; keep holding to close the app")
+                    }
+                }
+            }
+            .drawBehind {
+                if (held <= 0f) return@drawBehind
+                val w = 3.dp.toPx()
+                val inset = w / 2 + 1.dp.toPx()
+                val box = Size(size.width - inset * 2, size.height - inset * 2)
+                val tl = Offset(inset, inset)
+                drawArc(T.control, -90f, 360f, false, tl, box, style = Stroke(w))
+                drawArc(T.text, -90f, 360f * minOf(held, split), false, tl, box, style = Stroke(w, cap = StrokeCap.Round))
+                if (held > split) drawArc(T.negative, -90f + 360f * split, 360f * (held - split), false, tl, box, style = Stroke(w, cap = StrokeCap.Round))
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(T.surface).border(2.dp, T.text, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(T.negative))
+        }
+    }
 }
 
 @Composable

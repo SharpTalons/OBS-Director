@@ -195,7 +195,8 @@ fun AppShell() {
         // the debug build says so on every screen
         // The top bar (connection, Stage mode, connect) belongs to Monitor. The other screens have
         // their own title and give the room to their content; Settings has the OBS PC row.
-        if (screen == "monitor") HeadBar(link, pc, latency, awaiting, onStage = { screen = "stage" }, onConnect = { connectOpen = true })
+        if (screen == "monitor") HeadBar(link, pc, latency, awaiting, onStage = { screen = "stage" }, onConnect = { connectOpen = true },
+            onDisconnect = { Director.disconnect() }, onExit = { activity?.exitApp() })
         // Off Monitor there is no top bar, so say so here when the connection isn't healthy
         else if (link != LinkState.CONNECTED) ConnectionStrip(link, pc?.name, awaiting) { connectOpen = true }
         // Alerts don't sit on top of the screens: they notify, and show up in the Desk chat.

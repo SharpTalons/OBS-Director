@@ -5,15 +5,6 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
-## [0.15.0] - 2026-12-14
-
-### Ready for Android 17
-- **The app now targets Android 17.** On Android 17, Android asks before any app can talk to other devices on your Wi-Fi, and the OBS PC is one of them. The app asks for this (it's listed as **Nearby devices**) when it opens. If you say no, Connect shows a card explaining why it's needed, with **Allow**, or **Open settings** once Android has stopped asking. Finding PCs waits until it's allowed, and connecting says what's missing instead of failing quietly. Older Android versions don't ask and work as before.
-- The layout now follows the size of the app's window, not the whole screen, so split screen and freeform windows pick the right layout.
-
-### Under the hood
-- Android's code checker (lint) now reports no warnings: settings are saved and links opened the AndroidX way, and buttons take their options in the usual Compose order.
-
 ## [0.14.0] - 2026-12-14
 
 ### The browser version catches up

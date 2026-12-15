@@ -34,7 +34,7 @@ android {
     defaultConfig {
         applicationId = "dev.sharptalons.obsdirector"
         minSdk = 29
-        targetSdk = 37
+        targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersion
         buildConfigField("String", "GITHUB_REPO", "\"SharpTalons/OBS-Director\"")

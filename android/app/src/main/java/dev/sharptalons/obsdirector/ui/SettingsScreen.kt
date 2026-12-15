@@ -1,6 +1,5 @@
 package dev.sharptalons.obsdirector.ui
 
-import androidx.core.net.toUri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -202,7 +201,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Switch(Icons.Outlined.PictureInPictureAlt, "Floating bubble when you leave", s.bubble) { x, v -> x.copy(bubble = v) },
         ) + (if (s.bubble && !canBubble) listOf(
             Row.Action(Icons.Outlined.PictureInPictureAlt, "Allow the bubble over other apps", "Allow") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:" + context.packageName).toUri()))
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
             },
         ) else emptyList()) + listOf(
             Row.Choice(Icons.Outlined.Vibration, "Vibration", listOf("Off", "Light", "Medium", "Strong")[s.haptics.coerceIn(0, 3)], listOf("Off", "Light", "Medium", "Strong")) { x, v ->
@@ -252,7 +251,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
                     style = Type.small.copy(fontSize = 14.sp))
             }
-            OutlineButton("How OBS Director works", icon = Icons.AutoMirrored.Outlined.HelpOutline, modifier = Modifier.fillMaxWidth()) { help = true }
+            OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
             Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
         }
     }

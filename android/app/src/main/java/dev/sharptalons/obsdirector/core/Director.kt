@@ -284,13 +284,6 @@ object Director {
 
     /** Connect to [target]. The first time, OBS asks someone at the PC to press Allow. */
     fun connect(target: FoundPc) {
-        if (!dev.sharptalons.obsdirector.net.LocalNetwork.allowed.value) {
-            // Android 17 blocks the local network until the person allows it; trying would only fail
-            AppLog.w("link", "Not connecting to ${target.name}: local network access isn't allowed.")
-            linkError.value = "Allow local network access to connect. " + dev.sharptalons.obsdirector.net.LocalNetwork.WHY
-            toast("Allow local network access first: open Connect and tap Allow.")
-            return
-        }
         statusSeenState.value = false
         AppLog.i("link", "Connecting to ${target.name}.")
         disconnect(keepError = false)

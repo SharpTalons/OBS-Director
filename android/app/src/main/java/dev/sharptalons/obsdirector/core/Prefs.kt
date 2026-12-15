@@ -1,6 +1,5 @@
 package dev.sharptalons.obsdirector.core
 
-import androidx.core.content.edit
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
@@ -80,7 +79,7 @@ object Prefs {
             deviceName = sp.getString("deviceName", d.deviceName) ?: d.deviceName,
             lastIp = sp.getString("lastIp", "") ?: "",
             lastPort = sp.getInt("lastPort", d.lastPort),
-            deviceId = sp.getString("deviceId", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit { putString("deviceId", it).remove("lastPin") } },
+            deviceId = sp.getString("deviceId", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit().putString("deviceId", it).remove("lastPin").apply() },
             lastPcName = sp.getString("lastPcName", "") ?: "",
             autoListen = sp.getBoolean("autoListen", d.autoListen),
             // before 0.8.0 the volume was a gain of 0–3; carry it over onto the loudness scale
@@ -120,7 +119,7 @@ object Prefs {
     fun update(change: (Settings) -> Settings) {
         val s = change(state.value)
         state.value = s
-        sp.edit {
+        sp.edit().apply {
             putString("deviceName", s.deviceName)
             putString("lastIp", s.lastIp)
             putInt("lastPort", s.lastPort)
@@ -155,6 +154,6 @@ object Prefs {
             putInt("haptics", s.haptics)
             putInt("touchSound", s.touchSound)
             putBoolean("deskPresence", s.deskPresence)
-        }
+        }.apply()
     }
 }

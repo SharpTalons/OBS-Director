@@ -614,7 +614,7 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     mode = "clip"
                 }, onCancel = { mode = "clip" })
                 else -> {
-                    PrimaryButton(if (playing) "Playing…" else "Play clip", icon = Icons.Outlined.PlayArrow, modifier = Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
+                    PrimaryButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
                     if (c.note.isNotBlank() || c.tags.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 16.sp))
                         if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -680,9 +680,9 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 14.sp, color = v.lineColor))
             }
             when (v.action) {
-                ObsAction.PLAY -> PrimaryButton(if (playing) "Playing…" else "Play", icon = Icons.Outlined.PlayArrow, modifier = Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
-                ObsAction.SAVE, ObsAction.RETRY -> PrimaryButton(if (v.action == ObsAction.RETRY) "Try again" else "Save to this phone", icon = Icons.Outlined.FileDownload,
-                    modifier = Modifier.fillMaxWidth(), height = 52.dp, enabled = v.enabled, onClick = onSave)
+                ObsAction.PLAY -> PrimaryButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
+                ObsAction.SAVE, ObsAction.RETRY -> PrimaryButton(if (v.action == ObsAction.RETRY) "Try again" else "Save to this phone", Icons.Outlined.FileDownload,
+                    Modifier.fillMaxWidth(), height = 52.dp, enabled = v.enabled, onClick = onSave)
                 else -> {}
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -763,7 +763,7 @@ private fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Lis
         OutlineButton("Add", modifier = Modifier.width(88.dp), enabled = fresh.isNotBlank()) { addFresh() }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlineButton("Cancel", icon = Icons.Outlined.Close, modifier = Modifier.weight(1f)) { onCancel() }
+        OutlineButton("Cancel", Icons.Outlined.Close, Modifier.weight(1f)) { onCancel() }
         PrimaryButton("Save", modifier = Modifier.weight(1f)) {
             // a tag typed but not added yet is kept too
             val t = fresh.trim().take(24)
@@ -817,12 +817,12 @@ private fun SoundSource(r: Recording, c: Clip) {
                 Director.toast("This clip plays the phone's own sound again.")
             }
             spans.isEmpty() -> {}
-            synced == null -> if (connected && obsFile != null) OutlineButton("Sync it", icon = Icons.Outlined.Sync, modifier = Modifier.fillMaxWidth()) {
+            synced == null -> if (connected && obsFile != null) OutlineButton("Sync it", Icons.Outlined.Sync, Modifier.fillMaxWidth()) {
                 dev.sharptalons.obsdirector.core.SyncManager.want(obsFile, true)
                 Director.toast("Syncing the OBS recording. Repair appears here once it's on this phone.")
             }
             !synced.trackMatchesLive || spans.any { it.alignFailed } -> {}
-            else -> OutlineButton("Repair", icon = Icons.Outlined.Restore, modifier = Modifier.fillMaxWidth()) {
+            else -> OutlineButton("Repair", Icons.Outlined.Restore, Modifier.fillMaxWidth()) {
                 dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, "obs")
                 Director.toast("Repairing this clip from the OBS recording…")
             }

@@ -32,8 +32,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,9 +55,7 @@ import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.FoundPc
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
-import dev.sharptalons.obsdirector.MainIntents
 import dev.sharptalons.obsdirector.net.Discovery
-import dev.sharptalons.obsdirector.net.LocalNetwork
 import dev.sharptalons.obsdirector.net.Protocol
 import kotlinx.coroutines.delay
 
@@ -82,17 +78,11 @@ fun ConnectDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     val discovery = remember { Discovery(context) }
     val settings by Prefs.settings.collectAsState()
-    val netAllowed by LocalNetwork.allowed.collectAsState()
-    // after a "Don't allow", Android stops asking, so the button opens the app's settings instead
-    var netBlocked by remember { mutableStateOf(false) }
-    val askNet = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        LocalNetwork.refresh(context)
-        val activity = context as? android.app.Activity
-        if (!ok && activity != null && !activity.shouldShowRequestPermissionRationale(LocalNetwork.PERMISSION)) netBlocked = true
+    DisposableEffect(Unit) {
+        // A fresh list every time: only PCs that answer now are shown.
+        discovery.search()
+        onDispose { discovery.stop() }
     }
-    DisposableEffect(Unit) { onDispose { discovery.stop() } }
-    // A fresh list every time: only PCs that answer now are shown. It waits for local network access.
-    LaunchedEffect(netAllowed) { if (netAllowed) discovery.search() }
     val found by discovery.pcs.collectAsState()
     val link by Director.link.collectAsState()
     val current by Director.pc.collectAsState()
@@ -131,25 +121,10 @@ fun ConnectDialog(onDismiss: () -> Unit) {
             }
             Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.small, modifier = Modifier.padding(top = 4.dp))
 
-            if (!netAllowed) {
-                Spacer(Modifier.height(14.dp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Tints.amber.bg).padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Allow local network access", style = Type.cardTitle.copy(color = Tints.amber.ink))
-                    Text(LocalNetwork.WHY + if (netBlocked) " Android won't ask again here: open the app's settings, then Permissions, Nearby devices, and choose Allow." else "",
-                        style = Type.small.copy(color = T.text2))
-                    PrimaryButton(if (netBlocked) "Open settings" else "Allow", height = 48.dp) {
-                        if (netBlocked) MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", context.packageName, null)))
-                        else askNet.launch(LocalNetwork.PERMISSION)
-                    }
-                }
-            }
-
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("PCs on this network", style = Type.cardTitle, modifier = Modifier.weight(1f))
-                OutlineButton(if (searching > 0) "Searching…" else "Search", icon = Icons.Outlined.Refresh, enabled = searching == 0, height = 34.dp) {
+                OutlineButton(if (searching > 0) "Searching…" else "Search", Icons.Outlined.Refresh, enabled = searching == 0, height = 34.dp) {
                     discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
                 }
             }
@@ -204,7 +179,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
                         keyboardActions = KeyboardActions(onGo = { go() }))
                     Spacer(Modifier.width(10.dp))
-                    PrimaryButton("Connect", icon = Icons.Outlined.Power, height = 52.dp) { go() }
+                    PrimaryButton("Connect", Icons.Outlined.Power, height = 52.dp) { go() }
                 }
                 ipError?.let { Text(it, style = Type.small.copy(color = T.negative), modifier = Modifier.padding(top = 6.dp)) }
             }
@@ -258,7 +233,7 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
                 )
             }
             when (status) {
-                is RowStatus.Connected -> OutlineButton("Disconnect", icon = Icons.Outlined.WifiOff, height = 34.dp) { onDisconnect() }
+                is RowStatus.Connected -> OutlineButton("Disconnect", Icons.Outlined.WifiOff, height = 34.dp) { onDisconnect() }
                 is RowStatus.Connecting -> Text("Connecting…", style = Type.small.copy(color = T.warning))
                 is RowStatus.Waiting -> Text("Waiting…", style = Type.small.copy(color = T.warning))
                 else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Connect", tint = T.muted, modifier = Modifier.size(22.dp))

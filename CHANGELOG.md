@@ -5,6 +5,11 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### The browser version catches up with the app
+- **Sync when it stops, in the browser:** while OBS records, Monitor has a switch to bring that recording's sound into the browser as soon as OBS stops, and the OBS tab has **Auto-save to this browser** for every recording. Each OBS recording's row now says where its sound is and has one button, as in the app: ⬇ save it here, a progress ring with × while it comes over, ▶ play it once it's here, or ↻ try again. Its sheet has Play and Share sound. A recording that stopped while the browser was away is saved when it connects again. Removing a recording whose sound is saved here asks first.
+- **Day headings with the session's details:** over each day's clips, the PC, how long the session ran and where its OBS copy is, with a red dot and "Live session" while OBS still records it.
+- **The whole recording's sound in the editor:** the browser now reads the recording's sound quietly in the background as the editor opens, what's on screen first, so the strip across the top and every zoom level show real sound everywhere, not just where you've been.
+
 ## [0.16.7] - 2026-12-16
 
 ### More in the clip editor

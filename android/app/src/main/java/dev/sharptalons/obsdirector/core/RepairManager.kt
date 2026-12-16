@@ -32,6 +32,7 @@ object RepairManager {
     private const val ALIGN_WINDOW_MS = 20_000L
     private const val ALIGN_MARGIN_MS = 500
     private const val CROSSFADE_FRAMES = PcmCodec.RATE / 200 // 5 ms
+    private const val CHUNK_FRAMES = PcmCodec.RATE * 10 // 10 s, a whole number of 100 ms steps
 
     // the application context, which lives as long as the app: not a leak
     @android.annotation.SuppressLint("StaticFieldLeak")
@@ -154,40 +155,63 @@ object RepairManager {
         val parts = ClipRepair.plan(fromMs, toMs, sources)
         if (parts.none { it.obs }) return null
         val frames = ((toMs - fromMs) * PcmCodec.RATE / 1000).toInt()
-        val out = ShortArray(frames * 2)
-        for ((k, p) in parts.withIndex()) {
-            // each part after the first starts 5 ms early, and fades in over the end of the one before
-            val pre = if (k == 0) 0 else CROSSFADE_FRAMES
-            val preMs = pre * 1000.0 / PcmCodec.RATE
-            val pcm = if (p.obs) PcmCodec.decode(File(p.obsPath!!), p.fileMs - preMs, p.fileMs + (p.toMs - p.fromMs)) ?: return null
-                else liveSound(rec, p.fromMs - preMs.toLong(), p.toMs) ?: ShortArray(((p.toMs - p.fromMs) * PcmCodec.RATE / 1000).toInt() * 2 + pre * 2)
-            val at = ((p.fromMs - fromMs) * PcmCodec.RATE / 1000).toInt() - pre
-            for (f in 0 until pcm.size / 2) {
-                val dst = at + f
-                if (dst !in 0 until frames) continue
-                if (f < pre) {
-                    val w = f.toFloat() / pre
-                    for (ch in 0..1) out[dst * 2 + ch] = (out[dst * 2 + ch] * (1 - w) + pcm[f * 2 + ch] * w).toInt().coerceIn(-32768, 32767).toShort()
-                } else {
-                    out[dst * 2] = pcm[f * 2]; out[dst * 2 + 1] = pcm[f * 2 + 1]
-                }
-            }
-        }
         val name = "${c.id}-${System.currentTimeMillis()}.m4a"
         val tmp = File(dir, "$name.part")
-        if (!PcmCodec.encode(out, tmp)) { tmp.delete(); return null }
+        val enc = PcmCodec.Encoder.open(tmp) ?: return null
+        // 10 s at a time, decoded, joined and encoded, so a long clip is never in memory whole
+        // (it was, several times over, and a long one could take the app near its memory limit)
+        val chunk = ShortArray(CHUNK_FRAMES * 2)
+        val loudness = ArrayList<Float>()
+        var head = ShortArray(0)
+        var ok = true
+        var cs = 0
+        chunks@ while (cs < frames) {
+            val n = minOf(CHUNK_FRAMES, frames - cs)
+            java.util.Arrays.fill(chunk, 0, n * 2, 0)
+            for ((k, p) in parts.withIndex()) {
+                // each part after the first starts 5 ms early, and fades in over the end of the one before
+                val pre = if (k == 0) 0 else CROSSFADE_FRAMES
+                val at = ((p.fromMs - fromMs) * PcmCodec.RATE / 1000).toInt() - pre
+                val end = ((p.toMs - fromMs) * PcmCodec.RATE / 1000).toInt()
+                val a = maxOf(at, cs); val b = minOf(end, cs + n)
+                if (a >= b) continue
+                // every edge here falls on a whole millisecond (48 frames), so these are exact
+                val aMs = fromMs + a * 1000L / PcmCodec.RATE
+                val bMs = fromMs + b * 1000L / PcmCodec.RATE
+                val pcm = if (p.obs) PcmCodec.decode(File(p.obsPath!!), p.fileMs + (aMs - p.fromMs), p.fileMs + (bMs - p.fromMs))
+                    else liveSound(rec, aMs, bMs) ?: ShortArray((b - a) * 2)
+                if (pcm == null) { ok = false; break@chunks }
+                for (f in 0 until minOf(b - a, pcm.size / 2)) {
+                    val dst = a + f - cs
+                    val g = a + f - at // frame within the part
+                    if (g < pre) {
+                        val w = g.toFloat() / pre
+                        for (ch in 0..1) chunk[dst * 2 + ch] = (chunk[dst * 2 + ch] * (1 - w) + pcm[f * 2 + ch] * w).toInt().coerceIn(-32768, 32767).toShort()
+                    } else {
+                        chunk[dst * 2] = pcm[f * 2]; chunk[dst * 2 + 1] = pcm[f * 2 + 1]
+                    }
+                }
+            }
+            if (cs == 0) head = chunk.copyOfRange(0, minOf(n, PcmCodec.RATE * 2) * 2)
+            loudness += envelope(chunk, n)
+            if (!enc.write(chunk, n * 2)) { ok = false; break }
+            cs += n
+        }
+        if (!enc.finish() || !ok) { tmp.delete(); return null }
         // the encoder adds a little silence at the start (it differs between phones): measure it
         // on the first two seconds, so the clip's sound lands exactly where it was
-        startDelayMs = measureDelay(out, tmp)
+        startDelayMs = measureDelay(head, tmp)
         if (!tmp.renameTo(File(dir, name))) { tmp.delete(); return null }
+        AppLog.i("repair", "Clip ${c.id} has the clean OBS sound now (${(toMs - fromMs) / 1000} s put together).")
         // its loudness, one value per 100 ms like the session's, for the trimmer's waveform
-        runCatching { File(dir, "$name.env").writeText(envelope(out).joinToString(",") { "%.3f".format(java.util.Locale.US, it) }) }
+        runCatching { File(dir, "$name.env").writeText(loudness.joinToString(",") { "%.3f".format(java.util.Locale.US, it) }) }
         return name
     }
 
-    private fun envelope(pcm: ShortArray): List<Float> {
+    /** One loudness value per 100 ms of the first [frames] frames of [pcm] (a whole 100 ms only). */
+    private fun envelope(pcm: ShortArray, frames: Int): List<Float> {
         val step = PcmCodec.RATE / 10
-        return (0 until pcm.size / 2 / step).map { w ->
+        return (0 until frames / step).map { w ->
             var peak = 0
             for (f in w * step until (w + 1) * step) peak = maxOf(peak, kotlin.math.abs(pcm[f * 2].toInt()), kotlin.math.abs(pcm[f * 2 + 1].toInt()))
             kotlin.math.sqrt(peak / 32768f)

@@ -3,7 +3,7 @@ package dev.sharptalons.obsdirector.core
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
@@ -57,12 +57,15 @@ object ClipStore {
         return r.copy(live = false, segments = r.segments + found, durationMs = maxOf(r.durationMs, at))
     }
 
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     @Synchronized
     private fun save(list: List<Recording>) {
         state.value = list
         runCatching {
             val tmp = File(file.parentFile, "recordings.json.tmp")
-            tmp.writeText(json.encodeToString(list))
+            // straight to the file, not through one big string first: the list carries every
+            // session's waveform, and building it whole each save made a sudden peak in memory
+            tmp.outputStream().buffered().use { json.encodeToStream(list, it) }
             tmp.renameTo(file)
         }
     }

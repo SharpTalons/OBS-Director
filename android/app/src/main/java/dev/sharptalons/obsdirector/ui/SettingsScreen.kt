@@ -397,7 +397,8 @@ private fun SliderItem(r: Row.Slider, divider: Boolean) {
 private fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core.FoundPc?, onConnect: () -> Unit) {
     val connected = link == LinkState.CONNECTED
     val plugin = Director.pluginVersion.ifBlank { pc?.plugin ?: "" }
-    val name = when { pc != null -> pc.name.ifBlank { pc.ip }; else -> Prefs.settings.value.lastPcName.ifBlank { "No PC yet" } }
+    val settings by Prefs.settings.collectAsState()
+    val name = when { pc != null -> pc.name.ifBlank { pc.ip }; else -> settings.lastPcName.ifBlank { "No PC yet" } }
     val line = when (link) {
         LinkState.CONNECTED -> "Connected" + if (plugin.isNotBlank()) " · plugin $plugin" else ""
         LinkState.CONNECTING -> "Connecting…"

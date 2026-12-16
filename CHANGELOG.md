@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.7] - 2026-12-16
+
 ### More in the clip editor
 - **Undo and Redo** at the top of the editor step back and forward through every change to the clip's ends. In the browser, Ctrl+Z and Ctrl+Shift+Z work too.
 - **Hear the start / Hear the end:** a button under the nudge keys plays just the edge you're working on, the first or the last 3 seconds of the clip, then stops.

@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### The browser version matches the app
+- **The same Material You look as the Android app:** the same colours, the Roboto Flex typeface (now served by the plugin), the bottom bar with its pill, red recording card, the Stream · Dropped · Disk left strip, clip cards with their tags, Material switches and sliders, and grouped rows.
+- **The same clip editor:** thick rounded bars with the kept part on a lighter panel, big pill handles, a thin playhead, times under the sound, Start/End with −1 s, −0.1, Set here, +0.1, +1 s, a big play button at the bottom, and zoom that keeps the clip in the middle.
+- **One Share** in the clip sheet and the editor (it saves your edit first), with Preparing… while it works, and **Delete clip** now asks first.
+- **Liquid Glass on Apple devices:** on an iPhone, iPad or Mac the browser version shows Apple's Liquid Glass look instead: see-through blurred panels over soft colour, Apple's type, green switches, white play buttons and a floating tab bar. Settings, This device, Look lets you pick either look on any device.
+
 ## [0.16.4] - 2026-12-16
 
 ### The clip editor's new look

@@ -245,6 +245,8 @@ const settings = Object.assign({
 	duckPct: 80,
 	keepScreenOn: true,
 	installHintSeen: false,
+	/** how the page looks: 'auto' (Liquid Glass on an iPhone, iPad or Mac, Material You elsewhere), 'material' or 'glass' */
+	look: 'auto',
 }, store.get('settings', {}));
 settings.duckPct = Math.max(80, Math.min(100, Number(settings.duckPct) || 80));
 /* always on, as in the app: the session audio is saved, the clip list goes to the PC, and the controlling device can end the stream */
@@ -257,6 +259,20 @@ settings.autoSaveAac = false;
 if (settings.volumePct == null) settings.volumePct = 'volume' in settings ? Loudness.fromGain(settings.volume) : 50;
 delete settings.volume;
 function saveSettings() { store.set('settings', settings); }
+
+/**
+ * The look. Material You everywhere, as in the app, except on Apple's own devices, which get Liquid
+ * Glass: translucent, blurred panels over soft colour, Apple's type and controls. An iPad says it is a
+ * Mac, so both are caught by the same test. Settings, This device, Look can pick either by hand.
+ */
+const appleDevice = () => /iPhone|iPad|iPod|Macintosh|Mac OS X/.test(navigator.userAgent) || /^(macOS|iOS)$/.test((navigator.userAgentData && navigator.userAgentData.platform) || '');
+function applyLook() {
+	const glass = settings.look === 'glass' || (settings.look !== 'material' && appleDevice());
+	document.documentElement.classList.toggle('glass', glass);
+	const theme = document.querySelector('meta[name="theme-color"]');
+	if (theme) theme.setAttribute('content', glass ? '#0a0e1c' : '#111318');
+}
+applyLook();
 
 let deviceId = store.get('deviceId', '');
 if (!/^[A-Za-z0-9-]{16,64}$/.test(deviceId)) {
@@ -1197,12 +1213,6 @@ async function clipWav(r, c) {
 	return { name: entryName(r) + ' clip ' + num + '.wav', blob: new Blob([data], { type: 'audio/wav' }) };
 }
 
-/** Export: the clip as a file in the downloads. Uses the clip as it is now, edits included. */
-async function downloadClipAudio(r, c) {
-	const w = await clipWav(r, c);
-	if (w) { download(w.name, w.blob); toast('Exported ' + w.name); }
-}
-
 /**
  * Share: the share sheet where the browser has one for files (a secure address, https or localhost,
  * on most phones), otherwise the file is downloaded and can be shared from there. Uses the clip as
@@ -1889,7 +1899,7 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, view.edit ? view.edit.key + view.edit.ask : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -1939,9 +1949,16 @@ function render() {
 	const newMain = $('.main'), newChat = $('#chat-list');
 	if (newMain && sameView) newMain.scrollTop = mainTop;
 	if (newChat) newChat.scrollTop = chatAtEnd || !sameView ? newChat.scrollHeight : chatTop;
+	for (const el of root.querySelectorAll('input[type=range]')) fillRange(el);
 	startFrames();
 	tick();
 }
+/** A slider's track is filled up to its handle, as Material 3 draws it. */
+function fillRange(el) {
+	const lo = Number(el.min) || 0, hi = Number(el.max) || 100;
+	el.style.setProperty('--pct', ((Number(el.value) - lo) / (hi - lo || 1)) * 100 + '%');
+}
+document.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElement && e.target.type === 'range') fillRange(e.target); });
 
 /** What a control is, from its kind and its name: the same control after a rebuild has the same key. */
 function controlKey(el) {
@@ -2012,14 +2029,15 @@ function connectView() {
 /* ---------- the app: navigation and pages ---------- */
 function appView() {
 	/* the navigation is chrome: plain grey icons, the current page in the text colour; colour stays for status */
-	const nav = [['monitor', 'Monitor', 'head'], ['stream', 'Stream and PC', 'chart'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
-	const current = view.name === 'recording' ? 'recordings' : view.name;
+	/* four places, as in the app; Stream and PC opens from the strip of figures on Monitor */
+	const nav = [['monitor', 'Monitor', 'head'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
+	const current = view.name === 'recording' ? 'recordings' : view.name === 'stream' ? 'monitor' : view.name;
 	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, settings: settingsPage }[view.name] || monitorPage;
 	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; }
 	return h('div.app',
 		h('nav.nav', { 'aria-label': 'Main' },
 			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-current': current === id ? 'page' : 'false', onclick: () => { view.name = id; view.open = null; render(); } },
-				h('span.nav-icon', icon(sw, 20)), id === 'stream' ? [h('span.long', label), h('span.short', 'Stream')] : label,
+				h('span.nav-icon', icon(sw, 22)), label,
 				id === 'recordings' && state.link === 'connected' && state.status && state.status.recActive ? h('span.badge', h('span.dot', { style: { background: 'var(--rec)' } }), h('span.sr', ', recording now')) : null,
 				id === 'desk' && state.deskUnread ? h('span.count' + (state.deskAlert === 2 ? '.severe' : state.deskAlert === 1 ? '.alert' : ''),
 					{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
@@ -2085,7 +2103,8 @@ function obsRow() {
 			? h('div.small.obs-file.receipt', 'Stopped at ' + tc(last.lengthMs) + (last.file ? ' · saved as ' + last.file : ' · saved on the PC'))
 			: h('div.small.obs-file', 'OBS recording · next: ' + (s.nextName || '–'));
 	}
-	return h('section.section.obs-row' + (off && known ? '.stale' : ''), { 'aria-label': 'OBS recording' },
+	const recordingNow = known && !off && !isStopping && s.recActive && !s.recPaused;
+	return h('section.section.obs-row' + (off && known ? '.stale' : '') + (recordingNow ? '.recording' : ''), { 'aria-label': 'OBS recording' },
 		h('div.grow',
 			h('div.obs-top', pill, known ? bind(h('span.obs-time' + (s.recActive && !off ? '' : '.idle')), () => tc(nowFileTimeMs())) : h('span.obs-time.idle', '–:–:–')),
 			line),
@@ -2282,15 +2301,22 @@ function chipsRow() {
 	const S = () => state.status || {};
 	/* without a connection the figures are old: shown, but quiet, so nothing looks live */
 	const offline = state.link !== 'connected';
-	const chip = (t, textFn, dot) => h('button.chip', { type: 'button', style: offline ? { background: 'var(--control)', color: 'var(--muted)' } : { background: t.bg, color: t.ink }, onclick: () => { view.name = 'stream'; render(); } },
-		dot && !offline && h('span.dot', { style: { background: dot } }), bind(h('span'), textFn));
-	/* a figure that is fine stays plain; only the live stream and a figure that needs a look take colour */
-	const fine = { bg: 'var(--control)', ink: 'var(--text-2)' };
-	return h('div.chips',
-		S().streamActive ? chip(tint('rec'), () => (narrow() ? 'Live ' : 'Stream live ') + tc(S().streamDurationMs) + (narrow() ? '' : ' ›'), 'var(--rec)')
-			: chip(fine, () => (narrow() ? 'Off air' : 'Stream off ›')),
-		chip(S().dropped ? tint('amber') : fine, () => (S().dropped || 0) + ' dropped'),
-		chip((() => { const hh = diskHoursLeft(S()); return hh !== null && hh < settings.diskHours ? tint('amber') : fine; })(), () => { const hh = diskHoursLeft(S()); return 'Disk ' + (hh === null ? '–' : (hh >= 10 ? Math.round(hh) : hh.toFixed(1)) + (narrow() ? ' h' : ' h left')); }));
+	const openStream = () => { view.name = 'stream'; render(); };
+	/* one strip, as the app shows it: a figure that is fine stays plain; only one that needs a look takes colour */
+	const cell = (label, fn, judge, onclick) => {
+		const value = bind(h('div.value'), fn);
+		const el = h(onclick ? 'button.stat' : 'div.stat', onclick ? { type: 'button', onclick, 'aria-label': label + ', open Stream and PC' } : {},
+			h('div.label', label, onclick ? h('span.stat-chev', { 'aria-hidden': 'true' }, ' ›') : null), value);
+		const paint = () => { const t = offline ? null : judge(); value.style.color = t ? `var(--${t}-ink)` : ''; };
+		paint();
+		live.push([el, null, paint]);
+		return el;
+	};
+	return h('div.stat-grid.stat-strip',
+		cell('Stream', () => (S().streamActive ? tc(S().streamDurationMs) : 'Off air'), () => (S().streamActive ? 'rec' : null), openStream),
+		cell('Dropped', () => (S().dropped ? String(S().dropped) : '–'), () => (S().dropped ? 'amber' : null), openStream),
+		cell('Disk left', () => { const hh = diskHoursLeft(S()); return hh === null ? '–' : (hh >= 10 ? Math.round(hh) : hh.toFixed(1)) + ' h'; },
+			() => { const hh = diskHoursLeft(S()); return hh !== null && hh < settings.diskHours ? 'amber' : null; }));
 }
 
 function pictureSection() {
@@ -2374,7 +2400,7 @@ function deskPage() {
 }
 
 function monitorPage() {
-	return [h('h1.sr', 'Monitor'),
+	return [h('h1.title.page-title', 'Monitor'),
 		installCard(),
 		obsRow(),
 		h('div.chips-top', chipsRow()),
@@ -2575,7 +2601,8 @@ function streamPage() {
 			stat('Plugin and page', () => (state.plugin || '–') + (match ? ' · match' : state.plugin ? ' · page ' + VERSION : ''), () => (match ? null : 'amber'))),
 		h('div.small', "This is the link between this computer and the OBS PC, not the stream's internet connection.")];
 	}
-	return [h('h1.title', 'Stream and PC'),
+	return [h('div.page-head', h('button.round.back', { type: 'button', 'aria-label': 'Back to Monitor', onclick: () => { view.name = 'monitor'; render(); } }, icon('back', 22))),
+		h('h1.title', 'Stream and PC'),
 		h('div.tabs', { role: 'tablist' }, tabs.map((t) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.streamTab === t), onclick: () => { view.streamTab = t; render(); } }, t))),
 		body];
 }
@@ -2649,21 +2676,24 @@ const shortName = (c) => (c.number ? 'Clip ' + c.number + (c.note ? ' – ' + c.
 function clipRow(r, c, file, playingKey, inside, st) {
 	const key = clipKey(r, c), playing = playingKey === key;
 	const open = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
-	const pc = c.pc || r.savedOnPc || state.pc || 'OBS PC';
-	const rec = c.name || (file ? fileBase(file) : '') || 'Not in an OBS recording';
 	const len = clipLength(c.endMs - c.startMs);
 	const extra = c.recovered ? ' · saved after the page closed' : '';
-	const tagLine = (c.tags || []).map((t) => '#' + t).join('  ');
+	const title = c.number ? 'Clip ' + c.number : shortName(c);
+	const note = c.number ? c.note : '';
+	/* the tags, then the one exception worth a colour: red while OBS still records it, amber when no OBS recording has it */
+	const chips = [...(c.tags || []).map((t) => h('span.row-tag', t)),
+		st && st[1] !== 'var(--muted)' ? h('span.row-tag', { style: { background: st[1] === 'var(--rec-ink)' ? 'var(--rec-tint)' : 'var(--amber-tint)', color: st[1] } }, st[0]) : null].filter(Boolean);
 	const lines = inside
 		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra)]
-		: [h('span.line-small', pc + ' · ' + rec), h('span.line-main', shortName(c) + ' · ' + len),
-			h('span.line-small', { style: { color: st ? st[1] : '' } }, clockAt(r, c.startMs) + (st ? ' · ' + st[0] : '') + extra),
-			tagLine ? h('span.line-small.tags', tagLine) : null];
+		: [h('span.clip-title', h('b', title), h('span.clip-at', clockAt(r, c.startMs)), h('span.clip-len', len)),
+			note ? h('span.clip-note-line', note) : null,
+			extra ? h('span.line-small', extra.replace(/^ · /, '')) : null,
+			chips.length ? h('span.row-tags', chips) : null];
 	return h('div.clip-row' + (playing ? '.playing' : '') + (inside ? '.inside' : ''),
 		h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
 		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) + (c.fav ? ', starred' : '') }, lines),
 		c.fav ? h('span.row-star', { role: 'img', 'aria-label': 'Starred' }, icon('starOn', 18)) : null,
-		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
+		inside ? h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)) : null);
 }
 
 /** Where an OBS recording is, in words. It stays on the PC: this browser keeps its clip list, not its sound. */
@@ -2998,7 +3028,11 @@ function playerSheet(key) {
  * long, an end let go settles in the nearest pause within half a second. */
 const Trim = {
 	MIN: 1000, PAD: 15000, SNAP: 500, STEP: 100,
-	window(s, e, dur) { const from = Math.max(0, s - this.PAD); let to = e + this.PAD; if (dur > 0) to = Math.min(to, dur); return [from, Math.max(to, from + this.MIN)]; },
+	/** the clip with a margin either side: 15 s, or a tenth of a long clip; kept inside the recording */
+	pad(s, e) { return Math.max(this.PAD, Math.round((e - s) / 10)); },
+	window(s, e, dur) { const p = this.pad(s, e), from = Math.max(0, s - p); let to = e + p; if (dur > 0) to = Math.min(to, dur); return [from, Math.max(to, from + this.MIN)]; },
+	/** the editor's view: the same margin, always with the clip in the middle, even past the start or end of the recording */
+	centred(s, e) { const p = this.pad(s, e); return [s - p, Math.max(e + p, s - p + this.MIN)]; },
 	moveStart(s, e, to) { return Math.max(0, Math.min(e - this.MIN, to)); },
 	moveEnd(s, e, to, dur) { let v = Math.max(s + this.MIN, to); return dur > 0 ? Math.min(v, dur) : v; },
 	moveBoth(s, e, d, dur) { const len = e - s, max = dur > 0 ? dur - len : Infinity; return Math.max(0, Math.min(max, s + d)); },
@@ -3020,23 +3054,27 @@ function openEditor(r, c) {
 	if (player.key && player.key !== 'trim') player.stop();
 	if (state.listening) audio.stop();
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
-	const [from, to] = Trim.window(c.startMs, c.endMs, dur);
+	const [from, to] = Trim.centred(c.startMs, c.endMs);
 	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, active: 'start', from, to, head: c.startMs, ask: false };
 	render();
 }
 
 /**
- * The clip editor, a page of its own so the sound gets the room, the same as the app's. The clip
- * with 15 s either side, the kept part lit, a handle at each end and a white playhead.
+ * The clip editor, a page of its own so the sound gets the room, laid out as the app's:
  *
- * - Ends: drag a handle; it settles in the nearest pause, buzzes and plays a moment there. Or each
- *   end's card: −0.5 s, Here (to the playhead) and +0.5 s.
- * - Playhead: click anywhere, or drag along the time strip; while playing, the sound follows and
- *   the view pages along. Keys on the sound: arrows 1 s (Shift 5 s), Space plays.
- * - Whole clip: drag the lit part.
- * - Zoom: two fingers, a trackpad pinch (or Ctrl and the wheel), or − and +.
+ * - The top bar: Close, the clip, Share (saves a change first, so what's shared is the clip as
+ *   saved) and Save.
+ * - The length, from when to when, and Reset once something changed.
+ * - The whole recording in one line (tap or drag it to move the view), with zoom out and in.
+ * - The sound: thick rounded bars, grey outside the clip and blue inside, a lighter panel behind the
+ *   kept part, a pill on each end, a thin lilac playhead, and the clock times under it. Drag an end
+ *   (it settles in the nearest pause, buzzes and plays a moment there), drag the lit part to move the
+ *   whole clip, click anywhere or drag along the times for the playhead. Zooming, by the buttons, two
+ *   fingers or a trackpad pinch (Ctrl and the wheel), keeps the kept part in the middle.
+ * - One end at a time: Start or End, then −1 s, −0.1, Set here (to the playhead), +0.1, +1 s.
+ * - The play controls at the bottom. Keys on the sound: arrows 1 s (Shift 5 s), Space plays.
  *
- * Nothing changes until Save. Close or Escape with changes asks first.
+ * Nothing changes until Save or Share. Close or Escape with changes asks first.
  */
 function editorPage() {
 	const t = view.edit;
@@ -3044,158 +3082,196 @@ function editorPage() {
 	const c = r && r.clips.find((x) => clipKey(r, x) === t.key);
 	if (!c) { view.edit = null; return null; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
-	const w = waveFor(r.file, t.from, t.to);
+	const w = waveFor(r.file, Math.max(0, t.from), t.to);
 	const env = w && w.env;
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
 	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
-	const RULER = 24, GRAB = 28;
-	let dragging = null; // 'start', 'end' or 'both' while a pointer moves it
+	const TIMES = 40, GRAB = 28;
+	let dragging = null; // 'start', 'end', 'both' or 'head' while a pointer moves it
 
 	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
 	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; dlg.close(); render(); };
 	const askOrLeave = () => { if (changed()) { t.ask = true; render(); } else leave(); };
 	const hear = (edge) => (edge === 'start' ? player.play('trim', r.file, t.start, Math.min(t.start + 2000, t.end)) : player.play('trim', r.file, Math.max(t.start, t.end - 2000), t.end));
+	const centre = () => { [t.from, t.to] = Trim.centred(t.start, t.end); };
 	const settle = (edge) => {
-		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, env, t.from));
-		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, env, t.from), dur);
+		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, env, w ? w.from : 0));
+		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, env, w ? w.from : 0), dur);
 		feedback.detent();
 		/* an end pushed to the side of the view: show more */
-		if (t.start - t.from < 1500 || t.to - t.end < 1500) [t.from, t.to] = Trim.window(t.start, t.end, dur);
+		if (t.start - t.from < 1500 || t.to - t.end < 1500) centre();
 	};
 	/** the playhead to [ms]; the sound follows if it's playing */
 	const placeHead = (ms) => { t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms); if (player.key === 'trim') player.seek(t.head); paint(); };
 	const playFromHead = () => {
-		/* across the clip with its margins and whatever is on screen, so zooming in doesn't cut it short */
+		/* across the clip with its margins and whatever is on screen, so zooming in doesn't cut it short; never past the recording */
 		const [pf, pt] = Trim.window(t.start, t.end, dur);
-		const from = Math.min(pf, t.from), to = Math.max(pt, t.to);
+		const from = Math.max(0, Math.min(pf, t.from)), to = dur > 0 ? Math.min(dur, Math.max(pt, t.to)) : Math.max(pt, t.to);
 		if (t.head < from || t.head > to) t.head = t.start;
 		player.play('trim', r.file, from, to, t.head);
 	};
-	/** shows [span] ms with [anchor] staying at [frac] across the view */
-	const zoomTo = (span, anchor, frac) => {
-		const s = Math.round(Math.max(4000, Math.min(Math.max(4000, dur > 0 ? dur : 600000), span)));
-		let a = anchor - s * frac;
-		if (dur > 0) a = Math.min(a, dur - s);
-		a = Math.max(0, Math.round(a));
-		t.from = a; t.to = a + s;
+	/** shows [span] ms with the kept part in the middle, even near the start or end of the recording */
+	const zoomTo = (span) => {
+		const sp = Math.round(Math.max(4000, Math.min(Math.max(4000, dur > 0 ? dur : 600000), span)));
+		const mid = (t.start + t.end) / 2;
+		t.from = Math.round(mid - sp / 2); t.to = t.from + sp;
 	};
-	const zoom = (factor) => {
-		const sp = t.to - t.from, anchor = t.head >= t.from && t.head <= t.to ? t.head : (t.from + t.to) / 2;
-		zoomTo(sp * factor, anchor, (anchor - t.from) / sp);
-		render();
-	};
+	const zoom = (factor) => { zoomTo((t.to - t.from) * factor); render(); };
 
-	/* the top bar: Close, what's being edited, Save */
+	/* the top bar: Close, what's being edited, Share and Save */
+	const doSave = () => { c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); };
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
-		player.stop(); c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs);
-		view.edit = null; saveRecordings(); toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
+		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
 	} }, 'Save');
+	const share = h('button.editor-share', { type: 'button', disabled: !!t.sharing, onclick: async () => {
+		player.stop();
+		if (changed()) { doSave(); toast('Saved · clip is ' + clipLength(t.end - t.start)); }
+		t.sharing = true; render();
+		try { await shareClipAudio(r, c); } finally { t.sharing = false; if (view.edit === t) render(); }
+	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22));
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
 		h('div.grow', h('h2.card-title#editor-title', { tabindex: '-1', autofocus: true }, 'Edit clip'), h('div.small.editor-name', clipName(c, r))),
-		save);
+		share, save);
 
-	/* how long the clip is now, and the zoom */
-	const lenT = h('span.editor-len'), wasT = h('span.small.editor-was');
+	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
+	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
+	const reset = h('button.editor-reset', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; centre(); render(); } }, icon('restore', 18), 'Reset');
+	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset);
+
+	/* the whole recording in one line, and the zoom beside it */
+	const total = () => Math.max(dur, t.end, 1);
+	const over = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
+	const overview = h('div.editor-overview', { role: 'slider', tabindex: '0', 'aria-label': 'Whole recording. Tap or drag to move the view.' }, over);
+	const drawOver = () => {
+		const p = canvasPen(over);
+		if (!p) return;
+		const { g, w: W, h: H } = p, T = total(), x = (ms) => ms / T * W;
+		g.fillStyle = tokenColour('--waveform'); roundRect(g, 10, H / 2 - 2, W - 20, 4, 2);
+		g.fillStyle = tokenColour('--blue'); roundRect(g, Math.max(0, x(t.start) - 1), H / 2 - 5, Math.max(3, x(t.end) - x(t.start) + 2), 10, 5);
+		const vx = x(Math.max(0, t.from)), vw = Math.max(6, x(Math.min(T, t.to)) - vx);
+		g.fillStyle = 'rgba(255,255,255,.10)'; roundRect(g, vx, 2, vw, H - 4, 8);
+		g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); if (g.roundRect) g.roundRect(vx, 2, vw, H - 4, 8); else g.rect(vx, 2, vw, H - 4); g.stroke();
+		g.fillStyle = '#fff'; g.fillRect(x(t.head) - 1, 0, 2, H);
+	};
+	const moveView = (clientX) => {
+		const rect = overview.getBoundingClientRect(), ms = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * total();
+		const sp = t.to - t.from;
+		let a = ms - sp / 2;
+		if (dur > 0) a = Math.min(a, dur - sp);
+		t.from = Math.round(Math.max(0, a)); t.to = t.from + sp;
+		paint();
+	};
+	overview.addEventListener('pointerdown', (e) => { overview.setPointerCapture(e.pointerId); moveView(e.clientX); e.preventDefault(); });
+	overview.addEventListener('pointermove', (e) => { if (overview.hasPointerCapture(e.pointerId)) moveView(e.clientX); });
+	overview.addEventListener('pointerup', () => render());
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
-	const lengthRow = h('div.editor-length',
-		h('div.grow', h('div.small', 'Length'), h('div.editor-lenline', lenT, wasT)),
-		h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out', onclick: () => zoom(2) }, icon('zoomOut', 22)),
-			h('span.zoom-span', { 'aria-label': 'Showing ' + clipLength(t.to - t.from) }, clipLength(t.to - t.from)), zoomIn));
+	const overviewRow = h('div.editor-overrow', overview,
+		h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn));
 
 	/* the sound: as tall as the screen allows */
 	const canvas = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
 	const sound = h('div.editor-sound', { tabindex: '0', role: 'group' }, canvas);
-	const hint = touchScreen() ? 'Drag an end · pinch to zoom' : env ? 'Drag an end · it settles in a pause' : 'Drag an end · click to place the playhead';
 	const draw = () => {
 		const p = canvasPen(canvas);
 		if (!p) return;
-		const { g, w: W, h: H } = p, sp = Math.max(1, t.to - t.from), waveH = H - RULER;
+		const { g, w: W, h: H } = p, sp = Math.max(1, t.to - t.from);
 		const xAt = (ms) => (ms - t.from) / sp * W;
 		const sx = xAt(t.start), ex = xAt(t.end);
-		/* outside the clip dimmed, the kept part lit */
-		g.fillStyle = tokenColour('--teal-tint'); g.fillRect(sx, 0, ex - sx, waveH);
-		const bars = Math.max(20, Math.floor(W / 5)), bw = W / bars;
+		/* the sound sits above the times; the playhead runs its full height, the kept part's panel a
+		 * little inside that, and the bars inside the panel */
+		const top = 20, bottom = H - TIMES - 4, mid = (top + bottom) / 2, inset = 10;
+		g.fillStyle = tokenColour('--panel'); roundRect(g, sx, top + inset, Math.max(0, ex - sx), bottom - top - 2 * inset, 24);
+		/* thick bars with round ends, mirrored about the middle, each as loud as the loudest moment in its slice */
+		const pitch = 7, bw = 3.5, maxH = (bottom - top - 2 * inset) * 0.86;
+		const bars = Math.max(12, Math.floor(W / pitch)), step = W / bars;
+		g.lineCap = 'round'; g.lineWidth = bw;
 		for (let k = 0; k < bars; k++) {
-			const at = t.from + sp * k / bars;
-			const a = Math.max(0.06, Math.min(1, env ? (loudAt(w, at) || 0.05) * 1.6 : 0.12));
-			const bh = a * waveH * 0.8;
-			g.fillStyle = tokenColour(at >= t.start && at <= t.end ? '--teal-ink' : '--line-strong');
-			g.fillRect(k * bw + bw * 0.2, (waveH - bh) / 2, bw * 0.6, bh);
+			const t0 = t.from + sp * k / bars, t1 = t.from + sp * (k + 1) / bars;
+			if (t1 <= 0 || (dur > 0 && t0 >= dur)) continue; // past the ends of the recording: no sound
+			let a = 0;
+			for (let ms = t0; ms < t1; ms += Trim.STEP) a = Math.max(a, loudAt(w, ms) || 0);
+			a = env ? Math.min(1, a * 1.6) : 0.12;
+			const bh = Math.max(bw, Math.max(0.06, a) * maxH), cx = k * step + step / 2;
+			g.strokeStyle = tokenColour((t0 + t1) / 2 >= t.start && (t0 + t1) / 2 <= t.end ? '--blue' : '--waveform');
+			g.beginPath(); g.moveTo(cx, mid - bh / 2 + bw / 2); g.lineTo(cx, mid + bh / 2 - bw / 2); g.stroke();
 		}
-		/* the time strip: a tick every step, a time under every other one */
-		g.fillStyle = tokenColour('--control'); g.fillRect(0, waveH, W, RULER);
-		const step = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000].find((x) => (W * x) / sp >= 28) || 600000;
-		g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
-		for (let n = Math.floor(t.from / step) + 1; n * step < t.to; n++) {
-			const x = xAt(n * step), major = n % 2 === 0;
-			g.fillStyle = tokenColour('--muted'); g.fillRect(x - 0.5, waveH, 1, major ? 6 : 3);
-			if (major) {
-				const label = clockAt(r, n * step).replace(/^\d\d:(?=\d\d:\d\d$)/, ''), lw = g.measureText(label).width;
-				g.fillText(label, Math.max(0, Math.min(W - lw, x - lw / 2)), waveH + 8);
-			}
+		/* about three clock times under the sound, on round times of day; one that wouldn't fit whole at an edge is left out */
+		g.font = '14px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
+		const sample = g.measureText('22:35:30').width;
+		const stepMs = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 900000, 1800000].find((x) => (W * x) / sp >= Math.max(sample + 24, W / 4)) || 3600000;
+		const shift = r.session ? ((r.startedAt % stepMs) + stepMs) % stepMs : 0;
+		g.fillStyle = tokenColour('--text-2');
+		for (let at = Math.ceil((t.from + shift) / stepMs) * stepMs - shift; at < t.to; at += stepMs) {
+			let label = clockAt(r, at);
+			if (stepMs >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
+			const lw = g.measureText(label).width, lx = xAt(at) - lw / 2;
+			if (lx >= 16 && lx + lw <= W - 16) g.fillText(label, lx, H - TIMES + 8);
 		}
-		/* the two handles: a line with a rounded grip, white for the end touched last */
-		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
-			g.fillStyle = t.active === which || dragging === which ? tokenColour('--text') : tokenColour('--teal-ink');
-			g.fillRect(x - 1, 0, 2, waveH);
-			roundRect(g, x - 8, waveH / 2 - 22, 16, 44, 8);
-			g.fillStyle = tokenColour('--sunken');
-			g.fillRect(x - 3, waveH / 2 - 9, 1, 18); g.fillRect(x + 2, waveH / 2 - 9, 1, 18);
-		}
-		if (dragging === 'start') timeBubble(g, W, sx, 6, clockAt(r, t.start));
-		else if (dragging === 'end') timeBubble(g, W, ex, 6, clockAt(r, t.end));
-		else if (dragging === 'both') timeBubble(g, W, (sx + ex) / 2, 6, clipLength(t.end - t.start) + ' from ' + clockAt(r, t.start));
-		else if (!changed()) {
-			/* a word on how it works, until the first change */
-			g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.fillStyle = tokenColour('--muted');
-			g.fillText(hint, (W - g.measureText(hint).width) / 2, 8);
-		}
-		/* the playhead: a line through the sound, a mark at the top and a knob on the time strip */
+		/* the playhead: a thin line with round ends, the full height of the sound */
 		if (t.head >= t.from && t.head <= t.to) {
 			const px = xAt(t.head);
-			g.fillStyle = '#fff'; g.fillRect(px - 1, 0, 2, H);
-			g.beginPath(); g.moveTo(px - 6, 0); g.lineTo(px + 6, 0); g.lineTo(px, 7); g.closePath(); g.fill();
-			g.beginPath(); g.arc(px, waveH + RULER / 2, 6, 0, Math.PI * 2); g.fill();
+			g.strokeStyle = tokenColour('--tertiary'); g.lineWidth = 3;
+			g.beginPath(); g.moveTo(px, top + 1.5); g.lineTo(px, bottom - 1.5); g.stroke();
 		}
+		/* the two ends: a big pill on each edge of the kept part, white while it's the one being moved */
+		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
+			g.fillStyle = tokenColour(t.active === which || dragging === which ? '--text' : '--blue');
+			roundRect(g, x - 8, mid - 40, 16, 80, 8);
+		}
+		/* while dragging, the time in a white pill over the times */
+		const by = H - TIMES + 4;
+		if (dragging === 'start') timeBubble(g, W, sx, by, 'Start ' + clockAt(r, t.start));
+		else if (dragging === 'end') timeBubble(g, W, ex, by, 'End ' + clockAt(r, t.end));
+		else if (dragging === 'both') timeBubble(g, W, (sx + ex) / 2, by, clipLength(t.end - t.start) + ' from ' + clockAt(r, t.start));
+		else if (dragging === 'head' && t.head >= t.from && t.head <= t.to) timeBubble(g, W, xAt(t.head), by, clockAt(r, t.head));
 	};
 
-	/* the times and buttons that change as you edit, updated in place */
-	const headT = h('div.editor-headtime');
-	const card = (which, label) => {
+	/* one end at a time: Start or End (the playhead goes there), then nudge it or set it to the playhead */
+	const endTab = (which, label) => {
 		const time = h('span.end-time');
-		const nudge = (d) => { t.active = which; if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); hear(which); paint(); };
-		const here = h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' to the playhead', onclick: () => {
+		const el = h('button.end-tab', { type: 'button', role: 'tab', onclick: () => {
 			t.active = which;
-			if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
-			feedback.detent(); paint();
-		} }, 'Here');
-		const el = h('div.end-card',
-			h('div.end-head', h('span.small', label), time),
-			h('div.end-pills',
-				h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' half a second earlier', onclick: () => nudge(-500) }, '−0.5 s'),
-				here,
-				h('button.nudge', { type: 'button', 'aria-label': 'Move the ' + which + ' half a second later', onclick: () => nudge(500) }, '+0.5 s')));
-		return { el, time, here };
+			placeHead(which === 'start' ? t.start : Math.max(t.start, t.end - 3000));
+			if (t.head < t.from || t.head > t.to) centre();
+			render();
+		} }, h('span.end-label', label), time);
+		return { el, time };
 	};
-	const cs = card('start', 'Start'), ce = card('end', 'End');
-	const reset = h('button.bar-action', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; [t.from, t.to] = Trim.window(c.startMs, c.endMs, dur); render(); } }, icon('restore', 22), h('span', 'Reset'));
+	const ts = endTab('start', 'Start'), te = endTab('end', 'End');
+	const which = t.active;
+	const nudge = (d) => { if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); hear(which); paint(); };
+	const pill = (text, label, d, cls = '') => h('button.nudge' + cls, { type: 'button', 'aria-label': label, onclick: () => nudge(d) }, text);
+	const here = h('button.nudge.main', { type: 'button', 'aria-label': 'Move the ' + which + ' to the playhead', onclick: () => {
+		if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
+		feedback.detent(); paint();
+	} }, 'Set here');
+	const endCard = h('div.end-card',
+		h('div.end-switch', { role: 'tablist', 'aria-label': 'End to move' }, ts.el, te.el),
+		h('div.end-pills',
+			pill('−1 s', 'Move the ' + which + ' 1 second earlier', -1000, '.first'),
+			pill('−0.1', 'Move the ' + which + ' a tenth of a second earlier', -100),
+			here,
+			pill('+0.1', 'Move the ' + which + ' a tenth of a second later', 100),
+			pill('+1 s', 'Move the ' + which + ' 1 second later', 1000, '.last')));
+
 	const paint = () => {
 		const ch = changed();
 		lenT.textContent = clipLength(t.end - t.start);
-		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : '';
-		save.disabled = !ch; reset.disabled = !ch;
-		headT.textContent = 'Playhead  ' + clockAt(r, t.head);
-		cs.time.textContent = clockAt(r, t.start); ce.time.textContent = clockAt(r, t.end);
-		cs.el.classList.toggle('active', t.active === 'start'); ce.el.classList.toggle('active', t.active === 'end');
-		cs.here.disabled = t.head > t.end - Trim.MIN; ce.here.disabled = t.head < t.start + Trim.MIN;
+		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : 'long';
+		rangeT.textContent = clockAt(r, t.start) + '  →  ' + clockAt(r, t.end);
+		save.disabled = !ch; reset.hidden = !ch;
+		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share' : 'Share');
+		ts.time.textContent = clockAt(r, t.start); te.time.textContent = clockAt(r, t.end);
+		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }
+		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + clockAt(r, t.start) + ' to ' + clockAt(r, t.end) + ', ' + clipLength(t.end - t.start) +
 			'. Playhead at ' + clockAt(r, t.head) + '. Arrow keys move the playhead; use the buttons below to move the ends.');
-		draw();
+		draw(); drawOver();
 	};
 
-	/* one pointer: an end, the time strip (the playhead), the lit part (the whole clip), or a click for
-	 * the playhead. Two pointers: pinch to zoom around them; what the first had moved goes back. */
+	/* one pointer: an end, the times (the playhead), the lit part (the whole clip), or a click for
+	 * the playhead. Two pointers: pinch to zoom, keeping the kept part in the middle; what the first had moved goes back. */
 	const pointers = new Map();
 	let gesture = null;
 	sound.addEventListener('pointerdown', (e) => {
@@ -3208,21 +3284,21 @@ function editorPage() {
 			if (gesture && gesture.moved && gesture.target !== 'head') { t.start = gesture.s0; t.end = gesture.e0; }
 			const [a, b] = [...pointers.values()];
 			dragging = null;
-			gesture = { target: 'zoom', gap: Math.max(1, Math.abs(a - b)), from: t.from, to: t.to, cx: (a + b) / 2 - rect.left, rect };
+			gesture = { target: 'zoom', gap: Math.max(1, Math.abs(a - b)), span: t.to - t.from };
 			paint(); e.preventDefault(); return;
 		}
 		if (pointers.size > 2) return;
 		const sp = t.to - t.from, x0 = e.clientX - rect.left;
 		const sx = (t.start - t.from) / sp * rect.width, ex = (t.end - t.from) / sp * rect.width;
 		let target;
-		if (e.clientY > rect.bottom - RULER) target = 'head';
+		if (e.clientY > rect.bottom - TIMES) target = 'head';
 		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
 		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
 		else if (x0 > sx && x0 < ex) target = 'both';
 		else target = 'head';
 		gesture = { target, x0, s0: t.start, e0: t.end, moved: false, rect, sp, from: t.from };
 		if (target === 'start' || target === 'end') { t.active = target; dragging = target; if (sounding) player.stop(); }
-		if (target === 'head') { t.head = Math.round(t.from + Math.max(0, Math.min(1, x0 / rect.width)) * sp); }
+		if (target === 'head') { dragging = 'head'; t.head = Math.max(0, Math.round(t.from + Math.max(0, Math.min(1, x0 / rect.width)) * sp)); }
 		paint(); e.preventDefault();
 	});
 	sound.addEventListener('pointermove', (e) => {
@@ -3230,10 +3306,9 @@ function editorPage() {
 		pointers.set(e.pointerId, e.clientX);
 		if (gesture.target === 'zoom') {
 			if (pointers.size < 2) return;
-			const [a, b] = [...pointers.values()], gap = Math.max(1, Math.abs(a - b)), cx = Math.max(0, Math.min(gesture.rect.width, (a + b) / 2 - gesture.rect.left));
-			const psp = gesture.to - gesture.from, anchor = gesture.from + gesture.cx / gesture.rect.width * psp;
-			zoomTo(psp * gesture.gap / gap, anchor, cx / gesture.rect.width);
-			draw(); return;
+			const [a, b] = [...pointers.values()];
+			zoomTo(gesture.span * gesture.gap / Math.max(1, Math.abs(a - b)));
+			draw(); drawOver(); return;
 		}
 		const x = e.clientX - gesture.rect.left;
 		if (Math.abs(x - gesture.x0) > 4) gesture.moved = true;
@@ -3241,7 +3316,7 @@ function editorPage() {
 		const msAt = (px) => Math.round(gesture.from + Math.max(0, Math.min(1, px / gesture.rect.width)) * gesture.sp);
 		if (gesture.target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(x));
 		else if (gesture.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
-		else if (gesture.target === 'head') t.head = msAt(x);
+		else if (gesture.target === 'head') t.head = Math.max(0, msAt(x));
 		else {
 			if (sounding) player.stop();
 			dragging = 'both';
@@ -3269,10 +3344,8 @@ function editorPage() {
 	sound.addEventListener('wheel', (e) => {
 		if (!e.ctrlKey) return;
 		e.preventDefault();
-		const rect = sound.getBoundingClientRect(), frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-		const sp = t.to - t.from;
-		zoomTo(sp * Math.exp(e.deltaY * 0.01), t.from + frac * sp, frac);
-		draw();
+		zoomTo((t.to - t.from) * Math.exp(e.deltaY * 0.01));
+		draw(); drawOver();
 		clearTimeout(sound.wheelEnd); sound.wheelEnd = setTimeout(render, 250);
 	}, { passive: false });
 	sound.addEventListener('keydown', (e) => {
@@ -3294,28 +3367,20 @@ function editorPage() {
 		paint();
 	});
 
-	const round = (ic, label, onclick) => h('button.editor-icon.big', { type: 'button', 'aria-label': label, onclick }, icon(ic, 26));
+	/* play controls, at the bottom where the thumb is: to the start, back 5 s, Play, forward 5 s, to the end */
+	const round = (ic, label, onclick) => h('button.transport-icon', { type: 'button', 'aria-label': label, onclick }, icon(ic, 24));
 	const transport = h('div.editor-transport',
-		headT,
-		h('div.editor-buttons',
-			round('first', 'Go to the start', () => { placeHead(t.start); if (t.from > t.start) { [t.from, t.to] = Trim.window(t.start, t.end, dur); render(); } }),
-			round('back5', 'Back 5 seconds', () => placeHead(Math.max(0, t.head - 5000))),
-			h('button.editor-play', { type: 'button', 'aria-label': sounding ? 'Pause' : 'Play from the playhead',
-				onclick: () => (sounding ? player.pause() : trimPlaying ? player.resume() : playFromHead()) }, icon(sounding ? 'pause' : 'play', 30)),
-			round('fwd5', 'Forward 5 seconds', () => placeHead(t.head + 5000)),
-			/* a few seconds before the end, to hear how it ends */
-			round('last', 'Go to the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { [t.from, t.to] = Trim.window(t.start, t.end, dur); render(); } })));
-
-	/* the edit as it is on screen: undo it, or send it away before (or without) saving */
-	const edited = () => Object.assign({}, c, { startMs: t.start, endMs: t.end });
-	const bottom = h('div.editor-bar',
-		reset,
-		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); shareClipAudio(r, edited()); } }, icon('share', 22), h('span', 'Share this edit')),
-		h('button.bar-action', { type: 'button', onclick: () => { player.stop(); downloadClipAudio(r, edited()); } }, icon('down', 22), h('span', 'Export this edit')));
+		round('first', 'Playhead to the start', () => { placeHead(t.start); if (t.from > t.start) { centre(); render(); } }),
+		round('back5', 'Back 5 seconds', () => placeHead(Math.max(0, t.head - 5000))),
+		h('button.editor-play', { type: 'button', 'aria-label': sounding ? 'Pause' : 'Play from the playhead',
+			onclick: () => (sounding ? player.pause() : trimPlaying ? player.resume() : playFromHead()) }, icon(sounding ? 'pause' : 'play', 30)),
+		round('fwd5', 'Forward 5 seconds', () => placeHead(dur > 0 ? Math.min(dur, t.head + 5000) : t.head + 5000)),
+		/* a few seconds before the end, to hear how it ends */
+		round('last', 'Playhead to 3 seconds before the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { centre(); render(); } }));
 
 	dlg.append(h('div.editor-col', top,
-		h('div.editor-body', lengthRow, sound, transport, h('div.end-cards', cs.el, ce.el)),
-		bottom));
+		h('div.editor-body', lengthRow, overviewRow, sound, endCard),
+		transport));
 
 	let ask = null;
 	if (t.ask) {
@@ -3323,8 +3388,8 @@ function editorPage() {
 			h('h2.card-title#discard-title', 'Discard your changes?'),
 			h('p', 'The clip stays as it was: ' + clipLength(c.endMs - c.startMs) + ', from ' + clockAt(r, c.startMs) + '.'),
 			h('div.row.end',
-				h('button.btn.outline', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
-				h('button.btn.danger', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));
+				h('button.btn.text', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
+				h('button.btn.text.danger-text', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));
 		ask.addEventListener('cancel', (e) => { e.preventDefault(); t.ask = false; render(); });
 		dlg.append(ask);
 	}
@@ -3356,7 +3421,7 @@ function recordingSheet() {
 		const c = r && r.clips.find((x) => clipKey(r, x) === key);
 		if (!c) { view.sheet = null; return null; }
 		const mode = view.sheetMode || 'clip';
-		title = mode === 'note' ? 'Note and tags' : clipName(c, r);
+		title = mode === 'note' ? 'Note and tags' : mode === 'delete' ? 'Delete ' + shortName(c) + '?' : clipName(c, r);
 		sub = clipMeta(c, r) + ' · ' + recordingTitle(r);
 		/* the secondary actions are one neutral set; Play above is the one coloured action */
 		const tile = (label, ic, t, onclick) => h('button.sheet-tile', { type: 'button', onclick }, icon(ic, 22), label);
@@ -3389,19 +3454,26 @@ function recordingSheet() {
 					h('button.star-btn' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': c.fav ? 'Starred. Remove the star' : 'Star this clip',
 						onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
 				(c.note || (c.tags && c.tags.length)) ? h('div.clip-about', c.note ? h('div', c.note) : null, (c.tags && c.tags.length) ? h('div.small.tags', c.tags.map((t) => '#' + t).join('  ')) : null) : null,
-				h('div.sheet-tiles.two',
+				/* one Share, as in the app: the share sheet where the browser has one (Save to Files is there
+				 * on an iPhone), otherwise a download; always the clip as it is now */
+				h('div.sheet-tiles',
 					tile('Edit', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Note and tags', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
-					tile('Share', 'share', 'purple', () => shareClipAudio(r, c)),
-					tile('Export file', 'down', 'blue', () => downloadClipAudio(r, c))),
-				h('div.small', { style: { textAlign: 'center' } }, 'Share and Export use the clip as it is now. Export saves a file in your downloads.'),
-				h('button.btn.danger', { type: 'button', onclick: () => {
-					if (player.key === key) player.stop();
-					r.clips = r.clips.filter((x) => x.id !== c.id);
-					saveRecordings();
-					offerUndo('Clip deleted', () => { r.clips.push(c); r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); });
-					close();
-				} }, icon('trash', 18), 'Delete clip')];
+					tile('Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
+					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share or save',
+						onclick: async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } } },
+						view.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22), view.sharing ? 'Preparing…' : 'Share')),
+				h('button.btn.danger', { type: 'button', onclick: () => { view.sheetMode = 'delete'; render(); } }, icon('trash', 18), 'Delete clip')];
+			/* deleting asks first, then Undo still follows */
+			if (mode === 'delete') body = [h('p.small', 'The clip, its note and its tags go from this browser. The OBS recording on the PC isn’t touched.'),
+				h('div.row.end',
+					h('button.btn.text', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'),
+					h('button.btn.text.danger-text', { type: 'button', onclick: () => {
+						if (player.key === key) player.stop();
+						r.clips = r.clips.filter((x) => x.id !== c.id);
+						saveRecordings();
+						offerUndo('Clip deleted', () => { r.clips.push(c); r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); });
+						close();
+					} }, 'Delete'))];
 		}
 	} else {
 		const o = obsRecordings().find((x) => x.file === view.sheet.obs);
@@ -3471,6 +3543,7 @@ function settingsPage() {
 			['choice', 'chart', 'Dropped frames over', 'dropsPerMinute', [[50, '50 a minute'], [100, '100 a minute'], [500, '500 a minute']]],
 		]],
 		['This device', 'blue', [
+			['choice', 'tune', 'Look', 'look', [['auto', appleDevice() ? 'Automatic (Liquid Glass)' : 'Automatic (Material You)'], ['material', 'Material You'], ['glass', 'Liquid Glass']]],
 			['choice', 'tap', 'Touch sound', 'touchSound', [[0, 'Off'], [25, '25%'], [50, '50%'], [75, '75%'], [100, '100%']]],
 			/* iPhones don't let a page vibrate, so the choice isn't offered there */
 			...(navigator.vibrate ? [['choice', 'vibrate', 'Vibration (phones only)', 'haptics', [[0, 'Off'], [1, 'Light'], [2, 'Medium'], [3, 'Strong']]]] : []),
@@ -3491,7 +3564,7 @@ function settingsPage() {
 				tile, h('span.grow', label), h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
 		}
 		if (kind === 'choice') {
-			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); render(); } },
+			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); if (key === 'look') { applyLook(); tokenCache.clear(); } render(); } },
 				options.map(([v, l]) => h('option', { selected: settings[key] === v }, l)));
 			return h('label.setting', base, tile, h('span.grow', label), sel);
 		}

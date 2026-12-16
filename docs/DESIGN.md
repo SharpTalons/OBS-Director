@@ -14,7 +14,7 @@ The app is dark only. It's used in dim rooms beside a stage.
 
 ### The Android app: Material You (from 0.16.0)
 
-Since 0.16.0 the Android app follows Material You (Material 3): the dark scheme made from one fixed seed blue, not the phone's wallpaper, so it looks the same on every phone. The OBS meter colours below are kept as they are. The browser version and the OBS dock still use the colours in the next table.
+Since 0.16.0 the Android app follows Material You (Material 3): the dark scheme made from one fixed seed blue, not the phone's wallpaper, so it looks the same on every phone. The OBS meter colours below are kept as they are. Since 0.17 the browser version uses the same scheme and Roboto Flex (the plugin serves the font files), except on Apple devices, where it shows Liquid Glass (below). The OBS dock still uses the colours in the next table.
 
 | Role | Value | Use |
 | --- | --- | --- |
@@ -40,7 +40,17 @@ Since 0.16.0 the Android app follows Material You (Material 3): the dark scheme 
 - **Note and tags:** the note is a pill field with the microphone inside it; tags are chips under a "Tags" label; a new tag is a pill field with **Add**; Cancel and Save are two joined 56-high buttons.
 - **Stream and PC** uses a pill tab row and 24-corner groups; **Stage mode** stays black and dim, with its status and Exit as pills and a Clip key with a scissors icon.
 
-### Browser version and OBS dock
+### Browser version on Apple devices: Liquid Glass
+
+On an iPhone, iPad or Mac (told apart by the browser's user agent), the browser version adds the `glass` class to the page and shows Apple's Liquid Glass look; Settings, This device, Look picks Automatic, Material You or Liquid Glass on any device. Layout, words and behaviour stay the same; only the CSS under `html.glass` changes.
+
+- **Background:** `#0A0E1C` with soft colour that stays put while scrolling: blue `#3E6FF2` top left, pink `#FF4F86` right, teal `#1FB8A8` bottom left, violet `#8A5CFF` bottom right.
+- **Glass:** white at 10% (16% for raised parts), `backdrop-filter: blur(22px) saturate(180%)`, a 1 px white edge at 18%, a 32% highlight along the top and a soft shadow. Where the browser can't blur, or asks for less transparency, the panels are solid.
+- **Type:** the system font (San Francisco), large titles 34 px heavy.
+- **Colours:** Apple's system blue `#0A84FF` for filled buttons and sent messages, red `#FF453A` (the recording card is red glass), green `#34C759` for switches that are on; text white, secondary at 80%.
+- **Controls:** 51×31 switches with a white knob; thin white sliders with a round white knob; white round play buttons; Start/End and Set here white when chosen; the tab bar a floating capsule with the chosen tab on lighter glass.
+
+### OBS dock (and the browser version before 0.17)
 
 | Token | Value | Use |
 | --- | --- | --- |

@@ -8,5 +8,9 @@
     <file>icon.svg</file>
     <file>apple-touch-icon.png</file>
     <file>tap.wav</file>
+    <file>fonts/roboto-flex-regular.ttf</file>
+    <file>fonts/roboto-flex-medium.ttf</file>
+    <file>fonts/roboto-flex-semibold.ttf</file>
+    <file>fonts/roboto-flex-bold.ttf</file>
   </qresource>
 </RCC>

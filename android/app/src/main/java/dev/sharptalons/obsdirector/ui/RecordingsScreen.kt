@@ -59,6 +59,9 @@ import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Info
+import dev.sharptalons.obsdirector.core.RepairManager
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileDownload
@@ -591,53 +594,88 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
+        ClipSheetBody(r, c, playing, onPlay, onShare, onExport, onDelete)
+    }
+}
+
+/** What the clip sheet holds, apart from the sheet itself. */
+@Composable
+private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
     var mode by rememberSaveable(c.id) { mutableStateOf("clip") } // clip, note
     val all by ClipStore.recordings.collectAsState()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(if (mode == "note") "Note and tags" else clipTitle(r, c),
-                        style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                    Text((if (mode == "clip") "" else clipTitle(r, c) + " · ") + clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 14.sp))
-                }
-                // the star: one tap, so the best clips are easy to find again
-                if (mode == "clip") Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Checkbox) {
-                    ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite))
-                }.semantics { contentDescription = if (c.favourite) "Starred. Tap to remove the star" else "Star this clip" }, contentAlignment = Alignment.Center) {
-                    Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(26.dp))
-                }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (mode == "note") {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Note and tags", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
+                Text(c.shortName() + " · " + clipMeta(r, c), style = Type.small.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            when (mode) {
-                "note" -> NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
-                    ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
-                    Director.toast("Saved")
-                    mode = "clip"
-                }, onCancel = { mode = "clip" })
-                else -> {
-                    PrimaryButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
-                    if (c.note.isNotBlank() || c.tags.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 16.sp))
-                        if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            c.tags.forEach { Text("#" + tagLabel(it), style = Type.small.copy(fontSize = 14.sp, color = Tints.blue.ink)) }
-                        }
-                    }
-                    SoundSource(r, c)
-                    // change it, then send it away: Share and Export both use the clip as it is now
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // the editor is a page of its own over this sheet; closing it comes back here
-                        SheetTile("Edit", Icons.Outlined.ContentCut, Tints.neutral, Modifier.weight(1f)) { ClipEditing.open(r, c) }
-                        SheetTile("Note and tags", Icons.Outlined.Edit, Tints.neutral, Modifier.weight(1f)) { mode = "note" }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SheetTile("Share", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f), onShare)
-                        SheetTile("Export file", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f), onExport)
-                    }
-                    Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.", style = Type.small.copy(fontSize = 12.sp))
-                    DangerLink("Delete clip", onDelete)
-                }
+            NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
+                ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
+                Director.toast("Saved")
+                mode = "clip"
+            }, onCancel = { mode = "clip" })
+            return@Column
+        }
+
+        // the clip: a small cookie with its sound, its name (with its note), the recording it's from, and when
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Box(Modifier.size(88.dp).clip(CookieShape(10, 0.05f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                CookieWave(Director.liveEnvelope(r.file)?.let { RepairManager.envelopeFor(c, it) } ?: RepairManager.envelopeFor(c, r.envelope),
+                    c.startMs, c.endMs, c.endMs, Modifier.size(width = 56.dp, height = 36.dp))
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(c.shortName(), style = Type.display.copy(fontSize = 24.sp, lineHeight = 30.sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() })
+                if (c.name.isNotBlank()) Text(c.name, style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 13.sp))
+            }
+            // the star: one tap, so the best clips are easy to find again
+            Box(Modifier.size(48.dp).clip(CircleShape).background(if (c.favourite) Tints.amber.bg else T.raised).clickable(role = Role.Checkbox) {
+                ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite))
+            }.semantics { contentDescription = if (c.favourite) "Starred. Tap to remove the star" else "Star this clip" }, contentAlignment = Alignment.Center) {
+                Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(24.dp))
             }
         }
+        if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            c.tags.forEach { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
+        }
+
+        // the one main action
+        Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button, onClick = onPlay),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+            Icon(Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(28.dp))
+            Text(if (playing) "Playing…" else "Play clip", style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
+                modifier = Modifier.padding(start = 8.dp))
+        }
+
+        SoundSource(r, c)
+
+        // change it, then send it away: a connected button group, like the player's
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                val keys = listOf<Triple<String, ImageVector, () -> Unit>>(
+                    // the editor is a page of its own over this sheet; closing it comes back here
+                    Triple("Edit", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
+                    Triple("Note", Icons.Outlined.Edit) { mode = "note" },
+                    Triple("Share", Icons.Outlined.Share, onShare),
+                    Triple("Export", Icons.Outlined.FileDownload, onExport),
+                )
+                keys.forEachIndexed { i, (label, icon, act) ->
+                    val first = i == 0; val last = i == keys.lastIndex
+                    val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
+                    Column(Modifier.weight(1f).height(76.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
+                        Text(label, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+                            modifier = Modifier.padding(top = 6.dp), maxLines = 1)
+                    }
+                }
+            }
+            Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.",
+                style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        DangerLink("Delete clip", onDelete)
     }
 }
 
@@ -810,8 +848,16 @@ private fun SoundSource(r: Recording, c: Clip) {
         spans.any { it.alignFailed } -> "${dropLine}The OBS copy couldn't be lined up with this clip, so it can't repair it." to Tints.amber.ink
         else -> "${dropLine}The OBS recording is on this phone." to T.text
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(line, style = Type.body.copy(fontSize = 14.sp, color = ink), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    // a tonal card: its colour and icon say whether the sound needs anything, the words say what
+    val tone = when (ink) { Tints.ok.ink -> Tints.ok; Tints.amber.ink -> Tints.amber; Tints.blue.ink -> Tints.blue; else -> Tint(T.surfaceHigh, T.text) }
+    val icon = when (ink) { Tints.ok.ink -> Icons.Outlined.Check; Tints.amber.ink -> Icons.Outlined.Sync; Tints.blue.ink -> Icons.Outlined.Restore; else -> Icons.Outlined.Info }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(tone.bg).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).clip(CircleShape).background(tone.ink.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = tone.ink, modifier = Modifier.size(22.dp))
+            }
+            Text(line, style = Type.body.copy(fontSize = 15.sp, color = tone.ink), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        }
         when {
             repaired || waiting -> OutlineButton("Use the phone's sound", modifier = Modifier.fillMaxWidth()) {
                 dev.sharptalons.obsdirector.core.RepairManager.choose(r.file, c.id, "live")

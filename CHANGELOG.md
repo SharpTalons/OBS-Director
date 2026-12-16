@@ -5,6 +5,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### A new look for the clip sheet
+- **The sheet a clip opens is now Material You,** like the player: a small cookie with the clip's sound beside its name, the recording it's from and when, and the star as a round button.
+- **Its tags** show as labels under the name. The note isn't shown twice, since the name already holds it.
+- **Play clip** is one large blue button.
+- **Where its sound comes from** sits in a tinted card with an icon: amber when it needs syncing, green once repaired, blue while repairing.
+- **Edit, Note, Share and Export** are one row of four joined buttons, with Delete clip below.
+
 ## [0.16.0] - 2026-12-16
 
 ### A new look: Material You

@@ -8,6 +8,8 @@ class TrimTest {
         assertEquals(45_000L..135_000L, Trim.window(60_000, 120_000, 600_000))
         assertEquals(0L..20_000L, Trim.window(2_000, 5_000, 600_000))
         assertEquals(575_000L..600_000L, Trim.window(590_000, 599_000, 600_000))
+        // a long clip gets a tenth of its length either side
+        assertEquals(1_000_000L..2_200_000L, Trim.window(1_100_000, 2_100_000, 3_600_000))
     }
 
     @Test fun edgesStayInBoundsAndApart() {

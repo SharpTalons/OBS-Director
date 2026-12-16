@@ -17,10 +17,14 @@ object Trim {
     /** The loudness envelope has one value per this many ms. */
     const val ENVELOPE_MS = 100L
 
-    /** The stretch of the recording the trimmer shows for a clip. */
+    /**
+     * The stretch of the recording the trimmer shows for a clip: the clip with [PAD_MS] either side,
+     * or a tenth of its length for a long clip, so what's just outside it always shows.
+     */
     fun window(startMs: Long, endMs: Long, durationMs: Long): LongRange {
-        val from = (startMs - PAD_MS).coerceAtLeast(0)
-        val to = (endMs + PAD_MS).let { if (durationMs > 0) it.coerceAtMost(durationMs) else it }
+        val pad = maxOf(PAD_MS, (endMs - startMs) / 10)
+        val from = (startMs - pad).coerceAtLeast(0)
+        val to = (endMs + pad).let { if (durationMs > 0) it.coerceAtMost(durationMs) else it }
         return from..maxOf(to, from + MIN_MS)
     }
 

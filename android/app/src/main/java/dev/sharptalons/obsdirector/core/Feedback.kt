@@ -72,6 +72,17 @@ object Feedback {
         }
     }
 
+    /**
+     * The playhead was dragged past a labelled mark of the editor's ruler: Android's own light tick,
+     * fainter than a tap, so a quick drag feels like running a finger along a ruler. Off when
+     * Vibration is off.
+     */
+    fun mark() {
+        if (!::app.isInitialized || Prefs.settings.value.haptics <= 0) return
+        val vib = ContextCompat.getSystemService(app, Vibrator::class.java) ?: return
+        runCatching { vib.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)) }
+    }
+
     /** A slider reached a set point (the volume at "as set in OBS"): a vibration only, no sound. */
     fun detent() {
         if (!::app.isInitialized) return

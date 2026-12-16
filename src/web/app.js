@@ -88,6 +88,7 @@ function icon(name, size = 20) {
 		export: '<path d="M12 15V3M7 8l5-5 5 5M5 14v6h14v-6"/>',
 		check: '<path d="M5 12l5 5 9-10"/>',
 		undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+		redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
 		close: '<path d="M6 6l12 12M18 6L6 18"/>',
 		clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
 		ticks: '<path d="M2 13l4 4 9-10M10 16l1 1 11-11"/>',
@@ -1828,6 +1829,8 @@ const feedback = {
 	},
 	/** A slider reached a set point (the volume at "as set in OBS"): a vibration only, no sound. */
 	detent() { if (settings.haptics > 0) this.buzz([[18, 28, 40][settings.haptics - 1]], true); },
+	/** The editor's playhead was dragged past a labelled mark of the ruler: the shortest tick there is. */
+	mark() { if (settings.haptics > 0 && navigator.vibrate) navigator.vibrate(6); },
 	/* Browsers can't set vibration strength, only length, so stronger settings buzz longer. A tap
 	 * is already sized for its level; patterns are scaled. */
 	buzz(pattern, sized) {
@@ -3112,7 +3115,7 @@ function playerSheet(key) {
  * The same rules as the app (audio/Trim.kt): the clip with 15 s either side, at least a second
  * long, an end let go settles in the nearest pause within half a second. */
 const Trim = {
-	MIN: 1000, PAD: 15000, SNAP: 500, STEP: 100,
+	MIN: 1000, PAD: 15000, SNAP: 500, STEP: 100, EDGE: 3000,
 	/** the clip with a margin either side: 15 s, or a tenth of a long clip; kept inside the recording */
 	pad(s, e) { return Math.max(this.PAD, Math.round((e - s) / 10)); },
 	window(s, e, dur) { const p = this.pad(s, e), from = Math.max(0, s - p); let to = e + p; if (dur > 0) to = Math.min(to, dur); return [from, Math.max(to, from + this.MIN)]; },
@@ -3173,6 +3176,24 @@ function editorPage() {
 	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
 	const TIMES = 40, GRAB = 28;
 	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
+	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
+	/* every change to the ends, to step back and forward through (Reset is one too); kept on the edit, so a redraw keeps it */
+	t.past = t.past || []; t.future = t.future || [];
+	/** the ends were [before] until a moment ago: remember that for Undo (nothing if they didn't change) */
+	const noteChange = (before) => {
+		if (before[0] === t.start && before[1] === t.end) return;
+		t.past.push(before); if (t.past.length > 100) t.past.shift();
+		t.future = [];
+	};
+	const restoreEnds = (to, word) => {
+		[t.start, t.end] = to;
+		if (t.start < t.from || t.end > t.to) [t.from, t.to] = Trim.centred(t.start, t.end);
+		feedback.detent();
+		toast(word + ' · ' + clipLength(t.end - t.start) + ', ' + clockAt(r, t.start) + ' → ' + clockAt(r, t.end));
+		render();
+	};
+	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end]); restoreEnds(t.past.pop(), 'Undone'); };
+	const redo = () => { if (!t.future.length) return; t.past.push([t.start, t.end]); restoreEnds(t.future.pop(), 'Redone'); };
 	/* the sound of what's on screen, read from the saved audio (the clip first); drawn as it arrives */
 	if (t.to - t.from <= 600000) Wave.load(r.file, t.from, dur > 0 ? Math.min(t.to, dur) : t.to, (t.start + t.end) / 2, () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
 
@@ -3231,11 +3252,13 @@ function editorPage() {
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
 		h('div.grow', h('h2.card-title#editor-title', { tabindex: '-1', autofocus: true }, 'Edit clip'), h('div.small.editor-name', clipName(c, r))),
+		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
+		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
 		share, save);
 
 	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
 	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
-	const reset = h('button.editor-reset', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; centre(); render(); } }, icon('restore', 18), 'Reset');
+	const reset = h('button.editor-reset', { type: 'button', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
 	const zoomPill = h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn);
 	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset, zoomPill);
@@ -3352,6 +3375,7 @@ function editorPage() {
 		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
 		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
 		const rl = ruler(sp, W, g.measureText('22:35:30').width + 20, W / 5, 6);
+		marks.major = rl.major; marks.shift = r.session ? ((r.startedAt % rl.major) + rl.major) % rl.major : 0;
 		const mod = (a, b) => ((a % b) + b) % b;
 		const shift = r.session ? mod(r.startedAt, rl.minor) : 0, clockShift = r.session ? mod(r.startedAt, rl.major) : 0;
 		const y0 = H - TIMES + 2, ink = tokenColour('--text-2');
@@ -3399,10 +3423,12 @@ function editorPage() {
 	};
 	const ts = endTab('start', 'Start'), te = endTab('end', 'End');
 	const which = t.active;
-	const nudge = (d) => { if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); hear(which); paint(); };
+	const nudge = (d) => { const b = [t.start, t.end]; if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); noteChange(b); hear(which); render(); };
 	const pill = (text, label, d, cls = '') => h('button.nudge' + cls, { type: 'button', 'aria-label': label, onclick: () => nudge(d) }, text);
 	const here = h('button.nudge.main', { type: 'button', 'aria-label': 'Move the ' + which + ' to the playhead', onclick: () => {
+		const b = [t.start, t.end];
 		if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
+		noteChange(b); render();
 		feedback.detent(); paint();
 	} }, 'Set here');
 	const endCard = h('div.end-card',
@@ -3412,7 +3438,14 @@ function editorPage() {
 			pill('−0.1', 'Move the ' + which + ' a tenth of a second earlier', -100),
 			here,
 			pill('+0.1', 'Move the ' + which + ' a tenth of a second later', 100),
-			pill('+1 s', 'Move the ' + which + ' 1 second later', 1000, '.last')));
+			pill('+1 s', 'Move the ' + which + ' 1 second later', 1000, '.last')),
+		/* hear just the edge being worked on: the first 3 s from the start, or the last 3 s up to the end */
+		(() => {
+			const ef = which === 'start' ? t.start : Math.max(t.start, t.end - Trim.EDGE), et = which === 'start' ? Math.min(t.end, t.start + Trim.EDGE) : t.end;
+			const hearing = sounding && player.fromMs === ef && player.toMs === et;
+			return h('button.edge-hear', { type: 'button', onclick: () => { if (hearing) player.stop(); else { t.head = ef; t.stopAt = null; player.play('trim', r.file, ef, et); } } },
+				icon(hearing ? 'pause' : 'play', 18), hearing ? 'Stop' : which === 'start' ? 'Hear the start' : 'Hear the end');
+		})());
 
 	const paint = () => {
 		const ch = changed();
@@ -3477,7 +3510,13 @@ function editorPage() {
 		const msAt = (px) => Math.round(gesture.from + Math.max(0, Math.min(1, px / gesture.rect.width)) * gesture.sp);
 		if (gesture.target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(x));
 		else if (gesture.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
-		else if (gesture.target === 'head') t.head = Math.max(0, dur > 0 ? Math.min(dur, msAt(x)) : msAt(x));
+		else if (gesture.target === 'head') {
+			t.head = Math.max(0, dur > 0 ? Math.min(dur, msAt(x)) : msAt(x));
+			/* past a labelled mark of the ruler: a light tick */
+			const m = Math.floor((t.head + marks.shift) / marks.major);
+			if (gesture.mark != null && m !== gesture.mark) feedback.mark();
+			gesture.mark = m;
+		}
 		paint();
 	});
 	const lift = (e) => {
@@ -3487,7 +3526,7 @@ function editorPage() {
 		if (gesture.target === 'zoom') { if (pointers.size === 0) { gesture = null; render(); } return; }
 		const g0 = gesture; gesture = null; dragging = null;
 		if (e.type === 'pointercancel') { paint(); return; }
-		if ((g0.target === 'start' || g0.target === 'end') && g0.moved) { settle(g0.target); hear(g0.target); render(); return; }
+		if ((g0.target === 'start' || g0.target === 'end') && g0.moved) { settle(g0.target); noteChange([g0.s0, g0.e0]); hear(g0.target); render(); return; }
 		if (g0.target === 'head') placeHead(t.head);
 		paint();
 	};
@@ -3501,6 +3540,11 @@ function editorPage() {
 		draw(); drawOver();
 		clearTimeout(sound.wheelEnd); sound.wheelEnd = setTimeout(render, 250);
 	}, { passive: false });
+	dlg.addEventListener('keydown', (e) => {
+		if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' && e.key.toLowerCase() !== 'y') return;
+		e.preventDefault();
+		if (e.key.toLowerCase() === 'y' || e.shiftKey) redo(); else undo();
+	});
 	sound.addEventListener('keydown', (e) => {
 		const d = { ArrowLeft: -1000, ArrowRight: 1000 }[e.key];
 		if (d) { e.preventDefault(); placeHead(t.head + d * (e.shiftKey ? 5 : 1)); }

@@ -412,8 +412,8 @@ dialog.sheet { padding: 0; }
 dialog.editor { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border-radius: 0; background: var(--ground); }
 dialog.editor::backdrop { background: var(--ground); }
 .editor-col { height: 100%; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; }
-.editor-top { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px 4px; }
-.editor-top .card-title { margin: 0; font-size: 18px; font-weight: 500; }
+.editor-top { display: flex; align-items: center; gap: 4px; padding: 8px 12px 4px 4px; }
+.editor-top .card-title { margin: 0; font-size: 18px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .editor-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .editor-top .grow { min-width: 0; padding-left: 4px; }
 .editor-save { min-width: 88px; min-height: 48px; }
@@ -429,7 +429,7 @@ dialog.editor::backdrop { background: var(--ground); }
 .editor-range { font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: pre; }
 .editor-reset { height: 40px; padding: 0 14px; border: 0; border-radius: 20px; background: var(--secondary-tint); color: var(--on-secondary-tint); display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; font-weight: 600; }
 .editor-overrow { display: flex; align-items: center; gap: 6px; }
-.editor-overview { position: relative; height: 64px; touch-action: none; cursor: pointer; } /* the strip and its ruler are drawn on the canvas */
+.editor-overview { position: relative; flex: none; height: 64px; touch-action: none; cursor: pointer; } /* the strip and its ruler are drawn on the canvas */
 .zoom-pill { display: flex; align-items: center; height: 40px; border-radius: 20px; background: var(--surface); }
 .zoom-pill .editor-icon { width: 40px; height: 40px; }
 .editor-sound { position: relative; flex: 1 1 auto; min-height: 180px; max-height: 300px; border-radius: var(--card-r); background: var(--surface); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
@@ -443,6 +443,10 @@ dialog.editor::backdrop { background: var(--ground); }
 .end-tab .end-time { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .end-tab.on { background: var(--blue-tint); color: var(--on-blue-tint); }
 .end-tab.on .end-label { color: var(--on-blue-tint); }
+.edge-hear { display: flex; align-items: center; justify-content: center; gap: 8px; height: 44px; border: 0; border-radius: 999px; background: var(--secondary-tint); color: var(--on-secondary-tint); font: 600 14px var(--font); cursor: pointer; }
+.editor-top .editor-undo { width: 40px; height: 40px; }
+.editor-undo:disabled { opacity: .38; }
+html.glass .edge-hear { background: rgba(255, 255, 255, .14); color: #fff; border: 1px solid rgba(255, 255, 255, .2); }
 .end-pills { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr; gap: 2px; }
 .nudge { height: 48px; border: 0; border-radius: 6px; background: var(--control); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .nudge.first { border-radius: 24px 6px 6px 24px; }
@@ -930,3 +934,5 @@ html.glass .video.off { background: rgba(0, 0, 0, .25); }
 @media (prefers-reduced-transparency: reduce) {
 	html.glass { --surface: #232842; --surface-2: #2c3250; }
 }
+/* a short screen (an iPhone with Safari's bars): the sound gives up some height so every control fits */
+@media (max-height: 760px) { .editor-sound { min-height: 130px; } .editor-body { gap: 10px; } }

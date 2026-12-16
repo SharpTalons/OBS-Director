@@ -268,7 +268,7 @@ private fun TransportKey(icon: ImageVector, label: String, modifier: Modifier, s
 
 /** The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint. */
 @Composable
-private fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier) {
+internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier) {
     val span = (toMs - fromMs).coerceAtLeast(1)
     Canvas(modifier.clearAndSetSemantics { }) {
         val bars = 30

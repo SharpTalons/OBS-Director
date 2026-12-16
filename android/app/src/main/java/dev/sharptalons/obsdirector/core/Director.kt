@@ -668,6 +668,24 @@ object Director {
     }
 
     /**
+     * Like [clipAudio], but only what is already saved, without finishing the piece being written: for
+     * drawing the waveform. With [savedUntilMs], for the live session, how far its saved audio goes.
+     */
+    fun savedClipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
+        if (c.obsCovers(fromMs, toMs)) {
+            val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
+            if (f.exists()) return listOf(f to c.repairedFromMs)
+        }
+        val cap = capture?.takeIf { it.id == r.file }
+        val live = if (cap != null) ClipStore.audioFor(r, fromMs, toMs, cap.segments()) else ClipStore.audioFor(r, fromMs, toMs)
+        if (live.isNotEmpty()) return live
+        return listOfNotNull(ClipKeeper.fileOf(c)?.let { it to c.ownFromMs })
+    }
+
+    /** How far the live session [file]'s audio is saved, or null if it isn't the live one. */
+    fun savedUntilMs(file: String): Long? = capture?.takeIf { it.id == file }?.savedUntilMs()
+
+    /**
      * The sound of clip [c] for [fromMs]..[toMs]: its clean copy from OBS when it has one that
      * covers that stretch, the live copy otherwise (always there as the fallback).
      */

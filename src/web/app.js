@@ -2891,6 +2891,91 @@ function waveFor(file, from, to) {
 /** How loud [ms] is in [w] (0..1), or null where nothing is known. */
 const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.STEP)] : null);
 
+/* The editor's waveform, read from the saved audio 10 s at a time, as the loudest sample (either
+ * channel) in every 10 ms, so its peaks and pauses are the ones you hear. Kept per recording. */
+const Wave = {
+	BIN: 10, CHUNK: 10000,
+	chunks: new Map(), tried: new Set(), scales: new Map(),
+	/** Reads the chunks of [file] covering [from]..[to] not read yet (the one nearest [mid] first), then calls [done]. */
+	async load(file, from, to, mid, done) {
+		const seg = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity; // not saved yet: left for later
+		const ks = [];
+		for (let k = Math.floor(Math.max(0, from) / this.CHUNK); k * this.CHUNK < to; k++)
+			if (!this.tried.has(file + ':' + k) && (k + 1) * this.CHUNK <= seg) ks.push(k);
+		ks.sort((a, b) => Math.abs(a * this.CHUNK - mid) - Math.abs(b * this.CHUNK - mid));
+		for (const k of ks) {
+			const key = file + ':' + k;
+			if (this.tried.has(key)) continue;
+			this.tried.add(key);
+			const a = k * this.CHUNK, got = await savedAudio(file, a, a + this.CHUNK);
+			if (!got) continue;
+			const bins = new Float32Array(this.CHUNK / this.BIN);
+			for (const p of got.pieces) {
+				const rate = p.buffer.sampleRate, l = p.buffer.getChannelData(0), rr = p.buffer.numberOfChannels > 1 ? p.buffer.getChannelData(1) : l;
+				const first = Math.floor(p.offsetS * rate), count = Math.floor(p.durS * rate), per = rate * this.BIN / 1000, off = (p.atMs - a) / this.BIN;
+				for (let i = 0; i < count; i++) {
+					const b = Math.floor(off + i / per), v = Math.max(Math.abs(l[first + i] || 0), Math.abs(rr[first + i] || 0));
+					if (b >= 0 && b < bins.length && v > bins[b]) bins[b] = v;
+				}
+			}
+			this.chunks.set(key, bins);
+			this.scales.delete(file);
+			done();
+		}
+	},
+	/** One bar's height for [t0]..[t1] of [file] (0..1, linear): mostly its average, with some of its loudest moment. Null if not read. */
+	bar(file, t0, t1) {
+		let top = 0, sum = 0, n = 0;
+		for (let t = Math.max(0, Math.floor(t0)); t < t1; t += this.BIN) {
+			const c = this.chunks.get(file + ':' + Math.floor(t / this.CHUNK));
+			if (!c) continue;
+			const v = c[Math.floor((t % this.CHUNK) / this.BIN)];
+			if (v > top) top = v;
+			sum += v; n++;
+		}
+		return n ? 0.35 * top + 0.65 * sum / n : null;
+	},
+	/** What the loudest bars are scaled to: nearly the loudest read, so one bang doesn't flatten the rest. */
+	scale(file) {
+		if (this.scales.has(file)) return this.scales.get(file);
+		const all = [];
+		for (const [k, c] of this.chunks) if (k.startsWith(file + ':')) for (let i = 0; i < c.length; i += 5) all.push(c[i]);
+		all.sort((a, b) => a - b);
+		const v = all.length ? Math.max(0.02, all[Math.floor((all.length - 1) * 0.995)]) : 1;
+		this.scales.set(file, v);
+		return v;
+	},
+	/** The loudness per 100 ms of [from]..[to], for settling an end in a pause. */
+	env(file, from, to) {
+		const n = Math.max(1, Math.ceil((to - from) / Trim.STEP)), out = new Float32Array(n);
+		for (let i = 0; i < n; i++) {
+			const c0 = from + i * Trim.STEP;
+			for (let t = c0; t < c0 + Trim.STEP; t += this.BIN) {
+				const c = this.chunks.get(file + ':' + Math.floor(t / this.CHUNK));
+				const v = c ? c[Math.floor((t % this.CHUNK) / this.BIN)] : 0;
+				if (v > out[i]) out[i] = v;
+			}
+		}
+		return out;
+	},
+};
+
+/**
+ * The marks of a time ruler for [span] ms across [width] px: a label every `major` ms, at least
+ * [labelPx] and [spreadPx] apart, and small marks every `minor` ms, at least [tickPx] apart.
+ * kind(t): 2 for a labelled mark, 1 halfway, 0 a small one. The same as the app's Ruler.
+ */
+function ruler(span, width, labelPx, spreadPx, tickPx) {
+	const steps = [[1000, [10, 5, 2]], [2000, [20, 10, 4, 2]], [5000, [10, 5]], [10000, [10, 5, 2]], [15000, [15, 3]], [30000, [30, 6, 3]],
+		[60000, [12, 6, 4, 2]], [120000, [8, 4, 2]], [300000, [10, 5]], [600000, [10, 5, 2]], [900000, [15, 3]], [1800000, [6, 3]],
+		[3600000, [12, 6, 4, 2]], [7200000, [8, 4, 2]]];
+	const px = (ms) => width * ms / Math.max(1, span);
+	const [major, splits] = steps.find((x) => px(x[0]) >= Math.max(labelPx, spreadPx)) || steps[steps.length - 1];
+	const parts = splits.find((n) => px(major / n) >= tickPx) || 1, minor = major / parts;
+	const mod = (a, b) => ((a % b) + b) % b;
+	return { major, minor, kind: (t) => (mod(t, major) === 0 ? 2 : parts % 2 === 0 && mod(t, major / 2) === 0 ? 1 : 0) };
+}
+
 /** A canvas sized to its box at the screen's density, ready to draw on in CSS pixels. */
 function canvasPen(canvas) {
 	const w = canvas.clientWidth, hgt = canvas.clientHeight, dpr = window.devicePixelRatio || 1;
@@ -3064,13 +3149,15 @@ function openEditor(r, c) {
  *
  * - The top bar: Close, the clip, Share (saves a change first, so what's shared is the clip as
  *   saved) and Save.
- * - The length, from when to when, and Reset once something changed.
- * - The whole recording in one line (tap or drag it to move the view), with zoom out and in.
- * - The sound: thick rounded bars, grey outside the clip and blue inside, a lighter panel behind the
- *   kept part, a pill on each end, a thin lilac playhead, and the clock times under it. Drag an end
- *   (it settles in the nearest pause, buzzes and plays a moment there), drag the lit part to move the
- *   whole clip, click anywhere or drag along the times for the playhead. Zooming, by the buttons, two
- *   fingers or a trackpad pinch (Ctrl and the wheel), keeps the kept part in the middle.
+ * - The length, from when to when, Reset once something changed, and zoom out and in.
+ * - The whole recording across the page, its length marked under it, the part shown below as a window
+ *   with a handle each side: drag a handle to show more or less, the middle to move along.
+ * - The sound, read from the saved audio itself: thick rounded bars, grey outside the clip and blue
+ *   inside, a lighter panel behind the kept part, a pill on each end, a thin lilac playhead, and a
+ *   ruler under it. Only the pills move the ends (each settles in the nearest pause, buzzes and plays
+ *   a moment there); a click or drag anywhere else moves the playhead. Played from inside the clip,
+ *   it stops at the clip's end. Zooming, by the buttons, two fingers or a trackpad pinch (Ctrl and
+ *   the wheel), keeps the kept part in the middle.
  * - One end at a time: Start or End, then −1 s, −0.1, Set here (to the playhead), +0.1, +1 s.
  * - The play controls at the bottom. Keys on the sound: arrows 1 s (Shift 5 s), Space plays.
  *
@@ -3082,12 +3169,12 @@ function editorPage() {
 	const c = r && r.clips.find((x) => clipKey(r, x) === t.key);
 	if (!c) { view.edit = null; return null; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
-	const w = waveFor(r.file, Math.max(0, t.from), t.to);
-	const env = w && w.env;
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
 	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
 	const TIMES = 40, GRAB = 28;
-	let dragging = null; // 'start', 'end', 'both' or 'head' while a pointer moves it
+	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
+	/* the sound of what's on screen, read from the saved audio (the clip first); drawn as it arrives */
+	if (t.to - t.from <= 600000) Wave.load(r.file, t.from, dur > 0 ? Math.min(t.to, dur) : t.to, (t.start + t.end) / 2, () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
 
 	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
 	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; dlg.close(); render(); };
@@ -3095,20 +3182,32 @@ function editorPage() {
 	const hear = (edge) => (edge === 'start' ? player.play('trim', r.file, t.start, Math.min(t.start + 2000, t.end)) : player.play('trim', r.file, Math.max(t.start, t.end - 2000), t.end));
 	const centre = () => { [t.from, t.to] = Trim.centred(t.start, t.end); };
 	const settle = (edge) => {
-		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, env, w ? w.from : 0));
-		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, env, w ? w.from : 0), dur);
+		const near = (ms) => { const from = Math.max(0, ms - 1000); return [Wave.env(r.file, from, ms + 1000), from]; };
+		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, ...near(t.start)));
+		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, ...near(t.end)), dur);
 		feedback.detent();
 		/* an end pushed to the side of the view: show more */
 		if (t.start - t.from < 1500 || t.to - t.end < 1500) centre();
 	};
-	/** the playhead to [ms]; the sound follows if it's playing */
-	const placeHead = (ms) => { t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms); if (player.key === 'trim') player.seek(t.head); paint(); };
+	/**
+	 * Plays from the playhead. From inside the clip it stops at the clip's end, with the playhead there;
+	 * from there, Play starts the clip again. From outside the clip it plays on across the clip's margins
+	 * and whatever is on screen; never past the recording.
+	 */
 	const playFromHead = () => {
-		/* across the clip with its margins and whatever is on screen, so zooming in doesn't cut it short; never past the recording */
 		const [pf, pt] = Trim.window(t.start, t.end, dur);
-		const from = Math.max(0, Math.min(pf, t.from)), to = dur > 0 ? Math.min(dur, Math.max(pt, t.to)) : Math.max(pt, t.to);
-		if (t.head < from || t.head > to) t.head = t.start;
-		player.play('trim', r.file, from, to, t.head);
+		const from = Math.max(0, Math.min(pf, t.from)), far = dur > 0 ? Math.min(dur, Math.max(pt, t.to)) : Math.max(pt, t.to);
+		if (Math.abs(t.head - t.end) <= 50) t.head = t.start; // stopped at the end: hear the clip again
+		else if (t.head < from || t.head > far) t.head = t.start;
+		const inside = t.head >= t.start && t.head < t.end;
+		t.stopAt = null;
+		player.play('trim', r.file, from, inside ? t.end : far, t.head).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
+	};
+	/** the playhead to [ms]: if it's playing, it plays on from there; if paused, Play starts there */
+	const placeHead = (ms) => {
+		t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms);
+		if (sounding) playFromHead(); else if (trimPlaying) { t.stopAt = null; player.stop(); }
+		paint();
 	};
 	/** shows [span] ms with the kept part in the middle, even near the start or end of the recording */
 	const zoomTo = (span) => {
@@ -3137,37 +3236,91 @@ function editorPage() {
 	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
 	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
 	const reset = h('button.editor-reset', { type: 'button', onclick: () => { t.start = c.startMs; t.end = c.endMs; centre(); render(); } }, icon('restore', 18), 'Reset');
-	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset);
+	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
+	const zoomPill = h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn);
+	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset, zoomPill);
 
-	/* the whole recording in one line, and the zoom beside it */
+	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
+	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
+	 * to move along, or tap elsewhere to move the window there) */
 	const total = () => Math.max(dur, t.end, 1);
+	const STRIP = 36, HANDLE_ZONE = 18, MIN_W = 40;
 	const over = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
-	const overview = h('div.editor-overview', { role: 'slider', tabindex: '0', 'aria-label': 'Whole recording. Tap or drag to move the view.' }, over);
+	const overview = h('div.editor-overview', { role: 'group', tabindex: '0' }, over);
+	/** where the window is drawn: at least MIN_W wide, so its handles can be held */
+	const shown = (W) => {
+		const T = total();
+		let a = Math.max(0, t.from) / T * W, b = Math.min(T, t.to) / T * W;
+		if (b - a < MIN_W) { const c = (a + b) / 2; a = Math.max(0, Math.min(W - MIN_W, c - MIN_W / 2)); b = a + MIN_W; }
+		return [a, b];
+	};
 	const drawOver = () => {
 		const p = canvasPen(over);
 		if (!p) return;
 		const { g, w: W, h: H } = p, T = total(), x = (ms) => ms / T * W;
-		g.fillStyle = tokenColour('--waveform'); roundRect(g, 10, H / 2 - 2, W - 20, 4, 2);
-		g.fillStyle = tokenColour('--blue'); roundRect(g, Math.max(0, x(t.start) - 1), H / 2 - 5, Math.max(3, x(t.end) - x(t.start) + 2), 10, 5);
-		const vx = x(Math.max(0, t.from)), vw = Math.max(6, x(Math.min(T, t.to)) - vx);
-		g.fillStyle = 'rgba(255,255,255,.10)'; roundRect(g, vx, 2, vw, H - 4, 8);
-		g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); if (g.roundRect) g.roundRect(vx, 2, vw, H - 4, 8); else g.rect(vx, 2, vw, H - 4); g.stroke();
-		g.fillStyle = '#fff'; g.fillRect(x(t.head) - 1, 0, 2, H);
+		const font = getComputedStyle(document.body).fontFamily;
+		g.fillStyle = tokenColour('--surface'); roundRect(g, 0, 0, W, STRIP, 14);
+		/* the sound where it's been read, otherwise a line; the clip lit */
+		const bars = Math.max(20, Math.floor(W / 4)), bw = W / bars, sc = Wave.scale(r.file);
+		for (let k = 0; k < bars; k++) {
+			const t0 = T * k / bars, t1 = T * (k + 1) / bars, v = Wave.bar(r.file, t0, t1);
+			const hh = v == null ? 2 : Math.max(2, Math.min(1, v / sc) * STRIP * 0.7);
+			g.fillStyle = tokenColour((t0 + t1) / 2 >= t.start && (t0 + t1) / 2 <= t.end ? '--blue' : '--waveform');
+			g.fillRect(k * bw + bw * 0.25, (STRIP - hh) / 2, bw * 0.5, hh);
+		}
+		const [vx, vx2] = shown(W);
+		g.fillStyle = 'rgba(255,255,255,.12)'; roundRect(g, vx, 2, vx2 - vx, STRIP - 4, 10);
+		g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.beginPath(); if (g.roundRect) g.roundRect(vx, 2, vx2 - vx, STRIP - 4, 10); else g.rect(vx, 2, vx2 - vx, STRIP - 4); g.stroke();
+		for (const hx of [vx, vx2]) { g.fillStyle = '#fff'; roundRect(g, hx - 3, (STRIP - 22) / 2, 6, 22, 3); }
+		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, 0, 2, STRIP);
+		/* the ruler: the recording's length from 0:00, the end marked with its whole length */
+		g.font = '11px ' + font; g.textBaseline = 'top';
+		const endLabel = clipLength(T), endW = g.measureText(endLabel).width;
+		const rl = ruler(T, W, g.measureText('00:00').width + 18, W / 7, 5), y0 = STRIP + 3;
+		const ink = tokenColour('--text-2');
+		for (let at = 0; at <= T; at += rl.minor) {
+			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
+			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
+			if (kind === 2) {
+				const label = clipLength(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
+				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
+			}
+		}
+		g.fillStyle = ink; g.fillRect(W - 1, y0, 1, 7); g.fillText(endLabel, W - endW, y0 + 9);
 	};
-	const moveView = (clientX) => {
-		const rect = overview.getBoundingClientRect(), ms = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * total();
-		const sp = t.to - t.from;
-		let a = ms - sp / 2;
-		if (dur > 0) a = Math.min(a, dur - sp);
-		t.from = Math.round(Math.max(0, a)); t.to = t.from + sp;
+	let overGrab = null;
+	overview.addEventListener('pointerdown', (e) => {
+		if (e.pointerType === 'mouse' && e.button !== 0) return;
+		overview.setPointerCapture(e.pointerId);
+		const rect = overview.getBoundingClientRect(), W = rect.width, T = total(), x0 = e.clientX - rect.left;
+		const at = (cx) => Math.round(Math.max(0, Math.min(1, (cx - rect.left) / W)) * T);
+		const [a, b] = shown(W), span = t.to - t.from;
+		const panTo = (first) => { const f = span >= T ? -Math.round((span - T) / 2) : Math.max(0, Math.min(T - span, first)); t.from = f; t.to = f + span; };
+		let mode = Math.abs(x0 - a) <= HANDLE_ZONE && (x0 < (a + b) / 2 || Math.abs(x0 - a) < Math.abs(x0 - b)) ? 'left'
+			: Math.abs(x0 - b) <= HANDLE_ZONE ? 'right' : x0 > a && x0 < b ? 'pan' : 'jump';
+		if (mode === 'jump') { panTo(at(e.clientX) - span / 2); mode = 'pan'; }
+		overGrab = { mode, at, panTo, grabbed: at(e.clientX) - t.from, T };
+		paint(); e.preventDefault();
+	});
+	overview.addEventListener('pointermove', (e) => {
+		if (!overGrab || !overview.hasPointerCapture(e.pointerId)) return;
+		const ms = overGrab.at(e.clientX);
+		if (overGrab.mode === 'left') t.from = Math.max(0, Math.min(t.to - 4000, ms));
+		else if (overGrab.mode === 'right') t.to = Math.max(t.from + 4000, Math.min(Math.max(overGrab.T, t.from + 4000), ms));
+		else overGrab.panTo(ms - overGrab.grabbed);
 		paint();
-	};
-	overview.addEventListener('pointerdown', (e) => { overview.setPointerCapture(e.pointerId); moveView(e.clientX); e.preventDefault(); });
-	overview.addEventListener('pointermove', (e) => { if (overview.hasPointerCapture(e.pointerId)) moveView(e.clientX); });
-	overview.addEventListener('pointerup', () => render());
-	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
-	const overviewRow = h('div.editor-overrow', overview,
-		h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn));
+	});
+	const overLift = () => { if (overGrab) { overGrab = null; render(); } };
+	overview.addEventListener('pointerup', overLift);
+	overview.addEventListener('pointercancel', overLift);
+	overview.addEventListener('keydown', (e) => {
+		const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+		if (!d) return;
+		e.preventDefault();
+		const sp = t.to - t.from, T = total(), f = Math.max(0, Math.min(Math.max(0, T - sp), t.from + d * sp / 4));
+		t.from = Math.round(f); t.to = t.from + sp; render();
+	});
+	const overviewRow = overview;
 
 	/* the sound: as tall as the screen allows */
 	const canvas = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
@@ -3182,31 +3335,38 @@ function editorPage() {
 		 * little inside that, and the bars inside the panel */
 		const top = 20, bottom = H - TIMES - 4, mid = (top + bottom) / 2, inset = 10;
 		g.fillStyle = tokenColour('--panel'); roundRect(g, sx, top + inset, Math.max(0, ex - sx), bottom - top - 2 * inset, 24);
-		/* thick bars with round ends, mirrored about the middle, each as loud as the loudest moment in its slice */
-		const pitch = 7, bw = 3.5, maxH = (bottom - top - 2 * inset) * 0.86;
+		/* thick bars with round ends, mirrored about the middle: the saved audio itself, to scale, so
+		 * pauses are low and words tall (a faint stub where it hasn't been read yet) */
+		const pitch = 7, bw = 3.5, maxH = (bottom - top - 2 * inset) * 0.92, sc = Wave.scale(r.file);
 		const bars = Math.max(12, Math.floor(W / pitch)), step = W / bars;
 		g.lineCap = 'round'; g.lineWidth = bw;
 		for (let k = 0; k < bars; k++) {
 			const t0 = t.from + sp * k / bars, t1 = t.from + sp * (k + 1) / bars;
 			if (t1 <= 0 || (dur > 0 && t0 >= dur)) continue; // past the ends of the recording: no sound
-			let a = 0;
-			for (let ms = t0; ms < t1; ms += Trim.STEP) a = Math.max(a, loudAt(w, ms) || 0);
-			a = env ? Math.min(1, a * 1.6) : 0.12;
-			const bh = Math.max(bw, Math.max(0.06, a) * maxH), cx = k * step + step / 2;
+			const v = Wave.bar(r.file, t0, t1), a = v == null ? 0.08 : Math.min(1, v / sc);
+			const bh = Math.max(bw, a * maxH), cx = k * step + step / 2;
 			g.strokeStyle = tokenColour((t0 + t1) / 2 >= t.start && (t0 + t1) / 2 <= t.end ? '--blue' : '--waveform');
 			g.beginPath(); g.moveTo(cx, mid - bh / 2 + bw / 2); g.lineTo(cx, mid + bh / 2 - bw / 2); g.stroke();
 		}
-		/* about three clock times under the sound, on round times of day; one that wouldn't fit whole at an edge is left out */
-		g.font = '14px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
-		const sample = g.measureText('22:35:30').width;
-		const stepMs = [1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 900000, 1800000].find((x) => (W * x) / sp >= Math.max(sample + 24, W / 4)) || 3600000;
-		const shift = r.session ? ((r.startedAt % stepMs) + stepMs) % stepMs : 0;
-		g.fillStyle = tokenColour('--text-2');
-		for (let at = Math.ceil((t.from + shift) / stepMs) * stepMs - shift; at < t.to; at += stepMs) {
+		/* the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
+		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
+		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
+		const rl = ruler(sp, W, g.measureText('22:35:30').width + 20, W / 5, 6);
+		const mod = (a, b) => ((a % b) + b) % b;
+		const shift = r.session ? mod(r.startedAt, rl.minor) : 0, clockShift = r.session ? mod(r.startedAt, rl.major) : 0;
+		const y0 = H - TIMES + 2, ink = tokenColour('--text-2');
+		g.fillStyle = ink;
+		for (let at = Math.floor((t.from + shift) / rl.minor) * rl.minor - shift; at <= t.to; at += rl.minor) {
+			if (at < t.from || at < 0 || (dur > 0 && at > dur)) continue;
+			const kind = rl.kind(at + clockShift), mx = xAt(at);
+			g.globalAlpha = kind === 2 ? 1 : 0.55;
+			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), y0, kind === 2 ? 1.5 : 1, kind === 2 ? 10 : kind === 1 ? 7 : 4);
+			g.globalAlpha = 1;
+			if (kind !== 2) continue;
 			let label = clockAt(r, at);
-			if (stepMs >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
-			const lw = g.measureText(label).width, lx = xAt(at) - lw / 2;
-			if (lx >= 16 && lx + lw <= W - 16) g.fillText(label, lx, H - TIMES + 8);
+			if (rl.major >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
+			const lw = g.measureText(label).width, lx = mx - lw / 2;
+			if (lx >= 6 && lx + lw <= W - 6) g.fillText(label, lx, y0 + 12);
 		}
 		/* the playhead: a thin line with round ends, the full height of the sound */
 		if (t.head >= t.from && t.head <= t.to) {
@@ -3220,10 +3380,9 @@ function editorPage() {
 			roundRect(g, x - 8, mid - 40, 16, 80, 8);
 		}
 		/* while dragging, the time in a white pill over the times */
-		const by = H - TIMES + 4;
+		const by = H - TIMES + 10;
 		if (dragging === 'start') timeBubble(g, W, sx, by, 'Start ' + clockAt(r, t.start));
 		else if (dragging === 'end') timeBubble(g, W, ex, by, 'End ' + clockAt(r, t.end));
-		else if (dragging === 'both') timeBubble(g, W, (sx + ex) / 2, by, clipLength(t.end - t.start) + ' from ' + clockAt(r, t.start));
 		else if (dragging === 'head' && t.head >= t.from && t.head <= t.to) timeBubble(g, W, xAt(t.head), by, clockAt(r, t.head));
 	};
 
@@ -3267,11 +3426,14 @@ function editorPage() {
 		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + clockAt(r, t.start) + ' to ' + clockAt(r, t.end) + ', ' + clipLength(t.end - t.start) +
 			'. Playhead at ' + clockAt(r, t.head) + '. Arrow keys move the playhead; use the buttons below to move the ends.');
+		overview.setAttribute('aria-label', 'Whole recording, ' + clipLength(total()) + '. Showing ' + clockAt(r, Math.max(0, t.from)) + ' to ' + clockAt(r, Math.min(total(), t.to)) +
+			'. Drag the window’s handles to show more or less, or its middle to move along; arrow keys move it.');
 		draw(); drawOver();
 	};
+	Wave.repaint = paint; // sound read later is drawn by the editor on screen now
 
-	/* one pointer: an end, the times (the playhead), the lit part (the whole clip), or a click for
-	 * the playhead. Two pointers: pinch to zoom, keeping the kept part in the middle; what the first had moved goes back. */
+	/* one pointer: a pill moves its end; anywhere else (the sound or the ruler) places the playhead
+	 * and drags it. Two pointers: pinch to zoom, keeping the kept part in the middle; what the first had moved goes back. */
 	const pointers = new Map();
 	let gesture = null;
 	sound.addEventListener('pointerdown', (e) => {
@@ -3294,7 +3456,6 @@ function editorPage() {
 		if (e.clientY > rect.bottom - TIMES) target = 'head';
 		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
 		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
-		else if (x0 > sx && x0 < ex) target = 'both';
 		else target = 'head';
 		gesture = { target, x0, s0: t.start, e0: t.end, moved: false, rect, sp, from: t.from };
 		if (target === 'start' || target === 'end') { t.active = target; dragging = target; if (sounding) player.stop(); }
@@ -3312,18 +3473,11 @@ function editorPage() {
 		}
 		const x = e.clientX - gesture.rect.left;
 		if (Math.abs(x - gesture.x0) > 4) gesture.moved = true;
-		if (!gesture.moved) return;
+		if (!gesture.moved && gesture.target !== 'head') return;
 		const msAt = (px) => Math.round(gesture.from + Math.max(0, Math.min(1, px / gesture.rect.width)) * gesture.sp);
 		if (gesture.target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(x));
 		else if (gesture.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
-		else if (gesture.target === 'head') t.head = Math.max(0, msAt(x));
-		else {
-			if (sounding) player.stop();
-			dragging = 'both';
-			const len = gesture.e0 - gesture.s0;
-			t.start = Trim.moveBoth(gesture.s0, gesture.e0, Math.round((x - gesture.x0) / gesture.rect.width * gesture.sp), dur);
-			t.end = t.start + len;
-		}
+		else if (gesture.target === 'head') t.head = Math.max(0, dur > 0 ? Math.min(dur, msAt(x)) : msAt(x));
 		paint();
 	});
 	const lift = (e) => {
@@ -3333,9 +3487,8 @@ function editorPage() {
 		if (gesture.target === 'zoom') { if (pointers.size === 0) { gesture = null; render(); } return; }
 		const g0 = gesture; gesture = null; dragging = null;
 		if (e.type === 'pointercancel') { paint(); return; }
-		if (!g0.moved && g0.target === 'both') g0.target = 'head';
 		if ((g0.target === 'start' || g0.target === 'end') && g0.moved) { settle(g0.target); hear(g0.target); render(); return; }
-		if (g0.target === 'head') placeHead(g0.moved ? t.head : Math.round(g0.from + Math.max(0, Math.min(1, g0.x0 / g0.rect.width)) * g0.sp));
+		if (g0.target === 'head') placeHead(t.head);
 		paint();
 	};
 	sound.addEventListener('pointerup', lift);
@@ -3356,6 +3509,8 @@ function editorPage() {
 
 	/* the playhead follows the sound while it plays, and the view pages along to keep it in sight */
 	whileShown(dlg, () => {
+		/* played from inside the clip, it stopped at the clip's end: the playhead stays exactly there */
+		if (player.key !== 'trim' && t.stopAt != null) { t.head = t.stopAt; t.stopAt = null; render(); return; }
 		if (player.key !== 'trim' || player.paused || gesture) return;
 		t.head = player.posMs();
 		const sp = t.to - t.from;

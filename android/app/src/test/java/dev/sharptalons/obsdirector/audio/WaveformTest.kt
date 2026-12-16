@@ -1,6 +1,8 @@
 package dev.sharptalons.obsdirector.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class WaveformTest {
@@ -32,6 +34,19 @@ class WaveformTest {
 }
 
 class RulerTest {
+    @Test fun shortLabelsBetweenWholeTimes() {
+        assertEquals(":25", Ruler.short("23:45:25"))
+        assertEquals("23:46", Ruler.short("23:46:00"))
+    }
+
+    @Test fun halfwayLabelsOnlyWhereTheyFit() {
+        val r = Ruler(10_000, 1000)
+        assertTrue(r.labelsHalves(halfPx = 80f, fullPx = 60f, shortPx = 20f, gapPx = 10f))
+        assertFalse(r.labelsHalves(halfPx = 40f, fullPx = 60f, shortPx = 20f, gapPx = 10f))
+        assertFalse(Ruler(1000, 100).labelsHalves(500f, 60f, 20f, 10f)) // under 2 s the full labels are fine enough
+        assertFalse(Ruler(15_000, 5000).labelsHalves(500f, 60f, 20f, 10f)) // no halfway mark to label
+    }
+
     @Test fun labelsAreSpreadAndSmallMarksAreFine() {
         // 30 s over 1000 px, labels at least 200 px apart: every 10 s, a mark every second
         val r = Ruler.pick(30_000, 1000f, 80f, 200f, 12f)

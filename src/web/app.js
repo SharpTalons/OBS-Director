@@ -3322,7 +3322,7 @@ function editorPage() {
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
 	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
-	const TIMES = 40, GRAB = 28;
+	const TIMES = 40, GRAB = 22, PILL_W = 10, PILL_H = 56; // only the pill (and a finger's edge round it) grabs an end
 	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
 	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
 	/* every change to the ends, to step back and forward through (Reset is one too); kept on the edit, so a redraw keeps it */
@@ -3392,25 +3392,30 @@ function editorPage() {
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
 		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
 	} }, 'Save');
-	const share = h('button.editor-share', { type: 'button', disabled: !!t.sharing, onclick: async () => {
+	const share = h('button.editor-tool', { type: 'button', disabled: !!t.sharing, onclick: async () => {
 		player.stop();
 		if (changed()) { doSave(); toast('Saved · clip is ' + clipLength(t.end - t.start)); }
 		t.sharing = true; render();
 		try { await shareClipAudio(r, c); } finally { t.sharing = false; if (view.edit === t) render(); }
-	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22));
+	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 18), t.sharing ? 'Preparing…' : 'Share');
+	/* the top bar holds only Close, the clip's whole name and Save, so the name has the room */
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
-		h('div.grow', h('h2.card-title#editor-title', { tabindex: '-1', autofocus: true }, 'Edit clip'), h('div.small.editor-name', clipName(c, r))),
-		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
-		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
-		share, save);
+		h('div.grow', h('div.small.editor-kind', 'Edit clip'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
+		save);
+	/* the tools, under the name: Undo and Redo together, Reset beside them, Share at the right */
+	const reset = h('button.editor-tool', { type: 'button', 'aria-label': 'Put both ends back', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
+	const tools = h('div.editor-tools',
+		h('div.zoom-pill',
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22))),
+		reset, h('span.grow'), share);
 
 	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
 	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
-	const reset = h('button.editor-reset', { type: 'button', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
 	const zoomPill = h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn);
-	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset, zoomPill);
+	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), zoomPill);
 
 	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
 	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
@@ -3523,7 +3528,12 @@ function editorPage() {
 		/* the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
 		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
 		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
-		const rl = ruler(sp, W, g.measureText('22:35:30').width + 20, W / 5, 6);
+		/* labels as close as they fit, and a short one halfway (":25") where there's room: zoom in and the times get finer */
+		const fullW = g.measureText('22:35:30').width;
+		const rl = ruler(sp, W, fullW + 16, 0, 6);
+		g.font = '11px ' + getComputedStyle(document.body).fontFamily;
+		const halves = rl.major >= 2000 && rl.major / rl.minor % 2 === 0 && W * rl.major / 2 / sp >= fullW / 2 + g.measureText(':25').width / 2 + 10;
+		g.font = '12px ' + getComputedStyle(document.body).fontFamily;
 		marks.major = rl.major; marks.shift = r.session ? ((r.startedAt % rl.major) + rl.major) % rl.major : 0;
 		const mod = (a, b) => ((a % b) + b) % b;
 		const shift = r.session ? mod(r.startedAt, rl.minor) : 0, clockShift = r.session ? mod(r.startedAt, rl.major) : 0;
@@ -3535,6 +3545,13 @@ function editorPage() {
 			g.globalAlpha = kind === 2 ? 1 : 0.55;
 			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), y0, kind === 2 ? 1.5 : 1, kind === 2 ? 10 : kind === 1 ? 7 : 4);
 			g.globalAlpha = 1;
+			if (kind === 1 && halves) {
+				const full = clockAt(r, at), short = /^\d\d:\d\d:00$/.test(full) ? full.slice(0, 5) : ':' + full.slice(-2);
+				g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.globalAlpha = 0.7;
+				const sw = g.measureText(short).width;
+				if (mx - sw / 2 >= 6 && mx + sw / 2 <= W - 6) g.fillText(short, mx - sw / 2, y0 + 12);
+				g.globalAlpha = 1; g.font = '12px ' + getComputedStyle(document.body).fontFamily;
+			}
 			if (kind !== 2) continue;
 			let label = clockAt(r, at);
 			if (rl.major >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
@@ -3550,7 +3567,7 @@ function editorPage() {
 		/* the two ends: a big pill on each edge of the kept part, white while it's the one being moved */
 		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
 			g.fillStyle = tokenColour(t.active === which || dragging === which ? '--text' : '--blue');
-			roundRect(g, x - 8, mid - 40, 16, 80, 8);
+			roundRect(g, x - PILL_W / 2, mid - PILL_H / 2, PILL_W, PILL_H, PILL_W / 2);
 		}
 		/* while dragging, the time in a white pill over the times */
 		const by = H - TIMES + 10;
@@ -3601,8 +3618,8 @@ function editorPage() {
 		lenT.textContent = clipLength(t.end - t.start);
 		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : 'long';
 		rangeT.textContent = clockAt(r, t.start) + '  →  ' + clockAt(r, t.end);
-		save.disabled = !ch; reset.hidden = !ch;
-		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share' : 'Share');
+		save.disabled = !ch; reset.disabled = !ch;
+		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share or save to this device' : 'Share or save to this device');
 		ts.time.textContent = clockAt(r, t.start); te.time.textContent = clockAt(r, t.end);
 		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }
 		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
@@ -3635,7 +3652,9 @@ function editorPage() {
 		const sp = t.to - t.from, x0 = e.clientX - rect.left;
 		const sx = (t.start - t.from) / sp * rect.width, ex = (t.end - t.from) / sp * rect.width;
 		let target;
-		if (e.clientY > rect.bottom - TIMES) target = 'head';
+		const soundMid = (20 + rect.height - TIMES - 4) / 2, y = e.clientY - rect.top;
+		/* only a pill moves its end; the line of the kept part above and below it moves the playhead */
+		if (Math.abs(y - soundMid) > PILL_H / 2 + 8) target = 'head';
 		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
 		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
 		else target = 'head';
@@ -3726,7 +3745,7 @@ function editorPage() {
 		/* a few seconds before the end, to hear how it ends */
 		round('last', 'Playhead to 3 seconds before the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { centre(); render(); } }));
 
-	dlg.append(h('div.editor-col', top,
+	dlg.append(h('div.editor-col', top, tools,
 		h('div.editor-body', lengthRow, overviewRow, sound, endCard),
 		transport));
 

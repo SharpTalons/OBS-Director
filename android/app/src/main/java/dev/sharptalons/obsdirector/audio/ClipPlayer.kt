@@ -130,7 +130,8 @@ object ClipPlayer {
         handler.postDelayed({
             val (mp, start) = players.getOrNull(current) ?: return@postDelayed
             val pos = runCatching { mp.currentPosition.toLong() + start }.getOrDefault(state.value.toMs)
-            state.value = state.value.copy(posMs = pos)
+            // it stops at the end of the stretch, and the playhead stays exactly there
+            state.value = state.value.copy(posMs = minOf(pos, state.value.toMs))
             if (pos >= state.value.toMs) stop() else tick()
         }, 80)
     }

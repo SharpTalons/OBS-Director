@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.6] - 2026-12-16
+
+### The clip editor, easier to use
+- **Move the playhead by dragging** anywhere on the sound or the ruler under it. Only the two handles change where the clip starts and ends, so you can't move the clip by accident.
+- **The waveform is the real sound:** it's read from the recording itself, so its peaks and quiet gaps line up with what you hear.
+- **A detailed ruler** under the sound: labelled times with a mark every second, half second or tenth of a second, depending on the zoom.
+- **The whole recording strip runs across the page,** marked with the recording's length from 0:00 to its end. The zoom buttons moved up beside the clip's length. The strip's window has a handle on each side: drag one to see more or less, or the middle to move along.
+- **Play stops at the end of the clip** when you start inside it, with the playhead left there. Press Play again to hear the clip from the start.
+
 ## [0.16.5] - 2026-12-16
 
 ### The browser version matches the app

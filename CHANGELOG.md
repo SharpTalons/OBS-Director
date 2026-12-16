@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.6] - 2026-12-16
+
 ### The clip editor, easier to use
 - **Move the playhead by dragging** anywhere on the sound or the ruler under it. Only the two handles change where the clip starts and ends, so you can't move the clip by accident.
 - **The waveform is the real sound:** it's read from the recording itself, so its peaks and quiet gaps line up with what you hear.

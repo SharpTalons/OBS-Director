@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.8] - 2026-12-16
+
 ### A roomier clip editor
 - **The clip's whole name** now has the top bar to itself, with Close and Save, on up to three lines. Undo, Redo, Reset and Share moved to a row of their own under it.
 - **A shorter sound**, so the rest of the editor isn't crammed.

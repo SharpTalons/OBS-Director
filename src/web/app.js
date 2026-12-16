@@ -90,6 +90,7 @@ function icon(name, size = 20) {
 		undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
 		redo: '<path d="M15 14l5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
 		close: '<path d="M6 6l12 12M18 6L6 18"/>',
+		sync: '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/>',
 		clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
 		ticks: '<path d="M2 13l4 4 9-10M10 16l1 1 11-11"/>',
 		stage: '<path d="M3 4h9v5a4.5 4.5 0 0 1-9 0z"/><path d="M5.5 7h.01M9.5 7h.01M6 10.3c1 .8 2 .8 3 0"/><path d="M12 10h9v5a4.5 4.5 0 0 1-9 0z"/><path d="M14.5 13h.01M18.5 13h.01M15 17.2c1-.8 2-.8 3 0"/>',
@@ -234,6 +235,7 @@ const settings = Object.assign({
 	alertClipping: true,
 	alertRecStop: true,
 	autoSaveAac: false, // save each OBS recording's sound to this browser as soon as it stops
+	syncWant: {}, // {file: true/false}: "Sync when it stops" chosen for one recording, over autoSaveAac
 	hiddenObs: [], // OBS recordings taken off the list in this browser (they stay on the PC)
 	diskHours: 2,
 	dropsPerMinute: 100,
@@ -254,8 +256,7 @@ settings.duckPct = Math.max(80, Math.min(100, Number(settings.duckPct) || 80));
 settings.saveAudio = true;
 settings.pcClipLists = true;
 settings.allowStreamStop = true;
-/* the web version has no OBS sync */
-settings.autoSaveAac = false;
+if (!settings.syncWant || typeof settings.syncWant !== 'object') settings.syncWant = {};
 /* before 0.8.1 the volume was a gain of 0-3; carry it over onto the loudness scale */
 if (settings.volumePct == null) settings.volumePct = 'volume' in settings ? Loudness.fromGain(settings.volume) : 50;
 delete settings.volume;
@@ -604,6 +605,7 @@ function onMessage(m) {
 		state.canControl = m.canControl !== false;
 		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
 		wake.hold();
+		setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
 		state.error = '';
 		clearInterval(pingTimer);
 		pingTimer = setInterval(() => send({ type: 'ping', t: performance.now() }), 2000);
@@ -677,6 +679,8 @@ function onEvent(name, d) {
 		}
 		stopping.at = 0;
 		stopRequestedHere = false;
+		/* Sync when it stops: its sound comes to this browser once OBS has finished the file */
+		if (file && syncWanted(file)) { settings.syncWant = Object.assign({}, settings.syncWant, { [file]: true }); saveSettings(); autoSaveAac(file); }
 		render();
 	} else if (name === 'record.started') {
 		clearAlert('recstop');
@@ -1606,6 +1610,7 @@ const aacCopies = {};
 /** Asks the PC to take a finished recording's sound out as AAC (.m4a), then copies it into this browser. */
 async function saveAac(file) {
 	if (state.aacJobs[file]) return;
+	syncFailed.delete(file);
 	state.aacJobs[file] = { stage: 'converting', percent: 0 };
 	render();
 	const res = await command('recording.aac', { file });
@@ -1629,6 +1634,35 @@ async function autoSaveAac(file) {
 		await new Promise((r) => setTimeout(r, 3000 * (attempt + 1)));
 	}
 }
+/*
+ * "Sync when it stops", as in the app: a recording marked here has its sound copied into this
+ * browser as soon as OBS stops it. With Auto-save on, every recording is marked unless you turn
+ * it off for that one. A mark stays until the sound is here, so a recording that stopped while
+ * this browser was away is saved when it connects again.
+ */
+const syncFailed = new Set();
+function syncWanted(file) {
+	const w = settings.syncWant || {};
+	return Object.prototype.hasOwnProperty.call(w, file) ? !!w[file] : !!settings.autoSaveAac;
+}
+function wantSync(file, on) {
+	settings.syncWant = Object.assign({}, settings.syncWant, { [file]: !!on });
+	saveSettings();
+	const s = state.status || {};
+	const live = state.link === 'connected' && s.recActive && s.file === file;
+	if (!on && state.aacJobs[file]) cancelAac(file);
+	if (on) { syncFailed.delete(file); if (!live && aacSizes[file] === undefined) saveAac(file); }
+	render();
+}
+/** Saves the marked recordings that aren't here yet: after OBS stops, and after connecting again. */
+function syncPending() {
+	if (state.link !== 'connected') return;
+	const s = state.status || {};
+	for (const [file, on] of Object.entries(settings.syncWant || {})) {
+		if (!on || (s.recActive && s.file === file) || aacSizes[file] !== undefined || state.aacJobs[file] || syncFailed.has(file)) continue;
+		autoSaveAac(file);
+	}
+}
 function cancelAac(file) {
 	const j = state.aacJobs[file];
 	if (!j) return;
@@ -1639,6 +1673,7 @@ function cancelAac(file) {
 }
 function failAac(file, error) {
 	delete state.aacJobs[file];
+	if (error !== 'cancelled') syncFailed.add(file);
 	render();
 	if (error === 'cancelled') return;
 	toast({
@@ -1678,10 +1713,12 @@ async function downloadAac(file, d) {
 		if (!(await idb.aacPut({ file, blob, at: Date.now() }))) throw new Error('storage');
 		aacSizes[file] = blob.size;
 		delete state.aacJobs[file];
+		if (settings.syncWant && file in settings.syncWant) { delete settings.syncWant[file]; saveSettings(); } // done: the mark isn't needed
 		toast(fileBase(file) + '.m4a saved in this browser');
 	} catch (e) {
 		const cancelled = !state.aacJobs[file];
 		delete state.aacJobs[file];
+		if (!cancelled) syncFailed.add(file);
 		if (!cancelled) toast(String(e && e.message) === 'storage' ? 'This browser has no room for the AAC file.' : 'Copying the AAC file from the PC stopped. Try again.');
 	}
 	delete aacCopies[file];
@@ -2406,6 +2443,7 @@ function monitorPage() {
 	return [h('h1.title.page-title', 'Monitor'),
 		installCard(),
 		obsRow(),
+		syncRow(),
 		h('div.chips-top', chipsRow()),
 		/* listening takes the left column; the picture and this device's own state balance it on the right */
 		h('div.cols', h('div', { style: { display: 'flex', flexDirection: 'column', gap: '16px' } }, listenSection()),
@@ -2699,10 +2737,33 @@ function clipRow(r, c, file, playingKey, inside, st) {
 		inside ? h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)) : null);
 }
 
-/** Where an OBS recording is, in words. It stays on the PC: this browser keeps its clip list, not its sound. */
+/**
+ * Where an OBS recording's sound is, in words, and what its one button does, as in the app: play
+ * it (saved in this browser), save it here, stop a save, or try again.
+ */
 function obsState(o) {
-	if (o.live) return { action: 'none', line: 'Recording now', ink: 'rec', pct: 0 };
-	return { action: 'info', line: 'On the PC', ink: 'neutral', pct: 0 };
+	const j = state.aacJobs[o.file], connected = state.link === 'connected';
+	if (o.live) return { action: 'none', line: syncWanted(o.file) ? 'Recording now · saves here when it stops' : 'Recording now', ink: 'rec', pct: 0 };
+	if (j) {
+		const pct = j.stage === 'converting' ? j.percent * 0.2 : 20 + j.percent * 0.8; // getting it ready on the PC, then copying it over
+		return { action: 'stop', line: 'Saving ' + Math.floor(pct) + '%', ink: 'blue', pct };
+	}
+	if (aacSizes[o.file] !== undefined) return { action: 'play', line: 'In this browser · ' + mb(aacSizes[o.file]), ink: 'ok', pct: 0 };
+	if (syncFailed.has(o.file)) return { action: 'retry', line: 'Didn’t save · try again', ink: 'amber', pct: 0, enabled: connected };
+	if (!connected && (settings.syncWant || {})[o.file]) return { action: 'save', line: 'Saves when the PC is back', ink: 'blue', pct: 0, enabled: false };
+	return { action: 'save', line: connected ? 'On the PC' : 'On the PC · connect to save', ink: 'neutral', pct: 0, enabled: connected };
+}
+/** An OBS recording's one round button, from its state. */
+function obsButton(o, v) {
+	const name = fileBase(o.file);
+	if (v.action === 'none') return h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'));
+	if (v.action === 'play') {
+		const playing = player.key === 'aac:' + o.file;
+		return h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + name, onclick: () => (playing ? player.stop() : player.playAac(o.file)) }, icon(playing ? 'stop' : 'play', 22));
+	}
+	if (v.action === 'stop') return h('button.clip-play.ring', { type: 'button', 'aria-label': 'Stop saving ' + name + ', ' + Math.floor(v.pct) + '%', style: { '--pct': v.pct + '%' }, onclick: () => cancelAac(o.file) }, icon('close', 20));
+	if (v.action === 'retry') return h('button.clip-play.retry', { type: 'button', 'aria-label': 'Try saving ' + name + ' again', disabled: !v.enabled, onclick: () => saveAac(o.file) }, icon('sync', 20));
+	return h('button.clip-play.save', { type: 'button', 'aria-label': 'Save ' + name + ' in this browser', disabled: !v.enabled, onclick: () => saveAac(o.file) }, icon('down', 20));
 }
 
 /**
@@ -2714,10 +2775,8 @@ function obsRow_(o, clipCount, showing) {
 	const pc = state.pc || 'OBS PC';
 	const d = new Date(o.startedAt), time = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); // 24-hour, as in the app
 	const open = () => { view.sheet = { obs: o.file }; render(); };
-	const btn = v.action === 'none' ? h('span.live-dot', { role: 'img', 'aria-label': 'Recording now' }, h('i'))
-		: h('span.obs-mark', { 'aria-hidden': 'true' }, icon('rec', 20));
-	return h('div.clip-row',
-		btn,
+	return h('div.clip-row' + (player.key === 'aac:' + o.file ? '.playing' : ''),
+		obsButton(o, v),
 		h('div.obs-text',
 			h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + fileBase(o.file) },
 				h('span.line-small', pc),
@@ -2728,12 +2787,72 @@ function obsRow_(o, clipCount, showing) {
 		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
 }
 
-/** Takes an OBS recording off this browser's list (Undo puts it back); its AAC here goes too. */
+/** Takes an OBS recording off this browser's list (Undo puts it back); its sound saved here goes too, so it asks first. */
 function removeObs(file) {
+	const saved = aacSizes[file] !== undefined;
+	if (saved && !confirm('Remove ' + fileBase(file) + ' from this list? Its sound saved in this browser (' + mb(aacSizes[file]) + ') goes too. The recording stays on the PC.')) return false;
+	if (player.key === 'aac:' + file) player.stop();
+	if (state.aacJobs[file]) cancelAac(file);
 	settings.hiddenObs = [...new Set([...(settings.hiddenObs || []), file])];
+	if (settings.syncWant) delete settings.syncWant[file];
 	saveSettings();
-	offerUndo('Removed from the list', () => { settings.hiddenObs = settings.hiddenObs.filter((f) => f !== file); saveSettings(); });
+	offerUndo('Removed from the list', () => { settings.hiddenObs = settings.hiddenObs.filter((f) => f !== file); saveSettings(); },
+		saved ? () => { idb.aacDelete(file); delete aacSizes[file]; } : undefined);
 	return true;
+}
+
+/** "42 min" or "1 h 38 min": how long a session ran, to the minute. As in the app. */
+function sessionLength(ms) {
+	const min = Math.max(1, Math.round(ms / 60000));
+	return min < 60 ? min + ' min' : Math.floor(min / 60) + ' h' + (min % 60 ? ' ' + (min % 60) + ' min' : '');
+}
+/**
+ * A day's heading over its clips, as in the app: the day (with a red dot and "Live session" while
+ * OBS still records it), then the PC, how long the session ran, and where its OBS copy is, in words.
+ */
+function dayHeading(day, list) {
+	const s = state.status || {};
+	const recs = [...new Set(list.map((x) => x[0]))];
+	const clips = list.map((x) => x[1]);
+	const liveFile = state.link === 'connected' && s.recActive ? s.file : null;
+	const live = !!liveFile && list.some((x) => x[2] === liveFile);
+	const inObs = list.filter((x) => x[2]).length;
+	const pc = clips.map((c) => c.pc).find(Boolean) || recs.map((r) => r.savedOnPc).find(Boolean) || state.pc || 'OBS PC';
+	const length = recs.reduce((n, r) => n + (r.live ? Date.now() - r.startedAt : r.durationMs || 0), 0);
+	const obsLine = live ? (syncWanted(liveFile) ? 'OBS copy syncs when it stops' : 'OBS recording now')
+		: inObs === clips.length ? (clips.length && list.every((x) => aacSizes[x[2]] !== undefined) ? 'OBS sound in this browser' : 'In the OBS recording')
+			: inObs === 0 ? 'Not in an OBS recording' : (clips.length - inObs) + ' not in an OBS recording';
+	return h('div.day-head', { role: 'heading', 'aria-level': '2' },
+		h('div.day-name', live ? h('span.day-live', { 'aria-hidden': 'true' }) : null, day + (live ? ' · Live session' : '')),
+		h('div.day-sub', [pc, length > 0 ? sessionLength(length) : null, obsLine].filter(Boolean).join(' · ')));
+}
+
+/** The switch at the top of the OBS tab: each recording's sound comes to this browser when OBS stops. */
+function autoSaveRow() {
+	const on = !!settings.autoSaveAac;
+	const flip = () => {
+		settings.autoSaveAac = !on;
+		/* a recording going now follows the new choice, unless it was chosen for that one on Monitor */
+		saveSettings();
+		render();
+	};
+	return h('button.auto-save', { type: 'button', role: 'switch', 'aria-checked': String(on), onclick: flip },
+		h('span.grow', h('span.auto-title', 'Auto-save to this browser'), h('span.auto-sub', 'Each recording’s sound comes here when OBS stops')),
+		h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
+}
+
+/** On Monitor while OBS records: "Sync when it stops" for this recording, as in the app. */
+function syncRow() {
+	const s = state.status || {};
+	if (state.link !== 'connected' || !s.recActive || !s.file) return null;
+	return syncRowFor(s.file);
+}
+function syncRowFor(file) {
+	const on = syncWanted(file);
+	return h('button.section.sync-row' + (on ? '.on' : ''), { type: 'button', role: 'switch', 'aria-checked': String(on), onclick: () => wantSync(file, !on) },
+		h('span.sync-icon', { 'aria-hidden': 'true' }, icon('sync', 20)),
+		h('span.grow', h('span.auto-title', 'Sync when it stops'), h('span.auto-sub', on ? 'Its sound comes to this browser as soon as OBS stops' : 'Its sound stays on the PC; you can save it later')),
+		h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
 }
 
 /**
@@ -2781,7 +2900,7 @@ function recordingsPage() {
 			if (!clips.length) out.push(h('section.section', h('div.card-title', 'No clips match'), h('div.small', 'Nothing fits what you typed or chose. Clear the search or the filter to see every clip.')));
 		}
 		for (const [day, list] of byDay(clips, (x) => x[1].createdAt || x[0].startedAt)) {
-			out.push(h('div.group-label', day));
+			out.push(dayHeading(day, list));
 			out.push(h('section.rec-card', list.map(([r, c, file]) => {
 				// colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
 				const st = file && s.recActive && file === s.file ? ['OBS recording now', 'var(--rec-ink)'] : file ? ['In the OBS recording', 'var(--muted)'] : ['Not in an OBS recording', 'var(--amber-ink)'];
@@ -2798,7 +2917,8 @@ function recordingsPage() {
 			toast('All clips deleted');
 		} }, icon('trash', 18), 'Delete all clips'));
 	} else {
-		if (!obs.length) out.push(h('section.section', h('div.card-title', 'No OBS recordings'), h('div.small', 'Recordings OBS makes while this browser is connected show up here. They stay on the PC. Open one to export its clip list for your editor.')));
+		out.push(autoSaveRow());
+		if (!obs.length) out.push(h('section.section', h('div.card-title', 'No OBS recordings'), h('div.small', 'Recordings OBS makes while this browser is connected show up here. They stay on the PC; tap ⬇ to save one’s sound in this browser, or open one to export its clip list.')));
 		view.openClips = view.openClips || new Set();
 		for (const [day, list] of byDay(obs, (o) => o.startedAt)) {
 			out.push(h('div.group-label', day));
@@ -2898,33 +3018,61 @@ const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.ST
  * channel) in every 10 ms, so its peaks and pauses are the ones you hear. Kept per recording. */
 const Wave = {
 	BIN: 10, CHUNK: 10000,
-	chunks: new Map(), tried: new Set(), scales: new Map(),
-	/** Reads the chunks of [file] covering [from]..[to] not read yet (the one nearest [mid] first), then calls [done]. */
-	async load(file, from, to, mid, done) {
-		const seg = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity; // not saved yet: left for later
-		const ks = [];
-		for (let k = Math.floor(Math.max(0, from) / this.CHUNK); k * this.CHUNK < to; k++)
-			if (!this.tried.has(file + ':' + k) && (k + 1) * this.CHUNK <= seg) ks.push(k);
-		ks.sort((a, b) => Math.abs(a * this.CHUNK - mid) - Math.abs(b * this.CHUNK - mid));
-		for (const k of ks) {
-			const key = file + ':' + k;
-			if (this.tried.has(key)) continue;
-			this.tried.add(key);
-			const a = k * this.CHUNK, got = await savedAudio(file, a, a + this.CHUNK);
-			if (!got) continue;
-			const bins = new Float32Array(this.CHUNK / this.BIN);
-			for (const p of got.pieces) {
-				const rate = p.buffer.sampleRate, l = p.buffer.getChannelData(0), rr = p.buffer.numberOfChannels > 1 ? p.buffer.getChannelData(1) : l;
-				const first = Math.floor(p.offsetS * rate), count = Math.floor(p.durS * rate), per = rate * this.BIN / 1000, off = (p.atMs - a) / this.BIN;
-				for (let i = 0; i < count; i++) {
-					const b = Math.floor(off + i / per), v = Math.max(Math.abs(l[first + i] || 0), Math.abs(rr[first + i] || 0));
-					if (b >= 0 && b < bins.length && v > bins[b]) bins[b] = v;
-				}
+	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Set(), read: new Set(),
+	/**
+	 * Reads the whole of [file]'s saved sound quietly in the background, so the strip of the whole
+	 * recording and every zoom show real sound, not only where you've been. Each saved piece is
+	 * decoded once, the one nearest [near]() (the middle of what's on screen) first; it stops when
+	 * [near] gives null (the editor closed) and picks up where it left off next time. The piece
+	 * still being written is left until it's saved. [done] repaints, at most four times a second.
+	 */
+	async loadAll(file, near, done) {
+		if (this.running.has(file)) return;
+		const ctx = audio.ensure();
+		if (!ctx) return;
+		this.running.add(file);
+		try {
+			const todo = (await idb.forFile(file)).filter((sg) => !this.read.has(file + ':' + sg.startMs));
+			let shown = performance.now();
+			while (todo.length) {
+				const mid = near();
+				if (mid == null) break;
+				const live = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity;
+				let at = 0;
+				for (let i = 1; i < todo.length; i++) if (Math.abs(todo[i].startMs + 15000 - mid) < Math.abs(todo[at].startMs + 15000 - mid)) at = i;
+				const sg = todo.splice(at, 1)[0];
+				if (sg.startMs >= live) continue;
+				try { this.fill(file, sg.startMs, await ctx.decodeAudioData(await sg.blob.arrayBuffer())); } catch { /* a piece that can't be decoded is skipped */ }
+				this.read.add(file + ':' + sg.startMs);
+				if (performance.now() - shown > 250) { shown = performance.now(); done(); }
+				await new Promise((res) => setTimeout(res, 0)); // let the page breathe between pieces
 			}
-			this.chunks.set(key, bins);
-			this.scales.delete(file);
-			done();
+		} finally { this.running.delete(file); }
+		done();
+	},
+	/** Puts one decoded piece starting at [startMs] into [file]'s 10 ms bins (the loudest sample of each). */
+	fill(file, startMs, buf) {
+		const rate = buf.sampleRate, l = buf.getChannelData(0), rr = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l;
+		const per = rate * this.BIN / 1000, n = Math.ceil(buf.length / per);
+		let key = '', bins = null;
+		for (let b = 0; b < n; b++) {
+			const t = startMs + b * this.BIN, k = Math.floor(t / this.CHUNK);
+			if (file + ':' + k !== key) {
+				key = file + ':' + k;
+				bins = this.chunks.get(key);
+				if (!bins) { bins = new Float32Array(this.CHUNK / this.BIN); this.chunks.set(key, bins); }
+				this.tried.add(key);
+			}
+			let v = 0;
+			for (let i = Math.floor(b * per), e = Math.min(buf.length, Math.floor((b + 1) * per)); i < e; i++) {
+				const a = Math.abs(l[i]), c = Math.abs(rr[i]);
+				if (a > v) v = a;
+				if (c > v) v = c;
+			}
+			const at = Math.floor((t % this.CHUNK) / this.BIN);
+			if (v > bins[at]) bins[at] = v;
 		}
+		this.scales.delete(file);
 	},
 	/** One bar's height for [t0]..[t1] of [file] (0..1, linear): mostly its average, with some of its loudest moment. Null if not read. */
 	bar(file, t0, t1) {
@@ -3174,7 +3322,7 @@ function editorPage() {
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
 	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
-	const TIMES = 40, GRAB = 28;
+	const TIMES = 40, GRAB = 22, PILL_W = 10, PILL_H = 56; // only the pill (and a finger's edge round it) grabs an end
 	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
 	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
 	/* every change to the ends, to step back and forward through (Reset is one too); kept on the edit, so a redraw keeps it */
@@ -3195,7 +3343,8 @@ function editorPage() {
 	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end]); restoreEnds(t.past.pop(), 'Undone'); };
 	const redo = () => { if (!t.future.length) return; t.past.push([t.start, t.end]); restoreEnds(t.future.pop(), 'Redone'); };
 	/* the sound of what's on screen, read from the saved audio (the clip first); drawn as it arrives */
-	if (t.to - t.from <= 600000) Wave.load(r.file, t.from, dur > 0 ? Math.min(t.to, dur) : t.to, (t.start + t.end) / 2, () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
+	/* the whole recording's sound, read in the background, what's on screen first */
+	Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
 
 	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
 	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; dlg.close(); render(); };
@@ -3243,25 +3392,30 @@ function editorPage() {
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
 		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
 	} }, 'Save');
-	const share = h('button.editor-share', { type: 'button', disabled: !!t.sharing, onclick: async () => {
+	const share = h('button.editor-tool', { type: 'button', disabled: !!t.sharing, onclick: async () => {
 		player.stop();
 		if (changed()) { doSave(); toast('Saved · clip is ' + clipLength(t.end - t.start)); }
 		t.sharing = true; render();
 		try { await shareClipAudio(r, c); } finally { t.sharing = false; if (view.edit === t) render(); }
-	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22));
+	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 18), t.sharing ? 'Preparing…' : 'Share');
+	/* the top bar holds only Close, the clip's whole name and Save, so the name has the room */
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
-		h('div.grow', h('h2.card-title#editor-title', { tabindex: '-1', autofocus: true }, 'Edit clip'), h('div.small.editor-name', clipName(c, r))),
-		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
-		h('button.editor-icon.editor-undo', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
-		share, save);
+		h('div.grow', h('div.small.editor-kind', 'Edit clip'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
+		save);
+	/* the tools, under the name: Undo and Redo together, Reset beside them, Share at the right */
+	const reset = h('button.editor-tool', { type: 'button', 'aria-label': 'Put both ends back', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
+	const tools = h('div.editor-tools',
+		h('div.zoom-pill',
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22))),
+		reset, h('span.grow'), share);
 
 	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
 	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
-	const reset = h('button.editor-reset', { type: 'button', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
 	const zoomPill = h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn);
-	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), reset, zoomPill);
+	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), zoomPill);
 
 	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
 	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
@@ -3374,7 +3528,12 @@ function editorPage() {
 		/* the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
 		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
 		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
-		const rl = ruler(sp, W, g.measureText('22:35:30').width + 20, W / 5, 6);
+		/* labels as close as they fit, and a short one halfway (":25") where there's room: zoom in and the times get finer */
+		const fullW = g.measureText('22:35:30').width;
+		const rl = ruler(sp, W, fullW + 16, 0, 6);
+		g.font = '11px ' + getComputedStyle(document.body).fontFamily;
+		const halves = rl.major >= 2000 && rl.major / rl.minor % 2 === 0 && W * rl.major / 2 / sp >= fullW / 2 + g.measureText(':25').width / 2 + 10;
+		g.font = '12px ' + getComputedStyle(document.body).fontFamily;
 		marks.major = rl.major; marks.shift = r.session ? ((r.startedAt % rl.major) + rl.major) % rl.major : 0;
 		const mod = (a, b) => ((a % b) + b) % b;
 		const shift = r.session ? mod(r.startedAt, rl.minor) : 0, clockShift = r.session ? mod(r.startedAt, rl.major) : 0;
@@ -3386,6 +3545,13 @@ function editorPage() {
 			g.globalAlpha = kind === 2 ? 1 : 0.55;
 			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), y0, kind === 2 ? 1.5 : 1, kind === 2 ? 10 : kind === 1 ? 7 : 4);
 			g.globalAlpha = 1;
+			if (kind === 1 && halves) {
+				const full = clockAt(r, at), short = /^\d\d:\d\d:00$/.test(full) ? full.slice(0, 5) : ':' + full.slice(-2);
+				g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.globalAlpha = 0.7;
+				const sw = g.measureText(short).width;
+				if (mx - sw / 2 >= 6 && mx + sw / 2 <= W - 6) g.fillText(short, mx - sw / 2, y0 + 12);
+				g.globalAlpha = 1; g.font = '12px ' + getComputedStyle(document.body).fontFamily;
+			}
 			if (kind !== 2) continue;
 			let label = clockAt(r, at);
 			if (rl.major >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
@@ -3401,7 +3567,7 @@ function editorPage() {
 		/* the two ends: a big pill on each edge of the kept part, white while it's the one being moved */
 		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
 			g.fillStyle = tokenColour(t.active === which || dragging === which ? '--text' : '--blue');
-			roundRect(g, x - 8, mid - 40, 16, 80, 8);
+			roundRect(g, x - PILL_W / 2, mid - PILL_H / 2, PILL_W, PILL_H, PILL_W / 2);
 		}
 		/* while dragging, the time in a white pill over the times */
 		const by = H - TIMES + 10;
@@ -3452,8 +3618,8 @@ function editorPage() {
 		lenT.textContent = clipLength(t.end - t.start);
 		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : 'long';
 		rangeT.textContent = clockAt(r, t.start) + '  →  ' + clockAt(r, t.end);
-		save.disabled = !ch; reset.hidden = !ch;
-		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share' : 'Share');
+		save.disabled = !ch; reset.disabled = !ch;
+		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share or save to this device' : 'Share or save to this device');
 		ts.time.textContent = clockAt(r, t.start); te.time.textContent = clockAt(r, t.end);
 		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }
 		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
@@ -3486,7 +3652,9 @@ function editorPage() {
 		const sp = t.to - t.from, x0 = e.clientX - rect.left;
 		const sx = (t.start - t.from) / sp * rect.width, ex = (t.end - t.from) / sp * rect.width;
 		let target;
-		if (e.clientY > rect.bottom - TIMES) target = 'head';
+		const soundMid = (20 + rect.height - TIMES - 4) / 2, y = e.clientY - rect.top;
+		/* only a pill moves its end; the line of the kept part above and below it moves the playhead */
+		if (Math.abs(y - soundMid) > PILL_H / 2 + 8) target = 'head';
 		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
 		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
 		else target = 'head';
@@ -3577,7 +3745,7 @@ function editorPage() {
 		/* a few seconds before the end, to hear how it ends */
 		round('last', 'Playhead to 3 seconds before the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { centre(); render(); } }));
 
-	dlg.append(h('div.editor-col', top,
+	dlg.append(h('div.editor-col', top, tools,
 		h('div.editor-body', lengthRow, overviewRow, sound, endCard),
 		transport));
 
@@ -3693,7 +3861,21 @@ function recordingSheet() {
 			} }, 'Copy'));
 		const st = obsState(o);
 		sub += ' · ' + st.line;
+		/* its sound, as in the app: Play once it's here (with Share), Save while it's on the PC, the
+		 * progress while it comes over, and, while OBS still records it, Sync when it stops */
+		const playing = player.key === 'aac:' + o.file;
+		const sound = st.action === 'play'
+			? h('div.row', h('button.btn.primary.big.grow', { type: 'button', onclick: () => { if (playing) player.stop(); else player.playAac(o.file); close(); } }, icon(playing ? 'stop' : 'play', 18), playing ? 'Stop' : 'Play'),
+				h('button.btn.outline.big', { type: 'button', onclick: () => shareAacFile(o.file) }, icon('share', 18), 'Share sound'))
+			: st.action === 'stop'
+				? h('div.save-progress', h('div.grow', h('div', st.line), h('div.bar', h('i', { style: { width: st.pct + '%' } }))),
+					h('button.btn.outline', { type: 'button', onclick: () => cancelAac(o.file) }, 'Stop'))
+				: st.action === 'none'
+					? syncRowFor(o.file)
+					: h('button.btn.primary.big', { type: 'button', disabled: !st.enabled, onclick: () => saveAac(o.file) }, icon(st.action === 'retry' ? 'sync' : 'down', 18),
+						st.action === 'retry' ? 'Try saving again' : st.enabled ? 'Save its sound here' : 'Connect to save its sound');
 		body = [
+			sound,
 			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times. Choose a format to download it, or Copy to paste it.') : h('div.small', 'No clips in this recording.'),
 			v.clips.length ? h('div.export-list', Exporter.formats.map(exportRow)) : null,
 			o.live ? null : h('button.btn.danger', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list'),

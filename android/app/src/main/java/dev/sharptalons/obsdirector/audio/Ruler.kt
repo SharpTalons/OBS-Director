@@ -12,7 +12,20 @@ data class Ruler(val major: Long, val minor: Long) {
         else -> 0
     }
 
+    /**
+     * Whether the halfway marks get a short label of their own (":25" between 23:45:20 and
+     * 23:45:30), so a zoomed-in ruler has a time wherever one fits: only when there is a halfway
+     * mark, the step is at least 2 s, and the halfway gap of [halfPx] leaves room for half a full
+     * label of [fullPx], half a short one of [shortPx] and [gapPx] between them.
+     */
+    fun labelsHalves(halfPx: Float, fullPx: Float, shortPx: Float, gapPx: Float): Boolean =
+        major >= 2000 && (major / minor) % 2 == 0L && halfPx >= fullPx / 2 + shortPx / 2 + gapPx
+
+
     companion object {
+        /** A halfway label, short: ":25" for a time between whole minutes, "23:46" on one. [clock] is "HH:MM:SS". */
+        fun short(clock: String): String = if (clock.endsWith(":00") && clock.count { it == ':' } == 2) clock.dropLast(3) else ":" + clock.takeLast(2)
+
         /** The steps a label may fall on, and how each may be split into small marks, finest first. */
         private val steps: List<Pair<Long, List<Int>>> = listOf(
             1000L to listOf(10, 5, 2), 2000L to listOf(20, 10, 4, 2), 5000L to listOf(10, 5),

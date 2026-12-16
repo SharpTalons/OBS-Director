@@ -125,44 +125,25 @@ fun AppShell() {
         Director.clearToast()
     }
 
-    // Back steps out to Monitor from the other tabs. On Monitor, Back pressed twice steps down one
-    // thing at a time: listening stops; then, with nothing else going on, the PC is disconnected;
-    // then the app closes. While a clip runs, something plays or a recording is being saved (and
-    // the mix isn't on), Back is Android's own: the app goes to the background and carries on.
+    // Back steps out to Monitor from the other tabs. On Monitor, Back is Android's own (with its
+    // predictive preview of going home): the app goes to the background and carries on. The one
+    // exception is while the mix is on: then the first Back says so, and a second within 2.5 s
+    // stops listening, so a stray swipe can't cut the sound. Disconnecting and exiting are in the
+    // header's menu and the notification. Before Android 12, Back would close the screen, so there
+    // it sends the app to the background instead, as Android 12 does by itself.
     androidx.activity.compose.BackHandler(enabled = screen != "monitor") {
         screen = "monitor"
     }
     val activity = androidx.activity.compose.LocalActivity.current as? dev.sharptalons.obsdirector.MainActivity
     val listeningNow by Director.listening.collectAsState()
-    var backArmed by remember { mutableStateOf("") }
     var backAt by remember { mutableLongStateOf(0L) }
-    androidx.activity.compose.BackHandler(enabled = screen == "monitor") {
-        val action = when {
-            listeningNow && link != LinkState.DISCONNECTED -> "stop"
-            Director.busyBesidesListening() -> null
-            link != LinkState.DISCONNECTED -> "disconnect"
-            else -> "exit"
-        }
+    val guardMix = listeningNow && link != LinkState.DISCONNECTED
+    androidx.activity.compose.BackHandler(enabled = screen == "monitor" && (guardMix || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S)) {
         val t = android.os.SystemClock.elapsedRealtime()
         when {
-            action == null -> activity?.moveTaskToBack(true)
-            action == backArmed && t - backAt < 2500 -> {
-                backArmed = ""
-                when (action) {
-                    "stop" -> { Director.setListening(false); Director.toast("Monitoring stopped") }
-                    "disconnect" -> { Director.disconnect(); Director.toast("Disconnected") }
-                    else -> activity?.exitApp()
-                }
-            }
-            else -> {
-                backArmed = action
-                backAt = t
-                Director.toast(when (action) {
-                    "stop" -> "Press Back again to stop monitoring"
-                    "disconnect" -> "Press Back again to disconnect"
-                    else -> "Press Back again to exit"
-                })
-            }
+            !guardMix -> activity?.moveTaskToBack(true)
+            t - backAt < 2500 -> { backAt = 0L; Director.setListening(false); Director.toast("Monitoring stopped") }
+            else -> { backAt = t; Director.toast("Press Back again to stop monitoring") }
         }
     }
 
@@ -242,7 +223,7 @@ fun AppShell() {
             if (screen == "monitor" && !disconnectedMonitor) ClipFab(Modifier.align(Alignment.BottomEnd).padding(16.dp))
 
             androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp)) { data ->
-                androidx.compose.material3.Snackbar(data, containerColor = T.text, contentColor = Color(0xFF2E3036), shape = RoundedCornerShape(8.dp))
+                androidx.compose.material3.Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))
             }
         }
         }
@@ -351,7 +332,7 @@ private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, 
         Box(Modifier.size(10.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
         Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
         if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
-            modifier = Modifier.height(40.dp).clip(CircleShape).background(T.primary).padding(horizontal = 16.dp).wrapContentHeight())
+            modifier = Modifier.heightIn(min = 40.dp).clip(CircleShape).background(T.primary).padding(horizontal = 16.dp).wrapContentHeight())
         else androidx.compose.material3.CircularProgressIndicator(Modifier.padding(end = 10.dp).size(18.dp), color = tint.ink, strokeWidth = 2.dp)
     }
 }

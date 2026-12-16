@@ -144,7 +144,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("PCs on this network", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
                     modifier = Modifier.weight(1f).semantics { heading() })
-                Row(Modifier.height(40.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
+                Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
                     .clickable(enabled = searching == 0, role = androidx.compose.ui.semantics.Role.Button) {
                         discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
                     }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -182,7 +182,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
             // or type its address: a tonal row, then a pill field with a round Connect key
             if (!typing) {
                 Row(
-                    Modifier.fillMaxWidth().height(56.dp).clip(CircleShape).background(T.surfaceHigh)
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape).background(T.surfaceHigh)
                         .clickable(role = androidx.compose.ui.semantics.Role.Button) { typing = true }.padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -202,7 +202,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                 }
                 Text("The address shows in OBS, under Tools, OBS Director", style = Type.small.copy(fontSize = 13.sp, color = T.text2))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(Modifier.weight(1f).height(56.dp).clip(CircleShape).background(T.raised).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.weight(1f).heightIn(min = 56.dp).clip(CircleShape).background(T.raised).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
                         if (ip.isEmpty()) Text("192.168.1.24", style = Type.mono.copy(fontSize = 16.sp, color = T.muted))
                         BasicTextField(ip, { ip = it.filter { c -> c.isDigit() || c == '.' }.take(15); ipError = null }, Modifier.fillMaxWidth()
                             .semantics { contentDescription = "PC address" },
@@ -266,7 +266,7 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
                 modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
         }
         when (status) {
-            is RowStatus.Connected -> Row(Modifier.height(40.dp).clip(CircleShape).background(T.raised)
+            is RowStatus.Connected -> Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(T.raised)
                 .clickable(role = androidx.compose.ui.semantics.Role.Button) { onDisconnect() }.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.WifiOff, null, tint = T.text, modifier = Modifier.size(18.dp))

@@ -5,6 +5,14 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Fixed
+- Liquid Glass (browser on Apple devices): filled buttons, muted text and the recording card's words now pass 4.5:1 contrast; lists and recording cards blur once per group, not once per row, so scrolling is smoother.
+- Browser: the editor's tool pills, Undo/Redo, zoom keys and the filter chips have 48 px touch areas.
+- App: Back on Monitor no longer disconnects or closes the app. While monitoring, Back twice stops it; otherwise Back leaves the app like any Android app. Hold the app mark (or use the menu) to disconnect or close.
+- App: rows with text grow with large font sizes instead of cutting the text off.
+- App: the clip editor's tool pills, Undo/Redo and zoom keys, and the player's Stop, have 48 dp touch areas.
+- App: snackbars and the Undo bar use the theme's inverse colours.
+
 ## [0.16.8] - 2026-12-16
 
 ### A roomier clip editor

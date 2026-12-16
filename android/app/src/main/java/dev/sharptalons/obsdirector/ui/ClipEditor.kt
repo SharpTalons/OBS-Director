@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -307,9 +308,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 // the tools, under the name: Undo and Redo together, Reset beside them, Share on its own at the right
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.height(40.dp).clip(CircleShape).background(T.surface), verticalAlignment = Alignment.CenterVertically) {
-                        EditorIcon(Icons.AutoMirrored.Outlined.Undo, "Undo", size = 40.dp, enabled = past.isNotEmpty()) { undo() }
-                        EditorIcon(Icons.AutoMirrored.Outlined.Redo, "Redo", size = 40.dp, enabled = future.isNotEmpty()) { redo() }
+                    IconPill {
+                        EditorIcon(Icons.AutoMirrored.Outlined.Undo, "Undo", glyph = 22.dp, enabled = past.isNotEmpty()) { undo() }
+                        EditorIcon(Icons.AutoMirrored.Outlined.Redo, "Redo", glyph = 22.dp, enabled = future.isNotEmpty()) { redo() }
                     }
                     // put both ends back where they were
                     ToolPill(Icons.Outlined.Restore, "Reset", "Put both ends back", enabled = changed) {
@@ -337,9 +338,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                             }
                             Text("${clockAt(r, start)}  →  ${clockAt(r, end)}", style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
                         }
-                        Row(Modifier.height(40.dp).clip(CircleShape).background(T.surface), verticalAlignment = Alignment.CenterVertically) {
-                            EditorIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${clipLength(view.last - view.first)}", size = 40.dp) { zoom(2.0) }
-                            EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", size = 40.dp, enabled = view.last - view.first > 4000) { zoom(0.5) }
+                        IconPill {
+                            EditorIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${clipLength(view.last - view.first)}", glyph = 22.dp) { zoom(2.0) }
+                            EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", glyph = 22.dp, enabled = view.last - view.first > 4000) { zoom(0.5) }
                         }
                     }
 
@@ -385,7 +386,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.sunken).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             for ((which, label, at) in listOf(Triple("start", "Start", start), Triple("end", "End", end))) {
                                 val on = active == which
-                                Row(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(if (on) T.primaryContainer else Color.Transparent)
+                                Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape).background(if (on) T.primaryContainer else Color.Transparent)
                                     .clickable(role = Role.Tab) {
                                         active = which
                                         place(if (which == "start") start else maxOf(start, end - 3000))
@@ -423,7 +424,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         val edgeFrom = if (which == "start") start else maxOf(start, end - Trim.EDGE_MS)
                         val edgeTo = if (which == "start") minOf(end, start + Trim.EDGE_MS) else end
                         val hearing = sounding && playback.fromMs == edgeFrom && playback.toMs == edgeTo
-                        Row(Modifier.fillMaxWidth().height(44.dp).clip(CircleShape).background(T.secondaryContainer)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(CircleShape).background(T.secondaryContainer)
                             .clickable(role = Role.Button) { if (hearing) ClipPlayer.stop() else { head = edgeFrom; playClip(r, c, "trim", edgeFrom, edgeTo) } }
                             .semantics { contentDescription = if (hearing) "Stop" else if (which == "start") "Hear the first 3 seconds" else "Hear the last 3 seconds" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
@@ -771,21 +772,22 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
     }
 }
 
-/** A round key of the editor's play controls, on the secondary container. */
-/** A 40-high tonal pill with an icon and a word, for the editor's tools. */
+/** A tonal pill with an icon and a word, for the editor's tools: 40 dp to see, 48 dp to touch. */
 @Composable
 private fun ToolPill(icon: ImageVector, text: String, description: String, enabled: Boolean = true, busy: Boolean = false, onClick: () -> Unit) {
     val ink = if (enabled || busy) T.onSecondaryContainer else T.muted
-    Row(Modifier.height(40.dp).clip(CircleShape).background(if (enabled || busy) T.secondaryContainer else T.surface)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = description }
-        .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = ink, strokeWidth = 2.dp)
-        else Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
-        Text(text, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
+    Box(Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+        Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (enabled || busy) T.secondaryContainer else T.surface)
+            .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = ink, strokeWidth = 2.dp)
+            else Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
+            Text(text, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
+        }
     }
 }
 
+/** A round key of the editor's play controls, on the secondary container. */
 @Composable
 private fun TransportIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
     Box(Modifier.size(52.dp).clip(CircleShape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = onClick)
@@ -796,11 +798,20 @@ private fun TransportIcon(icon: ImageVector, label: String, onClick: () -> Unit)
 
 /** A round icon button in the editor. */
 @Composable
-private fun EditorIcon(icon: ImageVector, label: String, size: Dp = 48.dp, enabled: Boolean = true, onClick: () -> Unit) {
+private fun EditorIcon(icon: ImageVector, label: String, size: Dp = 48.dp, glyph: Dp = if (size < 48.dp) 22.dp else 26.dp, enabled: Boolean = true, onClick: () -> Unit) {
     Box(Modifier.size(size).clip(CircleShape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(if (size < 48.dp) 22.dp else 26.dp))
+        Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(glyph))
     }
+}
+
+/** A pill of [EditorIcon]s: 40 dp tall to see, each key 48 dp to touch (the pill is drawn 4 dp inside its row). */
+@Composable
+private fun IconPill(content: @Composable () -> Unit) {
+    Row(Modifier.height(48.dp).drawBehind {
+        val inset = 4.dp.toPx()
+        drawRoundRect(T.surface, Offset(0f, inset), Size(size.width, size.height - 2 * inset), CornerRadius(20.dp.toPx()))
+    }, verticalAlignment = Alignment.CenterVertically) { content() }
 }
 
 
@@ -809,7 +820,7 @@ private fun EditorIcon(icon: ImageVector, label: String, size: Dp = 48.dp, enabl
 private fun NudgePill(text: String, description: String, modifier: Modifier, enabled: Boolean = true, main: Boolean = false,
                       shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(12.dp), onClick: () -> Unit) {
     Box(
-        modifier.height(48.dp).clip(shape).background(if (main && enabled) T.primary else T.raised)
+        modifier.heightIn(min = 48.dp).clip(shape).background(if (main && enabled) T.primary else T.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {

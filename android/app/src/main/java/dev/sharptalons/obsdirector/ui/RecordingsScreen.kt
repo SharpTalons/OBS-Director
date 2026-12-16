@@ -258,7 +258,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(Triple("clips", "Clips", clips.size), Triple("obs", "OBS", obs.size)).forEach { (id, label, n) ->
                         val on = tab == id
-                        Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
+                        Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
                             .clickable(role = Role.Tab) { tab = id }.semantics { selected = on; contentDescription = "$label, $n" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                             Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2))
@@ -386,11 +386,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         // frame, under every screen, so it stays while you switch tabs)
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             undo?.let { (text, action) ->
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(T.text)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(T.inverseSurface)
                     .semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text(text, style = Type.body.copy(color = Color.Black, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    Text("Undo", style = Type.body.copy(color = Color(0xFF2E5E9E), fontWeight = FontWeight.Bold),
+                    Text(text, style = Type.body.copy(color = T.inverseOnSurface, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                    Text("Undo", style = Type.body.copy(color = T.inversePrimary, fontWeight = FontWeight.Bold),
                         modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { action(); undo = null }
                             .padding(horizontal = 14.dp).wrapContentHeight())
                 }
@@ -711,7 +711,7 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
                 .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }, contentAlignment = Alignment.CenterStart) {
-                Row(Modifier.height(32.dp).clip(RoundedCornerShape(10.dp)).background(if (clipsOpen) T.secondaryContainer else T.raised).padding(start = 12.dp, end = 8.dp),
+                Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(10.dp)).background(if (clipsOpen) T.secondaryContainer else T.raised).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(clipsText(clipCount), style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (clipsOpen) T.onSecondaryContainer else T.text2))
                     Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.size(18.dp))
@@ -798,7 +798,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
                     val first = i == 0; val last = i == keys.lastIndex
                     val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
                     val working = last && sharing
-                    Column(Modifier.weight(1f).height(76.dp).clip(shape).background(T.secondaryContainer).clickable(enabled = !working, role = Role.Button, onClick = act),
+                    Column(Modifier.weight(1f).heightIn(min = 76.dp).clip(shape).background(T.secondaryContainer).clickable(enabled = !working, role = Role.Button, onClick = act),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                         if (working) CircularProgressIndicator(Modifier.size(22.dp), color = T.onSecondaryContainer, strokeWidth = 2.5.dp)
                         else Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
@@ -817,7 +817,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
 /** A sheet's one main action: a 64 dp primary button with 20 dp corners. */
 @Composable
 private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean = true, working: Boolean = false, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
         .clickable(enabled = enabled && !working, role = Role.Button, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
         if (working) CircularProgressIndicator(Modifier.size(24.dp), color = T.onPrimary, strokeWidth = 2.5.dp)
@@ -884,7 +884,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 keys.forEachIndexed { i, (label, icon, act) ->
                     val first = i == 0; val last = i == keys.lastIndex
                     val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
-                    Row(Modifier.weight(1f).height(56.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
+                    Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(20.dp))
                         Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
@@ -931,7 +931,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
 @Composable
 fun DangerLink(text: String, onClick: () -> Unit) {
     Text(text, style = Type.body.copy(color = Tints.rec.ink, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(14.dp))
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClick = onClick).wrapContentHeight())
 }
 
@@ -962,16 +962,16 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh() })) {
         Text("Add", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
-            modifier = Modifier.height(48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
+            modifier = Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
                 .clickable(enabled = fresh.isNotBlank(), role = Role.Button) { addFresh() }.padding(horizontal = 18.dp).wrapContentHeight())
     }
     // Cancel and Save, a joined pair: Save is the one main action
     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Text("Cancel", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer), textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(28.dp, 8.dp, 8.dp, 28.dp)).background(T.secondaryContainer)
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp, 8.dp, 8.dp, 28.dp)).background(T.secondaryContainer)
                 .clickable(role = Role.Button) { onCancel() }.wrapContentHeight())
         Text("Save", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary), textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(8.dp, 28.dp, 28.dp, 8.dp)).background(T.primary)
+            modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp, 28.dp, 28.dp, 8.dp)).background(T.primary)
                 .clickable(role = Role.Button) {
                     // a tag typed but not added yet is kept too
                     val t = fresh.trim().take(24)

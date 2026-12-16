@@ -468,7 +468,7 @@ class CookieShape(private val lobes: Int = 9, private val depth: Float = 0.07f) 
 @Composable
 fun FilterChipM(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
     Box(Modifier.heightIn(min = 48.dp).toggleableChip(on, onClick), contentAlignment = Alignment.Center) {
-        Row(Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
+        Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
             .border(1.dp, if (on) T.secondaryContainer else T.outlineVariant, RoundedCornerShape(8.dp))
             .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -487,7 +487,7 @@ private fun Modifier.toggleableChip(on: Boolean, onClick: () -> Unit) =
 @Composable
 fun SmallLabel(text: String, tint: Tint? = null) {
     Text(text, style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = tint?.ink ?: T.text2), maxLines = 1,
-        modifier = Modifier.height(24.dp).clip(RoundedCornerShape(8.dp))
+        modifier = Modifier.heightIn(min = 24.dp).clip(RoundedCornerShape(8.dp))
             .then(if (tint != null) Modifier.background(tint.bg) else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)))
             .padding(horizontal = 8.dp).wrapContentHeight())
 }
@@ -519,7 +519,7 @@ fun PillField(value: String, onValue: (String) -> Unit, label: String, modifier:
  */
 @Composable
 fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onStatus: (String) -> Unit = {}) {
-    Row(modifier.fillMaxWidth().height(56.dp).clip(CircleShape).background(T.raised).padding(start = 16.dp, end = 4.dp),
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape).background(T.raised).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Outlined.Search, null, tint = T.text2)
         androidx.compose.foundation.text.BasicTextField(value, onValue, Modifier.weight(1f).semantics { contentDescription = placeholder }, singleLine = true,

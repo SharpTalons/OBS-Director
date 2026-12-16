@@ -58,6 +58,10 @@ object T {
     val text = Color(0xFFE2E2E9)            // onSurface
     val text2 = Color(0xFFC4C6D0)           // onSurfaceVariant
     val muted = Color(0xFFA3A5AE)
+    /** Material's inverse roles, for the snackbar and the Undo bar: a light bar on the dark screen. */
+    val inverseSurface = Color(0xFFE2E2E9)
+    val inverseOnSurface = Color(0xFF2E3036)
+    val inversePrimary = Color(0xFF2E5E9E)
     /** Blue for text, icons and outlines on dark: Material's primary. */
     val accent = primary
     /** The filled blue (buttons, the send button, a switch that's on), with [onBlue] on it. */

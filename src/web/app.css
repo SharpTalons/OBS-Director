@@ -434,7 +434,11 @@ dialog.editor::backdrop { background: var(--ground); }
 .editor-overrow { display: flex; align-items: center; gap: 6px; }
 .editor-overview { position: relative; flex: none; height: 64px; touch-action: none; cursor: pointer; } /* the strip and its ruler are drawn on the canvas */
 .zoom-pill { display: flex; align-items: center; height: 40px; border-radius: 20px; background: var(--surface); }
-.zoom-pill .editor-icon { width: 40px; height: 40px; }
+.zoom-pill .editor-icon { width: 48px; height: 40px; border-radius: 20px; }
+/* 40 to see, 48 to touch: each of these reaches 4px above and below what's drawn (the filter pills 6px) */
+.zoom-pill .editor-icon, .editor-tool, .pill-filter { position: relative; }
+.zoom-pill .editor-icon::before, .editor-tool::before { content: ""; position: absolute; inset: -4px 0; }
+.pill-filter::before { content: ""; position: absolute; inset: -6px 0; }
 .editor-sound { position: relative; flex: 1 1 auto; min-height: 150px; max-height: 210px; border-radius: var(--card-r); background: var(--surface); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
 .editor-sound:focus-visible, .editor-overview:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .editor-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -612,7 +616,7 @@ hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 10
 .search-wrap { display: flex; align-items: center; gap: 8px; background: var(--control); border-radius: 14px; padding: 0 14px; min-height: 48px; color: var(--muted); }
 .search-wrap:focus-within { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .search-wrap .search { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--text); font: inherit; font-size: 16px; min-height: 44px; }
-.pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 12px 8px; }
 .pill-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font: inherit; font-size: 14px; cursor: pointer; }
 .pill-filter.on { background: var(--blue-tint); color: var(--blue-ink); border-color: var(--blue-ink); }
 .pill-filter:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
@@ -799,8 +803,8 @@ html.glass {
 	--rule: rgba(255, 255, 255, .14);
 	--text: #ffffff;
 	--text-2: rgba(236, 241, 255, .80);
-	--muted: rgba(236, 241, 255, .62);
-	--blue: #0a84ff;
+	--muted: rgba(236, 241, 255, .74); /* at .62 it fell to 4:1 on glass over the bright parts of the wallpaper */
+	--blue: #0060df; /* a deeper system blue: white on it is 5.6:1 (on #0a84ff it was 3.6:1) */
 	--on-blue: #ffffff;
 	--blue-ink: #a9c8ff;
 	--blue-tint: rgba(10, 132, 255, .35);
@@ -811,7 +815,7 @@ html.glass {
 	--error-container: rgba(255, 69, 58, .42);
 	--on-error-container: #ffffff;
 	--rec: #ff453a;
-	--rec-ink: #ff8a9c;
+	--rec-ink: #ffb3bf; /* light enough for small text on glass */
 	--rec-tint: rgba(255, 69, 58, .22);
 	--on-rec: #ffffff;
 	--ok: #34c759;
@@ -821,7 +825,7 @@ html.glass {
 	--amber-tint: rgba(255, 214, 10, .20);
 	--waveform: rgba(255, 255, 255, .34);
 	--panel: rgba(255, 255, 255, .16);
-	--chat-out: #0a84ff;
+	--chat-out: #0060df;
 	--chat-out-muted: rgba(255, 255, 255, .75);
 	--chat-in: rgba(255, 255, 255, .14);
 	--card-r: 28px;
@@ -838,7 +842,7 @@ html.glass {
 }
 html.glass body { background: transparent; letter-spacing: -.01em; }
 html.glass .glass-panel,
-html.glass .section, html.glass .list > *, html.glass .rec-card > *, html.glass .rec-body > .clip-row, html.glass .stat-grid,
+html.glass .section, html.glass .list, html.glass .rec-card, html.glass .stat-grid,
 html.glass .search-wrap, html.glass .rec-tabs, html.glass .tabs, html.glass .composer textarea, html.glass .mini-player,
 html.glass .end-card, html.glass .auto-save, html.glass .editor-sound, html.glass .zoom-pill, html.glass dialog:not(.editor),
 html.glass .nav, html.glass .toast, html.glass .undo-snack, html.glass .chat-day span, html.glass .bubble.in {
@@ -854,12 +858,11 @@ html.glass .stat { background: transparent; border-left: 1px solid var(--rule); 
 html.glass .stat:first-child { border-left: 0; }
 html.glass button.stat:hover { background: rgba(255, 255, 255, .06); }
 /* grouped rows: one panel each, joined */
-html.glass .rec-card, html.glass .list { gap: 0; }
-html.glass .rec-card > *, html.glass .list > *, html.glass .rec-body > .clip-row { box-shadow: none; border-radius: 0; border-width: 0 0 1px; border-color: var(--rule); }
-html.glass .rec-card > :first-child, html.glass .list > :first-child { border-radius: 24px 24px 0 0; border-top-width: 1px; border-color: rgba(255, 255, 255, .18) rgba(255, 255, 255, .18) var(--rule); border-left-width: 1px; border-right-width: 1px; }
-html.glass .rec-card > :last-child, html.glass .list > :last-child { border-radius: 0 0 24px 24px; border-bottom-width: 1px; border-left-width: 1px; border-right-width: 1px; }
-html.glass .rec-card > :only-child, html.glass .list > :only-child { border-radius: 24px; border-width: 1px; }
-html.glass .rec-card > *:not(:first-child):not(:last-child), html.glass .list > *:not(:first-child):not(:last-child) { border-left-width: 1px; border-right-width: 1px; }
+/* grouped rows: one glass panel per group, blurred once; its rows are clear, split by a hairline */
+html.glass .rec-card, html.glass .list { gap: 0; border-radius: 24px; overflow: hidden; }
+html.glass :is(.rec-card, .list) > *, html.glass .rec-body > .clip-row { box-shadow: none; border: 0; border-radius: 0; border-bottom: 1px solid var(--rule); }
+html.glass :is(.rec-card, .list) > :not(.playing):not(.inside), html.glass .rec-body > .clip-row:not(.playing):not(.inside) { background-color: transparent; }
+html.glass :is(.rec-card, .list) > :last-child, html.glass .rec-body > .clip-row:last-child { border-bottom: 0; }
 html.glass .rec-body { gap: 0; }
 
 /* large titles, as Apple sets them */

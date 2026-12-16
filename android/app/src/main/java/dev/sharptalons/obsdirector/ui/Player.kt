@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -146,7 +147,7 @@ fun MiniPlayer() {
         val span = (q.toMs - q.fromMs).coerceAtLeast(1)
         val done = (q.posMs - q.fromMs).coerceIn(0, span)
         val pill = RoundedCornerShape(36.dp)
-        Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().height(72.dp).shadow(10.dp, pill, ambientColor = Color.Black, spotColor = Color.Black)
+        Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 72.dp).shadow(10.dp, pill, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(pill).background(T.surfaceHigh)
             .clickable(role = Role.Button, onClickLabel = "Open the player") { full = true }
             .padding(start = 10.dp, end = 8.dp),
@@ -169,7 +170,7 @@ fun MiniPlayer() {
                 .semantics { contentDescription = if (q.paused) "Play" else "Pause" }, contentAlignment = Alignment.Center) {
                 Icon(if (q.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, null, tint = T.onPrimary, modifier = Modifier.size(26.dp))
             }
-            Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
                 .semantics { contentDescription = "Stop" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Close, null, tint = T.text2)
             }
@@ -314,7 +315,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                 val first = i == 0; val last = i == keys.lastIndex
                 val shape = RoundedCornerShape(if (first) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (first) 28.dp else 8.dp)
                 val stop = label == "Stop"
-                Row(Modifier.weight(1f).height(56.dp).clip(shape).background(if (stop) Tints.rec.bg else T.raised).clickable(role = Role.Button, onClick = act),
+                Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(shape).background(if (stop) Tints.rec.bg else T.raised).clickable(role = Role.Button, onClick = act),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     // Share takes a moment to cut the clip: a spinner shows it's on its way
                     if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)

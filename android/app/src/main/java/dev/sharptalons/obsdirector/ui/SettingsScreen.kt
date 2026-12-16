@@ -281,7 +281,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             UpdateRow()
             Column {
                 Text("Back on Monitor", style = Type.body)
-                Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
+                Text("While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left.",
                     style = Type.small.copy(fontSize = 14.sp))
             }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }

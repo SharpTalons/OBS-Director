@@ -100,15 +100,16 @@ internal fun shareAac(context: Context, file: String) {
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share the AAC file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+/**
+ * Cuts the clip as it is now (edits included) and opens the share sheet with it, where **Save to
+ * phone** puts it in Music › OBS Director. Takes a moment: callers run it through [dev.sharptalons.obsdirector.core.Busy].
+ */
 internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     val pieces = Director.clipAudio(r, c, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)
     if (pieces.isEmpty()) { Director.toast("This clip's audio isn't saved on this device."); return }
     val dir = File(context.filesDir, "exports").apply { mkdirs() }
-    val name = c.fullName() ?: "${r.file.substringBeforeLast('.')} clip ${Director.tc(c.startMs).replace(':', '-')}"
-    val out = File(dir, name.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(120) + ".m4a")
+    val out = File(dir, dev.sharptalons.obsdirector.core.Exports.clipFileName(r, c) + ".m4a")
     val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out) }
     if (!ok) { Director.toast("Couldn't cut the clip's audio."); return }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", out)
-    dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share clip audio").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip")
 }

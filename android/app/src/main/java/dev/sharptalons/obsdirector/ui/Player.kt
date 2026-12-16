@@ -108,6 +108,12 @@ internal fun playingOf(all: List<Recording>, key: String): Playing {
     else Playing("Playing", "", null, null, null)
 }
 
+/** Asks for the full player to open as soon as the sound for a key starts (Play clip on a clip's sheet). */
+object PlayerUi {
+    internal val wanted = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    fun openWhenPlaying(key: String) { wanted.value = key }
+}
+
 /**
  * The player above the tabs while a clip or an AAC file plays: a floating pill with a small cookie
  * artwork, what's playing over Material You's wavy progress line, a cookie Play/Pause and Stop.
@@ -121,6 +127,13 @@ fun MiniPlayer() {
     var full by rememberSaveable { mutableStateOf(false) }
     val on = p.playing && p.key.contains(':')
     if (!on && full) LaunchedEffect(Unit) { full = false }
+    // Play clip on a clip's sheet: the full player opens once its sound starts
+    val wanted by PlayerUi.wanted.collectAsState()
+    val loading by ClipPlayer.loading.collectAsState()
+    LaunchedEffect(wanted, loading, on, p.key) {
+        val w = wanted ?: return@LaunchedEffect
+        if (on && p.key == w) { full = true; PlayerUi.wanted.value = null } else if (loading != w) PlayerUi.wanted.value = null
+    }
     // the last thing that played, so the pill can sink away showing it
     var shown by remember { mutableStateOf(p) }
     if (on) shown = p
@@ -212,6 +225,7 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
 private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
     val span = (p.toMs - p.fromMs).coerceAtLeast(1)
     var scrub by remember(p.key) { mutableStateOf<Long?>(null) }
     val at = scrub ?: p.posMs.coerceIn(p.fromMs, p.toMs)
@@ -289,7 +303,9 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (r != null && c != null) {
                     add(Triple("Edit", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
-                    add(Triple("Share", Icons.Outlined.Share) { scope.launch { shareClipAudio(context, r, c) } })
+                    add(Triple("Share", Icons.Outlined.Share) {
+                        dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
+                    })
                     add(Triple("Note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
                 } else if (what.aac != null) add(Triple("Share", Icons.Outlined.Share) { shareAac(context, what.aac) })
                 add(Triple("Stop", Icons.Outlined.Stop) { ClipPlayer.stop(); onDismiss() })
@@ -300,7 +316,10 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                 val stop = label == "Stop"
                 Row(Modifier.weight(1f).height(56.dp).clip(shape).background(if (stop) Tints.rec.bg else T.raised).clickable(role = Role.Button, onClick = act),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Icon(icon, null, tint = if (stop) Tints.rec.ink else T.text, modifier = Modifier.size(20.dp))
+                    // Share takes a moment to cut the clip: a spinner shows it's on its way
+                    if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)
+                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.text, strokeWidth = 2.dp)
+                    else Icon(icon, null, tint = if (stop) Tints.rec.ink else T.text, modifier = Modifier.size(20.dp))
                     Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (stop) Tints.rec.ink else T.text),
                         modifier = Modifier.padding(start = 6.dp), maxLines = 1)
                 }

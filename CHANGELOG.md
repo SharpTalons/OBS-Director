@@ -5,6 +5,24 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-16
+
+### A clearer clip editor
+- **One timeline in one kind of time:** the times under the sound are times of day, like the Start and End times, at round steps that never crowd or get cut off.
+- **The whole recording** shows as a thin line at the top, with the clip and the part you're looking at. Tap or drag it to move around.
+- **Each end has its time on a flag** at its foot, and the playhead shows its time at the top.
+- **Pick Start or End, then nudge it:** −1 s, −0.1, Set here, +0.1, +1 s. Picking an end takes the playhead there.
+- **Play controls sit at the bottom,** where your thumb is. Long clips get a margin either side so you can see what's just outside them.
+
+### Sharing and playing
+- **One clip plays at a time.** Starting a clip while another was still loading could play both; now only the latest plays.
+- **Edit carries on.** Open the editor while a clip plays, and it carries on from the same moment.
+- **Play clip** shows Loading…, then opens the full player.
+- **Export is now part of Share:** the share sheet's first option is **Save to phone** (Music › OBS Director). Both always use the clip as last saved; the editor's Share saves first.
+- **The log** has Save to phone too (Download › OBS Director).
+- **Buttons that take a moment** (Share, the log, a clip's play button) show a spinner, and a second tap does nothing.
+- **Deleting a clip asks first,** from a swipe or its sheet. Undo still follows.
+
 ## [0.16.2] - 2026-12-16
 
 ### More of the app in Material You

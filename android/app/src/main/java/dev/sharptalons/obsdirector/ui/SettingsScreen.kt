@@ -118,6 +118,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     var help by rememberSaveable { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
     // one file with every clip, its note and its sound, to keep somewhere safe or move to another phone
     val backupTo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
@@ -196,7 +197,11 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Troubleshooting", listOf(
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            Row.Action(Icons.Outlined.IosShare, "Share the log", "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") { dev.sharptalons.obsdirector.core.AppLog.share(context) },
+            // the share sheet also offers Save to phone (Download › OBS Director); writing the file takes a moment
+            Row.Action(Icons.Outlined.IosShare, "Share or save the log",
+                if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
+            },
             // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
             Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
                 if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {

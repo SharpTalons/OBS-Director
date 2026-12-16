@@ -54,6 +54,15 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- "Save to phone" in the share sheet: copies the app's own shared file into Music or Download -->
+        <activity
+            android:name=".SaveToPhoneActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:label="Save to phone"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <service
             android:name=".service.BubbleService"
             android:exported="false" />

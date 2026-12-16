@@ -1,37 +1,52 @@
 /* OBS Director in a browser. The same tokens as the Android app (ui/Theme.kt). */
+@font-face { font-family: "Roboto Flex"; src: url(fonts/roboto-flex-regular.ttf) format("truetype"); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Roboto Flex"; src: url(fonts/roboto-flex-medium.ttf) format("truetype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Roboto Flex"; src: url(fonts/roboto-flex-semibold.ttf) format("truetype"); font-weight: 600; font-display: swap; }
+@font-face { font-family: "Roboto Flex"; src: url(fonts/roboto-flex-bold.ttf) format("truetype"); font-weight: 700; font-display: swap; }
 :root {
-	--ground: #121214;
-	--surface: #1c1c20;
-	--surface-2: #1e1e22;
-	--sunken: #151518;
-	--control: #2a2a30;
-	--line-strong: #3a3a40;
-	--rule: #26262b;
-	--text: #ffffff;
-	--text-2: #c9cbd0;
-	--muted: #a6a8ae;
-	--blue: #2b66b0;
-	--blue-ink: #7fb0ec;
-	--blue-tint: #172a40;
-	--rec: #ff5c76;
-	--rec-ink: #ff8a9c;
-	--rec-tint: #3a1b22;
-	--on-rec: #1a0b0e;
-	--ok: #4cc38a;
+	/* Material You, dark, from the seed blue: the same values as the app's T and Tints (ui/Theme.kt) */
+	--ground: #111318;          /* surface */
+	--surface: #1d2024;         /* surfaceContainer: cards */
+	--surface-2: #282a2f;       /* surfaceContainerHigh */
+	--sunken: #191c20;          /* surfaceContainerLow */
+	--control: #33353a;         /* surfaceContainerHighest: fills, tracks */
+	--line-strong: #44474e;     /* outlineVariant: strong lines, a switch that's off */
+	--outline: #8e9099;
+	--rule: #2b2e33;
+	--text: #e2e2e9;
+	--text-2: #c4c6d0;
+	--muted: #a3a5ae;
+	--blue: #a6c8ff;            /* primary: filled buttons, a switch that's on */
+	--on-blue: #00315f;
+	--blue-ink: #a6c8ff;        /* primary as text and icons */
+	--blue-tint: #004787;       /* primaryContainer */
+	--on-blue-tint: #d5e3ff;
+	--secondary-tint: #3c4758;  /* secondaryContainer */
+	--on-secondary-tint: #d8e3f8;
+	--tertiary: #dbbce1;
+	--error-container: #93000a;
+	--on-error-container: #ffdad6;
+	--rec: #ffb4ab;             /* error */
+	--rec-ink: #ffb4ab;
+	--rec-tint: #4a1a1c;
+	--on-rec: #690005;
+	--ok: #6dd69c;
 	/* dark text on a green, amber or red badge */
 	--on-badge: #0b1a12;
-	--ok-ink: #6edda8;
-	--ok-tint: #183327;
+	--ok-ink: #8fe3b4;
+	--ok-tint: #173628;
 	--amber-ink: #f2c46b;
-	--amber-tint: #33291a;
-	--orange-ink: #f7a35c;
-	--orange-tint: #3a2614;
-	--teal-ink: #5fd4e8;
-	--teal-tint: #14303a;
-	--neutral-ink: #c9cbd0;
-	--neutral-tint: #2a2a30;
-	--purple-ink: #b9a2ff;
-	--purple-tint: #2a2340;
+	--amber-tint: #3a2f17;
+	--orange-ink: #ffb77c;
+	--orange-tint: #412a16;
+	--teal-ink: #9dd9ea;
+	--teal-tint: #13363f;
+	--neutral-ink: #d8e3f8;
+	--neutral-tint: #3c4758;
+	--purple-ink: #f8d8fe;
+	--purple-tint: #573e5f;
+	--waveform: #5c5f66;
+	--panel: rgba(60, 71, 88, .55); /* the kept part, behind its bars in the editor */
 	--meter-green: #4cff4c;
 	--meter-yellow: #ffff4c;
 	--meter-red: #ff4c4c;
@@ -50,11 +65,14 @@
 	--stage-exit-ink: #8dbbf0;
 	--stage-hint: #8e9096;
 	--video: #0b0b0d;
-	--chart-empty: #2e3a33;
-	--rec-hold: rgba(255, 92, 118, .28);
-	--chat-out: #005c4b;
-	--chat-out-muted: #a5d6c9;
-	--chat-in: #2a2a30;
+	--chart-empty: #2a3340;
+	--rec-hold: rgba(255, 180, 171, .28);
+	--chat-out: #004787;
+	--chat-out-muted: #b4cbee;
+	--chat-in: #282a2f;
+	/* shapes: Material You's large cards and pill buttons */
+	--card-r: 28px;
+	--font: "Roboto Flex", Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
 	color-scheme: dark;
 }
 
@@ -63,7 +81,7 @@ html, body { margin: 0; height: 100%; }
 body {
 	background: var(--ground);
 	color: var(--text);
-	font-family: Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
+	font-family: var(--font);
 	font-size: 16px;
 	line-height: 1.45;
 	font-variant-numeric: tabular-nums;
@@ -386,53 +404,62 @@ dialog.sheet { padding: 0; }
 .sheet-body .card-title { margin: 0 0 3px; font-size: 18px; font-weight: 500; }
 .btn.big { min-height: 52px; font-size: 16px; }
 .sheet-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.sheet-tile:disabled { opacity: 1; color: var(--muted); }
 .sheet-tile { height: 76px; border: 0; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font: inherit; font-size: 14px; font-weight: 500; }
 .sheet-tile { background: var(--control); color: var(--text); }
 .sheet-tile:hover { background: var(--line-strong); }
-/* the clip editor: a page of its own, so the sound gets the room */
+/* the clip editor: a page of its own, so the sound gets the room; laid out as the app's */
 dialog.editor { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border-radius: 0; background: var(--ground); }
 dialog.editor::backdrop { background: var(--ground); }
 .editor-col { height: 100%; max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; }
-.editor-top { display: flex; align-items: center; gap: 4px; padding: 4px 12px 4px 4px; border-bottom: 1px solid var(--rule); }
+.editor-top { display: flex; align-items: center; gap: 8px; padding: 8px 12px 4px 4px; }
 .editor-top .card-title { margin: 0; font-size: 18px; font-weight: 500; }
-.editor-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
+.editor-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 13px; }
 .editor-top .grow { min-width: 0; padding-left: 4px; }
-.editor-save { min-width: 96px; min-height: 44px; }
+.editor-save { min-width: 88px; min-height: 48px; }
+.editor-share { width: 48px; height: 48px; flex: none; border-radius: 24px; border: 0; background: var(--secondary-tint); color: var(--on-secondary-tint); display: inline-flex; align-items: center; justify-content: center; }
 .editor-icon { width: 48px; height: 48px; flex: none; border-radius: 24px; border: 0; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
-.editor-icon:hover:not(:disabled) { background: var(--control); }
+.editor-icon:hover:not(:disabled) { background: var(--surface-2); }
 .editor-icon:disabled { color: var(--muted); }
-.editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; overflow-y: auto; }
-.editor-length { display: flex; align-items: center; gap: 8px; }
-.editor-length .small { color: var(--muted); font-size: 12px; }
-.editor-lenline { display: flex; align-items: flex-end; gap: 8px; }
-.editor-len { font-size: 28px; font-weight: 500; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.editor-was { padding-bottom: 4px; }
-.zoom-pill { display: flex; align-items: center; border-radius: 24px; background: var(--control); }
-.zoom-pill .editor-icon:hover:not(:disabled) { background: var(--line-strong); }
-.zoom-span { min-width: 36px; text-align: center; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
-.editor-sound { position: relative; flex: 1; min-height: 160px; border-radius: 14px; background: var(--sunken); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
-.editor-sound:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+.editor-body { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; padding: 8px 16px; overflow-y: auto; }
+.editor-length { display: flex; align-items: center; gap: 8px; padding: 0 4px; }
+.editor-lenline { display: flex; align-items: flex-end; gap: 10px; }
+.editor-len { font-size: 44px; font-weight: 400; letter-spacing: -.5px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.editor-was { font-size: 14px; color: var(--text-2); padding-bottom: 8px; }
+.editor-range { font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: pre; }
+.editor-reset { height: 40px; padding: 0 14px; border: 0; border-radius: 20px; background: var(--secondary-tint); color: var(--on-secondary-tint); display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 14px; font-weight: 600; }
+.editor-overrow { display: flex; align-items: center; gap: 6px; }
+.editor-overview { position: relative; flex: 1; height: 40px; border-radius: 14px; background: var(--surface); touch-action: none; cursor: pointer; overflow: hidden; }
+.zoom-pill { display: flex; align-items: center; height: 40px; border-radius: 20px; background: var(--surface); }
+.zoom-pill .editor-icon { width: 40px; height: 40px; }
+.editor-sound { position: relative; flex: 1 1 auto; min-height: 180px; max-height: 300px; border-radius: var(--card-r); background: var(--surface); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.editor-sound:focus-visible, .editor-overview:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .editor-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.editor-transport { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.editor-headtime { font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; white-space: pre; }
-.editor-buttons { width: 100%; display: flex; align-items: center; justify-content: space-evenly; }
-.editor-play { width: 64px; height: 64px; border-radius: 32px; border: 0; background: var(--blue-ink); color: var(--ground); display: inline-flex; align-items: center; justify-content: center; }
-/* each end with its own controls; the end touched last on the raised fill, like its white handle */
-.end-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.end-card { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 16px; background: var(--surface); }
-.end-card.active { background: var(--control); }
-.end-head { display: flex; align-items: flex-end; padding: 0 4px; }
-.end-head .small { flex: 1; color: var(--muted); font-size: 12px; }
-.end-time { font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
-.end-pills { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-.nudge { height: 48px; border: 0; border-radius: 12px; background: var(--sunken); color: var(--text); font: inherit; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.nudge:hover:not(:disabled) { background: var(--line-strong); }
+/* one end at a time: a two-way switch, then the nudges in one joined row */
+.end-card { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: var(--card-r); background: var(--surface); }
+.end-switch { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--sunken); }
+.end-tab { flex: 1; height: 48px; padding: 0 14px; border: 0; border-radius: 24px; background: transparent; color: var(--text); display: flex; align-items: center; font: inherit; }
+.end-tab .end-label { flex: 1; text-align: left; font-size: 14px; font-weight: 600; color: var(--text-2); }
+.end-tab .end-time { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.end-tab.on { background: var(--blue-tint); color: var(--on-blue-tint); }
+.end-tab.on .end-label { color: var(--on-blue-tint); }
+.end-pills { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr; gap: 2px; }
+.nudge { height: 48px; border: 0; border-radius: 6px; background: var(--control); color: var(--text); font: inherit; font-size: 13px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nudge.first { border-radius: 24px 6px 6px 24px; }
+.nudge.last { border-radius: 6px 24px 24px 6px; }
+.nudge.main { background: var(--blue); color: var(--on-blue); font-weight: 700; }
+.nudge:hover:not(:disabled) { filter: brightness(1.15); }
 .nudge:disabled { color: var(--muted); }
-.editor-bar { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--rule); padding-bottom: max(6px, env(safe-area-inset-bottom)); }
-.bar-action { flex: 1; height: 56px; border: 0; border-radius: 12px; background: transparent; color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font: inherit; }
-.bar-action span { font-size: 12px; color: var(--text-2); }
-.bar-action:hover:not(:disabled) { background: var(--surface); }
-.bar-action:disabled, .bar-action:disabled span { color: var(--muted); }
+.nudge.main:disabled { background: var(--control); color: var(--muted); }
+/* play controls at the bottom, where the thumb is */
+.editor-transport { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 16px max(16px, env(safe-area-inset-bottom)); }
+.transport-icon { width: 52px; height: 52px; flex: none; border-radius: 26px; border: 0; background: var(--secondary-tint); color: var(--on-secondary-tint); display: inline-flex; align-items: center; justify-content: center; }
+.editor-play { width: 96px; height: 64px; border-radius: 24px; border: 0; background: var(--blue); color: var(--on-blue); display: inline-flex; align-items: center; justify-content: center; }
+.btn.text { background: transparent; color: var(--blue-ink); padding: 0 14px; }
+.btn.text.danger-text { color: var(--rec-ink); }
+.spinner { width: 22px; height: 22px; border-radius: 50%; border: 2.5px solid currentColor; border-right-color: transparent; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 dialog.confirm p { color: var(--text-2); margin: 8px 0 18px; }
 .row.end { justify-content: flex-end; }
 .export-list { background: var(--sunken); border-radius: 14px; overflow: hidden; }
@@ -580,3 +607,326 @@ hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 10
 .small.muted { color: var(--muted); }
 .obs-lock { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
 h2[tabindex="-1"]:focus { outline: none; }
+
+/* ================================================================ Material You (0.17)
+   The app's look: pill buttons, 28 px cards, Material 3 navigation, switches with a check, the
+   recording card that turns red, and the stats in one strip. Later rules here win over the ones above. */
+::selection { background: var(--blue-tint); color: var(--on-blue-tint); }
+.head { border-bottom: 0; padding: 14px 16px 6px; }
+.round { background: transparent; }
+.round:hover { background: var(--surface-2); }
+.title { font-size: 36px; font-weight: 400; line-height: 1.15; letter-spacing: -.2px; }
+.page-title { margin: 4px 4px 0; }
+.section, .list, .rec-card, .connect { border-radius: var(--card-r); }
+.section { padding: 20px; }
+.btn { border-radius: 999px; min-height: 48px; padding: 0 22px; font-weight: 500; }
+.btn.primary { background: var(--blue); color: var(--on-blue); }
+.btn.outline { border-color: var(--outline); color: var(--blue-ink); }
+.btn.tonal { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.line-action { border-radius: 999px; color: var(--blue-ink); }
+.toast { background: var(--text); color: #2e3036; border-radius: 8px; padding: 14px 16px; font-weight: 400; box-shadow: 0 4px 12px rgba(0, 0, 0, .4); }
+dialog { background: var(--surface-2); border-radius: var(--card-r); padding: 24px; }
+dialog.sheet { background: var(--sunken); }
+@media (max-width: 760px) { dialog.sheet { border-radius: var(--card-r) var(--card-r) 0 0; } }
+dialog.sheet .sheet-body::before { content: ""; align-self: center; width: 32px; height: 4px; border-radius: 2px; background: var(--outline); opacity: .6; margin: -8px 0 4px; }
+
+/* navigation: a bar at the bottom on a phone, a rail on a computer; the current page on a pill */
+.nav { gap: 6px; border-right: 0; background: var(--ground); }
+.nav button { border-radius: 999px; color: var(--text-2); }
+.nav button[aria-current="page"] { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.nav button[aria-current="page"] .nav-icon { color: var(--on-secondary-tint); }
+.nav .count { background: var(--rec); color: var(--on-rec); }
+@media (max-width: 760px) {
+	.nav { background: var(--surface); border-top: 0; padding: 12px 8px max(16px, env(safe-area-inset-bottom)); gap: 0; }
+	.nav button { min-height: 56px; gap: 4px; padding: 0; background: transparent !important; font-size: 12px; font-weight: 500; }
+	.nav .nav-icon { width: 64px; height: 32px; border-radius: 16px; align-items: center; justify-content: center; color: var(--text-2); }
+	.nav button[aria-current="page"] { color: var(--text); font-weight: 700; }
+	.nav button[aria-current="page"] .nav-icon { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+	.nav .count, .nav .badge { top: 2px; left: calc(50% + 8px); }
+}
+
+/* a switch, as Material 3 draws it: outlined and small when off, blue with a check when on */
+.switch { width: 52px; height: 32px; border-radius: 16px; padding: 0; background: var(--control); box-shadow: inset 0 0 0 2px var(--outline); align-items: center; }
+.switch::after { width: 16px; height: 16px; margin-left: 8px; background: var(--outline); transition: transform .15s, width .15s, height .15s, margin .15s; }
+.switch[aria-checked="true"] { background: var(--blue); box-shadow: none; }
+.switch[aria-checked="true"]::after { width: 24px; height: 24px; margin-left: 4px; transform: translateX(20px); background: var(--on-blue) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12.5l4 4 8-9' fill='none' stroke='%23a6c8ff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 16px no-repeat; }
+
+/* a slider, as Material 3 draws it: a thick track, filled up to a thin upright handle */
+input[type=range] { --pct: 50%; height: 44px; margin: -6px 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 16px; border-radius: 8px; background: linear-gradient(to right, var(--blue) 0 var(--pct), var(--secondary-tint) var(--pct) 100%); }
+input[type=range]::-moz-range-track { height: 16px; border-radius: 8px; background: var(--secondary-tint); }
+input[type=range]::-moz-range-progress { height: 16px; border-radius: 8px; background: var(--blue); }
+input[type=range]::-webkit-slider-thumb { width: 4px; height: 40px; margin-top: -12px; border-radius: 2px; background: var(--blue); box-shadow: 0 0 0 4px var(--surface); }
+input[type=range]::-moz-range-thumb { width: 4px; height: 40px; border-radius: 2px; background: var(--blue); }
+input[type=range].boost::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--amber-ink) 0 var(--pct), var(--amber-tint) var(--pct) 100%); }
+input[type=range].boost::-webkit-slider-thumb { background: var(--amber-ink); }
+
+/* text fields: filled, round */
+input[type=text], textarea, select.choice { background: var(--surface-2); border: 0; border-radius: 16px; }
+input[type=text]:focus-visible, textarea:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 0; }
+
+/* the OBS recording: red while OBS records, as the app's card is */
+.section.obs-row { padding: 18px; border-radius: var(--card-r); }
+.obs-top { flex-wrap: wrap; }
+.obs-time { font-size: 40px; font-weight: 400; letter-spacing: -.5px; line-height: 1.1; flex-basis: 100%; order: 2; margin-top: 4px; }
+.pill { border-radius: 12px; padding: 3px 8px; font-size: 12px; letter-spacing: .6px; }
+.section.obs-row.recording { background: var(--error-container); color: var(--on-error-container); }
+.obs-row.recording .obs-file, .obs-row.recording .obs-hint, .obs-row.recording .obs-time { color: var(--on-error-container); }
+.obs-row.recording .obs-btn.hold.big { background: rgba(255, 218, 214, .2); color: var(--on-error-container); }
+.obs-btn.hold.big { background: var(--rec-tint); color: var(--rec-ink); }
+.obs-btn.start { background: var(--rec-tint); color: var(--rec); }
+
+/* the stream, dropped frames and disk in one strip, as the app shows them */
+.stat-grid { gap: 2px; border-radius: 20px; background: var(--ground); }
+.stat { background: var(--surface); padding: 12px 14px; }
+button.stat { border: 0; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+button.stat:hover { background: var(--surface-2); }
+.stat .value { font-size: 18px; }
+.stat-strip { --n: 3; grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
+.stat-strip .stat:last-child:nth-child(odd) { grid-column: auto; }
+
+/* the Clip button and the latest clips */
+.clip { border-radius: var(--card-r); border: 0; background: var(--rec-tint); color: var(--rec-ink); }
+.clip .hint { color: var(--on-error-container); opacity: .8; }
+.clip.running { background: var(--error-container); color: var(--on-error-container); }
+.clip.running .hint { color: var(--on-error-container); }
+.clip-play { background: var(--blue-tint); color: var(--on-blue-tint); }
+.clip-row.playing .clip-play, .clip-play.on { background: var(--blue); color: var(--on-blue); }
+
+/* Recordings: the two lists on a segmented pill, search in a pill, filter chips, clips as cards */
+.rec-tabs { background: var(--surface); border-radius: 999px; padding: 4px; }
+.rec-tabs button { border-radius: 999px; min-height: 48px; }
+.rec-tabs button.on { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.tab-count { background: var(--control); color: var(--text-2); }
+.rec-tabs button.on .tab-count { background: rgba(0, 0, 0, .25); color: var(--on-secondary-tint); }
+.search-wrap { border-radius: 999px; background: var(--surface-2); min-height: 56px; padding: 0 20px; }
+.pill-filter { border-radius: 8px; min-height: 36px; border-color: var(--line-strong); color: var(--text-2); }
+.pill-filter.on { background: var(--secondary-tint); color: var(--on-secondary-tint); border-color: transparent; }
+.group-label { color: var(--blue-ink); font-size: 16px; font-weight: 500; }
+.rec-card { background: transparent; display: flex; flex-direction: column; gap: 2px; }
+.rec-card .rec-head, .rec-card .clip-row, .rec-card .rec-pc { background: var(--surface); }
+.rec-card > :first-child { border-radius: 24px 24px 6px 6px; }
+.rec-card > :last-child { border-radius: 6px 6px 24px 24px; }
+.rec-card > :only-child { border-radius: 24px; }
+.rec-body { border-top: 0; display: flex; flex-direction: column; gap: 2px; }
+.rec-body > .clip-row { border-radius: 6px; }
+.clip-row + .clip-row { border-top: 0; }
+.clip-row.playing { background: var(--blue-tint); }
+.list { display: flex; flex-direction: column; gap: 2px; background: transparent; }
+.list > * { background: var(--surface); border-radius: 6px; border-top: 0 !important; }
+.list > :first-child { border-radius: 24px 24px 6px 6px; }
+.list > :last-child { border-radius: 6px 6px 24px 24px; }
+.list > :only-child { border-radius: 24px; }
+.setting { border-top: 0; }
+
+/* the desk: a pill to write in, a round send */
+.composer { background: transparent; padding: 10px 16px 12px; gap: 10px; align-items: center; }
+.composer textarea { border-radius: 28px; background: var(--surface-2); min-height: 56px; padding: 16px 22px; }
+.composer .send { width: 56px; height: 56px; border-radius: 28px; background: var(--blue); color: var(--on-blue); }
+.composer .send:disabled { background: var(--surface-2); color: var(--muted); }
+.bubble { border-radius: 20px; padding: 8px 14px 6px; }
+.bubble.out { color: var(--on-blue-tint); }
+.chat-day span { border-radius: 999px; background: var(--surface-2); }
+
+/* the small player floats as a pill; the full player's buttons are Material's */
+.mini-player { background: var(--surface-2); border-radius: var(--card-r); }
+.mini-play { background: var(--blue); color: var(--on-blue); }
+.mini-fill { background: var(--blue); }
+.player-play { width: 96px; height: 72px; border-radius: 28px; background: var(--blue); color: var(--on-blue); }
+.player-round { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.player-pill { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.player-pill.stop { background: var(--rec-tint); color: var(--rec-ink); }
+.seek-wave { border-radius: 20px; }
+.sheet-tile { border-radius: 20px; background: var(--surface-2); }
+.undo-snack { border-radius: 8px; color: #2e3036; }
+.undo-snack button { color: #2e5e9e; }
+.tabs { border-radius: 999px; padding: 4px; }
+.tabs button { border-radius: 999px; }
+.tabs button[aria-selected="true"] { background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.chip { border-radius: 8px; }
+.format { border-radius: 20px; }
+.format[aria-checked="true"] { border-color: var(--blue); }
+.how-n, .step-n { border-radius: 50%; }
+.clip-row { gap: 14px; padding: 12px 10px 12px 14px; }
+.clip-row .clip-open { gap: 2px; }
+.clip-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.clip-title b { font-size: 17px; font-weight: 600; }
+.clip-at { font-size: 13px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.clip-len { margin-left: auto; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.clip-note-line { font-size: 15px; color: var(--text); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.row-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.row-tag { font-size: 12px; font-weight: 500; padding: 3px 8px; border-radius: 8px; border: 1px solid var(--line-strong); color: var(--text-2); }
+.page-head { display: flex; margin: -6px 0 -8px -8px; }
+.stat-chev { color: var(--muted); }
+.chat-head { border-bottom: 0; }
+
+/* ================================================================ Liquid Glass (0.17)
+   On an iPhone, iPad or Mac (or chosen under Settings, Look): translucent, blurred panels over soft
+   colour, Apple's type, white and blue controls, green switches. The layout and the words are the
+   same as everywhere else; only the look changes. */
+html.glass {
+	--ground: #0a0e1c;
+	--surface: rgba(255, 255, 255, .10);
+	--surface-2: rgba(255, 255, 255, .16);
+	--sunken: rgba(0, 0, 0, .22);
+	--control: rgba(255, 255, 255, .14);
+	--line-strong: rgba(255, 255, 255, .22);
+	--outline: rgba(255, 255, 255, .45);
+	--rule: rgba(255, 255, 255, .14);
+	--text: #ffffff;
+	--text-2: rgba(236, 241, 255, .80);
+	--muted: rgba(236, 241, 255, .62);
+	--blue: #0a84ff;
+	--on-blue: #ffffff;
+	--blue-ink: #a9c8ff;
+	--blue-tint: rgba(10, 132, 255, .35);
+	--on-blue-tint: #ffffff;
+	--secondary-tint: rgba(255, 255, 255, .18);
+	--on-secondary-tint: #ffffff;
+	--tertiary: #ffffff;
+	--error-container: rgba(255, 69, 58, .42);
+	--on-error-container: #ffffff;
+	--rec: #ff453a;
+	--rec-ink: #ff8a9c;
+	--rec-tint: rgba(255, 69, 58, .22);
+	--on-rec: #ffffff;
+	--ok: #34c759;
+	--ok-ink: #7ee2a0;
+	--ok-tint: rgba(52, 199, 89, .22);
+	--amber-ink: #ffd60a;
+	--amber-tint: rgba(255, 214, 10, .20);
+	--waveform: rgba(255, 255, 255, .34);
+	--panel: rgba(255, 255, 255, .16);
+	--chat-out: #0a84ff;
+	--chat-out-muted: rgba(255, 255, 255, .75);
+	--chat-in: rgba(255, 255, 255, .14);
+	--card-r: 28px;
+	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+	--glass-edge: inset 0 1px 0 rgba(255, 255, 255, .32), 0 10px 30px rgba(0, 0, 0, .28);
+	/* soft colour behind the glass, standing still while the page scrolls */
+	background:
+		radial-gradient(circle at 8% 4%, rgba(62, 111, 242, .55), transparent 38%),
+		radial-gradient(circle at 96% 42%, rgba(255, 79, 134, .45), transparent 36%),
+		radial-gradient(circle at 2% 82%, rgba(31, 184, 168, .45), transparent 36%),
+		radial-gradient(circle at 92% 98%, rgba(138, 92, 255, .50), transparent 36%),
+		#0a0e1c;
+	background-attachment: fixed;
+}
+html.glass body { background: transparent; letter-spacing: -.01em; }
+html.glass .glass-panel,
+html.glass .section, html.glass .list > *, html.glass .rec-card > *, html.glass .rec-body > .clip-row, html.glass .stat-grid,
+html.glass .search-wrap, html.glass .rec-tabs, html.glass .tabs, html.glass .composer textarea, html.glass .mini-player,
+html.glass .end-card, html.glass .editor-sound, html.glass .editor-overview, html.glass .zoom-pill, html.glass dialog:not(.editor),
+html.glass .nav, html.glass .toast, html.glass .undo-snack, html.glass .chat-day span, html.glass .bubble.in {
+	background-color: var(--surface);
+	-webkit-backdrop-filter: blur(22px) saturate(180%);
+	backdrop-filter: blur(22px) saturate(180%);
+	border: 1px solid rgba(255, 255, 255, .18);
+	box-shadow: var(--glass-edge);
+}
+/* the strip of figures is one panel, its cells clear */
+html.glass .stat-grid { background-color: var(--surface); gap: 0; }
+html.glass .stat { background: transparent; border-left: 1px solid var(--rule); }
+html.glass .stat:first-child { border-left: 0; }
+html.glass button.stat:hover { background: rgba(255, 255, 255, .06); }
+/* grouped rows: one panel each, joined */
+html.glass .rec-card, html.glass .list { gap: 0; }
+html.glass .rec-card > *, html.glass .list > *, html.glass .rec-body > .clip-row { box-shadow: none; border-radius: 0; border-width: 0 0 1px; border-color: var(--rule); }
+html.glass .rec-card > :first-child, html.glass .list > :first-child { border-radius: 24px 24px 0 0; border-top-width: 1px; border-color: rgba(255, 255, 255, .18) rgba(255, 255, 255, .18) var(--rule); border-left-width: 1px; border-right-width: 1px; }
+html.glass .rec-card > :last-child, html.glass .list > :last-child { border-radius: 0 0 24px 24px; border-bottom-width: 1px; border-left-width: 1px; border-right-width: 1px; }
+html.glass .rec-card > :only-child, html.glass .list > :only-child { border-radius: 24px; border-width: 1px; }
+html.glass .rec-card > *:not(:first-child):not(:last-child), html.glass .list > *:not(:first-child):not(:last-child) { border-left-width: 1px; border-right-width: 1px; }
+html.glass .rec-body { gap: 0; }
+
+/* large titles, as Apple sets them */
+html.glass .title { font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
+html.glass .group-label { color: var(--muted); text-transform: uppercase; font-size: 13px; font-weight: 600; letter-spacing: .06em; }
+
+/* the recording: red glass while OBS records */
+html.glass .section.obs-row.recording { background-color: var(--error-container); border-color: rgba(255, 138, 156, .45); }
+html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 255, 255, .22); }
+html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: #fff; }
+
+/* the navigation floats as a capsule */
+html.glass .nav { border-radius: 32px; }
+html.glass .nav button[aria-current="page"] { background: rgba(255, 255, 255, .18); color: #fff; }
+@media (max-width: 760px) {
+	html.glass .nav { margin: 0 12px max(12px, env(safe-area-inset-bottom)); padding: 6px; }
+	html.glass .nav .nav-icon { width: auto; height: 28px; background: transparent !important; }
+	html.glass .nav button { border-radius: 26px; }
+	html.glass .nav button[aria-current="page"] { background: rgba(255, 255, 255, .18) !important; }
+}
+@media (min-width: 761px) { html.glass .nav { margin: 12px; } }
+
+/* buttons: blue and white pills; round glass buttons */
+html.glass .btn.primary { background: var(--blue); color: #fff; }
+html.glass .btn.outline { border-color: rgba(255, 255, 255, .3); color: #fff; }
+html.glass .btn.danger { border-color: rgba(255, 69, 58, .5); }
+html.glass .round, html.glass .editor-icon { color: #fff; }
+html.glass .clip-play { background: rgba(255, 255, 255, .16); color: #fff; border: 1px solid rgba(255, 255, 255, .2); }
+html.glass .clip-row.playing .clip-play { background: #fff; color: #0a0e1c; }
+html.glass .clip-row.playing { background: rgba(10, 132, 255, .22); }
+html.glass .row-tag { border: 0; background: rgba(255, 255, 255, .16); color: #fff; }
+html.glass .pill-filter { border: 1px solid rgba(255, 255, 255, .2); border-radius: 999px; background: rgba(255, 255, 255, .08); color: #fff; }
+html.glass .pill-filter.on { background: var(--blue); border-color: transparent; }
+html.glass .rec-tabs button.on, html.glass .tabs button[aria-selected="true"] { background: rgba(255, 255, 255, .22); color: #fff; }
+html.glass .clip { background: rgba(255, 69, 58, .22); color: #fff; border: 1px solid rgba(255, 138, 156, .4); }
+html.glass .clip.running { background: rgba(255, 69, 58, .55); }
+
+/* a switch, as Apple draws it: green when on, a white knob */
+html.glass .switch { width: 51px; height: 31px; border-radius: 16px; background: rgba(120, 120, 128, .36); box-shadow: none; }
+html.glass .switch::after { width: 27px; height: 27px; margin-left: 2px; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .3); }
+html.glass .switch[aria-checked="true"] { background: var(--ok); }
+html.glass .switch[aria-checked="true"]::after { width: 27px; height: 27px; margin-left: 2px; transform: translateX(20px); background: #fff; }
+
+/* a slider, as Apple draws it: a thin track, a round white knob */
+html.glass input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, #fff 0 var(--pct), rgba(255, 255, 255, .22) var(--pct) 100%); }
+html.glass input[type=range]::-webkit-slider-thumb { width: 28px; height: 28px; margin-top: -11px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
+html.glass input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .22); }
+html.glass input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: #fff; }
+html.glass input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: #fff; }
+html.glass input[type=range].boost::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--amber-ink) 0 var(--pct), rgba(255, 255, 255, .22) var(--pct) 100%); }
+
+/* fields */
+html.glass input[type=text], html.glass textarea, html.glass select.choice { background: rgba(255, 255, 255, .12); color: #fff; }
+
+/* the desk */
+html.glass .bubble.out { background: var(--blue); color: #fff; }
+html.glass .composer .send { background: var(--blue); color: #fff; }
+html.glass .composer .send:disabled { background: rgba(255, 255, 255, .14); color: var(--muted); }
+html.glass .composer, html.glass .chat-main { background: transparent; }
+
+/* players and sheets */
+html.glass .player-play, html.glass .editor-play { background: #fff; color: #0a0e1c; }
+html.glass .player-play { width: 88px; height: 88px; border-radius: 44px; }
+html.glass .mini-play { background: #fff; color: #0a0e1c; }
+html.glass .player-round, html.glass .transport-icon, html.glass .editor-share, html.glass .player-pill, html.glass .sheet-tile, html.glass .editor-reset {
+	background: rgba(255, 255, 255, .14); color: #fff; border: 1px solid rgba(255, 255, 255, .2);
+	-webkit-backdrop-filter: blur(18px) saturate(180%); backdrop-filter: blur(18px) saturate(180%);
+}
+html.glass .player-pill.stop { background: rgba(255, 69, 58, .3); }
+html.glass dialog::backdrop { background: rgba(5, 8, 18, .45); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+html.glass dialog.sheet { background-color: rgba(30, 34, 52, .55); }
+html.glass dialog.editor { background: transparent; }
+html.glass dialog.editor::backdrop { background:
+	radial-gradient(circle at 10% 6%, rgba(255, 79, 134, .45), transparent 40%),
+	radial-gradient(circle at 95% 60%, rgba(62, 111, 242, .5), transparent 40%),
+	radial-gradient(circle at 20% 100%, rgba(31, 184, 168, .4), transparent 40%), #0a0e1c; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.glass .end-switch { background: rgba(0, 0, 0, .22); }
+html.glass .end-tab.on { background: #fff; color: #0a0e1c; }
+html.glass .end-tab.on .end-label { color: #0a0e1c; }
+html.glass .nudge { background: rgba(255, 255, 255, .14); }
+html.glass .nudge.main { background: #fff; color: #0a0e1c; }
+html.glass .toast { background-color: rgba(30, 34, 52, .72); color: #fff; border-radius: 18px; }
+html.glass .undo-snack { background-color: rgba(30, 34, 52, .72); color: #fff; border-radius: 18px; }
+html.glass .undo-snack button { color: var(--blue-ink); }
+html.glass .format-badge, html.glass .tab-count { background: rgba(255, 255, 255, .16); color: #fff; }
+html.glass .video.off { background: rgba(0, 0, 0, .25); }
+/* where the browser can't blur, the panels are a little more solid */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+	html.glass { --surface: rgba(40, 46, 70, .88); --surface-2: rgba(52, 58, 84, .92); }
+}
+/* less motion and less see-through, where asked for */
+@media (prefers-reduced-transparency: reduce) {
+	html.glass { --surface: #232842; --surface-2: #2c3250; }
+}

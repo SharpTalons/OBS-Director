@@ -12,6 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
  * The browser version of OBS Director, served by the plugin on TCP 4470 (see docs/PROTOCOL.md).
  *
  *   GET /, /app.js, /app.css, /icon.svg   the page, from the plugin's own resources
+ *   GET /fonts/roboto-flex-*.ttf         the app's typeface
  *   GET /ws (Upgrade: websocket)          the control channel: the same JSON messages as
  *                                         TCP 4466, one per text frame; the mix ("ODA1")
  *                                         and the live output ("ODV1") as binary frames
@@ -60,6 +61,11 @@ const WebFile kFiles[] = {
 	{"/icon.svg", ":/web/icon.svg", "image/svg+xml"},
 	{"/apple-touch-icon.png", ":/web/apple-touch-icon.png", "image/png"},
 	{"/tap.wav", ":/web/tap.wav", "audio/wav"},
+	/* Roboto Flex, the app's typeface (SIL OFL 1.1), so the browser version looks the same everywhere */
+	{"/fonts/roboto-flex-regular.ttf", ":/web/fonts/roboto-flex-regular.ttf", "font/ttf"},
+	{"/fonts/roboto-flex-medium.ttf", ":/web/fonts/roboto-flex-medium.ttf", "font/ttf"},
+	{"/fonts/roboto-flex-semibold.ttf", ":/web/fonts/roboto-flex-semibold.ttf", "font/ttf"},
+	{"/fonts/roboto-flex-bold.ttf", ":/web/fonts/roboto-flex-bold.ttf", "font/ttf"},
 };
 
 QByteArray statusLine(int code)
@@ -288,7 +294,7 @@ void DirectorServer::serveFile(QTcpSocket *sock, const QByteArray &path, const Q
 		/* Everything the page loads comes from here; it talks only to this PC. */
 		const QByteArray csp =
 			"Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; "
-			"img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' ws://" +
+			"img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'self' ws://" +
 			host + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n";
 		QByteArray body = file.readAll();
 		if (path == "/app.js")

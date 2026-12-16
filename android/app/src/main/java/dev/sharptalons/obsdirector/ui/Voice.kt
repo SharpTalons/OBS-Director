@@ -40,7 +40,8 @@ import androidx.core.content.ContextCompat
  * [onStatus] gets short status lines ("Listening…", "Voice note turned into text").
  */
 @Composable
-fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit) {
+fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit, label: String = "Hold to speak a note",
+                done: String = "Voice note turned into text. Edit it if a word is off.", outlined: Boolean = true) {
     val context = LocalContext.current
     var active by remember { mutableStateOf(false) }
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
@@ -65,7 +66,7 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit) {
             override fun onResults(results: Bundle?) {
                 active = false
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!text.isNullOrBlank()) { onText(text); onStatus("Voice note turned into text. Edit it if a word is off.") }
+                if (!text.isNullOrBlank()) { onText(text); onStatus(done) }
                 else onStatus("Didn't catch that. Hold the mic and try again.")
             }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -83,7 +84,7 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit) {
             .size(48.dp)
             .clip(CircleShape)
             .background(if (active) T.negative else Color.Transparent)
-            .border(1.dp, if (active) T.negative else T.control, CircleShape)
+            .border(1.dp, if (active) T.negative else if (outlined) T.control else Color.Transparent, CircleShape)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown()
@@ -93,5 +94,5 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit) {
                 }
             },
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.Outlined.Mic, "Hold to speak a note", tint = T.text, modifier = Modifier.size(18.dp)) }
+    ) { Icon(Icons.Outlined.Mic, label, tint = if (active) T.onRec else if (outlined) T.text else T.text2, modifier = Modifier.size(if (outlined) 18.dp else 22.dp)) }
 }

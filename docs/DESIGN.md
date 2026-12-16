@@ -12,6 +12,33 @@ When one changes, change it in each place and here.
 
 The app is dark only. It's used in dim rooms beside a stage.
 
+### The Android app: Material You (from 0.16.0)
+
+Since 0.16.0 the Android app follows Material You (Material 3): the dark scheme made from one fixed seed blue, not the phone's wallpaper, so it looks the same on every phone. The OBS meter colours below are kept as they are. The browser version and the OBS dock still use the colours in the next table.
+
+| Role | Value | Use |
+| --- | --- | --- |
+| surface (ground) | `#111318` | Screen background |
+| surfaceContainerLow (sunken) | `#191C20` | Fields |
+| surfaceContainer (surface) | `#1D2024` | Cards, groups, the navigation bar |
+| surfaceContainerHigh | `#282A2F` | Search pills, the other side's chat bubbles |
+| surfaceContainerHighest (raised) | `#33353A` | Tracks, a disabled Clip button |
+| onSurface (text) | `#E2E2E9` | Primary text |
+| onSurfaceVariant (text-2) | `#C4C6D0` | Secondary text, icons |
+| outline / outlineVariant | `#8E9099` / `#44474E` | Outlined chips and buttons / hairlines |
+| primary / onPrimary | `#A6C8FF` / `#00315F` | The one main action, a switch that's on, group labels, links |
+| primaryContainer / on | `#004787` / `#D5E3FF` | The Clip button, the playing row, your chat bubbles, the connected card |
+| secondaryContainer / on | `#3C4758` / `#D8E3F8` | Selected tab and navigation pill, row icons, a chosen chip |
+| tertiaryContainer / on | `#573E5F` / `#F8D8FE` | Tag labels, the "Choppy" badge |
+| errorContainer / on | `#93000A` / `#FFDAD6` | Recording now, "End" on a running clip, Stop, severe alerts |
+| error (negative) | `#FFB4AB` | Destructive text |
+
+- **Shapes:** cards and groups 24–28 dp; buttons and chips fully round or 18–20 dp; the player's artwork and the Recordings play buttons are a scalloped "cookie"; transport keys are a connected group with a large squircle in the middle.
+- **Big type:** each screen starts with its title at 36 sp regular, as Material's large top bar does.
+- **New pieces:** a floating **Clip** button at the bottom right of Monitor; a 56 dp search pill with a voice button on Recordings and Settings; filter chips (All, Starred, each tag, Has a note); a wavy progress line in the player; a floating toolbar in the clip editor; a connection card at the top of Settings.
+
+### Browser version and OBS dock
+
 | Token | Value | Use |
 | --- | --- | --- |
 | ground | `#121214` | Screen background |
@@ -67,7 +94,7 @@ The app is dark only. It's used in dim rooms beside a stage.
 
 ## Type
 
-- **Font:** Roboto, in regular, medium and bold, with tabular figures for every time and number.
+- **Font:** in the app, Roboto Flex at 400, 500, 600 and 700 (SIL Open Font License 1.1, see [licenses/RobotoFlex-OFL.txt](licenses/RobotoFlex-OFL.txt)); in the browser version, Roboto. Tabular figures for every time and number.
 - **Sizes:**
 
 | Style | Size |

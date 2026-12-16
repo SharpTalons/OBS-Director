@@ -15,64 +15,84 @@ import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.R
 
 /**
- * Design tokens, the same names as the design canvas (DESIGN.md). Dark only, by design: the app
- * is used in dark rooms. Text colours meet WCAG AA on [ground] and [surface].
+ * Design tokens, the same names as the design canvas (DESIGN.md), now in Material You: Material 3's
+ * dark scheme built from the app's seed blue. Dark only, by design: the app is used in dark rooms.
+ * Text colours meet WCAG AA on [ground] and [surface].
  */
 object T {
-    // the desk chat: this phone's bubbles in green, everyone else's in grey, like a messaging app
-    val chatOut = Color(0xFF005C4B)
-    val chatOutMuted = Color(0xFFA5D6C9)
-    val chatIn = Color(0xFF2A2A30)
+    // Material 3 roles, from the seed blue (dark scheme)
+    val primary = Color(0xFFA6C8FF)
+    val onPrimary = Color(0xFF00315F)
+    val primaryContainer = Color(0xFF004787)
+    val onPrimaryContainer = Color(0xFFD5E3FF)
+    val secondaryContainer = Color(0xFF3C4758)
+    val onSecondaryContainer = Color(0xFFD8E3F8)
+    val tertiary = Color(0xFFDBBCE1)
+    val tertiaryContainer = Color(0xFF573E5F)
+    val onTertiaryContainer = Color(0xFFF8D8FE)
+    val errorContainer = Color(0xFF93000A)
+    val onErrorContainer = Color(0xFFFFDAD6)
+    val outline = Color(0xFF8E9099)
+    val outlineVariant = Color(0xFF44474E)
+    /** surfaceContainerHigh and surfaceContainerHighest */
+    val surfaceHigh = Color(0xFF282A2F)
+    val surfaceHighest = Color(0xFF33353A)
+
+    // the desk chat: this phone's bubbles in the primary container, everyone else's in a raised grey
+    val chatOut = primaryContainer
+    val chatOutMuted = Color(0xFFB4CBEE)
+    val chatIn = surfaceHigh
     // the Adjust waveform and the dropped-frames chart
-    val waveform = Color(0xFF55555C)
+    val waveform = Color(0xFF5C5F66)
     val waveGap = Color(0x40D9A441)
-    val waveSelection = Color(0x2944A282)
-    val chartEmpty = Color(0xFF2E3A33)
-    val ground = Color(0xFF121214)
-    val surface = Color(0xFF1C1C20)
-    val surface2 = Color(0xFF1E1E22)
-    val sunken = Color(0xFF151518)
-    val raised = Color(0xFF2A2A30) // the "control" fill: secondary buttons, tracks
-    val border = Color(0xFF26262B)
-    val rule = Color(0xFF26262B)
-    val control = Color(0xFF3A3A40) // strong lines, switch off
-    val text = Color(0xFFFFFFFF)
-    val text2 = Color(0xFFC9CBD0)
-    val muted = Color(0xFFA6A8AE)
-    /** Blue for text and outlines on dark (orange in the debug build, so it can't be mistaken for the real app). */
-    val accent = Color(0xFF7FB0EC)
-    /** Blue for filled buttons: white text on it is 5.8:1. */
-    val blue = Color(0xFF2B66B0)
-    val positive = Color(0xFF4CC38A)
-    val negative = Color(0xFFFF5C76)
+    val waveSelection = Color(0x24A6C8FF)
+    val chartEmpty = Color(0xFF2A3340)
+    val ground = Color(0xFF111318)          // surface
+    val surface = Color(0xFF1D2024)         // surfaceContainer: cards
+    val surface2 = Color(0xFF282A2F)        // surfaceContainerHigh
+    val sunken = Color(0xFF191C20)          // surfaceContainerLow
+    val raised = Color(0xFF33353A)          // surfaceContainerHighest: the "control" fill, tracks
+    val border = Color(0xFF2B2E33)
+    val rule = outlineVariant
+    val control = Color(0xFF44474E)         // strong lines, switch off
+    val text = Color(0xFFE2E2E9)            // onSurface
+    val text2 = Color(0xFFC4C6D0)           // onSurfaceVariant
+    val muted = Color(0xFFA3A5AE)
+    /** Blue for text, icons and outlines on dark: Material's primary. */
+    val accent = primary
+    /** The filled blue (buttons, the send button, a switch that's on), with [onBlue] on it. */
+    val blue = primary
+    val onBlue = onPrimary
+    val positive = Color(0xFF6DD69C)
+    val negative = Color(0xFFFFB4AB)        // error
     val warning = Color(0xFFF2C46B)
-    val idle = Color(0xFF3A3A40)
-    val onRec = Color(0xFF1A0B0E)
+    val idle = Color(0xFF44474E)
+    val onRec = Color(0xFF690005)           // onError
     /** Dark text on a green, amber or red badge. */
     val onBadge = Color(0xFF0B1A12)
     val video = Color(0xFF0B0B0D)
     val meter = Color(0xFFD8D8DC)
-    val pillNegBg = Color(0xFF3A1B22)
-    val pillWarnBg = Color(0xFF33291A)
-    val pillOkBg = Color(0xFF183327)
-    val pillOkInk = Color(0xFF6EDDA8)
-    val pillNeutralBg = Color(0xFF2A2A30)
-    val pillNeutralInk = Color(0xFFC9CBD0)
-    val clipGreen = Color(0xFF4CC38A)
+    val pillNegBg = Color(0xFF4A1A1C)
+    val pillWarnBg = Color(0xFF3A2F17)
+    val pillOkBg = Color(0xFF173628)
+    val pillOkInk = Color(0xFF8FE3B4)
+    val pillNeutralBg = secondaryContainer
+    val pillNeutralInk = onSecondaryContainer
+    val clipGreen = Color(0xFF6DD69C)
 }
 
 /** A tinted tile or chip: a dark background and a light ink of one hue. Colour means category. */
 data class Tint(val bg: Color, val ink: Color)
 
 object Tints {
-    val rec = Tint(Color(0xFF3A1B22), Color(0xFFFF8A9C))      // recording, clips, live
-    val ok = Tint(Color(0xFF183327), Color(0xFF6EDDA8))       // good status, connection
-    val blue = Tint(Color(0xFF172A40), Color(0xFF7FB0EC))     // play, info, bitrate
-    val teal = Tint(Color(0xFF14303A), Color(0xFF5FD4E8))     // listening, adjust
-    val amber = Tint(Color(0xFF33291A), Color(0xFFF2C46B))    // warnings, notes, controls
-    val orange = Tint(Color(0xFF3A2614), Color(0xFFF7A35C))   // alerts
-    val purple = Tint(Color(0xFF2A2340), Color(0xFFB9A2FF))   // disk, audio on the phone, share
-    val neutral = Tint(Color(0xFF2A2A30), Color(0xFFFFFFFF))
+    val rec = Tint(Color(0xFF4A1A1C), Color(0xFFFFB4AB))      // recording, clips, live
+    val ok = Tint(Color(0xFF173628), Color(0xFF8FE3B4))       // good status, connection
+    val blue = Tint(Color(0xFF004787), Color(0xFFD5E3FF))     // play, info, bitrate (primary container)
+    val teal = Tint(Color(0xFF13363F), Color(0xFF9DD9EA))     // listening, adjust
+    val amber = Tint(Color(0xFF3A2F17), Color(0xFFF2C46B))    // warnings, notes, controls
+    val orange = Tint(Color(0xFF412A16), Color(0xFFFFB77C))   // alerts
+    val purple = Tint(Color(0xFF573E5F), Color(0xFFF8D8FE))   // disk, audio on the phone, share (tertiary container)
+    val neutral = Tint(Color(0xFF3C4758), Color(0xFFD8E3F8))  // secondary container
 }
 
 /** OBS's own meter colours: green to -20 dB, yellow to -9 dB, red above; dim when unlit. */
@@ -106,20 +126,22 @@ object Stage {
     val red = Color(0xFF8C2E3A)
 }
 
-/** Roboto throughout (Apache 2.0, bundled so every phone shows the same type). */
+/** Roboto Flex throughout, Material You's typeface (SIL OFL 1.1, bundled so every phone shows the same type). */
 val Sans = FontFamily(
-    Font(R.font.roboto_regular, FontWeight.Normal),
-    Font(R.font.roboto_medium, FontWeight.Medium),
-    Font(R.font.roboto_medium, FontWeight.SemiBold),
-    Font(R.font.roboto_bold, FontWeight.Bold),
+    Font(R.font.roboto_flex_regular, FontWeight.Normal),
+    Font(R.font.roboto_flex_medium, FontWeight.Medium),
+    Font(R.font.roboto_flex_semibold, FontWeight.SemiBold),
+    Font(R.font.roboto_flex_bold, FontWeight.Bold),
 )
 
-/** Timecodes and figures: Roboto too, with fixed-width digits so numbers don't jitter. */
+/** Timecodes and figures: Roboto Flex too, with fixed-width digits so numbers don't jitter. */
 val Mono = Sans
 private const val TABULAR = "tnum"
 
 object Type {
     val title = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = T.text)
+    /** Material's large screen title ("Monitor", "Settings"), under the top bar. */
+    val display = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Normal, fontSize = 36.sp, lineHeight = 40.sp, letterSpacing = (-0.2).sp, color = T.text)
     val finding = TextStyle(fontFamily = Sans, fontSize = 14.sp, lineHeight = 20.sp, color = T.text)
     val cardTitle = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = T.text)
     val body = TextStyle(fontFamily = Sans, fontSize = 14.sp, lineHeight = 20.sp, color = T.text)
@@ -134,15 +156,31 @@ object Type {
 fun DirectorTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = T.text,
-            onPrimary = Color.Black,
-            secondary = T.blue,
+            primary = T.primary,
+            onPrimary = T.onPrimary,
+            primaryContainer = T.primaryContainer,
+            onPrimaryContainer = T.onPrimaryContainer,
+            secondary = Color(0xFFBCC7DC),
+            secondaryContainer = T.secondaryContainer,
+            onSecondaryContainer = T.onSecondaryContainer,
+            tertiary = T.tertiary,
+            tertiaryContainer = T.tertiaryContainer,
+            onTertiaryContainer = T.onTertiaryContainer,
             background = T.ground,
-            surface = T.surface,
+            surface = T.ground,
+            surfaceContainerLowest = Color(0xFF0C0E13),
+            surfaceContainerLow = T.sunken,
+            surfaceContainer = T.surface,
+            surfaceContainerHigh = T.surfaceHigh,
+            surfaceContainerHighest = T.surfaceHighest,
             onSurface = T.text,
+            onSurfaceVariant = T.text2,
             onBackground = T.text,
             error = T.negative,
-            outline = T.control,
+            errorContainer = T.errorContainer,
+            onErrorContainer = T.onErrorContainer,
+            outline = T.outline,
+            outlineVariant = T.outlineVariant,
         ),
     ) {
         // every tappable thing (buttons, tiles, rows, switches, tabs) sounds and ticks on release

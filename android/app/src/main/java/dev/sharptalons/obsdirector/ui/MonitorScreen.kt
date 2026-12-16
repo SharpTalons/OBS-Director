@@ -39,6 +39,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -115,6 +118,7 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
     val fileTime = if (status.recActive && !lost) Director.nowFileTimeMs() else status.fileTimeMs
 
     Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ScreenTitle("Monitor")
 
         // ---------------- once: what Back does here (it steps down, rather than leaving the app) ----------------
         val listeningNow by Director.listening.collectAsState()
@@ -183,7 +187,10 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
     val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
     val stopping = stoppingAt > 0 && status.recActive && !lost
     val holdWords = holdWords(holdMs)
-    Section(padding = 14.dp, gap = 6.dp) {
+    // Material You: while OBS records, the whole card turns the error container's red
+    val recording = seen && status.recActive && !status.recPaused && !lost && !stopping
+    val ink = if (recording) T.onErrorContainer else null
+    Section(padding = 18.dp, gap = 6.dp, color = if (recording) T.errorContainer else T.surface) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // Without a live link the row can't know what OBS is doing, so it says what it last saw;
             // before the first status it promises nothing.
@@ -201,8 +208,9 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                         if (seen && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(5.dp)) }
                         Text(label, style = Type.label.copy(color = tint.ink, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
                     }
-                    Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 24.sp, color = if (seen && status.recActive && !lost) T.text else T.muted))
                 }
+                Text(if (seen) Director.tc(fileTime) else "–:–:–", style = Type.timecode.copy(fontSize = 40.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp,
+                    color = ink ?: if (seen && status.recActive && !lost) T.text else T.muted), modifier = Modifier.padding(top = 4.dp))
                 val receipt = lastStop
                 when {
                     !seen -> Text("Waiting for OBS to say whether it is recording", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -214,9 +222,9 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     }
                     stopping -> Text("Asking OBS to stop and save ${status.file.ifBlank { "the recording" }}…", style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     status.recActive -> {
-                        Text(status.file, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                        Text(status.file, style = Type.small.copy(fontSize = 12.sp, color = ink ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                         // the hold rule on its own line, so a long file name can't hide it
-                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(fontSize = 12.sp))
+                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(fontSize = 12.sp, color = ink ?: T.muted))
                     }
                     receipt != null && receipt.lengthMs > 0 -> Text("Stopped at ${Director.tc(receipt.lengthMs)}" + (if (receipt.file.isNotBlank()) " · saved as ${receipt.file}" else " · saved on the PC"),
                         style = Type.small.copy(fontSize = 12.sp, color = Tints.ok.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
@@ -229,7 +237,8 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 // paused at the PC: the only way to carry on from here
                 if (status.recPaused) TapIconButton(Icons.Outlined.PlayArrow, "Resume recording", Tints.amber.ink, enabled = !lost) { Director.recordPause(false) }
                 HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", holdMs, T.negative, enabled = !lost && !stopping,
-                    size = 72.dp, tint = Tints.rec.ink, base = Tints.rec.bg) { Director.recordStop() }
+                    size = 72.dp, tint = if (recording) T.onErrorContainer else Tints.rec.ink,
+                    base = if (recording) androidx.compose.ui.graphics.Color(0x33FFDAD6) else Tints.rec.bg) { Director.recordStop() }
             } else {
                 TapIconButton(Icons.Outlined.FiberManualRecord, "Start recording", T.negative, filled = true, enabled = !lost && seen) { Director.recordStart() }
             }
@@ -238,16 +247,16 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
         if (seen && !lost && status.recActive && status.file.isNotBlank() && dev.sharptalons.obsdirector.core.SyncManager.supported != false) {
             val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
             val marked = (syncs[status.file]?.state ?: "none") != "none"
-            HorizontalDivider(color = T.rule, modifier = Modifier.padding(top = 4.dp))
+            HorizontalDivider(color = if (recording) androidx.compose.ui.graphics.Color(0x33FFDAD6) else T.rule, modifier = Modifier.padding(top = 4.dp))
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .toggleable(marked, role = Role.Switch) { dev.sharptalons.obsdirector.core.SyncManager.want(status.file, it) },
                 verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.Sync, null, tint = if (marked) T.accent else T.muted, modifier = Modifier.size(20.dp))
+                Icon(Icons.Outlined.Sync, null, tint = ink ?: if (marked) T.accent else T.muted, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Sync when it stops", style = Type.body.copy(fontSize = 14.sp))
+                    Text("Sync when it stops", style = Type.body.copy(fontSize = 14.sp, color = ink ?: T.text))
                     Text(if (marked) "Its sound comes to this phone as soon as OBS stops" else "Off for this recording",
-                        style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        style = Type.small.copy(fontSize = 12.sp, color = ink ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 DSwitch(marked, { on -> dev.sharptalons.obsdirector.core.SyncManager.want(status.file, on) })
             }
@@ -332,7 +341,8 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
                         customActions = listOf(CustomAccessibilityAction("As set in OBS") { vol = Loudness.AS_SENT; Director.setVolume(vol); true })
                     },
                 valueRange = 1f..100f, onValueChangeFinished = { Director.setVolume(vol) },
-                colors = SliderDefaults.colors(thumbColor = T.text, activeTrackColor = if (boosting) T.warning else T.accent, inactiveTrackColor = T.control),
+                colors = SliderDefaults.colors(thumbColor = if (boosting) T.warning else T.primary, activeTrackColor = if (boosting) T.warning else T.primary,
+                    inactiveTrackColor = T.secondaryContainer, activeTickColor = T.onPrimary, inactiveTickColor = T.onSecondaryContainer),
             )
             // the loudness scale: 1, 25, 50, 75 and 100% sit at the ends and quarters of the track
             Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp).clearAndSetSemantics { }) {
@@ -384,19 +394,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     val sessionId = Director.sessionId
     val running = clipStart != null
     val nextName = if (sessionId != null) Director.nextClipName() else ""
-    ClipButton(
-        running = running,
-        lengthText = clipLength(Director.runningClipMs()),
-        // clips don't need OBS to be recording: the phone records the mix itself
-        enabled = !lost && sessionId != null,
-        hint = when {
-            lost -> "Reconnecting…"
-            sessionId == null -> "Waiting for sound from OBS"
-            else -> nextName
-        },
-    ) { if (running) Director.endClip() else Director.startClip() }
-
-    // One line under the Clip button, always the same height: what just happened and the one
+    // One line about clipping (the Clip button floats over the screen), always the same height: what just happened and the one
     // thing to do about it. Nothing appears or disappears, so nothing below moves.
     var noteOpen by remember { mutableStateOf(false) }
     LaunchedEffect(note) { noteOpen = note != null }
@@ -405,7 +403,9 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         running -> "Recording $nextName from ${session?.let { clockAt(it, clipStart ?: 0) } ?: ""}" to ("Cancel" to { Director.cancelClip() })
         note != null -> (saved ?: "Clip saved") to ("Add note" to { noteOpen = true })
         saved != null -> saved!! to null
-        else -> "Starts at your tap. Trim it later to take in more." to null
+        lost -> "Reconnecting…" to null
+        sessionId == null -> "Waiting for sound from OBS" to null
+        else -> "Clip starts $nextName at your tap. Trim it later to take in more." to null
     }
     Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(lineText, style = Type.body.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -420,7 +420,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
 
     // the latest clips, to play straight away (the mix is lowered while one plays)
     val duckPct = Prefs.settings.collectAsState().value.duckPct
-    val latest = recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(2)
+    val latest = recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(6)
     if (latest.isNotEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Latest clips", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
@@ -428,21 +428,76 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
                 modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { onOpenRecording("") }
                     .padding(horizontal = 12.dp).wrapContentHeight())
         }
-        latest.forEach { (r, c) ->
-            val key = "${r.file}:${c.id}"
-            val playing = playback.playing && playback.key == key
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(48.dp).clip(CircleShape).background(if (playing) T.accent else T.raised)
-                    .clickable(role = Role.Button) { if (playing) dev.sharptalons.obsdirector.audio.ClipPlayer.stop() else playClip(r, c, key) }
-                    .semantics { contentDescription = (if (playing) "Stop " else "Play ") + clipTitle(r, c) }, contentAlignment = Alignment.Center) {
-                    Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, tint = if (playing) T.ground else T.text, modifier = Modifier.size(22.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(clipTitle(r, c), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(if (playing) "Playing · the mix is lowered ${duckPct}%" else "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}",
-                        style = Type.small.copy(fontSize = 12.sp, color = if (playing) T.accent else T.muted))
+        // Material You's carousel: the newest clip large, the next ones narrower, scrolling sideways
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            latest.forEachIndexed { i, (r, c) ->
+                val key = "${r.file}:${c.id}"
+                val playing = playback.playing && playback.key == key
+                ClipCard(r, c, i, playing) { if (playing) dev.sharptalons.obsdirector.audio.ClipPlayer.stop() else playClip(r, c, key) }
+            }
+        }
+        latest.firstOrNull { playback.playing && playback.key == "${it.first.file}:${it.second.id}" }?.let {
+            Text("Playing · the mix is lowered ${duckPct}%", style = Type.small.copy(fontSize = 12.sp, color = T.accent), modifier = Modifier.padding(start = 4.dp))
+        }
+    }
+}
+
+/** One clip in the carousel: its sound drawn small, then its number, length and first tag. Tap to play or stop. */
+@Composable
+private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, index: Int, playing: Boolean, onClick: () -> Unit) {
+    val (bg, ink) = when (index % 3) { 0 -> T.primaryContainer to T.onPrimaryContainer; 1 -> T.tertiaryContainer to T.onTertiaryContainer; else -> T.secondaryContainer to T.onSecondaryContainer }
+    val width = when (index) { 0 -> 196.dp; 1 -> 140.dp; else -> 116.dp }
+    val env = Director.liveEnvelope(r.file) ?: r.envelope
+    Column(Modifier.width(width).height(132.dp).clip(RoundedCornerShape(28.dp)).background(if (playing) T.primary else bg)
+        .clickable(role = Role.Button, onClick = onClick)
+        .semantics(mergeDescendants = true) { contentDescription = (if (playing) "Stop " else "Play ") + clipTitle(r, c) + ", " + clipLength(c.lengthMs) }
+        .padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {
+        val tone = if (playing) T.onPrimary else ink
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.Canvas(Modifier.weight(1f).height(40.dp)) {
+                val bars = (size.width / 7.dp.toPx()).toInt().coerceAtLeast(6)
+                val span = (c.endMs - c.startMs).coerceAtLeast(1)
+                for (k in 0 until bars) {
+                    val t = c.startMs + span * k / bars
+                    val a = (env.getOrNull((t / dev.sharptalons.obsdirector.audio.Trim.ENVELOPE_MS).toInt()) ?: 0.3f).coerceIn(0.12f, 1f)
+                    val h = a * size.height; val x = k * 7.dp.toPx()
+                    drawRoundRect(tone, androidx.compose.ui.geometry.Offset(x, (size.height - h) / 2), androidx.compose.ui.geometry.Size(3.dp.toPx(), h),
+                        androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx()))
                 }
             }
+            Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, tint = tone, modifier = Modifier.size(22.dp))
+        }
+        Column {
+            Text(c.shortName(), style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = tone), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(clipLength(c.lengthMs) + (c.tags.firstOrNull()?.let { " · " + (dev.sharptalons.obsdirector.core.Tag.of(it)?.label ?: it) } ?: ""),
+                style = Type.small.copy(fontSize = 13.sp, color = tone), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * Material You's extended floating action button for clips, over Monitor above the tabs: "Clip"
+ * to start one; while one runs it turns red and shows its length, and a tap ends it.
+ */
+@Composable
+fun ClipFab(modifier: Modifier = Modifier) {
+    val clipStart by Director.clipStart.collectAsState()
+    val link by Director.link.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
+    val running = clipStart != null
+    val enabled = link != LinkState.LOST && Director.sessionId != null
+    val bg = when { running -> T.errorContainer; enabled -> T.primaryContainer; else -> T.raised }
+    val ink = when { running -> T.onErrorContainer; enabled -> T.onPrimaryContainer; else -> T.muted }
+    val length = clipLength(Director.runningClipMs())
+    androidx.compose.material3.Surface(
+        onClick = { if (running) Director.endClip() else Director.startClip() }, enabled = enabled || running,
+        modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
+        shape = RoundedCornerShape(20.dp), color = bg, contentColor = ink, shadowElevation = 6.dp,
+        interactionSource = rememberTapSource(),
+    ) {
+        Row(Modifier.padding(start = 20.dp, end = 24.dp, top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(if (running) Icons.Outlined.Stop else Icons.Outlined.ContentCut, null, modifier = Modifier.size(26.dp))
+            Text(if (running) "End  $length" else "Clip", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
         }
     }
 }

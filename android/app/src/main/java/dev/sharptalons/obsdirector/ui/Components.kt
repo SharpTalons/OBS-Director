@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -77,9 +78,8 @@ fun DCard(modifier: Modifier = Modifier, padding: Dp = 18.dp, content: @Composab
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(T.surface)
-            .border(1.dp, T.border, RoundedCornerShape(6.dp))
             .padding(padding),
         content = content,
     )
@@ -113,35 +113,45 @@ fun rememberTapSource(): MutableInteractionSource {
     return source
 }
 
-/** Material's switch in the app's colours. With [label], the whole row toggles it. */
+/** Material You's switch colours: the primary track when on, an outlined dark track when off. */
+@Composable
+fun switchColors() = SwitchDefaults.colors(
+    checkedThumbColor = T.onPrimary, checkedTrackColor = T.primary, checkedBorderColor = T.primary, checkedIconColor = T.primary,
+    uncheckedThumbColor = T.outline, uncheckedTrackColor = T.raised, uncheckedBorderColor = T.outline,
+)
+
+/** Material You's check in the thumb of a switch that's on. */
+@Composable
+fun SwitchCheck(checked: Boolean) {
+    if (checked) Icon(Icons.Outlined.Check, null, modifier = Modifier.size(SwitchDefaults.IconSize))
+}
+
+/** Material's switch in the app's colours, with a check in the thumb when on. With [label], the whole row toggles it. */
 @Composable
 fun DSwitch(checked: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier, label: String? = null) {
-    val colors = SwitchDefaults.colors(
-        checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
-        uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control,
-    )
+    val colors = switchColors()
     if (label == null) {
-        Switch(checked, onChange, modifier.heightIn(min = 48.dp), colors = colors, interactionSource = rememberTapSource())
+        Switch(checked, onChange, modifier.heightIn(min = 48.dp), colors = colors, thumbContent = { SwitchCheck(checked) }, interactionSource = rememberTapSource())
     } else {
         Row(
             modifier.heightIn(min = 48.dp)
                 .toggleable(checked, interactionSource = rememberTapSource(), indication = androidx.compose.material3.ripple(), role = Role.Switch, onValueChange = onChange),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Switch(checked, null, colors = colors)
+            Switch(checked, null, colors = colors, thumbContent = { SwitchCheck(checked) })
             Spacer(Modifier.width(10.dp))
             Text(label, style = Type.body)
         }
     }
 }
 
-/** Material's filled button, in the app's blue. */
+/** Material's filled button, in the primary blue. */
 @Composable
 fun PrimaryButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
     Button(
         onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = T.blue, contentColor = Color.White, disabledContainerColor = T.raised, disabledContentColor = T.muted),
-        contentPadding = PaddingValues(horizontal = 20.dp), interactionSource = rememberTapSource(),
+        colors = ButtonDefaults.buttonColors(containerColor = T.primary, contentColor = T.onPrimary, disabledContainerColor = T.raised, disabledContentColor = T.muted),
+        contentPadding = PaddingValues(horizontal = 24.dp), interactionSource = rememberTapSource(),
     ) {
         if (icon != null) { Icon(icon, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)) }
         Text(text, style = Type.body.copy(color = androidx.compose.ui.graphics.Color.Unspecified, fontWeight = FontWeight.Medium))
@@ -153,8 +163,8 @@ fun PrimaryButton(text: String, icon: ImageVector? = null, modifier: Modifier = 
 fun OutlineButton(text: String, icon: ImageVector? = null, modifier: Modifier = Modifier, enabled: Boolean = true, height: Dp = 48.dp, onClick: () -> Unit) {
     OutlinedButton(
         onClick, modifier.heightIn(min = height.coerceAtLeast(48.dp)), enabled = enabled,
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = T.text, disabledContentColor = T.muted),
-        border = BorderStroke(1.dp, T.control),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = T.primary, disabledContentColor = T.muted),
+        border = BorderStroke(1.dp, T.outline),
         contentPadding = PaddingValues(horizontal = 18.dp), interactionSource = rememberTapSource(),
     ) {
         if (icon != null) { Icon(icon, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }

@@ -203,11 +203,11 @@ fun AppShell() {
         val top: (@Composable () -> Unit)? = null
         Row(Modifier.weight(1f).fillMaxWidth()) {
         if (wide) {
-            androidx.compose.material3.NavigationRail(containerColor = T.ground, modifier = Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars)) {
+            androidx.compose.material3.NavigationRail(containerColor = T.surface, modifier = Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars)) {
                 Spacer(Modifier.height(4.dp))
                 destinations.forEach { d ->
                     androidx.compose.material3.NavigationRailItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) }, label = { Text(d.label) },
-                        colors = androidx.compose.material3.NavigationRailItemDefaults.colors(selectedIconColor = T.text, selectedTextColor = T.text, indicatorColor = T.raised, unselectedIconColor = T.muted, unselectedTextColor = T.muted),
+                        colors = androidx.compose.material3.NavigationRailItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, indicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }
             }
@@ -232,12 +232,16 @@ fun AppShell() {
                         disconnectedMonitor -> NotConnected { connectOpen = true }
                         else -> MonitorScreen(onOpenRecording = { openFile = it; screen = "recording" }, onOpenStream = { screen = "stream" })
                     }
-                    Spacer(Modifier.height(24.dp))
+                    // room under Monitor for its floating Clip button
+                    Spacer(Modifier.height(if (screen == "monitor" && !disconnectedMonitor) 96.dp else 24.dp))
                 }
             }
 
+            // Monitor's floating Clip button, over the screen above the tabs
+            if (screen == "monitor" && !disconnectedMonitor) ClipFab(Modifier.align(Alignment.BottomEnd).padding(16.dp))
+
             androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp)) { data ->
-                androidx.compose.material3.Snackbar(data, containerColor = T.text, contentColor = Color.Black, shape = RoundedCornerShape(12.dp))
+                androidx.compose.material3.Snackbar(data, containerColor = T.text, contentColor = Color(0xFF2E3036), shape = RoundedCornerShape(8.dp))
             }
         }
         }
@@ -253,11 +257,12 @@ fun AppShell() {
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         val keyboard = WindowInsets.isImeVisible
         if (!wide && !keyboard) {
-            HorizontalDivider(color = T.rule)
-            androidx.compose.material3.NavigationBar(containerColor = T.ground, tonalElevation = 0.dp) {
+            // Material You's navigation bar: the surface container, with a pill behind the chosen tab
+            androidx.compose.material3.NavigationBar(containerColor = T.surface, tonalElevation = 0.dp) {
                 destinations.forEach { d ->
-                    NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) }, label = { Text(d.label) },
-                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.text, selectedTextColor = T.text, indicatorColor = T.raised, unselectedIconColor = T.muted, unselectedTextColor = T.muted),
+                    NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
+                        label = { Text(d.label, style = Type.label.copy(fontSize = 12.sp, fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified)) },
+                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, indicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }
             }

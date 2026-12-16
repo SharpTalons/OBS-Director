@@ -5,6 +5,28 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-16
+
+### A new look: Material You
+- **The whole Android app now follows Material You,** built from one fixed blue so it looks the same on every phone. The OBS meter keeps its own green, yellow and red.
+- **Big screen titles,** softer and rounder cards, tonal row icons in Settings, and switches with a tick in them.
+- **The new Roboto Flex font,** in four weights.
+- **Monitor:** the OBS recording card turns red while OBS records, with a larger time. A floating **Clip** button sits at the bottom right and says **End** with the time while a clip runs. Your latest clips are a row of cards, each with a small picture of its sound; tap one to play it.
+- **Recordings:** a search pill, Material filter chips, and round "cookie" play buttons. The row that's playing turns blue.
+- **The player** has a large cookie with the sound in it, a wavy progress line you can tap or drag, big back, play and forward keys, and Edit, Share, Note and Stop together underneath.
+- **The clip editor** has a larger length, a squircle Play button, start and end cards that light up for the end you touched last, and a floating toolbar: Reset, zoom, Share and Export.
+- **Desk:** rounder bubbles, a pill-shaped message box and a square send key.
+
+### New
+- **More filter chips on Recordings:** **All** and **Has a note** join Starred and the tags you use.
+- **Speak to search:** hold the microphone in the search box on Recordings or Settings and say what you're looking for.
+- **Badges on clips:** **Choppy** when a clip's sound has gaps, and **OBS sound** when it has the clean sound from OBS. Up to three tags show on each row too.
+- **Note and tags from the player:** a **Note** button opens the clip's note and tags right in the player.
+- **Speak a Desk message:** hold the microphone in the message box and say it.
+- **Your clips in the Desk timeline:** clips you made show between the messages, at the time you made them. Tap one to play it.
+- **Search in Settings,** by a setting's name or its value.
+- **A connection card at the top of Settings** shows the PC, whether you're connected and the plugin version. Tap it to connect.
+
 ## [0.15.3] - 2026-12-16
 
 ### Fixes

@@ -29,6 +29,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.ContentCut
+import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.ClipStore
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.runtime.DisposableEffect
@@ -94,6 +100,8 @@ fun DeskScreen(modifier: Modifier) {
     val connected = link == LinkState.CONNECTED
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
     val list = rememberLazyListState()
+    val recordings by ClipStore.recordings.collectAsState()
+    var voiceSays by remember { mutableStateOf("") }
 
     DisposableEffect(Unit) { Director.setDeskOpen(true); onDispose { Director.setDeskOpen(false) } }
     // newest at the bottom; follow new messages
@@ -102,12 +110,8 @@ fun DeskScreen(modifier: Modifier) {
     val send = { if (connected && draft.text.isNotBlank()) { Director.sendDesk(draft.text); draft = TextFieldValue("") } }
 
     Column(modifier.background(T.ground)) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Desk", style = Type.title.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
-                Text(if (connected) "Everyone connected to OBS sees these" else "Connect to OBS to chat", style = Type.small.copy(fontSize = 14.sp))
-            }
-        }
+        ScreenTitle("Desk", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+            sub = if (connected) "Everyone connected to OBS sees these" else "Connect to OBS to chat")
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (msgs.isEmpty()) {
                 Text("No messages yet. Write to the volunteers at the OBS desk; everyone connected sees it.",
@@ -117,12 +121,16 @@ fun DeskScreen(modifier: Modifier) {
             // reverse layout keeps the newest message at the bottom, like a chat
             LazyColumn(Modifier.fillMaxWidth(), state = list, reverseLayout = true,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val rows = msgs.asReversed()
-                items(rows.size, key = { rows[it].id }) { i ->
-                    val m = rows[i]
-                    val older = rows.getOrNull(i + 1)
+                // the chat, with this phone's clips in it where they were made, newest first
+                val rows = timeline(msgs, recordings).asReversed()
+                items(rows.size, key = { rows[it].key }) { i ->
+                    val row = rows[i]
+                    val older = rows.getOrNull(i + 1)?.let { (it as? DeskRow.Msg)?.m }
+                    val olderAt = rows.getOrNull(i + 1)?.at
                     Column {
-                        if (older == null || dayLabel(older.at) != dayLabel(m.at)) DayChip(dayLabel(m.at))
+                        if (olderAt == null || dayLabel(olderAt) != dayLabel(row.at)) DayChip(dayLabel(row.at))
+                        if (row is DeskRow.ClipMark) { ClipLine(row.r, row.c); return@Column }
+                        val m = (row as DeskRow.Msg).m
                         when (m.kind) {
                             "alert" -> AlertCard(m)
                             "note" -> NoteChip(m)
@@ -141,12 +149,14 @@ fun DeskScreen(modifier: Modifier) {
             liveRegion = LiveRegionMode.Polite
             contentDescription = announceIn?.let { "${it.from}: ${it.text}" } ?: ""
         })
-        // the bar at the bottom: the message box and send
-        Row(Modifier.fillMaxWidth().background(T.surface).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom,
+        if (voiceSays.isNotEmpty()) Text(voiceSays, style = Type.small, modifier = Modifier.padding(horizontal = 20.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        // the bar at the bottom: the message box with its mic, and send
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.raised).padding(horizontal = 16.dp, vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart) {
-                if (draft.text.isEmpty()) Text(if (connected) "Message" else "Not connected", style = Type.body.copy(fontSize = 16.sp, color = T.muted))
+            Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(T.raised).padding(start = 20.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+              Box(Modifier.weight(1f).padding(vertical = 14.dp), contentAlignment = Alignment.CenterStart) {
+                if (draft.text.isEmpty()) Text(if (connected) "Message the desk" else "Not connected", style = Type.body.copy(fontSize = 16.sp, color = T.text2))
                 BasicTextField(
                     draft, { draft = TextFieldValue(it.text.take(1000), it.selection, it.composition) },
                     enabled = connected,
@@ -159,12 +169,16 @@ fun DeskScreen(modifier: Modifier) {
                             if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter) && e.isCtrlPressed) { send(); true } else false
                         },
                 )
+              }
+              // hold to speak a message; it lands in the box to check before sending
+              if (connected) VoiceButton(onText = { t -> val now = draft.text; draft = TextFieldValue(if (now.isBlank()) t else "$now $t", androidx.compose.ui.text.TextRange((if (now.isBlank()) t else "$now $t").length)) },
+                  onStatus = { voiceSays = it }, label = "Hold to speak a message", done = "Your message is in the box. Check it, then send.", outlined = false)
             }
             val canSend = connected && draft.text.isNotBlank()
-            Box(Modifier.size(48.dp).clip(CircleShape).background(if (canSend) T.blue else T.raised)
+            Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(if (canSend) T.primary else T.raised)
                 .clickable(enabled = canSend, role = Role.Button) { send() }.semantics { contentDescription = "Send" },
                 contentAlignment = Alignment.Center) {
-                Icon(Icons.AutoMirrored.Outlined.Send, null, tint = if (canSend) Color.White else T.muted, modifier = Modifier.size(22.dp))
+                Icon(Icons.AutoMirrored.Outlined.Send, null, tint = if (canSend) T.onPrimary else T.muted, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -186,10 +200,10 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
         if (m.mine) Spacer(Modifier.width(48.dp))
         Column(
             Modifier.widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (m.mine) 14.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 14.dp))
+                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = if (m.mine) 24.dp else 6.dp, bottomEnd = if (m.mine) 6.dp else 24.dp))
                 .background(if (m.mine) T.chatOut else T.chatIn)
                 .then(if (failed) Modifier.clickable(role = Role.Button) { Director.retryDesk(m.id) } else Modifier)
-                .padding(start = 12.dp, end = 10.dp, top = 7.dp, bottom = 6.dp)
+                .padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = (if (m.mine) "You" else m.from) + ", " + time + ": " + m.text + when (m.state.takeIf { m.mine }) {
                         "sending" -> ". Sending"; "seen" -> ". Seen at the desk"; "failed" -> ". Not sent, tap to try again"; "sent" -> ". Sent"; else -> ""
@@ -197,7 +211,7 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
                 },
         ) {
             if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
-            Text(m.text, style = Type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = T.text))
+            Text(m.text, style = Type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = if (m.mine) T.onPrimaryContainer else T.text))
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                 if (failed) Text("Not sent · tap to try again  ", style = Type.small.copy(fontSize = 11.sp, color = T.negative))
                 // a message that takes a moment says what it is waiting for, instead of a silent clock
@@ -226,15 +240,16 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
 /** An alert, on this phone only: centred like a chat's system message, with its actions. */
 @Composable
 private fun AlertCard(m: DeskMessage) {
-    val tint = if (m.severe) Tints.rec else Tints.amber
+    // Material You: a severe alert in the error container's red, others in amber
+    val tint = if (m.severe) Tint(T.errorContainer, T.onErrorContainer) else Tints.amber
     val time = clockText(m.at)
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-        Column(Modifier.widthIn(max = 340.dp).fillMaxWidth(0.88f).clip(RoundedCornerShape(14.dp)).background(tint.bg).padding(horizontal = 14.dp, vertical = 10.dp)
+        Column(Modifier.widthIn(max = 380.dp).fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(tint.bg).padding(horizontal = 16.dp, vertical = 12.dp)
             .semantics(mergeDescendants = true) { contentDescription = "Alert at $time: ${m.from} ${m.text}" },
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.ErrorOutline, null, tint = tint.ink, modifier = Modifier.size(18.dp))
-                Text(m.from, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = T.text), modifier = Modifier.weight(1f))
+                Icon(Icons.Outlined.ErrorOutline, null, tint = tint.ink, modifier = Modifier.size(22.dp))
+                Text(m.from, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (m.severe) tint.ink else T.text), modifier = Modifier.weight(1f))
                 Text(time, style = Type.small.copy(fontSize = 11.sp, color = tint.ink))
             }
             Text(m.text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink))
@@ -253,5 +268,45 @@ private fun NoteChip(m: DeskMessage) {
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         Text("$time  ${m.text}", style = Type.small.copy(fontSize = 12.sp, color = T.text2),
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(T.surface).padding(horizontal = 12.dp, vertical = 5.dp))
+    }
+}
+
+/** A row of the desk timeline: a message, or one of this phone's clips where it was made. */
+private sealed class DeskRow(val at: Long, val key: String) {
+    class Msg(val m: DeskMessage) : DeskRow(m.at, m.id)
+    class ClipMark(val r: Recording, val c: Clip) : DeskRow(c.createdAt, "clip:${r.file}:${c.id}")
+}
+
+/**
+ * The messages, oldest first, with this phone's clips put in where they were made: only clips since
+ * the first message the chat holds, so an empty chat doesn't fill up with old clips.
+ */
+private fun timeline(msgs: List<DeskMessage>, recordings: List<Recording>): List<DeskRow> {
+    val from = msgs.minOfOrNull { it.at } ?: return emptyList()
+    val clips = recordings.flatMap { r -> r.clips.filter { it.createdAt >= from }.map { DeskRow.ClipMark(r, it) } }
+    return (msgs.map { DeskRow.Msg(it) } + clips).sortedBy { it.at }
+}
+
+/** A clip in the chat, a small centred line: when, which clip and its note. Tap to play it. */
+@Composable
+private fun ClipLine(r: Recording, c: Clip) {
+    val playback by dev.sharptalons.obsdirector.audio.ClipPlayer.playback.collectAsState()
+    val key = clipKey(r, c)
+    val playing = playback.playing && playback.key == key
+    // when the clip starts: the time of day for a session clip
+    val time = if (r.session) clockAt(r, c.startMs).take(5) else clockText(c.createdAt)
+    val text = listOf(time, c.shortName(), c.note.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
+    Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+        Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClickLabel = if (playing) "Stop" else "Play") { if (playing) dev.sharptalons.obsdirector.audio.ClipPlayer.stop() else playClip(r, c, key) }
+            .semantics(mergeDescendants = true) { contentDescription = "Clip at $time: ${c.shortName()}" + (c.note.trim().ifEmpty { null }?.let { ", $it" } ?: "") },
+            verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.ContentCut, null, tint = T.primary, modifier = Modifier.size(16.dp))
+                Text(text, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 280.dp))
+            }
+        }
     }
 }

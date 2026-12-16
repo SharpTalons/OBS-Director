@@ -53,6 +53,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.material3.Icon
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -131,9 +142,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
 
     // In the order you meet them: connect, listen, clip and play back, keep, run the show, be told, the phone itself.
     val groups = listOf(
+        // the OBS PC itself is the card at the top
         Group("Connection", listOf(
-            Row.Action(Icons.Outlined.DesktopWindows, "OBS PC",
-                if (link == LinkState.DISCONNECTED) "Find PCs" else pc?.name ?: pc?.ip ?: "OBS PC", onConnect),
             Row.Action(Icons.Outlined.PhoneAndroid, "This phone in OBS", s.deviceName) { renaming = true },
         )),
         Group("Listening", listOf(
@@ -213,9 +223,27 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
     )
 
+    var query by rememberSaveable { mutableStateOf("") }
+    var searchSays by remember { mutableStateOf("") }
+    val q = query.trim().lowercase()
+    // search: a setting shows if its name, its value or its group's name has what was typed
+    val shownGroups = if (q.isEmpty()) groups else groups.mapNotNull { g ->
+        val rows = if (g.title.lowercase().contains(q)) g.rows else g.rows.filter { r ->
+            r.label.lowercase().contains(q) || when (r) { is Row.Choice -> r.value.lowercase().contains(q); is Row.Action -> r.value.lowercase().contains(q); else -> false }
+        }
+        if (rows.isEmpty()) null else Group(g.title, rows)
+    }
+    val aboutMatches = q.isEmpty() || listOf("about", "version", "update", "help", "how", "back", "privacy", Updates.CURRENT_VERSION).any { it.contains(q) || q.contains(it) }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ScreenTitle("Settings", sub = "Saved on this phone as you change them")
-        groups.forEach { g ->
+        // the OBS PC: who this phone is connected to, and the plugin's version there
+        if (q.isEmpty()) ConnectionCard(link, pc, onConnect)
+        SearchPill(query, { query = it.take(40) }, "Search settings", Modifier.padding(top = 4.dp), onStatus = { searchSays = it })
+        if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp))
+        if (shownGroups.isEmpty() && !aboutMatches) Text("No setting matches \"${query.trim()}\". Try another word, such as sound, clips or battery.",
+            style = Type.body.copy(color = T.text2), modifier = Modifier.padding(16.dp))
+        shownGroups.forEach { g ->
             GroupLabel(g.title, Modifier.padding(top = 8.dp))
             Section(padding = 0.dp, gap = 0.dp) {
                 g.rows.forEachIndexed { i, r ->
@@ -230,8 +258,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 }
             }
         }
-        GroupLabel("About", Modifier.padding(top = 8.dp))
-        Section {
+        if (aboutMatches) GroupLabel("About", Modifier.padding(top = 8.dp))
+        if (aboutMatches) Section {
             Column {
                 Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
                 val plugin = Director.pluginVersion
@@ -354,9 +382,42 @@ private fun SliderItem(r: Row.Slider, divider: Boolean) {
             }
             androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
                 valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
-                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.text, activeTrackColor = T.blue, inactiveTrackColor = T.control))
+                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.primary, activeTrackColor = T.primary, inactiveTrackColor = T.secondaryContainer))
             Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
                 style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))
         }
+    }
+}
+
+/**
+ * The OBS PC as a card at the top of Settings (Material You): a "cookie" badge, the PC's name, and
+ * whether it's connected with the plugin's version there. Tap it to connect, change or disconnect.
+ */
+@Composable
+private fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core.FoundPc?, onConnect: () -> Unit) {
+    val connected = link == LinkState.CONNECTED
+    val plugin = Director.pluginVersion.ifBlank { pc?.plugin ?: "" }
+    val name = when { pc != null -> pc.name.ifBlank { pc.ip }; else -> Prefs.settings.value.lastPcName.ifBlank { "No PC yet" } }
+    val line = when (link) {
+        LinkState.CONNECTED -> "Connected" + if (plugin.isNotBlank()) " · plugin $plugin" else ""
+        LinkState.CONNECTING -> "Connecting…"
+        LinkState.LOST -> "Connection lost · reconnecting"
+        LinkState.DISCONNECTED -> "Not connected · tap to connect"
+    }
+    val bg = if (connected) T.primaryContainer else T.surface
+    val ink = if (connected) T.onPrimaryContainer else T.text
+    androidx.compose.foundation.layout.Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(bg).clickable(role = Role.Button, onClickLabel = if (connected) "Change or disconnect" else "Connect", onClick = onConnect)
+            .semantics(mergeDescendants = true) { contentDescription = "OBS PC: $name. $line" }.padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Box(Modifier.size(56.dp).clip(CookieShape(8, 0.07f)).background(if (connected) T.primary else T.raised), contentAlignment = Alignment.Center) {
+            Icon(if (connected) Icons.Outlined.Wifi else Icons.Outlined.WifiOff, null, tint = if (connected) T.onPrimary else T.text2, modifier = Modifier.size(26.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Type.body.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(line, style = Type.small.copy(fontSize = 13.sp, color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink)
     }
 }

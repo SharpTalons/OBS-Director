@@ -12,6 +12,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - **Where its sound comes from** sits in a tinted card with an icon: amber when it needs syncing, green once repaired, blue while repairing.
 - **Edit, Note, Share and Export** are one row of four joined buttons, with Delete clip below.
 
+### A tidier clip list
+- **Each clip is three short lines:** "Clip 7", its time and its length on the first, its note on the second, and its labels under them. The play button's colour backs up the labels: purple when choppy, grey with the clean OBS sound.
+- **Each day's heading says the rest once:** the PC, how long the recording ran, and where its OBS copy is. A red dot and "Live session" show while OBS still records.
+- **"Not in OBS"** is a label on a clip that no OBS recording has.
+
+### A shorter sound in the clip editor
+- **The sound is now a short window,** so the Start and End controls sit right under it.
+- **Play, back 5 s and forward 5 s** moved into the floating toolbar, next to zoom and a Share or Export menu.
+- **Go to the start and to the end** flank the playhead's time under the sound, and **Reset** sits beside the length once something has changed.
+
 ## [0.16.0] - 2026-12-16
 
 ### A new look: Material You

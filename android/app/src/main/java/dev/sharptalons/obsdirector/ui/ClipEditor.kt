@@ -35,9 +35,12 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -237,14 +240,21 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).semantics(mergeDescendants = true) { }, verticalAlignment = Alignment.Bottom) {
                         Text(clipLength(end - start), style = Type.timecode.copy(fontSize = 48.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp))
                         Text(if (changed) "Length · was ${clipLength(c.endMs - c.startMs)}" else "Length", style = Type.small.copy(fontSize = 14.sp, color = T.text2),
-                            modifier = Modifier.padding(start = 10.dp, bottom = 10.dp))
+                            modifier = Modifier.weight(1f).padding(start = 10.dp, bottom = 10.dp))
+                        // put both ends back where they were
+                        if (changed) Row(Modifier.padding(bottom = 4.dp).height(40.dp).clip(CircleShape).background(T.secondaryContainer)
+                            .clickable(role = Role.Button) { start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration) }
+                            .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Outlined.Restore, null, tint = T.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                            Text("Reset", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
+                        }
                     }
 
-                    // the sound: as tall as the screen allows
+                    // the sound: a short window, so the ends' controls sit right under it
                     SoundView(
                         r, envelope, view, start, end, head, active, dragging,
                         hint = if (changed) null else if (envelope.isEmpty()) "Drag an end · pinch to zoom" else "Drag an end · it settles in a pause",
-                        modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp),
+                        modifier = Modifier.fillMaxWidth().height(196.dp),
                         onGesture = { target, phase, ms, delta ->
                             when (phase) {
                                 GesturePhase.Down -> {
@@ -280,24 +290,13 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         restore = { s, e -> start = s; end = e; dragging = null },
                     )
 
-                    // the playhead's time, then play from it, skip, go to the ends
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                        Text("Playhead  " + clockAt(r, head), style = Type.mono.copy(fontSize = 14.sp, color = T.text2),
-                            modifier = Modifier.padding(bottom = 6.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                            EditorIcon(Icons.Outlined.FirstPage, "Go to the start") { place(start); if (view.first > start) view = Trim.window(start, end, duration) }
-                            EditorIcon(Icons.Outlined.Replay5, "Back 5 seconds") { place(maxOf(0, head - 5000)) }
-                            // Material You's play button: a squircle in the primary colour
-                            Box(Modifier.size(width = 72.dp, height = 56.dp).clip(RoundedCornerShape(18.dp)).background(T.primary)
-                                .clickable(role = Role.Button) { when { sounding -> ClipPlayer.pause(); trimPlaying -> ClipPlayer.resume(); else -> playFromHead() } }
-                                .semantics { contentDescription = if (sounding) "Pause" else "Play from the playhead" }, contentAlignment = Alignment.Center) {
-                                Icon(if (sounding) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(30.dp))
-                            }
-                            EditorIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) }
-                            // a few seconds before the end, to hear how it ends
-                            EditorIcon(Icons.Outlined.LastPage, "Go to the end") {
-                                place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.window(start, end, duration)
-                            }
+                    // the playhead's time, between going to the start and a few seconds before the end
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        EditorIcon(Icons.Outlined.FirstPage, "Go to the start", size = 44.dp) { place(start); if (view.first > start) view = Trim.window(start, end, duration) }
+                        Text("Playhead  " + clockAt(r, head), style = Type.mono.copy(fontSize = 14.sp, color = T.text2), textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f))
+                        EditorIcon(Icons.Outlined.LastPage, "Go to the end", size = 44.dp) {
+                            place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.window(start, end, duration)
                         }
                     }
 
@@ -316,25 +315,37 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     }
                 }
 
-                // the floating toolbar (Material You): undo the edit, zoom, or send it away before (or without) saving
+                // the floating toolbar (Material You): play and skip, zoom, then send the edit away
                 Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp, bottom = 16.dp).height(64.dp).clip(CircleShape).background(T.primaryContainer)
                     .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ToolbarIcon(Icons.Outlined.Restore, "Reset", enabled = changed) {
-                        start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration)
+                    ToolbarIcon(Icons.Outlined.Replay5, "Back 5 seconds") { place(maxOf(0, head - 5000)) }
+                    // Material You's play button: a squircle in the primary colour
+                    Box(Modifier.padding(horizontal = 2.dp).size(width = 64.dp, height = 48.dp).clip(RoundedCornerShape(16.dp)).background(T.primary)
+                        .clickable(role = Role.Button) { when { sounding -> ClipPlayer.pause(); trimPlaying -> ClipPlayer.resume(); else -> playFromHead() } }
+                        .semantics { contentDescription = if (sounding) "Pause" else "Play from the playhead" }, contentAlignment = Alignment.Center) {
+                        Icon(if (sounding) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(28.dp))
                     }
+                    ToolbarIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) }
                     Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 28.dp).background(T.onPrimaryContainer.copy(alpha = 0.3f)))
-                    ToolbarIcon(Icons.Outlined.ZoomOut, "Zoom out") { zoom(2.0) }
-                    Text(clipLength(view.last - view.first), style = Type.mono.copy(fontSize = 12.sp, color = T.onPrimaryContainer),
-                        modifier = Modifier.widthIn(min = 32.dp).semantics { contentDescription = "Showing ${clipLength(view.last - view.first)}" })
+                    ToolbarIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${clipLength(view.last - view.first)}") { zoom(2.0) }
                     ToolbarIcon(Icons.Outlined.ZoomIn, "Zoom in", enabled = view.last - view.first > 4000) { zoom(0.5) }
                     Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 28.dp).background(T.onPrimaryContainer.copy(alpha = 0.3f)))
-                    ToolbarIcon(Icons.Outlined.Share, "Share this edit") {
-                        ClipPlayer.stop()
-                        scope.launch { shareClipAudio(context, r, c.copy(startMs = start, endMs = end)) }
-                    }
-                    ToolbarIcon(Icons.Outlined.FileDownload, "Export this edit") {
-                        ClipPlayer.stop()
-                        scope.launch { exportClip(context, r, c.copy(startMs = start, endMs = end)) }
+                    // Share and Export, both with the ends as they are on screen
+                    Box {
+                        var sending by remember { mutableStateOf(false) }
+                        ToolbarIcon(Icons.Outlined.Share, "Share or export this edit") { sending = true }
+                        DropdownMenu(sending, { sending = false }, containerColor = T.surfaceHigh, shape = RoundedCornerShape(16.dp)) {
+                            DropdownMenuItem(text = { Text("Share", style = Type.body.copy(fontSize = 16.sp)) },
+                                leadingIcon = { Icon(Icons.Outlined.Share, null, tint = T.text2) }, onClick = {
+                                    sending = false; ClipPlayer.stop()
+                                    scope.launch { shareClipAudio(context, r, c.copy(startMs = start, endMs = end)) }
+                                })
+                            DropdownMenuItem(text = { Text("Export to Music", style = Type.body.copy(fontSize = 16.sp)) },
+                                leadingIcon = { Icon(Icons.Outlined.FileDownload, null, tint = T.text2) }, onClick = {
+                                    sending = false; ClipPlayer.stop()
+                                    scope.launch { exportClip(context, r, c.copy(startMs = start, endMs = end)) }
+                                })
+                        }
                     }
                 }
             }

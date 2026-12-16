@@ -27,6 +27,14 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Power
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -111,58 +119,77 @@ fun ConnectDialog(onDismiss: () -> Unit) {
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.padding(horizontal = 16.dp).fillMaxWidth().heightIn(max = 640.dp)
-                .clip(RoundedCornerShape(8.dp)).background(T.surface).border(1.dp, T.border, RoundedCornerShape(8.dp))
-                .verticalScroll(rememberScrollState()).padding(20.dp),
+            Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(max = 720.dp)
+                .clip(RoundedCornerShape(28.dp)).background(T.surface)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Connect to OBS", style = Type.title, modifier = Modifier.weight(1f))
-                Icon(Icons.Outlined.Close, "Close", tint = T.muted, modifier = Modifier.size(48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() }.padding(12.dp))
-            }
-            Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.small, modifier = Modifier.padding(top = 4.dp))
-
-            Spacer(Modifier.height(18.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("PCs on this network", style = Type.cardTitle, modifier = Modifier.weight(1f))
-                OutlineButton(if (searching > 0) "Searching…" else "Search", Icons.Outlined.Refresh, enabled = searching == 0, height = 34.dp) {
-                    discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
+            // a Material You header: a cookie with the Wi-Fi mark, the title, and how it works
+            Row(verticalAlignment = Alignment.Top) {
+                Box(Modifier.size(64.dp).clip(CookieShape(10, 0.05f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Wifi, null, tint = T.onPrimaryContainer, modifier = Modifier.size(30.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Box(Modifier.size(48.dp).clip(CircleShape).background(T.raised).clickable(role = androidx.compose.ui.semantics.Role.Button) { onDismiss() }
+                    .semantics { contentDescription = "Close" }, contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Close, null, tint = T.text2)
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            if (pcs.isNotEmpty()) Text("A yellow dot means the PC answered the scan and is ready. Tap it to connect.", style = Type.small, modifier = Modifier.padding(bottom = 6.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Connect to OBS", style = Type.display.copy(fontSize = 28.sp, lineHeight = 34.sp), modifier = Modifier.semantics { heading() })
+                Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.body.copy(fontSize = 14.sp, color = T.text2))
+            }
+
+            // the PCs the scan finds, with a tonal Search again
+            Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("PCs on this network", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
+                    modifier = Modifier.weight(1f).semantics { heading() })
+                Row(Modifier.height(40.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
+                    .clickable(enabled = searching == 0, role = androidx.compose.ui.semantics.Role.Button) {
+                        discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
+                    }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.Refresh, null, tint = if (searching > 0) T.muted else T.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                    Text(if (searching > 0) "Searching…" else "Search again", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        color = if (searching > 0) T.muted else T.onSecondaryContainer))
+                }
+            }
             if (pcs.isEmpty()) {
-                Text(
-                    if (searching > 0) "Looking for OBS… Make sure OBS is open on the PC, with the plugin installed, on the same Wi-Fi as this phone."
-                    else "No PC found. Check OBS is open and on the same network, press Search, or enter the address below.",
-                    style = Type.small, modifier = Modifier.padding(vertical = 8.dp),
-                )
-            }
-            pcs.forEach { p ->
-                val isTarget = current?.ip == p.ip && link != LinkState.DISCONNECTED
-                val status = when {
-                    isTarget && link == LinkState.CONNECTED -> RowStatus.Connected
-                    isTarget && waiting != null -> RowStatus.Waiting(waiting ?: "")
-                    isTarget -> RowStatus.Connecting
-                    tapped == p.ip && error != null -> RowStatus.Failed(error ?: "")
-                    else -> RowStatus.Idle
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surfaceHigh).padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(if (searching > 0) Icons.Outlined.Wifi else Icons.Outlined.WifiOff, null, tint = T.text2)
+                    Text(
+                        if (searching > 0) "Looking for OBS… Make sure OBS is open on the PC, with the plugin installed, on the same Wi-Fi as this phone."
+                        else "No PC found. Check OBS is open and on the same network, press Search again, or type the address below.",
+                        style = Type.body.copy(fontSize = 14.sp, color = T.text2),
+                    )
                 }
-                PcRow(p, status, onDisconnect = { Director.disconnect() }) { if (status !is RowStatus.Connected) connectTo(p) }
+            }
+            // Material You's list: one rounded group, split by 2 dp gaps
+            if (pcs.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                pcs.forEach { p ->
+                    val isTarget = current?.ip == p.ip && link != LinkState.DISCONNECTED
+                    val status = when {
+                        isTarget && link == LinkState.CONNECTED -> RowStatus.Connected
+                        isTarget && waiting != null -> RowStatus.Waiting(waiting ?: "")
+                        isTarget -> RowStatus.Connecting
+                        tapped == p.ip && error != null -> RowStatus.Failed(error ?: "")
+                        else -> RowStatus.Idle
+                    }
+                    PcRow(p, status, onDisconnect = { Director.disconnect() }) { if (status !is RowStatus.Connected) connectTo(p) }
+                }
             }
 
-            // Typed address
-            Spacer(Modifier.height(10.dp))
+            // or type its address: a tonal row, then a pill field with a round Connect key
             if (!typing) {
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(6.dp)).clickable(role = androidx.compose.ui.semantics.Role.Button) { typing = true }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    Modifier.fillMaxWidth().height(56.dp).clip(CircleShape).background(T.surfaceHigh)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { typing = true }.padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(Icons.Outlined.Edit, null, tint = T.accent, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Enter the IP address yourself", style = Type.body.copy(color = T.accent))
+                    Icon(Icons.Outlined.Edit, null, tint = T.primary, modifier = Modifier.size(20.dp))
+                    Text("Type the PC's address", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = T.primary))
                 }
             } else {
-                Text("IP address shown in OBS, under Tools, OBS Director", style = Type.label)
-                Spacer(Modifier.height(6.dp))
                 val go = {
                     if (!ipPattern.matches(ip)) ipError = "That doesn't look like an address. It's four numbers with dots, like 192.168.1.24."
                     else {
@@ -173,19 +200,27 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                         ip = ""; typing = false
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(ip, { ip = it.filter { c -> c.isDigit() || c == '.' }.take(15); ipError = null }, Modifier.weight(1f),
-                        placeholder = { Text("192.168.1.24") }, singleLine = true, colors = fieldColors(), textStyle = Type.mono,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { go() }))
-                    Spacer(Modifier.width(10.dp))
-                    PrimaryButton("Connect", Icons.Outlined.Power, height = 52.dp) { go() }
+                Text("The address shows in OBS, under Tools, OBS Director", style = Type.small.copy(fontSize = 13.sp, color = T.text2))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(1f).height(56.dp).clip(CircleShape).background(T.raised).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
+                        if (ip.isEmpty()) Text("192.168.1.24", style = Type.mono.copy(fontSize = 16.sp, color = T.muted))
+                        BasicTextField(ip, { ip = it.filter { c -> c.isDigit() || c == '.' }.take(15); ipError = null }, Modifier.fillMaxWidth()
+                            .semantics { contentDescription = "PC address" },
+                            singleLine = true, textStyle = Type.mono.copy(fontSize = 16.sp, color = T.text), cursorBrush = SolidColor(T.primary),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Go),
+                            keyboardActions = KeyboardActions(onGo = { go() }))
+                    }
+                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(T.primary)
+                        .clickable(role = androidx.compose.ui.semantics.Role.Button) { go() }.semantics { contentDescription = "Connect" },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.Power, null, tint = T.onPrimary)
+                    }
                 }
-                ipError?.let { Text(it, style = Type.small.copy(color = T.negative), modifier = Modifier.padding(top = 6.dp)) }
+                ipError?.let { Text(it, style = Type.small.copy(color = T.negative)) }
             }
 
-            Spacer(Modifier.height(14.dp))
-            Text("This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.", style = Type.small)
+            Text("This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.", style = Type.small.copy(fontSize = 13.sp),
+                modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
@@ -200,50 +235,45 @@ private sealed class RowStatus {
 
 @Composable
 private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onClick: () -> Unit) {
-    val active = status !is RowStatus.Idle && status !is RowStatus.Failed
-    val edge = when (status) {
-        is RowStatus.Connected -> T.positive
-        is RowStatus.Waiting, is RowStatus.Connecting -> T.warning
-        is RowStatus.Failed -> T.negative
-        else -> T.border
+    val found = p.lastSeen > 0L
+    // a cookie toned by the state: blue connected, amber connecting or waiting, red failed, grey otherwise
+    val tone = when (status) {
+        is RowStatus.Connected -> Tint(T.primaryContainer, T.onPrimaryContainer)
+        is RowStatus.Waiting, is RowStatus.Connecting -> Tints.amber
+        is RowStatus.Failed -> Tints.rec
+        else -> Tint(T.secondaryContainer, T.onSecondaryContainer)
     }
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(6.dp))
-            .background(if (active) T.raised else T.surface)
-            .border(1.dp, edge, RoundedCornerShape(6.dp))
-            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+    val (line, lineInk) = when (status) {
+        is RowStatus.Connected -> "Connected" + (if (p.plugin.isNotBlank()) " · plugin ${p.plugin}" else "") to Tints.ok.ink
+        is RowStatus.Connecting -> "Connecting…" to Tints.amber.ink
+        is RowStatus.Waiting -> status.message.ifBlank { "Waiting for Allow in OBS" } to Tints.amber.ink
+        is RowStatus.Failed -> status.message to Tints.rec.ink
+        else -> (if (found) "Ready to connect" else "Typed in, not found by the scan") to T.text2
+    }
+    Row(
+        Modifier.fillMaxWidth().background(if (status is RowStatus.Connected) T.primaryContainer.copy(alpha = 0.45f) else T.surfaceHigh)
+            .clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = if (status is RowStatus.Connected) null else "Connect", onClick = onClick)
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Yellow: found by the scan, ready to connect. Green: connected. Grey: typed in, not found.
-            val found = p.lastSeen > 0L
-            val dot = when (status) {
-                is RowStatus.Connected -> T.positive
-                is RowStatus.Failed -> T.negative
-                else -> if (found) T.warning else T.idle
-            }
-            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(12.dp).clip(CircleShape).background(dot))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(p.name, style = Type.body.copy(fontWeight = FontWeight.Medium))
-                Text(
-                    listOfNotNull(p.ip, if (p.lastSeen > 0L) "ready to connect" else "typed in, not found by the scan").joinToString("  ·  "),
-                    style = Type.mono.copy(color = T.muted),
-                )
-            }
-            when (status) {
-                is RowStatus.Connected -> OutlineButton("Disconnect", Icons.Outlined.WifiOff, height = 34.dp) { onDisconnect() }
-                is RowStatus.Connecting -> Text("Connecting…", style = Type.small.copy(color = T.warning))
-                is RowStatus.Waiting -> Text("Waiting…", style = Type.small.copy(color = T.warning))
-                else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Connect", tint = T.muted, modifier = Modifier.size(22.dp))
-            }
+        Box(Modifier.size(48.dp).clip(CookieShape(8, 0.06f)).background(tone.bg), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Computer, null, tint = tone.ink, modifier = Modifier.size(22.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(p.name, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+            Text(p.ip, style = Type.mono.copy(fontSize = 13.sp, color = T.text2))
+            Text(line, style = Type.body.copy(fontSize = 13.sp, color = lineInk, fontWeight = FontWeight.Medium),
+                modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
         }
         when (status) {
-            is RowStatus.Connected -> Text("Connected", style = Type.small.copy(color = T.positive), modifier = Modifier.padding(start = 36.dp, top = 4.dp))
-            is RowStatus.Waiting -> Text(status.message, style = Type.small.copy(color = T.warning), modifier = Modifier.padding(start = 36.dp, top = 4.dp))
-            is RowStatus.Failed -> Text(status.message, style = Type.small.copy(color = T.negative), modifier = Modifier.padding(start = 36.dp, top = 4.dp))
-            else -> {}
+            is RowStatus.Connected -> Row(Modifier.height(40.dp).clip(CircleShape).background(T.raised)
+                .clickable(role = androidx.compose.ui.semantics.Role.Button) { onDisconnect() }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.WifiOff, null, tint = T.text, modifier = Modifier.size(18.dp))
+                Text("Disconnect", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+            }
+            is RowStatus.Connecting, is RowStatus.Waiting -> androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = Tints.amber.ink, strokeWidth = 2.5.dp)
+            else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2, modifier = Modifier.size(22.dp))
         }
     }
 }

@@ -55,11 +55,11 @@ fun StreamScreen() {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ScreenTitle("Stream and PC")
         // tabs: 48 dp tall, the selected one on a neutral fill, not a coloured one
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Stream", "Computer", "Network").forEach { t ->
                 val on = t == tab
-                Text(t, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (on) T.text else T.text2),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (on) T.raised else Color.Transparent)
+                Text(t, style = Type.body.copy(fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(50)).background(if (on) T.secondaryContainer else Color.Transparent)
                         .clickable(role = Role.Tab) { tab = t }.semantics { selected = on }.padding(top = 14.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
@@ -93,7 +93,7 @@ fun StreamScreen() {
                             val x = (n - bars.size + i) * (w + gap)
                             val h = (size.height * d / top).coerceAtLeast(4f)
                             val c = when { d >= settings.dropsPerMinute -> T.warning; d > 0 -> Tints.ok.ink; else -> T.chartEmpty }
-                            drawRect(c, Offset(x, size.height - h), Size(w, h))
+                            drawRoundRect(c, Offset(x, size.height - h), Size(w, h), androidx.compose.ui.geometry.CornerRadius(w / 2.5f))
                         }
                     }
                     Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
@@ -137,13 +137,13 @@ private data class Stat(val label: String, val value: String, val tint: Tint? = 
 @Composable
 private fun StatGrid(stats: List<Stat>) {
     // one neutral strip of figures, divided by a hairline of the ground; an odd last figure takes the whole row
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.ground), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.ground), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         stats.chunked(2).forEach { row ->
             Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 row.forEach { s ->
-                    Column(Modifier.weight(1f).fillMaxHeight().background(T.surface).padding(horizontal = 16.dp, vertical = 14.dp)) {
-                        Text(s.label, style = Type.label)
-                        Text(s.value, style = Type.figure.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium, color = s.tint?.ink ?: T.text),
+                    Column(Modifier.weight(1f).fillMaxHeight().background(T.surface).padding(horizontal = 18.dp, vertical = 16.dp)) {
+                        Text(s.label, style = Type.label.copy(fontSize = 13.sp, color = T.text2))
+                        Text(s.value, style = Type.figure.copy(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = s.tint?.ink ?: T.text),
                             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
@@ -154,12 +154,12 @@ private fun StatGrid(stats: List<Stat>) {
 
 @Composable
 private fun StatList(stats: List<Stat>) {
-    Section(padding = 0.dp, gap = 0.dp) {
-        stats.forEachIndexed { i, s ->
-            if (i > 0) HorizontalDivider(color = T.raised)
-            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Material You's list: one rounded group, split by 2 dp gaps
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        stats.forEach { s ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(T.surface).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(s.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
-                Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.Medium))
+                Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.SemiBold))
             }
         }
     }

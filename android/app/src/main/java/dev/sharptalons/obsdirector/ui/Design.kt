@@ -117,23 +117,6 @@ fun LeadIcon(icon: ImageVector, size: Dp = 24.dp, iconSize: Dp = 20.dp) {
     }
 }
 
-/** A tinted chip. With [onClick] it's a button and shows a chevron. */
-@Composable
-fun TintChip(text: String, tint: Tint, dot: Color? = null, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
-    Row(
-        modifier.height(48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (dot != null) { Box(Modifier.size(8.dp).clip(CircleShape).background(dot)); Spacer(Modifier.width(6.dp)) }
-        Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = if (onClick != null) FontWeight.Medium else FontWeight.Normal),
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = tint.ink, modifier = Modifier.size(16.dp))
-    }
-}
-
 /**
  * The bar across the top of every screen: the app, the PC and how the link is, Stage mode and
  * the connect icon. [waiting] is the "Waiting for Allow in OBS" text while that's happening.
@@ -507,6 +490,27 @@ fun SmallLabel(text: String, tint: Tint? = null) {
         modifier = Modifier.height(24.dp).clip(RoundedCornerShape(8.dp))
             .then(if (tint != null) Modifier.background(tint.bg) else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)))
             .padding(horizontal = 8.dp).wrapContentHeight())
+}
+
+/**
+ * A text field in Material You's pill shape, like the search bar: a 56 dp pill in the highest
+ * surface tone with a small label above the text, and room on the right for a mic or a button.
+ */
+@Composable
+fun PillField(value: String, onValue: (String) -> Unit, label: String, modifier: Modifier = Modifier,
+              keyboardOptions: androidx.compose.foundation.text.KeyboardOptions = androidx.compose.foundation.text.KeyboardOptions.Default,
+              keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
+              trailing: @Composable (() -> Unit)? = null) {
+    Row(modifier.fillMaxWidth().heightIn(min = 60.dp).clip(RoundedCornerShape(30.dp)).background(T.raised).padding(start = 22.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(label, style = Type.label.copy(fontSize = 12.sp, color = if (value.isEmpty()) T.text2 else T.primary))
+            androidx.compose.foundation.text.BasicTextField(value, onValue, Modifier.fillMaxWidth().semantics { contentDescription = label },
+                singleLine = true, textStyle = Type.body.copy(fontSize = 16.sp, color = T.text),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(T.primary), keyboardOptions = keyboardOptions, keyboardActions = keyboardActions)
+        }
+        trailing?.invoke()
+    }
 }
 
 /**

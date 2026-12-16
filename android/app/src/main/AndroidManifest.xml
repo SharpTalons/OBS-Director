@@ -58,6 +58,11 @@
             android:name=".service.BubbleService"
             android:exported="false" />
 
+        <!-- the clip player notification's Back 5 s, Play/Pause and Stop -->
+        <receiver
+            android:name=".service.ClipMedia$Actions"
+            android:exported="false" />
+
         <service
             android:name=".service.MonitorService"
             android:exported="false"

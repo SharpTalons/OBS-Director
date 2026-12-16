@@ -1,6 +1,17 @@
 package dev.sharptalons.obsdirector.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -84,9 +95,9 @@ internal fun playTime(ms: Long): String {
 }
 
 /** What is playing: a clip (with its recording) or an AAC file, by the player's key. */
-private data class Playing(val title: String, val sub: String, val r: Recording?, val c: Clip?, val aac: String?)
+internal data class Playing(val title: String, val sub: String, val r: Recording?, val c: Clip?, val aac: String?)
 
-private fun playingOf(all: List<Recording>, key: String): Playing {
+internal fun playingOf(all: List<Recording>, key: String): Playing {
     if (key.startsWith("aac:")) {
         val file = key.removePrefix("aac:")
         return Playing(file.substringBeforeLast('.') + ".m4a", "OBS recording, saved on this phone", null, null, file)
@@ -98,49 +109,86 @@ private fun playingOf(all: List<Recording>, key: String): Playing {
 }
 
 /**
- * The player above the tabs while a clip or an AAC file plays. A compact bar: a thin progress line
- * along its top, what's playing, Play/Pause and Stop. Tapping the bar opens the full player. It
- * belongs to the app's frame, so it stays on every tab until the sound ends.
+ * The player above the tabs while a clip or an AAC file plays: a floating pill with a small cookie
+ * artwork, what's playing over Material You's wavy progress line, a cookie Play/Pause and Stop.
+ * It rises in from the tabs when a clip starts and sinks away when the sound ends. Tapping it
+ * opens the full player, whose artwork grows out of the pill's. It belongs to the app's frame, so
+ * it stays on every tab until the sound ends.
  */
 @Composable
 fun MiniPlayer() {
     val p by ClipPlayer.playback.collectAsState()
     var full by rememberSaveable { mutableStateOf(false) }
-    if (!p.playing || !p.key.contains(':')) {
-        if (full) LaunchedEffect(Unit) { full = false }
-        return
-    }
+    val on = p.playing && p.key.contains(':')
+    if (!on && full) LaunchedEffect(Unit) { full = false }
+    // the last thing that played, so the pill can sink away showing it
+    var shown by remember { mutableStateOf(p) }
+    if (on) shown = p
     val all by ClipStore.recordings.collectAsState()
-    val what = playingOf(all, p.key)
     val duck = Prefs.settings.collectAsState().value.duckPct
-    val span = (p.toMs - p.fromMs).coerceAtLeast(1)
-    val done = (p.posMs - p.fromMs).coerceIn(0, span)
-    Box(Modifier.padding(bottom = 6.dp)) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.raised)
-            .clickable(role = Role.Button, onClickLabel = "Open the player") { full = true }) {
-            // progress, edge to edge along the top
-            Box(Modifier.fillMaxWidth().height(3.dp).background(T.control)) {
-                Box(Modifier.fillMaxWidth(done / span.toFloat()).height(3.dp).background(T.accent))
+    AnimatedVisibility(on, enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 380f)) { it } + fadeIn() + scaleIn(initialScale = 0.92f),
+        exit = slideOutVertically { it } + fadeOut()) {
+        val q = shown
+        val what = playingOf(all, q.key)
+        val span = (q.toMs - q.fromMs).coerceAtLeast(1)
+        val done = (q.posMs - q.fromMs).coerceIn(0, span)
+        val pill = RoundedCornerShape(36.dp)
+        Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().height(72.dp).shadow(10.dp, pill, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(pill).background(T.surfaceHigh)
+            .clickable(role = Role.Button, onClickLabel = "Open the player") { full = true }
+            .padding(start = 10.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // the artwork; it hides while the full player is open, which grows its own out of this spot
+            val art by animateFloatAsState(if (full) 0f else 1f, tween(220), label = "art")
+            Box(Modifier.size(52.dp).graphicsLayer { alpha = art; scaleX = 0.6f + 0.4f * art; scaleY = 0.6f + 0.4f * art }
+                .clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 30.dp, height = 22.dp), bars = 7)
             }
-            Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 5.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text(what.title, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text((if (p.paused) "Paused" else "Live mix lowered $duck%") + " · ${playTime(done)} / ${playTime(span)}",
-                        style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(what.title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiniWave(done / span.toFloat(), playing = !q.paused, Modifier.weight(1f).height(12.dp))
+                    Text(if (q.paused) "Paused" else "${playTime(done)} / ${playTime(span)}",
+                        style = Type.mono.copy(fontSize = 12.sp, color = T.text2), maxLines = 1)
                 }
-                Box(Modifier.size(48.dp).clip(CircleShape).background(T.accent).clickable(role = Role.Button) { ClipPlayer.toggle() }
-                    .semantics { contentDescription = if (p.paused) "Play" else "Pause" }, contentAlignment = Alignment.Center) {
-                    Icon(if (p.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, null, tint = T.ground)
-                }
-                Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
-                    .semantics { contentDescription = "Stop" }, contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Close, null, tint = T.text2)
-                }
+            }
+            Box(Modifier.size(52.dp).clip(CookieShape(8, 0.06f)).background(T.primary).clickable(role = Role.Button) { ClipPlayer.toggle() }
+                .semantics { contentDescription = if (q.paused) "Play" else "Pause" }, contentAlignment = Alignment.Center) {
+                Icon(if (q.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, null, tint = T.onPrimary, modifier = Modifier.size(26.dp))
+            }
+            Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
+                .semantics { contentDescription = "Stop" }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Close, null, tint = T.text2)
             }
         }
     }
-    if (full) PlayerSheet(p, what, duck, onDismiss = { full = false })
+    if (full && on) PlayerSheet(p, playingOf(all, p.key), duck, onDismiss = { full = false })
+}
+
+/** The mini player's progress: the part played a small moving wave, the rest a flat line. Not a control: the pill opens the player. */
+@Composable
+private fun MiniWave(fraction: Float, playing: Boolean, modifier: Modifier) {
+    val drift = androidx.compose.animation.core.rememberInfiniteTransition(label = "miniwave")
+        .animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "phase")
+    Canvas(modifier.clearAndSetSemantics { }) {
+        val phase = if (playing) drift.value else 0f
+        wavyLine(fraction * size.width, phase, stroke = 3.dp.toPx(), amp = 2.dp.toPx(), wl = 12.dp.toPx(), gap = 4.dp.toPx())
+    }
+}
+
+/** Material You's wavy line: a wave in the primary colour up to [px], then a flat track. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.wavyLine(px: Float, phase: Float, stroke: Float, amp: Float, wl: Float, gap: Float) {
+    val mid = size.height / 2
+    val round = androidx.compose.ui.graphics.StrokeCap.Round
+    if (px - gap > stroke / 2) {
+        val path = androidx.compose.ui.graphics.Path()
+        var x = stroke / 2
+        path.moveTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat())
+        while (x < px - gap) { x += 2f; path.lineTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat()) }
+        drawPath(path, T.primary, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = round))
+    }
+    if (px + gap < size.width - stroke / 2)
+        drawLine(T.secondaryContainer, Offset(px + gap, mid), Offset(size.width - stroke / 2, mid), stroke, round)
 }
 
 
@@ -186,7 +234,12 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
         }
 
         // the artwork: a Material You "cookie" with the sound inside, the part played brighter
-        Box(Modifier.align(Alignment.CenterHorizontally).size(232.dp).clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+        // it grows out of the mini player's small cookie, turning as it settles
+        val grow = remember(p.key) { androidx.compose.animation.core.Animatable(0f) }
+        LaunchedEffect(p.key) { grow.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 260f)) }
+        Box(Modifier.align(Alignment.CenterHorizontally).size(232.dp)
+            .graphicsLayer { val k = 0.22f + 0.78f * grow.value; scaleX = k; scaleY = k; rotationZ = (1f - grow.value) * -40f; alpha = (grow.value * 2f).coerceAtMost(1f) }
+            .clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
             CookieWave(envelope, p.fromMs, p.toMs, at, Modifier.size(width = 156.dp, height = 96.dp))
         }
 
@@ -268,10 +321,9 @@ private fun TransportKey(icon: ImageVector, label: String, modifier: Modifier, s
 
 /** The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint. */
 @Composable
-internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier) {
+internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier, bars: Int = 30) {
     val span = (toMs - fromMs).coerceAtLeast(1)
     Canvas(modifier.clearAndSetSemantics { }) {
-        val bars = 30
         val bw = size.width / bars
         for (k in 0 until bars) {
             val t = fromMs + span * k / bars
@@ -317,19 +369,9 @@ private fun WavyProgress(fromMs: Long, toMs: Long, atMs: Long, playing: Boolean,
                 }
             },
     ) {
-        val stroke = 5.dp.toPx(); val amp = 3.dp.toPx(); val wl = 20.dp.toPx()
         val mid = size.height / 2
         val px = ((atMs - fromMs) / span.toFloat() * size.width).coerceIn(0f, size.width)
-        val gap = 8.dp.toPx()
-        if (px - gap > stroke / 2) {
-            val path = androidx.compose.ui.graphics.Path()
-            var x = stroke / 2
-            path.moveTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat())
-            while (x < px - gap) { x += 2f; path.lineTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat()) }
-            drawPath(path, T.primary, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-        }
-        if (px + gap < size.width - stroke / 2)
-            drawLine(T.secondaryContainer, Offset(px + gap, mid), Offset(size.width - stroke / 2, mid), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+        wavyLine(px, phase, stroke = 5.dp.toPx(), amp = 3.dp.toPx(), wl = 20.dp.toPx(), gap = 8.dp.toPx())
         drawRoundRect(T.primary, Offset(px - 2.dp.toPx(), mid - 14.dp.toPx()), Size(4.dp.toPx(), 28.dp.toPx()), CornerRadius(2.dp.toPx()))
     }
 }

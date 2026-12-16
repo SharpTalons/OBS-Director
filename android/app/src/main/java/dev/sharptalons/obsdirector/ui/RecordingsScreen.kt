@@ -61,6 +61,9 @@ import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.FiberManualRecord
+import androidx.compose.material.icons.automirrored.outlined.List
 import dev.sharptalons.obsdirector.core.RepairManager
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -89,6 +92,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import dev.sharptalons.obsdirector.core.Feedback
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -292,12 +299,21 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                 list.forEachIndexed { i, (r, c, file) ->
                                     val key = clipKey(r, c)
                                     val live = file != null && status.recActive && file == status.file
-                                    ClipRow(r, c, playing = playingKey == key,
-                                        // colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
-                                        where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to T.muted; else -> "Not in an OBS recording" to Tints.amber.ink },
-                                        obsFile = file,
-                                        onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
-                                        onOpen = { sheetClip = "${r.file}|${c.id}" })
+                                    // swipe right to star it, left to delete it (with Undo)
+                                    SwipeClip(key, c.favourite,
+                                        onStar = { ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite)) },
+                                        onDelete = {
+                                            if (playingKey == key) ClipPlayer.stop()
+                                            ClipStore.removeClip(r.file, c.id)
+                                            undo = "Clip deleted" to { ClipStore.addClip(r.file, c) }
+                                        }) {
+                                        ClipRow(r, c, playing = playingKey == key,
+                                            // colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
+                                            where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to T.muted; else -> "Not in an OBS recording" to Tints.amber.ink },
+                                            obsFile = file,
+                                            onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
+                                            onOpen = { sheetClip = "${r.file}|${c.id}" })
+                                    }
                                 }
                             }
                         }
@@ -325,9 +341,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     item(key = "obs-day-$day") {
                         Column {
                             GroupLabel(day, Modifier.padding(top = 0.dp))
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
+                            // Material You's list: one rounded group, split by 2 dp gaps
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 list.forEachIndexed { i, o ->
-                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
                                     val its = clips.filter { it.third == o.file }.sortedBy { it.second.createdAt }
                                     val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, Director.aacFile(o.file).exists(), 0)
                                     val action = {
@@ -350,7 +366,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                     // its clips, to play or work on right here
                                     if (showing) Column(Modifier.fillMaxWidth().background(T.sunken)) {
                                         its.forEachIndexed { k, (r, c, _) ->
-                                            if (k > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 88.dp))
+                                            if (k > 0) HorizontalDivider(color = T.ground, thickness = 2.dp)
                                             val key = clipKey(r, c)
                                             Box(Modifier.padding(start = 16.dp)) {
                                                 ClipRow(r, c, playing = playingKey == key, where = null, obsFile = o.file, inRecording = true,
@@ -555,6 +571,51 @@ private fun sessionLength(ms: Long): String {
     return if (min < 60) "$min min" else "${min / 60} h" + if (min % 60 > 0) " ${min % 60} min" else ""
 }
 
+/**
+ * A clip row that can be swiped: right to star it (or take the star off), and it springs back;
+ * left to delete it, with Undo. Screen readers get both as actions on the row.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeClip(key: String, starred: Boolean, onStar: () -> Unit, onDelete: () -> Unit, content: @Composable () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val state = androidx.compose.material3.rememberSwipeToDismissBoxState()
+    val star by rememberUpdatedState(onStar)
+    val delete by rememberUpdatedState(onDelete)
+    androidx.compose.material3.SwipeToDismissBox(
+        state,
+        backgroundContent = {
+            val dir = state.dismissDirection
+            val starSide = dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd
+            val deleteSide = dir == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart
+            Row(Modifier.fillMaxSize().background(when { starSide -> Tints.amber.bg; deleteSide -> T.errorContainer; else -> T.surface }).padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (deleteSide) Arrangement.End else Arrangement.Start) {
+                if (starSide) {
+                    Icon(if (starred) Icons.Outlined.StarBorder else Icons.Outlined.Star, null, tint = Tints.amber.ink)
+                    Text(if (starred) "  Take the star off" else "  Star", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
+                }
+                if (deleteSide) {
+                    Text("Delete  ", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = T.onErrorContainer))
+                    Icon(Icons.Outlined.Delete, null, tint = T.onErrorContainer)
+                }
+            }
+        },
+        modifier = Modifier.semantics {
+            customActions = listOf(
+                androidx.compose.ui.semantics.CustomAccessibilityAction(if (starred) "Take the star off" else "Star") { star(); true },
+                androidx.compose.ui.semantics.CustomAccessibilityAction("Delete") { delete(); true },
+            )
+        },
+        onDismiss = { value ->
+            when (value) {
+                androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> { Feedback.detent(); star(); scope.launch { state.reset() } }
+                androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> { delete(); scope.launch { state.reset() } }
+                else -> {}
+            }
+        },
+    ) { content() }
+}
+
 /** A small pill that filters or marks: Material You's filter chip, on when chosen. */
 @Composable
 private fun TagPill(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) = FilterChipM(label, on, icon, onClick)
@@ -602,39 +663,44 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
                    onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit) {
     val time = clockText(o.startedAt)
-    // the state first, so a narrow phone cuts the time, not where the sound is
-    val third = v.line + " · " + time + " · " + Director.len(o.durationMs) + (if (o.live) " so far" else "")
-    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
+    Row(Modifier.fillMaxWidth().background(if (playing) T.primaryContainer else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onTap() }
-        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (o.live) Box(Modifier.size(48.dp).clip(CircleShape).background(Tints.rec.bg).semantics { contentDescription = "Recording now" }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(14.dp).clip(CircleShape).background(T.negative))
+        .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        // its one button, a cookie toned by what it does: play (blue), save (grey), try again (amber); a ring while saving
+        if (o.live) Box(Modifier.size(52.dp).clip(CookieShape(8, 0.06f)).background(T.errorContainer).semantics { contentDescription = "Recording now" },
+            contentAlignment = Alignment.Center) {
+            Box(Modifier.size(14.dp).clip(CircleShape).background(T.onErrorContainer))
         } else when (v.action) {
-            ObsAction.PLAY -> RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + o.baseName, on = playing, onClick = onAction)
+            ObsAction.PLAY -> RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + o.baseName,
+                on = playing, cookie = true, onClick = onAction)
             ObsAction.STOP -> RowButton(Icons.Outlined.Close, "Stop saving ${o.baseName}", progress = v.progress ?: 0f, onClick = onAction)
-            ObsAction.RETRY -> RowButton(Icons.Outlined.Sync, "Try saving ${o.baseName} again", enabled = v.enabled, onClick = onAction)
-            else -> RowButton(Icons.Outlined.FileDownload, "Save ${o.baseName} to this phone", enabled = v.enabled, onClick = onAction)
+            ObsAction.RETRY -> RowButton(Icons.Outlined.Sync, "Try saving ${o.baseName} again", enabled = v.enabled, cookie = true, tone = Tints.amber, onClick = onAction)
+            else -> RowButton(Icons.Outlined.FileDownload, "Save ${o.baseName} to this phone", enabled = v.enabled, cookie = true,
+                tone = Tint(T.secondaryContainer, T.onSecondaryContainer), onClick = onAction)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(pc, style = Type.small.copy(fontSize = 12.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(o.baseName, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // where its sound is, in words; the colour only backs it up
-            Text(third, style = Type.small.copy(fontSize = 12.sp, color = if (o.live) Tints.rec.ink else v.lineColor), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            // its clips: a 48 dp tap area around a smaller pill
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // its name and length, then where its sound is (in words; the colour only backs it up), then the PC and time
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(o.baseName, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (playing) T.onPrimaryContainer else T.text),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.mono.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
+            }
+            Text(v.line, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (o.live) Tints.rec.ink else v.lineColor),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            Text("$pc · $time", style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // its clips: a tonal pill in a 48 dp tap area
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
                 .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }, contentAlignment = Alignment.CenterStart) {
-                // grey: red stays for recording now, Stop and Delete
-                Row(Modifier.height(32.dp).clip(CircleShape).background(T.raised).padding(start = 12.dp, end = 8.dp),
+                Row(Modifier.height(32.dp).clip(RoundedCornerShape(10.dp)).background(if (clipsOpen) T.secondaryContainer else T.raised).padding(start = 12.dp, end = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.text2))
+                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (clipsOpen) T.onSecondaryContainer else T.text2))
                     Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.size(18.dp))
                 }
             }
         }
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.ChevronRight, null, tint = T.muted) }
     }
 }
 
@@ -689,12 +755,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
         }
 
         // the one main action
-        Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button, onClick = onPlay),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-            Icon(Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(28.dp))
-            Text(if (playing) "Playing…" else "Play clip", style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
-                modifier = Modifier.padding(start = 8.dp))
-        }
+        SheetMainButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, onClick = onPlay)
 
         SoundSource(r, c)
 
@@ -726,21 +787,22 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
     }
 }
 
+/** A sheet's one main action: a 64 dp primary button with 20 dp corners. */
+@Composable
+private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        Icon(icon, null, tint = if (enabled) T.onPrimary else T.muted, modifier = Modifier.size(26.dp))
+        Text(label, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) T.onPrimary else T.muted),
+            modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
 /** Saves the clip, as it is now, into Music › OBS Director and says so. */
 internal suspend fun exportClip(context: Context, r: Recording, c: Clip) {
     val uri = Exports.saveToMusic(context, r, c)
     Director.toast(if (uri == null) "This clip's sound couldn't be exported." else "Exported to Music › OBS Director")
-}
-
-@Composable
-private fun SheetTile(label: String, icon: ImageVector, tint: Tint, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.height(76.dp).clip(RoundedCornerShape(14.dp)).background(tint.bg).clickable(role = Role.Button, onClick = onClick),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, null, tint = tint.ink, modifier = Modifier.size(22.dp))
-        Text(label, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.padding(top = 6.dp))
-    }
 }
 
 /** Everything about an OBS recording: play or save it, share it, its clip lists for the editor, and Remove from list. */
@@ -759,29 +821,60 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
     }
     val aac = Director.aacFile(o.file)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(o.file, style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 14.sp))
-                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.small.copy(fontSize = 14.sp, color = v.lineColor))
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // the recording: a cookie toned by where its sound is, its name, when, how long and its clips
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                val tone = when { o.live -> Tint(T.errorContainer, T.onErrorContainer); aac.exists() -> Tint(T.primaryContainer, T.onPrimaryContainer)
+                    else -> Tint(T.secondaryContainer, T.onSecondaryContainer) }
+                Box(Modifier.size(72.dp).clip(CookieShape(10, 0.05f)).background(tone.bg), contentAlignment = Alignment.Center) {
+                    Icon(if (o.live) Icons.Outlined.FiberManualRecord else Icons.Outlined.GraphicEq, null, tint = tone.ink, modifier = Modifier.size(32.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(o.baseName, style = Type.display.copy(fontSize = 22.sp, lineHeight = 28.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() })
+                    Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 13.sp, color = T.text2))
+                }
             }
+            // where its sound is, in a tinted card
+            val tone = when (v.lineColor) { Tints.ok.ink -> Tints.ok; Tints.amber.ink -> Tints.amber; Tints.blue.ink -> Tints.blue; Tints.rec.ink -> Tints.rec
+                else -> Tint(T.surfaceHigh, T.text) }
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tone.bg).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(when { o.live -> Icons.Outlined.FiberManualRecord; aac.exists() -> Icons.Outlined.Check; v.action == ObsAction.STOP -> Icons.Outlined.FileDownload
+                    v.action == ObsAction.RETRY -> Icons.Outlined.Sync; else -> Icons.Outlined.Info }, null, tint = tone.ink, modifier = Modifier.size(20.dp))
+                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.body.copy(fontSize = 15.sp, color = tone.ink),
+                    modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            }
+            // the one main action
             when (v.action) {
-                ObsAction.PLAY -> PrimaryButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow, Modifier.fillMaxWidth(), height = 52.dp, onClick = onPlay)
-                ObsAction.SAVE, ObsAction.RETRY -> PrimaryButton(if (v.action == ObsAction.RETRY) "Try again" else "Save to this phone", Icons.Outlined.FileDownload,
-                    Modifier.fillMaxWidth(), height = 52.dp, enabled = v.enabled, onClick = onSave)
+                ObsAction.PLAY -> SheetMainButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow, onClick = onPlay)
+                ObsAction.SAVE, ObsAction.RETRY -> SheetMainButton(if (v.action == ObsAction.RETRY) "Try again" else "Save to this phone", Icons.Outlined.FileDownload,
+                    enabled = v.enabled, onClick = onSave)
                 else -> {}
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (aac.exists()) SheetTile("Share sound", Icons.Outlined.Share, Tints.neutral, Modifier.weight(1f)) { shareAac(context, o.file); onDismiss() }
-                if (view.clips.isNotEmpty()) SheetTile("Clip lists", Icons.Outlined.FileDownload, Tints.neutral, Modifier.weight(1f)) { lists = !lists }
+            // the rest: a connected button group
+            val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
+                if (aac.exists()) add(Triple("Share sound", Icons.Outlined.Share) { shareAac(context, o.file); onDismiss() })
+                if (view.clips.isNotEmpty()) add(Triple(if (lists) "Hide clip lists" else "Clip lists", Icons.AutoMirrored.Outlined.List) { lists = !lists })
+            }
+            if (keys.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                keys.forEachIndexed { i, (label, icon, act) ->
+                    val first = i == 0; val last = i == keys.lastIndex
+                    val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
+                    Row(Modifier.weight(1f).height(56.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                        Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(20.dp))
+                        Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+                            modifier = Modifier.padding(start = 8.dp), maxLines = 1)
+                    }
+                }
             }
             if (lists && view.clips.isNotEmpty()) {
                 Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.small.copy(fontSize = 14.sp))
-                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.sunken)) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     exportFormats.forEachIndexed { i, f ->
-                        if (i > 0) HorizontalDivider(color = T.rule)
-                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f).heightIn(min = 60.dp).clickable(role = Role.Button, onClickLabel = "Share") {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).background(T.surfaceHigh), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).heightIn(min = 64.dp).clickable(role = Role.Button, onClickLabel = "Share") {
                                 dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, Exporter.export(view, f.id)), "Share clips"))
                                 onDismiss()
@@ -832,29 +925,35 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
         if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags = tags + (Tag.entries.firstOrNull { it.label.equals(t, ignoreCase = true) }?.id ?: t)
         fresh = ""
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(text, { text = it.take(140) }, Modifier.weight(1f), label = { Text("Note for this clip") }, singleLine = true, colors = fieldColors(), textStyle = Type.body)
-        Spacer(Modifier.width(8.dp))
-        VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voice = it })
+    // the note: a pill field with the mic inside it
+    PillField(text, { text = it.take(140) }, "Note for this clip") {
+        VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voice = it }, outlined = false)
     }
-    if (voice.isNotEmpty()) Text(voice, style = Type.small)
-    Text("Tags", style = Type.label.copy(fontSize = 12.sp, color = T.muted))
+    if (voice.isNotEmpty()) Text(voice, style = Type.small, modifier = Modifier.padding(start = 8.dp))
+    Text("Tags", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { t -> TagPill(tagLabel(t), t in tags) { tags = if (t in tags) tags - t else tags + t } }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(fresh, { fresh = it.take(24) }, Modifier.weight(1f), label = { Text("New tag, such as Sermon") }, singleLine = true, colors = fieldColors(), textStyle = Type.body,
-            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh() }),
-            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done))
-        OutlineButton("Add", modifier = Modifier.width(88.dp), enabled = fresh.isNotBlank()) { addFresh() }
+    // a tag of its own, added with the tonal Add inside the pill (or the keyboard's Done)
+    PillField(fresh, { fresh = it.take(24) }, "New tag, such as Sermon",
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh() })) {
+        Text("Add", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
+            modifier = Modifier.height(48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
+                .clickable(enabled = fresh.isNotBlank(), role = Role.Button) { addFresh() }.padding(horizontal = 18.dp).wrapContentHeight())
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlineButton("Cancel", Icons.Outlined.Close, Modifier.weight(1f)) { onCancel() }
-        PrimaryButton("Save", modifier = Modifier.weight(1f)) {
-            // a tag typed but not added yet is kept too
-            val t = fresh.trim().take(24)
-            onSave(text, if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags + t else tags)
-        }
+    // Cancel and Save, a joined pair: Save is the one main action
+    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text("Cancel", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer), textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(28.dp, 8.dp, 8.dp, 28.dp)).background(T.secondaryContainer)
+                .clickable(role = Role.Button) { onCancel() }.wrapContentHeight())
+        Text("Save", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary), textAlign = TextAlign.Center,
+            modifier = Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(8.dp, 28.dp, 28.dp, 8.dp)).background(T.primary)
+                .clickable(role = Role.Button) {
+                    // a tag typed but not added yet is kept too
+                    val t = fresh.trim().take(24)
+                    onSave(text, if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags + t else tags)
+                }.wrapContentHeight())
     }
 }
 

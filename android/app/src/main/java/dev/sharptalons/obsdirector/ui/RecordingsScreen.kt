@@ -76,6 +76,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -123,6 +124,7 @@ import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.Busy
 import dev.sharptalons.obsdirector.core.Exporter
 import dev.sharptalons.obsdirector.core.Exports
 import dev.sharptalons.obsdirector.core.Tag
@@ -222,6 +224,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     var noteOnly by rememberSaveable { mutableStateOf(false) }
     var searchSays by remember { mutableStateOf("") }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmClip by rememberSaveable { mutableStateOf<String?>(null) } // "entry|clip id", asked before it's deleted
     // OBS recordings whose clips are shown under them
     var openClips by rememberSaveable { mutableStateOf(listOf<String>()) }
     val playingKey = if (playback.playing) playback.key else null
@@ -302,11 +305,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                     // swipe right to star it, left to delete it (with Undo)
                                     SwipeClip(key, c.favourite,
                                         onStar = { ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite)) },
-                                        onDelete = {
-                                            if (playingKey == key) ClipPlayer.stop()
-                                            ClipStore.removeClip(r.file, c.id)
-                                            undo = "Clip deleted" to { ClipStore.addClip(r.file, c) }
-                                        }) {
+                                        onDelete = { confirmClip = "${r.file}|${c.id}" }) {
                                         ClipRow(r, c, playing = playingKey == key,
                                             // colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
                                             where = when { live -> "OBS recording now" to Tints.rec.ink; file != null -> "In the OBS recording" to T.muted; else -> "Not in an OBS recording" to Tints.amber.ink },
@@ -406,15 +405,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         if (r == null || c == null) {
             LaunchedEffect(id) { sheetClip = null }
         } else ClipSheet(r, c, playing = playingKey == clipKey(r, c),
-            onPlay = { playClip(r, c, clipKey(r, c)); sheetClip = null },
-            onShare = { scope.launch { shareClipAudio(context, r, c) }; sheetClip = null },
-            onExport = { scope.launch { exportClip(context, r, c) }; sheetClip = null },
-            onDelete = {
-                if (playingKey == clipKey(r, c)) ClipPlayer.stop()
-                ClipStore.removeClip(r.file, c.id)
-                undo = "Clip deleted" to { ClipStore.addClip(r.file, c) }
-                sheetClip = null
-            },
+            // the sheet stays up, saying "Loading…", until the sound starts; then the full player opens
+            onPlay = { val key = clipKey(r, c); PlayerUi.openWhenPlaying(key); playClip(r, c, key) },
+            onPlayed = { sheetClip = null },
+            onShare = { Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) } },
+            onDelete = { confirmClip = "${r.file}|${c.id}" },
             onDismiss = { sheetClip = null })
     }
     // and one for an OBS recording: play or save it, its clip lists, share, and take it off the list
@@ -429,6 +424,24 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 onRemove = { sheetObs = null; remove(o.file) },
                 onDismiss = { sheetObs = null })
         }
+    }
+    // deleting a clip always asks first (from a swipe or from its sheet); Undo still follows
+    confirmClip?.let { id ->
+        val r = all.firstOrNull { it.file == id.substringBefore('|') }
+        val c = r?.clips?.firstOrNull { it.id == id.substringAfter('|') }
+        if (r == null || c == null) LaunchedEffect(id) { confirmClip = null }
+        else ConfirmDelete(
+            title = "Delete ${c.shortName()}?",
+            body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. You can undo it for a few seconds.",
+            confirmLabel = "Delete clip",
+            onConfirm = {
+                if (playingKey == clipKey(r, c)) ClipPlayer.stop()
+                if (sheetClip == id) sheetClip = null
+                ClipStore.removeClip(r.file, c.id)
+                undo = "Clip deleted" to { ClipStore.addClip(r.file, c) }
+            },
+            onDone = { confirmClip = null },
+        )
     }
     confirmRemove?.let { file ->
         ConfirmDelete(
@@ -464,7 +477,7 @@ private fun EmptyNote(title: String, body: String) {
 /** The round button at the start of a row. */
 @Composable
 private fun RowButton(icon: ImageVector, description: String, on: Boolean = false, enabled: Boolean = true, progress: Float? = null,
-                      cookie: Boolean = false, tone: Tint? = null, onClick: () -> Unit) {
+                      cookie: Boolean = false, tone: Tint? = null, working: Boolean = false, onClick: () -> Unit) {
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
         if (progress != null) androidx.compose.material3.CircularProgressIndicator(
             progress = { progress.coerceIn(0.02f, 1f) }, modifier = Modifier.size(48.dp), color = T.accent, trackColor = T.raised, strokeWidth = 3.dp)
@@ -473,7 +486,10 @@ private fun RowButton(icon: ImageVector, description: String, on: Boolean = fals
             .background(if (on) T.accent else if (cookie) (tone?.bg ?: T.primaryContainer) else T.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = when { on -> T.ground; !enabled -> T.muted; cookie -> tone?.ink ?: T.onPrimaryContainer; else -> T.text }, modifier = Modifier.size(if (progress != null) 20.dp else 24.dp))
+            val ink = when { on -> T.ground; !enabled -> T.muted; cookie -> tone?.ink ?: T.onPrimaryContainer; else -> T.text }
+            // its sound is still loading: a spinner, so a second tap isn't needed
+            if (working) CircularProgressIndicator(Modifier.size(22.dp), color = ink, strokeWidth = 2.5.dp)
+            else Icon(icon, null, tint = ink, modifier = Modifier.size(if (progress != null) 20.dp else 24.dp))
         }
     }
 }
@@ -502,8 +518,9 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         // the cookie's colour backs up its labels: purple when choppy, grey with the clean OBS sound, blue otherwise
         val tone = when { choppy -> Tint(T.tertiaryContainer, T.onTertiaryContainer); clean -> Tint(T.secondaryContainer, T.onSecondaryContainer); else -> null }
+        val loading by ClipPlayer.loading.collectAsState()
         RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, cookie = true,
-            tone = tone, onClick = onPlay)
+            tone = tone, working = loading == clipKey(r, c), onClick = onPlay)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (inRecording) {
                 // under its recording: just the clip, its length and time
@@ -706,17 +723,25 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onPlayed: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    // once the sound asked for has started (or come to nothing), the sheet makes way for the player
+    val loading by ClipPlayer.loading.collectAsState()
+    var asked by remember { mutableStateOf(false) }
+    val key = clipKey(r, c)
+    LaunchedEffect(loading, asked) { if (asked && loading != key) { asked = false; onPlayed() } }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        ClipSheetBody(r, c, playing, onPlay, onShare, onExport, onDelete)
+        ClipSheetBody(r, c, playing, onPlay = { asked = true; onPlay() }, onShare, onDelete)
     }
 }
 
 /** What the clip sheet holds, apart from the sheet itself. */
 @Composable
-private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
+private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
     var mode by rememberSaveable(c.id) { mutableStateOf("clip") } // clip, note
     val all by ClipStore.recordings.collectAsState()
+    val loading by ClipPlayer.loading.collectAsState()
+    val busy by Busy.now.collectAsState()
+    val sharing = "share:" + clipKey(r, c) in busy
     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (mode == "note") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -755,7 +780,8 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
         }
 
         // the one main action
-        SheetMainButton(if (playing) "Playing…" else "Play clip", Icons.Outlined.PlayArrow, onClick = onPlay)
+        SheetMainButton(when { loading == clipKey(r, c) -> "Loading…"; playing -> "Playing…"; else -> "Play clip" }, Icons.Outlined.PlayArrow,
+            working = loading == clipKey(r, c), onClick = onPlay)
 
         SoundSource(r, c)
 
@@ -766,21 +792,22 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
                     // the editor is a page of its own over this sheet; closing it comes back here
                     Triple("Edit", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
                     Triple("Note", Icons.Outlined.Edit) { mode = "note" },
-                    Triple("Share", Icons.Outlined.Share, onShare),
-                    Triple("Export", Icons.Outlined.FileDownload, onExport),
+                    Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare),
                 )
                 keys.forEachIndexed { i, (label, icon, act) ->
                     val first = i == 0; val last = i == keys.lastIndex
                     val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
-                    Column(Modifier.weight(1f).height(76.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
+                    val working = last && sharing
+                    Column(Modifier.weight(1f).height(76.dp).clip(shape).background(T.secondaryContainer).clickable(enabled = !working, role = Role.Button, onClick = act),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
+                        if (working) CircularProgressIndicator(Modifier.size(22.dp), color = T.onSecondaryContainer, strokeWidth = 2.5.dp)
+                        else Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
                         Text(label, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
                             modifier = Modifier.padding(top = 6.dp), maxLines = 1)
                     }
                 }
             }
-            Text("Export saves the clip as a file in Music › OBS Director. Nothing is saved there by itself.",
+            Text("Share also offers Save to phone, which puts the clip, as it is now, in Music › OBS Director.",
                 style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(horizontal = 4.dp))
         }
         DangerLink("Delete clip", onDelete)
@@ -789,21 +816,17 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
 
 /** A sheet's one main action: a 64 dp primary button with 20 dp corners. */
 @Composable
-private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean = true, working: Boolean = false, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        .clickable(enabled = enabled && !working, role = Role.Button, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        Icon(icon, null, tint = if (enabled) T.onPrimary else T.muted, modifier = Modifier.size(26.dp))
+        if (working) CircularProgressIndicator(Modifier.size(24.dp), color = T.onPrimary, strokeWidth = 2.5.dp)
+        else Icon(icon, null, tint = if (enabled) T.onPrimary else T.muted, modifier = Modifier.size(26.dp))
         Text(label, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) T.onPrimary else T.muted),
             modifier = Modifier.padding(start = 8.dp))
     }
 }
 
-/** Saves the clip, as it is now, into Music › OBS Director and says so. */
-internal suspend fun exportClip(context: Context, r: Recording, c: Clip) {
-    val uri = Exports.saveToMusic(context, r, c)
-    Director.toast(if (uri == null) "This clip's sound couldn't be exported." else "Exported to Music › OBS Director")
-}
 
 /** Everything about an OBS recording: play or save it, share it, its clip lists for the editor, and Remove from list. */
 @OptIn(ExperimentalMaterial3Api::class)

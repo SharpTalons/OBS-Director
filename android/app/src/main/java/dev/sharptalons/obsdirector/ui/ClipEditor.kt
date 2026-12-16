@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -81,6 +82,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.Busy
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Feedback
@@ -135,13 +137,6 @@ fun ClipEditorHost() {
  */
 @Composable
 private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
-    // opening the editor stops whatever was playing (a clip, a recording), so only the editor sounds,
-    // and turns the live mix off: it stays off until it's switched on again on Monitor. The clip
-    // that's recording and the saved sound carry on underneath.
-    LaunchedEffect(Unit) {
-        if (ClipPlayer.playback.value.playing && ClipPlayer.playback.value.key != "trim") ClipPlayer.stop()
-        if (Director.listening.value) Director.setListening(false)
-    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var start by remember { mutableLongStateOf(c.startMs) }
@@ -160,6 +155,8 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     var dragging by remember { mutableStateOf<String?>(null) } // an end or the whole clip, while a finger moves it
     val changed = start != c.startMs || end != c.endMs
     val durationNow by rememberUpdatedState(duration)
+    val busy by Busy.now.collectAsState()
+    val sharing = "share:" + clipKey(r, c) in busy
 
     // the playhead follows the sound while it plays, and the view pages along to keep it in sight
     LaunchedEffect(playback.posMs, trimPlaying) {
@@ -212,6 +209,21 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         val span = view.last - view.first
         val anchor = if (head in view) head else (view.first + view.last) / 2
         zoomTo((span * factor).toLong(), anchor, ((anchor - view.first) / span.coerceAtLeast(1).toFloat()))
+    }
+
+    // Only one thing plays at a time. Opening the editor takes over this clip if it was playing, from
+    // the same moment (the playhead goes there, and it plays on if it was playing); anything else
+    // that was playing stops. The live mix goes off until it's switched on again on Monitor. The
+    // clip that's recording and the saved sound carry on underneath.
+    LaunchedEffect(Unit) {
+        val p = ClipPlayer.playback.value
+        val mine = p.playing && p.key == clipKey(r, c)
+        if (p.playing && p.key != "trim") ClipPlayer.stop()
+        if (Director.listening.value) Director.setListening(false)
+        if (mine) {
+            head = p.posMs.coerceIn(c.startMs, c.endMs)
+            if (!p.paused) playFromHead()
+        }
     }
 
     Dialog(
@@ -330,21 +342,14 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     ToolbarIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${clipLength(view.last - view.first)}") { zoom(2.0) }
                     ToolbarIcon(Icons.Outlined.ZoomIn, "Zoom in", enabled = view.last - view.first > 4000) { zoom(0.5) }
                     Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 28.dp).background(T.onPrimaryContainer.copy(alpha = 0.3f)))
-                    // Share and Export, both with the ends as they are on screen
-                    Box {
-                        var sending by remember { mutableStateOf(false) }
-                        ToolbarIcon(Icons.Outlined.Share, "Share or export this edit") { sending = true }
-                        DropdownMenu(sending, { sending = false }, containerColor = T.surfaceHigh, shape = RoundedCornerShape(16.dp)) {
-                            DropdownMenuItem(text = { Text("Share", style = Type.body.copy(fontSize = 16.sp)) },
-                                leadingIcon = { Icon(Icons.Outlined.Share, null, tint = T.text2) }, onClick = {
-                                    sending = false; ClipPlayer.stop()
-                                    scope.launch { shareClipAudio(context, r, c.copy(startMs = start, endMs = end)) }
-                                })
-                            DropdownMenuItem(text = { Text("Export to Music", style = Type.body.copy(fontSize = 16.sp)) },
-                                leadingIcon = { Icon(Icons.Outlined.FileDownload, null, tint = T.text2) }, onClick = {
-                                    sending = false; ClipPlayer.stop()
-                                    scope.launch { exportClip(context, r, c.copy(startMs = start, endMs = end)) }
-                                })
+                    // Share: saves the edit first, so what's shared (or saved to the phone) is the clip as saved
+                    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                        if (sharing) CircularProgressIndicator(Modifier.size(24.dp), color = T.onPrimaryContainer, strokeWidth = 2.5.dp)
+                        else ToolbarIcon(Icons.Outlined.Share, if (changed) "Save, then share or save to phone" else "Share or save to phone") {
+                            ClipPlayer.stop()
+                            val now = c.copy(startMs = start, endMs = end)
+                            if (changed) { ClipStore.updateClip(r.file, now); Director.toast("Saved · clip is ${clipLength(end - start)}") }
+                            Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, now) }
                         }
                     }
                 }

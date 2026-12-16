@@ -33,12 +33,32 @@ object ClipPlayer {
     private val state = MutableStateFlow(State())
     val playback: StateFlow<State> get() = state
 
+    // Only one thing plays at a time. Every start, stop and seek happens on the main thread, and
+    // each start or stop takes the next ticket: a start whose sound finished loading after a newer
+    // start (or a stop) was asked for is dropped, so two sounds can never play over each other.
+    private var latest = 0L
+    private val loadingState = MutableStateFlow<String?>(null)
+
+    /** The key of a start whose sound is still loading, for a "Loading…" on its button. */
+    val loading: StateFlow<String?> get() = loadingState
+
+    /** A start is on its way for [key]: anything asked before it is dropped. Call on the main thread. */
+    fun reserve(key: String): Long { latest++; loadingState.value = key; return latest }
+
+    /** The start holding [ticket] is still the latest one asked for. */
+    fun isCurrent(ticket: Long) = ticket == latest
+
+    /** The start holding [ticket] came to nothing (no sound): it stops showing as loading. */
+    fun cancel(ticket: Long) { if (ticket == latest) loadingState.value = null }
+
     /**
      * Plays [fromMs]..[toMs] (in the entry's own time) from [pieces]: each file with the time it
      * starts at, in order. Starts at [atMs] if given. Returns false if nothing could be played.
      */
-    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs): Boolean {
-        stop()
+    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key)): Boolean {
+        if (ticket != latest) return false
+        loadingState.value = null
+        release()
         this.pieces = pieces
         state.value = State(key, fromMs, toMs, atMs, false)
         return startAt(atMs.coerceIn(fromMs, toMs), paused = false)
@@ -123,6 +143,8 @@ object ClipPlayer {
     }
 
     fun stop() {
+        latest++
+        loadingState.value = null
         release()
         if (state.value.playing) state.value = state.value.copy(playing = false, paused = false)
     }

@@ -239,15 +239,14 @@ object AppLog {
         return out
     }
 
-    /** Opens Android's share sheet with the log, to send by email, chat or save to a file. */
-    fun share(c: Context) {
+    /**
+     * Opens Android's share sheet with the log, to send by email or chat, or **Save to phone**
+     * (Download › OBS Director). The file is written in the background first.
+     */
+    suspend fun share(c: Context) {
         try {
-            val file = export(c)
-            val uri = FileProvider.getUriForFile(c, "${c.packageName}.share", file)
-            dev.sharptalons.obsdirector.MainIntents.openElsewhere(c, Intent.createChooser(
-                Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
-                    .putExtra(Intent.EXTRA_SUBJECT, "OBS Director log").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                "Share the log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { export(c) }
+            ShareOut.open(c, file, "text/plain", "Share or save the log", subject = "OBS Director log")
         } catch (t: Throwable) {
             e("log", "Couldn't share the log", t)
             Director.toast("Couldn't make the log file.")

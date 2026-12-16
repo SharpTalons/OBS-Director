@@ -15,8 +15,8 @@ import java.io.File
 
 /**
  * Files that leave the app on purpose. Nothing is copied into the phone's shared storage by
- * itself: a clip appears in the file manager (Music › OBS Director) only when the person
- * exports it, cut from the clip as it is now, edits included.
+ * itself: a clip appears in the file manager (Music › OBS Director) only when the person picks
+ * Save to phone in the share sheet ([ShareOut]), cut from the clip as it is now, edits included.
  */
 object Exports {
     const val FOLDER = "Music/OBS Director"
@@ -25,33 +25,6 @@ object Exports {
     fun clipFileName(r: Recording, c: Clip): String {
         val base = c.fullName() ?: "${r.file.substringBeforeLast('.')} clip ${Director.tc(c.startMs).replace(':', '-')}"
         return base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120)
-    }
-
-    /**
-     * Saves the clip as it is now into Music › OBS Director as an .m4a. Returns where it went, or
-     * null when its sound isn't on the phone or couldn't be cut.
-     */
-    suspend fun saveToMusic(context: Context, r: Recording, c: Clip): Uri? = withContext(Dispatchers.IO) {
-        val pieces = Director.clipAudio(r, c, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)
-        if (pieces.isEmpty()) return@withContext null
-        val tmp = File(context.cacheDir, "export-${c.id}.m4a")
-        try {
-            if (!ClipAudio.cut(pieces, c.startMs, c.endMs, tmp)) return@withContext null
-            val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, clipFileName(r, c) + ".m4a")
-                put(MediaStore.MediaColumns.MIME_TYPE, "audio/mp4")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, FOLDER)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-            val uri = runCatching { resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) }.getOrNull() ?: return@withContext null
-            val ok = runCatching { resolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) }; true } ?: false }.getOrDefault(false)
-            if (!ok) { runCatching { resolver.delete(uri, null, null) }; return@withContext null }
-            runCatching { resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }
-            uri
-        } finally {
-            tmp.delete()
-        }
     }
 
     /**

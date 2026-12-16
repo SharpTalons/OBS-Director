@@ -685,23 +685,25 @@ object Director {
     }
 
     /** Plays [fromMs]..[toMs] of clip [c] (see [clipAudio]). */
+    /**
+     * Plays [fromMs]..[toMs] of a clip. Call on the main thread: the sound loads in the background,
+     * then starts on the main thread, unless something newer was started or stopped meanwhile.
+     */
     fun playClip(r: Recording, c: Clip, key: String, fromMs: Long, toMs: Long, atMs: Long = fromMs) {
+        val player = dev.sharptalons.obsdirector.audio.ClipPlayer
+        val ticket = player.reserve(key)
         scope.launch {
             val pieces = clipAudio(r, c, fromMs, toMs)
-            when {
-                pieces.isEmpty() -> { AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}."); toast("No audio saved for this part.") }
-                !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
-            }
-        }
-    }
-
-    /** Plays saved audio of [r] (see [sessionAudio]); says why when there is none. */
-    fun playSaved(r: Recording, key: String, fromMs: Long, toMs: Long, atMs: Long = fromMs) {
-        scope.launch {
-            val pieces = sessionAudio(r, fromMs, toMs)
-            when {
-                pieces.isEmpty() -> toast("No audio saved for this part.")
-                !dev.sharptalons.obsdirector.audio.ClipPlayer.play(key, pieces, fromMs, toMs, atMs) -> toast("Couldn't play this audio.")
+            withContext(Dispatchers.Main) {
+                if (!player.isCurrent(ticket)) return@withContext
+                when {
+                    pieces.isEmpty() -> {
+                        player.cancel(ticket)
+                        AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}.")
+                        toast("No audio saved for this part.")
+                    }
+                    !player.play(key, pieces, fromMs, toMs, atMs, ticket) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
+                }
             }
         }
     }

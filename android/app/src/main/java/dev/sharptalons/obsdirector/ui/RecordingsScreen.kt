@@ -150,7 +150,7 @@ internal fun recordingDay(at: Long): String = dayText(at) ?: SimpleDateFormat("E
 private fun clipsText(n: Int) = when (n) { 0 -> "No clips"; 1 -> "1 clip"; else -> "$n clips" }
 
 /** A tag as shown: the built-in ones by their label, anything typed as typed. */
-private fun tagLabel(t: String) = Tag.of(t)?.label ?: t
+internal fun tagLabel(t: String) = Tag.of(t)?.label ?: t
 
 /** Whether [c] matches what was typed in the search box: its note, name or tags. */
 private fun clipMatches(c: Clip, query: String): Boolean {
@@ -209,6 +209,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     var query by rememberSaveable { mutableStateOf("") }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var favOnly by rememberSaveable { mutableStateOf(false) }
+    var noteOnly by rememberSaveable { mutableStateOf(false) }
+    var searchSays by remember { mutableStateOf("") }
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
     // OBS recordings whose clips are shown under them
     var openClips by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -221,8 +223,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         r.clips.map { c -> Triple(r, c, inObs[c.id]) }
     }.sortedByDescending { it.second.createdAt }
     val tagsInUse = clips.flatMap { it.second.tags }.distinct().sortedBy { tagLabel(it).lowercase() }
-    val filtering = query.isNotBlank() || tagFilter != null || favOnly
-    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (tagFilter == null || tagFilter in c.tags) && clipMatches(c, query) }
+    val filtering = query.isNotBlank() || tagFilter != null || favOnly || noteOnly
+    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || tagFilter in c.tags) && clipMatches(c, query) }
     val obs = Director.obsRecordings(all, status)
     val connected = link == dev.sharptalons.obsdirector.core.LinkState.CONNECTED
 
@@ -243,13 +245,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(Triple("clips", "Clips", clips.size), Triple("obs", "OBS", obs.size)).forEach { (id, label, n) ->
                         val on = tab == id
-                        Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).background(if (on) T.blue else Color.Transparent)
+                        Row(Modifier.weight(1f).height(44.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
                             .clickable(role = Role.Tab) { tab = id }.semantics { selected = on; contentDescription = "$label, $n" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                            Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2))
+                            Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2))
                             Spacer(Modifier.width(8.dp))
-                            Text("$n", style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else T.text2),
-                                modifier = Modifier.clip(CircleShape).background(if (on) Color.White.copy(alpha = 0.18f) else T.raised).padding(horizontal = 8.dp, vertical = 1.dp))
+                            Text("$n", style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) T.onSecondaryContainer else T.text2),
+                                modifier = Modifier.clip(CircleShape).background(if (on) T.onSecondaryContainer.copy(alpha = 0.16f) else T.raised).padding(horizontal = 8.dp, vertical = 1.dp))
                         }
                     }
                 }
@@ -260,18 +262,16 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 }
                 if (clips.isNotEmpty()) item(key = "filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(query, { query = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true, colors = fieldColors(), textStyle = Type.body,
-                            label = { Text("Search notes and tags") }, leadingIcon = { Icon(Icons.Outlined.Search, null, tint = T.muted) },
-                            trailingIcon = if (query.isNotEmpty()) {
-                                {
-                                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { query = "" }.semantics { contentDescription = "Clear the search" }, contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Outlined.Close, null, tint = T.text2)
-                                    }
-                                }
-                            } else null)
-                        if (clips.any { it.second.favourite } || tagsInUse.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TagPill("Starred", favOnly, Icons.Outlined.Star) { favOnly = !favOnly }
-                            tagsInUse.forEach { t -> TagPill(tagLabel(t), tagFilter == t) { tagFilter = if (tagFilter == t) null else t } }
+                        // Material You's search bar; hold its mic to say what to look for
+                        SearchPill(query, { query = it.take(60) }, "Search notes and tags", onStatus = { searchSays = it })
+                        if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite })
+                        // filter chips: All clears them; Starred, each tag in use, and clips that have a note
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChipM("All", tagFilter == null && !favOnly && !noteOnly) { tagFilter = null; favOnly = false; noteOnly = false }
+                            if (clips.any { it.second.favourite }) FilterChipM("Starred", favOnly, Icons.Outlined.Star) { favOnly = !favOnly }
+                            tagsInUse.forEach { t -> FilterChipM(tagLabel(t), tagFilter == t) { tagFilter = if (tagFilter == t) null else t } }
+                            FilterChipM("Has a note", noteOnly) { noteOnly = !noteOnly }
                         }
                     }
                 }
@@ -282,9 +282,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     item(key = "day-$day") {
                         Column {
                             GroupLabel(day, Modifier.padding(top = 0.dp))
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)) {
+                            // Material You's list: items in one rounded group, split by a 2 dp gap rather than a line
+                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 list.forEachIndexed { i, (r, c, file) ->
-                                    if (i > 0) HorizontalDivider(color = T.rule, modifier = Modifier.padding(start = 72.dp))
                                     val key = clipKey(r, c)
                                     val live = file != null && status.recActive && file == status.file
                                     ClipRow(r, c, playing = playingKey == key,
@@ -370,7 +370,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                     .semantics { liveRegion = LiveRegionMode.Polite }.padding(start = 16.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(text, style = Type.body.copy(color = Color.Black, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                    Text("Undo", style = Type.body.copy(color = T.blue, fontWeight = FontWeight.Bold),
+                    Text("Undo", style = Type.body.copy(color = Color(0xFF2E5E9E), fontWeight = FontWeight.Bold),
                         modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { action(); undo = null }
                             .padding(horizontal = 14.dp).wrapContentHeight())
                 }
@@ -442,14 +442,17 @@ private fun EmptyNote(title: String, body: String) {
 
 /** The round button at the start of a row. */
 @Composable
-private fun RowButton(icon: ImageVector, description: String, on: Boolean = false, enabled: Boolean = true, progress: Float? = null, onClick: () -> Unit) {
+private fun RowButton(icon: ImageVector, description: String, on: Boolean = false, enabled: Boolean = true, progress: Float? = null,
+                      cookie: Boolean = false, onClick: () -> Unit) {
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
         if (progress != null) androidx.compose.material3.CircularProgressIndicator(
             progress = { progress.coerceIn(0.02f, 1f) }, modifier = Modifier.size(48.dp), color = T.accent, trackColor = T.raised, strokeWidth = 3.dp)
-        Box(Modifier.size(if (progress != null) 38.dp else 48.dp).clip(CircleShape).background(if (on) T.accent else T.raised)
+        // a clip's play button is a Material You "cookie" in the primary container; others are round
+        Box(Modifier.size(if (progress != null) 38.dp else if (cookie) 52.dp else 48.dp).clip(if (cookie) CookieShape(8, 0.06f) else CircleShape)
+            .background(if (on) T.accent else if (cookie) T.primaryContainer else T.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = when { on -> T.ground; enabled -> T.text; else -> T.muted }, modifier = Modifier.size(if (progress != null) 20.dp else 24.dp))
+            Icon(icon, null, tint = when { on -> T.ground; !enabled -> T.muted; cookie -> T.onPrimaryContainer; else -> T.text }, modifier = Modifier.size(if (progress != null) 20.dp else 24.dp))
         }
     }
 }
@@ -468,14 +471,15 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
     val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
     val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
     val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
-    val tagLine = c.tags.joinToString("  ") { "#" + tagLabel(it) }
+    // Choppy: the live copy broke up near it and it has no clean OBS sound yet; OBS sound: it has
+    val choppy = !clean && dev.sharptalons.obsdirector.core.ClipRepair.choppy(c, r)
     val status = if (clean) "Clean sound from OBS" to Tints.ok.ink else where
     Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else if (inRecording) T.sunken else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }
         .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(if (inRecording) null else pc, if (inRecording) null else recording, third, status?.first).joinToString(", ") }
         .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, onClick = onPlay)
+        RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, cookie = true, onClick = onPlay)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             if (inRecording) {
                 // under its recording: just the clip, its length and time
@@ -489,7 +493,11 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
                 Text(c.shortName() + " · " + clipLength(c.lengthMs), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") + (if (c.recovered) " · saved after the app closed" else ""),
                     style = Type.small.copy(fontSize = 12.sp, color = status?.second ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (tagLine.isNotEmpty()) Text(tagLine, style = Type.small.copy(fontSize = 12.sp, color = Tints.blue.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (c.tags.isNotEmpty() || clean || choppy) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    c.tags.take(3).forEach { SmallLabel(tagLabel(it)) }
+                    if (choppy) SmallLabel("Choppy", Tint(T.tertiaryContainer, T.onTertiaryContainer))
+                    if (clean) SmallLabel("OBS sound", Tint(T.secondaryContainer, T.onSecondaryContainer))
+                }
             }
         }
         if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(20.dp))
@@ -497,16 +505,9 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
     }
 }
 
-/** A small pill that filters or marks: on when chosen. */
+/** A small pill that filters or marks: Material You's filter chip, on when chosen. */
 @Composable
-private fun TagPill(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
-    Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (on) T.blue else T.raised)
-        .toggleable(value = on, role = Role.Checkbox, onValueChange = { onClick() }).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (icon != null) Icon(icon, null, tint = if (on) Color.White else T.text2, modifier = Modifier.size(16.dp))
-        Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (on) Color.White else T.text2), maxLines = 1)
-    }
-}
+private fun TagPill(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) = FilterChipM(label, on, icon, onClick)
 
 private enum class ObsAction { PLAY, SAVE, STOP, RETRY, NONE }
 
@@ -734,7 +735,7 @@ fun DangerLink(text: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun NoteEditor(initial: String, initialTags: List<String>, usedTags: List<String>, onSave: (String, List<String>) -> Unit, onCancel: () -> Unit) {
+internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: List<String>, onSave: (String, List<String>) -> Unit, onCancel: () -> Unit) {
     var text by remember { mutableStateOf(initial) }
     var voice by remember { mutableStateOf("") }
     var tags by remember { mutableStateOf(initialTags) }

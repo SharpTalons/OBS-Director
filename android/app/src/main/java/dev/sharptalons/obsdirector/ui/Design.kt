@@ -16,6 +16,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,9 +83,9 @@ import kotlin.math.max
 
 /** The rounded card every section sits in. */
 @Composable
-fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) {
+fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp, color: Color = T.surface, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface).padding(padding),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(color).padding(padding),
         verticalArrangement = Arrangement.spacedBy(gap),
         content = content,
     )
@@ -90,17 +95,18 @@ fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp,
 @Composable
 fun ScreenTitle(text: String, modifier: Modifier = Modifier, sub: String? = null) {
     Column(modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-        Text(text, style = Type.title.copy(fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
-        if (sub != null) Text(sub, style = Type.small.copy(fontSize = 14.sp), modifier = Modifier.padding(top = 4.dp))
+        // Material You's large title: big, regular weight, under the top bar
+        Text(text, style = Type.display, modifier = Modifier.semantics { heading() })
+        if (sub != null) Text(sub, style = Type.small.copy(fontSize = 14.sp, color = T.text2), modifier = Modifier.padding(top = 6.dp))
     }
 }
 
 /** A small coloured group label, announced as a heading. */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
-    // grey and in sentence case: a label is chrome, so it carries no category colour
-    Text(text, style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.muted),
-        modifier = modifier.padding(start = 6.dp, top = 16.dp, bottom = 8.dp).semantics { heading() })
+    // Material You's list subheader: the primary colour
+    Text(text, style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
+        modifier = modifier.padding(start = 8.dp, top = 16.dp, bottom = 8.dp).semantics { heading() })
 }
 
 /** A plain grey icon at the start of a row. Colour is kept for status, so the icon has no tinted square. */
@@ -158,7 +164,7 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
                 )
             }
         }
-        RoundIcon(Icons.Outlined.TheaterComedy, "Stage mode", T.warning, onStage)
+        RoundIcon(Icons.Outlined.TheaterComedy, "Stage mode", T.text2, onStage)
         val (icon, tint, label) = when (link) {
             LinkState.CONNECTED -> Triple(Icons.Outlined.CastConnected, T.positive, "Connected. Change or disconnect")
             LinkState.CONNECTING, LinkState.LOST -> Triple(Icons.Outlined.Cast, T.warning, "Connecting")
@@ -166,7 +172,6 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
         }
         RoundIcon(icon, label, tint, onConnect)
     }
-    HorizontalDivider(color = T.rule)
 }
 
 /** How long the app's mark is held to disconnect, and to close the app. */
@@ -245,10 +250,11 @@ private fun AppMark(link: LinkState, onDisconnect: () -> Unit, onExit: () -> Uni
 @Composable
 fun RoundIcon(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit) {
     Box(
-        Modifier.size(48.dp).clip(CircleShape).background(T.surface2).clickable(role = Role.Button, onClick = onClick)
+        // Material You's standard icon button: no container, just the icon
+        Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp)) }
+    ) { Icon(icon, null, tint = tint, modifier = Modifier.size(24.dp)) }
 }
 
 /**
@@ -387,9 +393,10 @@ fun clipLength(ms: Long): String {
 @Composable
 fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: String? = null, checked: Boolean? = null, onClick: (() -> Unit)? = null) {
     Column {
-        if (divider) HorizontalDivider(color = T.raised)
+        // Material You's grouped list: items split by a 2 dp gap in the background colour
+        if (divider) Spacer(Modifier.fillMaxWidth().height(2.dp).background(T.ground))
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            Modifier.fillMaxWidth().heightIn(min = 64.dp)
                 .then(
                     when {
                         checked != null && onClick != null -> Modifier.clickable(role = Role.Switch, onClick = onClick).semantics { stateDescription = if (checked) "On" else "Off" }
@@ -401,15 +408,15 @@ fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: Strin
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            LeadIcon(icon)
+            // a tonal circle behind the icon (Material You)
+            Box(Modifier.size(40.dp).clip(CircleShape).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
+                Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
+            }
             // The name takes the room it needs; a long value ("Automatic · Bluetooth · oraimo
             // Necklace Lite") stays on its line and is cut short with "…" rather than wrapping.
             Text(label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
             when {
-                checked != null -> androidx.compose.material3.Switch(checked, null,
-                    colors = androidx.compose.material3.SwitchDefaults.colors(
-                        checkedThumbColor = Color.White, checkedTrackColor = T.blue, checkedBorderColor = T.blue,
-                        uncheckedThumbColor = T.text2, uncheckedTrackColor = T.control, uncheckedBorderColor = T.control))
+                checked != null -> androidx.compose.material3.Switch(checked, null, colors = switchColors(), thumbContent = { SwitchCheck(checked) })
                 value != null -> Row(Modifier.widthIn(max = 170.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(value, style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f, fill = false))
@@ -446,5 +453,80 @@ fun ChoiceSheet(title: String, options: List<String>, current: String, onPick: (
                 }
             }
         }
+    }
+}
+
+
+/**
+ * Material 3 Expressive's "cookie": a circle with [lobes] soft scallops round its edge, [depth]
+ * deep (a share of the radius). Used for play buttons, the player's artwork and the PC's badge.
+ */
+class CookieShape(private val lobes: Int = 9, private val depth: Float = 0.07f) : androidx.compose.ui.graphics.Shape {
+    override fun createOutline(size: Size, layoutDirection: androidx.compose.ui.unit.LayoutDirection, density: androidx.compose.ui.unit.Density): androidx.compose.ui.graphics.Outline {
+        val path = androidx.compose.ui.graphics.Path()
+        val r = minOf(size.width, size.height) / 2f
+        val cx = size.width / 2f; val cy = size.height / 2f
+        val steps = 180
+        for (i in 0..steps) {
+            val t = 2.0 * Math.PI * i / steps
+            val rr = r * (1f - depth) * (1f + depth * kotlin.math.cos(lobes * t).toFloat())
+            val x = cx + rr * kotlin.math.cos(t).toFloat(); val y = cy + rr * kotlin.math.sin(t).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return androidx.compose.ui.graphics.Outline.Generic(path)
+    }
+}
+
+/**
+ * Material You's filter chip: an outlined 8 dp rounded label when off; filled with the secondary
+ * container and led by a check when on. 48 dp tall to touch, 32 dp to see.
+ */
+@Composable
+fun FilterChipM(label: String, on: Boolean, icon: ImageVector? = null, onClick: () -> Unit) {
+    Box(Modifier.heightIn(min = 48.dp).toggleableChip(on, onClick), contentAlignment = Alignment.Center) {
+        Row(Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
+            .border(1.dp, if (on) T.secondaryContainer else T.outlineVariant, RoundedCornerShape(8.dp))
+            .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val ink = if (on) T.onSecondaryContainer else T.text2
+            if (on) Icon(Icons.Outlined.Check, null, tint = ink, modifier = Modifier.size(18.dp))
+            else if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
+            Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ink), maxLines = 1)
+        }
+    }
+}
+
+private fun Modifier.toggleableChip(on: Boolean, onClick: () -> Unit) =
+    this.clip(RoundedCornerShape(8.dp)).toggleable(value = on, role = Role.Checkbox, onValueChange = { onClick() })
+
+/** A small label on a list item: "Choppy", "OBS sound", or a tag. Filled in a tint, or outlined. */
+@Composable
+fun SmallLabel(text: String, tint: Tint? = null) {
+    Text(text, style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = tint?.ink ?: T.text2), maxLines = 1,
+        modifier = Modifier.height(24.dp).clip(RoundedCornerShape(8.dp))
+            .then(if (tint != null) Modifier.background(tint.bg) else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)))
+            .padding(horizontal = 8.dp).wrapContentHeight())
+}
+
+/**
+ * Material You's search bar: a 56 dp pill in the highest surface tone, a search icon, the text,
+ * then Clear while there is text, or a mic to say what to look for.
+ */
+@Composable
+fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onStatus: (String) -> Unit = {}) {
+    Row(modifier.fillMaxWidth().height(56.dp).clip(CircleShape).background(T.raised).padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Outlined.Search, null, tint = T.text2)
+        androidx.compose.foundation.text.BasicTextField(value, onValue, Modifier.weight(1f).semantics { contentDescription = placeholder }, singleLine = true,
+            textStyle = Type.body.copy(fontSize = 16.sp), cursorBrush = androidx.compose.ui.graphics.SolidColor(T.primary),
+            decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(placeholder, style = Type.body.copy(fontSize = 16.sp, color = T.text2), maxLines = 1)
+                inner()
+            } })
+        if (value.isNotEmpty()) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { onValue("") }
+            .semantics { contentDescription = "Clear the search" }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Close, null, tint = T.text2) }
+        else VoiceButton(onText = { onValue(it) }, onStatus = onStatus, label = "Hold to say what to search for",
+            done = "Searching for what you said.", outlined = false)
     }
 }

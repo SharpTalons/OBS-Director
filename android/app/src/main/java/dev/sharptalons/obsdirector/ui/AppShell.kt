@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -247,7 +248,7 @@ fun AppShell() {
         }
 
         // the player of a clip or an AAC file stays above the tabs on every screen while it plays
-        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.widthIn(max = 640.dp)) { MiniPlayer() }
         }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
@@ -338,14 +339,19 @@ private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, 
     val (text, tint) = when (link) {
         LinkState.LOST -> "Connection to ${pcName ?: "the PC"} lost · reconnecting" to Tints.amber
         LinkState.CONNECTING -> (if (waiting != null) "Waiting for Allow in OBS on ${pcName ?: "the PC"}" else "Connecting to ${pcName ?: "the PC"}…") to Tints.amber
-        else -> "Not connected to OBS · tap to connect" to Tints.neutral
+        else -> "Not connected to OBS" to Tints.neutral
     }
+    // a tinted pill under the status bar: a dot, what's happening, and Connect while nothing is trying
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
-            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp).heightIn(min = 52.dp).clip(RoundedCornerShape(20.dp)).background(tint.bg)
+            .clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
+            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
-        Text(text, style = Type.small.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        Box(Modifier.size(10.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
+        Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
+            modifier = Modifier.height(40.dp).clip(CircleShape).background(T.primary).padding(horizontal = 16.dp).wrapContentHeight())
+        else androidx.compose.material3.CircularProgressIndicator(Modifier.padding(end = 10.dp).size(18.dp), color = tint.ink, strokeWidth = 2.dp)
     }
 }

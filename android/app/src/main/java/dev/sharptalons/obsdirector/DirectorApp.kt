@@ -17,6 +17,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)
+        // a playing clip's name and controls on the lock screen
+        dev.sharptalons.obsdirector.service.ClipMedia.init(this)
         // files the old automatic copy left in Music › OBS Director go; only exported files stay there now
         dev.sharptalons.obsdirector.core.Exports.removeOldCopies(this)
         // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped

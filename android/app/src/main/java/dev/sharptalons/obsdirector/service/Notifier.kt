@@ -20,6 +20,7 @@ object Notifier {
     const val CH_ALERTS = "alerts"
     const val CH_DESK = "desk"
     const val CH_UPDATES = "updates"
+    const val CH_PLAYER = "player"
     const val ID_MONITOR = 1
 
     fun createChannels(context: Context) {
@@ -34,6 +35,10 @@ object Notifier {
         })
         nm.createNotificationChannel(NotificationChannel(CH_DESK, "Desk messages", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "Replies from the volunteers' dock in OBS"
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_PLAYER, "Clip player", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "The clip playing on this phone, with Play/Pause and Stop, also on the lock screen"
+            setShowBadge(false)
         })
         nm.createNotificationChannel(NotificationChannel(CH_UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "A new version of OBS Director is ready"

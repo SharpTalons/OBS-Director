@@ -5,6 +5,19 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### More of the app in Material You
+- **The OBS tab** has cookie buttons coloured by state, the length on the first line and the state in words under the name. A recording's sheet has a large toned cookie, its state in a tinted card, one big Play or Save button, and Share sound and Clip lists side by side.
+- **Monitor's chips are now one status strip:** Stream, Dropped and Disk left, joined in a single pill. Tap Stream to open Stream and PC.
+- **Connect to OBS** is redesigned: each PC is a row with a coloured cookie and its state in words, and typing an address is a pill with a Connect key. Without a connection, the strip at the top says "Not connected to OBS" with a Connect button.
+- **Stream and PC** and **Stage mode** match the rest of the app.
+- **Note and tags:** the note is a pill with the microphone inside it, a new tag has its own Add button, and Cancel and Save sit side by side.
+
+### Quicker with clips
+- **Swipe a clip** right to star it, or left to delete it (with Undo). TalkBack offers both as actions.
+- **The player bar floats** above the tabs as a pill with a small wavy progress line, and rises in when a clip starts.
+- **Opening the player,** its artwork grows out of the bar's small one.
+- **On the lock screen:** while a clip plays, its name, its sound as a picture, and Back 5 s, Play/Pause and Stop show on the lock screen and in the notification shade.
+
 ## [0.16.1] - 2026-12-16
 
 ### A new look for the clip sheet

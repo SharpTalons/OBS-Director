@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -78,16 +82,23 @@ fun StageScreen(onExit: () -> Unit) {
         Modifier.fillMaxSize().semantics { paneTitle = "Stage mode" }.background(Stage.ground).windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // without a connection it says what it last saw, in amber, instead of a REC that looks live
-            Box(Modifier.size(8.dp).clip(CircleShape).background(if (lost) T.warning else if (status.recActive) Stage.rec else Stage.muted))
-            Spacer(Modifier.width(10.dp))
-            Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
-                else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
-                style = Type.body.copy(fontSize = 14.sp, color = if (lost) T.warning else Stage.muted), modifier = Modifier.weight(1f))
-            Text("Exit stage mode", style = Type.body.copy(color = Stage.exitInk, fontWeight = FontWeight.Medium),
-                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
-                    .clickable(role = Role.Button, onClick = onExit).padding(horizontal = 16.dp, vertical = 12.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // a pill saying what OBS is doing; without a connection it says what it last saw, in amber, instead of a REC that looks live
+            Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.surface).padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(if (lost) T.warning else if (status.recActive) Stage.rec else Stage.muted))
+                Spacer(Modifier.width(10.dp))
+                Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
+                    else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
+                    style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted), maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+            Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
+                .clickable(role = Role.Button, onClick = onExit).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.Close, null, tint = Stage.exitInk, modifier = Modifier.size(18.dp))
+                Text("Exit stage mode", style = Type.body.copy(color = Stage.exitInk, fontWeight = FontWeight.SemiBold))
+            }
         }
         // landscape: the time and meter on the left, the Clip button filling the right
         val wide = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
@@ -102,9 +113,9 @@ fun StageScreen(onExit: () -> Unit) {
             Text(if (clips == 1) "1 clip so far" else "$clips clips so far", style = Type.body.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         } }
         val clipButton: @Composable (Modifier) -> Unit = { m -> Column(
-            m.clip(RoundedCornerShape(28.dp))
+            m.clip(RoundedCornerShape(40.dp))
                 .background(if (running) Stage.clip else Stage.surface)
-                .border(2.dp, if (running) Stage.clip else Stage.clip.copy(alpha = if (enabled) 1f else 0.4f), RoundedCornerShape(28.dp))
+                .border(2.dp, if (running) Stage.clip else Stage.clip.copy(alpha = if (enabled) 1f else 0.4f), RoundedCornerShape(40.dp))
                 .clickable(enabled = enabled, role = Role.Button) { if (running) Director.endClip() else Director.startClip() }
                 .semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
@@ -113,7 +124,10 @@ fun StageScreen(onExit: () -> Unit) {
                 Text(length, style = Type.timecode.copy(fontSize = 64.sp, fontWeight = FontWeight.Medium, letterSpacing = (-2).sp, color = Stage.clipInk))
                 Text("End clip", style = Type.body.copy(fontSize = 18.sp, color = Stage.clipLabel))
             } else {
-                Text("Clip", style = Type.body.copy(fontSize = 26.sp, fontWeight = FontWeight.Medium, color = if (enabled) Stage.text else Stage.muted))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Outlined.ContentCut, null, tint = if (enabled) Stage.text else Stage.muted, modifier = Modifier.size(28.dp))
+                    Text("Clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted))
+                }
                 Text(if (enabled) Director.nextClipName() else "Waiting for sound from OBS",
                     style = Type.body.copy(fontSize = 16.sp, color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }

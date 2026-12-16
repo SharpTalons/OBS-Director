@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -139,18 +140,20 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, fileTime, settings.holdMs)
 
-        // ---------------- Status line: three equal chips, always the same three ----------------
-        // Right under the recording, so the stream's health shows without scrolling. Without a
-        // connection the figures are old: shown, but quiet, so nothing looks live.
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val quiet = Tints.neutral.copy(ink = T.muted)
-            if (status.streamActive) TintChip("Live ${clipLength(status.streamDurationMs)}", if (lost) quiet else Tints.rec, dot = if (lost) null else T.negative, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
-            else TintChip("Off air", Tints.neutral, modifier = Modifier.weight(1.3f), onClick = onOpenStream)
-            TintChip(if (status.streamActive) "${status.dropped} dropped" else "– dropped",
-                if (lost) quiet else if (!status.streamActive || status.dropped == 0) Tints.neutral else Tints.amber, modifier = Modifier.weight(1f))
+        // ---------------- Status strip: the stream, dropped frames and disk, always the same three ----------------
+        // One tonal strip right under the recording, so the stream's health shows without scrolling.
+        // Only a figure that needs a look takes colour (amber, or red for live); a fine one stays white.
+        // Without a connection the figures are old: shown, but quiet, so nothing looks live.
+        Row(Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(24.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val quiet = T.muted
             val h = Director.diskHoursLeft(status)
-            TintChip(if (h == null) "Disk –" else "Disk ${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
-                if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber else Tints.neutral, modifier = Modifier.weight(1f))
+            StatCell("Stream", if (status.streamActive) clipLength(status.streamDurationMs) else "Off air",
+                ink = if (lost) quiet else if (status.streamActive) Tints.rec.ink else T.text, dot = status.streamActive && !lost,
+                modifier = Modifier.weight(1.3f), onClick = onOpenStream)
+            StatCell("Dropped", if (status.streamActive) "${status.dropped}" else "–",
+                ink = if (lost) quiet else if (status.streamActive && status.dropped > 0) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
+            StatCell("Disk left", if (h == null) "–" else "${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
+                ink = if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
         }
 
         // the phone's own room, apart from the PC's disk above: clips and saved sound live here
@@ -584,5 +587,23 @@ private fun PhoneSpaceRow() {
                 Box(Modifier.fillMaxWidth(space.usedFraction.coerceAtLeast(0.02f)).height(6.dp).clip(CircleShape).background(tint.ink))
             }
         }
+    }
+}
+
+/** One cell of Monitor's status strip: a small label over its figure, the figure coloured only when it needs a look. */
+@Composable
+private fun StatCell(label: String, value: String, ink: androidx.compose.ui.graphics.Color, modifier: Modifier, dot: Boolean = false, onClick: (() -> Unit)? = null) {
+    Row(modifier.fillMaxHeight().background(T.surface)
+        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open Stream", onClick = onClick) else Modifier)
+        .semantics(mergeDescendants = true) { }
+        .padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (dot) { Box(Modifier.size(8.dp).clip(CircleShape).background(T.negative)); Spacer(Modifier.width(6.dp)) }
+                Text(value, style = Type.mono.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, softWrap = false)
+            }
+        }
+        if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2, modifier = Modifier.size(18.dp))
     }
 }

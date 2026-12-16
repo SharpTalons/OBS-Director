@@ -161,8 +161,18 @@ object AppLog {
             for (e in am.getHistoricalProcessExitReasons(c.packageName, 0, 10).sortedBy { it.timestamp }) {
                 if (e.timestamp <= seen) continue
                 newest = maxOf(newest, e.timestamp)
-                val why = exitReasonName(e.reason)
-                val on = if (e.reason == 10 || e.reason == 11 || e.reason == 1 || e.reason == 15) 'I' else 'W'
+                // installing an update stops the old app; Android reports that as "unknown" with this note
+                val updated = e.reason == 15 || e.description?.contains("PackageUpdate", ignoreCase = true) == true
+                // nothing on screen and no service running (the app had closed itself, or you'd left
+                // it idle): Android tidying such an app away to free memory is normal, not a fault
+                val idle = e.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+                val fault = e.reason in 4..7 // crash, native crash, not responding, failed to start
+                val why = when {
+                    updated -> "the app was updated"
+                    idle && !fault -> exitReasonName(e.reason) + ", while it was idle in the background (normal)"
+                    else -> exitReasonName(e.reason)
+                }
+                val on = if (!fault && (updated || idle || e.reason == 10 || e.reason == 11 || e.reason == 1)) 'I' else 'W'
                 log(on, "exit", "The previous run ended at ${stamp(e.timestamp)}: $why. Android's note: ${e.description ?: "none"}. " +
                     "Status ${e.status}, importance ${e.importance}, memory use ${e.rss / 1024} MB.", null)
                 if (on == 'W') unexpectedExit = why

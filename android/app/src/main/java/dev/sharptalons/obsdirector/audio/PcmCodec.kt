@@ -117,58 +117,104 @@ object PcmCodec {
 
     /** Writes interleaved stereo 48 kHz [pcm] to [out] as an .m4a (AAC-LC, 160 kb/s). */
     fun encode(pcm: ShortArray, out: File): Boolean {
-        val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+        val e = Encoder.open(out) ?: return false
+        return e.write(pcm, pcm.size) && e.finish()
+    }
+
+    /**
+     * Writes interleaved stereo 48 kHz sound to an .m4a (AAC-LC, 160 kb/s) a piece at a time, so
+     * a long clip never has to be held in memory whole. [write] as often as needed, then [finish]
+     * (which also releases it); after a false from either, the file is no good.
+     */
+    class Encoder private constructor(private val c: MediaCodec, private val muxer: MediaMuxer) {
+        private val info = MediaCodec.BufferInfo()
+        private var track = -1
+        private var frames = 0L // stereo frames queued so far, for the timestamps
+        private var done = false
+        private var released = false
+
+        companion object {
+            fun open(out: File): Encoder? {
+                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
+                    setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                    setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+                }
+                val c = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC) }.getOrNull() ?: return null
+                return try {
+                    c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    c.start()
+                    Encoder(c, MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4))
+                } catch (_: Exception) {
+                    runCatching { c.stop() }
+                    runCatching { c.release() }
+                    null
+                }
+            }
         }
-        val c = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC) }.getOrNull() ?: return false
-        var muxer: MediaMuxer? = null
-        var track = -1
-        return try {
-            c.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            c.start()
-            muxer = MediaMuxer(out.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val info = MediaCodec.BufferInfo()
+
+        /** Queues the first [len] shorts of [pcm]; false if the encoder failed (it's released then). */
+        fun write(pcm: ShortArray, len: Int): Boolean = guard {
             var pos = 0
-            var eosQueued = false
-            var done = false
-            while (!done) {
-                if (!eosQueued) {
-                    val i = c.dequeueInputBuffer(10_000)
-                    if (i >= 0) {
-                        val buf = c.getInputBuffer(i)!!
-                        buf.clear()
-                        val n = minOf(buf.remaining() / 2, pcm.size - pos)
-                        if (n <= 0) {
-                            c.queueInputBuffer(i, 0, 0, pos / 2 * 1_000_000L / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            while (pos < len) {
+                val i = c.dequeueInputBuffer(10_000)
+                if (i >= 0) {
+                    val buf = c.getInputBuffer(i)!!
+                    buf.clear()
+                    val n = minOf(buf.remaining() / 2, len - pos) and 1.inv() // whole frames
+                    buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, pos, n)
+                    c.queueInputBuffer(i, 0, n * 2, frames * 1_000_000L / RATE, 0)
+                    pos += n
+                    frames += n / 2
+                }
+                drain()
+            }
+        }
+
+        /** Ends the stream and closes the file; true if it was written whole. */
+        fun finish(): Boolean {
+            val ok = guard {
+                var eosQueued = false
+                while (!done) {
+                    if (!eosQueued) {
+                        val i = c.dequeueInputBuffer(10_000)
+                        if (i >= 0) {
+                            c.queueInputBuffer(i, 0, 0, frames * 1_000_000L / RATE, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             eosQueued = true
-                        } else {
-                            buf.order(ByteOrder.nativeOrder()).asShortBuffer().put(pcm, pos, n)
-                            c.queueInputBuffer(i, 0, n * 2, pos / 2 * 1_000_000L / RATE, 0)
-                            pos += n
                         }
                     }
+                    drain(10_000)
                 }
-                val o = c.dequeueOutputBuffer(info, 10_000)
+                muxer.stop()
+            }
+            release()
+            return ok
+        }
+
+        private fun drain(waitUs: Long = 0) {
+            while (true) {
+                val o = c.dequeueOutputBuffer(info, waitUs)
                 when {
                     o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> { track = muxer.addTrack(c.outputFormat); muxer.start() }
                     o >= 0 -> {
                         val buf = c.getOutputBuffer(o)!!
                         if (info.size > 0 && track >= 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) muxer.writeSampleData(track, buf, info)
                         c.releaseOutputBuffer(o, false)
-                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) done = true
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) { done = true; return }
                     }
+                    else -> return
                 }
             }
-            muxer.stop()
-            true
-        } catch (_: Exception) {
-            false
-        } finally {
+        }
+
+        private inline fun guard(block: () -> Unit): Boolean = try { block(); true } catch (_: Exception) { release(); false }
+
+        private fun release() {
+            if (released) return
+            released = true
             runCatching { c.stop() }
             runCatching { c.release() }
-            runCatching { muxer?.release() }
+            runCatching { muxer.release() }
         }
     }
 }

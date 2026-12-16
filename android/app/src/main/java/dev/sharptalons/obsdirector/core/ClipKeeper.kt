@@ -22,11 +22,14 @@ import java.io.File
  */
 object ClipKeeper {
     private lateinit var dir: File
+    private lateinit var prefs: android.content.SharedPreferences
+    private const val TOLD = "noSessionAudioTold"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
 
     fun init(context: Context) {
         dir = File(context.filesDir, "clipaudio").apply { mkdirs() }
+        prefs = context.getSharedPreferences("clipkeeper", Context.MODE_PRIVATE)
     }
 
     fun fileOf(c: Clip): File? = if (c.ownFile.isEmpty() || !::dir.isInitialized) null else File(dir, c.ownFile).takeIf { it.exists() }
@@ -56,8 +59,14 @@ object ClipKeeper {
         if (fileOf(c) != null && c.ownFromMs <= from && c.ownToMs >= to) return
         val pieces = Director.sessionAudio(r, from, to)
         if (pieces.isEmpty()) {
-            // nothing to cut from: keep what is there, the clip plays from its own copy
-            AppLog.w("clipaudio", "No session audio to keep for clip ${c.id} of $recording (${from / 1000}-${to / 1000} s).")
+            // nothing to cut from: keep what is there, the clip plays from its own copy. Said once
+            // per clip: the session audio won't come back, and this is tried again at every start
+            val key = "$recording/${c.id}"
+            val told = prefs.getStringSet(TOLD, emptySet()).orEmpty()
+            if (key !in told) {
+                AppLog.w("clipaudio", "No session audio to keep for clip ${c.id} of $recording (${from / 1000}-${to / 1000} s). (Said once.)")
+                prefs.edit().putStringSet(TOLD, told + key).apply()
+            }
             return
         }
         val name = "$recording-${c.id}-${System.currentTimeMillis()}.m4a"

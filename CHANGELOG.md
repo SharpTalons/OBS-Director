@@ -5,6 +5,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-16
+
+### Fixes
+- **Less memory when a clip gets the clean OBS sound.** The clip's sound is now put together and saved 10 seconds at a time, instead of the whole clip being held in memory several times over. A long clip could take the app close to Android's 256 MB limit for it while recording. Saving the clip list also writes straight to the file now, rather than building it all in memory first.
+- **"Android closed the app last time" only when something went wrong.** Updating the app, or Android clearing it away while it sat idle (after it had closed itself, or with nothing running), no longer brings the warning up at the next start. Crashes, and the app being stopped while it was listening or recording, still do.
+- **A clip whose session sound is gone is mentioned once in the log,** not again at every start.
+
 ## [0.15.2] - 2026-12-15
 
 ### Disconnect and close from the top bar

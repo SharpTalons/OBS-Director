@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-16
+
 ### The browser version matches the app
 - **The same Material You look as the Android app:** the same colours, the Roboto Flex typeface (now served by the plugin), the bottom bar with its pill, red recording card, the Stream · Dropped · Disk left strip, clip cards with their tags, Material switches and sliders, and grouped rows.
 - **The same clip editor:** thick rounded bars with the kept part on a lighter panel, big pill handles, a thin playhead, times under the sound, Start/End with −1 s, −0.1, Set here, +0.1, +1 s, a big play button at the bottom, and zoom that keeps the clip in the middle.

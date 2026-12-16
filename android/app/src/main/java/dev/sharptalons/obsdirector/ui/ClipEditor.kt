@@ -60,7 +60,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -149,7 +149,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val envelope = RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
     val duration = Director.liveLengthMs(r.file) ?: r.durationMs.coerceAtLeast(envelope.size * Trim.ENVELOPE_MS)
     // the view: the clip with 15 s either side, widened when an end is dragged to its side, or zoomed
-    var view by remember { mutableStateOf(Trim.window(c.startMs, c.endMs, duration)) }
+    var view by remember { mutableStateOf(Trim.centred(c.startMs, c.endMs)) }
     val trimPlaying = playback.playing && playback.key == "trim"
     val sounding = trimPlaying && !playback.paused
     var scrubbing by remember { mutableStateOf(false) }
@@ -182,7 +182,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         if (edge == "end") end = Trim.moveEnd(start, end, Trim.snap(end, envelope), duration)
         Feedback.detent()
         // an end pushed to the side of the view: show more
-        if (start - view.first < 1500 || view.last - end < 1500) view = Trim.window(start, end, duration)
+        if (start - view.first < 1500 || view.last - end < 1500) view = Trim.centred(start, end)
     }
     /** Puts the playhead at [ms]; the sound follows if it's playing. */
     fun place(ms: Long) {
@@ -192,25 +192,22 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     fun playFromHead() {
         // plays across the clip with its margins and whatever is on screen, so zooming in doesn't cut it short
         val pad = Trim.window(start, end, duration)
-        val from = minOf(pad.first, view.first)
-        val to = maxOf(pad.last, view.last)
+        val from = minOf(pad.first, view.first).coerceAtLeast(0)
+        val to = maxOf(pad.last, view.last).let { if (duration > 0) it.coerceAtMost(duration) else it }
         val at = if (head in from..to) head else start
         head = at
         playClip(r, c, "trim", from, to, at)
     }
-    /** Shows [span] ms with [anchorMs] staying at [frac] across the view. */
-    fun zoomTo(span: Long, anchorMs: Long, frac: Float) {
+    /**
+     * Shows [span] ms with the kept part in the middle. Zooming in and out always keeps it there, even
+     * near the start or end of the recording: the view then runs past the recording, which shows no sound.
+     */
+    fun zoomTo(span: Long) {
         val s = span.coerceIn(4000, maxOf(4000, if (duration > 0) duration else 600_000))
-        var a = anchorMs - (s * frac).toLong()
-        if (duration > 0) a = a.coerceAtMost(duration - s)
-        a = a.coerceAtLeast(0)
-        view = a..(a + s)
+        val mid = (start + end) / 2
+        view = (mid - s / 2)..(mid - s / 2 + s)
     }
-    fun zoom(factor: Double) {
-        val span = view.last - view.first
-        val anchor = if (head in view) head else (view.first + view.last) / 2
-        zoomTo((span * factor).toLong(), anchor, ((anchor - view.first) / span.coerceAtLeast(1).toFloat()))
-    }
+    fun zoom(factor: Double) = zoomTo(((view.last - view.first) * factor).toLong())
 
     // Only one thing plays at a time. Opening the editor takes over this clip if it was playing, from
     // the same moment (the playhead goes there, and it plays on if it was playing); anything else
@@ -275,7 +272,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         }
                         // put both ends back where they were
                         if (changed) Row(Modifier.height(40.dp).clip(CircleShape).background(T.secondaryContainer)
-                            .clickable(role = Role.Button) { start = c.startMs; end = c.endMs; view = Trim.window(c.startMs, c.endMs, duration) }
+                            .clickable(role = Role.Button) { start = c.startMs; end = c.endMs; view = Trim.centred(c.startMs, c.endMs) }
                             .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Outlined.Restore, null, tint = T.onSecondaryContainer, modifier = Modifier.size(18.dp))
                             Text("Reset", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
@@ -329,7 +326,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                 GesturePhase.Cancel -> { scrubbing = false; dragging = null }
                             }
                         },
-                        onZoom = { span, anchor, frac -> zoomTo(span, anchor, frac) },
+                        onZoom = { span -> zoomTo(span) },
                         viewNow = { view },
                         startNow = { start },
                         endNow = { end },
@@ -346,7 +343,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                     .clickable(role = Role.Tab) {
                                         active = which
                                         place(if (which == "start") start else maxOf(start, end - 3000))
-                                        if (head !in view) view = Trim.window(start, end, duration)
+                                        if (head !in view) view = Trim.centred(start, end)
                                     }
                                     .semantics { selected = on; contentDescription = "$label, ${clockAt(r, at)}" }
                                     .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -378,7 +375,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 // play controls, at the bottom where the thumb is: to the start, back 5 s, Play, forward 5 s, to the end
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                    TransportIcon(Icons.Outlined.FirstPage, "Playhead to the start") { place(start); if (view.first > start) view = Trim.window(start, end, duration) }
+                    TransportIcon(Icons.Outlined.FirstPage, "Playhead to the start") { place(start); if (view.first > start) view = Trim.centred(start, end) }
                     TransportIcon(Icons.Outlined.Replay5, "Back 5 seconds") { place(maxOf(0, head - 5000)) }
                     Box(Modifier.size(width = 96.dp, height = 64.dp).clip(RoundedCornerShape(24.dp)).background(T.primary)
                         .clickable(role = Role.Button) { when { sounding -> ClipPlayer.pause(); trimPlaying -> ClipPlayer.resume(); else -> playFromHead() } }
@@ -387,7 +384,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     }
                     TransportIcon(Icons.Outlined.Forward5, "Forward 5 seconds") { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) }
                     TransportIcon(Icons.Outlined.LastPage, "Playhead to 3 seconds before the end") {
-                        place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.window(start, end, duration)
+                        place(maxOf(start, end - 3000)); if (view.last < end) view = Trim.centred(start, end)
                     }
                 }
             }
@@ -407,9 +404,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
 internal enum class GesturePhase { Down, Move, Up, Cancel }
 
 /**
- * The sound with its ends, playhead and time strip. One finger: grab an end, the time strip (the
- * playhead), the lit part (the whole clip), or tap to place the playhead. Two fingers: pinch to zoom
- * around where the fingers are; anything the first finger had moved goes back.
+ * The sound with its ends, playhead and the times along the bottom. One finger: grab an end, the times
+ * (the playhead), the lit part (the whole clip), or tap to place the playhead. Two fingers: pinch to zoom,
+ * which keeps the kept part in the middle; anything the first finger had moved goes back.
  *
  * [onGesture] gets the target, the phase and the time under the finger; for "both" its last value
  * is the clip's start when the drag began, and the time is that start plus how far it was dragged.
@@ -419,23 +416,20 @@ private fun SoundView(
     r: Recording, envelope: List<Float>, view: LongRange, start: Long, end: Long, head: Long, active: String, dragging: String?,
     modifier: Modifier,
     onGesture: (target: String, phase: GesturePhase, ms: Long, delta: Long) -> Unit,
-    onZoom: (span: Long, anchorMs: Long, frac: Float) -> Unit,
+    onZoom: (span: Long) -> Unit,
     viewNow: () -> LongRange, startNow: () -> Long, endNow: () -> Long, restore: (Long, Long) -> Unit,
 ) {
     val density = LocalDensity.current
     val grab = with(density) { 28.dp.toPx() }
-    val rulerH = with(density) { 30.dp.toPx() }
+    val labelH = with(density) { 40.dp.toPx() }
     val measurer = rememberTextMeasurer()
-    val rulerStyle = Type.mono.copy(fontSize = 11.sp, color = T.muted)
-    val rulerStrong = Type.mono.copy(fontSize = 11.sp, color = T.text2)
+    val labelStyle = Type.body.copy(fontFeatureSettings = "tnum", color = T.text2)
     val bubbleStyle = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = T.ground)
-    val flagStyle = Type.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimaryContainer)
-    val flagActive = Type.mono.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = T.ground)
     val gesture by rememberUpdatedState(onGesture)
     val zoomer by rememberUpdatedState(onZoom)
 
     Canvas(
-        modifier.clip(RoundedCornerShape(28.dp)).background(T.sunken)
+        modifier.clip(RoundedCornerShape(28.dp)).background(T.surface)
             .semantics {
                 contentDescription = "Clip editor. Keeps ${clockAt(r, start)} to ${clockAt(r, end)}, ${clipLength(end - start)}. " +
                     "Playhead at ${clockAt(r, head)}. Use the buttons below to move the ends and the playhead."
@@ -453,10 +447,10 @@ private fun SoundView(
                     val sx = (s0 - v0.first) / span0.toFloat() * w
                     val ex = (e0 - v0.first) / span0.toFloat() * w
                     val x0 = down.position.x
-                    val inRuler = down.position.y > size.height - rulerH
-                    // what was grabbed: an end, the time strip (playhead), the kept part (move it), or elsewhere
+                    val inTimes = down.position.y > size.height - labelH
+                    // what was grabbed: an end, the times along the bottom (playhead), the kept part (move it), or elsewhere
                     var target = when {
-                        inRuler -> "head"
+                        inTimes -> "head"
                         abs(x0 - sx) <= grab && abs(x0 - sx) <= abs(x0 - ex) -> "start"
                         abs(x0 - ex) <= grab -> "end"
                         x0 > sx && x0 < ex -> "both"
@@ -482,10 +476,8 @@ private fun SoundView(
                                 target = "zoom"
                                 pinch = Triple(gap, viewNow(), cx)
                             } else {
-                                val (g0, pv, c0) = pinch
-                                val pspan = (pv.last - pv.first).coerceAtLeast(1)
-                                val anchor = pv.first + (c0 / w * pspan).toLong()
-                                zoomer((pspan * g0 / gap).toLong(), anchor, cx / w)
+                                val (g0, pv, _) = pinch
+                                zoomer(((pv.last - pv.first).coerceAtLeast(1) * g0 / gap).toLong())
                             }
                             ev.changes.forEach { it.consume() }
                             continue
@@ -512,74 +504,72 @@ private fun SoundView(
             },
     ) {
         val span = (view.last - view.first).coerceAtLeast(1)
-        val waveH = size.height - rulerH
         fun xAt(ms: Long) = (ms - view.first) / span.toFloat() * size.width
         val sx = xAt(start); val ex = xAt(end)
-        // outside the clip is dimmed, the kept part lit
-        drawRect(T.waveSelection, Offset(sx, 0f), Size(ex - sx, waveH))
-        val bars = (size.width / 5f).toInt().coerceAtLeast(20)
-        val bw = size.width / bars
+        // the sound sits above the times; the playhead runs its full height, the kept part's
+        // highlight a little inside that, and the bars inside the highlight
+        val top = 20.dp.toPx(); val bottom = size.height - labelH - 4.dp.toPx()
+        val mid = (top + bottom) / 2
+        val inset = 10.dp.toPx()
+        // the kept part: a lighter rounded panel behind its bars
+        drawRoundRect(T.secondaryContainer.copy(alpha = 0.55f), Offset(sx, top + inset), Size((ex - sx).coerceAtLeast(0f), bottom - top - 2 * inset), CornerRadius(24.dp.toPx()))
+        // thick bars with round ends, mirrored about the middle: grey outside the clip, lit inside.
+        // Each bar shows the loudest moment in its slice, so short peaks aren't lost when zoomed out.
+        val total = maxOf(r.durationMs, envelope.size * Trim.ENVELOPE_MS)
+        val pitch = 7.dp.toPx(); val bw = 3.5.dp.toPx()
+        val maxH = (bottom - top - 2 * inset) * 0.86f
+        val bars = (size.width / pitch).toInt().coerceAtLeast(12)
+        val step0 = size.width / bars
         for (k in 0 until bars) {
-            val t = view.first + span * k / bars
-            val a = (envelope.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: 0.08f).coerceIn(0.06f, 1f)
-            val h = a * waveH * 0.8f
-            drawRect(if (t in start..end) T.primary else T.waveform, Offset(k * bw + bw * 0.2f, (waveH - h) / 2), Size(bw * 0.6f, h))
+            val t0 = view.first + span * k / bars
+            val t1 = view.first + span * (k + 1) / bars
+            var a = 0f
+            var i = (t0 / Trim.ENVELOPE_MS).toInt()
+            val iEnd = (t1 / Trim.ENVELOPE_MS).toInt().coerceAtLeast(i)
+            while (i <= iEnd) { a = maxOf(a, envelope.getOrNull(i) ?: 0f); i++ }
+            val h = maxOf(a.coerceIn(0.06f, 1f) * maxH, bw)
+            val cx = k * step0 + step0 / 2
+            if (t1 <= 0 || t0 >= total) continue // past the ends of the recording: no sound
+            val lit = (t0 + t1) / 2 in start..end
+            drawLine(if (lit) T.primary else T.waveform, Offset(cx, mid - h / 2 + bw / 2), Offset(cx, mid + h / 2 - bw / 2), bw, StrokeCap.Round)
         }
-        // the time strip, in the clock times used everywhere in the editor. The step is picked so the
-        // times never crowd, and the ticks sit on round times of day (22:35:00, 22:35:30, …). A time
-        // that wouldn't fit whole at an edge is left out rather than cut.
-        drawRect(T.raised, Offset(0f, waveH), Size(size.width, rulerH))
-        val sample = measurer.measure("22:35:30", rulerStyle).size.width
+        // the times along the bottom, in clock time, on round times of day. The step is picked so
+        // about three fit across; a time that wouldn't fit whole at an edge is left out.
+        val sample = measurer.measure("22:35:30", labelStyle).size.width
         val step = listOf(1000L, 2000L, 5000L, 10_000L, 15_000L, 30_000L, 60_000L, 120_000L, 300_000L, 600_000L, 900_000L, 1_800_000L)
-            .firstOrNull { size.width * it / span >= sample + 20.dp.toPx() } ?: 3_600_000L
+            .firstOrNull { size.width * it / span >= maxOf(sample + 24.dp.toPx(), size.width / 4f) } ?: 3_600_000L
         val shift = if (r.session) Math.floorMod(r.startedAt, step) else 0L // file time of a round clock time
-        val minor = step / 2
-        var t = ((view.first + shift) / minor + 1) * minor - shift
+        var t = ((view.first + shift) / step + 1) * step - shift
         while (t < view.last) {
-            val x = xAt(t)
-            val major = Math.floorMod(t + shift, step) == 0L
-            drawRect(if (major) T.text2 else T.muted, Offset(x - 0.5f, waveH), Size(1f, if (major) 7.dp.toPx() else 4.dp.toPx()))
-            if (major) {
-                var label = clockAt(r, t)
-                if (step >= 60_000 && label.endsWith(":00") && label.count { it == ':' } == 2) label = label.dropLast(3)
-                val m = measurer.measure(label, if (t in start..end) rulerStrong else rulerStyle)
-                val lx = x - m.size.width / 2
-                if (lx >= 4.dp.toPx() && lx + m.size.width <= size.width - 4.dp.toPx()) drawText(m, topLeft = Offset(lx, waveH + 10.dp.toPx()))
-            }
-            t += minor
+            var label = clockAt(r, t)
+            if (step >= 60_000 && label.endsWith(":00") && label.count { it == ':' } == 2) label = label.dropLast(3)
+            val m = measurer.measure(label, labelStyle)
+            val lx = xAt(t) - m.size.width / 2
+            if (lx >= 16.dp.toPx() && lx + m.size.width <= size.width - 16.dp.toPx()) drawText(m, topLeft = Offset(lx, size.height - labelH + 6.dp.toPx()))
+            t += step
         }
-        // the two handles: a line with a rounded grip, white for the end touched last, and a flag with its time at the foot
-        val flagY = waveH - 26.dp.toPx()
+        // the playhead: a thin line with round ends, the full height of the sound
+        if (head in view) {
+            val px = xAt(head)
+            val w = 3.dp.toPx()
+            drawLine(T.tertiary, Offset(px, top + w / 2), Offset(px, bottom - w / 2), w, StrokeCap.Round)
+        }
+        // the two ends: a big pill on each edge of the kept part, white while it's the one being moved
         for ((x, which) in listOf(sx to "start", ex to "end")) {
             val lit = active == which || dragging == which
-            val col = if (lit) T.text else T.primary
-            val line = 2.dp.toPx(); val gw = 16.dp.toPx(); val gh = 44.dp.toPx()
-            drawRect(col, Offset(x - line / 2, 0f), Size(line, waveH))
-            drawRoundRect(col, Offset(x - gw / 2, waveH / 2 - gh / 2), Size(gw, gh), CornerRadius(gw / 2))
-            for (k in listOf(-2.5f, 2.5f)) drawRect(T.sunken, Offset(x + k.dp.toPx() - 0.5.dp.toPx(), waveH / 2 - 9.dp.toPx()), Size(1.dp.toPx(), 18.dp.toPx()))
-            val m = measurer.measure(clockAt(r, if (which == "start") start else end), if (lit) flagActive else flagStyle)
-            val fw = m.size.width + 14.dp.toPx(); val fh = m.size.height + 6.dp.toPx()
-            // the start's flag reaches into the clip from its left edge, the end's from its right
-            val fx = (if (which == "start") x else x - fw).coerceIn(0f, size.width - fw)
-            drawRoundRect(if (lit) T.text else T.primaryContainer, Offset(fx, flagY), Size(fw, fh), CornerRadius(fh / 2))
-            drawText(m, topLeft = Offset(fx + 7.dp.toPx(), flagY + 3.dp.toPx()))
+            val gw = 16.dp.toPx(); val gh = 80.dp.toPx()
+            drawRoundRect(if (lit) T.text else T.primary, Offset(x - gw / 2, mid - gh / 2), Size(gw, gh), CornerRadius(gw / 2))
         }
-        // a time in a white pill at the top of the sound, kept inside it
+        // while dragging, the time in a white pill over the times strip, kept inside the card
         fun bubble(x: Float, text: String) {
             val m = measurer.measure(text, bubbleStyle)
             val bw = m.size.width + 16.dp.toPx(); val bh = m.size.height + 8.dp.toPx()
-            val bx = (x - bw / 2).coerceIn(0f, size.width - bw)
-            drawRoundRect(Color.White, Offset(bx, 6.dp.toPx()), Size(bw, bh), CornerRadius(bh / 2))
-            drawText(m, topLeft = Offset(bx + 8.dp.toPx(), 10.dp.toPx()))
+            val bx = (x - bw / 2).coerceIn(12.dp.toPx(), size.width - bw - 12.dp.toPx())
+            val by = size.height - labelH + 4.dp.toPx()
+            drawRoundRect(Color.White, Offset(bx, by), Size(bw, bh), CornerRadius(bh / 2))
+            drawText(m, topLeft = Offset(bx + 8.dp.toPx(), by + 4.dp.toPx()))
         }
-        // the playhead: a white line from the top of the sound to the time strip, with its time on top
-        if (head in view) {
-            val px = xAt(head)
-            drawRect(Color.White, Offset(px - 1f, 0f), Size(2f, waveH + 6.dp.toPx()))
-            val tri = Path().apply { moveTo(px - 5.dp.toPx(), waveH); lineTo(px + 5.dp.toPx(), waveH); lineTo(px, waveH + 6.dp.toPx()); close() }
-            drawPath(tri, Color.White)
-            if (dragging == null) bubble(px, clockAt(r, head))
-        }
+        if (head in view && dragging == "head") bubble(xAt(head), clockAt(r, head))
         when (dragging) {
             "both" -> bubble((sx + ex) / 2, clipLength(end - start) + " from " + clockAt(r, start))
             "start", "end" -> bubble(if (dragging == "start") sx else ex, "${if (dragging == "start") "Start" else "End"} " + clockAt(r, if (dragging == "start") start else end))
@@ -594,10 +584,10 @@ private fun SoundView(
 @Composable
 private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: LongRange, start: Long, end: Long, head: Long,
                      modifier: Modifier, onMove: (centreMs: Long) -> Unit) {
-    val total = maxOf(duration, view.last, end, 1L)
+    val total = maxOf(duration, end, 1L)
     val mover by rememberUpdatedState(onMove)
     Canvas(modifier.clip(RoundedCornerShape(14.dp)).background(T.surface)
-        .semantics { contentDescription = "Whole recording. Showing ${clockAt(r, view.first)} to ${clockAt(r, view.last)}. Tap or drag to move." }
+        .semantics { contentDescription = "Whole recording. Showing ${clockAt(r, view.first.coerceAtLeast(0))} to ${clockAt(r, view.last.coerceAtMost(total))}. Tap or drag to move." }
         .pointerInput(total) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -620,7 +610,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
             val h = a * size.height * 0.6f
             drawRect(if (t in start..end) T.primary else T.waveform.copy(alpha = 0.6f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2), Size(bw * 0.5f, h))
         }
-        val vx = xAt(view.first); val vw = (xAt(view.last) - vx).coerceAtLeast(6.dp.toPx())
+        val vx = xAt(view.first.coerceAtLeast(0)); val vw = (xAt(view.last.coerceAtMost(total)) - vx).coerceAtLeast(6.dp.toPx())
         drawRoundRect(Color.White.copy(alpha = 0.10f), Offset(vx, 2.dp.toPx()), Size(vw, size.height - 4.dp.toPx()), CornerRadius(8.dp.toPx()))
         drawRoundRect(Color.White, Offset(vx, 2.dp.toPx()), Size(vw, size.height - 4.dp.toPx()), CornerRadius(8.dp.toPx()),
             style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))

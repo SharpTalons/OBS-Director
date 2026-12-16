@@ -5,6 +5,11 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### The clip editor's new look
+- The sound in the editor now looks like your sketch: thick rounded bars, grey outside the clip and blue inside, a lighter rounded panel behind the part you keep, a big blue pill at each end, and a thin lilac playhead.
+- The times sit under the sound, about three at a time, without ticks. Drag along them to move the playhead.
+- Zooming in or out, with the buttons or a pinch, keeps the part you keep in the middle, even near the start or end of the recording.
+
 ## [0.16.3] - 2026-12-16
 
 ### A clearer clip editor

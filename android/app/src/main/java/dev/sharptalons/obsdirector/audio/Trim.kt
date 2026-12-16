@@ -28,6 +28,15 @@ object Trim {
         return from..maxOf(to, from + MIN_MS)
     }
 
+    /**
+     * The editor's view of a clip: the clip with the same margin as [window] on each side, always with
+     * the clip in the middle, even where that runs past the start or end of the recording.
+     */
+    fun centred(startMs: Long, endMs: Long): LongRange {
+        val pad = maxOf(PAD_MS, (endMs - startMs) / 10)
+        return (startMs - pad)..maxOf(endMs + pad, startMs - pad + MIN_MS)
+    }
+
     fun moveStart(start: Long, end: Long, to: Long): Long = to.coerceIn(0, end - MIN_MS)
 
     fun moveEnd(start: Long, end: Long, to: Long, durationMs: Long): Long =

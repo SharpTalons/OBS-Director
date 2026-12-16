@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-16
+
 ### More of the app in Material You
 - **The OBS tab** has cookie buttons coloured by state, the length on the first line and the state in words under the name. A recording's sheet has a large toned cookie, its state in a tinted card, one big Play or Save button, and Share sound and Clip lists side by side.
 - **Monitor's chips are now one status strip:** Stream, Dropped and Disk left, joined in a single pill. Tap Stream to open Stream and PC.

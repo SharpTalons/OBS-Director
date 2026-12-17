@@ -5,6 +5,31 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.9] - 2026-12-17
+
+### Changed
+- Monitor puts clipping first: in the browser the Clip button, its status line and the latest clips sit right under the recording, so there's no scrolling to make a clip; the app moves its status line and latest clips up the same way (its Clip button still floats at the bottom right).
+- The browser's ready Clip button is the primary colour, flat grey while it waits for OBS, and red only while a clip runs.
+- Clips are named "Clip 7 – Drum fill" everywhere on screen, in the app and the browser; the OBS file's stamped name is only for exported and shared files.
+- Dropped frames turn amber only once the last minute crosses the alert level in Settings.
+- "While a clip plays, the mix" is now a three-way choice (drops 80%, drops 90%, goes silent) instead of a slider that looked empty at 80%.
+- Browser: Select on the Clips tab stars or deletes several clips at once (with Undo). Delete all clips moved to Settings › Storage, asks with the count in the page's own dialog, and can be undone.
+- Browser: Enter sends on Desk with a keyboard (Shift+Enter for a new line); Stage is a labelled button; a ? on Monitor opens the guide; Live picture is one row while it's off; This device moved to Settings › Storage.
+- Browser: the clip sheet no longer repeats the note and shows tags as chips; clip rows end with ›; export rows show a download sign; "Mix clips" alert is now "Mix too loud"; "Replay the connect step" is "Reload the page".
+- Liquid Glass: the recording card and End clip are a clear red, the background colour behind the glass is calmer, and section labels are in sentence case.
+- App: the Delete all clips link at the end of the clip list is gone; Settings › Storage keeps it, behind its confirmation.
+
+### Fixed
+- Browser: typing in the clip search no longer redraws the page in a loop on every key.
+- Browser: the search placeholder and the meter's off state are readable (4.5:1), and Start clip's spoken name no longer runs the file path into it.
+- Browser: long settings values wrap onto a second line on a phone instead of being cut off; the page log says "1 line".
+- Liquid Glass (browser on Apple devices): filled buttons, muted text and the recording card's words now pass 4.5:1 contrast; lists and recording cards blur once per group, not once per row, so scrolling is smoother.
+- Browser: the editor's tool pills, Undo/Redo, zoom keys and the filter chips have 48 px touch areas.
+- App: Back on Monitor no longer disconnects or closes the app. While monitoring, Back twice stops it; otherwise Back leaves the app like any Android app. Hold the app mark (or use the menu) to disconnect or close.
+- App: rows with text grow with large font sizes instead of cutting the text off.
+- App: the clip editor's tool pills, Undo/Redo and zoom keys, and the player's Stop, have 48 dp touch areas.
+- App: snackbars and the Undo bar use the theme's inverse colours.
+
 ## [0.16.8] - 2026-12-16
 
 ### A roomier clip editor

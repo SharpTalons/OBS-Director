@@ -84,7 +84,6 @@ private sealed class Row(val icon: ImageVector, val label: String) {
     class Choice(icon: ImageVector, label: String, val value: String, val options: List<String>, val pick: (Settings, String) -> Settings) : Row(icon, label)
     class Action(icon: ImageVector, label: String, val value: String, val onClick: () -> Unit) : Row(icon, label)
     class Info(icon: ImageVector, label: String, val value: String) : Row(icon, label)
-    class Slider(icon: ImageVector, label: String, val percent: Int, val set: (Settings, Int) -> Settings) : Row(icon, label)
 }
 
 private class Group(val title: String, val rows: List<Row>)
@@ -154,7 +153,10 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Clips and playback", listOf(
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
-            Row.Slider(Icons.Outlined.VolumeDown, "Lower the mix while playing", s.duckPct) { x, v -> x.copy(duckPct = v) },
+            // three clear steps, not a slider whose 80% looks empty
+            Row.Choice(Icons.Outlined.VolumeDown, "While a clip plays, the mix", duckLabel(s.duckPct), listOf("Drops 80%", "Drops 90%", "Goes silent")) { x, v ->
+                x.copy(duckPct = when (v) { "Goes silent" -> 100; "Drops 90%" -> 90; else -> 80 })
+            },
             // once a recording is synced, which clips take its clean sound (D3)
             Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
                 listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
@@ -258,7 +260,6 @@ fun SettingsScreen(onConnect: () -> Unit) {
                         is Row.Choice -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = { sheet = r.label })
                         is Row.Action -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = r.onClick)
                         is Row.Info -> SettingItem(r.icon, r.label, divider, value = r.value)
-                        is Row.Slider -> SliderItem(r, divider)
                     }
                 }
             }
@@ -281,7 +282,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             UpdateRow()
             Column {
                 Text("Back on Monitor", style = Type.body)
-                Text("Back twice stops monitoring; again, it disconnects; again, it exits. While a clip runs or something plays, Back leaves the app and that carries on.",
+                Text("While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left.",
                     style = Type.small.copy(fontSize = 14.sp))
             }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
@@ -374,24 +375,11 @@ private fun HelpDialog(onDone: () -> Unit) {
 }
 
 /** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
-@Composable
-private fun SliderItem(r: Row.Slider, divider: Boolean) {
-    var v by remember(r.percent) { mutableStateOf(r.percent.coerceIn(80, 100).toFloat()) }
-    Column {
-        if (divider) HorizontalDivider(color = T.raised)
-        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 4.dp)) {
-            androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                LeadIcon(r.icon)
-                Text(r.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
-                Text("${v.roundToInt()}%", style = Type.body.copy(color = T.text2))
-            }
-            androidx.compose.material3.Slider(v, { v = ((it / 5).roundToInt() * 5f).coerceIn(80f, 100f) }, Modifier.fillMaxWidth().semantics { contentDescription = r.label },
-                valueRange = 80f..100f, steps = 3, onValueChangeFinished = { Prefs.update { x -> r.set(x, v.roundToInt()) } },
-                colors = androidx.compose.material3.SliderDefaults.colors(thumbColor = T.primary, activeTrackColor = T.primary, inactiveTrackColor = T.secondaryContainer))
-            Text("A clip or an OBS recording's AAC plays over the live mix lowered this much. 100% silences it. Clipping and OBS carry on either way.",
-                style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(bottom = 8.dp))
-        }
-    }
+/** The dip while a clip plays, as Settings names it: 80%, 90% or silent (a value saved between them goes to the nearest). */
+private fun duckLabel(pct: Int): String = when {
+    pct >= 95 -> "Goes silent"
+    pct >= 85 -> "Drops 90%"
+    else -> "Drops 80%"
 }
 
 /**

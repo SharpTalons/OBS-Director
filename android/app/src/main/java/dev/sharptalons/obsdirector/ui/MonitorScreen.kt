@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.selection.toggleable
 
 import androidx.compose.material.icons.outlined.Sync
@@ -129,7 +130,7 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
                 .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 4.dp)) {
                 Text(androidx.compose.ui.text.buildAnnotatedString {
                     pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = T.text)); append("Back twice"); pop()
-                    append(" stops monitoring. Back twice again disconnects, then exits the app.")
+                    append(" stops monitoring. To disconnect or close the app, hold the mark at the top left.")
                 }, style = Type.body.copy(fontSize = 14.sp, color = androidx.compose.ui.graphics.Color(0xFFCFE2FA)), modifier = Modifier.padding(end = 10.dp))
                 Text("Got it", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.accent),
                     modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
@@ -140,18 +141,23 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, fileTime, settings.holdMs)
 
+        // ---------------- Clipping: the job during a service, right under the recording ----------------
+        // The Clip button floats at the bottom right; what it just did, and the latest clips, sit up here.
+        Section { Clipping(lost, onOpenRecording) }
+
         // ---------------- Status strip: the stream, dropped frames and disk, always the same three ----------------
         // One tonal strip right under the recording, so the stream's health shows without scrolling.
         // Only a figure that needs a look takes colour (amber, or red for live); a fine one stays white.
         // Without a connection the figures are old: shown, but quiet, so nothing looks live.
-        Row(Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(24.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).height(IntrinsicSize.Min).clip(RoundedCornerShape(24.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val quiet = T.muted
             val h = Director.diskHoursLeft(status)
             StatCell("Stream", if (status.streamActive) clipLength(status.streamDurationMs) else "Off air",
                 ink = if (lost) quiet else if (status.streamActive) Tints.rec.ink else T.text, dot = status.streamActive && !lost,
                 modifier = Modifier.weight(1.3f), onClick = onOpenStream)
             StatCell("Dropped", if (status.streamActive) "${status.dropped}" else "–",
-                ink = if (lost) quiet else if (status.streamActive && status.dropped > 0) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
+                // amber only once the last minute crosses the alert level chosen in Settings, not for any frame ever dropped
+                ink = if (lost) quiet else if ((Director.droppedLastMinute(status) ?: 0) > settings.dropsPerMinute) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
             StatCell("Disk left", if (h == null) "–" else "${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
                 ink = if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
         }
@@ -159,10 +165,10 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // the phone's own room, apart from the PC's disk above: clips and saved sound live here
         PhoneSpaceRow()
 
-        ListenSection(lost, onOpenRecording)
+        ListenSection(lost)
         // the stream chip opens it too, but this says so
         Row(
-            Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onOpenStream).padding(horizontal = 4.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onOpenStream).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Stream and PC details", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
@@ -275,7 +281,7 @@ fun holdWords(holdMs: Int): String {
 }
 
 @Composable
-private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
+private fun ListenSection(lost: Boolean) {
     val levels by Director.levels.collectAsState()
     val listening by Director.listening.collectAsState()
     val settings by Prefs.settings.collectAsState()
@@ -309,7 +315,7 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
                 // the reset, on screen: a double tap on the slider still works, but nobody can see it
                 val atSent = vol == Loudness.AS_SENT
                 Text("As set in OBS", style = Type.body.copy(fontSize = 14.sp, color = if (atSent) T.muted else T.accent, fontWeight = FontWeight.Medium),
-                    modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp))
+                    modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = !atSent, role = Role.Button) { vol = Loudness.AS_SENT; Director.setVolume(vol); dev.sharptalons.obsdirector.core.Feedback.detent() }
                         .padding(horizontal = 10.dp).wrapContentHeight())
                 Text("$vol%", style = Type.mono.copy(fontSize = 14.sp, color = if (boosting) T.warning else T.text))
@@ -377,8 +383,6 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
                 Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        HorizontalDivider(color = T.rule)
-        Clipping(lost, onOpenRecording)
     }
 }
 
@@ -410,12 +414,12 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         sessionId == null -> "Waiting for sound from OBS" to null
         else -> "Clip starts $nextName at your tap. Trim it later to take in more." to null
     }
-    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(lineText, style = Type.body.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         action?.let { (label, onClick) ->
             Text(label, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
-                modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button, onClick = onClick)
                     .padding(horizontal = 12.dp).wrapContentHeight())
         }
     }
@@ -428,7 +432,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Latest clips", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
             Text("See all", style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
-                modifier = Modifier.height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { onOpenRecording("") }
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable(role = Role.Button) { onOpenRecording("") }
                     .padding(horizontal = 12.dp).wrapContentHeight())
         }
         // Material You's carousel: the newest clip large, the next ones narrower, scrolling sideways
@@ -451,7 +455,7 @@ private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharp
     val (bg, ink) = when (index % 3) { 0 -> T.primaryContainer to T.onPrimaryContainer; 1 -> T.tertiaryContainer to T.onTertiaryContainer; else -> T.secondaryContainer to T.onSecondaryContainer }
     val width = when (index) { 0 -> 196.dp; 1 -> 140.dp; else -> 116.dp }
     val env = Director.liveEnvelope(r.file) ?: r.envelope
-    Column(Modifier.width(width).height(132.dp).clip(RoundedCornerShape(28.dp)).background(if (playing) T.primary else bg)
+    Column(Modifier.width(width).heightIn(min = 132.dp).clip(RoundedCornerShape(28.dp)).background(if (playing) T.primary else bg)
         .clickable(role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) { contentDescription = (if (playing) "Stop " else "Play ") + clipTitle(r, c) + ", " + clipLength(c.lengthMs) }
         .padding(14.dp), verticalArrangement = Arrangement.SpaceBetween) {

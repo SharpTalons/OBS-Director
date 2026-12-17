@@ -295,7 +295,7 @@ input[type=range].boost::-moz-range-track { background: var(--amber-tint); }
 .how-n { width: 28px; height: 28px; flex: none; border-radius: 14px; background: var(--control); color: var(--text); display: inline-flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; }
 
 input[type=text], textarea { background: var(--sunken); border: 1px solid var(--line-strong); border-radius: 12px; padding: 12px 14px; min-height: 48px; width: 100%; }
-input[type=text]::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+input[type=text]::placeholder, input[type=search]::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type=text]:focus-visible, textarea:focus-visible { border-color: var(--blue-ink); outline: 2px solid var(--blue-ink); outline-offset: 1px; }
 
 /* meters, as OBS draws them */
@@ -434,7 +434,11 @@ dialog.editor::backdrop { background: var(--ground); }
 .editor-overrow { display: flex; align-items: center; gap: 6px; }
 .editor-overview { position: relative; flex: none; height: 64px; touch-action: none; cursor: pointer; } /* the strip and its ruler are drawn on the canvas */
 .zoom-pill { display: flex; align-items: center; height: 40px; border-radius: 20px; background: var(--surface); }
-.zoom-pill .editor-icon { width: 40px; height: 40px; }
+.zoom-pill .editor-icon { width: 48px; height: 40px; border-radius: 20px; }
+/* 40 to see, 48 to touch: each of these reaches 4px above and below what's drawn (the filter pills 6px) */
+.zoom-pill .editor-icon, .editor-tool, .pill-filter { position: relative; }
+.zoom-pill .editor-icon::before, .editor-tool::before { content: ""; position: absolute; inset: -4px 0; }
+.pill-filter::before { content: ""; position: absolute; inset: -6px 0; }
 .editor-sound { position: relative; flex: 1 1 auto; min-height: 150px; max-height: 210px; border-radius: var(--card-r); background: var(--surface); overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
 .editor-sound:focus-visible, .editor-overview:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .editor-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -612,7 +616,7 @@ hr.rule { border: 0; border-top: 1px solid var(--rule); margin: 4px 0; width: 10
 .search-wrap { display: flex; align-items: center; gap: 8px; background: var(--control); border-radius: 14px; padding: 0 14px; min-height: 48px; color: var(--muted); }
 .search-wrap:focus-within { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .search-wrap .search { flex: 1; min-width: 0; background: transparent; border: 0; outline: 0; color: var(--text); font: inherit; font-size: 16px; min-height: 44px; }
-.pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 12px 8px; }
 .pill-filter { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 14px; border-radius: 20px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font: inherit; font-size: 14px; cursor: pointer; }
 .pill-filter.on { background: var(--blue-tint); color: var(--blue-ink); border-color: var(--blue-ink); }
 .pill-filter:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
@@ -710,8 +714,11 @@ button.stat:hover { background: var(--surface-2); }
 .stat-strip .stat:last-child:nth-child(odd) { grid-column: auto; }
 
 /* the Clip button and the latest clips */
-.clip { border-radius: var(--card-r); border: 0; background: var(--rec-tint); color: var(--rec-ink); }
-.clip .hint { color: var(--on-error-container); opacity: .8; }
+.clip { border-radius: var(--card-r); border: 0; background: var(--blue-tint); color: var(--on-blue-tint); }
+.clip .hint { color: var(--on-blue-tint); opacity: .85; }
+/* ready is the primary container, as in the app; waiting is flat grey; red only while a clip runs */
+.clip:disabled { background: var(--control); color: var(--muted); opacity: 1; }
+.clip:disabled .hint { color: var(--muted); opacity: 1; }
 .clip.running { background: var(--error-container); color: var(--on-error-container); }
 .clip.running .hint { color: var(--on-error-container); }
 .clip-play { background: var(--blue-tint); color: var(--on-blue-tint); }
@@ -799,8 +806,8 @@ html.glass {
 	--rule: rgba(255, 255, 255, .14);
 	--text: #ffffff;
 	--text-2: rgba(236, 241, 255, .80);
-	--muted: rgba(236, 241, 255, .62);
-	--blue: #0a84ff;
+	--muted: rgba(236, 241, 255, .74); /* at .62 it fell to 4:1 on glass over the bright parts of the wallpaper */
+	--blue: #0060df; /* a deeper system blue: white on it is 5.6:1 (on #0a84ff it was 3.6:1) */
 	--on-blue: #ffffff;
 	--blue-ink: #a9c8ff;
 	--blue-tint: rgba(10, 132, 255, .35);
@@ -811,7 +818,7 @@ html.glass {
 	--error-container: rgba(255, 69, 58, .42);
 	--on-error-container: #ffffff;
 	--rec: #ff453a;
-	--rec-ink: #ff8a9c;
+	--rec-ink: #ffb3bf; /* light enough for small text on glass */
 	--rec-tint: rgba(255, 69, 58, .22);
 	--on-rec: #ffffff;
 	--ok: #34c759;
@@ -821,7 +828,7 @@ html.glass {
 	--amber-tint: rgba(255, 214, 10, .20);
 	--waveform: rgba(255, 255, 255, .34);
 	--panel: rgba(255, 255, 255, .16);
-	--chat-out: #0a84ff;
+	--chat-out: #0060df;
 	--chat-out-muted: rgba(255, 255, 255, .75);
 	--chat-in: rgba(255, 255, 255, .14);
 	--card-r: 28px;
@@ -829,16 +836,16 @@ html.glass {
 	--glass-edge: inset 0 1px 0 rgba(255, 255, 255, .32), 0 10px 30px rgba(0, 0, 0, .28);
 	/* soft colour behind the glass, standing still while the page scrolls */
 	background:
-		radial-gradient(circle at 8% 4%, rgba(62, 111, 242, .55), transparent 38%),
-		radial-gradient(circle at 96% 42%, rgba(255, 79, 134, .45), transparent 36%),
-		radial-gradient(circle at 2% 82%, rgba(31, 184, 168, .45), transparent 36%),
-		radial-gradient(circle at 92% 98%, rgba(138, 92, 255, .50), transparent 36%),
+		radial-gradient(circle at 8% 4%, rgba(62, 111, 242, .38), transparent 38%),
+		radial-gradient(circle at 96% 42%, rgba(255, 79, 134, .28), transparent 36%),
+		radial-gradient(circle at 2% 82%, rgba(31, 184, 168, .28), transparent 36%),
+		radial-gradient(circle at 92% 98%, rgba(138, 92, 255, .32), transparent 36%),
 		#0a0e1c;
 	background-attachment: fixed;
 }
 html.glass body { background: transparent; letter-spacing: -.01em; }
 html.glass .glass-panel,
-html.glass .section, html.glass .list > *, html.glass .rec-card > *, html.glass .rec-body > .clip-row, html.glass .stat-grid,
+html.glass .section, html.glass .list, html.glass .rec-card, html.glass .stat-grid,
 html.glass .search-wrap, html.glass .rec-tabs, html.glass .tabs, html.glass .composer textarea, html.glass .mini-player,
 html.glass .end-card, html.glass .auto-save, html.glass .editor-sound, html.glass .zoom-pill, html.glass dialog:not(.editor),
 html.glass .nav, html.glass .toast, html.glass .undo-snack, html.glass .chat-day span, html.glass .bubble.in {
@@ -854,20 +861,20 @@ html.glass .stat { background: transparent; border-left: 1px solid var(--rule); 
 html.glass .stat:first-child { border-left: 0; }
 html.glass button.stat:hover { background: rgba(255, 255, 255, .06); }
 /* grouped rows: one panel each, joined */
-html.glass .rec-card, html.glass .list { gap: 0; }
-html.glass .rec-card > *, html.glass .list > *, html.glass .rec-body > .clip-row { box-shadow: none; border-radius: 0; border-width: 0 0 1px; border-color: var(--rule); }
-html.glass .rec-card > :first-child, html.glass .list > :first-child { border-radius: 24px 24px 0 0; border-top-width: 1px; border-color: rgba(255, 255, 255, .18) rgba(255, 255, 255, .18) var(--rule); border-left-width: 1px; border-right-width: 1px; }
-html.glass .rec-card > :last-child, html.glass .list > :last-child { border-radius: 0 0 24px 24px; border-bottom-width: 1px; border-left-width: 1px; border-right-width: 1px; }
-html.glass .rec-card > :only-child, html.glass .list > :only-child { border-radius: 24px; border-width: 1px; }
-html.glass .rec-card > *:not(:first-child):not(:last-child), html.glass .list > *:not(:first-child):not(:last-child) { border-left-width: 1px; border-right-width: 1px; }
+/* grouped rows: one glass panel per group, blurred once; its rows are clear, split by a hairline */
+html.glass .rec-card, html.glass .list { gap: 0; border-radius: 24px; overflow: hidden; }
+html.glass :is(.rec-card, .list) > *, html.glass .rec-body > .clip-row { box-shadow: none; border: 0; border-radius: 0; border-bottom: 1px solid var(--rule); }
+html.glass :is(.rec-card, .list) > :not(.playing):not(.inside), html.glass .rec-body > .clip-row:not(.playing):not(.inside) { background-color: transparent; }
+html.glass :is(.rec-card, .list) > :last-child, html.glass .rec-body > .clip-row:last-child { border-bottom: 0; }
 html.glass .rec-body { gap: 0; }
 
 /* large titles, as Apple sets them */
 html.glass .title { font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
-html.glass .group-label { color: var(--muted); text-transform: uppercase; font-size: 13px; font-weight: 600; letter-spacing: .06em; }
+html.glass .group-label { color: var(--muted); font-size: 15px; font-weight: 600; }
 
 /* the recording: red glass while OBS records */
-html.glass .section.obs-row.recording { background-color: var(--error-container); border-color: rgba(255, 138, 156, .45); }
+/* the recording reads as red, not mauve, whatever colour sits behind it */
+html.glass .section.obs-row.recording { background-color: rgba(215, 0, 21, .72); border-color: rgba(255, 138, 156, .45); }
 html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 255, 255, .22); }
 html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: #fff; }
 
@@ -898,8 +905,11 @@ html.glass .row-tag { border: 0; background: rgba(255, 255, 255, .16); color: #f
 html.glass .pill-filter { border: 1px solid rgba(255, 255, 255, .2); border-radius: 999px; background: rgba(255, 255, 255, .08); color: #fff; }
 html.glass .pill-filter.on { background: var(--blue); border-color: transparent; }
 html.glass .rec-tabs button.on, html.glass .tabs button[aria-selected="true"] { background: rgba(255, 255, 255, .22); color: #fff; }
-html.glass .clip { background: rgba(255, 69, 58, .22); color: #fff; border: 1px solid rgba(255, 138, 156, .4); }
-html.glass .clip.running { background: rgba(255, 69, 58, .55); }
+html.glass .clip { background: var(--blue); color: #fff; border: 1px solid rgba(255, 255, 255, .25); }
+html.glass .clip .hint { color: rgba(255, 255, 255, .88); opacity: 1; }
+html.glass .clip:disabled { background: rgba(255, 255, 255, .08); color: var(--muted); border-color: rgba(255, 255, 255, .12); }
+html.glass .clip:disabled .hint { color: var(--muted); }
+html.glass .clip.running { background: rgba(215, 0, 21, .78); color: #fff; border-color: rgba(255, 138, 156, .45); }
 
 /* a switch, as Apple draws it: green when on, a white knob */
 html.glass .switch { width: 51px; height: 31px; border-radius: 16px; background: rgba(120, 120, 128, .36); box-shadow: none; }
@@ -960,3 +970,39 @@ html.glass .video.off { background: rgba(0, 0, 0, .25); }
 }
 /* a short screen (an iPhone with Safari's bars): the sound gives up some height so every control fits */
 @media (max-height: 760px) { .editor-sound { min-height: 116px; } .editor-body { gap: 8px; padding-top: 2px; } .editor-len { font-size: 34px; } .editor-tools { padding-top: 2px; padding-bottom: 2px; } }
+
+/* ---------- critique fixes ---------- */
+/* Monitor: the title with help beside it, and the clipping card under the recording */
+.page-head { display: flex; align-items: center; gap: 8px; }
+.help-btn { width: 48px; height: 48px; border-radius: 24px; font-size: 20px; font-weight: 600; color: var(--text-2); }
+.clip-section { gap: 12px; }
+/* Stage, labelled, at the top right */
+.round.stage-pill { width: auto; height: 48px; border-radius: 24px; padding: 0 16px 0 12px; gap: 6px; font: inherit; font-size: 14px; font-weight: 500; background: var(--surface-2); color: var(--text); }
+/* the meter while Listen is off: says so, instead of looking like a silent mix */
+.meter-off { min-height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: var(--sunken); color: var(--muted); font-size: 13px; border: 1px dashed var(--line-strong); }
+/* Select on Clips: a round check in place of Play, and a bar with what to do */
+.clip-row.selecting .clip-open { flex-direction: row; align-items: center; gap: 14px; }
+.row-lines { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.row-check { flex: none; width: 28px; height: 28px; border-radius: 14px; border: 2px solid var(--outline); display: inline-flex; align-items: center; justify-content: center; color: var(--on-blue); }
+.clip-row.picked { background: var(--blue-tint); }
+.clip-row.picked .row-check { background: var(--blue); border-color: var(--blue); }
+.select-bar { display: flex; align-items: center; gap: 4px; min-height: 56px; padding: 4px 6px 4px 16px; border-radius: 16px; background: var(--inverse-surface, #e2e2e9); color: #2e3036; font-weight: 500; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); }
+.select-bar button { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: #2e5e9e; font: inherit; font-weight: 600; }
+.select-bar button.danger-text { color: #ba1a1a; }
+.select-bar button:disabled { color: #8e9099; }
+html.glass .select-bar { background: rgba(30, 34, 52, .82); color: #fff; -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid rgba(255, 255, 255, .18); }
+html.glass .select-bar button { color: var(--blue-ink); }
+html.glass .select-bar button.danger-text { color: var(--rec-ink); }
+html.glass .select-bar button:disabled { color: var(--muted); }
+/* the clip sheet's tags as the rows show them; an export row says it downloads */
+.sheet-tags { margin: 0; }
+.export-down { flex: none; display: inline-flex; color: var(--text-2); }
+/* a note in a settings list, under the figure it explains */
+.setting.setting-note { min-height: 0; padding-top: 4px; align-items: flex-start; }
+.setting.setting-note .small { color: var(--muted); }
+/* a phone: a long value goes under its label instead of being cut off */
+@media (max-width: 420px) {
+	.setting { flex-wrap: wrap; row-gap: 4px; }
+	.setting .value { max-width: 100%; white-space: normal; margin-left: auto; }
+	.setting select.choice { max-width: 100%; margin-left: auto; }
+}

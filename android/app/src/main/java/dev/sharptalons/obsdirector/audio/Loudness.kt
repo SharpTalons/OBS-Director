@@ -39,6 +39,12 @@ object Loudness {
     }
 
     /** In plain words, with the dB after: "As OBS sends it", "About half as loud (−10 dB)", "About twice as loud (+12 dB)". */
+    /** The value in the scale's own terms: "As sent", or how many dB above or below it. */
+    fun label(percent: Int): String {
+        val d = db(percent).roundToInt()
+        return if (d == 0) "As sent" else (if (d > 0) "+" else "−") + kotlin.math.abs(d) + " dB"
+    }
+
     fun describe(percent: Int): String {
         val d = db(percent).roundToInt()
         // to the ear, every 10 dB is twice (or half) as loud

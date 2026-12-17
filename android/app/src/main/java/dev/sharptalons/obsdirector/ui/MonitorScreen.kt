@@ -141,6 +141,10 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, fileTime, settings.holdMs)
 
+        // ---------------- Clipping: the job during a service, right under the recording ----------------
+        // The Clip button floats at the bottom right; what it just did, and the latest clips, sit up here.
+        Section { Clipping(lost, onOpenRecording) }
+
         // ---------------- Status strip: the stream, dropped frames and disk, always the same three ----------------
         // One tonal strip right under the recording, so the stream's health shows without scrolling.
         // Only a figure that needs a look takes colour (amber, or red for live); a fine one stays white.
@@ -152,7 +156,8 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
                 ink = if (lost) quiet else if (status.streamActive) Tints.rec.ink else T.text, dot = status.streamActive && !lost,
                 modifier = Modifier.weight(1.3f), onClick = onOpenStream)
             StatCell("Dropped", if (status.streamActive) "${status.dropped}" else "–",
-                ink = if (lost) quiet else if (status.streamActive && status.dropped > 0) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
+                // amber only once the last minute crosses the alert level chosen in Settings, not for any frame ever dropped
+                ink = if (lost) quiet else if ((Director.droppedLastMinute(status) ?: 0) > settings.dropsPerMinute) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
             StatCell("Disk left", if (h == null) "–" else "${if (h >= 10) "%.0f".format(h) else "%.1f".format(h)} h",
                 ink = if (lost) quiet else if (h != null && h < settings.diskHours) Tints.amber.ink else T.text, modifier = Modifier.weight(1f))
         }
@@ -160,7 +165,7 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // the phone's own room, apart from the PC's disk above: clips and saved sound live here
         PhoneSpaceRow()
 
-        ListenSection(lost, onOpenRecording)
+        ListenSection(lost)
         // the stream chip opens it too, but this says so
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onOpenStream).padding(horizontal = 4.dp),
@@ -276,7 +281,7 @@ fun holdWords(holdMs: Int): String {
 }
 
 @Composable
-private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
+private fun ListenSection(lost: Boolean) {
     val levels by Director.levels.collectAsState()
     val listening by Director.listening.collectAsState()
     val settings by Prefs.settings.collectAsState()
@@ -378,8 +383,6 @@ private fun ListenSection(lost: Boolean, onOpenRecording: (String) -> Unit) {
                 Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        HorizontalDivider(color = T.rule)
-        Clipping(lost, onOpenRecording)
     }
 }
 

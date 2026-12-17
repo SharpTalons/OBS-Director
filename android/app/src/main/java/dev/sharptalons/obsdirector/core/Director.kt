@@ -211,8 +211,8 @@ object Director {
         val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true,
             pc = Prefs.settings.value.lastPcName)
         ClipStore.addClip(r.file, clip)
-        lastSaved.value = "${clip.fullName()} saved after the app closed, ${len(end - c.startMs)} long"
-        toast("${clip.fullName()} was running when the app closed. It's saved in Recordings.")
+        lastSaved.value = "${clip.shortName()} saved after the app closed, ${len(end - c.startMs)} long"
+        toast("${clip.shortName()} was running when the app closed. It's saved in Recordings.")
     }
 
     /** The app's task was swiped away: a running clip is ended and saved before the app goes. */
@@ -414,8 +414,10 @@ object Director {
         if (prev.recActive && !s.recActive) onRecordingEnded(prev.file, prev.fileTimeMs)
         // clips made while OBS isn't recording take the name OBS would give next; it moves on once OBS has recorded
         if (prev.recActive != s.recActive) idleName = null
-        dropHistory.addLast(SystemClock.elapsedRealtime() to s.dropped)
-        while (dropHistory.size > 300) dropHistory.removeFirst()
+        synchronized(dropHistory) {
+            dropHistory.addLast(SystemClock.elapsedRealtime() to s.dropped)
+            while (dropHistory.size > 300) dropHistory.removeFirst()
+        }
     }
 
     private fun onEvent(name: String, d: JsonObject) {
@@ -585,6 +587,15 @@ object Director {
         val bytesPerSec = if (s.fileTimeMs > 10_000) s.recBytes * 1000.0 / s.fileTimeMs else 0.0
         if (bytesPerSec <= 0 || s.diskFreeMb < 0) return null
         return s.diskFreeMb * 1048576.0 / bytesPerSec / 3600.0
+    }
+
+    /** Frames the stream dropped in the last minute, or null before there's enough history to say. */
+    fun droppedLastMinute(s: Status): Int? {
+        if (!s.streamActive) return null
+        val history = synchronized(dropHistory) { dropHistory.toList() }
+        if (history.size <= 2) return null
+        val minuteAgo = history.firstOrNull { it.first >= SystemClock.elapsedRealtime() - 60_000 } ?: history.first()
+        return (s.dropped - minuteAgo.second).coerceAtLeast(0)
     }
 
     // Wi-Fi quality: every audio gap (packets that never arrived) is a dropout.
@@ -780,7 +791,8 @@ object Director {
     }
 
     /** What the next clip will be called, for Monitor. */
-    fun nextClipName(): String = runningName?.let { "${it.first} clip ${it.second}" } ?: nextClip().let { "${it.first} clip ${it.second}" }
+    /** The next (or running) clip as the screen names it: "Clip 7". */
+    fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
@@ -828,7 +840,7 @@ object Director {
             "closed" -> ", ended when the app closed"
             else -> ""
         }
-        lastSaved.value = "${clip.fullName()} saved, ${len(end - start)} long$why"
+        lastSaved.value = "${clip.shortName()} saved, ${len(end - start)} long$why"
         // The end marker ("Clip 2 – Choir intro") waits for the note, a minute at most: OBS can
         // only mark the moment it's told, and can't rename a marker afterwards.
         endMarker = if (Prefs.settings.value.chapters && recording) number to true else null
@@ -858,7 +870,7 @@ object Director {
         ClipStore.updateClip(file, c)
         pendingNote.value = null
         writeEndMarker(c.note)
-        lastSaved.value = (c.fullName() ?: "Clip") + " saved"
+        lastSaved.value = c.shortName() + " saved"
     }
 
     fun skipNote() {
@@ -1254,7 +1266,7 @@ object Director {
 
             // dropped frames in the last minute
             if (s.streamActive && dropHistory.size > 2) {
-                val minuteAgo = dropHistory.firstOrNull { it.first >= now - 60_000 } ?: dropHistory.first()
+                val minuteAgo = synchronized(dropHistory) { dropHistory.firstOrNull { it.first >= now - 60_000 } ?: dropHistory.first() }
                 val dropped = s.dropped - minuteAgo.second
                 if (dropped > st.dropsPerMinute) raise(Alert("drops", false, "Stream dropping frames.",
                     "$dropped dropped in the last minute. Usually the venue's upload, not OBS.", deskText = "Stream is dropping frames"))

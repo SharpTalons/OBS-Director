@@ -181,7 +181,8 @@ fun clockAt(r: Recording, ms: Long): String =
     if (r.session) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(r.startedAt + ms)) else Director.tc(ms)
 
 /** A clip's name: "2026-11-28 19-02-11 clip 2 – Choir intro"; older clips go by their note or time. */
-fun clipTitle(r: Recording, c: Clip): String = c.fullName() ?: c.note.ifBlank { "Clip at ${clockAt(r, c.startMs)}" }
+/** A clip as the screen names it: "Clip 7 – Drum fill". The OBS file's stamped name is only for exported files. */
+fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0) c.shortName() else c.note.ifBlank { "Clip at ${clockAt(r, c.startMs)}" }
 
 private fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}" + if (c.recovered) " · saved after the app closed" else ""
 
@@ -216,7 +217,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     var tab by rememberSaveable { mutableStateOf("clips") }
     var sheetClip by rememberSaveable { mutableStateOf<String?>(null) } // "entry|clip id"
     var sheetObs by rememberSaveable { mutableStateOf<String?>(null) }
-    var confirmAll by rememberSaveable { mutableStateOf(false) }
     // finding clips again once there are weeks of them: words from the note, one tag, or only the starred
     var query by rememberSaveable { mutableStateOf("") }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -318,7 +318,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         }
                     }
                 }
-                if (clips.isNotEmpty() && !filtering) item(key = "delete-all") { DangerLink("Delete all clips") { confirmAll = true } }
             } else {
                 item(key = "obs-auto") {
                     // the sound of each recording, on this phone moments after it stops, without tapping Save
@@ -456,13 +455,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
             onDone = { confirmRemove = null },
         )
     }
-    if (confirmAll) ConfirmDelete(
-        title = "Delete all clips?",
-        body = "Removes every clip, note and saved mix audio from this phone. The OBS recordings on the PC, and AAC files saved here, aren't touched. " +
-            "Clipping carries on.",
-        onConfirm = { ClipPlayer.stop(); ClipStore.clearAll(); Director.toast("All clips deleted") },
-        onDone = { confirmAll = false },
-    )
 }
 
 /** A quiet card for an empty list: what goes here, and how it gets there. */

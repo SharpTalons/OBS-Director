@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.11] - 2026-12-17
+
 ### Changed
 - Red is kept for the recording alone. A running clip's End is blue with the scissors (Stage mode too), the player's Stop reads "Stop playing" in the neutral colour, and ending the stream is a smaller outlined hold above the dropped-frames chart. In the app and the browser.
 - The volume slider sits inside the Listen row and shows only while Listen is on, with the Wi-Fi line and the delay under it.

@@ -144,7 +144,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("PCs on this network", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
                     modifier = Modifier.weight(1f).semantics { heading() })
-                Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
+                Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
                     .clickable(enabled = searching == 0, role = androidx.compose.ui.semantics.Role.Button) {
                         discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
                     }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

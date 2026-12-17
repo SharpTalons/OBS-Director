@@ -171,7 +171,7 @@ fun MiniPlayer() {
                 Icon(if (q.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, null, tint = T.onPrimary, modifier = Modifier.size(26.dp))
             }
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
-                .semantics { contentDescription = "Stop" }, contentAlignment = Alignment.Center) {
+                .semantics { contentDescription = "Stop playing" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Close, null, tint = T.text2)
             }
         }
@@ -299,7 +299,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 
-        // Edit, Share, Note and Stop: a connected button group
+        // Edit, Share, Note and Stop playing: a connected button group, all neutral (red is kept for the recording)
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (r != null && c != null) {
@@ -309,20 +309,20 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                     })
                     add(Triple("Note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
                 } else if (what.aac != null) add(Triple("Share", Icons.Outlined.Share) { shareAac(context, what.aac) })
-                add(Triple("Stop", Icons.Outlined.Stop) { ClipPlayer.stop(); onDismiss() })
+                add(Triple("Stop playing", Icons.Outlined.Stop) { ClipPlayer.stop(); onDismiss() })
             }
             keys.forEachIndexed { i, (label, icon, act) ->
                 val first = i == 0; val last = i == keys.lastIndex
                 val shape = RoundedCornerShape(if (first) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (first) 28.dp else 8.dp)
-                val stop = label == "Stop"
-                Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(shape).background(if (stop) Tints.rec.bg else T.raised).clickable(role = Role.Button, onClick = act),
+                val stop = label == "Stop playing"
+                Row(Modifier.weight(if (stop) 1.5f else 1f).heightIn(min = 56.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     // Share takes a moment to cut the clip: a spinner shows it's on its way
                     if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)
                         androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.text, strokeWidth = 2.dp)
-                    else Icon(icon, null, tint = if (stop) Tints.rec.ink else T.text, modifier = Modifier.size(20.dp))
-                    Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (stop) Tints.rec.ink else T.text),
-                        modifier = Modifier.padding(start = 6.dp), maxLines = 1)
+                    else if (!stop) Icon(icon, null, tint = T.text, modifier = Modifier.size(20.dp))
+                    Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text),
+                        modifier = Modifier.padding(start = if (stop) 0.dp else 6.dp), maxLines = 1, softWrap = false)
                 }
             }
         }

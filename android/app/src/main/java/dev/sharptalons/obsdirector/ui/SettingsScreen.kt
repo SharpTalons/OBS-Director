@@ -182,18 +182,18 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
-            Row.Switch(Icons.Outlined.Sync, "Sync each recording when it stops", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
+            Row.Switch(Icons.Outlined.Sync, "Save sound to this phone", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
         )),
         Group("Alerts", listOf(
-            Row.Choice(Icons.Outlined.VolumeOff, "Mix goes silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->
+            Row.Choice(Icons.Outlined.VolumeOff, "Warn if the mix is silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->
                 x.copy(silenceSeconds = if (v == "Off") 0 else secs(v).toInt())
             },
-            Row.Switch(Icons.Outlined.Stop, "Someone else stops the recording", s.alertRecStop) { x, v -> x.copy(alertRecStop = v) },
-            Row.Choice(Icons.Outlined.Storage, "Disk space below", "${s.diskHours} h", listOf("1 h", "2 h", "4 h")) { x, v -> x.copy(diskHours = v.removeSuffix(" h").toInt()) },
-            Row.Choice(Icons.Outlined.ShowChart, "Dropped frames over", "${s.dropsPerMinute} a minute", listOf("50 a minute", "100 a minute", "500 a minute")) { x, v ->
+            Row.Switch(Icons.Outlined.Stop, "Warn if someone else stops the recording", s.alertRecStop) { x, v -> x.copy(alertRecStop = v) },
+            Row.Choice(Icons.Outlined.Storage, "Warn if disk space drops below", "${s.diskHours} h", listOf("1 h", "2 h", "4 h")) { x, v -> x.copy(diskHours = v.removeSuffix(" h").toInt()) },
+            Row.Choice(Icons.Outlined.ShowChart, "Warn if dropped frames pass", "${s.dropsPerMinute} a minute", listOf("50 a minute", "100 a minute", "500 a minute")) { x, v ->
                 x.copy(dropsPerMinute = v.substringBefore(' ').toInt())
             },
-            Row.Choice(Icons.Outlined.BatteryAlert, "Battery below", if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", listOf("Off", "20%", "15%", "10%")) { x, v ->
+            Row.Choice(Icons.Outlined.BatteryAlert, "Warn if the battery drops below", if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", listOf("Off", "20%", "15%", "10%")) { x, v ->
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
         )),

@@ -107,7 +107,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 .shell { height: 100%; height: 100dvh; display: flex; flex-direction: column; }
 .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; border-bottom: 0; padding: 14px 16px 6px; }
 .mark { width: 34px; height: 34px; border-radius: 10px; background: var(--surface); border: 2px solid var(--text); display: flex; align-items: center; justify-content: center; flex: none; }
-.mark span { width: 12px; height: 12px; border-radius: 50%; background: var(--rec); }
+.mark span { width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
+body[data-rec="on"] .mark span { background: var(--rec); }
 .head-text { flex: 1; min-width: 200px; }
 .head-title { font-size: 1rem; font-weight: 700; }
 .head-status { display: flex; align-items: center; gap: 6px; font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
@@ -653,7 +654,7 @@ h2[tabindex="-1"]:focus { outline: none; }
 .btn.tonal { background: var(--secondary-tint); color: var(--on-secondary-tint); }
 
 @media (max-width: 760px) { dialog.sheet { border-radius: var(--card-r) var(--card-r) 0 0; } }
-dialog.sheet .sheet-body::before { content: ""; align-self: center; width: 32px; height: 4px; border-radius: 2px; background: var(--outline); opacity: .6; margin: -8px 0 4px; }
+/* no grabber: it can't be dragged, so each sheet has a Close button instead */
 
 /* navigation: a bar at the bottom on a phone, a rail on a computer; the current page on a pill */
 
@@ -679,9 +680,11 @@ input[type=text], textarea, select.choice { background: var(--surface-2); border
 
 /* the OBS recording: red while OBS records, as the app's card is */
 
-.section.obs-row.recording { background: var(--error-container); color: var(--on-error-container); }
-.obs-row.recording .obs-file, .obs-row.recording .obs-hint, .obs-row.recording .obs-time { color: var(--on-error-container); }
-.obs-row.recording .obs-btn.hold.big { background: rgba(255, 218, 214, .2); color: var(--on-error-container); }
+.section.obs-row.recording { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--rec) 55%, transparent); }
+.obs-row.recording .obs-btn.hold.big { background: var(--rec-tint); color: var(--rec-ink); }
+/* the full red is kept for the moment it matters: Stopping */
+.section.obs-row.alarm { background: var(--error-container); color: var(--on-error-container); }
+.obs-row.alarm .obs-file, .obs-row.alarm .obs-hint, .obs-row.alarm .obs-time { color: var(--on-error-container); }
 
 /* the stream, dropped frames and disk in one strip, as the app shows them */
 
@@ -814,8 +817,9 @@ html.glass .group-label { color: var(--muted); font-size: 0.9375rem; font-weight
 
 /* the recording: red glass while OBS records */
 /* the recording reads as red, not mauve, whatever colour sits behind it */
-html.glass .section.obs-row.recording { background-color: rgba(215, 0, 21, .72); border-color: rgba(255, 138, 156, .45); }
-html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 255, 255, .22); }
+html.glass .section.obs-row.recording { border-color: rgba(255, 105, 97, .6); }
+html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 69, 58, .3); color: #fff; }
+html.glass .section.obs-row.alarm { background-color: rgba(215, 0, 21, .72); border-color: rgba(255, 138, 156, .45); }
 html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: #fff; }
 
 /* the navigation floats as a capsule */
@@ -964,6 +968,72 @@ html.glass .select-bar button:disabled { color: var(--muted); }
 	.clip-row { flex-wrap: wrap; }
 	.clip-row .clip-open { flex: 1 1 140px; }
 	.page { padding-left: 8px; padding-right: 8px; }
+	.title { font-size: 1.75rem; overflow-wrap: anywhere; }
+	.row-chev { display: none; }
+	.obs-text { flex: 1 1 0; min-width: 0; flex-direction: column; align-items: stretch; }
+	.obs-text .clip-open { width: 100%; }
+	.end-switch { flex-direction: column; border-radius: 28px; }
+	.end-tab { flex: none; }
+	.editor-transport { gap: 4px; padding-left: 4px; padding-right: 4px; }
+	.transport-icon { width: 40px; height: 40px; }
+	.editor-transport { flex-wrap: wrap; }
+	.editor-play { width: 64px; }
+	.editor-length { flex-wrap: wrap; }
+	.editor-len { font-size: 2rem; }
 }
 /* a tab's panel adds no box of its own: the page lays out its parts as before */
 .tab-panel { display: contents; }
+/* Settings: a technical row says what it does under its name; rows that remove things are red */
+.setting-text { display: flex; flex-direction: column; gap: 2px; }
+.setting-sub { font-size: .8125rem; color: var(--text-2); }
+.setting.danger-row, .setting.danger-row .value { color: var(--rec-ink); }
+.setting.danger-row .tint-tile { background: var(--rec-tint); color: var(--rec-ink); }
+/* the page's own question: the action that removes things is filled red */
+.btn.danger-fill { background: var(--rec); color: var(--on-rec); }
+dialog.ask { max-width: 420px; }
+dialog.ask .card-title { font-size: 1.125rem; font-weight: 700; margin: 0; }
+/* the note field's minute, running down under it */
+.status-line.note-timing { position: relative; }
+.status-line.note-timing::after { content: ""; position: absolute; left: 0; right: 0; bottom: -2px; height: 2px; border-radius: 1px; background: var(--blue-ink); opacity: .5; transform-origin: left; animation: note-left var(--note-left, 60s) linear forwards; }
+@keyframes note-left { from { transform: scaleX(var(--note-from, 1)); } to { transform: scaleX(0); } }
+@media (prefers-reduced-motion: reduce) { .status-line.note-timing::after { animation: none; opacity: 0; } }
+/* Stage: the line about the last clip is read from a distance */
+.stage .stage-status { font-size: 1.25rem; color: var(--stage-label); text-align: center; max-width: 560px; }
+.stage .big-clip .b { display: inline-flex; align-items: center; gap: 12px; }
+/* the volume's reset and words take their room but aren't drawn at the mix as sent */
+.vol-reset.quiet, .vol-hint.quiet { visibility: hidden; }
+.listen-row { gap: 10px; }
+/* Recordings: Select beside the title; a clear button inside the search pill */
+.title-row { display: flex; align-items: center; gap: 8px; }
+.select-toggle { min-height: 48px; padding: 0 16px; }
+.search-wrap { position: relative; }
+.search-clear { flex: none; width: 48px; height: 48px; margin-right: -14px; border: 0; border-radius: 24px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; }
+input[type=search]::-webkit-search-cancel-button { display: none; }
+/* a sheet's title with its Close button */
+.sheet-head { display: flex; align-items: flex-start; gap: 8px; }
+.sheet-head .grow { min-width: 0; }
+.sheet-close { width: 48px; height: 48px; flex: none; margin: -8px -8px 0 0; color: var(--text-2); }
+/* help: one short answer per question, opened one at a time */
+.help-answer { border-radius: 16px; background: var(--surface); }
+.help-answer summary { min-height: 48px; display: flex; align-items: center; padding: 0 16px; font-weight: 500; cursor: pointer; list-style: none; }
+.help-answer summary::-webkit-details-marker { display: none; }
+.help-answer summary::after { content: "›"; margin-left: auto; color: var(--text-2); transition: transform .15s; }
+.help-answer[open] summary::after { transform: rotate(90deg); }
+.help-answer p { margin: 0; padding: 0 16px 14px; }
+html.glass .help-answer { background: rgba(255, 255, 255, .08); }
+/* the first Tab offers a jump past the header and the tabs to the page itself */
+.skip-link { position: fixed; left: 12px; top: -80px; z-index: 100; padding: 12px 18px; border-radius: 12px; background: var(--blue); color: var(--on-blue); font-weight: 600; text-decoration: none; }
+.skip-link:focus { top: 12px; }
+#main-start:focus { outline: none; }
+/* waiting for Allow: the PC on its own line, the title under it */
+.connect-head { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.connect-icon { width: 64px; height: 64px; border-radius: 22px; }
+.connect-head .title { margin: 0; }
+/* a computer: single-column pages keep a reading width; Monitor's two columns stay within 960 */
+@media (min-width: 761px) {
+	.page { max-width: 720px; }
+	body[data-view="monitor"] .page { max-width: 960px; }
+}
+/* Liquid Glass editor: a key that can't be used is faint and neutral, and a Save with nothing to save is only an outline */
+html.glass .editor-tool:disabled, html.glass .editor-tools .zoom-pill .editor-icon:disabled { background: rgba(255, 255, 255, .06); color: rgba(255, 255, 255, .4); border-color: rgba(255, 255, 255, .1); opacity: 1; }
+html.glass .editor-save:disabled { background: transparent; color: rgba(255, 255, 255, .45); border: 1px solid rgba(255, 255, 255, .25); }

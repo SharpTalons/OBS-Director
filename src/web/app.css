@@ -980,6 +980,14 @@ html.glass .select-bar button:disabled { color: var(--muted); }
 	.editor-play { width: 64px; }
 	.editor-length { flex-wrap: wrap; }
 	.editor-len { font-size: 2rem; }
+	/* at 200% zoom a title, the recording card and a switch row keep whole words: the page's own text wraps under, not letter by letter */
+	.title { font-size: 1.5rem; }
+	.section.obs-row { flex-wrap: wrap; }
+	.obs-row > .grow { flex: 1 1 100%; }
+	.obs-row .obs-time { font-size: 2rem; }
+	.row { flex-wrap: wrap; }
+	.row > .grow { flex: 1 1 110px; min-width: 0; }
+	.row > .switch { margin-left: auto; }
 }
 /* a tab's panel adds no box of its own: the page lays out its parts as before */
 .tab-panel { display: contents; }

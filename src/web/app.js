@@ -2576,11 +2576,13 @@ function monitorPage() {
 		installCard(),
 		/* Clipping is the job during a service: right under the recording, so turning Listen on
 		 * (meter, volume, network) can never push it off a phone screen. On a wide screen the two
-		 * sit side by side: the recording and Clip on the left, what you hear on the right. */
+		 * sit side by side under the recording, which runs the full width: Clip on the left; what you hear,
+		 * the numbers and saving on the right, so the two columns end near the same line. */
+		obsRow(),
 		h('div.mon-grid',
-			h('div.mon-col', obsRow(), h('section.section.clip-section', { 'aria-label': 'Clipping' }, clippingBlock()), syncRow()),
+			h('div.mon-col', h('section.section.clip-section', { 'aria-label': 'Clipping' }, clippingBlock())),
 			h('div.mon-col', listenRow(), h('div.chips-top', chipsRow()),
-				h('div.cols', h('div', col, h('div.chips-side', chipsRow())), h('div', col, pictureSection()))))];
+				h('div.cols', h('div', col, h('div.chips-side', chipsRow())), h('div', col, pictureSection())), syncRow()))];
 }
 
 /* ---------- this device: keeping awake, what's saved here, installing, backing up ---------- */

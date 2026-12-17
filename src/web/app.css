@@ -1099,3 +1099,16 @@ html.glass .pill-filter.on { border-color: transparent; }
 .obs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .save-chip span { gap: 6px; background: var(--secondary-tint); color: var(--on-secondary-tint); }
 .save-chip:disabled span { background: var(--control); color: var(--muted); }
+
+/* ---------- taste pass: working-screen titles, one left edge, a header that fits a phone ---------- */
+.title, html.glass .title { font-size: 1.75rem; }
+.page-head { margin-left: -4px; }
+@media (max-width: 600px) {
+	.title, html.glass .title { font-size: 1.5rem; }
+	.head { flex-wrap: nowrap; gap: 8px; }
+	.head-text { min-width: 0; }
+	.head-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.head-browser { display: none; }
+	.round.stage-pill { width: 44px; height: 44px; padding: 0; }
+	.round.stage-pill span { display: none; }
+}

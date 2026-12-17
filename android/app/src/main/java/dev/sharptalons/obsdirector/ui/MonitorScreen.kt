@@ -81,6 +81,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -126,13 +129,13 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // ---------------- once: what Back does here (it steps down, rather than leaving the app) ----------------
         val listeningNow by Director.listening.collectAsState()
         if (!settings.backTipSeen && listeningNow && link == LinkState.CONNECTED) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tints.blue.bg)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.raised)
                 .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
                 .padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 4.dp)) {
                 Text(androidx.compose.ui.text.buildAnnotatedString {
                     pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Medium, color = T.text)); append("Back twice"); pop()
                     append(" stops monitoring. To disconnect or close the app, hold the mark at the top left.")
-                }, style = Type.body.copy(color = Tints.blue.ink), modifier = Modifier.padding(end = 10.dp))
+                }, style = Type.body.copy(color = T.text2), modifier = Modifier.padding(end = 10.dp))
                 Text("Got it", style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.accent),
                     modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                         .clickable(role = Role.Button) { Prefs.update { it.copy(backTipSeen = true) } }.padding(horizontal = 14.dp).wrapContentHeight())
@@ -433,8 +436,12 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     val sessionId = Director.sessionId
     val running = clipStart != null
     val nextName = if (sessionId != null) Director.nextClipName() else ""
-    // One line about clipping (the Clip button floats over the screen), always the same height: what just happened and the one
-    // thing to do about it. Nothing appears or disappears, so nothing below moves.
+    // The Clip button sits in this card, so nothing floats over the latest clips; once it scrolls out of view a floating
+    // one takes over (see AppShell).
+    DisposableEffect(Unit) { onDispose { clipButtonInView.value = false } }
+    ClipButton(Modifier.fillMaxWidth().onGloballyPositioned { clipButtonInView.value = it.boundsInWindow().height > 24f }, floating = false)
+    // One line about clipping, always the same height: what just happened and the one thing to do about it. Nothing
+    // appears or disappears, so nothing below moves.
     var noteOpen by remember { mutableStateOf(false) }
     LaunchedEffect(note) { noteOpen = note != null }
     val session = recordings.firstOrNull { it.file == sessionId }
@@ -486,7 +493,8 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
 /** One clip in the carousel: its sound drawn small, then its number, length and first tag. Tap to play or stop. */
 @Composable
 private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, index: Int, playing: Boolean, onClick: () -> Unit) {
-    val (bg, ink) = when (index % 3) { 0 -> T.primaryContainer to T.onPrimaryContainer; 1 -> T.tertiaryContainer to T.onTertiaryContainer; else -> T.secondaryContainer to T.onSecondaryContainer }
+    // one hue for every clip: the newest is the large one, not a different colour
+    val (bg, ink) = T.primaryContainer to T.onPrimaryContainer
     val width = when (index) { 0 -> 196.dp; 1 -> 140.dp; else -> 116.dp }
     val env = Director.liveEnvelope(r.file) ?: r.envelope
     Column(Modifier.width(width).heightIn(min = 132.dp).clip(RoundedCornerShape(28.dp)).background(if (playing) T.primary else bg)
@@ -521,8 +529,14 @@ private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharp
  * to start one; while one runs it turns bright blue and shows its length, and a tap ends it.
  * Red is kept for the recording alone.
  */
+/** Whether Monitor's own Clip button is in view: the floating one shows only once it has scrolled away. */
+internal val clipButtonInView = mutableStateOf(false)
+
 @Composable
-fun ClipFab(modifier: Modifier = Modifier) {
+fun ClipFab(modifier: Modifier = Modifier) = ClipButton(modifier, floating = true)
+
+@Composable
+private fun ClipButton(modifier: Modifier = Modifier, floating: Boolean) {
     val clipStart by Director.clipStart.collectAsState()
     val link by Director.link.collectAsState()
     val running = clipStart != null
@@ -534,12 +548,13 @@ fun ClipFab(modifier: Modifier = Modifier) {
     androidx.compose.material3.Surface(
         onClick = { if (running) Director.endClip() else Director.startClip() }, enabled = enabled || running,
         modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
-        shape = RoundedCornerShape(20.dp), color = bg, contentColor = ink, shadowElevation = 6.dp,
+        shape = RoundedCornerShape(20.dp), color = bg, contentColor = ink, shadowElevation = if (floating) 6.dp else 0.dp,
         interactionSource = rememberTapSource(),
     ) {
-        Row(Modifier.padding(start = 20.dp, end = 24.dp, top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.padding(start = 20.dp, end = 24.dp, top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp, if (floating) Alignment.Start else Alignment.CenterHorizontally)) {
             Icon(Icons.Outlined.ContentCut, null, modifier = Modifier.size(26.dp))
-            Text(if (running) "End  $length" else "Clip", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
+            Text(if (running) "End  $length" else if (floating) "Clip" else "Start clip", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
         }
     }
 }

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.13] - 2026-12-17
+
 ### Changed
 - Page titles are smaller (28 px, 24 px on a phone) and line up with the cards' left edge.
 - Browser on a phone: the Stage button sits in the top bar beside the ?, so Monitor starts a row higher.

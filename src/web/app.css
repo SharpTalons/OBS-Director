@@ -57,7 +57,7 @@
 	--meter-red-off: #4a1f1f;
 	--stage-ground: #000000;
 	--stage-surface: #0d0d0d;
-	--stage-clip: #5a1e28;
+	--stage-clip: #163a63;
 	--stage-rec: #b23a4d;
 	--stage-text: #d4d5d8;
 	--stage-time: #e2e3e6;
@@ -96,6 +96,8 @@ html { scrollbar-color: var(--line-strong) var(--ground); }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .55; }
 :focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+/* a sheet opened by a tap puts focus in it for the screen reader without drawing the keyboard ring */
+html[data-input="pointer"] dialog :focus-visible { outline: none; }
 a { color: var(--blue-ink); }
 h1, h2, h3 { margin: 0; }
 svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -218,7 +220,7 @@ body[data-rec="on"] .mark span { background: var(--rec); }
 .label { font-size: 0.75rem; color: var(--muted); }
 .small { font-size: 0.875rem; color: var(--muted); }
 .card-title { font-size: 1.125rem; font-weight: 500; line-height: 1.35; }
-.group-label { margin: 8px 4px 0; color: var(--blue-ink); font-size: 1rem; font-weight: 500; }
+.group-label { margin: 8px 4px 0; color: var(--muted); font-size: 0.875rem; font-weight: 500; }
 
 .btn { border: 0; font-size: 1rem; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border-radius: 999px; min-height: 48px; padding: 0 22px; font-weight: 500; }
 .btn.primary { background: var(--blue); color: var(--on-blue); }
@@ -243,8 +245,10 @@ body[data-rec="on"] .mark span { background: var(--rec); }
 .clip { height: 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: 100%; border-radius: var(--card-r); border: 0; background: var(--blue-tint); color: var(--on-blue-tint); }
 .clip .big { font-size: 1.125rem; font-weight: 700; }
 .clip .hint { font-size: 0.875rem; color: var(--on-blue-tint); opacity: .85; }
-.clip.running { border-color: var(--rec); flex-direction: row; justify-content: space-between; padding: 0 24px; background: var(--error-container); color: var(--on-error-container); }
-.clip.running .hint { font-weight: 500; color: var(--on-error-container); }
+/* a running clip stays in the clip colour: red is kept for the recording and its Stop alone */
+.clip.running { flex-direction: row; justify-content: space-between; padding: 0 24px; background: var(--blue); color: var(--on-blue); }
+.clip.running .hint { font-weight: 500; color: var(--on-blue); opacity: .8; }
+.clip .with-icon { display: inline-flex; align-items: center; gap: 8px; }
 .clip.running .len { font-size: 2.75rem; font-weight: 700; letter-spacing: -1px; }
 .status-line { height: 48px; display: flex; align-items: center; gap: 4px; font-size: 0.875rem; color: var(--text-2); }
 .status-line > .grow { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -256,6 +260,8 @@ body[data-rec="on"] .mark span { background: var(--rec); }
 
 .hold { position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .hold .fill { position: absolute; inset: 0; background: var(--rec-hold); transform-origin: left; transform: scaleX(0); }
+.btn.outline.hold .fill { background: var(--control); }
+.end-stream { justify-content: flex-start; }
 .hold span { position: relative; }
 
 .tint-tile { width: 24px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
@@ -287,7 +293,8 @@ input[type=range]::-moz-range-thumb { border: 0; width: 4px; height: 40px; borde
 input[type=range].boost::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--amber-ink) 0 var(--pct), var(--amber-tint) var(--pct) 100%); }
 input[type=range].boost::-moz-range-track { background: var(--amber-tint); }
 /* the volume: its value, the slider, the loudness scale under it, and a line in words */
-.vol-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: -8px; }
+.vol-block { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.vol-head { display: flex; align-items: center; gap: 8px; color: var(--text-2); margin-bottom: -8px; }
 .vol-reset { min-height: 40px; }
 .vol-reset:disabled { color: var(--muted); background: transparent; }
 .vol-value { font-variant-numeric: tabular-nums; color: var(--text); }
@@ -400,7 +407,6 @@ button.list-row:hover { background: var(--surface-2); }
 .player-pills { display: flex; gap: 8px; }
 .player-pill { flex: 1; height: 48px; border: 0; border-radius: 24px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font: inherit; font-size: 0.875rem; font-weight: 500; background: var(--secondary-tint); color: var(--on-secondary-tint); }
 .player-pill:hover { background: var(--line-strong); }
-.player-pill.stop { background: var(--rec-tint); color: var(--rec-ink); }
 /* the sheet: from the bottom on a phone, centred on a computer */
 dialog.sheet { padding: 0; background: var(--sunken); }
 @media (max-width: 760px) { dialog.sheet { margin: auto 0 0; width: 100%; max-width: 100%; border-radius: 22px 22px 0 0; } }
@@ -455,7 +461,7 @@ dialog.editor::backdrop { background: var(--ground); }
 .end-tab.on { background: var(--blue-tint); color: var(--on-blue-tint); }
 .end-tab.on .end-label { color: var(--on-blue-tint); }
 .edge-hear { display: flex; align-items: center; justify-content: center; gap: 8px; height: 44px; border: 0; border-radius: 999px; background: var(--secondary-tint); color: var(--on-secondary-tint); font: 600 .875rem var(--font); cursor: pointer; }
-html.glass .edge-hear { background: rgba(255, 255, 255, .14); color: #fff; border: 1px solid rgba(255, 255, 255, .2); }
+html.glass .edge-hear { background: var(--glass-fill); color: var(--glass-ink); border: 1px solid var(--glass-line); }
 .end-pills { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr; gap: 2px; }
 .nudge { height: 48px; border: 0; border-radius: 6px; background: var(--control); color: var(--text); font: inherit; font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .nudge.first { border-radius: 24px 6px 6px 24px; }
@@ -545,7 +551,7 @@ body.staged .head, body.staged .banners { display: none; }
 .auto-sub { display: block; font-size: 0.8125rem; color: var(--text-2); margin-top: 2px; }
 /* a day's heading over its clips: the day, then the PC, the session's length and where its OBS copy is */
 .day-head { margin: 10px 8px 2px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.day-name { font-size: 1rem; font-weight: 600; color: var(--blue-ink); display: flex; align-items: center; gap: 8px; }
+.day-name { font-size: 1rem; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 8px; }
 .day-live { width: 10px; height: 10px; border-radius: 5px; background: var(--rec); flex: none; }
 .day-sub { font-size: 0.8125rem; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* an OBS recording's sound on its way: the words, a bar, and Stop */
@@ -739,14 +745,14 @@ button.stat:hover { background: var(--surface-2); }
    colour, Apple's type, white and blue controls, green switches. The layout and the words are the
    same as everywhere else; only the look changes. */
 html.glass {
-	--ground: #0a0e1c;
+	--ground: var(--glass-ground);
 	--surface: rgba(255, 255, 255, .10);
-	--surface-2: rgba(255, 255, 255, .16);
+	--surface-2: var(--glass-raised);
 	--sunken: rgba(0, 0, 0, .22);
-	--control: rgba(255, 255, 255, .14);
-	--line-strong: rgba(255, 255, 255, .22);
-	--outline: rgba(255, 255, 255, .45);
-	--rule: rgba(255, 255, 255, .14);
+	--control: var(--glass-fill);
+	--line-strong: var(--glass-line);
+	--outline: var(--glass-strong);
+	--rule: var(--glass-fill);
 	--text: #ffffff;
 	--text-2: rgba(236, 241, 255, .80);
 	--muted: rgba(236, 241, 255, .74); /* at .62 it fell to 4:1 on glass over the bright parts of the wallpaper */
@@ -755,7 +761,7 @@ html.glass {
 	--blue-ink: #a9c8ff;
 	--blue-tint: rgba(10, 132, 255, .35);
 	--on-blue-tint: #ffffff;
-	--secondary-tint: rgba(255, 255, 255, .18);
+	--secondary-tint: var(--glass-raised);
 	--on-secondary-tint: #ffffff;
 	--tertiary: #ffffff;
 	--error-container: rgba(255, 69, 58, .42);
@@ -770,20 +776,23 @@ html.glass {
 	--amber-ink: #ffd60a;
 	--amber-tint: rgba(255, 214, 10, .20);
 	--waveform: rgba(255, 255, 255, .34);
-	--panel: rgba(255, 255, 255, .16);
+	--panel: var(--glass-raised);
 	--chat-out: #0060df;
 	--chat-out-muted: rgba(255, 255, 255, .75);
-	--chat-in: rgba(255, 255, 255, .14);
+	--chat-in: var(--glass-fill);
 	--card-r: 28px;
+	/* glass tones: white over the dark backdrop, from faint to strong, and the ink and ground they sit between */
+	--glass-faint: rgba(255, 255, 255, .07); --glass-fill: rgba(255, 255, 255, .14); --glass-raised: rgba(255, 255, 255, .17);
+	--glass-line: rgba(255, 255, 255, .22); --glass-strong: rgba(255, 255, 255, .45); --glass-ink-soft: rgba(255, 255, 255, .88);
+	--glass-ink: #fff; --glass-ground: #0a0e1c;
 	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
 	--glass-edge: inset 0 1px 0 rgba(255, 255, 255, .32), 0 10px 30px rgba(0, 0, 0, .28);
-	/* soft colour behind the glass, standing still while the page scrolls */
+	/* one cool, dark light behind the glass, standing still while the page scrolls: no warm colour
+	 * under a card, so nothing calm reads as an alert and the text sits on an even ground */
 	background:
-		radial-gradient(circle at 8% 4%, rgba(62, 111, 242, .38), transparent 38%),
-		radial-gradient(circle at 96% 42%, rgba(255, 79, 134, .28), transparent 36%),
-		radial-gradient(circle at 2% 82%, rgba(31, 184, 168, .28), transparent 36%),
-		radial-gradient(circle at 92% 98%, rgba(138, 92, 255, .32), transparent 36%),
-		#0a0e1c;
+		radial-gradient(circle at 10% 0%, rgba(62, 111, 242, .26), transparent 45%),
+		radial-gradient(circle at 90% 100%, rgba(62, 111, 242, .16), transparent 45%),
+		var(--glass-ground);
 	background-attachment: fixed;
 }
 html.glass body { background: transparent; letter-spacing: -.01em; }
@@ -795,14 +804,14 @@ html.glass .nav, html.glass .toast, html.glass .undo-snack, html.glass .chat-day
 	background-color: var(--surface);
 	-webkit-backdrop-filter: blur(22px) saturate(180%);
 	backdrop-filter: blur(22px) saturate(180%);
-	border: 1px solid rgba(255, 255, 255, .18);
+	border: 1px solid var(--glass-raised);
 	box-shadow: var(--glass-edge);
 }
 /* the strip of figures is one panel, its cells clear */
 html.glass .stat-grid { background-color: var(--surface); gap: 0; }
 html.glass .stat { background: transparent; border-left: 1px solid var(--rule); }
 html.glass .stat:first-child { border-left: 0; }
-html.glass button.stat:hover { background: rgba(255, 255, 255, .06); }
+html.glass button.stat:hover { background: var(--glass-faint); }
 /* grouped rows: one panel each, joined */
 /* grouped rows: one glass panel per group, blurred once; its rows are clear, split by a hairline */
 html.glass .rec-card, html.glass .list { gap: 0; border-radius: 24px; overflow: hidden; }
@@ -818,75 +827,75 @@ html.glass .group-label { color: var(--muted); font-size: 0.9375rem; font-weight
 /* the recording: red glass while OBS records */
 /* the recording reads as red, not mauve, whatever colour sits behind it */
 html.glass .section.obs-row.recording { border-color: rgba(255, 105, 97, .6); }
-html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 69, 58, .3); color: #fff; }
+html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 69, 58, .3); color: var(--glass-ink); }
 html.glass .section.obs-row.alarm { background-color: rgba(215, 0, 21, .72); border-color: rgba(255, 138, 156, .45); }
-html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: #fff; }
+html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: var(--glass-ink); }
 
 /* the navigation floats as a capsule */
 html.glass .nav { border-radius: 32px; }
-html.glass .nav button[aria-current="page"] { background: rgba(255, 255, 255, .18); color: #fff; }
+html.glass .nav button[aria-current="page"] { background: var(--glass-raised); color: var(--glass-ink); }
 @media (max-width: 760px) {
 	html.glass .nav { margin: 0 12px max(12px, env(safe-area-inset-bottom)); padding: 6px; }
 	html.glass .nav .nav-icon { width: auto; height: 28px; background: transparent !important; }
 	html.glass .nav button { border-radius: 26px; }
-	html.glass .nav button[aria-current="page"] { background: rgba(255, 255, 255, .18) !important; }
+	html.glass .nav button[aria-current="page"] { background: var(--glass-raised) !important; }
 }
 @media (min-width: 761px) { html.glass .nav { margin: 12px; } }
 
 /* buttons: blue and white pills; round glass buttons */
-html.glass .btn.primary { background: var(--blue); color: #fff; }
-html.glass .btn.outline { border-color: rgba(255, 255, 255, .3); color: #fff; }
+html.glass .btn.primary { background: var(--blue); color: var(--glass-ink); }
+html.glass .btn.outline { border-color: rgba(255, 255, 255, .3); color: var(--glass-ink); }
 html.glass .btn.danger { border-color: rgba(255, 69, 58, .5); }
-html.glass .round, html.glass .editor-icon { color: #fff; }
-html.glass .clip-play { background: rgba(255, 255, 255, .16); color: #fff; border: 1px solid rgba(255, 255, 255, .2); }
-html.glass .clip-play.ring { background: conic-gradient(#fff 0 var(--pct), rgba(255, 255, 255, .16) var(--pct) 100%); }
+html.glass .round, html.glass .editor-icon { color: var(--glass-ink); }
+html.glass .clip-play { background: var(--glass-raised); color: var(--glass-ink); border: 1px solid var(--glass-line); }
+html.glass .clip-play.ring { background: conic-gradient(var(--glass-ink) 0 var(--pct), var(--glass-raised) var(--pct) 100%); }
 html.glass .clip-play.retry { background: var(--amber-tint); color: var(--amber-ink); }
 html.glass .day-name { font-size: 1.25rem; font-weight: 700; color: var(--text); letter-spacing: -.01em; }
-html.glass .sync-row.on .sync-icon { background: var(--blue); color: #fff; }
-html.glass .clip-row.playing .clip-play { background: #fff; color: #0a0e1c; }
+html.glass .sync-row.on .sync-icon { background: var(--blue); color: var(--glass-ink); }
+html.glass .clip-row.playing .clip-play { background: var(--glass-ink); color: var(--glass-ground); }
 html.glass .clip-row.playing { background: rgba(10, 132, 255, .22); }
-html.glass .row-tag { border: 0; background: rgba(255, 255, 255, .16); color: #fff; }
-html.glass .pill-filter { border: 1px solid rgba(255, 255, 255, .2); border-radius: 999px; background: rgba(255, 255, 255, .08); color: #fff; }
+html.glass .row-tag { border: 0; background: var(--glass-raised); color: var(--glass-ink); }
+html.glass .pill-filter { border: 1px solid var(--glass-line); border-radius: 999px; background: var(--glass-faint); color: var(--glass-ink); }
 html.glass .pill-filter.on { background: var(--blue); border-color: transparent; }
-html.glass .rec-tabs button.on, html.glass .tabs button[aria-selected="true"] { background: rgba(255, 255, 255, .22); color: #fff; }
-html.glass .clip { background: var(--blue); color: #fff; border: 1px solid rgba(255, 255, 255, .25); }
-html.glass .clip .hint { color: rgba(255, 255, 255, .88); opacity: 1; }
-html.glass .clip:disabled { background: rgba(255, 255, 255, .08); color: var(--muted); border-color: rgba(255, 255, 255, .12); }
+html.glass .rec-tabs button.on, html.glass .tabs button[aria-selected="true"] { background: var(--glass-line); color: var(--glass-ink); }
+html.glass .clip { background: var(--blue); color: var(--glass-ink); border: 1px solid var(--glass-line); }
+html.glass .clip .hint { color: var(--glass-ink-soft); opacity: 1; }
+html.glass .clip:disabled { background: var(--glass-faint); color: var(--muted); border-color: var(--glass-fill); }
 html.glass .clip:disabled .hint { color: var(--muted); }
-html.glass .clip.running { background: rgba(215, 0, 21, .78); color: #fff; border-color: rgba(255, 138, 156, .45); }
+html.glass .clip.running { background: var(--blue); color: var(--glass-ink); border-color: var(--glass-strong); }
+html.glass .clip.running .hint { color: var(--glass-ink-soft); }
 
 /* a switch, as Apple draws it: green when on, a white knob */
 html.glass .switch { width: 51px; height: 31px; border-radius: 16px; background: rgba(120, 120, 128, .36); box-shadow: none; }
-html.glass .switch::after { width: 27px; height: 27px; margin-left: 2px; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .3); }
+html.glass .switch::after { width: 27px; height: 27px; margin-left: 2px; background: var(--glass-ink); box-shadow: 0 2px 6px rgba(0, 0, 0, .3); }
 html.glass .switch[aria-checked="true"] { background: var(--ok); }
-html.glass .switch[aria-checked="true"]::after { width: 27px; height: 27px; margin-left: 2px; transform: translateX(20px); background: #fff; }
+html.glass .switch[aria-checked="true"]::after { width: 27px; height: 27px; margin-left: 2px; transform: translateX(20px); background: var(--glass-ink); }
 
 /* a slider, as Apple draws it: a thin track, a round white knob */
-html.glass input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, #fff 0 var(--pct), rgba(255, 255, 255, .22) var(--pct) 100%); }
-html.glass input[type=range]::-webkit-slider-thumb { width: 28px; height: 28px; margin-top: -11px; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
-html.glass input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .22); }
-html.glass input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: #fff; }
-html.glass input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: #fff; }
-html.glass input[type=range].boost::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--amber-ink) 0 var(--pct), rgba(255, 255, 255, .22) var(--pct) 100%); }
+html.glass input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--glass-ink) 0 var(--pct), var(--glass-line) var(--pct) 100%); }
+html.glass input[type=range]::-webkit-slider-thumb { width: 28px; height: 28px; margin-top: -11px; border-radius: 50%; background: var(--glass-ink); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); }
+html.glass input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: var(--glass-line); }
+html.glass input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: var(--glass-ink); }
+html.glass input[type=range]::-moz-range-thumb { width: 28px; height: 28px; border-radius: 50%; background: var(--glass-ink); }
+html.glass input[type=range].boost::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--amber-ink) 0 var(--pct), var(--glass-line) var(--pct) 100%); }
 
 /* fields */
-html.glass input[type=text], html.glass textarea, html.glass select.choice { background: rgba(255, 255, 255, .12); color: #fff; }
+html.glass input[type=text], html.glass textarea, html.glass select.choice { background: var(--glass-fill); color: var(--glass-ink); }
 
 /* the desk */
-html.glass .bubble.out { background: var(--blue); color: #fff; }
-html.glass .composer .send { background: var(--blue); color: #fff; }
-html.glass .composer .send:disabled { background: rgba(255, 255, 255, .14); color: var(--muted); }
+html.glass .bubble.out { background: var(--blue); color: var(--glass-ink); }
+html.glass .composer .send { background: var(--blue); color: var(--glass-ink); }
+html.glass .composer .send:disabled { background: var(--glass-fill); color: var(--muted); }
 html.glass .composer, html.glass .chat-main { background: transparent; }
 
 /* players and sheets */
-html.glass .player-play, html.glass .editor-play { background: #fff; color: #0a0e1c; }
+html.glass .player-play, html.glass .editor-play { background: var(--glass-ink); color: var(--glass-ground); }
 html.glass .player-play { width: 88px; height: 88px; border-radius: 44px; }
-html.glass .mini-play { background: #fff; color: #0a0e1c; }
+html.glass .mini-play { background: var(--glass-ink); color: var(--glass-ground); }
 html.glass .player-round, html.glass .transport-icon, html.glass .editor-tool, html.glass .player-pill, html.glass .sheet-tile {
-	background: rgba(255, 255, 255, .14); color: #fff; border: 1px solid rgba(255, 255, 255, .2);
+	background: var(--glass-fill); color: var(--glass-ink); border: 1px solid var(--glass-line);
 	-webkit-backdrop-filter: blur(18px) saturate(180%); backdrop-filter: blur(18px) saturate(180%);
 }
-html.glass .player-pill.stop { background: rgba(255, 69, 58, .3); }
 /* no blur where there is nothing moving behind to blur: the editor sits on a still wash, and each
  * chat bubble would be one more blurred layer while the list scrolls */
 html.glass dialog.editor *, html.glass .bubble.in { -webkit-backdrop-filter: none; backdrop-filter: none; }
@@ -894,18 +903,17 @@ html.glass dialog::backdrop { background: rgba(5, 8, 18, .45); -webkit-backdrop-
 html.glass dialog.sheet { background-color: rgba(30, 34, 52, .55); }
 html.glass dialog.editor { background: transparent; }
 html.glass dialog.editor::backdrop { background:
-	radial-gradient(circle at 10% 6%, rgba(255, 79, 134, .45), transparent 40%),
-	radial-gradient(circle at 95% 60%, rgba(62, 111, 242, .5), transparent 40%),
-	radial-gradient(circle at 20% 100%, rgba(31, 184, 168, .4), transparent 40%), #0a0e1c; -webkit-backdrop-filter: none; backdrop-filter: none; }
+	radial-gradient(circle at 10% 0%, rgba(62, 111, 242, .3), transparent 45%),
+	radial-gradient(circle at 90% 100%, rgba(62, 111, 242, .18), transparent 45%), #0a0e1c; -webkit-backdrop-filter: none; backdrop-filter: none; }
 html.glass .end-switch { background: rgba(0, 0, 0, .22); }
-html.glass .end-tab.on { background: #fff; color: #0a0e1c; }
-html.glass .end-tab.on .end-label { color: #0a0e1c; }
-html.glass .nudge { background: rgba(255, 255, 255, .14); }
-html.glass .nudge.main { background: #fff; color: #0a0e1c; }
-html.glass .toast { background-color: rgba(30, 34, 52, .72); color: #fff; border-radius: 18px; }
-html.glass .undo-snack { background-color: rgba(30, 34, 52, .72); color: #fff; border-radius: 18px; }
+html.glass .end-tab.on { background: var(--glass-ink); color: var(--glass-ground); }
+html.glass .end-tab.on .end-label { color: var(--glass-ground); }
+html.glass .nudge { background: var(--glass-fill); }
+html.glass .nudge.main { background: var(--glass-ink); color: var(--glass-ground); }
+html.glass .toast { background-color: rgba(30, 34, 52, .72); color: var(--glass-ink); border-radius: 18px; }
+html.glass .undo-snack { background-color: rgba(30, 34, 52, .72); color: var(--glass-ink); border-radius: 18px; }
 html.glass .undo-snack button { color: var(--blue-ink); }
-html.glass .format-badge, html.glass .tab-count { background: rgba(255, 255, 255, .16); color: #fff; }
+html.glass .format-badge, html.glass .tab-count { background: var(--glass-raised); color: var(--glass-ink); }
 html.glass .video.off { background: rgba(0, 0, 0, .25); }
 /* where the browser can't blur, the panels are a little more solid */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -937,13 +945,15 @@ html.glass .video.off { background: rgba(0, 0, 0, .25); }
 .select-bar button { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: var(--inverse-primary); font: inherit; font-weight: 600; }
 .select-bar button.danger-text { color: var(--inverse-error); }
 .select-bar button:disabled { color: var(--outline); }
-html.glass .select-bar { background: rgba(30, 34, 52, .82); color: #fff; -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid rgba(255, 255, 255, .18); }
+.select-bar > .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+@media (max-width: 420px) { .select-bar button { padding: 0 8px; gap: 4px; } }
+html.glass .select-bar { background: rgba(30, 34, 52, .82); color: var(--glass-ink); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid var(--glass-raised); }
 html.glass .select-bar button { color: var(--blue-ink); }
 html.glass .select-bar button.danger-text { color: var(--rec-ink); }
 html.glass .select-bar button:disabled { color: var(--muted); }
 /* the clip sheet's tags as the rows show them; an export row says it downloads */
 .sheet-tags { margin: 0; }
-.export-down { flex: none; display: inline-flex; color: var(--text-2); }
+.export-down { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: .875rem; font-weight: 500; color: var(--blue-ink); }
 /* a note in a settings list, under the figure it explains */
 .setting.setting-note { min-height: 0; padding-top: 4px; align-items: flex-start; }
 .setting.setting-note .small { color: var(--muted); }
@@ -968,20 +978,19 @@ html.glass .select-bar button:disabled { color: var(--muted); }
 	.clip-row { flex-wrap: wrap; }
 	.clip-row .clip-open { flex: 1 1 140px; }
 	.page { padding-left: 8px; padding-right: 8px; }
-	.title { font-size: 1.75rem; overflow-wrap: anywhere; }
+	.title { font-size: 1.5rem; overflow-wrap: break-word; hyphens: auto; }
 	.row-chev { display: none; }
 	.obs-text { flex: 1 1 0; min-width: 0; flex-direction: column; align-items: stretch; }
 	.obs-text .clip-open { width: 100%; }
 	.end-switch { flex-direction: column; border-radius: 28px; }
 	.end-tab { flex: none; }
 	.editor-transport { gap: 4px; padding-left: 4px; padding-right: 4px; }
-	.transport-icon { width: 40px; height: 40px; }
+	.transport-icon { width: 44px; height: 44px; }
 	.editor-transport { flex-wrap: wrap; }
 	.editor-play { width: 64px; }
 	.editor-length { flex-wrap: wrap; }
 	.editor-len { font-size: 2rem; }
-	/* at 200% zoom a title, the recording card and a switch row keep whole words: the page's own text wraps under, not letter by letter */
-	.title { font-size: 1.5rem; }
+	/* at 200% zoom the recording card and a switch row keep whole words: the page's own text wraps under, not letter by letter */
 	.section.obs-row { flex-wrap: wrap; }
 	.obs-row > .grow { flex: 1 1 100%; }
 	.obs-row .obs-time { font-size: 2rem; }
@@ -1009,7 +1018,9 @@ dialog.ask .card-title { font-size: 1.125rem; font-weight: 700; margin: 0; }
 .stage .stage-status { font-size: 1.25rem; color: var(--stage-label); text-align: center; max-width: 560px; }
 .stage .big-clip .b { display: inline-flex; align-items: center; gap: 12px; }
 /* the volume's reset and words take their room but aren't drawn at the mix as sent */
-.vol-reset.quiet, .vol-hint.quiet { visibility: hidden; }
+/* at the mix as sent there's nothing to say or undo: the reset keeps its place in the head, the words take no room */
+.vol-reset.quiet { visibility: hidden; }
+.vol-hint.quiet { display: none; }
 .listen-row { gap: 10px; }
 /* Recordings: Select beside the title; a clear button inside the search pill */
 .title-row { display: flex; align-items: center; gap: 8px; }
@@ -1028,7 +1039,7 @@ input[type=search]::-webkit-search-cancel-button { display: none; }
 .help-answer summary::after { content: "›"; margin-left: auto; color: var(--text-2); transition: transform .15s; }
 .help-answer[open] summary::after { transform: rotate(90deg); }
 .help-answer p { margin: 0; padding: 0 16px 14px; }
-html.glass .help-answer { background: rgba(255, 255, 255, .08); }
+html.glass .help-answer { background: var(--glass-faint); }
 /* the first Tab offers a jump past the header and the tabs to the page itself */
 .skip-link { position: fixed; left: 12px; top: -80px; z-index: 100; padding: 12px 18px; border-radius: 12px; background: var(--blue); color: var(--on-blue); font-weight: 600; text-decoration: none; }
 .skip-link:focus { top: 12px; }
@@ -1037,11 +1048,10 @@ html.glass .help-answer { background: rgba(255, 255, 255, .08); }
 .connect-head { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .connect-icon { width: 64px; height: 64px; border-radius: 22px; }
 .connect-head .title { margin: 0; }
-/* a computer: single-column pages keep a reading width; Monitor's two columns stay within 960 */
+/* a computer: every page keeps one reading width, so switching tabs doesn't shift the content sideways */
 @media (min-width: 761px) {
 	.page { max-width: 720px; }
-	body[data-view="monitor"] .page { max-width: 960px; }
 }
 /* Liquid Glass editor: a key that can't be used is faint and neutral, and a Save with nothing to save is only an outline */
-html.glass .editor-tool:disabled, html.glass .editor-tools .zoom-pill .editor-icon:disabled { background: rgba(255, 255, 255, .06); color: rgba(255, 255, 255, .4); border-color: rgba(255, 255, 255, .1); opacity: 1; }
-html.glass .editor-save:disabled { background: transparent; color: rgba(255, 255, 255, .45); border: 1px solid rgba(255, 255, 255, .25); }
+html.glass .editor-tool:disabled, html.glass .editor-tools .zoom-pill .editor-icon:disabled { background: var(--glass-faint); color: rgba(255, 255, 255, .4); border-color: rgba(255, 255, 255, .1); opacity: 1; }
+html.glass .editor-save:disabled { background: transparent; color: var(--glass-strong); border: 1px solid var(--glass-line); }

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.9] - 2026-12-17
+
 ### Changed
 - Monitor puts clipping first: in the browser the Clip button, its status line and the latest clips sit right under the recording, so there's no scrolling to make a clip; the app moves its status line and latest clips up the same way (its Clip button still floats at the bottom right).
 - The browser's ready Clip button is the primary colour, flat grey while it waits for OBS, and red only while a clip runs.

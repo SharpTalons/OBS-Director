@@ -217,8 +217,8 @@ fun AppShell() {
                 }
             }
 
-            // Monitor's floating Clip button, over the screen above the tabs
-            if (screen == "monitor" && !disconnectedMonitor) ClipFab(Modifier.align(Alignment.BottomEnd).padding(16.dp))
+            // Monitor's floating Clip button, above the tabs, only once the one in its Clip card has scrolled out of view
+            if (screen == "monitor" && !disconnectedMonitor && !clipButtonInView.value) ClipFab(Modifier.align(Alignment.BottomEnd).padding(16.dp))
 
             androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp)) { data ->
                 androidx.compose.material3.Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))

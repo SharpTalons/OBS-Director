@@ -71,7 +71,7 @@ fun StreamScreen() {
                 StatGrid(listOf(
                     Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", null),
                     Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", null),
-                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (status.dropped == 0) null else Tints.amber),
+                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (pct < 0.05) null else Tints.amber),
                     Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
                         if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))

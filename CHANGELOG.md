@@ -5,6 +5,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- Page titles are smaller (28 px, 24 px on a phone) and line up with the cards' left edge.
+- Browser on a phone: the Stage button sits in the top bar beside the ?, so Monitor starts a row higher.
+- Browser on a wide screen: the recording runs across the top, with Clip on the left and Listen, the numbers, the live picture and saving on the right, so the two columns end together.
+- App: the Clip button sits in the Clip card; the floating one shows only once that card has scrolled away, so it never covers the latest clips. The latest clips share one colour, and the first-time Back tip is a quiet grey card.
+- App: the dropped-frames figure turns amber only when frames are really being lost (0.1% or more).
+
 ## [0.16.12] - 2026-12-17
 
 ### Changed

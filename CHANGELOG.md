@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.10] - 2026-12-17
+
 ### Changed
 - The recording card is calm while OBS records (a red outline, the red REC pill and Stop); full red is kept for Stopping. In the app and the browser.
 - Listen and its level sit right under the recording card on Monitor; volume and Wi-Fi are lower down.

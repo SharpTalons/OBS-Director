@@ -267,7 +267,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
         if (aboutMatches) GroupLabel("About", Modifier.padding(top = 8.dp))
         if (aboutMatches) Section {
             Column {
-                Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+                Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
                 val plugin = Director.pluginVersion
                 val app = Updates.CURRENT_VERSION.substringBefore('-')
                 Text(
@@ -276,14 +276,14 @@ fun SettingsScreen(onConnect: () -> Unit) {
                         plugin == app -> "Same version as the plugin"
                         else -> "The plugin on the PC is $plugin. Install both from the same release so they match."
                     },
-                    style = Type.small.copy(fontSize = 14.sp, color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
+                    style = Type.support.copy(color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
                 )
             }
             UpdateRow()
             Column {
                 Text("Back on Monitor", style = Type.body)
                 Text("While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left.",
-                    style = Type.small.copy(fontSize = 14.sp))
+                    style = Type.support)
             }
             OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
             Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
@@ -410,7 +410,7 @@ private fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core
         }
         Column(Modifier.weight(1f)) {
             Text(name, style = Type.body.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(line, style = Type.small.copy(fontSize = 13.sp, color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
+            Text(line, style = Type.meta.copy(color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
         }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink)
     }

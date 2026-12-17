@@ -159,7 +159,7 @@ fun MiniPlayer() {
                 CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 30.dp, height = 22.dp), bars = 7)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(what.title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(what.title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MiniWave(done / span.toFloat(), playing = !q.paused, Modifier.weight(1f).height(12.dp))
                     Text(if (q.paused) "Paused" else "${playTime(done)} / ${playTime(span)}",
@@ -266,8 +266,8 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                 // the title already holds the note, so this line says only where the sound comes from
                 val line = listOfNotNull(if (c != null && c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else if (c != null) "Live sound" else null)
                     .joinToString(" · ").ifBlank { what.sub }
-                if (line.isNotEmpty()) Text(line, style = Type.body.copy(fontSize = 15.sp, color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (c != null && what.sub.isNotEmpty()) Text(what.sub, style = Type.small.copy(fontSize = 13.sp))
+                if (line.isNotEmpty()) Text(line, style = Type.row.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (c != null && what.sub.isNotEmpty()) Text(what.sub, style = Type.meta)
             }
             c?.tags?.firstOrNull()?.let { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
         }
@@ -277,8 +277,8 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             WavyProgress(p.fromMs, p.toMs, at, playing = !p.paused && scrub == null, Modifier.fillMaxWidth().height(40.dp),
                 onScrub = { scrub = it }, onSeek = { scrub = null; ClipPlayer.seek(it) }, title = what.title)
             Row(Modifier.fillMaxWidth()) {
-                Text(playTime(at - p.fromMs), style = Type.mono.copy(fontSize = 13.sp, color = if (scrub != null) T.accent else T.text2), modifier = Modifier.weight(1f))
-                Text(playTime(span), style = Type.mono.copy(fontSize = 13.sp, color = T.text2))
+                Text(playTime(at - p.fromMs), style = Type.monoSmall.copy(color = if (scrub != null) T.accent else T.text2), modifier = Modifier.weight(1f))
+                Text(playTime(span), style = Type.monoSmall.copy(color = T.text2))
             }
         }
 
@@ -296,7 +296,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
 
         // how the live mix is set, as a quiet line
         Text(if (p.paused) "Paused · the live mix is back at full level" else "Live mix lowered $duck% while this plays",
-            style = Type.small.copy(fontSize = 13.sp, color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 
         // Edit, Share, Note and Stop: a connected button group
@@ -321,7 +321,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                     if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)
                         androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.text, strokeWidth = 2.dp)
                     else Icon(icon, null, tint = if (stop) Tints.rec.ink else T.text, modifier = Modifier.size(20.dp))
-                    Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (stop) Tints.rec.ink else T.text),
+                    Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (stop) Tints.rec.ink else T.text),
                         modifier = Modifier.padding(start = 6.dp), maxLines = 1)
                 }
             }

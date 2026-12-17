@@ -5,6 +5,31 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.10] - 2026-12-17
+
+### Changed
+- The recording card is calm while OBS records (a red outline, the red REC pill and Stop); full red is kept for Stopping. In the app and the browser.
+- Listen and its level sit right under the recording card on Monitor; volume and Wi-Fi are lower down.
+- Help answers the questions that come up during a service; "No sound arriving" and Offline open their answer.
+- Browser: Forget this browser, Delete all clips and Remove from list ask in the page's own dialog, with the counts; Forget this browser moved to Storage.
+- Browser: Select sits beside the Recordings title and has Select all; the tag chips show the three most used, the rest under More tags; tag suggestions are Sermon, Worship, Prayer, Announcement and Testimony.
+- Browser: sheets have a Close button; desktop pages keep a reading width; Settings has fewer, merged groups.
+- Stage mode: a larger status line, the next clip's name on the Clip key, and times that fit large text.
+
+### Added
+- Undo after cancelling a running clip, in the app and the browser.
+- Browser: L and S keys, arrow keys in tab bars, a skip link, a clear button in search and in the no-results card.
+
+### Fixed
+- Browser: the clip editor kept moving keyboard focus to its title after every key press.
+- Browser: at 200% zoom the Settings tab fell off the bar and editor keys were cut off; text follows the browser's text size.
+- Browser: messages covered the tab bar on phones.
+- Browser: a clip's length read "3 s" in one place and "0:02" in another.
+- Browser: a paused clip's row showed Stop.
+- App: Monitor and Stage redrew the whole screen 4 times a second; the OBS list read the disk while drawing.
+- App: Disconnect and Hear the start/end were under 48 dp; the star didn't say whether it was on to TalkBack.
+
+
 ## [0.16.9] - 2026-12-17
 
 ### Changed

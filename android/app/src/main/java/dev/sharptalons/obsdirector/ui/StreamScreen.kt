@@ -58,7 +58,7 @@ fun StreamScreen() {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("Stream", "Computer", "Network").forEach { t ->
                 val on = t == tab
-                Text(t, style = Type.body.copy(fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2),
+                Text(t, style = Type.row.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2),
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(50)).background(if (on) T.secondaryContainer else Color.Transparent)
                         .clickable(role = Role.Tab) { tab = t }.semantics { selected = on }.padding(top = 14.dp),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
@@ -76,7 +76,7 @@ fun StreamScreen() {
                         if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))
                 Section {
-                    Text("Dropped frames, last 30 minutes", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
+                    Text("Dropped frames, last 30 minutes", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
                     Text(if (health.isEmpty()) "Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
                         else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
                     val bars = health.takeLast(30)
@@ -158,7 +158,7 @@ private fun StatList(stats: List<Stat>) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         stats.forEach { s ->
             Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(T.surface).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(s.label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+                Text(s.label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
                 Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.SemiBold))
             }
         }

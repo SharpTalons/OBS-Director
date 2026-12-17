@@ -239,6 +239,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     val filtering = query.isNotBlank() || tagFilter != null || favOnly || noteOnly
     val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || tagFilter in c.tags) && clipMatches(c, query) }
     val obs = Director.obsRecordings(all, status)
+    // which recordings' sound is on this phone: looked up on disk off the main thread, when the list or a job changes,
+    // never while drawing a row
+    val savedHere by androidx.compose.runtime.produceState(emptySet<String>(), obs.map { it.file }, jobs, syncs) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { obs.filter { Director.aacFile(it.file).exists() }.map { it.file }.toSet() }
+    }
     val connected = link == dev.sharptalons.obsdirector.core.LinkState.CONNECTED
 
     /** Off the list: at once with Undo; asks first if its sound is on the phone, as that goes too. */
@@ -250,30 +255,30 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
 
     Box(modifier) {
         LazyColumn(Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (undo != null) 80.dp else 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            top?.let { t -> item { t() } }
-            item(key = "title") { ScreenTitle("Recordings") }
-            item(key = "tabs") {
+            // each item brings its own gap (10 dp, or 2 dp between rows of one group), so every row can be its own item
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (undo != null) 80.dp else 24.dp)) {
+            top?.let { t -> gapItem(null) { t() } }
+            gapItem("title") { ScreenTitle("Recordings") }
+            gapItem("tabs") {
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(Triple("clips", "Clips", clips.size), Triple("obs", "OBS", obs.size)).forEach { (id, label, n) ->
                         val on = tab == id
                         Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
                             .clickable(role = Role.Tab) { tab = id }.semantics { selected = on; contentDescription = "$label, $n" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                            Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2))
+                            Text(label, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2))
                             Spacer(Modifier.width(8.dp))
-                            Text("$n", style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) T.onSecondaryContainer else T.text2),
+                            Text("$n", style = Type.label.copy(fontWeight = FontWeight.Bold, color = if (on) T.onSecondaryContainer else T.text2),
                                 modifier = Modifier.clip(CircleShape).background(if (on) T.onSecondaryContainer.copy(alpha = 0.16f) else T.raised).padding(horizontal = 8.dp, vertical = 1.dp))
                         }
                     }
                 }
             }
             if (tab == "clips") {
-                if (clips.isEmpty()) item(key = "clips-empty") {
+                if (clips.isEmpty()) gapItem("clips-empty") {
                     EmptyNote("No clips yet", "Tap Start clip on Monitor. It records the mix on this phone, whether or not OBS is recording.")
                 }
-                if (clips.isNotEmpty()) item(key = "filters") {
+                if (clips.isNotEmpty()) gapItem("filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         // Material You's search bar; hold its mic to say what to look for
                         SearchPill(query, { query = it.take(60) }, "Search notes and tags", onStatus = { searchSays = it })
@@ -288,19 +293,19 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         }
                     }
                 }
-                if (clips.isNotEmpty() && shown.isEmpty()) item(key = "clips-none") {
+                if (clips.isNotEmpty() && shown.isEmpty()) gapItem("clips-none") {
                     EmptyNote("No clips match", "Nothing fits what you typed or chose. Clear the search or the filter to see every clip.")
                 }
                 shown.groupBy { recordingDay(it.second.createdAt) }.forEach { (day, list) ->
-                    item(key = "day-$day") {
-                        Column {
-                            DayHeading(day, list.map { it.first }.distinctBy { it.file }, list.map { it.second },
-                                live = list.any { (_, _, f) -> f != null && status.recActive && f == status.file },
-                                inObs = list.count { it.third != null }, pcName = settings.lastPcName)
-                            // Material You's list: items in one rounded group, split by a 2 dp gap rather than a line
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                list.forEachIndexed { i, (r, c, file) ->
-                                    val key = clipKey(r, c)
+                    gapItem("day-$day") {
+                        DayHeading(day, list.map { it.first }.distinctBy { it.file }, list.map { it.second },
+                            live = list.any { (_, _, f) -> f != null && status.recActive && f == status.file },
+                            inObs = list.count { it.third != null }, pcName = settings.lastPcName)
+                    }
+                    // Material You's list: items in one rounded group, split by a 2 dp gap rather than a line; one list item each
+                    list.forEachIndexed { i, (r, c, file) ->
+                                val key = clipKey(r, c)
+                                gapItem("row-$key", gap = if (i == 0) 0.dp else 2.dp, shape = groupShape(i, list.size)) {
                                     val live = file != null && status.recActive && file == status.file
                                     // swipe right to star it, left to delete it (with Undo)
                                     SwipeClip(key, c.favourite,
@@ -314,36 +319,32 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                             onOpen = { sheetClip = "${r.file}|${c.id}" })
                                     }
                                 }
-                            }
-                        }
                     }
                 }
             } else {
-                item(key = "obs-auto") {
+                gapItem("obs-auto") {
                     // the sound of each recording, on this phone moments after it stops, without tapping Save
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface)
                         .toggleable(settings.syncDefault, role = Role.Switch) { on -> Prefs.update { it.copy(syncDefault = on) } }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Auto-save to this phone", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium))
-                            Text("Each recording's sound comes here when OBS stops", style = Type.small.copy(fontSize = 12.sp))
+                            Text("Auto-save to this phone", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                            Text("Each recording's sound comes here when OBS stops", style = Type.small)
                         }
                         Spacer(Modifier.width(10.dp))
                         DSwitch(settings.syncDefault, { on -> Prefs.update { it.copy(syncDefault = on) } })
                     }
                 }
-                if (obs.isEmpty()) item(key = "obs-empty") {
+                if (obs.isEmpty()) gapItem("obs-empty") {
                     EmptyNote("No OBS recordings", "Recordings OBS makes while this phone is connected show up here. They stay on the PC; tap ⬇ to save one's sound here.")
                 }
                 obs.groupBy { recordingDay(it.startedAt) }.forEach { (day, list) ->
-                    item(key = "obs-day-$day") {
-                        Column {
-                            GroupLabel(day, Modifier.padding(top = 0.dp))
-                            // Material You's list: one rounded group, split by 2 dp gaps
-                            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                list.forEachIndexed { i, o ->
+                    gapItem("obs-day-$day") { GroupLabel(day, Modifier.padding(top = 0.dp)) }
+                    // Material You's list: one rounded group, split by 2 dp gaps; one list item each
+                    list.forEachIndexed { i, o ->
+                                gapItem("obs-${o.file}", gap = if (i == 0) 0.dp else 2.dp, shape = groupShape(i, list.size)) { Column {
                                     val its = clips.filter { it.third == o.file }.sortedBy { it.second.createdAt }
-                                    val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, Director.aacFile(o.file).exists(), 0)
+                                    val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, o.file in savedHere, 0)
                                     val action = {
                                         when (v.action) {
                                             ObsAction.PLAY -> if (playingKey == "aac:${o.file}") ClipPlayer.stop() else playAac(o.file)
@@ -373,9 +374,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
+                                } }
                     }
                 }
             }
@@ -416,7 +415,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         val o = obs.firstOrNull { it.file == file }
         if (o == null) LaunchedEffect(file) { sheetObs = null }
         else {
-            val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, Director.aacFile(o.file).exists(), clips.count { it.third == o.file })
+            val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, o.file in savedHere, clips.count { it.third == o.file })
             ObsSheet(o, v, all, playing = playingKey == "aac:${o.file}",
                 onPlay = { playAac(o.file); sheetObs = null },
                 onSave = { dev.sharptalons.obsdirector.core.SyncManager.want(o.file, true); sheetObs = null },
@@ -462,7 +461,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
 private fun EmptyNote(title: String, body: String) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(T.surface).padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
-        Text(body, style = Type.small.copy(fontSize = 14.sp))
+        Text(body, style = Type.support)
     }
 }
 
@@ -516,20 +515,20 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (inRecording) {
                 // under its recording: just the clip, its length and time
-                Text(c.shortName(), style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.shortName(), style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") +
                     (if (c.recovered) " · saved after the app closed" else ""),
-                    style = Type.small.copy(fontSize = 12.sp, color = if (status != null) status.second else T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = Type.small.copy(color = if (status != null) status.second else T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
             } else {
                 // "Clip 7  10:58 ……… 0:22", then its note, then its labels; the day heading above says the PC and the OBS copy
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(if (c.number > 0) "Clip ${c.number}" else "Clip", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
-                    Text(clockAt(r, c.startMs), style = Type.mono.copy(fontSize = 13.sp, color = T.text2), maxLines = 1, softWrap = false,
+                    Text(if (c.number > 0) "Clip ${c.number}" else "Clip", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
+                    Text(clockAt(r, c.startMs), style = Type.monoSmall.copy(color = T.text2), maxLines = 1, softWrap = false,
                         modifier = Modifier.padding(start = 10.dp, bottom = 1.dp).weight(1f))
                     Text(clipLength(c.lengthMs), style = Type.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
                     if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.padding(start = 6.dp).size(18.dp))
                 }
-                if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 15.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.row.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 // its state only when it's an exception: in no OBS recording at all (the day's heading says when OBS still records)
                 val exception = where?.takeIf { !clean && it.second == Tints.amber.ink }
                 if (c.tags.isNotEmpty() || clean || choppy || exception != null || c.recovered) Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
@@ -567,10 +566,10 @@ private fun DayHeading(day: String, recs: List<Recording>, clips: List<Clip>, li
         verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (live) Box(Modifier.size(10.dp).clip(CircleShape).background(T.negative))
-            Text(day + if (live) " · Live session" else "", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.primary))
+            Text(day + if (live) " · Live session" else "", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.primary))
         }
         Text(listOfNotNull(pc, if (length > 0) sessionLength(length) else null, obsLine).joinToString(" · "),
-            style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -601,10 +600,10 @@ private fun SwipeClip(key: String, starred: Boolean, onStar: () -> Unit, onDelet
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (deleteSide) Arrangement.End else Arrangement.Start) {
                 if (starSide) {
                     Icon(if (starred) Icons.Outlined.StarBorder else Icons.Outlined.Star, null, tint = Tints.amber.ink)
-                    Text(if (starred) "  Take the star off" else "  Star", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
+                    Text(if (starred) "  Take the star off" else "  Star", style = Type.row.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
                 }
                 if (deleteSide) {
-                    Text("Delete  ", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = T.onErrorContainer))
+                    Text("Delete  ", style = Type.row.copy(fontWeight = FontWeight.SemiBold, color = T.onErrorContainer))
                     Icon(Icons.Outlined.Delete, null, tint = T.onErrorContainer)
                 }
             }
@@ -691,14 +690,14 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             // its name and length, then where its sound is (in words; the colour only backs it up), then the PC and time
             Row(verticalAlignment = Alignment.Bottom) {
-                Text(o.baseName, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (playing) T.onPrimaryContainer else T.text),
+                Text(o.baseName, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = if (playing) T.onPrimaryContainer else T.text),
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text(Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.mono.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                Text(Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.mono.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
             }
-            Text(v.line, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (o.live) Tints.rec.ink else v.lineColor),
+            Text(v.line, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (o.live) Tints.rec.ink else v.lineColor),
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Text("$pc · $time", style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$pc · $time", style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             // its clips: a tonal pill in a 48 dp tap area
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
@@ -738,7 +737,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
         if (mode == "note") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Note and tags", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
-                Text(c.shortName() + " · " + clipMeta(r, c), style = Type.small.copy(fontSize = 14.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.shortName() + " · " + clipMeta(r, c), style = Type.support, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
                 ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
@@ -757,13 +756,14 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(c.shortName(), style = Type.display.copy(fontSize = 24.sp, lineHeight = 30.sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() })
-                if (c.name.isNotBlank()) Text(c.name, style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.small.copy(fontSize = 13.sp))
+                if (c.name.isNotBlank()) Text(c.name, style = Type.meta.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.meta)
             }
             // the star: one tap, so the best clips are easy to find again
-            Box(Modifier.size(48.dp).clip(CircleShape).background(if (c.favourite) Tints.amber.bg else T.raised).clickable(role = Role.Checkbox) {
-                ClipStore.updateClip(r.file, c.copy(favourite = !c.favourite))
-            }.semantics { contentDescription = if (c.favourite) "Starred. Tap to remove the star" else "Star this clip" }, contentAlignment = Alignment.Center) {
+            // a toggle with its state, so TalkBack says whether it is on
+            Box(Modifier.size(48.dp).clip(CircleShape).background(if (c.favourite) Tints.amber.bg else T.raised)
+                .toggleable(value = c.favourite, role = Role.Checkbox) { on -> ClipStore.updateClip(r.file, c.copy(favourite = on)) }
+                .semantics { contentDescription = "Star" }, contentAlignment = Alignment.Center) {
                 Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(24.dp))
             }
         }
@@ -800,7 +800,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
                 }
             }
             Text("Share also offers Save to phone, which puts the clip, as it is now, in Music › OBS Director.",
-                style = Type.small.copy(fontSize = 12.sp), modifier = Modifier.padding(horizontal = 4.dp))
+                style = Type.small, modifier = Modifier.padding(horizontal = 4.dp))
         }
         DangerLink("Delete clip", onDelete)
     }
@@ -847,7 +847,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(o.baseName, style = Type.display.copy(fontSize = 22.sp, lineHeight = 28.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { heading() })
-                    Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.small.copy(fontSize = 13.sp, color = T.text2))
+                    Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.meta.copy(color = T.text2))
                 }
             }
             // where its sound is, in a tinted card
@@ -857,7 +857,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(when { o.live -> Icons.Outlined.FiberManualRecord; aac.exists() -> Icons.Outlined.Check; v.action == ObsAction.STOP -> Icons.Outlined.FileDownload
                     v.action == ObsAction.RETRY -> Icons.Outlined.Sync; else -> Icons.Outlined.Info }, null, tint = tone.ink, modifier = Modifier.size(20.dp))
-                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.body.copy(fontSize = 15.sp, color = tone.ink),
+                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.row.copy(color = tone.ink),
                     modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
             }
             // the one main action
@@ -879,13 +879,13 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                     Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(shape).background(T.secondaryContainer).clickable(role = Role.Button, onClick = act),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(20.dp))
-                        Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+                        Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
                             modifier = Modifier.padding(start = 8.dp), maxLines = 1)
                     }
                 }
             }
             if (lists && view.clips.isNotEmpty()) {
-                Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.small.copy(fontSize = 14.sp))
+                Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.support)
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     exportFormats.forEachIndexed { i, f ->
                         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).background(T.surfaceHigh), verticalAlignment = Alignment.CenterVertically) {
@@ -898,8 +898,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                                     Text(f.badge, style = Type.label.copy(fontWeight = FontWeight.Bold, color = T.text2))
                                 }
                                 Column(Modifier.weight(1f)) {
-                                    Text(f.label, style = Type.body.copy(fontSize = 16.sp))
-                                    Text(f.hint, style = Type.small.copy(fontSize = 12.sp))
+                                    Text(f.label, style = Type.bodyLarge)
+                                    Text(f.hint, style = Type.small)
                                 }
                             }
                             Box(Modifier.padding(end = 6.dp).size(48.dp).clip(CircleShape).clickable(role = Role.Button) {
@@ -914,7 +914,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
             }
             if (!o.live) DangerLink("Remove from list", onRemove)
             Text(if (aac.exists()) "Removing deletes its sound from this phone. The recording itself stays on the PC."
-                else "The recording itself stays on the PC.", style = Type.small.copy(fontSize = 12.sp), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                else "The recording itself stays on the PC.", style = Type.small, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -945,7 +945,7 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
         VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voice = it }, outlined = false)
     }
     if (voice.isNotEmpty()) Text(voice, style = Type.small, modifier = Modifier.padding(start = 8.dp))
-    Text("Tags", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+    Text("Tags", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { t -> TagPill(tagLabel(t), t in tags) { tags = if (t in tags) tags - t else tags + t } }
     }
@@ -953,16 +953,16 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
     PillField(fresh, { fresh = it.take(24) }, "New tag, such as Sermon",
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh() })) {
-        Text("Add", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
+        Text("Add", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
             modifier = Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
                 .clickable(enabled = fresh.isNotBlank(), role = Role.Button) { addFresh() }.padding(horizontal = 18.dp).wrapContentHeight())
     }
     // Cancel and Save, a joined pair: Save is the one main action
     Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text("Cancel", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer), textAlign = TextAlign.Center,
+        Text("Cancel", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer), textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp, 8.dp, 8.dp, 28.dp)).background(T.secondaryContainer)
                 .clickable(role = Role.Button) { onCancel() }.wrapContentHeight())
-        Text("Save", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary), textAlign = TextAlign.Center,
+        Text("Save", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary), textAlign = TextAlign.Center,
             modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp, 28.dp, 28.dp, 8.dp)).background(T.primary)
                 .clickable(role = Role.Button) {
                     // a tag typed but not added yet is kept too
@@ -1017,7 +1017,7 @@ private fun SoundSource(r: Recording, c: Clip) {
             Box(Modifier.size(40.dp).clip(CircleShape).background(tone.ink.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
                 Icon(icon, null, tint = tone.ink, modifier = Modifier.size(22.dp))
             }
-            Text(line, style = Type.body.copy(fontSize = 15.sp, color = tone.ink), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            Text(line, style = Type.row.copy(color = tone.ink), modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         }
         when {
             repaired || waiting -> OutlineButton("Use the phone's sound", modifier = Modifier.fillMaxWidth()) {
@@ -1039,3 +1039,19 @@ private fun SoundSource(r: Recording, c: Clip) {
 }
 
 private fun secondsText(ms: Long): String = if (ms < 1000) "${ms} ms" else if (ms < 10_000) "%.1f s".format(ms / 1000.0) else "${ms / 1000} s"
+
+/** One item of the Recordings list with the gap above it: 10 dp between parts, 2 dp between rows of one group. */
+private fun androidx.compose.foundation.lazy.LazyListScope.gapItem(key: Any?, gap: androidx.compose.ui.unit.Dp = 10.dp,
+    shape: androidx.compose.ui.graphics.Shape? = null, content: @Composable () -> Unit) {
+    item(key = key) {
+        Box(Modifier.padding(top = gap).let { if (shape != null) it.clip(shape) else it }) { content() }
+    }
+}
+
+/** A row's corners in its group: round at the group's top and bottom, square where it meets the next row. */
+private fun groupShape(i: Int, n: Int): RoundedCornerShape = when {
+    n == 1 -> RoundedCornerShape(24.dp)
+    i == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    i == n - 1 -> RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(0.dp)
+}

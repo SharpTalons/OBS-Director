@@ -154,6 +154,22 @@ object Type {
     val timecode = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontWeight = FontWeight.Medium, fontSize = 34.sp, letterSpacing = (-0.5).sp, color = T.text)
     val figure = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 16.sp, color = T.text)
     val mono = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 14.sp, color = T.text)
+
+    // The sizes the screens kept setting by hand, named once here (same size and line height as before).
+    /** a row's main line, 15 sp */
+    val row = body.copy(fontSize = 15.sp)
+    /** a list item's main text or a card's heading, 16 sp */
+    val bodyLarge = body.copy(fontSize = 16.sp)
+    /** a section's lead line, 18 sp */
+    val lead = body.copy(fontSize = 18.sp)
+    /** supporting text set a size up, 14 sp */
+    val support = small.copy(fontSize = 14.sp)
+    /** a row's second line, 13 sp */
+    val meta = small.copy(fontSize = 13.sp)
+    /** the smallest print: scale marks and counts, 11 sp */
+    val tiny = small.copy(fontSize = 11.sp)
+    /** figures in a row's second line, 13 sp */
+    val monoSmall = mono.copy(fontSize = 13.sp)
 }
 
 @Composable

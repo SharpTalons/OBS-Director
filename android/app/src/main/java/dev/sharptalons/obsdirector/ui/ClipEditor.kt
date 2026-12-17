@@ -294,7 +294,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorIcon(Icons.Outlined.Close, "Close the editor") { if (changed) askDiscard = true else close() }
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
-                        Text("Edit clip", style = Type.small.copy(fontSize = 13.sp, color = T.text2), maxLines = 1)
+                        Text("Edit clip", style = Type.meta.copy(color = T.text2), maxLines = 1)
                         Text(clipTitle(r, c), style = Type.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                     PrimaryButton("Save", modifier = Modifier.widthIn(min = 88.dp), enabled = changed, height = 48.dp) {
@@ -333,10 +333,10 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {
                             Row(verticalAlignment = Alignment.Bottom) {
                                 Text(clipLength(end - start), style = Type.timecode.copy(fontSize = 40.sp, fontWeight = FontWeight.Normal, letterSpacing = (-0.5).sp))
-                                Text(if (changed) "was ${clipLength(c.endMs - c.startMs)}" else "long", style = Type.small.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, softWrap = false,
+                                Text(if (changed) "was ${clipLength(c.endMs - c.startMs)}" else "long", style = Type.support.copy(color = T.text2), maxLines = 1, softWrap = false,
                                     modifier = Modifier.padding(start = 10.dp, bottom = 8.dp))
                             }
-                            Text("${clockAt(r, start)}  →  ${clockAt(r, end)}", style = Type.mono.copy(fontSize = 14.sp, color = T.text2))
+                            Text("${clockAt(r, start)}  →  ${clockAt(r, end)}", style = Type.mono.copy(color = T.text2))
                         }
                         IconPill {
                             EditorIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${clipLength(view.last - view.first)}", glyph = 22.dp) { zoom(2.0) }
@@ -394,7 +394,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                     }
                                     .semantics { selected = on; contentDescription = "$label, ${clockAt(r, at)}" }
                                     .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimaryContainer else T.text2),
+                                    Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimaryContainer else T.text2),
                                         modifier = Modifier.weight(1f))
                                     Text(clockAt(r, at), style = Type.mono.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimaryContainer else T.text))
                                 }
@@ -424,13 +424,13 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         val edgeFrom = if (which == "start") start else maxOf(start, end - Trim.EDGE_MS)
                         val edgeTo = if (which == "start") minOf(end, start + Trim.EDGE_MS) else end
                         val hearing = sounding && playback.fromMs == edgeFrom && playback.toMs == edgeTo
-                        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(CircleShape).background(T.secondaryContainer)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape).background(T.secondaryContainer)
                             .clickable(role = Role.Button) { if (hearing) ClipPlayer.stop() else { head = edgeFrom; playClip(r, c, "trim", edgeFrom, edgeTo) } }
                             .semantics { contentDescription = if (hearing) "Stop" else if (which == "start") "Hear the first 3 seconds" else "Hear the last 3 seconds" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                             Icon(if (hearing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.onSecondaryContainer, modifier = Modifier.size(20.dp))
                             Text(if (hearing) "  Stop" else if (which == "start") "  Hear the start" else "  Hear the end",
-                                style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
+                                style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
                         }
                     }
                 }
@@ -457,7 +457,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             onDismissRequest = { askDiscard = false },
             containerColor = T.surface,
             title = { Text("Discard your changes?", style = Type.cardTitle.copy(fontSize = 18.sp)) },
-            text = { Text("The clip stays as it was: ${clipLength(c.endMs - c.startMs)}, from ${clockAt(r, c.startMs)}.", style = Type.body.copy(fontSize = 16.sp, color = T.text2)) },
+            text = { Text("The clip stays as it was: ${clipLength(c.endMs - c.startMs)}, from ${clockAt(r, c.startMs)}.", style = Type.bodyLarge.copy(color = T.text2)) },
             confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Discard", color = Tints.rec.ink) } },
             dismissButton = { TextButton({ askDiscard = false }) { Text("Keep editing", color = T.accent) } },
         )
@@ -490,8 +490,8 @@ private fun SoundView(
     val grabX = with(density) { 22.dp.toPx() }; val grabY = pillH / 2 + with(density) { 8.dp.toPx() }
     val labelH = with(density) { 40.dp.toPx() }
     val measurer = rememberTextMeasurer()
-    val labelStyle = Type.small.copy(fontSize = 12.sp, fontFeatureSettings = "tnum", color = T.text2)
-    val halfStyle = Type.small.copy(fontSize = 11.sp, fontFeatureSettings = "tnum", color = T.text2.copy(alpha = 0.7f))
+    val labelStyle = Type.small.copy(fontFeatureSettings = "tnum", color = T.text2)
+    val halfStyle = Type.tiny.copy(fontFeatureSettings = "tnum", color = T.text2.copy(alpha = 0.7f))
     val bubbleStyle = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = T.ground)
     val gesture by rememberUpdatedState(onGesture)
     val zoomer by rememberUpdatedState(onZoom)
@@ -672,7 +672,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
     val changer by rememberUpdatedState(onChange)
     val viewNow by rememberUpdatedState(view)
     val measurer = rememberTextMeasurer()
-    val labelStyle = Type.small.copy(fontSize = 11.sp, fontFeatureSettings = "tnum", color = T.text2)
+    val labelStyle = Type.tiny.copy(fontFeatureSettings = "tnum", color = T.text2)
     val loudest = remember(envelope.size / 600) { Waveform.scale(envelope) }
     val density = LocalDensity.current
     val stripH = with(density) { 36.dp.toPx() }
@@ -782,7 +782,7 @@ private fun ToolPill(icon: ImageVector, text: String, description: String, enabl
             .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = ink, strokeWidth = 2.dp)
             else Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
-            Text(text, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
+            Text(text, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
         }
     }
 }
@@ -824,7 +824,7 @@ private fun NudgePill(text: String, description: String, modifier: Modifier, ena
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = Type.mono.copy(fontSize = 13.sp, fontWeight = if (main) FontWeight.Bold else FontWeight.Medium,
+        Text(text, style = Type.monoSmall.copy(fontWeight = if (main) FontWeight.Bold else FontWeight.Medium,
             color = if (!enabled) T.muted else if (main) T.onPrimary else T.text), maxLines = 1)
     }
 }

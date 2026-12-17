@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +62,9 @@ fun StageScreen(onExit: () -> Unit) {
     val clipStart by Director.clipStart.collectAsState()
     val recordings by ClipStore.recordings.collectAsState()
     val settings by Prefs.settings.collectAsState()
-    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
+    // the running times read their own ticker (StageTime, StageLength), so the whole screen isn't redrawn 4 times a second
+    val saved by Director.savedMessage.collectAsState()
+    val note by Director.noteFor.collectAsState()
     val lost = link == LinkState.LOST
     val clips = recordings.firstOrNull { it.file == Director.sessionId }?.clips?.size ?: 0
 
@@ -90,7 +93,7 @@ fun StageScreen(onExit: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
                     else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
-                    style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted), maxLines = 1,
+                    style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted), maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
@@ -101,35 +104,38 @@ fun StageScreen(onExit: () -> Unit) {
             }
         }
         // landscape: the time and meter on the left, the Clip button filling the right
-        val wide = androidx.compose.ui.platform.LocalConfiguration.current.let { it.screenWidthDp > it.screenHeightDp }
+        val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let { it.width > it.height }
         val running = clipStart != null
         val enabled = !lost && Director.sessionId != null
-        val length = clipLength(Director.runningClipMs())
         val info: @Composable (Modifier) -> Unit = { m -> Column(m, verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically)) {
-            Text(Director.tc(if (status.recActive && !lost) Director.nowFileTimeMs() else status.fileTimeMs),
-                style = Type.timecode.copy(fontSize = 72.sp, fontWeight = FontWeight.Normal, letterSpacing = (-2).sp, color = Stage.time),
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            StageTime(status.recActive && !lost, status.fileTimeMs)
             ObsMeter(levels, listening && !lost, barHeight = 6.dp, showScale = false, dim = true)
-            Text(if (clips == 1) "1 clip so far" else "$clips clips so far", style = Type.body.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            // what just happened, big enough to read from beside the stage; a note waits for Recordings
+            Text(when {
+                note != null && saved != null -> "$saved · note it later in Recordings"
+                saved != null -> saved!!
+                else -> if (clips == 1) "1 clip so far" else "$clips clips so far"
+            }, style = Type.body.copy(fontSize = 20.sp, color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
+                .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
         } }
         val clipButton: @Composable (Modifier) -> Unit = { m -> Column(
             m.clip(RoundedCornerShape(40.dp))
                 .background(if (running) Stage.clip else Stage.surface)
                 .border(2.dp, if (running) Stage.clip else Stage.clip.copy(alpha = if (enabled) 1f else 0.4f), RoundedCornerShape(40.dp))
                 .clickable(enabled = enabled, role = Role.Button) { if (running) Director.endClip() else Director.startClip() }
-                .semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
+                .semantics { contentDescription = if (running) "End clip" else "Start clip, ${Director.nextClipName()}" },
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
         ) {
             if (running) {
-                Text(length, style = Type.timecode.copy(fontSize = 64.sp, fontWeight = FontWeight.Medium, letterSpacing = (-2).sp, color = Stage.clipInk))
-                Text("End clip", style = Type.body.copy(fontSize = 18.sp, color = Stage.clipLabel))
+                StageLength()
+                Text("End clip", style = Type.lead.copy(color = Stage.clipLabel), maxLines = 1)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.ContentCut, null, tint = if (enabled) Stage.text else Stage.muted, modifier = Modifier.size(28.dp))
-                    Text("Clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted))
+                    Text(if (enabled) Director.nextClipName() else "Clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted), maxLines = 1)
                 }
-                Text(if (enabled) Director.nextClipName() else "Waiting for sound from OBS",
-                    style = Type.body.copy(fontSize = 16.sp, color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
+                Text(if (enabled) "Start a clip" else "Waiting for sound from OBS",
+                    style = Type.bodyLarge.copy(color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }
         } }
         if (wide) {
@@ -139,8 +145,28 @@ fun StageScreen(onExit: () -> Unit) {
             }
         } else {
             info(Modifier.weight(1f).fillMaxWidth())
-            clipButton(Modifier.fillMaxWidth().height(180.dp))
+            // at least 180 dp, and taller when large text needs it
+            clipButton(Modifier.fillMaxWidth().heightIn(min = 180.dp).padding(vertical = 0.dp))
         }
-        Text("The screen stays on and dim. Exit stage mode is at the top.", style = Type.small.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     }
+}
+
+/** The recording's time, big; it shrinks to fit on one line when the phone's text is set large. */
+@Composable
+private fun StageTime(running: Boolean, fileTimeMs: Long) {
+    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
+    androidx.compose.foundation.text.BasicText(Director.tc(if (running) Director.nowFileTimeMs() else fileTimeMs),
+        style = Type.timecode.copy(fontWeight = FontWeight.Normal, letterSpacing = (-2).sp, color = Stage.time, textAlign = TextAlign.Center),
+        maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 28.sp, maxFontSize = 72.sp),
+        modifier = Modifier.fillMaxWidth())
+}
+
+/** The running clip's length on the Clip button, sized to fit like the time above. */
+@Composable
+private fun StageLength() {
+    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
+    androidx.compose.foundation.text.BasicText(clipLength(Director.runningClipMs()),
+        style = Type.timecode.copy(fontWeight = FontWeight.Medium, letterSpacing = (-2).sp, color = Stage.clipInk, textAlign = TextAlign.Center),
+        maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 28.sp, maxFontSize = 64.sp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp))
 }

@@ -1996,12 +1996,25 @@ function render() {
 		const el = Array.from(root.querySelectorAll('button, input, select, textarea, [tabindex]')).find((x) => controlKey(x) === focusKey);
 		if (el && !el.disabled) el.focus({ preventScroll: true });
 	}
+	/* a dialog opens a moment later, and its own autofocus would win; openModal() puts this back */
+	render.focusKey = focusKey;
+	render.keepLabel = keep ? keep.label : null;
 	const newMain = $('.main'), newChat = $('#chat-list');
 	if (newMain && sameView) newMain.scrollTop = mainTop;
 	if (newChat) newChat.scrollTop = chatAtEnd || !sameView ? newChat.scrollHeight : chatTop;
 	for (const el of root.querySelectorAll('input[type=range]')) fillRange(el);
 	startFrames();
 	tick();
+}
+/** Open a dialog built by render(). The control that had focus before the rebuild gets it back, so
+ * pressing a key in the editor twice in a row works and a screen reader isn't read the dialog again. */
+function openModal(dlg) {
+	if (!dlg || !dlg.isConnected || dlg.open) return;
+	dlg.showModal();
+	let el = null;
+	if (render.focusKey) el = Array.from(dlg.querySelectorAll('button, input, select, textarea, [tabindex]')).find((x) => controlKey(x) === render.focusKey);
+	else if (render.keepLabel) el = Array.from(dlg.querySelectorAll('input, textarea')).find((x) => x.getAttribute('aria-label') === render.keepLabel);
+	if (el && !el.disabled) el.focus({ preventScroll: true });
 }
 /** A slider's track is filled up to its handle, as Material 3 draws it. */
 function fillRange(el) {
@@ -3323,7 +3336,7 @@ function playerSheet(key) {
 		h('div.player-pills', actions)));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }
 
@@ -3830,9 +3843,9 @@ function editorPage() {
 	}
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!t.ask) askOrLeave(); });
 	setTimeout(() => {
-		if (dlg.isConnected && !dlg.open) dlg.showModal();
+		openModal(dlg);
 		/* the question goes over the editor, so it opens after it */
-		if (ask && ask.isConnected && !ask.open) ask.showModal();
+		openModal(ask);
 		paint();
 	}, 0);
 	return dlg;
@@ -3956,7 +3969,7 @@ function recordingSheet() {
 		body));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }
 
@@ -4069,7 +4082,7 @@ function confirmAllDialog() {
 		h('div.row.end', h('button.btn.text', { type: 'button', onclick: close }, 'Cancel'),
 			h('button.btn.text.danger-text', { type: 'button', onclick: () => { view.confirmAll = false; dlg.close(); deleteAllClips(); render(); } }, 'Delete ' + clipsText(n)))));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
-	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }
 
@@ -4089,7 +4102,7 @@ function helpDialog() {
 		step('7', 'Keys', 'With a keyboard, Space starts and ends a clip (Settings can turn that off), and Enter sends on Desk.'),
 		h('button.btn.primary', { type: 'button', onclick: close }, 'Done')));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
-	setTimeout(() => { if (dlg.isConnected && !dlg.open) dlg.showModal(); }, 0);
+	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }
 

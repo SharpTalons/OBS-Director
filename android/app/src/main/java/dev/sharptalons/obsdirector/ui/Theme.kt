@@ -117,13 +117,13 @@ object Stage {
     val muted = Color(0xFF9A9CA2)
     val hint = Color(0xFF8E9096)
     val rec = Color(0xFFB23A4D)
-    val clip = Color(0xFF5A1E28)
-    val clipInk = Color(0xFFF0C9CF)
-    val clipLabel = Color(0xFFE3B5BD)
+    val clip = Color(0xFF163A63)
+    val clipInk = Color(0xFFD5E3FF)
+    val clipLabel = Color(0xFFB4CBEE)
     val surface = Color(0xFF0D0D0D)
     val track = Color(0xFF141414)
     val green = Color(0xFF2E7D3A)
-    /** Exit stage mode: a dim blue pill, easy to find in the dark and nothing like the red Clip button */
+    /** Exit stage mode: a dim blue pill, easy to find in the dark and apart from the brighter Clip button */
     val exit = Color(0xFF172A40)
     val exitInk = Color(0xFF8DBBF0)
     val yellow = Color(0xFF8C8A2E)

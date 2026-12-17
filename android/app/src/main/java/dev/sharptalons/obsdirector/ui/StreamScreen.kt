@@ -75,9 +75,15 @@ fun StreamScreen() {
                     Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
                         if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
                 ))
+                // ending the stream is rare and serious, but not the recording: a smaller outlined hold, not a red slab
+                if (status.streamActive && Director.canControl.collectAsState().value) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, neutral = true) { Director.streamStop() }
+                    }
+                }
                 Section {
                     Text("Dropped frames, last 30 minutes", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                    Text(if (health.isEmpty()) "Nothing counted yet. A bar appears each minute while OBS is streaming; amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
+                    Text(if (health.isEmpty()) "The first bar comes after a full minute of streaming. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
                         else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
                     val bars = health.takeLast(30)
                     Canvas(Modifier.fillMaxWidth().height(72.dp).semantics {
@@ -97,9 +103,6 @@ fun StreamScreen() {
                         }
                     }
                     Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
-                }
-                if (status.streamActive && Director.canControl.collectAsState().value) {
-                    HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
                 }
             }
             "Computer" -> {

@@ -164,6 +164,12 @@ private fun clipsText(n: Int) = when (n) { 0 -> "No clips"; 1 -> "1 clip"; else 
 /** A tag as shown: the built-in ones by their label, anything typed as typed. */
 internal fun tagLabel(t: String) = Tag.of(t)?.label ?: t
 
+/** Tags as one list whatever their capitals: "Sermon" and "sermon" are one tag, shown in the spelling met first. */
+internal fun distinctTags(tags: List<String>): List<String> = tags.distinctBy { tagLabel(it).lowercase() }
+
+/** Whether [tags] holds [t], whatever its capitals. */
+internal fun hasTag(tags: List<String>, t: String) = tags.any { tagLabel(it).equals(tagLabel(t), ignoreCase = true) }
+
 /** Whether [c] matches what was typed in the search box: its note, name or tags. */
 private fun clipMatches(c: Clip, query: String): Boolean {
     val q = query.trim().lowercase()
@@ -186,7 +192,11 @@ fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0) c.shortName() e
 
 private fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}" + if (c.recovered) " · saved after the app closed" else ""
 
-private fun mb(bytes: Long) = if (bytes >= 10 shl 20) "${bytes shr 20} MB" else "%.1f MB".format(bytes / 1048576.0)
+private fun mb(bytes: Long) = when {
+    bytes >= 1L shl 30 -> "%.1f GB".format(bytes / 1073741824.0)
+    bytes >= 10 shl 20 -> "${bytes shr 20} MB"
+    else -> "%.1f MB".format(bytes / 1048576.0)
+}
 
 /**
  * Recordings, in two tabs, kept apart because they are:
@@ -231,13 +241,16 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     val settings by Prefs.settings.collectAsState()
 
     // every clip, newest first, with the OBS recording it's in (if any)
-    val clips = all.flatMap { r ->
-        val inObs = r.obsFiles().flatMap { f -> r.forObsFile(f).clips.map { it.id to f } }.toMap()
-        r.clips.map { c -> Triple(r, c, inObs[c.id]) }
-    }.sortedByDescending { it.second.createdAt }
-    val tagsInUse = clips.flatMap { it.second.tags }.distinct().sortedBy { tagLabel(it).lowercase() }
+    // worked out once per change to the list, not on every frame the screen redraws
+    val clips = remember(all) {
+        all.flatMap { r ->
+            val inObs = r.obsFiles().flatMap { f -> r.forObsFile(f).clips.map { it.id to f } }.toMap()
+            r.clips.map { c -> Triple(r, c, inObs[c.id]) }
+        }.sortedByDescending { it.second.createdAt }
+    }
+    val tagsInUse = remember(clips) { distinctTags(clips.flatMap { it.second.tags }).sortedBy { tagLabel(it).lowercase() } }
     val filtering = query.isNotBlank() || tagFilter != null || favOnly || noteOnly
-    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || tagFilter in c.tags) && clipMatches(c, query) }
+    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || hasTag(c.tags, tagFilter!!)) && clipMatches(c, query) }
     val obs = Director.obsRecordings(all, status)
     // which recordings' sound is on this phone: looked up on disk off the main thread, when the list or a job changes,
     // never while drawing a row
@@ -263,7 +276,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(Triple("clips", "Clips", clips.size), Triple("obs", "OBS", obs.size)).forEach { (id, label, n) ->
                         val on = tab == id
-                        Row(Modifier.weight(1f).heightIn(min = 44.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
+                        Row(Modifier.weight(1f).heightIn(min = 48.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent)
                             .clickable(role = Role.Tab) { tab = id }.semantics { selected = on; contentDescription = "$label, $n" },
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                             Text(label, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2))
@@ -328,8 +341,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                         .toggleable(settings.syncDefault, role = Role.Switch) { on -> Prefs.update { it.copy(syncDefault = on) } }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Auto-save to this phone", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                            Text("Each recording's sound comes here when OBS stops", style = Type.small)
+                            Text("Save sound to this phone", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                            Text("Every recording, as soon as OBS stops it", style = Type.small)
                         }
                         Spacer(Modifier.width(10.dp))
                         DSwitch(settings.syncDefault, { on -> Prefs.update { it.copy(syncDefault = on) } })
@@ -416,7 +429,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         if (o == null) LaunchedEffect(file) { sheetObs = null }
         else {
             val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, o.file in savedHere, clips.count { it.third == o.file })
-            ObsSheet(o, v, all, playing = playingKey == "aac:${o.file}",
+            ObsSheet(o, v, all, here = o.file in savedHere, playing = playingKey == "aac:${o.file}",
                 onPlay = { playAac(o.file); sheetObs = null },
                 onSave = { dev.sharptalons.obsdirector.core.SyncManager.want(o.file, true); sheetObs = null },
                 onRemove = { sheetObs = null; remove(o.file) },
@@ -739,7 +752,7 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
                 Text("Note and tags", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
                 Text(c.shortName() + " · " + clipMeta(r, c), style = Type.support, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
+            NoteEditor(c.note, c.tags, distinctTags(all.flatMap { rec -> rec.clips.flatMap { it.tags } }), onSave = { t, tags ->
                 ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
                 Director.toast("Saved")
                 mode = "clip"
@@ -823,7 +836,7 @@ private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean =
 /** Everything about an OBS recording: play or save it, share it, its clip lists for the editor, and Remove from list. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing: Boolean, onPlay: () -> Unit, onSave: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
+private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Boolean, playing: Boolean, onPlay: () -> Unit, onSave: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var saving by remember { mutableStateOf("") }
     var lists by rememberSaveable { mutableStateOf(false) }
@@ -834,12 +847,15 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
         if (uri != null) runCatching { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) } }
             .onSuccess { Director.toast("Saved"); onDismiss() }.onFailure { Director.toast("Couldn't save the file") }
     }
-    val aac = Director.aacFile(o.file)
+    // whether its sound is on this phone comes from the list's one look at the disk; the size is read once, off the main thread
+    val size by androidx.compose.runtime.produceState(0L, o.file, here) {
+        value = if (!here) 0L else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Director.aacFile(o.file).length() }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // the recording: a cookie toned by where its sound is, its name, when, how long and its clips
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                val tone = when { o.live -> Tint(T.errorContainer, T.onErrorContainer); aac.exists() -> Tint(T.primaryContainer, T.onPrimaryContainer)
+                val tone = when { o.live -> Tint(T.errorContainer, T.onErrorContainer); here -> Tint(T.primaryContainer, T.onPrimaryContainer)
                     else -> Tint(T.secondaryContainer, T.onSecondaryContainer) }
                 Box(Modifier.size(72.dp).clip(CookieShape(10, 0.05f)).background(tone.bg), contentAlignment = Alignment.Center) {
                     Icon(if (o.live) Icons.Outlined.FiberManualRecord else Icons.Outlined.GraphicEq, null, tint = tone.ink, modifier = Modifier.size(32.dp))
@@ -855,9 +871,9 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 else -> Tint(T.surfaceHigh, T.text) }
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tone.bg).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(when { o.live -> Icons.Outlined.FiberManualRecord; aac.exists() -> Icons.Outlined.Check; v.action == ObsAction.STOP -> Icons.Outlined.FileDownload
+                Icon(when { o.live -> Icons.Outlined.FiberManualRecord; here -> Icons.Outlined.Check; v.action == ObsAction.STOP -> Icons.Outlined.FileDownload
                     v.action == ObsAction.RETRY -> Icons.Outlined.Sync; else -> Icons.Outlined.Info }, null, tint = tone.ink, modifier = Modifier.size(20.dp))
-                Text(v.line + if (aac.exists()) " · " + mb(aac.length()) else "", style = Type.row.copy(color = tone.ink),
+                Text(v.line + if (here && size > 0) " · " + mb(size) else "", style = Type.row.copy(color = tone.ink),
                     modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
             }
             // the one main action
@@ -869,7 +885,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
             }
             // the rest: a connected button group
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
-                if (aac.exists()) add(Triple("Share sound", Icons.Outlined.Share) { shareAac(context, o.file); onDismiss() })
+                if (here) add(Triple("Share sound", Icons.Outlined.Share) { shareAac(context, o.file); onDismiss() })
                 if (view.clips.isNotEmpty()) add(Triple(if (lists) "Hide clip lists" else "Clip lists", Icons.AutoMirrored.Outlined.List) { lists = !lists })
             }
             if (keys.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -913,7 +929,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, playing:
                 }
             }
             if (!o.live) DangerLink("Remove from list", onRemove)
-            Text(if (aac.exists()) "Removing deletes its sound from this phone. The recording itself stays on the PC."
+            Text(if (here) "Removing deletes its sound from this phone. The recording itself stays on the PC."
                 else "The recording itself stays on the PC.", style = Type.small, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -934,10 +950,10 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
     var tags by remember { mutableStateOf(initialTags) }
     var fresh by remember { mutableStateOf("") }
     // the built-in tags, then any typed before, then this clip's own
-    val choices = (Tag.entries.map { it.id } + usedTags + initialTags + tags).distinct()
+    val choices = distinctTags(Tag.entries.map { it.id } + tags + initialTags + usedTags)
     fun addFresh() {
         val t = fresh.trim().take(24)
-        if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags = tags + (Tag.entries.firstOrNull { it.label.equals(t, ignoreCase = true) }?.id ?: t)
+        if (t.isNotEmpty() && !hasTag(tags, t)) tags = tags + (choices.firstOrNull { tagLabel(it).equals(t, ignoreCase = true) } ?: t)  // the spelling already in use
         fresh = ""
     }
     // the note: a pill field with the mic inside it
@@ -947,7 +963,7 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
     if (voice.isNotEmpty()) Text(voice, style = Type.small, modifier = Modifier.padding(start = 8.dp))
     Text("Tags", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        choices.forEach { t -> TagPill(tagLabel(t), t in tags) { tags = if (t in tags) tags - t else tags + t } }
+        choices.forEach { t -> val on = hasTag(tags, t); TagPill(tagLabel(t), on) { tags = if (on) tags.filterNot { tagLabel(it).equals(tagLabel(t), ignoreCase = true) } else tags + t } }
     }
     // a tag of its own, added with the tonal Add inside the pill (or the keyboard's Done)
     PillField(fresh, { fresh = it.take(24) }, "New tag, such as Sermon",
@@ -967,7 +983,7 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
                 .clickable(role = Role.Button) {
                     // a tag typed but not added yet is kept too
                     val t = fresh.trim().take(24)
-                    onSave(text, if (t.isNotEmpty() && tags.none { it.equals(t, ignoreCase = true) }) tags + t else tags)
+                    onSave(text, if (t.isNotEmpty() && !hasTag(tags, t)) tags + t else tags)
                 }.wrapContentHeight())
     }
 }

@@ -128,13 +128,16 @@ fun StageScreen(onExit: () -> Unit) {
         ) {
             if (running) {
                 StageLength()
-                Text("End clip", style = Type.lead.copy(color = Stage.clipLabel), maxLines = 1)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Outlined.ContentCut, null, tint = Stage.clipLabel, modifier = Modifier.size(22.dp))
+                    Text("End clip", style = Type.lead.copy(color = Stage.clipLabel), maxLines = 1)
+                }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.ContentCut, null, tint = if (enabled) Stage.text else Stage.muted, modifier = Modifier.size(28.dp))
                     Text(if (enabled) Director.nextClipName() else "Clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted), maxLines = 1)
                 }
-                Text(if (enabled) "Start a clip" else "Waiting for sound from OBS",
+                Text(if (enabled) "Start a clip" else if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"}" else "Waiting for OBS",
                     style = Type.bodyLarge.copy(color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }
         } }

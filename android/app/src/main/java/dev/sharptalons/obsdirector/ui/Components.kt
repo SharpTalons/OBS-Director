@@ -174,7 +174,7 @@ fun OutlineButton(text: String, icon: ImageVector? = null, modifier: Modifier = 
 
 /** Press and hold for [holdMs]; a red fill shows the progress. Releasing early cancels. */
 @Composable
-fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier = Modifier, enabled: Boolean = true, onDone: () -> Unit) {
+fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier = Modifier, enabled: Boolean = true, neutral: Boolean = false, onDone: () -> Unit) {
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     Box(
@@ -182,7 +182,7 @@ fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier
             .heightIn(min = 48.dp)
             .clip(CircleShape)
             .border(1.dp, T.control, CircleShape)
-            .drawBehind { drawRect(T.negative, size = size.copy(width = size.width * progress.value)) }
+            .drawBehind { drawRect(if (neutral) T.control else T.negative, size = size.copy(width = size.width * progress.value)) }
             .pointerInput(enabled, holdMs) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
@@ -207,7 +207,7 @@ fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val c = if (!enabled) T.muted else if (progress.value > 0.05f) Color.White else T.text
+            val c = if (!enabled) T.muted else if (progress.value > 0.05f && !neutral) Color.White else T.text
             if (icon != null) { Icon(icon, null, tint = c, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }
             Text(text, style = Type.body.copy(color = c, fontWeight = FontWeight.Medium))
         }

@@ -169,7 +169,6 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // the phone's own room, apart from the PC's disk above: clips and saved sound live here
         PhoneSpaceRow()
 
-        VolumeSection(lost)
         // the stream chip opens it too, but this says so
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onOpenStream).padding(horizontal = 4.dp),
@@ -191,8 +190,8 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
  */
 @Composable
 private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, lost: Boolean, holdMs: Int) {
-    // the running time is read here, so only this card redraws as it counts
-    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
+    // the running time is read here, so only this card redraws as it counts; stopped, nothing counts, so nothing ticks
+    if (status.recActive && !lost) rememberTicker()
     val fileTime = if (status.recActive && !lost) Director.nowFileTimeMs() else status.fileTimeMs
     val seen by Director.statusSeen.collectAsState()
     val stoppingAt by Director.stopping.collectAsState()
@@ -238,23 +237,23 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     color = ink ?: if (seen && status.recActive && !lost) T.text else T.muted), modifier = Modifier.padding(top = 4.dp))
                 val receipt = lastStop
                 when {
-                    !seen -> Text("Waiting for OBS to say whether it is recording", style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    !seen -> Text("Waiting for OBS to say whether it is recording", style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     lost -> {
                         @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(1000)
                         val gone = (android.os.SystemClock.elapsedRealtime() - lostAt).coerceAtLeast(0) / 1000
                         Text((if (status.recActive) "Last seen recording" else "Last seen stopped") + " · no connection to $pcName for " + (if (gone < 60) "$gone s" else "${gone / 60} min"),
-                            style = Type.small.copy(color = T.warning), modifier = Modifier.padding(top = 2.dp))
+                            style = Type.small.copy(color = T.warning), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     }
-                    stopping -> Text("Asking OBS to stop and save ${status.file.ifBlank { "the recording" }.let { fileBase(it) }}…", style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    stopping -> Text("Asking OBS to stop and save ${status.file.ifBlank { "the recording" }.let { fileBase(it) }}…", style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     status.recActive -> {
                         // the file's short name, and the clock time it began: the same clock the clips are named by
-                        Text(fileBase(status.file) + " · started " + clockText(System.currentTimeMillis() - fileTime), style = Type.small.copy(color = ink ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                        Text("Started " + clockText(System.currentTimeMillis() - fileTime) + " · " + fileBase(status.file), style = Type.small.copy(color = ink ?: T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                         // the hold rule on its own line, so a long file name can't hide it
-                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(color = ink ?: T.muted))
+                        Text(if (canControl) "Hold Stop for $holdWords to end it" else "Another device controls the recording", style = Type.small.copy(color = ink ?: T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     receipt != null && receipt.lengthMs > 0 -> Text("Stopped at ${Director.tc(receipt.lengthMs)}" + (if (receipt.file.isNotBlank()) " · saved as ${fileBase(receipt.file)}" else " · saved on the PC"),
                         style = Type.small.copy(color = Tints.ok.ink), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
-                    else -> Text("OBS recording · next: " + status.nextName.ifBlank { "–" }, style = Type.small, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    else -> Text("OBS recording · next: " + status.nextName.ifBlank { "–" }, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                 }
             }
             if (!canControl) {
@@ -269,7 +268,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 TapIconButton(Icons.Outlined.FiberManualRecord, "Start recording", T.negative, filled = true, enabled = !lost && seen) { Director.recordStart() }
             }
         }
-        // "Sync when it stops": this recording's AAC copy comes to the phone as soon as OBS stops
+        // "Save sound to this phone": this recording's AAC copy comes to the phone as soon as OBS stops
         if (seen && !lost && status.recActive && status.file.isNotBlank() && dev.sharptalons.obsdirector.core.SyncManager.supported != false) {
             val syncs by dev.sharptalons.obsdirector.core.SyncManager.syncs.collectAsState()
             val marked = (syncs[status.file]?.state ?: "none") != "none"
@@ -280,9 +279,9 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                 Icon(Icons.Outlined.Sync, null, tint = ink ?: if (marked) T.accent else T.muted, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Sync when it stops", style = Type.body.copy(color = ink ?: T.text))
-                    Text(if (marked) "Its sound comes to this phone as soon as OBS stops" else "Off for this recording",
-                        style = Type.small.copy(color = ink ?: T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Save sound to this phone", style = Type.body.copy(color = ink ?: T.text))
+                    Text(if (marked) "This recording, as soon as OBS stops it" else "Off for this recording · the sound stays on the PC",
+                        style = Type.small.copy(color = ink ?: T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 DSwitch(marked, { on -> dev.sharptalons.obsdirector.core.SyncManager.want(status.file, on) })
             }
@@ -317,32 +316,32 @@ private fun ListenRow(lost: Boolean) {
             }
             DSwitch(listening, { Director.setListening(it) }, modifier = Modifier.semantics { contentDescription = "Listen" })
         }
-        // the level shows only while listening: off, the line above says so instead of a silent-looking meter
-        if (active) ObsMeter(levels, true)
+        // the level and the volume show only while listening: off, the line above says so instead of a silent-looking meter,
+        // and a slider for sound you can't hear has nothing to set
+        if (active) {
+            ObsMeter(levels, true)
+            HorizontalDivider(color = T.rule, modifier = Modifier.padding(top = 4.dp))
+            VolumeControls()
+        }
     }
 }
 
-/** Volume and Wi-Fi, lower down: set once, read now and then. */
+/** Volume and Wi-Fi, inside the Listen row while it's on: the sound you hear and how well it arrives. */
 @Composable
-private fun VolumeSection(lost: Boolean) {
-    val listening by Director.listening.collectAsState()
+private fun VolumeControls() {
     val settings by Prefs.settings.collectAsState()
     val latency by Director.latencyMs.collectAsState()
     @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(1000)
     var vol by remember { mutableIntStateOf(settings.volumePct) }
-    val active = listening && !lost
 
-    Section {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LeadIcon(Icons.AutoMirrored.Outlined.VolumeUp)
-            Text("Volume here", style = Type.lead.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // The volume: 1–100% on a loudness scale. 50% is the mix as OBS sends it; above that the
         // app boosts it, up to 20 dB at 100%. The scale under the slider says how loud each part is.
         val boosting = vol > Loudness.AS_SENT
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Volume", style = Type.body.copy(color = T.muted), modifier = Modifier.weight(1f))
+                Icon(Icons.AutoMirrored.Outlined.VolumeUp, null, tint = T.text2, modifier = Modifier.size(20.dp))
+                Text("Volume here", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(start = 10.dp).weight(1f))
                 // the reset, on screen: a double tap on the slider still works, but nobody can see it
                 val atSent = vol == Loudness.AS_SENT
                 // at the mix as sent the scale already says so: the reset keeps its room but isn't drawn
@@ -397,22 +396,21 @@ private fun VolumeSection(lost: Boolean) {
         val context = androidx.compose.ui.platform.LocalContext.current
         val am = remember { context.getSystemService(android.media.AudioManager::class.java) }
         val phonePct = am?.let { it.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) * 100 / it.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1) } ?: 100
-        val phoneLow = active && phonePct < 70
-        // Always shown, so moving the slider doesn't push anything down.
-        Text(if (phoneLow) "The phone's own volume is at $phonePct%. Press volume up for more." else if (vol == Loudness.AS_SENT) "" else Loudness.describe(vol),
+        val phoneLow = phonePct < 70
+        // Shown only when it has something to say
+        if (phoneLow || vol != Loudness.AS_SENT) Text(if (phoneLow) "The phone's own volume is at $phonePct%. Press volume up for more." else if (vol == Loudness.AS_SENT) "" else Loudness.describe(vol),
             style = Type.small.copy(color = if (boosting || phoneLow) T.warning else T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
         run {
             val drops = Director.dropoutsLastMinute()
             val (text, tint) = when {
-                !active -> "Wi-Fi quality shows here while you listen" to Tints.neutral
-                drops == 0 && latency < 150 -> "Wi-Fi good · no dropouts" to Tints.ok
+                drops == 0 && latency < 150 -> "Wi-Fi good · about $latency ms behind" to Tints.ok
                 drops <= 3 -> "Wi-Fi weak · $drops dropout${if (drops == 1) "" else "s"} in the last minute" to Tints.amber
                 else -> "Wi-Fi poor · audio keeps breaking up. Move closer to the router." to Tints.rec
             }
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.Wifi, null, tint = tint.ink, modifier = Modifier.size(18.dp))
-                Text(text, style = Type.body.copy(color = tint.ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text, style = Type.body.copy(color = tint.ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -444,12 +442,12 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         undoable -> "Clip cancelled" to ("Undo" to { Director.undoCancelClip() })
         note != null -> (saved ?: "Clip saved") to ("Add note" to { noteOpen = true })
         saved != null -> saved!! to null
-        lost -> "Reconnecting…" to null
-        sessionId == null -> "Waiting for sound from OBS" to null
+        lost -> "No connection to ${Director.pc.value?.name ?: "the PC"}" to null
+        sessionId == null -> "Waiting for OBS" to null
         else -> "Clip starts $nextName at your tap. Trim it later to take in more." to null
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(lineText, style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        Text(lineText, style = Type.body.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         action?.let { (label, onClick) ->
             Text(label, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
@@ -518,17 +516,18 @@ private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharp
 
 /**
  * Material You's extended floating action button for clips, over Monitor above the tabs: "Clip"
- * to start one; while one runs it turns red and shows its length, and a tap ends it.
+ * to start one; while one runs it turns bright blue and shows its length, and a tap ends it.
+ * Red is kept for the recording alone.
  */
 @Composable
 fun ClipFab(modifier: Modifier = Modifier) {
     val clipStart by Director.clipStart.collectAsState()
     val link by Director.link.collectAsState()
-    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker()
     val running = clipStart != null
+    if (running) rememberTicker()
     val enabled = link != LinkState.LOST && Director.sessionId != null
-    val bg = when { running -> T.errorContainer; enabled -> T.primaryContainer; else -> T.raised }
-    val ink = when { running -> T.onErrorContainer; enabled -> T.onPrimaryContainer; else -> T.muted }
+    val bg = when { running -> T.primary; enabled -> T.primaryContainer; else -> T.raised }
+    val ink = when { running -> T.onPrimary; enabled -> T.onPrimaryContainer; else -> T.muted }
     val length = clipLength(Director.runningClipMs())
     androidx.compose.material3.Surface(
         onClick = { if (running) Director.endClip() else Director.startClip() }, enabled = enabled || running,
@@ -537,7 +536,7 @@ fun ClipFab(modifier: Modifier = Modifier) {
         interactionSource = rememberTapSource(),
     ) {
         Row(Modifier.padding(start = 20.dp, end = 24.dp, top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(if (running) Icons.Outlined.Stop else Icons.Outlined.ContentCut, null, modifier = Modifier.size(26.dp))
+            Icon(Icons.Outlined.ContentCut, null, modifier = Modifier.size(26.dp))
             Text(if (running) "End  $length" else "Clip", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
         }
     }

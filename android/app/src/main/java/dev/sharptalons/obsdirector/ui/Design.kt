@@ -143,7 +143,7 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
                         LinkState.LOST -> "${pc?.name ?: "OBS PC"} · reconnecting"
                         LinkState.DISCONNECTED -> "Not connected"
                     },
-                    style = Type.small, maxLines = 1,
+                    style = Type.small, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }
         }

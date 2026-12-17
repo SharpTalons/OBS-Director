@@ -154,8 +154,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
         Group("Clips and playback", listOf(
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
             // three clear steps, not a slider whose 80% looks empty
-            Row.Choice(Icons.Outlined.VolumeDown, "While a clip plays, the mix", duckLabel(s.duckPct), listOf("Drops 80%", "Drops 90%", "Goes silent")) { x, v ->
-                x.copy(duckPct = when (v) { "Goes silent" -> 100; "Drops 90%" -> 90; else -> 80 })
+            Row.Choice(Icons.Outlined.VolumeDown, "When you play a clip, lower the mix", duckLabel(s.duckPct), listOf("By 80%", "By 90%", "All the way")) { x, v ->
+                x.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 })
             },
             // once a recording is synced, which clips take its clean sound (D3)
             Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
@@ -178,7 +178,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
         )),
         Group("Recording and stream", listOf(
-            Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", if (s.holdMs == 500) "0.5 s" else "${s.holdMs / 1000} s", listOf("0.5 s", "1 s", "2 s")) { x, v ->
+            // stopping the service recording can't be undone: never shorter than a second
+            Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", "${s.holdMs.coerceAtLeast(1000) / 1000} s", listOf("1 s", "2 s")) { x, v ->
                 x.copy(holdMs = (secs(v) * 1000).toInt())
             },
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
@@ -377,9 +378,9 @@ private fun HelpDialog(onDone: () -> Unit) {
 /** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 /** The dip while a clip plays, as Settings names it: 80%, 90% or silent (a value saved between them goes to the nearest). */
 private fun duckLabel(pct: Int): String = when {
-    pct >= 95 -> "Goes silent"
-    pct >= 85 -> "Drops 90%"
-    else -> "Drops 80%"
+    pct >= 95 -> "All the way"
+    pct >= 85 -> "By 90%"
+    else -> "By 80%"
 }
 
 /**

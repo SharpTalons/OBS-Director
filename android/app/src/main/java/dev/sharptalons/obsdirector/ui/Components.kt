@@ -183,6 +183,13 @@ fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier
             .clip(CircleShape)
             .border(1.dp, T.control, CircleShape)
             .drawBehind { drawRect(if (neutral) T.control else T.negative, size = size.copy(width = size.width * progress.value)) }
+            // TalkBack, Switch Access and a keyboard can't hold: for them it's a button whose double tap acts,
+            // as HoldIconButton does; the hold is there to stop a stray thumb, not an announced choice
+            .semantics {
+                contentDescription = text
+                role = Role.Button
+                if (enabled) onClick(text) { onDone(); true }
+            }
             .pointerInput(enabled, holdMs) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {

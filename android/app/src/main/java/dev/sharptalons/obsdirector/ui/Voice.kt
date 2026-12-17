@@ -34,6 +34,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 
 /**
  * Hold to speak a note; release and the phone's speech recognizer turns it into text.
@@ -85,6 +90,12 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit, label: Str
             .clip(CircleShape)
             .background(if (active) T.negative else Color.Transparent)
             .border(1.dp, if (active) T.negative else if (outlined) T.control else Color.Transparent, CircleShape)
+            // TalkBack can't hold: for it the mic is a button that starts listening, and a second tap stops it
+            .semantics {
+                role = Role.Button
+                stateDescription = if (active) "Listening" else ""
+                onClick(if (active) "Stop listening" else "Speak a note") { if (active) recognizer?.stopListening() else listen(); true }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown()

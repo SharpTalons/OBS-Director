@@ -785,14 +785,16 @@ html.glass {
 	--glass-faint: rgba(255, 255, 255, .07); --glass-fill: rgba(255, 255, 255, .14); --glass-raised: rgba(255, 255, 255, .17);
 	--glass-line: rgba(255, 255, 255, .22); --glass-strong: rgba(255, 255, 255, .45); --glass-ink-soft: rgba(255, 255, 255, .88);
 	--glass-ink: #fff; --glass-ground: #0a0e1c;
+	/* the recording's red, a panel that must stay readable over anything, and the one blue light behind the glass */
+	--glass-red: rgba(255, 69, 58, .3); --glass-red-line: rgba(255, 69, 58, .5); --glass-alarm: rgba(215, 0, 21, .72);
+	--glass-panel: rgba(30, 34, 52, .72); --glass-panel-solid: rgba(24, 28, 44, .9);
+	--glass-glow: radial-gradient(circle at 10% 0%, rgba(62, 111, 242, .26), transparent 45%),
+		radial-gradient(circle at 90% 100%, rgba(62, 111, 242, .16), transparent 45%);
 	--font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
 	--glass-edge: inset 0 1px 0 rgba(255, 255, 255, .32), 0 10px 30px rgba(0, 0, 0, .28);
 	/* one cool, dark light behind the glass, standing still while the page scrolls: no warm colour
 	 * under a card, so nothing calm reads as an alert and the text sits on an even ground */
-	background:
-		radial-gradient(circle at 10% 0%, rgba(62, 111, 242, .26), transparent 45%),
-		radial-gradient(circle at 90% 100%, rgba(62, 111, 242, .16), transparent 45%),
-		var(--glass-ground);
+	background: var(--glass-glow), var(--glass-ground);
 	background-attachment: fixed;
 }
 html.glass body { background: transparent; letter-spacing: -.01em; }
@@ -827,9 +829,9 @@ html.glass .group-label { color: var(--muted); font-size: 0.9375rem; font-weight
 /* the recording: red glass while OBS records */
 /* the recording reads as red, not mauve, whatever colour sits behind it */
 html.glass .section.obs-row.recording { border-color: rgba(255, 105, 97, .6); }
-html.glass .obs-row.recording .obs-btn.hold.big { background: rgba(255, 69, 58, .3); color: var(--glass-ink); }
-html.glass .section.obs-row.alarm { background-color: rgba(215, 0, 21, .72); border-color: rgba(255, 138, 156, .45); }
-html.glass .pill.rec { background: rgba(255, 69, 58, .30); color: var(--glass-ink); }
+html.glass .obs-row.recording .obs-btn.hold.big { background: var(--glass-red); color: var(--glass-ink); }
+html.glass .section.obs-row.alarm { background-color: var(--glass-alarm); border-color: rgba(255, 138, 156, .45); }
+html.glass .pill.rec { background: var(--glass-red); color: var(--glass-ink); }
 
 /* the navigation floats as a capsule */
 html.glass .nav { border-radius: 32px; }
@@ -845,7 +847,7 @@ html.glass .nav button[aria-current="page"] { background: var(--glass-raised); c
 /* buttons: blue and white pills; round glass buttons */
 html.glass .btn.primary { background: var(--blue); color: var(--glass-ink); }
 html.glass .btn.outline { border-color: rgba(255, 255, 255, .3); color: var(--glass-ink); }
-html.glass .btn.danger { border-color: rgba(255, 69, 58, .5); }
+html.glass .btn.danger { border-color: var(--glass-red-line); }
 html.glass .round, html.glass .editor-icon { color: var(--glass-ink); }
 html.glass .clip-play { background: var(--glass-raised); color: var(--glass-ink); border: 1px solid var(--glass-line); }
 html.glass .clip-play.ring { background: conic-gradient(var(--glass-ink) 0 var(--pct), var(--glass-raised) var(--pct) 100%); }
@@ -899,19 +901,17 @@ html.glass .player-round, html.glass .transport-icon, html.glass .editor-tool, h
 /* no blur where there is nothing moving behind to blur: the editor sits on a still wash, and each
  * chat bubble would be one more blurred layer while the list scrolls */
 html.glass dialog.editor *, html.glass .bubble.in { -webkit-backdrop-filter: none; backdrop-filter: none; }
-html.glass dialog::backdrop { background: rgba(5, 8, 18, .45); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-html.glass dialog.sheet { background-color: rgba(30, 34, 52, .55); }
+html.glass dialog::backdrop { background: rgba(5, 8, 18, .7); -webkit-backdrop-filter: blur(10px) saturate(60%); backdrop-filter: blur(10px) saturate(60%); }
+html.glass dialog.sheet, html.glass dialog.help { background-color: var(--glass-panel-solid); }
 html.glass dialog.editor { background: transparent; }
-html.glass dialog.editor::backdrop { background:
-	radial-gradient(circle at 10% 0%, rgba(62, 111, 242, .3), transparent 45%),
-	radial-gradient(circle at 90% 100%, rgba(62, 111, 242, .18), transparent 45%), #0a0e1c; -webkit-backdrop-filter: none; backdrop-filter: none; }
+html.glass dialog.editor::backdrop { background: var(--glass-glow), var(--glass-ground); -webkit-backdrop-filter: none; backdrop-filter: none; }
 html.glass .end-switch { background: rgba(0, 0, 0, .22); }
 html.glass .end-tab.on { background: var(--glass-ink); color: var(--glass-ground); }
 html.glass .end-tab.on .end-label { color: var(--glass-ground); }
 html.glass .nudge { background: var(--glass-fill); }
 html.glass .nudge.main { background: var(--glass-ink); color: var(--glass-ground); }
-html.glass .toast { background-color: rgba(30, 34, 52, .72); color: var(--glass-ink); border-radius: 18px; }
-html.glass .undo-snack { background-color: rgba(30, 34, 52, .72); color: var(--glass-ink); border-radius: 18px; }
+html.glass .toast { background-color: var(--glass-panel); color: var(--glass-ink); border-radius: 18px; }
+html.glass .undo-snack { background-color: var(--glass-panel); color: var(--glass-ink); border-radius: 18px; }
 html.glass .undo-snack button { color: var(--blue-ink); }
 html.glass .format-badge, html.glass .tab-count { background: var(--glass-raised); color: var(--glass-ink); }
 html.glass .video.off { background: rgba(0, 0, 0, .25); }
@@ -947,7 +947,7 @@ html.glass .video.off { background: rgba(0, 0, 0, .25); }
 .select-bar button:disabled { color: var(--outline); }
 .select-bar > .grow { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @media (max-width: 420px) { .select-bar button { padding: 0 8px; gap: 4px; } }
-html.glass .select-bar { background: rgba(30, 34, 52, .82); color: var(--glass-ink); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid var(--glass-raised); }
+html.glass .select-bar { background: var(--glass-panel-solid); color: var(--glass-ink); -webkit-backdrop-filter: blur(22px) saturate(180%); backdrop-filter: blur(22px) saturate(180%); border: 1px solid var(--glass-raised); }
 html.glass .select-bar button { color: var(--blue-ink); }
 html.glass .select-bar button.danger-text { color: var(--rec-ink); }
 html.glass .select-bar button:disabled { color: var(--muted); }
@@ -1052,6 +1052,50 @@ html.glass .help-answer { background: var(--glass-faint); }
 @media (min-width: 761px) {
 	.page { max-width: 720px; }
 }
+/* Monitor: one column on a phone; from 1100 px the recording and Clip on the left, Listen and the rest on the right */
+.mon-grid, .mon-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+@media (min-width: 1100px) {
+	.page.monitor-page { max-width: 1100px; }
+	.mon-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+}
 /* Liquid Glass editor: a key that can't be used is faint and neutral, and a Save with nothing to save is only an outline */
 html.glass .editor-tool:disabled, html.glass .editor-tools .zoom-pill .editor-icon:disabled { background: var(--glass-faint); color: rgba(255, 255, 255, .4); border-color: rgba(255, 255, 255, .1); opacity: 1; }
 html.glass .editor-save:disabled { background: transparent; color: var(--glass-strong); border: 1px solid var(--glass-line); }
+/* the live stream: a small calm dot beside its label; red stays with the recording */
+.live-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok-ink); margin-right: 6px; vertical-align: 1px; }
+.live-dot[hidden] { display: none; }
+/* Stage: no meter while not listening, a quiet line instead; Cancel a running clip under the big key */
+.stage .stage-meter-off { font-size: 1rem; color: var(--stage-hint); text-align: center; min-height: 24px; }
+.stage .stage-cancel { min-height: 48px; padding: 0 22px; border-radius: 24px; border: 1px solid var(--stage-muted); background: transparent; color: var(--stage-label); font-size: 1rem; font-weight: 500; }
+/* Help: the title in the type scale, and two labelled groups */
+.help-title { font-size: 1.125rem; font-weight: 700; }
+.help-group { margin: 8px 4px 0; font-size: 0.875rem; font-weight: 500; color: var(--muted); }
+.head .help-btn { width: 44px; height: 44px; margin-right: 4px; }
+/* bulk tag: a new tag in a row of its own, under the choices */
+.new-tag-row { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.new-tag-row input { flex: 1 1 auto; min-width: 0; }
+/* a chosen tag in Material: a check mark and a firmer step than a shade of grey */
+.pill-filter.on { font-weight: 600; border-color: var(--blue-ink); }
+html.glass .pill-filter.on { border-color: transparent; }
+/* offline, the live session's dot is amber like Monitor's "last seen recording" */
+.day-live.stale { background: var(--amber-ink); }
+/* the selection count: the number always, the word where there's room */
+.select-bar .sel-count b { font-weight: 700; }
+@media (max-width: 420px) { .select-bar .sel-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } }
+/* the OBS sheet: one export row, the other formats folded under it */
+.other-formats > summary { min-height: 48px; display: flex; align-items: center; padding: 0 4px; color: var(--blue-ink); font-weight: 500; cursor: pointer; list-style: none; }
+.other-formats > summary::-webkit-details-marker { display: none; }
+.other-formats[open] > summary { color: var(--text-2); }
+/* the note prompt's Save is a real button, 44 px tall, with Skip beside it */
+.status-line .note-btn { min-height: 44px; padding: 0 16px; }
+.status-line.note-timing .line-action { min-height: 44px; }
+/* Stream and PC's back: the arrow and the page it goes back to */
+.back-label { display: inline-flex; align-items: center; gap: 4px; min-height: 48px; padding: 0 14px 0 8px; border: 0; border-radius: 24px; background: transparent; color: var(--text); font: inherit; font-weight: 500; }
+.back-label:hover { background: var(--surface-2); }
+/* the editor's Save with nothing to save: the same quiet surface as the other keys that can't be used, not a faded blue */
+.editor-save:disabled { background: var(--surface-2); color: var(--muted); border-color: transparent; opacity: 1; }
+/* OBS rows: the leading slot is status only; Save sound sits as a labelled chip beside the clips chip */
+.clip-play.on-pc { display: inline-flex; align-items: center; justify-content: center; background: var(--surface-2); color: var(--text-2); }
+.obs-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.save-chip span { gap: 6px; background: var(--secondary-tint); color: var(--on-secondary-tint); }
+.save-chip:disabled span { background: var(--control); color: var(--muted); }

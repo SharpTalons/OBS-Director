@@ -142,12 +142,13 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, settings.holdMs)
 
-        // ---------------- Listen: the switch and the level, in sight while you clip ----------------
-        ListenRow(lost)
-
         // ---------------- Clipping: the job during a service, right under the recording ----------------
-        // The Clip button floats at the bottom right; what it just did, and the latest clips, sit up here.
+        // The Clip button floats at the bottom right; what it just did, and the latest clips, sit up here,
+        // above Listen, so turning Listen on (meter, volume, Wi-Fi) never pushes them down.
         Section { Clipping(lost, onOpenRecording) }
+
+        // ---------------- Listen: the switch, the level and the volume ----------------
+        ListenRow(lost)
 
         // ---------------- Status strip: the stream, dropped frames and disk, always the same three ----------------
         // One tonal strip right under the recording, so the stream's health shows without scrolling.
@@ -157,7 +158,8 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
             val quiet = T.muted
             val h = Director.diskHoursLeft(status)
             StatCell("Stream", if (status.streamActive) clipLength(status.streamDurationMs) else "Off air",
-                ink = if (lost) quiet else if (status.streamActive) Tints.rec.ink else T.text, dot = status.streamActive && !lost,
+                // plain, with a calm dot: red belongs to the recording above it, so the two timers can't be mixed up
+                ink = if (lost) quiet else T.text, dot = status.streamActive && !lost,
                 modifier = Modifier.weight(1.3f), onClick = onOpenStream)
             StatCell("Dropped", if (status.streamActive) "${status.dropped}" else "–",
                 // amber only once the last minute crosses the alert level chosen in Settings, not for any frame ever dropped
@@ -349,7 +351,7 @@ private fun VolumeControls() {
                     modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = !atSent, role = Role.Button) { vol = Loudness.AS_SENT; Director.setVolume(vol); dev.sharptalons.obsdirector.core.Feedback.detent() }
                         .padding(horizontal = 10.dp).wrapContentHeight())
-                Text("$vol%", style = Type.mono.copy(color = if (boosting) T.warning else T.text))
+                Text(Loudness.label(vol), style = Type.mono.copy(color = if (boosting) T.warning else T.text))
             }
             Slider(
                 vol.toFloat(), {
@@ -377,7 +379,7 @@ private fun VolumeControls() {
                         }
                     }
                     .semantics {
-                        stateDescription = "$vol percent. " + Loudness.describe(vol)
+                        stateDescription = Loudness.describe(vol)
                         customActions = listOf(CustomAccessibilityAction("As set in OBS") { vol = Loudness.AS_SENT; Director.setVolume(vol); true })
                     },
                 valueRange = 1f..100f, onValueChangeFinished = { Director.setVolume(vol) },
@@ -583,12 +585,12 @@ private fun NoteSheet(key: String, onClose: () -> Unit) {
         Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Note for this clip", style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(text, { text = it.take(140) }, Modifier.weight(1f), placeholder = { Text("What was it? Or hold the mic") },
+                OutlinedTextField(text, { text = it.take(140) }, Modifier.weight(1f), placeholder = { Text("What was it? Or use the mic") },
                     singleLine = true, colors = fieldColors(), textStyle = Type.body)
                 Spacer(Modifier.width(8.dp))
                 VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voiceStatus = it })
             }
-            Text(voiceStatus.ifEmpty { " " }, style = Type.small, maxLines = 1)
+            Text(voiceStatus.ifEmpty { " " }, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlineButton("Skip", modifier = Modifier.weight(1f)) { Director.skipNote(); onClose() }
                 PrimaryButton("Save note", modifier = Modifier.weight(1f)) { Director.saveNote(text, emptyList()); onClose() }
@@ -637,7 +639,7 @@ private fun StatCell(label: String, value: String, ink: androidx.compose.ui.grap
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(label, style = Type.small.copy(color = T.text2), maxLines = 1)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (dot) { Box(Modifier.size(8.dp).clip(CircleShape).background(T.negative)); Spacer(Modifier.width(6.dp)) }
+                if (dot) { Box(Modifier.size(8.dp).clip(CircleShape).background(Tints.ok.ink)); Spacer(Modifier.width(6.dp)) }
                 Text(value, style = Type.mono.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, softWrap = false)
             }
         }

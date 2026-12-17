@@ -162,7 +162,7 @@ internal fun recordingDay(at: Long): String = dayText(at) ?: SimpleDateFormat("E
 private fun clipsText(n: Int) = when (n) { 0 -> "No clips"; 1 -> "1 clip"; else -> "$n clips" }
 
 /** A tag as shown: the built-in ones by their label, anything typed as typed. */
-internal fun tagLabel(t: String) = Tag.of(t)?.label ?: t
+internal fun tagLabel(t: String) = Tag.of(t)?.label ?: t.replaceFirstChar { it.uppercaseChar() }  // sentence case, whatever it was typed as
 
 /** Tags as one list whatever their capitals: "Sermon" and "sermon" are one tag, shown in the spelling met first. */
 internal fun distinctTags(tags: List<String>): List<String> = tags.distinctBy { tagLabel(it).lowercase() }
@@ -171,10 +171,12 @@ internal fun distinctTags(tags: List<String>): List<String> = tags.distinctBy { 
 internal fun hasTag(tags: List<String>, t: String) = tags.any { tagLabel(it).equals(tagLabel(t), ignoreCase = true) }
 
 /** Whether [c] matches what was typed in the search box: its note, name or tags. */
-private fun clipMatches(c: Clip, query: String): Boolean {
+private fun clipMatches(r: Recording, c: Clip, query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isEmpty()) return true
-    return listOf(c.note, c.name, c.fullName() ?: "", c.tags.joinToString(" ") { tagLabel(it) }).any { it.lowercase().contains(q) }
+    // what people say out loud counts too: "clip 4", or the time it was cut ("10:32")
+    return listOf(c.note, c.name, c.fullName() ?: "", c.tags.joinToString(" ") { tagLabel(it) }, clipTitle(r, c),
+        if (c.number > 0) "clip ${c.number}" else "", clockAt(r, c.startMs)).any { it.lowercase().contains(q) }
 }
 
 internal fun clipKey(r: Recording, c: Clip) = "${r.file}:${c.id}"
@@ -219,7 +221,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     val playback by ClipPlayer.playback.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(1000)
+    // the "so far" lengths count only while something is live; otherwise nothing here changes by the second
+    val clipRunning = Director.clipStart.collectAsState().value != null
+    if (status.recActive || clipRunning) rememberTicker(1000)
 
     var undo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     LaunchedEffect(undo) { if (undo != null) { delay(6000); undo = null } }
@@ -250,7 +254,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     }
     val tagsInUse = remember(clips) { distinctTags(clips.flatMap { it.second.tags }).sortedBy { tagLabel(it).lowercase() } }
     val filtering = query.isNotBlank() || tagFilter != null || favOnly || noteOnly
-    val shown = clips.filter { (_, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || hasTag(c.tags, tagFilter!!)) && clipMatches(c, query) }
+    val shown = remember(clips, query, tagFilter, favOnly, noteOnly) {
+        clips.filter { (r, c, _) -> (!favOnly || c.favourite) && (!noteOnly || c.note.isNotBlank()) && (tagFilter == null || hasTag(c.tags, tagFilter!!)) && clipMatches(r, c, query) }
+    }
     val obs = Director.obsRecordings(all, status)
     // which recordings' sound is on this phone: looked up on disk off the main thread, when the list or a job changes,
     // never while drawing a row
@@ -294,7 +300,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 if (clips.isNotEmpty()) gapItem("filters") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         // Material You's search bar; hold its mic to say what to look for
-                        SearchPill(query, { query = it.take(60) }, "Search notes and tags", onStatus = { searchSays = it })
+                        SearchPill(query, { query = it.take(60) }, "Search clips, notes, tags, times", onStatus = { searchSays = it })
                         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp)
                             .semantics { liveRegion = LiveRegionMode.Polite })
                         // filter chips: All clears them; Starred, each tag in use, and clips that have a note
@@ -531,7 +537,7 @@ private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String,
                 Text(c.shortName(), style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") +
                     (if (c.recovered) " · saved after the app closed" else ""),
-                    style = Type.small.copy(color = if (status != null) status.second else T.muted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    style = Type.small.copy(color = if (status != null) status.second else T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
             } else {
                 // "Clip 7  10:58 ……… 0:22", then its note, then its labels; the day heading above says the PC and the OBS copy
                 Row(verticalAlignment = Alignment.Bottom) {
@@ -709,7 +715,7 @@ private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, cl
                     maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
             }
             Text(v.line, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (o.live) Tints.rec.ink else v.lineColor),
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text("$pc · $time", style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             // its clips: a tonal pill in a 48 dp tap area
             if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
@@ -960,7 +966,8 @@ internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: Li
     PillField(text, { text = it.take(140) }, "Note for this clip") {
         VoiceButton(onText = { text = if (text.isBlank()) it else "$text $it" }, onStatus = { voice = it }, outlined = false)
     }
-    if (voice.isNotEmpty()) Text(voice, style = Type.small, modifier = Modifier.padding(start = 8.dp))
+    if (voice.isNotEmpty()) Text(voice, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(start = 8.dp).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
     Text("Tags", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         choices.forEach { t -> val on = hasTag(tags, t); TagPill(tagLabel(t), on) { tags = if (on) tags.filterNot { tagLabel(it).equals(tagLabel(t), ignoreCase = true) } else tags + t } }

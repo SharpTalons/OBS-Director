@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -93,7 +94,7 @@ fun StageScreen(onExit: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Text(if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
                     else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", Director.pc.value?.name ?: "OBS").joinToString(" · "),
-                    style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted), maxLines = 1,
+                    style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted), maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(Stage.exit)
@@ -109,7 +110,9 @@ fun StageScreen(onExit: () -> Unit) {
         val enabled = !lost && Director.sessionId != null
         val info: @Composable (Modifier) -> Unit = { m -> Column(m, verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically)) {
             StageTime(status.recActive && !lost, status.fileTimeMs)
-            ObsMeter(levels, listening && !lost, barHeight = 6.dp, showScale = false, dim = true)
+            // the level only while listening: an empty meter would look like a silent mix
+            if (listening && !lost) ObsMeter(levels, true, barHeight = 6.dp, showScale = false, dim = true)
+            else Text("Level shows while you listen", style = Type.bodyLarge.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             // what just happened, big enough to read from beside the stage; a note waits for Recordings
             Text(when {
                 note != null && saved != null -> "$saved · note it later in Recordings"
@@ -135,9 +138,10 @@ fun StageScreen(onExit: () -> Unit) {
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.ContentCut, null, tint = if (enabled) Stage.text else Stage.muted, modifier = Modifier.size(28.dp))
-                    Text(if (enabled) Director.nextClipName() else "Clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted), maxLines = 1)
+                    // the same words as Monitor: the action big, the clip's name under it
+                    Text("Start clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted), maxLines = 1)
                 }
-                Text(if (enabled) "Start a clip" else if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"}" else "Waiting for OBS",
+                Text(if (enabled) Director.nextClipName() else if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"}" else "Waiting for OBS",
                     style = Type.bodyLarge.copy(color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }
         } }
@@ -150,6 +154,12 @@ fun StageScreen(onExit: () -> Unit) {
             info(Modifier.weight(1f).fillMaxWidth())
             // at least 180 dp, and taller when large text needs it
             clipButton(Modifier.fillMaxWidth().heightIn(min = 180.dp).padding(vertical = 0.dp))
+        }
+        // a clip started by mistake can be thrown away here too, with the same Undo as on Monitor
+        if (running) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Text("Cancel clip", style = Type.bodyLarge.copy(color = Stage.clipLabel, fontWeight = FontWeight.Medium),
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).border(1.dp, Stage.muted, RoundedCornerShape(24.dp))
+                    .clickable(role = Role.Button) { Director.cancelClip() }.padding(horizontal = 22.dp).wrapContentHeight())
         }
     }
 }

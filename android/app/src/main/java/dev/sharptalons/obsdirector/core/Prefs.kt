@@ -103,7 +103,7 @@ object Prefs {
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
-            holdMs = sp.getInt("holdMs", d.holdMs),
+            holdMs = sp.getInt("holdMs", d.holdMs).coerceAtLeast(1000),  // 0.5 s is no longer offered
             autoReconnect = sp.getBoolean("autoReconnect", d.autoReconnect),
             resumeListen = sp.getBoolean("resumeListen", d.resumeListen),
             keepScreenOn = sp.getBoolean("keepScreenOn", d.keepScreenOn),

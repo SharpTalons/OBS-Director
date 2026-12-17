@@ -5,6 +5,22 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.12] - 2026-12-17
+
+### Changed
+- Monitor: the Clip card sits above Listen, so Start clip stays on screen with Listen on. In a wide browser window Monitor uses two columns.
+- Stage: says "Start clip" with the next clip's name, has a Cancel clip button while a clip runs, and shows the level only while Listen is on.
+- The stream time is plain text with a small Live dot; red is kept for the recording.
+- Help opens from a ? in the header and is grouped into "Something's wrong" and "How do I…". Keyboard hints are hidden on touch screens.
+- Volume reads in dB. The duck setting reads "When you play a clip, lower the mix"; holds are 1 s or 2 s.
+- Search finds clip names, clip numbers ("clip 4") and clock times. Tags show in sentence case with a tick when chosen, and bulk tagging can add a new tag.
+- Recordings: a lighter Delete, a clearer "Save sound" chip, fewer export buttons, "Last seen recording" while offline, and a select count that fits small phones.
+- Player says "0:48 left" and "Stop and close"; the note prompt names its one-minute timer.
+
+### Fixed
+- Screen readers can use the hold buttons and the voice note button, and keyboard focus stays put after Start clip, End clip and Select.
+- Status lines wrap instead of cutting off; Recordings no longer redraws every second when nothing records.
+
 ## [0.16.11] - 2026-12-17
 
 ### Changed

@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- Red is kept for the recording alone. A running clip's End is blue with the scissors (Stage mode too), the player's Stop reads "Stop playing" in the neutral colour, and ending the stream is a smaller outlined hold above the dropped-frames chart. In the app and the browser.
+- The volume slider sits inside the Listen row and shows only while Listen is on, with the Wi-Fi line and the delay under it.
+- One name for saving sound to the device: "Save sound to this phone" (or "this browser") on Monitor, Recordings and Settings. Alert settings read "Warn if…".
+- Without a connection the clip line says "No connection to" the PC instead of "Reconnecting" or "Waiting for sound".
+- Tags that differ only in capitals are one tag; a new tag takes the spelling already in use.
+- Browser: Tag selected clips in one go from the select bar; OBS recordings are named by their start time; the player shows one playhead; sizes over 1 GB show in GB. The iPhone look has a calmer backdrop.
+
+### Fixed
+- App: status and advice lines wrap to two lines instead of cutting off; the Recordings tabs and Search again have full 48 dp touch areas; timers tick only while something runs; the OBS sheet no longer reads the disk while drawing.
+- Browser: the clip editor kept its scroll position and focus after a nudge or a zoom; at 200% zoom long titles wrap.
+
 ## [0.16.10] - 2026-12-17
 
 ### Changed

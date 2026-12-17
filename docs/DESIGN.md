@@ -27,10 +27,10 @@ Since 0.16.0 the Android app follows Material You (Material 3): the dark scheme 
 | onSurfaceVariant (text-2) | `#C4C6D0` | Secondary text, icons |
 | outline / outlineVariant | `#8E9099` / `#44474E` | Outlined chips and buttons / hairlines |
 | primary / onPrimary | `#A6C8FF` / `#00315F` | The one main action, a switch that's on, group labels, links |
-| primaryContainer / on | `#004787` / `#D5E3FF` | The Clip button, the playing row, your chat bubbles, the connected card |
+| primaryContainer / on | `#004787` / `#D5E3FF` | The Clip button, the playing row, your chat bubbles, the connected card (a running clip's End is the brighter `primary`, with the scissors) |
 | secondaryContainer / on | `#3C4758` / `#D8E3F8` | Selected tab and navigation pill, row icons, a chosen chip |
 | tertiaryContainer / on | `#573E5F` / `#F8D8FE` | Tag labels, the "Choppy" badge |
-| errorContainer / on | `#93000A` / `#FFDAD6` | Recording now, "End" on a running clip, Stop, severe alerts |
+| errorContainer / on | `#93000A` / `#FFDAD6` | The recording alone: recording now, its Stop, and severe alerts |
 | error (negative) | `#FFB4AB` | Destructive text |
 
 - **Shapes:** cards and groups 24–28 dp; buttons and chips fully round or 18–20 dp; the player's artwork and the Recordings play buttons are a scalloped "cookie"; transport keys are a connected group with a large squircle in the middle.
@@ -113,7 +113,8 @@ On an iPhone, iPad or Mac (told apart by the browser's user agent), the browser 
 
 | Style | Size |
 | --- | --- |
-| Screen titles | 24 sp |
+| Screen titles | 36 sp regular (display) |
+| Sheet headings | 24 sp |
 | Card titles, sheet titles | 18 sp |
 | Row labels, large body | 16 sp |
 | Body | 14 sp |
@@ -126,9 +127,9 @@ That is the whole scale, in the app and the browser version (px there); only the
 ## Size and shape
 
 - **Touch targets:** at least 48 dp, everywhere. Buttons are 48 dp tall, round icon buttons 48 dp across; switches are 52×30 with a 48 dp touch area. A control drawn smaller (the editor's 40-high tool pills and its Undo/Redo and zoom pairs, filter chips) keeps a 48 touch area round it: in the app the pill is drawn inside a 48-high box, in the browser a `::before` reaches past it. Rows with text are a minimum height (`heightIn`), never a fixed one, so they grow with large text instead of cutting it off.
-- **Navigation:** Material 3's own navigation bar along the bottom on phones, and its navigation rail down the side when the window is 600 dp wide or more. The selected item gets a neutral pill (`raised`), not a colour. Content keeps a 640 dp reading width. The browser version keeps its tabs at the bottom on a phone and a sidebar on a computer.
+- **Navigation:** Material 3's own navigation bar along the bottom on phones, and its navigation rail down the side when the window is 600 dp wide or more. The selected item gets a neutral pill (`raised`), not a colour. Content keeps a 640 dp reading width. The browser version keeps its tabs at the bottom on a phone and a sidebar on a computer, with one 720 px reading width on every page.
 - **Controls:** Material 3's own switch, filled and outlined buttons, in the app's colours. Each one plays the touch sound and tick through `rememberTapSource()`, since Material's components draw their own ripple.
-- **Colour is for status, data and the one main action, never for chrome.** Navigation, section labels, row icons, setting values, tabs and secondary buttons are grey or white: row icons are plain grey (no tinted square), the selected tab sits on the neutral `raised` fill, and the clip and player sheets' Edit, Note and tags, Share and Export are one neutral set under the blue Play (Stop and Delete stay red).
+- **Colour is for status, data and the one main action, never for chrome.** Navigation, section labels, row icons, setting values, tabs and secondary buttons are grey or white: row icons are plain grey (no tinted square), the selected tab sits on the neutral `raised` fill, and the clip and player sheets' Edit, Note and tags, Share and Export are one neutral set under the blue Play, "Stop playing" included. **Red is for the recording alone:** its REC pill, its Stop and severe alerts. A running clip's End is blue with the scissors, the player's Stop is neutral, and ending the stream is a smaller outlined hold above its chart.
 - **Figures that judge their value** (congestion, dropped frames, disk left, the network, processor) sit in one neutral strip, divided by a hairline of the ground, and only a value that needs a look (amber) or action (red) takes colour, on the figure alone; a fine value stays white. Monitor's status strip works the same: three cells joined in one 72-high pill with 2 dp gaps (**Stream** with its time or "Off air" and a › that opens Stream and PC, **Dropped**, **Disk left**), each a small label over an 18 sp mono figure; white while fine, amber when not (Dropped only once the last minute crosses the alert level in Settings, never for any frame ever dropped), red with a dot only for the live stream. Without a connection the strip goes grey and the recording row says **Offline** with what it last saw.
 - **Hold to act:** Stop (a 72 dp red button on Monitor; there is no Pause, only Resume when OBS was paused at the PC) and ending the stream act on a hold. A tap says how long to hold in a snackbar, the hold rule has its own line under the file name, and after a stop the row shows **Stopping…**, then the length and the file name.
 - **Unread badge on Desk:** green with the count; amber when an alert is unread, red for a severe one. The same in the app and the browser version. Connection notes don't count.

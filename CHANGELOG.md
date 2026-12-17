@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.12] - 2026-12-17
+
 ### Changed
 - Monitor: the Clip card sits above Listen, so Start clip stays on screen with Listen on. In a wide browser window Monitor uses two columns.
 - Stage: says "Start clip" with the next clip's name, has a Cancel clip button while a clip runs, and shows the level only while Listen is on.

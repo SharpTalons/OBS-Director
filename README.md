@@ -95,7 +95,7 @@ Volunteers see your phone's name in the OBS dock while you're connected. To chan
 
 - listening through that computer's sound output, with the same meters and the same 1–100% loudness scale as the app
 - the live picture
-- Start clip (or press **Space**), and Stage mode (**Esc** leaves it)
+- Start clip (or press **Space**), Listen (**L**), and Stage mode (**S**; **Esc** leaves it)
 - recordings, with Play, Adjust, Note, Download audio and Delete for each clip
 - Export as a download
 - alerts, the desk, and Settings

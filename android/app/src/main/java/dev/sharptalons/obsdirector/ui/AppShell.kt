@@ -114,8 +114,6 @@ fun AppShell() {
     // The update prompt waits while the connect pop-up is up.
     val pendingUpdate = UpdateController.update
     if (UpdateController.updatePrompt && pendingUpdate != null && !connectOpen) UpdateDialog(pendingUpdate)
-    var now by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); now = android.os.SystemClock.elapsedRealtime() } }
     // confirmations are Android's own snackbar, which screen readers announce by themselves
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(toast) {
@@ -153,7 +151,7 @@ fun AppShell() {
     }
 
     // phones get tabs at the bottom; tablets, unfolded phones and landscape get a rail at the side
-    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    val wide = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     // the dot on Recordings: OBS is recording now (sessions are always live while connected)
     val obsRecording = Director.status.collectAsState().value.recActive && link == LinkState.CONNECTED
     val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "monitor", "stream" -> "monitor"; else -> "monitor" }
@@ -243,7 +241,7 @@ fun AppShell() {
             androidx.compose.material3.NavigationBar(containerColor = T.surface, tonalElevation = 0.dp) {
                 destinations.forEach { d ->
                     NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
-                        label = { Text(d.label, style = Type.label.copy(fontSize = 12.sp, fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified)) },
+                        label = { Text(d.label, style = Type.label.copy(fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified)) },
                         colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, indicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }
@@ -276,9 +274,9 @@ private fun NotConnected(onConnect: () -> Unit) {
             LeadIcon(Icons.Outlined.Cast)
             Column(Modifier.weight(1f)) {
                 val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-                Text(if (settings.lastIp.isNotBlank()) name else "No PC yet", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium),
+                Text(if (settings.lastIp.isNotBlank()) name else "No PC yet", style = Type.lead.copy(fontWeight = FontWeight.Medium),
                     modifier = Modifier.semantics { heading() })
-                Text(if (settings.lastIp.isNotBlank()) "The last PC this phone used" else "Find the OBS PC on this Wi-Fi", style = Type.small.copy(fontSize = 14.sp))
+                Text(if (settings.lastIp.isNotBlank()) "The last PC this phone used" else "Find the OBS PC on this Wi-Fi", style = Type.support)
             }
         }
         if (settings.lastIp.isNotBlank()) {
@@ -309,7 +307,7 @@ fun HowStep(n: String, title: String, body: String) {
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
-            Text(body, style = Type.small.copy(fontSize = 14.sp))
+            Text(body, style = Type.support)
         }
     }
 }
@@ -330,8 +328,8 @@ private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.size(10.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
-        Text(text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-        if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
+        Text(text, style = Type.body.copy(color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary),
             modifier = Modifier.heightIn(min = 40.dp).clip(CircleShape).background(T.primary).padding(horizontal = 16.dp).wrapContentHeight())
         else androidx.compose.material3.CircularProgressIndicator(Modifier.padding(end = 10.dp).size(18.dp), color = tint.ink, strokeWidth = 2.dp)
     }

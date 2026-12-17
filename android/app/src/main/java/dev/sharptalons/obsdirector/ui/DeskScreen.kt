@@ -156,11 +156,11 @@ fun DeskScreen(modifier: Modifier) {
             Row(Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(T.raised).padding(start = 20.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
               Box(Modifier.weight(1f).padding(vertical = 14.dp), contentAlignment = Alignment.CenterStart) {
-                if (draft.text.isEmpty()) Text(if (connected) "Message the desk" else "Not connected", style = Type.body.copy(fontSize = 16.sp, color = T.text2))
+                if (draft.text.isEmpty()) Text(if (connected) "Message the desk" else "Not connected", style = Type.bodyLarge.copy(color = T.text2))
                 BasicTextField(
                     draft, { draft = TextFieldValue(it.text.take(1000), it.selection, it.composition) },
                     enabled = connected,
-                    textStyle = Type.body.copy(fontSize = 16.sp, color = T.text),
+                    textStyle = Type.bodyLarge.copy(color = T.text),
                     cursorBrush = SolidColor(T.accent),
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Message" }
@@ -187,7 +187,7 @@ fun DeskScreen(modifier: Modifier) {
 @Composable
 private fun DayChip(text: String) {
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = Type.small.copy(fontSize = 12.sp, color = T.text2),
+        Text(text, style = Type.small.copy(color = T.text2),
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(T.surface).padding(horizontal = 12.dp, vertical = 4.dp))
     }
 }
@@ -210,17 +210,17 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
                     }
                 },
         ) {
-            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.small.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
-            Text(m.text, style = Type.body.copy(fontSize = 16.sp, lineHeight = 21.sp, color = if (m.mine) T.onPrimaryContainer else T.text))
+            if (showName) Text(m.from.ifBlank { "Someone" }, style = Type.support.copy(fontWeight = FontWeight.Bold, color = if (m.fromDesk) Tints.ok.ink else nameInk(m.from)))
+            Text(m.text, style = Type.bodyLarge.copy(lineHeight = 21.sp, color = if (m.mine) T.onPrimaryContainer else T.text))
             Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                if (failed) Text("Not sent · tap to try again  ", style = Type.small.copy(fontSize = 11.sp, color = T.negative))
+                if (failed) Text("Not sent · tap to try again  ", style = Type.tiny.copy(color = T.negative))
                 // a message that takes a moment says what it is waiting for, instead of a silent clock
                 if (m.mine && m.state == "sending") {
                     @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(500)
                     val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
-                    if (System.currentTimeMillis() - m.at > 1500) Text("Waiting for $pcName…  ", style = Type.small.copy(fontSize = 11.sp, color = T.chatOutMuted))
+                    if (System.currentTimeMillis() - m.at > 1500) Text("Waiting for $pcName…  ", style = Type.tiny.copy(color = T.chatOutMuted))
                 }
-                Text(time, style = Type.small.copy(fontSize = 11.sp, color = if (m.mine) T.chatOutMuted else T.muted))
+                Text(time, style = Type.tiny.copy(color = if (m.mine) T.chatOutMuted else T.muted))
                 if (m.mine) {
                     Spacer(Modifier.width(4.dp))
                     val (icon, tint) = when (m.state) {
@@ -249,10 +249,10 @@ private fun AlertCard(m: DeskMessage) {
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.ErrorOutline, null, tint = tint.ink, modifier = Modifier.size(22.dp))
-                Text(m.from, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold, color = if (m.severe) tint.ink else T.text), modifier = Modifier.weight(1f))
-                Text(time, style = Type.small.copy(fontSize = 11.sp, color = tint.ink))
+                Text(m.from, style = Type.row.copy(fontWeight = FontWeight.Bold, color = if (m.severe) tint.ink else T.text), modifier = Modifier.weight(1f))
+                Text(time, style = Type.tiny.copy(color = tint.ink))
             }
-            Text(m.text, style = Type.body.copy(fontSize = 14.sp, color = tint.ink))
+            Text(m.text, style = Type.body.copy(color = tint.ink))
             if (m.deskText != null || m.offerStart) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                 if (m.offerStart && Director.canControl.collectAsState().value) PrimaryButton("Start recording") { Director.recordStart() }
                 m.deskText?.let { t -> OutlineButton("Tell the desk") { Director.sendDesk(t) } }
@@ -266,7 +266,7 @@ private fun AlertCard(m: DeskMessage) {
 private fun NoteChip(m: DeskMessage) {
     val time = clockText(m.at)
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-        Text("$time  ${m.text}", style = Type.small.copy(fontSize = 12.sp, color = T.text2),
+        Text("$time  ${m.text}", style = Type.small.copy(color = T.text2),
             modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(T.surface).padding(horizontal = 12.dp, vertical = 5.dp))
     }
 }
@@ -304,7 +304,7 @@ private fun ClipLine(r: Recording, c: Clip) {
             Row(Modifier.clip(RoundedCornerShape(8.dp)).border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.ContentCut, null, tint = T.primary, modifier = Modifier.size(16.dp))
-                Text(text, style = Type.small.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                Text(text, style = Type.small.copy(color = T.text2), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 280.dp))
             }
         }

@@ -806,10 +806,36 @@ object Director {
 
     fun endClip() = finishClip(auto = null)
 
+    /** What Cancel threw away, for six seconds: Undo puts the clip back, still running from where it began. */
+    private data class Cancelled(val startMs: Long, val name: Pair<String, Int>?, val kept: RunningClip?)
+    private var cancelled: Cancelled? = null
+    private val canUndo = MutableStateFlow(false)
+    val cancelUndoable: StateFlow<Boolean> get() = canUndo
+    private var undoJob: kotlinx.coroutines.Job? = null
+
     fun cancelClip() {
+        val start = runningClip.value ?: return
+        val kept = runCatching { kotlinx.serialization.json.Json.decodeFromString(RunningClip.serializer(), runningFile.readText()) }.getOrNull()
+        cancelled = Cancelled(start, runningName, kept)
         runningClip.value = null
         keepRunning(null)
         lastSaved.value = "Clip cancelled. Nothing saved."
+        canUndo.value = true
+        undoJob?.cancel()
+        undoJob = scope.launch { kotlinx.coroutines.delay(6000); canUndo.value = false; cancelled = null }
+    }
+
+    /** Undo for Cancel: the clip runs again from its first start, as if Cancel was never pressed. */
+    fun undoCancelClip() {
+        val c = cancelled ?: return
+        undoJob?.cancel()
+        cancelled = null
+        canUndo.value = false
+        if (runningClip.value != null) return
+        runningClip.value = c.startMs
+        runningName = c.name
+        keepRunning(c.kept)
+        lastSaved.value = null
     }
 
     private fun endClipIfRunning(why: String) {

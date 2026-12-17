@@ -97,7 +97,7 @@ fun ScreenTitle(text: String, modifier: Modifier = Modifier, sub: String? = null
     Column(modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
         // Material You's large title: big, regular weight, under the top bar
         Text(text, style = Type.display, modifier = Modifier.semantics { heading() })
-        if (sub != null) Text(sub, style = Type.small.copy(fontSize = 14.sp, color = T.text2), modifier = Modifier.padding(top = 6.dp))
+        if (sub != null) Text(sub, style = Type.support.copy(color = T.text2), modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -131,7 +131,7 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
     ) {
         AppMark(link, onDisconnect, onExit)
         Column(Modifier.weight(1f)) {
-            Text("OBS Director", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold))
+            Text("OBS Director", style = Type.bodyLarge.copy(fontWeight = FontWeight.Bold))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
                 Box(Modifier.size(7.dp).clip(CircleShape).background(
                     when (link) { LinkState.CONNECTED -> T.positive; LinkState.CONNECTING, LinkState.LOST -> T.warning; else -> T.muted }))
@@ -332,40 +332,6 @@ private fun MeterBar(db: Float, holdDb: Float, height: Dp, dim: Boolean) {
     }
 }
 
-/**
- * The big Clip button. While a clip runs, it shows the clip's length large inside it.
- * [lengthText] is like "1:12" (the lead time counts: a clip starts before the tap).
- */
-@Composable
-fun ClipButton(running: Boolean, lengthText: String, enabled: Boolean, hint: String, modifier: Modifier = Modifier, height: Dp = 88.dp, onClick: () -> Unit) {
-    if (running) {
-        Row(
-            modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(16.dp)).background(T.negative)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .semantics { contentDescription = "End clip, $lengthText long" }
-                .padding(horizontal = 22.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column {
-                Text("End clip", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = T.onRec))
-                Text("clip length", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = T.onRec))
-            }
-            Text(lengthText, style = Type.timecode.copy(fontSize = 40.sp, fontWeight = FontWeight.Bold, color = T.onRec, letterSpacing = (-1).sp))
-        }
-    } else {
-        Column(
-            modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(16.dp))
-                .border(2.dp, if (enabled) T.negative else T.control, RoundedCornerShape(16.dp))
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-        ) {
-            Text("Start clip", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = if (enabled) T.text else T.muted))
-            Text(hint, style = Type.small.copy(fontSize = 14.sp), modifier = Modifier.padding(top = 2.dp))
-        }
-    }
-}
-
 /** A clip's length as "m:ss" (with hours if it ever gets that long). */
 fun clipLength(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
@@ -397,7 +363,7 @@ fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: Strin
             }
             // The name takes the room it needs; a long value ("Automatic · Bluetooth · oraimo
             // Necklace Lite") stays on its line and is cut short with "…" rather than wrapping.
-            Text(label, style = Type.body.copy(fontSize = 16.sp), modifier = Modifier.weight(1f))
+            Text(label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
             when {
                 checked != null -> androidx.compose.material3.Switch(checked, null, colors = switchColors(), thumbContent = { SwitchCheck(checked) })
                 value != null -> Row(Modifier.widthIn(max = 170.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -432,7 +398,7 @@ fun ChoiceSheet(title: String, options: List<String>, current: String, onPick: (
                     Box(Modifier.size(20.dp).clip(CircleShape).border(2.dp, if (on) T.accent else T.control, CircleShape), contentAlignment = Alignment.Center) {
                         if (on) Box(Modifier.size(10.dp).clip(CircleShape).background(T.accent))
                     }
-                    Text(o, style = Type.body.copy(fontSize = 16.sp))
+                    Text(o, style = Type.bodyLarge)
                 }
             }
         }
@@ -475,7 +441,7 @@ fun FilterChipM(label: String, on: Boolean, icon: ImageVector? = null, onClick: 
             val ink = if (on) T.onSecondaryContainer else T.text2
             if (on) Icon(Icons.Outlined.Check, null, tint = ink, modifier = Modifier.size(18.dp))
             else if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
-            Text(label, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = ink), maxLines = 1)
+            Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = ink), maxLines = 1)
         }
     }
 }
@@ -486,7 +452,7 @@ private fun Modifier.toggleableChip(on: Boolean, onClick: () -> Unit) =
 /** A small label on a list item: "Choppy", "OBS sound", or a tag. Filled in a tint, or outlined. */
 @Composable
 fun SmallLabel(text: String, tint: Tint? = null) {
-    Text(text, style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = tint?.ink ?: T.text2), maxLines = 1,
+    Text(text, style = Type.label.copy(fontWeight = FontWeight.Medium, color = tint?.ink ?: T.text2), maxLines = 1,
         modifier = Modifier.heightIn(min = 24.dp).clip(RoundedCornerShape(8.dp))
             .then(if (tint != null) Modifier.background(tint.bg) else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp)))
             .padding(horizontal = 8.dp).wrapContentHeight())
@@ -504,9 +470,9 @@ fun PillField(value: String, onValue: (String) -> Unit, label: String, modifier:
     Row(modifier.fillMaxWidth().heightIn(min = 60.dp).clip(RoundedCornerShape(30.dp)).background(T.raised).padding(start = 22.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(label, style = Type.label.copy(fontSize = 12.sp, color = if (value.isEmpty()) T.text2 else T.primary))
+            Text(label, style = Type.label.copy(color = if (value.isEmpty()) T.text2 else T.primary))
             androidx.compose.foundation.text.BasicTextField(value, onValue, Modifier.fillMaxWidth().semantics { contentDescription = label },
-                singleLine = true, textStyle = Type.body.copy(fontSize = 16.sp, color = T.text),
+                singleLine = true, textStyle = Type.bodyLarge.copy(color = T.text),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(T.primary), keyboardOptions = keyboardOptions, keyboardActions = keyboardActions)
         }
         trailing?.invoke()
@@ -523,9 +489,9 @@ fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, mo
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Outlined.Search, null, tint = T.text2)
         androidx.compose.foundation.text.BasicTextField(value, onValue, Modifier.weight(1f).semantics { contentDescription = placeholder }, singleLine = true,
-            textStyle = Type.body.copy(fontSize = 16.sp), cursorBrush = androidx.compose.ui.graphics.SolidColor(T.primary),
+            textStyle = Type.bodyLarge, cursorBrush = androidx.compose.ui.graphics.SolidColor(T.primary),
             decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, style = Type.body.copy(fontSize = 16.sp, color = T.text2), maxLines = 1)
+                if (value.isEmpty()) Text(placeholder, style = Type.bodyLarge.copy(color = T.text2), maxLines = 1)
                 inner()
             } })
         if (value.isNotEmpty()) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { onValue("") }

@@ -137,19 +137,19 @@ fun ConnectDialog(onDismiss: () -> Unit) {
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Connect to OBS", style = Type.display.copy(fontSize = 28.sp, lineHeight = 34.sp), modifier = Modifier.semantics { heading() })
-                Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.body.copy(fontSize = 14.sp, color = T.text2))
+                Text("Tap a PC to connect. The first time, someone at the PC presses Allow in OBS.", style = Type.body.copy(color = T.text2))
             }
 
             // the PCs the scan finds, with a tonal Search again
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("PCs on this network", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
+                Text("PCs on this network", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
                     modifier = Modifier.weight(1f).semantics { heading() })
                 Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(if (searching > 0) T.raised else T.secondaryContainer)
                     .clickable(enabled = searching == 0, role = androidx.compose.ui.semantics.Role.Button) {
                         discovery.search(); typed.forEach { discovery.probe(it.ip) }; searchRun++
                     }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(Icons.Outlined.Refresh, null, tint = if (searching > 0) T.muted else T.onSecondaryContainer, modifier = Modifier.size(18.dp))
-                    Text(if (searching > 0) "Searching…" else "Search again", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    Text(if (searching > 0) "Searching…" else "Search again", style = Type.body.copy(fontWeight = FontWeight.SemiBold,
                         color = if (searching > 0) T.muted else T.onSecondaryContainer))
                 }
             }
@@ -160,7 +160,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                     Text(
                         if (searching > 0) "Looking for OBS… Make sure OBS is open on the PC, with the plugin installed, on the same Wi-Fi as this phone."
                         else "No PC found. Check OBS is open and on the same network, press Search again, or type the address below.",
-                        style = Type.body.copy(fontSize = 14.sp, color = T.text2),
+                        style = Type.body.copy(color = T.text2),
                     )
                 }
             }
@@ -187,7 +187,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(Icons.Outlined.Edit, null, tint = T.primary, modifier = Modifier.size(20.dp))
-                    Text("Type the PC's address", style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium, color = T.primary))
+                    Text("Type the PC's address", style = Type.row.copy(fontWeight = FontWeight.Medium, color = T.primary))
                 }
             } else {
                 val go = {
@@ -200,7 +200,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                         ip = ""; typing = false
                     }
                 }
-                Text("The address shows in OBS, under Tools, OBS Director", style = Type.small.copy(fontSize = 13.sp, color = T.text2))
+                Text("The address shows in OBS, under Tools, OBS Director", style = Type.meta.copy(color = T.text2))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f).heightIn(min = 56.dp).clip(CircleShape).background(T.raised).padding(horizontal = 20.dp), contentAlignment = Alignment.CenterStart) {
                         if (ip.isEmpty()) Text("192.168.1.24", style = Type.mono.copy(fontSize = 16.sp, color = T.muted))
@@ -219,7 +219,7 @@ fun ConnectDialog(onDismiss: () -> Unit) {
                 ipError?.let { Text(it, style = Type.small.copy(color = T.negative)) }
             }
 
-            Text("This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.", style = Type.small.copy(fontSize = 13.sp),
+            Text("This phone shows in OBS as \"${settings.deviceName}\". Change that in Settings, Connection.", style = Type.meta,
                 modifier = Modifier.padding(top = 4.dp))
         }
     }
@@ -260,17 +260,17 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
             Icon(Icons.Outlined.Computer, null, tint = tone.ink, modifier = Modifier.size(22.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(p.name, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
-            Text(p.ip, style = Type.mono.copy(fontSize = 13.sp, color = T.text2))
+            Text(p.name, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+            Text(p.ip, style = Type.monoSmall.copy(color = T.text2))
             Text(line, style = Type.body.copy(fontSize = 13.sp, color = lineInk, fontWeight = FontWeight.Medium),
                 modifier = Modifier.semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
         }
         when (status) {
-            is RowStatus.Connected -> Row(Modifier.heightIn(min = 40.dp).clip(CircleShape).background(T.raised)
+            is RowStatus.Connected -> Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).background(T.raised)
                 .clickable(role = androidx.compose.ui.semantics.Role.Button) { onDisconnect() }.padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.WifiOff, null, tint = T.text, modifier = Modifier.size(18.dp))
-                Text("Disconnect", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+                Text("Disconnect", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
             }
             is RowStatus.Connecting, is RowStatus.Waiting -> androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = Tints.amber.ink, strokeWidth = 2.5.dp)
             else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2, modifier = Modifier.size(22.dp))

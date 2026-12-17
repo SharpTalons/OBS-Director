@@ -1933,6 +1933,7 @@ function toast(text) {
 	if (!el) return;
 	el.textContent = text;
 	el.hidden = false;
+	toast.at = Date.now();
 	clearTimeout(toastTimer);
 	toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
 }
@@ -1971,6 +1972,8 @@ function render() {
 	const chatAtEnd = !chatEl || chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight < 60;
 	const chatTop = chatEl ? chatEl.scrollTop : 0;
 	const sameView = render.lastView === view.name + ':' + view.recording;
+	/* a message about the page you left goes with it */
+	if (render.lastView && view.name !== render.lastView.split(':')[0] && Date.now() - (toast.at || 0) > 400) { const t = $('#toast'); if (t) t.hidden = true; }
 	render.lastView = view.name + ':' + view.recording;
 	signature = structureKey();
 	live = [];
@@ -2003,6 +2006,7 @@ function render() {
 	if (newMain && sameView) newMain.scrollTop = mainTop;
 	if (newChat) newChat.scrollTop = chatAtEnd || !sameView ? newChat.scrollHeight : chatTop;
 	for (const el of root.querySelectorAll('input[type=range]')) fillRange(el);
+	rovingTabs(root);
 	startFrames();
 	tick();
 }
@@ -2016,6 +2020,30 @@ function openModal(dlg) {
 	else if (render.keepLabel) el = Array.from(dlg.querySelectorAll('input, textarea')).find((x) => x.getAttribute('aria-label') === render.keepLabel);
 	if (el && !el.disabled) el.focus({ preventScroll: true });
 }
+/** Tabs as the ARIA pattern has them: Tab reaches the chosen one only, the arrow keys move between them. */
+function rovingTabs(root) {
+	for (const list of root.querySelectorAll('[role=tablist]')) {
+		const tabs = Array.from(list.querySelectorAll('[role=tab]'));
+		const on = tabs.find((x) => x.getAttribute('aria-selected') === 'true') || tabs[0];
+		for (const x of tabs) x.tabIndex = x === on ? 0 : -1;
+	}
+}
+document.addEventListener('keydown', (e) => {
+	const tab = e.target && e.target.closest && e.target.closest('[role=tab]');
+	if (!tab || !/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) return;
+	const list = tab.closest('[role=tablist]');
+	const tabs = Array.from(list.querySelectorAll('[role=tab]'));
+	const i = tabs.indexOf(tab), n = tabs.length;
+	const to = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+	e.preventDefault();
+	const id = tabs[to].id;
+	tabs[to].click();
+	/* the click may rebuild the screen: find the tab again by its id */
+	const next = (id && document.getElementById(id)) || tabs[to];
+	next.focus();
+	/* a dialog rebuilt by the click opens a moment later: it gives focus to this tab, not the last one */
+	if ($('#view').contains(next)) { render.focusKey = controlKey(next); render.keepLabel = null; }
+});
 /** A slider's track is filled up to its handle, as Material 3 draws it. */
 function fillRange(el) {
 	const lo = Number(el.min) || 0, hi = Number(el.max) || 100;
@@ -2099,8 +2127,8 @@ function appView() {
 	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; }
 	return h('div.app',
 		h('nav.nav', { 'aria-label': 'Main' },
-			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-current': current === id ? 'page' : 'false', onclick: () => { view.name = id; view.open = null; render(); } },
-				h('span.nav-icon', icon(sw, 22)), label,
+			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-label': label, 'aria-current': current === id ? 'page' : 'false', onclick: () => { view.name = id; view.open = null; render(); } },
+				h('span.nav-icon', icon(sw, 22)), h('span.nav-label', label),
 				id === 'recordings' && state.link === 'connected' && state.status && state.status.recActive ? h('span.badge', h('span.dot', { style: { background: 'var(--rec)' } }), h('span.sr', ', recording now')) : null,
 				id === 'desk' && state.deskUnread ? h('span.count' + (state.deskAlert === 2 ? '.severe' : state.deskAlert === 1 ? '.alert' : ''),
 					{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
@@ -2671,8 +2699,8 @@ function streamPage() {
 	}
 	return [h('div.page-head', h('button.round.back', { type: 'button', 'aria-label': 'Back to Monitor', onclick: () => { view.name = 'monitor'; render(); } }, icon('back', 22))),
 		h('h1.title', 'Stream and PC'),
-		h('div.tabs', { role: 'tablist' }, tabs.map((t) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(view.streamTab === t), onclick: () => { view.streamTab = t; render(); } }, t))),
-		body];
+		h('div.tabs', { role: 'tablist', 'aria-label': 'Show' }, tabs.map((t, i) => h('button', { type: 'button', role: 'tab', id: 'stream-tab-' + i, 'aria-controls': 'stream-panel', 'aria-selected': String(view.streamTab === t), onclick: () => { view.streamTab = t; render(); } }, t))),
+		h('div.tab-panel#stream-panel', { role: 'tabpanel', 'aria-labelledby': 'stream-tab-' + Math.max(0, tabs.indexOf(view.streamTab)) }, body)];
 }
 
 function drawHealth(canvas) {
@@ -2967,7 +2995,7 @@ function recordingsPage() {
 
 	const tabs = h('div.rec-tabs', { role: 'tablist', 'aria-label': 'Show' },
 		[['clips', 'Clips', allClips.length], ['obs', 'OBS', obs.length]].map(([id, label, n]) =>
-			h('button' + (tab === id ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(tab === id), 'aria-label': label + ', ' + n, onclick: () => { view.recTab = id; render(); } },
+			h('button' + (tab === id ? '.on' : ''), { type: 'button', role: 'tab', id: 'rec-tab-' + id, 'aria-controls': 'rec-panel', 'aria-selected': String(tab === id), 'aria-label': label + ', ' + n, onclick: () => { view.recTab = id; render(); } },
 				label, h('span.tab-count', String(n)))));
 
 	const out = [h('div', h('h1.title', 'Recordings')), tabs];
@@ -3015,7 +3043,8 @@ function recordingsPage() {
 
 	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
 	if (view.sheet && !view.edit) out.push(recordingSheet());
-	return out;
+	/* everything under the tabs is the chosen tab's panel */
+	return [out[0], out[1], h('div.tab-panel#rec-panel', { role: 'tabpanel', 'aria-labelledby': 'rec-tab-' + tab }, out.slice(2))];
 }
 
 const cssId = (s) => s.replace(/[^\w-]/g, '_');
@@ -3660,7 +3689,7 @@ function editorPage() {
 	/* one end at a time: Start or End (the playhead goes there), then nudge it or set it to the playhead */
 	const endTab = (which, label) => {
 		const time = h('span.end-time');
-		const el = h('button.end-tab', { type: 'button', role: 'tab', onclick: () => {
+		const el = h('button.end-tab', { type: 'button', role: 'tab', id: 'end-tab-' + which, 'aria-controls': 'end-panel', 'aria-selected': String(t.active === which), onclick: () => {
 			t.active = which;
 			placeHead(which === 'start' ? t.start : Math.max(t.start, t.end - 3000));
 			if (t.head < t.from || t.head > t.to) centre();
@@ -3680,7 +3709,7 @@ function editorPage() {
 	} }, 'Set here');
 	const endCard = h('div.end-card',
 		h('div.end-switch', { role: 'tablist', 'aria-label': 'End to move' }, ts.el, te.el),
-		h('div.end-pills',
+		h('div.end-pills#end-panel', { role: 'tabpanel', 'aria-labelledby': 'end-tab-' + which },
 			pill('−1 s', 'Move the ' + which + ' 1 second earlier', -1000, '.first'),
 			pill('−0.1', 'Move the ' + which + ' a tenth of a second earlier', -100),
 			here,

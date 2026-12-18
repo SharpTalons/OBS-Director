@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-18
+
 ### Changed
 - **Only the controller sends the clip list.** The .edl and .csv saved beside an OBS recording now come from one device: the one chosen with Make it the controller in Tools › OBS Director. Phones and browsers no longer overwrite each other's lists. While every device may control, nobody's list is saved, and the OBS Director window says so.
 - Everyone can still clip, and share or save their own clip list from an OBS recording's sheet.

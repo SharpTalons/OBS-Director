@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-18
+
 ### Added
 - **One booth list for each recording.** The PC now keeps the official clip list of every OBS recording. The controller's clips go straight on it; everyone else taps **Suggest to the booth** on a clip (or sets Settings › Booth list to Automatically), and the controller accepts or dismisses it. An OBS recording's sheet shows the list with who made each clip, and marks clips that overlap or are the same (80% or more). The controller can **Join** two clips, **Keep only this** one, or **Put aside**. Numbers come from the PC, so they never clash. The .edl and .csv beside the recording are the official list and are saved again whenever it changes.
 - **Cut out the middle of a clip.** In the clip editor, the scissors mark where a part to leave out begins, and **To here** where it ends. Cut-outs show hatched grey, are skipped when the clip plays, are left out of the shared sound, and each has **Bring back**. The lists gain a `cut_out` column, and the length is what's kept. In the app and the browser.

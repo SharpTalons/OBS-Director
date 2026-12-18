@@ -193,11 +193,21 @@ QJsonObject BoothLists::clean(const QJsonObject &in, QString *error) const
 	return c;
 }
 
+namespace {
+qint64 stampOf(const QString &path)
+{
+	const QFileInfo fi(path);
+	return fi.exists() ? fi.lastModified().toMSecsSinceEpoch() * 1000 + fi.size() % 1000 : 0;
+}
+} // namespace
+
 QJsonObject &BoothLists::listFor(const QString &file)
 {
 	auto it = cache.find(file);
-	if (it != cache.end())
+	/* kept in memory, unless another program (Clip Cutter's editor) wrote it since */
+	if (it != cache.end() && stamps.value(file) == stampOf(listPath(file)))
 		return *it;
+	stamps[file] = stampOf(listPath(file));
 	QJsonObject l = BoothFiles::readJson(listPath(file));
 	l["file"] = file;
 	if (!l.contains("clips"))
@@ -215,6 +225,18 @@ void BoothLists::save(const QString &file)
 	}
 	l["updated"] = now();
 	BoothFiles::writeJson(listPath(file), l);
+	stamps[file] = stampOf(listPath(file));
+}
+
+QStringList BoothLists::reloadChanged()
+{
+	QStringList changed;
+	for (auto it = cache.cbegin(); it != cache.cend(); ++it)
+		if (stamps.value(it.key()) != stampOf(listPath(it.key())))
+			changed << it.key();
+	for (const QString &file : changed)
+		listFor(file);
+	return changed;
 }
 
 QJsonObject BoothLists::list(const QString &file)
@@ -223,6 +245,17 @@ QJsonObject BoothLists::list(const QString &file)
 		return {};
 	QJsonObject l = listFor(file);
 	l.remove("path");
+	/* edited: the one who made it changed it after the controller accepted it (the time of the
+	 * last change stays on the PC as "changedAt") */
+	QJsonArray clips = l.value("clips").toArray();
+	for (qsizetype i = 0; i < clips.size(); i++) {
+		QJsonObject c = clips[i].toObject();
+		c["changedAt"] = c.value("edited");
+		c["edited"] = c.value("changedAfterAccept").toBool();
+		c.remove("changedAfterAccept");
+		clips[i] = c;
+	}
+	l["clips"] = clips;
 	return l;
 }
 
@@ -313,6 +346,12 @@ QString BoothLists::suggest(const QString &file, const BoothActor &who, const QJ
 		QJsonObject old = clips[i].toObject();
 		if (old.value("byId").toString() != who.id && !who.controller)
 			return "not_yours";
+		/* its maker changed it after it was accepted: the booth sees "Changed by …" */
+		if (old.value("byId").toString() == who.id && !who.controller &&
+		    old.value("state").toString() == "official" &&
+		    (old.value("from") != c.value("from") || old.value("to") != c.value("to") ||
+		     old.value("skips") != c.value("skips") || old.value("title") != c.value("title")))
+			old["changedAfterAccept"] = true;
 		for (const char *k : {"from", "to", "skips", "title", "tags", "align", "sig"})
 			if (c.contains(k))
 				old[k] = c.value(k);
@@ -359,6 +398,8 @@ QString BoothLists::setState(const QString &file, const BoothActor &who, const Q
 	} else {
 		QJsonObject c = clips[i].toObject();
 		c["state"] = state;
+		if (state == "official")
+			c.remove("changedAfterAccept"); /* accepted as it is now */
 		if (state == "official" && c.value("n").toInt() <= 0)
 			c["n"] = nextNumber(clips);
 		c["edited"] = now();

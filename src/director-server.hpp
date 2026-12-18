@@ -229,6 +229,16 @@ private:
 			   int ordinal);
 	QJsonObject aacReady(CatalogEntry &e);
 	void serveAac(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers);
+	/* Stills from a recording, for Clip Studio on a phone: recording.frames gives a token for each
+	 * moment, and GET /frame/<token> answers that frame as a JPEG, made by FFmpeg (Clip Cutter's). */
+	struct FrameAsk {
+		QString path;
+		qint64 atMs = 0;
+		int width = 1080;
+		qint64 made = 0;
+	};
+	QHash<QString, FrameAsk> frameAsks;
+	void serveFrame(QTcpSocket *sock, const QByteArray &token);
 	/* copies past Tools, OBS Director's keep-for are deleted (never one a phone still waits for) */
 	QTimer retentionTimer;
 	void applyRetention();

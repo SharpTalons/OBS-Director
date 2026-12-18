@@ -32,7 +32,9 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QCryptographicHash>
 #include <QFile>
+#include <QDir>
 #include <QFileInfo>
+#include <QProcess>
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QTcpServer>
@@ -218,6 +220,8 @@ void DirectorServer::onHttpReadyRead(QTcpSocket *sock)
 	}
 	if (path.startsWith("/aac/"))
 		return serveAac(sock, path.mid(5), headers);
+	if (path.startsWith("/frame/"))
+		return serveFrame(sock, path.mid(7));
 	serveFile(sock, path, host);
 }
 
@@ -281,6 +285,42 @@ void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const Q
 	};
 	connect(sock, &QTcpSocket::bytesWritten, sock, pump);
 	pump();
+}
+
+void DirectorServer::serveFrame(QTcpSocket *sock, const QByteArray &token)
+{
+	/* One still of a recording, as a JPEG, for whoever has its token (given only to paired
+	 * devices). FFmpeg (Clip Cutter's) makes it while the connection waits, and stops if the
+	 * connection closes. */
+	const auto it = frameAsks.constFind(QString::fromLatin1(token));
+	if (it == frameAsks.constEnd() || !QFileInfo::exists(it->path))
+		return respond(sock, 404, "text/plain", "Not found\n");
+	const FrameAsk a = *it;
+	QString ffmpeg = "ffmpeg";
+	if (const char *bin = obs_get_module_binary_path(obs_current_module())) {
+		const QString beside =
+			QFileInfo(QString::fromUtf8(bin)).absoluteDir().filePath("clip-cutter/ffmpeg.exe");
+		if (QFileInfo::exists(beside))
+			ffmpeg = beside;
+	}
+	auto *p = new QProcess(sock);
+	connect(p, &QProcess::finished, sock, [sock, p](int code, QProcess::ExitStatus st) {
+		const QByteArray jpeg = p->readAllStandardOutput();
+		p->deleteLater();
+		if (st != QProcess::NormalExit || code != 0 || jpeg.isEmpty())
+			return respond(sock, 500, "text/plain", "No frame\n");
+		respond(sock, 200, "image/jpeg", jpeg);
+	});
+	connect(p, &QProcess::errorOccurred, sock, [sock, p](QProcess::ProcessError e) {
+		if (e != QProcess::FailedToStart)
+			return;
+		p->deleteLater();
+		respond(sock, 500, "text/plain", "No FFmpeg\n");
+	});
+	QTimer::singleShot(20000, p, [p]() { p->kill(); });
+	p->start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", QString::number(double(a.atMs) / 1000.0, 'f', 3),
+			  "-i", a.path, "-frames:v", "1", "-vf", QString("scale='min(%1,iw)':-2").arg(a.width), "-q:v",
+			  "3", "-f", "image2pipe", "-c:v", "mjpeg", "-"});
 }
 
 void DirectorServer::serveFile(QTcpSocket *sock, const QByteArray &path, const QByteArray &host)

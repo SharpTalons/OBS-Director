@@ -116,6 +116,28 @@ int main()
 	CHECK(b.newlyDone().isEmpty());
 	CHECK(b.jobs().size() == 2);
 
+	// "edited" is a yes/no for the phones: only a maker's change after the booth accepted the clip
+	CHECK(!find(b.list(file), "a").value("edited").toBool());
+	CHECK(find(b.list(file), "a").value("changedAt").toDouble() > 0);
+
+	// another program (Clip Cutter's editor) changes the list on disk: the next poll notices
+	CHECK(b.reloadChanged().isEmpty());
+	{
+		BoothLists editor;
+		editor.load();
+		editor.resolve = b.resolve;
+		BoothActor cutter{"clip-cutter", "Clip Cutter", true};
+		QJsonObject moved = find(editor.list(file), "a");
+		const qint64 newEnd = moved.value("from").toInteger() + 5000;
+		moved["to"] = newEnd;
+		CHECK(editor.suggest(file, cutter, moved, &out).isEmpty());
+	}
+	const QStringList changed = b.reloadChanged();
+	CHECK(changed.size() == 1 && changed.value(0) == file);
+	CHECK(find(b.list(file), "a").value("to").toInteger() ==
+	      find(b.list(file), "a").value("from").toInteger() + 5000);
+	CHECK(b.reloadChanged().isEmpty());
+
 	// it all survives a restart
 	BoothLists again;
 	again.load();

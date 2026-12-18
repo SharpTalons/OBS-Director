@@ -94,6 +94,9 @@ object Director {
     /** This device may start, stop and pause the recording and end the stream: the PC allows one device at a time. */
     private val canControlState = MutableStateFlow(true)
     val canControl: StateFlow<Boolean> get() = canControlState
+    /** This device is the PC's chosen controller, so its clip list is the one saved beside the recording. */
+    private val canSendClipListState = MutableStateFlow(false)
+    val canSendClipList: StateFlow<Boolean> get() = canSendClipListState
 
     private val listenState = MutableStateFlow(true)
     val listening: StateFlow<Boolean> get() = listenState
@@ -264,40 +267,73 @@ object Director {
     private val sentClipLists = HashMap<String, Int>()
 
     /**
-     * Keeps each recording's clip list (EDL and CSV) saved next to the recording on the PC, when
-     * Settings say so: a second after the clips change, and again after a reconnect. The plugin
-     * only writes next to recordings OBS made while it was running, and refuses anything else.
+     * Keeps each recording's clip list (EDL and CSV) saved next to the recording on the PC: a
+     * second after the clips change, and again after a reconnect. Only the device the PC has
+     * chosen as controller may send it, so phones don't overwrite each other's lists, and only
+     * when Settings say Automatically; otherwise the OBS recording sheet has Send to PC. The
+     * plugin only writes next to recordings OBS made while it was running, and refuses anything else.
      */
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private suspend fun clipListLoop() {
-        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings) { recs, link, s -> Pair(recs, link) }
+        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings, canSendClipListState) { recs, link, s, can ->
+            if (link == LinkState.CONNECTED && can && s.sidecar) recs else null
+        }
             .debounce(1500)
-            .collect { (recs, link) ->
-                if (link != LinkState.CONNECTED) return@collect
+            .collect { recs ->
+                if (recs == null) return@collect
                 val conn = connection ?: return@collect
-                // each OBS recording gets the clips (or their parts) from every session that overlaps it
-                val byFile = LinkedHashMap<String, MutableList<Clip>>()
-                for (r in recs) for (f in r.obsFiles()) byFile.getOrPut(f) { ArrayList() } += r.forObsFile(f).clips
-                for ((file, clips) in byFile) {
-                    if (clips.isEmpty()) continue
-                    val view = Recording(file = file, startedAt = 0, clips = clips.sortedBy { it.startMs })
-                    val sig = view.clips.hashCode()
+                for ((file, clips) in clipsByObsFile(recs)) {
+                    val sig = clips.hashCode()
                     if (sentClipLists[file] == sig) continue
                     sentClipLists[file] = sig
-                    val res = conn.command("clips.write", mapOf(
-                        "file" to JsonPrimitive(file),
-                        "edl" to JsonPrimitive(Exporter.edl(view)),
-                        "csv" to JsonPrimitive(Exporter.csv(view)),
-                    ))
-                    if (res.ok()) {
-                        val pcName = pcState.value?.name ?: "the PC"
-                        for (r in recs) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
-                    } else if (res["error"]?.jsonPrimitive?.content == "not_connected" || res["error"]?.jsonPrimitive?.content == "timeout") {
-                        sentClipLists.remove(file) // try again on the next change or reconnect
-                    }
+                    val res = writeClipList(conn, file, clips, recs)
+                    val err = res["error"]?.jsonPrimitive?.content
+                    if (err == "not_connected" || err == "timeout") sentClipLists.remove(file) // try again on the next change or reconnect
                 }
             }
     }
+
+    /** Each OBS recording with the clips (or their parts) from every session that overlaps it. */
+    private fun clipsByObsFile(recs: List<Recording>): Map<String, List<Clip>> {
+        val byFile = LinkedHashMap<String, MutableList<Clip>>()
+        for (r in recs) for (f in r.obsFiles()) byFile.getOrPut(f) { ArrayList() } += r.forObsFile(f).clips
+        return byFile.filterValues { it.isNotEmpty() }.mapValues { (_, c) -> c.sortedBy { it.startMs } }
+    }
+
+    private suspend fun writeClipList(conn: Connection, file: String, clips: List<Clip>, recs: List<Recording>): JsonObject {
+        val view = Recording(file = file, startedAt = 0, clips = clips)
+        val res = conn.command("clips.write", mapOf(
+            "file" to JsonPrimitive(file),
+            "edl" to JsonPrimitive(Exporter.edl(view)),
+            "csv" to JsonPrimitive(Exporter.csv(view)),
+        ))
+        if (res.ok()) {
+            val pcName = pcState.value?.name ?: "the PC"
+            for (r in recs) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
+        }
+        return res
+    }
+
+    /** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
+    fun sendClipListNow(file: String) {
+        scope.launch {
+            val conn = connection
+            if (conn == null || linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
+            if (!canSendClipListState.value) { toast(NOT_CONTROLLER_CLIP_LIST); return@launch }
+            val recs = ClipStore.recordings.value
+            val clips = clipsByObsFile(recs)[file]
+            if (clips.isNullOrEmpty()) { toast("This recording has no clips to send."); return@launch }
+            val res = writeClipList(conn, file, clips, recs)
+            when (res["error"]?.jsonPrimitive?.content) {
+                null -> { sentClipLists[file] = clips.hashCode(); toast("Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}.") }
+                "not_controller", "no_controller" -> toast(NOT_CONTROLLER_CLIP_LIST)
+                "unknown_recording" -> toast("The PC doesn't know this recording, so it can't save the clip list beside it.")
+                else -> toast("Couldn't send the clip list. Try again.")
+            }
+        }
+    }
+
+    const val NOT_CONTROLLER_CLIP_LIST = "Only the device that controls OBS can send the clip list."
 
     fun toast(msg: String) { AppLog.i("toast", msg); toastState.value = msg }
     fun clearToast() { toastState.value = null }
@@ -358,6 +394,8 @@ object Director {
         approvalState.value = null
         // plugins before the controller was added don't say, and let every device control
         canControlState.value = info["canControl"]?.jsonPrimitive?.content != "false"
+        // plugins before 0.17 don't say, and take the clip list from any device that may control
+        canSendClipListState.value = info["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: canControlState.value
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
@@ -447,9 +485,17 @@ object Director {
             // the desk chose another device to control the recording, or let every device
             "control" -> {
                 val can = d["canControl"]?.jsonPrimitive?.content != "false"
+                val list = d["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: can
                 canControlState.value = can
+                // the new controller sends its whole list again; one that lost control stops sending
+                if (list && !canSendClipListState.value) sentClipLists.clear()
+                canSendClipListState.value = list
                 AppLog.i("control", if (can) "This phone may start and stop the recording." else "Another device now controls the recording.")
-                toast(if (can) "This phone can start and stop the recording." else "Another device now controls the recording.")
+                toast(when {
+                    list -> "This phone now controls OBS and sends the clip list."
+                    can -> "Every device can start and stop the recording. No clip list is sent until the PC chooses a controller."
+                    else -> "Another device now controls the recording."
+                })
             }
             "record.stopped" -> {
                 val by = d["by"]?.jsonPrimitive?.content ?: ""

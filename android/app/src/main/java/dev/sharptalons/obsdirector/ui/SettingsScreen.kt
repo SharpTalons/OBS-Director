@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.BatteryAlert
@@ -102,6 +103,7 @@ private fun secs(v: String) = v.removeSuffix(" s").toFloat()
 fun SettingsScreen(onConnect: () -> Unit) {
     val s by Prefs.settings.collectAsState()
     val link by Director.link.collectAsState()
+    val canSendClipList by Director.canSendClipList.collectAsState()
     val pc by Director.pc.collectAsState()
     val output by Director.router.outputName.collectAsState()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -176,6 +178,10 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.IosShare, "Export as", formatLabels[s.exportFormat] ?: s.exportFormat, formatLabels.values.toList()) { x, v ->
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
+            // the .edl and .csv beside the recording on the PC: only the controller's list is saved there
+            if (canSendClipList) Row.Choice(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", if (s.sidecar) "Automatically" else "Only when I send it",
+                listOf("Automatically", "Only when I send it")) { x, v -> x.copy(sidecar = v == "Automatically") }
+            else Row.Info(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", "Controller only"),
         )),
         Group("Storage on this phone", listOf(
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->

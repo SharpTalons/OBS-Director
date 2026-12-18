@@ -168,8 +168,12 @@ static void showConnectInfo(void *)
 	removeRow->addWidget(removeAll);
 	removeRow->addStretch(1);
 	root->addLayout(removeRow);
+	/* with no controller chosen, nobody's clip list is saved beside the recording */
+	auto *noController = new QLabel(text("OBSDirector.Tools.NoControllerClipList"), &dlg);
+	noController->setWordWrap(true);
+	root->addWidget(noController);
 
-	auto refresh = [list, empty, remove, removeAll, makeController, anyoneControls]() {
+	auto refresh = [list, empty, remove, removeAll, makeController, anyoneControls, noController]() {
 		list->clear();
 		const QString controller = server->controller();
 		for (const auto &t : server->trustedDevices()) {
@@ -192,6 +196,7 @@ static void showConnectInfo(void *)
 		removeAll->setEnabled(!none);
 		makeController->setEnabled(false);
 		anyoneControls->setEnabled(!controller.isEmpty());
+		noController->setVisible(!none && controller.isEmpty());
 	};
 	refresh();
 	QObject::connect(server, &DirectorServer::devicesChanged, &dlg, refresh);

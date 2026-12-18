@@ -264,9 +264,8 @@ const settings = Object.assign({
 }, store.get('settings', {}));
 /* three steps, as Settings offers them: 80%, 90% or silent */
 settings.duckPct = [80, 90, 100].reduce((best, v) => (Math.abs(v - (Number(settings.duckPct) || 80)) < Math.abs(best - (Number(settings.duckPct) || 80)) ? v : best), 80);
-/* always on, as in the app: the session audio is saved, the clip list goes to the PC, and the controlling device can end the stream */
+/* always on, as in the app: the session audio is saved, and the controlling device can end the stream */
 settings.saveAudio = true;
-settings.pcClipLists = true;
 settings.allowStreamStop = true;
 if (!settings.syncWant || typeof settings.syncWant !== 'object') settings.syncWant = {};
 /* before 0.8.1 the volume was a gain of 0-3; carry it over onto the loudness scale */
@@ -475,6 +474,8 @@ function download(name, blob) {
 const state = {
 	/* this browser may start and stop the recording: the PC allows one device at a time */
 	canControl: true,
+	/** this browser is the PC's chosen controller, so its clip list is the one saved beside the recording */
+	canSendClipList: false,
 	/* the mix is coming from the PC, heard or not: what clips and the saved sound are made from */
 	stream: false,
 	link: 'connecting', // connecting, pending, connected, lost, refused
@@ -619,6 +620,8 @@ function onMessage(m) {
 		state.obs = m.obs || '';
 		/* plugins before the controller was added don't say, and let every device control */
 		state.canControl = m.canControl !== false;
+		/* plugins before 0.17 don't say, and take the clip list from any device that may control */
+		state.canSendClipList = m.canSendClipList === undefined ? state.canControl : m.canSendClipList === true;
 		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
 		wake.hold();
 		setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
@@ -704,8 +707,14 @@ function onEvent(name, d) {
 	} else if (name === 'control') {
 		/* the desk chose which device controls the recording */
 		state.canControl = d.canControl !== false;
+		const list = d.canSendClipList === undefined ? state.canControl : d.canSendClipList === true;
+		/* the new controller sends its whole list again; one that lost control stops sending */
+		if (list && !state.canSendClipList) { sentClipLists.clear(); scheduleClipLists(); }
+		state.canSendClipList = list;
 		applog.add('I', state.canControl ? 'This browser may start and stop the recording.' : 'Another device now controls the recording.');
-		toast(state.canControl ? 'This browser can start and stop the recording.' : 'Another device now controls the recording.');
+		toast(list ? 'This browser now controls OBS and sends the clip list.'
+			: state.canControl ? 'Every device can start and stop the recording. No clip list is sent until the PC chooses a controller.'
+				: 'Another device now controls the recording.');
 		render();
 	} else if (name === 'aac.progress') {
 		const j = state.aacJobs[d.file];
@@ -1815,27 +1824,51 @@ function scheduleClipLists() {
 	clearTimeout(clipListTimer);
 	clipListTimer = setTimeout(writeClipLists, 1500);
 }
-async function writeClipLists() {
-	if (!settings.pcClipLists || state.link !== 'connected') return;
-	/* one list per OBS recording, with the clips of every entry that overlaps it, in its times */
+const NOT_CONTROLLER_CLIP_LIST = 'Only the device that controls OBS can send the clip list.';
+/** Each OBS recording with the clips of every entry that overlaps it, in its own times. */
+function clipListsByFile() {
 	const all = recordings.map(withOpen);
 	const files = [...new Set(all.filter((r) => r.clips.length).flatMap(obsFiles))];
+	const out = [];
 	for (const file of files) {
 		const parts = all.map((r) => [r, forObsFile(r, file)]).filter(([, m]) => m.clips.length);
 		if (!parts.length) continue;
 		const merged = { file, clips: parts.flatMap(([, m]) => m.clips).sort((a, b) => a.startMs - b.startMs) };
-		const sig = JSON.stringify(merged.clips.map((c) => [c.startMs, c.endMs, c.note]));
-		if (sentClipLists.get(file) === sig) continue;
-		sentClipLists.set(file, sig);
-		const res = await command('clips.write', { file, edl: Exporter.edl(merged), csv: Exporter.csv(merged) });
-		if (res.ok) {
-			let changed = false;
-			for (const [e] of parts) { const r = recordings.find((x) => x.file === e.file); if (r && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; } }
-			if (changed) { store.set('recordings', recordings); render(); }
-		} else if (res.error === 'not_connected' || res.error === 'timeout') {
-			sentClipLists.delete(file);
-		}
+		out.push({ file, parts, merged, sig: JSON.stringify(merged.clips.map((c) => [c.startMs, c.endMs, c.note])) });
 	}
+	return out;
+}
+async function writeClipList(one) {
+	const res = await command('clips.write', { file: one.file, edl: Exporter.edl(one.merged), csv: Exporter.csv(one.merged) });
+	if (res.ok) {
+		let changed = false;
+		for (const [e] of one.parts) { const r = recordings.find((x) => x.file === e.file); if (r && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; } }
+		if (changed) { store.set('recordings', recordings); render(); }
+	}
+	return res;
+}
+/* only the PC's chosen controller sends, and only when Settings say Automatically, so
+ * browsers and phones don't overwrite each other's lists */
+async function writeClipLists() {
+	if (!settings.pcClipLists || !state.canSendClipList || state.link !== 'connected') return;
+	for (const one of clipListsByFile()) {
+		if (sentClipLists.get(one.file) === one.sig) continue;
+		sentClipLists.set(one.file, one.sig);
+		const res = await writeClipList(one);
+		if (!res.ok && (res.error === 'not_connected' || res.error === 'timeout')) sentClipLists.delete(one.file);
+	}
+}
+/** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
+async function sendClipListNow(file) {
+	if (state.link !== 'connected') return toast('Connect to the PC first.');
+	if (!state.canSendClipList) return toast(NOT_CONTROLLER_CLIP_LIST);
+	const one = clipListsByFile().find((x) => x.file === file);
+	if (!one) return toast('This recording has no clips to send.');
+	const res = await writeClipList(one);
+	if (res.ok) { sentClipLists.set(file, one.sig); toast('Clip list saved beside the recording on ' + state.pc + '.'); }
+	else if (res.error === 'not_controller' || res.error === 'no_controller') toast(NOT_CONTROLLER_CLIP_LIST);
+	else if (res.error === 'unknown_recording') toast("The PC doesn't know this recording, so it can't save the clip list beside it.");
+	else toast("Couldn't send the clip list. Try again.");
 }
 
 /* =============================================================== alerts */
@@ -2034,7 +2067,7 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 function structureKey() {
 	const s = state.status || {};
 	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
-		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
+		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
 
@@ -4249,6 +4282,10 @@ function recordingSheet() {
 			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times.') : h('div.small', 'No clips in this recording.'),
 			v.clips.length ? h('div.export-list', exportRow(main)) : null,
 			v.clips.length ? h('details.other-formats', h('summary', 'Other formats'), h('div.export-list', others.map(exportRow))) : null,
+			/* the controller saves this recording's clip list beside it on the PC, now */
+			v.clips.length && state.canSendClipList && state.link === 'connected'
+				? h('div.row', h('button.btn.outline', { type: 'button', onclick: () => sendClipListNow(o.file) }, icon('upload', 18), 'Send clip list to the PC'))
+				: v.clips.length && !state.canSendClipList ? h('div.small', NOT_CONTROLLER_CLIP_LIST) : null,
 			o.live ? null : h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list')),
 			h('div.small', { style: { textAlign: 'center' } }, 'The recording itself stays on the PC.')];
 	}
@@ -4275,6 +4312,9 @@ function settingsPage() {
 			['choice', 'mute', 'When you play a clip, lower the mix', 'duckPct', [[80, 'By 80%'], [90, 'By 90%'], [100, 'All the way']]],
 			['switch', 'bookmark', ['Mark clips in the OBS recording', 'Adds a chapter at each clip, which editors and players show'], 'chapters'],
 			['choice', 'export', 'Export as', 'exportFormat', Exporter.formats.map((f) => [f.id, f.label])],
+			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */
+			...(state.canSendClipList ? [['choice', 'upload', ['Clip list on the PC', 'Saved beside the recording for the editor'], 'pcClipLists', [[true, 'Automatically'], [false, 'Only when I send it']]]]
+				: [['info', 'upload', 'Clip list on the PC', () => 'Controller only'], ['note', 'device', NOT_CONTROLLER_CLIP_LIST]]),
 			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
 			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
 			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
@@ -4322,7 +4362,7 @@ function settingsPage() {
 				tile, named(), h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
 		}
 		if (kind === 'choice') {
-			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); if (key === 'look') { applyLook(); tokenCache.clear(); } render(); } },
+			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); if (key === 'look') { applyLook(); tokenCache.clear(); } if (key === 'pcClipLists') scheduleClipLists(); render(); } },
 				options.map(([v, l]) => h('option', { selected: settings[key] === v }, l)));
 			return h('label.setting', base, tile, named(), sel);
 		}

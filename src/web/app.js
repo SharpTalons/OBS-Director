@@ -3671,6 +3671,12 @@ function openEditor(r, c) {
  *
  * Nothing changes until Save or Share. Close or Escape with changes asks first.
  */
+/** A length in hours, minutes and seconds, as the editor shows every length: "00:02:09". */
+function hms(ms) {
+	const x = Math.max(0, Math.floor(ms / 1000));
+	return [Math.floor(x / 3600), Math.floor(x / 60) % 60, x % 60].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
 function editorPage() {
 	const t = view.edit;
 	const r = recordings.find((x) => t.key.startsWith(x.file + ':'));
@@ -3694,7 +3700,7 @@ function editorPage() {
 		[t.start, t.end] = to;
 		if (t.start < t.from || t.end > t.to) [t.from, t.to] = Trim.centred(t.start, t.end);
 		feedback.detent();
-		toast(word + ' · ' + clipLength(t.end - t.start) + ', ' + clockAt(r, t.start) + ' → ' + clockAt(r, t.end));
+		toast(word + ' · ' + hms(t.end - t.start) + ', ' + clockAt(r, t.start) + ' → ' + clockAt(r, t.end));
 		render();
 	};
 	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end]); restoreEnds(t.past.pop(), 'Undone'); };
@@ -3744,41 +3750,45 @@ function editorPage() {
 	};
 	const zoom = (factor) => { zoomTo((t.to - t.from) * factor); render(); };
 
-	/* the top bar: Close, what's being edited, Share and Save */
+	/* the top bar: Close, what's being edited, and Save (faint until something changed, then the one blue button) */
 	const doSave = () => { c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); };
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
-		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + clipLength(t.end - t.start)); render();
+		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + hms(t.end - t.start)); render();
 	} }, 'Save');
-	const share = h('button.editor-tool', { type: 'button', disabled: !!t.sharing, onclick: async () => {
-		player.stop();
-		if (changed()) { doSave(); toast('Saved · clip is ' + clipLength(t.end - t.start)); }
-		t.sharing = true; render();
-		try { await shareClipAudio(r, c); } finally { t.sharing = false; if (view.edit === t) render(); }
-	} }, t.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 18), t.sharing ? 'Preparing…' : 'Share');
-	/* the top bar holds only Close, the clip's whole name and Save, so the name has the room */
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
 		h('div.grow', h('div.small.editor-kind', 'Edit clip'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
 		save);
-	/* the tools, under the name: Undo and Redo together, Reset beside them, Share at the right */
-	const reset = h('button.editor-tool', { type: 'button', 'aria-label': 'Put both ends back', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 18), 'Reset');
-	const tools = h('div.editor-tools',
-		h('div.zoom-pill',
-			h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
-			h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22))),
-		reset, h('span.grow'), share);
-
-	/* how long the clip is now, and from when to when, in the same clock times as everywhere below */
-	const lenT = h('span.editor-len'), wasT = h('span.editor-was'), rangeT = h('div.editor-range');
+	/* the tools, floating under the whole recording: Undo, Redo, Reset, then the zoom */
+	const reset = h('button.editor-icon', { type: 'button', 'aria-label': 'Reset: put both ends back', title: 'Reset', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 22));
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
-	const zoomPill = h('div.zoom-pill', h('button.editor-icon', { type: 'button', 'data-key': 'zoom-out', 'aria-label': 'Zoom out. Showing ' + clipLength(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)), zoomIn);
-	const lengthRow = h('div.editor-length', h('div.grow', h('div.editor-lenline', lenT, wasT), rangeT), zoomPill);
+	const tools = h('div.editor-tools', h('div.tool-float',
+		h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
+		h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
+		reset, h('span.tool-sep', { 'aria-hidden': 'true' }),
+		h('button.editor-icon', { type: 'button', 'data-key': 'zoom-out', 'aria-label': 'Zoom out. Showing ' + hms(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)),
+		zoomIn));
+
+	/* Start, Length and End: the clip at a glance; Start and End also choose the end the keys below move */
+	const endTile = (which, label) => {
+		const time = h('span.tile-value');
+		const el = h('button.edit-tile', { type: 'button', 'data-key': 'tile-' + which, 'aria-pressed': String(t.active === which), onclick: () => {
+			t.active = which;
+			placeHead(which === 'start' ? t.start : Math.max(t.start, t.end - 3000));
+			if (t.head < t.from || t.head > t.to) centre();
+			render();
+		} }, h('span.tile-label', label), time);
+		return { el, time };
+	};
+	const ts = endTile('start', 'Start'), te = endTile('end', 'End');
+	const lenLabel = h('span.tile-label'), lenT = h('span.tile-value');
+	const tiles = h('div.edit-tiles', ts.el, h('div.edit-tile.len', lenLabel, lenT), te.el);
 
 	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
 	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
 	 * to move along, or tap elsewhere to move the window there) */
 	const total = () => Math.max(dur, t.end, 1);
-	const STRIP = 36, HANDLE_ZONE = 18, MIN_W = 40;
+	const STRIP = 36, BR = 22, HANDLE_ZONE = 18, MIN_W = 40; // BR: room above the strip for the bracket over the clip
 	const over = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
 	const overview = h('div.editor-overview', { role: 'group', tabindex: '0' }, over);
 	/** where the window is drawn: at least MIN_W wide, so its handles can be held */
@@ -3793,30 +3803,41 @@ function editorPage() {
 		if (!p) return;
 		const { g, w: W, h: H } = p, T = total(), x = (ms) => ms / T * W;
 		const font = getComputedStyle(document.body).fontFamily;
-		g.fillStyle = tokenColour('--surface'); roundRect(g, 0, 0, W, STRIP, 14);
-		/* the sound where it's been read, otherwise a line; the clip lit */
+		const [vx, vx2] = shown(W);
+		/* the strip, and the part shown below as a faint panel with a short grip each side */
+		g.fillStyle = tokenColour('--surface'); roundRect(g, 0, BR, W, STRIP, 12);
+		g.fillStyle = 'rgba(255,255,255,.07)'; roundRect(g, vx, BR, vx2 - vx, STRIP, 10);
+		/* the sound where it's been read, otherwise a line: the clip lit, the part shown grey, the rest fainter */
 		const bars = Math.max(20, Math.floor(W / 4)), bw = W / bars, sc = Wave.scale(r.file);
 		for (let k = 0; k < bars; k++) {
-			const t0 = T * k / bars, t1 = T * (k + 1) / bars, v = Wave.bar(r.file, t0, t1);
-			const hh = v == null ? 2 : Math.max(2, Math.min(1, v / sc) * STRIP * 0.7);
-			g.fillStyle = tokenColour((t0 + t1) / 2 >= t.start && (t0 + t1) / 2 <= t.end ? '--blue' : '--waveform');
-			g.fillRect(k * bw + bw * 0.25, (STRIP - hh) / 2, bw * 0.5, hh);
+			const t0 = T * k / bars, t1 = T * (k + 1) / bars, v = Wave.bar(r.file, t0, t1), m = (t0 + t1) / 2;
+			const hh = v == null ? 2 : Math.max(2, Math.min(1, v / sc) * STRIP * 0.72);
+			const lit = m >= t.start && m <= t.end;
+			g.fillStyle = tokenColour(lit ? '--blue' : '--waveform');
+			g.globalAlpha = lit || (m >= t.from && m <= t.to) ? 1 : 0.55;
+			roundRect(g, k * bw + bw * 0.25, BR + (STRIP - hh) / 2, bw * 0.5, hh, bw * 0.25);
 		}
-		const [vx, vx2] = shown(W);
-		g.fillStyle = 'rgba(255,255,255,.12)'; roundRect(g, vx, 2, vx2 - vx, STRIP - 4, 10);
-		g.strokeStyle = tokenColour('--text'); g.lineWidth = 1.5; g.beginPath(); if (g.roundRect) g.roundRect(vx, 2, vx2 - vx, STRIP - 4, 10); else g.rect(vx, 2, vx2 - vx, STRIP - 4); g.stroke();
-		for (const hx of [vx, vx2]) { g.fillStyle = tokenColour('--text'); roundRect(g, hx - 3, (STRIP - 22) / 2, 6, 22, 3); }
-		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, 0, 2, STRIP);
-		/* the ruler: the recording's length from 0:00, the end marked with its whole length */
+		g.globalAlpha = 0.7; g.fillStyle = tokenColour('--text-2');
+		for (const hx of [vx + 4, vx2 - 4]) roundRect(g, hx - 1.5, BR + (STRIP - 14) / 2, 3, 14, 1.5);
+		g.globalAlpha = 1;
+		/* a bracket over the clip, with a dot on the end the keys move */
+		const bx0 = x(t.start), bx1 = Math.max(x(t.end), bx0 + 4), by = BR - 6, bt = by - 8;
+		g.strokeStyle = tokenColour('--blue'); g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
+		g.beginPath(); g.moveTo(bx0, by); g.lineTo(bx0, bt); g.lineTo(bx1, bt); g.lineTo(bx1, by); g.stroke();
+		const dot = t.active === 'end' ? bx1 : bx0;
+		g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.25; g.beginPath(); g.arc(dot, bt, 10, 0, 2 * Math.PI); g.fill();
+		g.globalAlpha = 1; g.beginPath(); g.arc(dot, bt, 6, 0, 2 * Math.PI); g.fill();
+		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, BR, 2, STRIP);
+		/* the ruler: the recording's length from 00:00:00, the end marked with its whole length */
 		g.font = '11px ' + font; g.textBaseline = 'top';
-		const endLabel = clipLength(T), endW = g.measureText(endLabel).width;
-		const rl = ruler(T, W, g.measureText('00:00').width + 18, W / 7, 5), y0 = STRIP + 3;
+		const endLabel = hms(T), endW = g.measureText(endLabel).width;
+		const rl = ruler(T, W, g.measureText('00:00:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
 		const ink = tokenColour('--text-2');
 		for (let at = 0; at <= T; at += rl.minor) {
 			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
 			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
 			if (kind === 2) {
-				const label = clipLength(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
+				const label = hms(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
 				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
 			}
 		}
@@ -3903,15 +3924,14 @@ function editorPage() {
 			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), y0, kind === 2 ? 1.5 : 1, kind === 2 ? 10 : kind === 1 ? 7 : 4);
 			g.globalAlpha = 1;
 			if (kind === 1 && halves) {
-				const full = clockAt(r, at), short = /^\d\d:\d\d:00$/.test(full) ? full.slice(0, 5) : ':' + full.slice(-2);
+				const full = clockAt(r, at), short = /^\d\d:\d\d:00$/.test(full) ? full : ':' + full.slice(-2);
 				g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.globalAlpha = 0.7;
 				const sw = g.measureText(short).width;
 				if (mx - sw / 2 >= 6 && mx + sw / 2 <= W - 6) g.fillText(short, mx - sw / 2, y0 + 12);
 				g.globalAlpha = 1; g.font = '12px ' + getComputedStyle(document.body).fontFamily;
 			}
 			if (kind !== 2) continue;
-			let label = clockAt(r, at);
-			if (rl.major >= 60000 && /^\d\d:\d\d:00$/.test(label)) label = label.slice(0, 5);
+			const label = clockAt(r, at);
 			const lw = g.measureText(label).width, lx = mx - lw / 2;
 			if (lx >= 6 && lx + lw <= W - 6) g.fillText(label, lx, y0 + 12);
 		}
@@ -3933,18 +3953,7 @@ function editorPage() {
 		else if (dragging === 'head' && t.head >= t.from && t.head <= t.to) timeBubble(g, W, xAt(t.head), by, clockAt(r, t.head));
 	};
 
-	/* one end at a time: Start or End (the playhead goes there), then nudge it or set it to the playhead */
-	const endTab = (which, label) => {
-		const time = h('span.end-time');
-		const el = h('button.end-tab', { type: 'button', role: 'tab', id: 'end-tab-' + which, 'aria-controls': 'end-panel', 'aria-selected': String(t.active === which), onclick: () => {
-			t.active = which;
-			placeHead(which === 'start' ? t.start : Math.max(t.start, t.end - 3000));
-			if (t.head < t.from || t.head > t.to) centre();
-			render();
-		} }, h('span.end-label', label), time);
-		return { el, time };
-	};
-	const ts = endTab('start', 'Start'), te = endTab('end', 'End');
+	/* one end at a time, the one chosen in the tiles above: nudge it or set it to the playhead */
 	const which = t.active;
 	const nudge = (d) => { const b = [t.start, t.end]; if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); noteChange(b); hear(which); render(); };
 	const pill = (text, label, d, cls = '') => h('button.nudge' + cls, { type: 'button', 'aria-label': label, onclick: () => nudge(d) }, text);
@@ -3955,8 +3964,8 @@ function editorPage() {
 		feedback.detent(); paint();
 	} }, 'Set here');
 	const endCard = h('div.end-card',
-		h('div.end-switch', { role: 'tablist', 'aria-label': 'End to move' }, ts.el, te.el),
-		h('div.end-pills#end-panel', { role: 'tabpanel', 'aria-labelledby': 'end-tab-' + which },
+		h('div.end-hint', 'Moving the ' + which + ' · tap Start or End above to switch'),
+		h('div.end-pills#end-panel', { role: 'group', 'aria-label': 'Move the ' + which },
 			pill('−1 s', 'Move the ' + which + ' 1 second earlier', -1000, '.first'),
 			pill('−0.1 s', 'Move the ' + which + ' a tenth of a second earlier', -100),
 			here,
@@ -3972,17 +3981,15 @@ function editorPage() {
 
 	const paint = () => {
 		const ch = changed();
-		lenT.textContent = clipLength(t.end - t.start);
-		wasT.textContent = ch ? 'was ' + clipLength(c.endMs - c.startMs) : 'long';
-		rangeT.textContent = clockAt(r, t.start) + '  →  ' + clockAt(r, t.end);
+		lenT.textContent = hms(t.end - t.start);
+		lenLabel.textContent = ch ? 'Was ' + hms(c.endMs - c.startMs) : 'Length';
 		save.disabled = !ch; reset.disabled = !ch;
-		share.setAttribute('aria-label', t.sharing ? 'Preparing the clip…' : ch ? 'Save, then share or save to this device' : 'Share or save to this device');
 		ts.time.textContent = clockAt(r, t.start); te.time.textContent = clockAt(r, t.end);
-		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-selected', String(on)); }
+		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); }
 		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
-		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + clockAt(r, t.start) + ' to ' + clockAt(r, t.end) + ', ' + clipLength(t.end - t.start) +
+		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + clockAt(r, t.start) + ' to ' + clockAt(r, t.end) + ', ' + hms(t.end - t.start) +
 			'. Playhead at ' + clockAt(r, t.head) + '. Arrow keys move the playhead; use the buttons below to move the ends.');
-		overview.setAttribute('aria-label', 'Whole recording, ' + clipLength(total()) + '. Showing ' + clockAt(r, Math.max(0, t.from)) + ' to ' + clockAt(r, Math.min(total(), t.to)) +
+		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + clockAt(r, Math.max(0, t.from)) + ' to ' + clockAt(r, Math.min(total(), t.to)) +
 			'. Drag the window’s handles to show more or less, or its middle to move along; arrow keys move it.');
 		draw(); drawOver();
 	};
@@ -4102,15 +4109,15 @@ function editorPage() {
 		/* a few seconds before the end, to hear how it ends */
 		round('last', 'Playhead to 3 seconds before the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { centre(); render(); } }));
 
-	dlg.append(h('div.editor-col', top, tools,
-		h('div.editor-body', lengthRow, overviewRow, sound, endCard),
+	dlg.append(h('div.editor-col', top,
+		h('div.editor-body', tiles, overviewRow, tools, sound, endCard),
 		transport));
 
 	let ask = null;
 	if (t.ask) {
 		ask = h('dialog.confirm', { 'aria-labelledby': 'discard-title' },
 			h('h2.card-title#discard-title', 'Discard your changes?'),
-			h('p', 'The clip stays as it was: ' + clipLength(c.endMs - c.startMs) + ', from ' + clockAt(r, c.startMs) + '.'),
+			h('p', 'The clip stays as it was: ' + hms(c.endMs - c.startMs) + ', from ' + clockAt(r, c.startMs) + '.'),
 			h('div.row.end',
 				h('button.btn.text', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
 				h('button.btn.text.danger-text', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));

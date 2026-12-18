@@ -24,7 +24,7 @@ data class Ruler(val major: Long, val minor: Long) {
 
     companion object {
         /** A halfway label, short: ":25" for a time between whole minutes, "23:46" on one. [clock] is "HH:MM:SS". */
-        fun short(clock: String): String = if (clock.endsWith(":00") && clock.count { it == ':' } == 2) clock.dropLast(3) else ":" + clock.takeLast(2)
+        fun short(clock: String): String = if (clock.endsWith(":00") && clock.count { it == ':' } == 2) clock else ":" + clock.takeLast(2)
 
         /** The steps a label may fall on, and how each may be split into small marks, finest first. */
         private val steps: List<Pair<Long, List<Int>>> = listOf(

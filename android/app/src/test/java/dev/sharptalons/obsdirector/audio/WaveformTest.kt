@@ -36,7 +36,7 @@ class WaveformTest {
 class RulerTest {
     @Test fun shortLabelsBetweenWholeTimes() {
         assertEquals(":25", Ruler.short("23:45:25"))
-        assertEquals("23:46", Ruler.short("23:46:00"))
+        assertEquals("23:46:00", Ruler.short("23:46:00"))
     }
 
     @Test fun halfwayLabelsOnlyWhereTheyFit() {

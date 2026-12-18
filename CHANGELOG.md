@@ -5,6 +5,11 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **Clip editor, new head:** Start, Length and End sit in three small tiles at the top; tap Start or End to choose the end you're moving. A bracket on the whole-recording strip marks the clip, with a dot on that end. Undo, Redo, Reset and the zoom float together under the strip. Save stays faint until you change something.
+- **Times in hours, minutes and seconds** across the clip editor: the length reads 00:02:09, and the ruler runs from 00:00:00.
+- The Share button has left the clip editor; share a clip from its sheet.
+
 ### Added
 - **Clip that**: one tap under Start clip saves the last 30 seconds as a finished clip, for when the moment has already happened. In the app, the browser and Stage; Settings chooses 15 s, 30 s or 1 min.
 - **Still clipping?**: a clip left running for 10 minutes vibrates and asks, with Keep going. Settings chooses 5, 10 or 20 minutes, or never.

@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.AlignHorizontalLeft
 import androidx.compose.material.icons.outlined.AlignHorizontalRight
 import androidx.compose.material.icons.outlined.ChevronLeft
@@ -892,6 +893,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
     val context = LocalContext.current
     var saving by remember { mutableStateOf("") }
     var lists by rememberSaveable { mutableStateOf(false) }
+    val canSendClipList by Director.canSendClipList.collectAsState()
+    val connected = Director.link.collectAsState().value == dev.sharptalons.obsdirector.core.LinkState.CONNECTED
     // the clips (or their parts) inside this recording, from every session that overlaps it
     val view = Recording(file = o.file, startedAt = o.startedAt, clips = all.flatMap { it.forObsFile(o.file).clips }.sortedBy { it.startMs })
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -941,6 +944,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (here) add(Triple("Share sound", Icons.Outlined.Share) { shareAac(context, o.file); onDismiss() })
                 if (view.clips.isNotEmpty()) add(Triple(if (lists) "Hide clip lists" else "Clip lists", Icons.AutoMirrored.Outlined.List) { lists = !lists })
+                // the controller saves this recording's clip list beside it on the PC, now
+                if (view.clips.isNotEmpty() && canSendClipList && connected) add(Triple("Send to PC", Icons.Outlined.FileUpload) { Director.sendClipListNow(o.file) })
             }
             if (keys.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 keys.forEachIndexed { i, (label, icon, act) ->
@@ -954,6 +959,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
                     }
                 }
             }
+            if (lists && view.clips.isNotEmpty() && !canSendClipList)
+                Text(Director.NOT_CONTROLLER_CLIP_LIST + " Here you can still share or save it.", style = Type.support)
             if (lists && view.clips.isNotEmpty()) {
                 Text("Its clips, in the recording's own times, for the editor. Tap a format to share it, or the arrow to save it.", style = Type.support)
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {

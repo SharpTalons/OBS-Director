@@ -137,6 +137,7 @@ private:
 	void saveConfig();
 	QString controllerId;
 	bool mayControl(const Client &c) const;
+	bool maySendClipList(const Client &c) const;
 	void sendControl(); /* tells every device whether it may control the recording */
 
 	/* the browser version (web-server.cpp) */

@@ -296,6 +296,13 @@ bool DirectorServer::mayControl(const Client &c) const
 	return controllerId.isEmpty() || c.deviceId == controllerId;
 }
 
+bool DirectorServer::maySendClipList(const Client &c) const
+{
+	/* the clip list beside the recording is the booth's: only the chosen controller writes it,
+	 * and while every device may control, nobody does, so phones don't overwrite each other */
+	return !controllerId.isEmpty() && c.deviceId == controllerId;
+}
+
 void DirectorServer::sendControl()
 {
 	for (auto it = clients.begin(); it != clients.end(); ++it) {
@@ -304,7 +311,9 @@ void DirectorServer::sendControl()
 		QJsonObject m;
 		m["type"] = "event";
 		m["event"] = "control";
-		m["data"] = QJsonObject{{"canControl", mayControl(*it)}};
+		m["data"] = QJsonObject{{"canControl", mayControl(*it)},
+					{"canSendClipList", maySendClipList(*it)},
+					{"hasController", !controllerId.isEmpty()}};
 		send(it->sock, m);
 	}
 }
@@ -330,9 +339,12 @@ void DirectorServer::forgetDevice(const QString &id)
 	for (int i = trusted.size() - 1; i >= 0; i--)
 		if (trusted[i].id == id)
 			trusted.removeAt(i);
-	if (controllerId == id)
+	const bool wasController = controllerId == id;
+	if (wasController)
 		controllerId.clear();
 	saveConfig();
+	if (wasController)
+		sendControl();
 	/* a forgotten phone that's connected now is let go at once */
 	for (auto it = clients.begin(); it != clients.end(); ++it)
 		if (it->authed && it->deviceId == id)
@@ -602,6 +614,8 @@ void DirectorServer::admit(Client &c)
 	w["audioRate"] = int(UdpAudio::kSampleRate);
 	w["videoPort"] = kVideoPort;
 	w["canControl"] = mayControl(c);
+	w["canSendClipList"] = maySendClipList(c);
+	w["hasController"] = !controllerId.isEmpty();
 	send(c.sock, w);
 	send(c.sock, buildStatus());
 	updatePresence();
@@ -957,6 +971,8 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		/* The sound of a finished recording as AAC (.m4a). Since 0.10.0 the plugin makes it when
 		 * the recording stops, so this usually answers "ready" with the token at once; otherwise
 		 * "converting", and aac.progress and aac.ready or aac.failed follow, to everyone. */
+		if (!maySendClipList(c))
+			return result(c, id, false, {}, controllerId.isEmpty() ? "no_controller" : "not_controller");
 		QString file = args.value("file").toString();
 		const QString known = file.isEmpty() || file != QFileInfo(file).fileName() ? QString()
 											   : recordingPath(file);

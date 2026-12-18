@@ -71,6 +71,7 @@ function icon(name, size = 20) {
 	const paths = {
 		moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
 		play: '<path d="M7 4l13 8-13 8z"/>',
+		replay: '<path d="M4 4v5h5"/><path d="M4.6 14a8 8 0 1 0 1.9-8.3L4 9"/>',
 		stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
 		pause: '<path d="M8 5v14M16 5v14"/>',
 		rec: '<circle cx="12" cy="12" r="6"/>',
@@ -252,6 +253,12 @@ const settings = Object.assign({
 	duckPct: 80,
 	keepScreenOn: true,
 	installHintSeen: false,
+	/** "Clip that": how far back the one-tap clip reaches, in seconds */
+	clipLastSec: 30,
+	/** a running clip asks "Still clipping?" after this many minutes, and again each time after (0 = never) */
+	remindMin: 10,
+	/** the three-step walkthrough (Connect, Listen, Clip) has been shown */
+	walkthroughSeen: false,
 	/** how the page looks: 'auto' (Liquid Glass on an iPhone, iPad or Mac, Material You elsewhere), 'material' or 'glass' */
 	look: 'auto',
 }, store.get('settings', {}));
@@ -1590,6 +1597,33 @@ function saveNote(c, text) {
 function skipNote() { state.noteFor = null; writeEndMarker(''); }
 function endClipIfRunning(why) { if (state.clipStart !== null) endClip(why, true); }
 function toggleClip() { if (state.clipStart === null) startClip(); else endClip(); }
+/** "Clip that": the last half minute (or as set) saved at once as a finished clip, for a moment already gone by. */
+function clipLast() {
+	if (!canClip() || state.clipStart !== null) return;
+	const now = heardMs();
+	if (now < 2000) return;
+	if (state.noteFor) skipNote();
+	state.clipStart = Math.max(0, now - settings.clipLastSec * 1000);
+	state.clipName = nextClip();
+	endClip(' · the last ' + clipLength(now - state.clipStart));
+	render();
+}
+const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000;
+/* A clip left running by mistake: after the set minutes it buzzes and asks, and again each time after. */
+const reminder = { next: 0, showing: 0 };
+setInterval(() => {
+	if (state.clipStart === null || !settings.remindMin) { reminder.next = 0; if (reminder.showing) { reminder.showing = 0; render(); } return; }
+	if (!reminder.next) reminder.next = settings.remindMin;
+	const mins = Math.floor(runningClipMs() / 60000);
+	if (mins >= reminder.next) {
+		reminder.showing = reminder.next;
+		reminder.next += settings.remindMin;
+		feedback.buzz([300, 120, 300]);
+		applog.add('info', 'Reminder: a clip has run ' + mins + ' min');
+		render();
+	}
+}, 1000);
+function keepClipping() { reminder.showing = 0; render(); }
 /** Cancel throws the running clip away, but Undo brings it back, still running from where it began. */
 function cancelClip() {
 	const kept = { running: store.get('runningClip'), start: state.clipStart, name: state.clipName };
@@ -1623,6 +1657,31 @@ function obsRecordings() {
 	return [...found.values()].map((o) => Object.assign(o, { live: connected && !!s.recActive && o.file === s.file }))
 		.filter((o) => o.live || !hidden.has(o.file)).sort((a, b) => b.startedAt - a.startedAt);
 }
+/**
+ * The whole OBS recording as a strip, each clip marked where it falls, so what's covered (and
+ * what isn't) shows at a glance; a tap on a mark opens that clip. Times along the bottom.
+ */
+function obsTimeline(o, clips) {
+	const total = Math.max(1, o.durationMs, ...clips.map((c) => c.endMs));
+	const pct = (ms) => Math.max(0, Math.min(100, (ms / total) * 100));
+	const ownerOf = (c) => recordings.find((r) => r.clips.some((x) => x.id === c.id));
+	const marks = clips.map((c) => {
+		const r = ownerOf(c);
+		const name = r ? clipName(r.clips.find((x) => x.id === c.id), r) : 'Clip';
+		return h('button.tl-mark', {
+			type: 'button', style: { left: pct(c.startMs) + '%', width: 'max(6px, ' + (pct(c.endMs) - pct(c.startMs)) + '%)' },
+			'aria-label': name + ', at ' + clipLength(c.startMs) + ' into the recording, ' + clipLength(c.endMs - c.startMs) + ' long',
+			title: name + ' · ' + clipLength(c.startMs),
+			onclick: () => { if (!r) return; view.sheet = { clip: clipKey(r, c) }; view.sheetMode = 'clip'; render(); },
+		});
+	});
+	const covered = clips.reduce((sum, c) => sum + (c.endMs - c.startMs), 0);
+	return h('div.obs-timeline',
+		h('div.row', h('h3.grow.tl-title', 'Clips in this recording'), h('span.small', clipsText(clips.length) + ' · ' + clipLength(covered) + ' clipped')),
+		h('div.tl-strip', { role: 'group', 'aria-label': 'Where the clips fall in the recording' }, marks),
+		h('div.tl-scale', { 'aria-hidden': 'true' }, h('span', '0:00'), h('span', clipLength(total / 2)), h('span', clipLength(total))));
+}
+
 /** The clips (or their parts) inside one OBS recording, from every session that overlaps it, in its times. */
 function obsClips(file) {
 	return { file, clips: recordings.map(withOpen).flatMap((r) => forObsFile(r, file).clips).sort((a, b) => a.startMs - b.startMs) };
@@ -1974,8 +2033,8 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
-		state.clipStart !== null, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
+	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
 
@@ -2314,7 +2373,10 @@ function clippingBlock() {
 	if (running) live.push([clipBtn, null, () => clipBtn.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long')]);
 	const all = recordings.flatMap((x) => x.clips.map((c) => [x, c])).sort((a, b) => (b[1].createdAt || b[0].startedAt) - (a[1].createdAt || a[0].startedAt)).slice(0, 2);
 	const playingKey = player.key;
-	return [clipBtn, statusLine(r, running),
+	/* for a moment already gone by: the last half minute, saved at once */
+	const back = running ? null : h('button.btn.tonal.clip-last', { type: 'button', 'data-key': 'clip-last', onclick: clipLast, disabled: !canClipLast(),
+		'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' }, icon('replay', 18), 'Clip that · last ' + clipLength(settings.clipLastSec * 1000));
+	return [clipBtn, back, statusLine(r, running),
 		all.length ? h('div.latest',
 			h('div.row', h('h2.grow.latest-title', 'Latest clips'), h('button.line-action', { type: 'button', onclick: () => { view.name = 'recordings'; view.recTab = 'clips'; render(); } }, 'See all')),
 			all.map(([x, c]) => {
@@ -2334,6 +2396,9 @@ function clippingBlock() {
  */
 function statusLine(r, running) {
 	const link = (label, onclick) => h('button.line-action', { type: 'button', onclick }, label);
+	if (running && reminder.showing)
+		/* a clip left running: says so plainly, and lets it carry on; End clip is the button just above */
+		return h('div.status-line.remind', { role: 'alert' }, h('span.grow', bind(h('span'), () => 'Still clipping? ' + clipLength(runningClipMs()) + ' so far')), link('Keep going', keepClipping));
 	if (running)
 		/* Cancel on the left, away from End clip's thumb side; Undo follows it */
 		return h('div.status-line', link('Cancel', cancelClip), h('span.grow', bind(h('span'), () => nextClipName() + ' started at ' + clockAt(r, state.clipStart))));
@@ -4066,7 +4131,7 @@ function editorPage() {
 function overlays() {
 	const key = nowPlaying();
 	if (!key) view.fullPlayer = false;
-	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null];
+	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
 }
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
@@ -4172,6 +4237,7 @@ function recordingSheet() {
 		const main = Exporter.formats.find((f) => f.id === settings.exportFormat) || Exporter.formats[0];
 		const others = Exporter.formats.filter((f) => f !== main);
 		body = [
+			v.clips.length ? obsTimeline(o, v.clips) : null,
 			sound,
 			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times.') : h('div.small', 'No clips in this recording.'),
 			v.clips.length ? h('div.export-list', exportRow(main)) : null,
@@ -4202,6 +4268,8 @@ function settingsPage() {
 			['choice', 'mute', 'When you play a clip, lower the mix', 'duckPct', [[80, 'By 80%'], [90, 'By 90%'], [100, 'All the way']]],
 			['switch', 'bookmark', ['Mark clips in the OBS recording', 'Adds a chapter at each clip, which editors and players show'], 'chapters'],
 			['choice', 'export', 'Export as', 'exportFormat', Exporter.formats.map((f) => [f.id, f.label])],
+			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
+			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
 			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
 		]],
 		['Storage in this browser', 'purple', [
@@ -4320,6 +4388,39 @@ function askForget() {
 }
 
 /** A short guide to the whole page, from the ? on Monitor and from Settings, About. */
+/*
+ * The first time this browser is connected: three short steps, Connect, Listen and Clip, one at a
+ * time, then never again (Help can show them once more). Skip closes it at any step.
+ */
+const WALK = [
+	['pc', 'You’re connected', () => 'This page comes from OBS Director on ' + (state.pc || 'the PC') + '. If it ever says Offline, check this device’s Wi-Fi and that OBS is open there.'],
+	['head', 'Listen to the mix', () => 'Switch on Listen to hear what OBS records, through this device, and see its level. The live mix is lowered while you play a clip.'],
+	['cut', 'Clip the moments', () => 'Press Start clip when something worth keeping begins and End clip when it’s over. Missed the start? Clip that saves the last ' + clipLength(settings.clipLastSec * 1000) + '. Trim any clip later.'],
+];
+function walkthroughDialog() {
+	if (view.walk === undefined && !settings.walkthroughSeen && state.link === 'connected' && view.name === 'monitor' && !view.help && !view.sheet && !view.edit) view.walk = 0;
+	if (view.walk === undefined || view.walk === null) return null;
+	const i = view.walk;
+	const [ic, title, text] = WALK[i];
+	const dlg = h('dialog.sheet.walk', { 'aria-labelledby': 'walk-title' });
+	const done = () => { settings.walkthroughSeen = true; saveSettings(); view.walk = null; dlg.close(); render(); };
+	const go = (n) => { view.walk = n; render(); };
+	dlg.append(h('div.sheet-body.walk-body',
+		h('div.walk-dots', { 'aria-hidden': 'true' }, WALK.map((_, n) => h('span' + (n === i ? '.on' : '')))),
+		h('span.tint-tile.walk-icon', icon(ic, 30)),
+		h('h2.card-title#walk-title', title),
+		h('p.walk-text', text()),
+		h('div.sr', { role: 'status' }, 'Step ' + (i + 1) + ' of ' + WALK.length),
+		h('div.row.walk-actions',
+			i < WALK.length - 1 ? h('button.btn.text', { type: 'button', onclick: done }, 'Skip') : null,
+			h('span.grow'),
+			i > 0 ? h('button.btn.outline', { type: 'button', onclick: () => go(i - 1) }, 'Back') : null,
+			h('button.btn.primary', { type: 'button', 'data-key': 'walk-next', onclick: () => (i < WALK.length - 1 ? go(i + 1) : done()) }, i < WALK.length - 1 ? 'Next' : 'Start'))));
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
+	setTimeout(() => { if (!dlg.open) openModal(dlg); }, 0);
+	return dlg;
+}
+
 function helpDialog() {
 	const dlg = h('dialog.help', { 'aria-labelledby': 'help-title' });
 	const close = () => { view.help = false; dlg.close(); render(); };
@@ -4346,7 +4447,8 @@ function helpDialog() {
 		h('div.sheet-head', h('h2.card-title.grow.help-title#help-title', 'Help'),
 			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close help', onclick: close }, icon('close', 22))),
 		groups.map(([label, items]) => [h('h3.help-group', label),
-			items.map(([id, q, a]) => h('details.help-answer', { open: id === want, id: 'help-' + id }, h('summary', q), h('p.small', a)))])));
+			items.map(([id, q, a]) => h('details.help-answer', { open: id === want, id: 'help-' + id }, h('summary', q), h('p.small', a)))]),
+		h('button.btn.outline', { type: 'button', onclick: () => { view.help = false; dlg.close(); view.walk = 0; render(); } }, 'Show the three steps again')));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -4369,11 +4471,12 @@ function stageView() {
 		/* the level only while listening: an empty meter would look like a silent mix */
 		state.listening ? meterBlock(true) : h('div.stage-meter-off', 'Level shows while you listen' + (touchScreen() ? '' : ' · press L')),
 		/* what just happened, big enough to read from beside the stage; a note waits for Recordings */
-		h('div.stage-status', { role: 'status' }, state.noteFor && freshSaved() ? freshSaved() + ' · note it later in Recordings'
+		h('div.stage-status' + (running && reminder.showing ? '.remind' : ''), { role: 'status' }, running && reminder.showing ? 'Still clipping? ' + clipLength(runningClipMs()) + ' so far' : state.noteFor && freshSaved() ? freshSaved() + ' · note it later in Recordings'
 			: freshSaved() || (r ? clipsText(r.clips.length) : 'No clips') + ' so far'),
 		btn,
 		/* a clip started by mistake can be thrown away here too, with the same Undo as on Monitor */
-		running ? h('button.stage-cancel', { type: 'button', 'data-key': 'stage-cancel', onclick: cancelClip }, 'Cancel clip') : null,
+		running ? h('button.stage-cancel', { type: 'button', 'data-key': 'stage-cancel', onclick: cancelClip }, 'Cancel clip')
+			: h('button.stage-cancel', { type: 'button', 'data-key': 'stage-last', onclick: clipLast, disabled: !canClipLast() }, 'Clip that · last ' + clipLength(settings.clipLastSec * 1000)),
 		touchScreen() ? null : h('div.hint', 'Space starts and ends a clip. Esc leaves stage mode.'),
 		h('button.exit', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Exit stage mode'));
 }

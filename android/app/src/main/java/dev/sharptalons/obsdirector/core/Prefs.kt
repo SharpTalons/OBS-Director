@@ -36,6 +36,12 @@ data class Settings(
     val hiddenObs: Set<String> = emptySet(),
     /** The one-time tip about Back twice on Monitor has been seen. */
     val backTipSeen: Boolean = false,
+    /** "Clip that": how far back the one-tap clip reaches */
+    val clipLastSec: Int = 30,
+    /** a running clip asks "Still clipping?" after this many minutes, and again each time after (0 = never) */
+    val remindMin: Int = 10,
+    /** the three-step walkthrough (Connect, Listen, Clip) has been shown */
+    val walkthroughSeen: Boolean = false,
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -101,6 +107,9 @@ object Prefs {
             repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
+            clipLastSec = sp.getInt("clipLastSec", d.clipLastSec),
+            remindMin = sp.getInt("remindMin", d.remindMin),
+            walkthroughSeen = sp.getBoolean("walkthroughSeen", d.walkthroughSeen),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs).coerceAtLeast(1000),  // 0.5 s is no longer offered
@@ -142,6 +151,9 @@ object Prefs {
             putBoolean("repairEveryClip", s.repairEveryClip)
             putStringSet("hiddenObs", s.hiddenObs)
             putBoolean("backTipSeen", s.backTipSeen)
+            putInt("clipLastSec", s.clipLastSec)
+            putInt("remindMin", s.remindMin)
+            putBoolean("walkthroughSeen", s.walkthroughSeen)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

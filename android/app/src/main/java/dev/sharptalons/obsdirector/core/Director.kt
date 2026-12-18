@@ -25,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.isActive
@@ -176,6 +177,27 @@ object Director {
         }
         // the live session's length and OBS stretches, kept up to date in the store
         scope.launch { while (true) { delay(5000); saveSession() } }
+        // a clip left running by mistake: after the set minutes it buzzes and asks, and again each time after
+        scope.launch {
+            runningClip.collectLatest { start ->
+                remindState.value = 0
+                if (start == null) return@collectLatest
+                var next = 0
+                while (true) {
+                    delay(1000)
+                    val every = Prefs.settings.value.remindMin
+                    if (every <= 0) { next = 0; continue }
+                    if (next <= 0) next = every
+                    val mins = (runningClipMs() / 60_000).toInt()
+                    if (mins >= next) {
+                        remindState.value = next
+                        next += every
+                        AppLog.i("clip", "Reminder: a clip has run $mins min.")
+                        vibrate(FeedbackTokens.ALERT)
+                    }
+                }
+            }
+        }
         recoverClip()
     }
 
@@ -805,6 +827,30 @@ object Director {
     fun runningClipMs(): Long = runningClip.value?.let { (heardSessionMs() - it).coerceAtLeast(0) } ?: 0
 
     fun endClip() = finishClip(auto = null)
+
+    private val remindState = MutableStateFlow(0)
+    /** Minutes a running clip has gone on, once the reminder has asked "Still clipping?" (0 while it hasn't). */
+    val stillClipping: StateFlow<Int> get() = remindState
+    /** "Keep going": the reminder goes until the next time it's due. */
+    fun keepClipping() { remindState.value = 0 }
+
+    /**
+     * "Clip that": the last half minute (or as Settings say) saved at once as a finished clip, for a
+     * moment already gone by. The session keeps the sound, so the clip can reach back before the tap.
+     */
+    fun clipLast() {
+        if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null) return
+        val now = heardSessionMs()
+        if (now < 2000) return
+        if (pendingNote.value != null) skipNote()
+        runningClip.value = (now - Prefs.settings.value.clipLastSec * 1000L).coerceAtLeast(0)
+        runningName = nextClip()
+        lastSaved.value = null
+        finishClip(auto = null)
+    }
+
+    /** Whether "Clip that" can act now: connected, no clip running, and some sound kept already. */
+    fun canClipLast(): Boolean = runningClip.value == null && linkState.value == LinkState.CONNECTED && capture != null && heardSessionMs() >= 2000
 
     /** What Cancel threw away, for six seconds: Undo puts the clip back, still running from where it began. */
     private data class Cancelled(val startMs: Long, val name: Pair<String, Int>?, val kept: RunningClip?)

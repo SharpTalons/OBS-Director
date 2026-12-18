@@ -36,6 +36,8 @@ import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeDown
 import androidx.compose.material3.AlertDialog
@@ -152,6 +154,15 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
         )),
         Group("Clips and playback", listOf(
+            Row.Action(Icons.Outlined.Info, "The three steps: connect, listen, clip", "Show") { Prefs.update { it.copy(walkthroughSeen = false) } },
+            // "Clip that": how far back the one-tap clip reaches
+            Row.Choice(Icons.Outlined.Replay, "Clip that saves the last", if (s.clipLastSec >= 60) "1 min" else "${s.clipLastSec} s", listOf("15 s", "30 s", "1 min")) { x, v ->
+                x.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 })
+            },
+            // a clip left running by mistake asks after this long, and again each time after
+            Row.Choice(Icons.Outlined.Timer, "Ask \"Still clipping?\" after", if (s.remindMin == 0) "Never" else "${s.remindMin} min", listOf("Never", "5 min", "10 min", "20 min")) { x, v ->
+                x.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt())
+            },
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
             // three clear steps, not a slider whose 80% looks empty
             Row.Choice(Icons.Outlined.VolumeDown, "When you play a clip, lower the mix", duckLabel(s.duckPct), listOf("By 80%", "By 90%", "All the way")) { x, v ->

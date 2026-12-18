@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Clip that**: one tap under Start clip saves the last 30 seconds as a finished clip, for when the moment has already happened. In the app, the browser and Stage; Settings chooses 15 s, 30 s or 1 min.
+- **Still clipping?**: a clip left running for 10 minutes vibrates and asks, with Keep going. Settings chooses 5, 10 or 20 minutes, or never.
+- **Clips on the recording**: an OBS recording's sheet shows the whole recording as a strip with a mark for each clip; tap one to open it.
+- **First-run steps**: the first time you connect, three short steps (connected, listen, clip) show once. Settings (or Help in the browser) shows them again.
+
 ## [0.16.13] - 2026-12-17
 
 ### Changed

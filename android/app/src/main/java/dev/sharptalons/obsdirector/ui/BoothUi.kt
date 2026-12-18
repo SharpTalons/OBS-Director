@@ -178,7 +178,8 @@ internal fun BoothSection(file: String) {
 @Composable
 private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, video: VideoJob?, controller: Boolean) {
     var asking by remember { mutableStateOf(false) }
-    val mine = c.byId == Prefs.settings.value.deviceId
+    val settings by Prefs.settings.collectAsState()
+    val mine = c.byId == settings.deviceId
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.surfaceHigh).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

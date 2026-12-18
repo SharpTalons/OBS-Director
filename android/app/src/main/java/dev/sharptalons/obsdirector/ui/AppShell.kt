@@ -114,6 +114,9 @@ fun AppShell() {
     // The update prompt waits while the connect pop-up is up.
     val pendingUpdate = UpdateController.update
     if (UpdateController.updatePrompt && pendingUpdate != null && !connectOpen) UpdateDialog(pendingUpdate)
+    // the three steps (Connect, Listen, Clip), once, the first time the app is connected
+    if (!settings.walkthroughSeen && link == LinkState.CONNECTED && !connectOpen && !(UpdateController.updatePrompt && pendingUpdate != null))
+        Walkthrough { Prefs.update { it.copy(walkthroughSeen = true) } }
     // confirmations are Android's own snackbar, which screen readers announce by themselves
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(toast) {

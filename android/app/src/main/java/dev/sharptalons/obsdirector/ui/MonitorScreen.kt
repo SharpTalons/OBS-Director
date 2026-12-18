@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.selection.toggleable
 
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.ui.draw.alpha
 
 import androidx.compose.ui.semantics.paneTitle
 
@@ -440,12 +442,17 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     // one takes over (see AppShell).
     DisposableEffect(Unit) { onDispose { clipButtonInView.value = false } }
     ClipButton(Modifier.fillMaxWidth().onGloballyPositioned { clipButtonInView.value = it.boundsInWindow().height > 24f }, floating = false)
+    // for a moment already gone by: the last half minute, saved at once
+    if (!running) ClipLastButton(Modifier.fillMaxWidth())
+    val stillMin by Director.stillClipping.collectAsState()
     // One line about clipping, always the same height: what just happened and the one thing to do about it. Nothing
     // appears or disappears, so nothing below moves.
     var noteOpen by remember { mutableStateOf(false) }
     LaunchedEffect(note) { noteOpen = note != null }
     val session = recordings.firstOrNull { it.file == sessionId }
     val (lineText, action) = when {
+        // a clip left running: says so plainly, and lets it carry on; End is the button just above
+        running && stillMin > 0 -> "Still clipping? $stillMin min so far" to ("Keep going" to { Director.keepClipping() })
         running -> "$nextName started at ${session?.let { clockAt(it, clipStart ?: 0) } ?: ""}" to ("Cancel" to { Director.cancelClip() })
         // Cancel can be undone for a few seconds: the clip carries on from where it began
         undoable -> "Clip cancelled" to ("Undo" to { Director.undoCancelClip() })
@@ -456,7 +463,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         else -> "Clip starts $nextName at your tap. Trim it later to take in more." to null
     }
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(lineText, style = Type.body.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Text(lineText, style = Type.body.copy(color = if (running && stillMin > 0) Tints.amber.ink else T.text2, fontWeight = if (running && stillMin > 0) FontWeight.Medium else FontWeight.Normal), maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         action?.let { (label, onClick) ->
             Text(label, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.Medium),
@@ -529,6 +536,28 @@ private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharp
  * to start one; while one runs it turns bright blue and shows its length, and a tap ends it.
  * Red is kept for the recording alone.
  */
+/** "Clip that": one tap saves the last half minute (or as set) as a finished clip. */
+@Composable
+fun ClipLastButton(modifier: Modifier = Modifier, ink: androidx.compose.ui.graphics.Color = T.onSecondaryContainer, bg: androidx.compose.ui.graphics.Color = T.secondaryContainer) {
+    val settings by Prefs.settings.collectAsState()
+    val link by Director.link.collectAsState()
+    rememberTicker(1000)
+    val enabled = link == LinkState.CONNECTED && Director.canClipLast()
+    val label = "Clip that · last " + clipLength(settings.clipLastSec * 1000L)
+    androidx.compose.material3.Surface(
+        onClick = { Director.clipLast() }, enabled = enabled,
+        modifier = modifier.heightIn(min = 48.dp).semantics { contentDescription = "Clip that: save the last ${settings.clipLastSec} seconds now" },
+        shape = RoundedCornerShape(24.dp), color = bg, contentColor = ink,
+        interactionSource = rememberTapSource(),
+    ) {
+        Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(Icons.Outlined.Replay, null, modifier = Modifier.size(20.dp))
+            Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = ink))
+        }
+    }
+}
+
 /** Whether Monitor's own Clip button is in view: the floating one shows only once it has scrolled away. */
 internal val clipButtonInView = mutableStateOf(false)
 

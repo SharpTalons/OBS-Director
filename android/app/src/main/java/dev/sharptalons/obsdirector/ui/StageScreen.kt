@@ -108,6 +108,7 @@ fun StageScreen(onExit: () -> Unit) {
         val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let { it.width > it.height }
         val running = clipStart != null
         val enabled = !lost && Director.sessionId != null
+        val stillMin by Director.stillClipping.collectAsState()
         val info: @Composable (Modifier) -> Unit = { m -> Column(m, verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically)) {
             StageTime(status.recActive && !lost, status.fileTimeMs)
             // the level only while listening: an empty meter would look like a silent mix
@@ -115,10 +116,11 @@ fun StageScreen(onExit: () -> Unit) {
             else Text("Level shows while you listen", style = Type.bodyLarge.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             // what just happened, big enough to read from beside the stage; a note waits for Recordings
             Text(when {
+                running && stillMin > 0 -> "Still clipping? $stillMin min so far"
                 note != null && saved != null -> "$saved · note it later in Recordings"
                 saved != null -> saved!!
                 else -> if (clips == 1) "1 clip so far" else "$clips clips so far"
-            }, style = Type.body.copy(fontSize = 20.sp, color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
+            }, style = Type.body.copy(fontSize = 20.sp, color = if (running && stillMin > 0) Tints.amber.ink else Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
                 .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
         } }
         val clipButton: @Composable (Modifier) -> Unit = { m -> Column(
@@ -160,6 +162,10 @@ fun StageScreen(onExit: () -> Unit) {
             Text("Cancel clip", style = Type.bodyLarge.copy(color = Stage.clipLabel, fontWeight = FontWeight.Medium),
                 modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).border(1.dp, Stage.muted, RoundedCornerShape(24.dp))
                     .clickable(role = Role.Button) { Director.cancelClip() }.padding(horizontal = 22.dp).wrapContentHeight())
+        }
+        // for a moment already gone by: the last half minute, saved at once
+        else Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            ClipLastButton(ink = Stage.clipLabel, bg = Stage.surface)
         }
     }
 }

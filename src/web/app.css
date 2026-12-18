@@ -1112,3 +1112,36 @@ html.glass .pill-filter.on { border-color: transparent; }
 	.round.stage-pill { width: 44px; height: 44px; padding: 0; }
 	.round.stage-pill span { display: none; }
 }
+
+/* ---------- Clip that, and the reminder for a clip left running ---------- */
+.clip-last { width: 100%; margin-top: 8px; }
+.clip-last:disabled { opacity: .5; }
+.status-line.remind { color: var(--amber-ink); font-weight: 500; }
+.stage .stage-status.remind { color: var(--amber-ink); }
+.stage .stage-cancel:disabled { opacity: .45; }
+html.glass .clip-last { background: var(--glass-raised); color: var(--glass-ink); }
+
+/* ---------- an OBS recording's clips on its own timeline ---------- */
+.obs-timeline { display: flex; flex-direction: column; gap: 8px; }
+.tl-title { font-size: 1rem; font-weight: 500; margin: 0; }
+.tl-strip { position: relative; height: 44px; border-radius: 12px; background: var(--surface-2); overflow: hidden; }
+.tl-mark { position: absolute; top: 6px; bottom: 6px; border: 0; padding: 0; border-radius: 6px; background: var(--blue); min-width: 6px; }
+.tl-mark:hover, .tl-mark:focus-visible { background: var(--blue-ink); }
+/* a narrow mark still gets a finger-sized target around it */
+.tl-mark::before { content: ''; position: absolute; inset: -6px -10px; }
+.tl-scale { display: flex; justify-content: space-between; font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+html.glass .tl-strip { background: var(--glass-faint); }
+html.glass .tl-mark { background: var(--glass-ink); }
+
+/* ---------- the first-run walkthrough: Connect, Listen, Clip ---------- */
+dialog.walk { max-width: 440px; }
+.walk-body { gap: 16px; padding-bottom: max(22px, env(safe-area-inset-bottom)); }
+.walk-dots { display: flex; gap: 6px; }
+.walk-dots span { width: 8px; height: 8px; border-radius: 4px; background: var(--line-strong); }
+.walk-dots span.on { width: 22px; background: var(--blue); }
+.tint-tile.walk-icon { width: 56px; height: 56px; border-radius: 16px; background: var(--blue-tint); color: var(--on-blue-tint); }
+.tint-tile.walk-icon svg { width: 28px; height: 28px; }
+.walk-text { margin: 0; font-size: 1rem; line-height: 1.5; color: var(--text); }
+.walk-actions { gap: 8px; align-items: center; margin-top: 4px; }
+html.glass .walk-dots span.on { background: var(--glass-ink); }
+html.glass .tint-tile.walk-icon { color: var(--glass-ink); }

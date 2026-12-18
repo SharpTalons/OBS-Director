@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -439,6 +442,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 onPlay = { playAac(o.file); sheetObs = null },
                 onSave = { dev.sharptalons.obsdirector.core.SyncManager.want(o.file, true); sheetObs = null },
                 onRemove = { sheetObs = null; remove(o.file) },
+                onOpenClip = { entry, id -> sheetObs = null; sheetClip = "$entry|$id" },
                 onDismiss = { sheetObs = null })
         }
     }
@@ -840,9 +844,51 @@ private fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean =
 
 
 /** Everything about an OBS recording: play or save it, share it, its clip lists for the editor, and Remove from list. */
+/**
+ * The whole OBS recording as a strip, each clip marked where it falls (in the recording's own
+ * times), with the length along the bottom. A tap on a mark opens that clip's sheet.
+ */
+@Composable
+private fun ObsTimeline(o: ObsRecording, clips: List<dev.sharptalons.obsdirector.core.Clip>, all: List<Recording>, onOpenClip: (String, String) -> Unit) {
+    val total = maxOf(1L, o.durationMs, clips.maxOf { it.endMs })
+    val covered = clips.sumOf { it.endMs - it.startMs }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Clips in this recording", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
+            Text(clipsText(clips.size) + " · " + clipLength(covered) + " clipped", style = Type.meta.copy(color = T.text2))
+        }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).background(T.surfaceHigh)
+            .semantics { contentDescription = "Where the clips fall in the recording" }) {
+            val w = maxWidth
+            clips.forEach { c ->
+                val owner = all.firstOrNull { r -> r.clips.any { it.id == c.id } }
+                val full = owner?.clips?.firstOrNull { it.id == c.id } ?: c
+                val x = w * (c.startMs.toFloat() / total)
+                val width = maxOf(6.dp, w * ((c.endMs - c.startMs).toFloat() / total))
+                // a narrow mark still gets a finger-sized target: the touch area is wider than the mark
+                Box(Modifier.offset(x = (x - 10.dp).coerceAtLeast(0.dp)).width(width + 20.dp).fillMaxHeight()
+                    .clickable(enabled = owner != null, role = Role.Button) { owner?.let { onOpenClip(it.file, c.id) } }
+                    .semantics { contentDescription = full.shortName() + ", at " + clipLength(c.startMs) + " into the recording, " + clipLength(c.endMs - c.startMs) + " long" },
+                    contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.padding(start = if (x < 10.dp) x else 10.dp).width(width).padding(vertical = 8.dp).fillMaxHeight()
+                        .clip(RoundedCornerShape(6.dp)).background(T.primary))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().clearAndSetSemantics { }) {
+            Text("0:00", style = Type.meta.copy(color = T.muted, fontFeatureSettings = "tnum"))
+            Spacer(Modifier.weight(1f))
+            Text(clipLength(total / 2), style = Type.meta.copy(color = T.muted, fontFeatureSettings = "tnum"))
+            Spacer(Modifier.weight(1f))
+            Text(clipLength(total), style = Type.meta.copy(color = T.muted, fontFeatureSettings = "tnum"))
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Boolean, playing: Boolean, onPlay: () -> Unit, onSave: () -> Unit, onRemove: () -> Unit, onDismiss: () -> Unit) {
+private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Boolean, playing: Boolean, onPlay: () -> Unit, onSave: () -> Unit, onRemove: () -> Unit,
+                     onOpenClip: (String, String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     var saving by remember { mutableStateOf("") }
     var lists by rememberSaveable { mutableStateOf(false) }
@@ -872,6 +918,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
                     Text(whenText(o.startedAt) + " · " + Director.len(o.durationMs) + " · " + clipsText(view.clips.size), style = Type.meta.copy(color = T.text2))
                 }
             }
+            // its clips on the whole recording, so what's covered shows at a glance; a tap opens one
+            if (view.clips.isNotEmpty()) ObsTimeline(o, view.clips, all, onOpenClip)
             // where its sound is, in a tinted card
             val tone = when (v.lineColor) { Tints.ok.ink -> Tints.ok; Tints.amber.ink -> Tints.amber; Tints.blue.ink -> Tints.blue; Tints.rec.ink -> Tints.rec
                 else -> Tint(T.surfaceHigh, T.text) }

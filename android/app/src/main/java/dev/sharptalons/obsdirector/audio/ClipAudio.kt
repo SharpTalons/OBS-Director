@@ -13,11 +13,13 @@ import java.nio.ByteBuffer
 object ClipAudio {
     const val SPARE_MS = 10_000L
 
-    /** [pieces]: each file with the time it starts at, in order. */
-    fun cut(pieces: List<Pair<File, Long>>, startMs: Long, endMs: Long, out: File): Boolean {
+    /** [pieces]: each file with the time it starts at, in order. [skips]: parts cut out ([from, to) ms), left out of the file. */
+    fun cut(pieces: List<Pair<File, Long>>, startMs: Long, endMs: Long, out: File, skips: List<Pair<Long, Long>> = emptyList(),
+            spareMs: Long = SPARE_MS): Boolean {
+        val gaps = skips.map { it.first * 1000 to it.second * 1000 }.sortedBy { it.first }
         if (pieces.isEmpty()) return false
-        val fromUs = (startMs - SPARE_MS).coerceAtLeast(0) * 1000
-        val toUs = (endMs + SPARE_MS) * 1000
+        val fromUs = (startMs - spareMs).coerceAtLeast(0) * 1000
+        val toUs = (endMs + spareMs) * 1000
         var muxer: MediaMuxer? = null
         var track = -1
         var base = -1L
@@ -43,10 +45,13 @@ object ClipAudio {
                         if (info.size < 0) break
                         val t = ex.sampleTime + offUs
                         if (t > toUs) break
-                        if (t >= fromUs && t > lastUs) {
+                        val cut = gaps.any { t >= it.first && t < it.second }
+                        if (t >= fromUs && t > lastUs && !cut) {
                             if (base < 0) base = t
                             info.offset = 0
-                            info.presentationTimeUs = t - base
+                            // what's cut out before this moment closes up
+                            val removed = gaps.sumOf { (a, b) -> if (b <= t) (b - maxOf(a, base)).coerceAtLeast(0) else 0L }
+                            info.presentationTimeUs = t - base - removed
                             info.flags = if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                             muxer!!.writeSampleData(track, buf, info)
                             lastUs = t

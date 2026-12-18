@@ -160,6 +160,9 @@ object Director {
     lateinit var router: dev.sharptalons.obsdirector.audio.OutputRouter
         private set
 
+    /** for notifications from elsewhere in the app (Booth) */
+    fun appContext(): Context = app
+
     fun init(context: Context) {
         app = context.applicationContext
         router = dev.sharptalons.obsdirector.audio.OutputRouter(app).also { it.start() }
@@ -172,6 +175,7 @@ object Director {
         scope.launch { Prefs.settings.collect { router.preferredKey = it.outputPref } }
         scope.launch { alertLoop() }
         scope.launch { clipListLoop() }
+        Booth.init()
         // While a clip plays, turn the mix down by the share Settings say (80% unless changed), so
         // the clip can be heard over it; back up when it stops.
         scope.launch {
@@ -301,7 +305,12 @@ object Director {
     }
 
     private suspend fun writeClipList(conn: Connection, file: String, clips: List<Clip>, recs: List<Recording>): JsonObject {
-        val view = Recording(file = file, startedAt = 0, clips = clips)
+        // the booth list first (0.18 on): the controller's clips go on it, and the files beside the
+        // recording then hold the whole official list, with others' accepted clips
+        val official = Booth.sync(file, clips)?.filter { it.state == "official" }
+        val view = Recording(file = file, startedAt = 0, clips = official?.map { b ->
+            Clip(id = b.id, startMs = b.fromMs, endMs = b.toMs, note = b.title, tags = b.tags, number = b.n, skips = b.skips)
+        } ?: clips)
         val res = conn.command("clips.write", mapOf(
             "file" to JsonPrimitive(file),
             "edl" to JsonPrimitive(Exporter.edl(view)),
@@ -382,6 +391,7 @@ object Director {
         stopVideo()
         stopAudio()
         endSession()
+        Booth.onLost()
         linkState.value = LinkState.DISCONNECTED
         approvalState.value = null
         if (!keepError) linkError.value = null
@@ -397,6 +407,7 @@ object Director {
         // plugins before 0.17 don't say, and take the clip list from any device that may control
         canSendClipListState.value = info["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: canControlState.value
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
+        Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
         if (!name.isNullOrBlank()) Prefs.update { it.copy(lastPcName = name) }
@@ -429,6 +440,7 @@ object Director {
     private fun onLinkLost() {
         if (linkState.value != LinkState.CONNECTED) return
         SyncManager.onDisconnected()
+        Booth.onLost()
         lostSince.value = SystemClock.elapsedRealtime()
         AppLog.w("link", "Connection to the PC lost. Clip running: ${runningClip.value != null}.")
         linkState.value = LinkState.LOST
@@ -481,6 +493,7 @@ object Director {
     }
 
     private fun onEvent(name: String, d: JsonObject) {
+        if (Booth.onEvent(name, d)) return
         when (name) {
             // the desk chose another device to control the recording, or let every device
             "control" -> {
@@ -799,7 +812,7 @@ object Director {
                         AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}.")
                         toast("No audio saved for this part.")
                     }
-                    !player.play(key, pieces, fromMs, toMs, atMs, ticket) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
+                    !player.play(key, pieces, fromMs, toMs, atMs, ticket, c.cleanSkips().map { it.fromMs to it.toMs }) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
                 }
             }
         }

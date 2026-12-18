@@ -21,6 +21,7 @@ object Notifier {
     const val CH_DESK = "desk"
     const val CH_UPDATES = "updates"
     const val CH_PLAYER = "player"
+    const val CH_VIDEOS = "videos"
     const val ID_MONITOR = 1
 
     fun createChannels(context: Context) {
@@ -39,6 +40,9 @@ object Notifier {
         nm.createNotificationChannel(NotificationChannel(CH_PLAYER, "Clip player", NotificationManager.IMPORTANCE_LOW).apply {
             description = "The clip playing on this phone, with Play/Pause and Stop, also on the lock screen"
             setShowBadge(false)
+        })
+        nm.createNotificationChannel(NotificationChannel(CH_VIDEOS, "Videos", NotificationManager.IMPORTANCE_DEFAULT).apply {
+            description = "A clip's video is ready on the PC, or someone asks for one"
         })
         nm.createNotificationChannel(NotificationChannel(CH_UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "A new version of OBS Director is ready"
@@ -103,5 +107,19 @@ object Notifier {
             .setAutoCancel(true)
             .build()
         post(context, 2, n)
+    }
+
+    /** A clip's video is ready on the PC, or someone asks the controller for one. */
+    fun video(context: Context, title: String, text: String) {
+        if (!allowed(context)) return
+        val n = NotificationCompat.Builder(context, CH_VIDEOS)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openApp(context))
+            .setAutoCancel(true)
+            .build()
+        post(context, 3000 + (title.hashCode() and 0xfff), n)
     }
 }

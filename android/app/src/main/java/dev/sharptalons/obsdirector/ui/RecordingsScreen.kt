@@ -72,6 +72,7 @@ import dev.sharptalons.obsdirector.core.RepairManager
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -196,7 +197,8 @@ fun clockAt(r: Recording, ms: Long): String =
 /** A clip as the screen names it: "Clip 7 – Drum fill". The OBS file's stamped name is only for exported files. */
 fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0) c.shortName() else c.note.ifBlank { "Clip at ${clockAt(r, c.startMs)}" }
 
-private fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.lengthMs)} · ${clockAt(r, c.startMs)}" + if (c.recovered) " · saved after the app closed" else ""
+private fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.keptMs)} · ${clockAt(r, c.startMs)}" +
+    (if (c.skips.isNotEmpty()) " · ${c.cleanSkips().size} cut out" else "") + if (c.recovered) " · saved after the app closed" else ""
 
 private fun mb(bytes: Long) = when {
     bytes >= 1L shl 30 -> "%.1f GB".format(bytes / 1073741824.0)
@@ -277,11 +279,15 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
     }
 
     Box(modifier) {
+        val videoRequests by dev.sharptalons.obsdirector.core.Booth.requests.collectAsState()
+        val isController by Director.canSendClipList.collectAsState()
         LazyColumn(Modifier.fillMaxSize(),
             // each item brings its own gap (10 dp, or 2 dp between rows of one group), so every row can be its own item
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = if (undo != null) 80.dp else 24.dp)) {
             top?.let { t -> gapItem(null) { t() } }
             gapItem("title") { ScreenTitle("Recordings") }
+            // the controller's yes or no on others' requests for videos
+            if (videoRequests.isNotEmpty() && isController) gapItem("video-requests") { VideoRequestsCard() }
             gapItem("tabs") {
                 Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(Triple("clips", "Clips", clips.size), Triple("obs", "OBS", obs.size)).forEach { (id, label, n) ->
@@ -801,6 +807,9 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
 
         SoundSource(r, c)
 
+        // the booth list and the real video, made on the PC
+        ClipBoothRow(r, c)
+
         // change it, then send it away: a connected button group, like the player's
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -808,6 +817,8 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
                     // the editor is a page of its own over this sheet; closing it comes back here
                     Triple("Edit", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
                     Triple("Note", Icons.Outlined.Edit) { mode = "note" },
+                    // Clip Studio: photos and the clip's sound, as a video to share
+                    Triple("Video", Icons.Outlined.Movie) { ClipStudioing.open(r, c) },
                     Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare),
                 )
                 keys.forEachIndexed { i, (label, icon, act) ->
@@ -923,6 +934,8 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
             }
             // its clips on the whole recording, so what's covered shows at a glance; a tap opens one
             if (view.clips.isNotEmpty()) ObsTimeline(o, view.clips, all, onOpenClip)
+            // the booth list on the PC: everyone's clips of this recording, and their videos
+            BoothSection(o.file)
             // where its sound is, in a tinted card
             val tone = when (v.lineColor) { Tints.ok.ink -> Tints.ok; Tints.amber.ink -> Tints.amber; Tints.blue.ink -> Tints.blue; Tints.rec.ink -> Tints.rec
                 else -> Tint(T.surfaceHigh, T.text) }

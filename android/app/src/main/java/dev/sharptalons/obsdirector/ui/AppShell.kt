@@ -235,6 +235,7 @@ fun AppShell() {
         }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
         ClipEditorHost()
+        ClipStudioHost()
 
         // the tabs step aside while the keyboard is up, as in a chat app
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

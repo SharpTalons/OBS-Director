@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.16.14] - 2026-12-18
+
 ### Changed
 - **Clip editor, new head:** Start, Length and End sit in three small tiles at the top; tap Start or End to choose the end you're moving. A bracket on the whole-recording strip marks the clip, with a dot on that end. Undo, Redo, Reset and the zoom float together under the strip. Save stays faint until you change something.
 - **Times in hours, minutes and seconds** across the clip editor: the length reads 00:02:09, and the ruler runs from 00:00:00.

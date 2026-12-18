@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStringList>
 
 #include "recording-catalog.hpp"
+#include "booth-lists.hpp"
 #include <QTimer>
 
 #include <memory>
@@ -197,6 +198,13 @@ private:
 	/* Every recording OBS made while the plugin ran, and the AAC copy of its sound made when it
 	 * stopped (catalog.json, kept across restarts). clips.write may only write next to one of these. */
 	RecordingCatalog catalog;
+	/* the official clip lists, video requests and Clip Cutter's jobs (booth-lists.cpp) */
+	BoothLists booth;
+	QTimer boothTimer;
+	QString lastJobsJson;
+	bool handleBoothCommand(Client &c, int id, const QString &cmd, const QJsonObject &args);
+	void pollBooth();
+	void startCutter();
 	CatalogEntry &rememberRecording(const QString &path);
 	void loadRecordings();
 	void saveRecordings();

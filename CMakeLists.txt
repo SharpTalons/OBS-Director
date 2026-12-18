@@ -81,7 +81,59 @@ target_sources(
     src/aac-export.hpp
     src/recording-catalog.cpp
     src/recording-catalog.hpp
+    src/booth-lists.cpp
+    src/booth-lists.hpp
     src/web/web.qrc
 )
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
+
+# Clip Cutter: a separate program that makes the booth's clip videos from OBS's recordings
+# (clip-cutter/main.cpp). It sits in obs-director/clip-cutter with its own Qt, ffmpeg.exe and
+# ffprobe.exe, so it runs while OBS is closed and a slow cut never slows OBS.
+add_executable(clip-cutter WIN32)
+target_sources(
+  clip-cutter
+  PRIVATE
+    clip-cutter/main.cpp
+    clip-cutter/main-window.cpp
+    clip-cutter/main-window.hpp
+    clip-cutter/cutter-engine.cpp
+    clip-cutter/cutter-engine.hpp
+    src/booth-lists.cpp
+    src/booth-lists.hpp
+)
+target_include_directories(clip-cutter PRIVATE src clip-cutter)
+target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
+set_target_properties(clip-cutter PROPERTIES AUTOMOC ON)
+install(TARGETS clip-cutter RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter")
+set(_qt_root "${QT6_INSTALL_PREFIX}")
+if(NOT _qt_root)
+  get_filename_component(_qt_root "${Qt6_DIR}/../../.." ABSOLUTE)
+endif()
+set(_cutter_qt)
+foreach(_qt IN ITEMS Core Gui Widgets Network)
+  if(NOT EXISTS "${_qt_root}/bin/Qt6${_qt}.dll")
+    message(FATAL_ERROR "OBS Director: Qt6${_qt}.dll not found in ${_qt_root}/bin")
+  endif()
+  list(APPEND _cutter_qt "${_qt_root}/bin/Qt6${_qt}.dll")
+endforeach()
+install(FILES ${_cutter_qt} DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter")
+install(FILES "${_qt_root}/plugins/platforms/qwindows.dll" DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter/platforms")
+file(GLOB _qt_styles "${_qt_root}/plugins/styles/q*windowsstyle.dll")
+if(_qt_styles)
+  install(FILES ${_qt_styles} DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter/styles")
+endif()
+# ffmpeg.exe and ffprobe.exe from obs-deps, with every DLL they load
+foreach(_exe IN ITEMS ffmpeg.exe ffprobe.exe)
+  if(NOT EXISTS "${_ffmpeg_bin}/${_exe}")
+    message(FATAL_ERROR "OBS Director: ${_exe} not found in ${_ffmpeg_bin}")
+  endif()
+endforeach()
+file(GLOB _cutter_ffmpeg "${_ffmpeg_bin}/av*.dll" "${_ffmpeg_bin}/sw*.dll" "${_ffmpeg_bin}/postproc*.dll")
+list(APPEND _cutter_ffmpeg ${_ffmpeg_extra})
+list(REMOVE_DUPLICATES _cutter_ffmpeg)
+install(
+  FILES "${_ffmpeg_bin}/ffmpeg.exe" "${_ffmpeg_bin}/ffprobe.exe" ${_cutter_ffmpeg}
+  DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter"
+)

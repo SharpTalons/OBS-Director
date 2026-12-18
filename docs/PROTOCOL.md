@@ -133,6 +133,56 @@ A ping keeps the line warm: `{"type":"ping","t":…}` gets `{"type":"pong","t":�
 
 The app raises "Recording stopped on the OBS PC" when `by` is not this device.
 
+## Booth list (added in 0.18.0)
+
+Each OBS recording has one **official clip list**, kept on the PC in `%LOCALAPPDATA%\OBS Director\lists\`. It holds the controller's clips, and other devices' clips once the controller accepts them. The plugin numbers the clips, so two devices' numbers never clash, and remembers who made each one. `welcome` carries `"cutter": true` from a plugin that keeps the list; apps hide all of this without it.
+
+A clip, as devices send it and as the plugin sends it back, in the recording file's own milliseconds:
+
+```json
+{"id":"c-81f2","from":600000,"to":660000,"skips":[[620000,631000]],"title":"Welcome","tags":["Announcement"],
+ "n":1,"by":"Ada's phone","byId":"…","state":"official","sig":"9c1e…","edited":false,"joinedInto":""}
+```
+
+- `skips`: parts cut out of the middle (Cut out in the editor), inside the clip, in order, at least 0.1 s each, at most 50. The video, the playback and the lists leave them out.
+- `n`, `by`, `byId`, `state`, `sig`, `edited` and `joinedInto` come from the plugin. `state` is `official`, `suggested`, `hidden` (put aside), `dismissed` (not taken) or `removed`. `sig` changes whenever the times, cut-outs or title change, so a video made from an older `sig` is out of date. `edited` is true when the one who made it changed it after the controller accepted it.
+- A clip is 0.1 s to 6 hours long, with at least 0.1 s left after its cut-outs (`error:"bad_times"`), and a recording holds at most 500 (`too_many`).
+
+| Command | Args | Does |
+| --- | --- | --- |
+| `list.get` | `file` | Result `{file, clips}`: every clip of that recording's list, whatever its state |
+| `list.sync` | `file`, `clips` | Controller only. Its own clips in this recording, all of them: added or updated, and its official clips that aren't sent any more taken off. Result `{file, clips}`. The controller's app sends this before `clips.write`, then writes the official list as the .edl and .csv |
+| `list.suggest` | `file`, `clip` | Offers a clip. From the controller it goes straight on as official; from anyone else it waits as `suggested`. The one who made a clip may send it again with new times, also after it was accepted (`edited` turns true); anyone else's id answers `not_yours` |
+| `list.set` | `file`, `id`, `state` | Controller only: `official` (accept, or bring back), `hidden` (put aside, or Keep only the other one), `dismissed`, `removed` |
+| `list.join` | `file`, `ids` | Controller only: one clip from the first's start to the last's end, keeping the first's number; the others get `joinedInto` and are hidden |
+
+Every change answers the list and also goes to everyone as the `list.changed` event, `{file, clips}`. Errors: `unknown_recording`, `not_controller`, `no_controller`, `unknown_clip`, `not_yours`, `bad_clip`, `bad_times`, `bad_state`, `too_many`, `write_failed`.
+
+**What the apps do with it.** A device that isn't the controller offers a clip only when someone taps **Suggest to the booth**, unless its Settings say Automatically. After that, the clip goes again by itself each time it changes, and on reconnecting. A clip made while the device was offline goes when it reconnects only when Automatically is on; a tap on Suggest while offline only says to connect first. The controller's own clips go by `list.sync`. Whenever the list changes (a suggestion accepted, two clips joined), the controller's app writes the official list beside the recording again with `clips.write`, without syncing.
+
+## Videos and Clip Cutter (added in 0.18.0)
+
+**Clip Cutter** is a separate Windows program installed with the plugin (`obs-director\clip-cutter\clip-cutter.exe`). It cuts the real video of a clip out of the OBS recording with FFmpeg, at full quality, and saves it in `Videos\OBS Director` as `<date> <number> <title>.mp4`. The plugin starts it in the background (`--background`) 8 seconds after OBS loads, if it isn't already running. It works through a waiting list of job files and keeps going after OBS closes; a video it was making when the PC went off carries on from the last finished piece.
+
+| Command | Args | Does |
+| --- | --- | --- |
+| `video.request` | `file`, `clipId`, `when` (`now` or `after`), `clip` (optional) | Asks for the video of a clip on the booth list, or, with `clip`, of the asker's own clip that isn't on it. `after` waits until OBS has stopped recording and streaming. Result `{state:"queued", job}`, or `{state:"waiting_approval", request}` when the controller must say yes first |
+| `video.decide` | `rid`, `approve` | Controller only: approves or declines a request. `unknown_request` if it was already answered |
+| `video.settings` | `approval` (optional) | Controller only, to change it: whether others' requests wait for its approval (on by default). Result `{approval}`, also sent to everyone as `video.settings` |
+| `video.list` | | Result `{jobs, requests, approval}` |
+
+A job: `{id, file, clipId, n, title, by, sig, state, progress (0–1), when, output, error, created}`, where `state` is `waiting`, `cutting`, `checking`, `done`, `failed`, `missing` (the recording isn't where it was; Clip Cutter has Find recording…), `paused` or `cancelled`. A request: `{rid, file, clip, when, by, at}`. The controller's own requests, and everyone's while approval is off, go straight to the waiting list. `welcome` carries `videoApproval`.
+
+| Event | Data |
+| --- | --- |
+| `list.changed` | `{file, clips}` |
+| `video.requests` | `{requests}`: the requests still waiting for the controller |
+| `video.jobs` | `{jobs}`: every job, when any of them changed (the plugin looks every 2 s) |
+| `video.ready` | A job that has just finished. The one who asked and the controller are told |
+| `video.settings` | `{approval}` |
+
+The plugin and Clip Cutter share one folder, `%LOCALAPPDATA%\OBS Director`: `lists\`, `requests.json`, `cutter\jobs\<id>.json` (written by the plugin), `cutter\status\<id>.json` (written by Clip Cutter), `cutter\state.json` (the plugin says every 2 s whether OBS is recording or streaming; older than 15 s means OBS is closed), `cutter\settings.json` and `cutter\clip-cutter.lock`.
+
 ## Audio (UDP, plugin → app)
 
 The program mix (mix 1), converted to 48 kHz stereo 16-bit, in 5 ms packets of 240 frames:

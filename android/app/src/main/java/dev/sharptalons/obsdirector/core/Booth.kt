@@ -124,7 +124,11 @@ object Booth {
     /** list.changed, video.requests, video.jobs, video.ready, video.settings */
     fun onEvent(name: String, d: JsonObject): Boolean {
         when (name) {
-            "list.changed" -> putList(d)
+            "list.changed" -> {
+                putList(d)
+                // accepted, joined or put aside: the lists beside the recording follow
+                d["file"]?.jsonPrimitive?.content?.let { f -> listsState.value[f]?.let { Director.writeOfficial(f, it) } }
+            }
             "video.requests" -> {
                 val before = requestsState.value.map { it.rid }.toSet()
                 requestsState.value = parseRequests(d["requests"] ?: return true)

@@ -74,6 +74,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Movie
 import dev.sharptalons.obsdirector.core.Director
 import kotlinx.coroutines.launch
 import dev.sharptalons.obsdirector.core.LinkState
@@ -104,6 +106,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     val s by Prefs.settings.collectAsState()
     val link by Director.link.collectAsState()
     val canSendClipList by Director.canSendClipList.collectAsState()
+    val videoApproval by dev.sharptalons.obsdirector.core.Booth.approval.collectAsState()
     val pc by Director.pc.collectAsState()
     val output by Director.router.outputName.collectAsState()
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
@@ -182,6 +185,14 @@ fun SettingsScreen(onConnect: () -> Unit) {
             if (canSendClipList) Row.Choice(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", if (s.sidecar) "Automatically" else "Only when I send it",
                 listOf("Automatically", "Only when I send it")) { x, v -> x.copy(sidecar = v == "Automatically") }
             else Row.Info(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", "Controller only"),
+            // the booth list on the PC (0.18 on): others suggest, the controller decides
+            if (canSendClipList) Row.Info(Icons.Outlined.Groups, "Booth list", "Your clips go straight on it")
+            else Row.Choice(Icons.Outlined.Groups, "Suggest my clips to the booth", if (s.suggestAuto) "Automatically" else "Only when I tap",
+                listOf("Only when I tap", "Automatically")) { x, v -> x.copy(suggestAuto = v == "Automatically") },
+            // the real videos Clip Cutter makes on the PC
+            if (canSendClipList) Row.Action(Icons.Outlined.Movie, "Videos others ask for", if (videoApproval) "Wait for my approval" else "Made straight away") {
+                dev.sharptalons.obsdirector.core.Booth.setApproval(!videoApproval)
+            } else Row.Info(Icons.Outlined.Movie, "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away"),
         )),
         Group("Storage on this phone", listOf(
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->

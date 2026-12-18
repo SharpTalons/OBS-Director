@@ -160,6 +160,9 @@ object Director {
     lateinit var router: dev.sharptalons.obsdirector.audio.OutputRouter
         private set
 
+    /** for notifications from elsewhere in the app (Booth) */
+    fun appContext(): Context = app
+
     fun init(context: Context) {
         app = context.applicationContext
         router = dev.sharptalons.obsdirector.audio.OutputRouter(app).also { it.start() }
@@ -172,6 +175,7 @@ object Director {
         scope.launch { Prefs.settings.collect { router.preferredKey = it.outputPref } }
         scope.launch { alertLoop() }
         scope.launch { clipListLoop() }
+        Booth.init()
         // While a clip plays, turn the mix down by the share Settings say (80% unless changed), so
         // the clip can be heard over it; back up when it stops.
         scope.launch {
@@ -301,17 +305,47 @@ object Director {
     }
 
     private suspend fun writeClipList(conn: Connection, file: String, clips: List<Clip>, recs: List<Recording>): JsonObject {
-        val view = Recording(file = file, startedAt = 0, clips = clips)
+        // the booth list first (0.18 on): the controller's clips go on it, and the files beside the
+        // recording then hold the whole official list, with others' accepted clips
+        val official = Booth.sync(file, clips)
+        val view = if (official != null) officialView(file, official).also { writtenOfficial[file] = it.clips.hashCode() }
+            else Recording(file = file, startedAt = 0, clips = clips)
         val res = conn.command("clips.write", mapOf(
             "file" to JsonPrimitive(file),
             "edl" to JsonPrimitive(Exporter.edl(view)),
             "csv" to JsonPrimitive(Exporter.csv(view)),
         ))
+        if (!res.ok()) writtenOfficial.remove(file)
         if (res.ok()) {
             val pcName = pcState.value?.name ?: "the PC"
             for (r in recs) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
         }
         return res
+    }
+
+    /** the official list last saved beside each recording, so a change to it is saved again */
+    private val writtenOfficial = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** The booth list's official clips, as the editor's .edl and .csv take them. */
+    private fun officialView(file: String, list: List<BoothClip>) = Recording(file = file, startedAt = 0, clips = list.filter { it.state == "official" }.map { b ->
+        Clip(id = b.id, startMs = b.fromMs, endMs = b.toMs, note = b.title, tags = b.tags, number = b.n, skips = b.skips)
+    })
+
+    /**
+     * The controller saves the official list beside the recording again whenever it changes, also
+     * when it accepts or joins others' clips (without syncing, which would change it once more).
+     */
+    fun writeOfficial(file: String, list: List<BoothClip>) {
+        if (!canSendClipListState.value || !Prefs.settings.value.sidecar || linkState.value != LinkState.CONNECTED) return
+        val conn = connection ?: return
+        val view = officialView(file, list)
+        val sig = view.clips.hashCode()
+        if (view.clips.isEmpty() || writtenOfficial[file] == sig) return
+        writtenOfficial[file] = sig
+        scope.launch {
+            val res = conn.command("clips.write", mapOf("file" to JsonPrimitive(file), "edl" to JsonPrimitive(Exporter.edl(view)), "csv" to JsonPrimitive(Exporter.csv(view))))
+            if (!res.ok()) writtenOfficial.remove(file)
+        }
     }
 
     /** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
@@ -350,7 +384,7 @@ object Director {
         linkError.value = null
         linkState.value = LinkState.CONNECTING
         welcomed = false
-        sentClipLists.clear()
+        sentClipLists.clear(); writtenOfficial.clear()
         listenState.value = s.autoListen
         Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name) }
 
@@ -382,6 +416,7 @@ object Director {
         stopVideo()
         stopAudio()
         endSession()
+        Booth.onLost()
         linkState.value = LinkState.DISCONNECTED
         approvalState.value = null
         if (!keepError) linkError.value = null
@@ -397,6 +432,7 @@ object Director {
         // plugins before 0.17 don't say, and take the clip list from any device that may control
         canSendClipListState.value = info["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: canControlState.value
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
+        Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
         if (!name.isNullOrBlank()) Prefs.update { it.copy(lastPcName = name) }
@@ -429,6 +465,7 @@ object Director {
     private fun onLinkLost() {
         if (linkState.value != LinkState.CONNECTED) return
         SyncManager.onDisconnected()
+        Booth.onLost()
         lostSince.value = SystemClock.elapsedRealtime()
         AppLog.w("link", "Connection to the PC lost. Clip running: ${runningClip.value != null}.")
         linkState.value = LinkState.LOST
@@ -481,6 +518,7 @@ object Director {
     }
 
     private fun onEvent(name: String, d: JsonObject) {
+        if (Booth.onEvent(name, d)) return
         when (name) {
             // the desk chose another device to control the recording, or let every device
             "control" -> {
@@ -488,7 +526,7 @@ object Director {
                 val list = d["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: can
                 canControlState.value = can
                 // the new controller sends its whole list again; one that lost control stops sending
-                if (list && !canSendClipListState.value) sentClipLists.clear()
+                if (list && !canSendClipListState.value) { sentClipLists.clear(); writtenOfficial.clear() }
                 canSendClipListState.value = list
                 AppLog.i("control", if (can) "This phone may start and stop the recording." else "Another device now controls the recording.")
                 toast(when {
@@ -799,7 +837,7 @@ object Director {
                         AppLog.w("play", "No audio for clip '${c.note}' of ${r.file} (${fromMs / 1000}-${toMs / 1000} s). Segments on file: ${r.audioSegments().size}, audio deleted: ${r.audioSegments().isEmpty()}.")
                         toast("No audio saved for this part.")
                     }
-                    !player.play(key, pieces, fromMs, toMs, atMs, ticket) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
+                    !player.play(key, pieces, fromMs, toMs, atMs, ticket, c.cleanSkips().map { it.fromMs to it.toMs }) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
                 }
             }
         }

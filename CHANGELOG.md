@@ -5,6 +5,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **One booth list for each recording.** The PC now keeps the official clip list of every OBS recording. The controller's clips go straight on it; everyone else taps **Suggest to the booth** on a clip (or sets Settings › Booth list to Automatically), and the controller accepts or dismisses it. An OBS recording's sheet shows the list with who made each clip, and marks clips that overlap or are the same (80% or more). The controller can **Join** two clips, **Keep only this** one, or **Put aside**. Numbers come from the PC, so they never clash. The .edl and .csv beside the recording are the official list and are saved again whenever it changes.
+- **Cut out the middle of a clip.** In the clip editor, the scissors mark where a part to leave out begins, and **To here** where it ends. Cut-outs show hatched grey, are skipped when the clip plays, are left out of the shared sound, and each has **Bring back**. The lists gain a `cut_out` column, and the length is what's kept. In the app and the browser.
+- **Clip Cutter**, a separate Windows program installed with the plugin, makes the real video of a clip from the OBS recording at full quality, into Videos › OBS Director. Ask for it from a clip (**Get the real video**) or the booth list (**Make video**), now or after the service. It works through a waiting list you can reorder, pause, retry and cancel, keeps going after OBS closes, picks up where it left off after a restart, and can run with Windows, keep the PC awake and shut it down when done. When a clip changes after its video was made, the list says **Changed since the video** and offers **Make it again**.
+- **Video requests wait for the controller** by default (Settings › Videos others ask for: Wait for my approval, or Made straight away). The controller is told of each one and approves or declines it from Recordings. Whoever asked, and the controller, hear when a video is ready.
+- **Clip Studio** in the app: turn a clip's sound and up to 20 photos into a video for social media, 9:16, square or 16:9, with fill or fit, a slow zoom, fades and a title. Saved in Movies › OBS Director, ready to share.
+
 ## [0.17.0] - 2026-12-18
 
 ### Changed

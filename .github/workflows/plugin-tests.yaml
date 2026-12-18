@@ -11,10 +11,18 @@ jobs:
       - name: Install Qt 6 📦
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q qt6-base-dev
+          sudo apt-get install -y -q qt6-base-dev ffmpeg
 
       - name: Build and run the tests 🧪
         run: |
           g++ -std=c++17 -fPIC -Wall -Wextra -Isrc $(pkg-config --cflags Qt6Core) \
             tests/catalog-test.cpp src/recording-catalog.cpp $(pkg-config --libs Qt6Core) -o catalog-test
           ./catalog-test
+          g++ -std=c++17 -fPIC -Wall -Wextra -Isrc $(pkg-config --cflags Qt6Core) \
+            tests/booth-test.cpp src/booth-lists.cpp $(pkg-config --libs Qt6Core) -o booth-test
+          ./booth-test
+          /usr/lib/qt6/libexec/moc clip-cutter/cutter-engine.hpp -o moc_cutter-engine.cpp
+          g++ -std=c++17 -fPIC -Wall -Wextra -Isrc -Iclip-cutter $(pkg-config --cflags Qt6Core) \
+            tests/cutter-test.cpp clip-cutter/cutter-engine.cpp moc_cutter-engine.cpp src/booth-lists.cpp \
+            $(pkg-config --libs Qt6Core) -o cutter-test
+          ./cutter-test

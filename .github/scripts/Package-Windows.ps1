@@ -54,6 +54,11 @@ function Package {
     if ( ! ( Test-Path -Path "${SourceDir}/${ProductName}.dll" ) ) {
         throw "${ProductName}.dll is missing from ${SourceDir}. Did the build's install step run?"
     }
+    foreach ( $Need in @('clip-cutter.exe', 'ffmpeg.exe', 'ffprobe.exe', 'Qt6Widgets.dll', 'platforms/qwindows.dll') ) {
+        if ( ! ( Test-Path -Path "${SourceDir}/clip-cutter/${Need}" ) ) {
+            throw "clip-cutter/${Need} is missing from ${SourceDir}. Did the build's install step run?"
+        }
+    }
 
     Remove-Item -ErrorAction SilentlyContinue -Path "${ProjectRoot}/release/OBS-Director-*-Windows-Setup.exe"
 
@@ -110,6 +115,8 @@ function Package {
 
         Log-Group "Signing ${ProductName}.dll..."
         Invoke-External $SignTool.FullName @SignArgs "${SourceDir}/${ProductName}.dll"
+        Log-Group "Signing Clip Cutter..."
+        Invoke-External $SignTool.FullName @SignArgs "${SourceDir}/clip-cutter/clip-cutter.exe"
         Log-Group
 
         # Inno Setup runs this for the installer and the uninstaller; $f is the quoted file.

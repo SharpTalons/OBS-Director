@@ -3,6 +3,8 @@
 ; Installs the plugin where OBS Studio 33 and later look for third-party plugins:
 ;   C:\ProgramData\obs-studio\plugins\obs-director\obs-director.dll
 ;   C:\ProgramData\obs-studio\plugins\obs-director\data\...
+;   C:\ProgramData\obs-studio\plugins\obs-director\clip-cutter\clip-cutter.exe (Clip Cutter, which the
+;   plugin starts when OBS loads, with its own Qt, ffmpeg.exe and ffprobe.exe)
 ; removes any copy left in the legacy locations, which OBS stops loading in 34, and (a ticked
 ; option) opens TCP 4466/4468/4470 and UDP 4467 in Windows Firewall for local networks only, removing
 ; any rule Windows made that blocks OBS (firewall.ps1).
@@ -87,13 +89,19 @@ Type: filesandordirs; Name: "{commonpf64}\obs-studio\data\obs-plugins\{#PluginNa
 Type: filesandordirs; Name: "{app}\bin"
 Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\ffmpeg"
+Type: filesandordirs; Name: "{app}\clip-cutter"
 
 [Files]
 Source: "{#SourceDir}\{#PluginName}.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; the plugin's own FFmpeg for Save as AAC (OBS's own changes version with OBS)
 Source: "{#SourceDir}\ffmpeg\*"; DestDir: "{app}\ffmpeg"; Flags: ignoreversion
+; Clip Cutter, the separate program that makes the clips' videos, with its own Qt and ffmpeg
+Source: "{#SourceDir}\clip-cutter\*"; DestDir: "{app}\clip-cutter"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "firewall.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
+
+[Icons]
+Name: "{commonprograms}\Clip Cutter (OBS Director)"; Filename: "{app}\clip-cutter\clip-cutter.exe"; Comment: "Makes the videos of the booth's clips"
 
 [Tasks]
 Name: "firewall"; Description: "Allow phones and browsers on this network through Windows Firewall (recommended)"; GroupDescription: "Windows Firewall:"
@@ -106,6 +114,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{code:ObsExe}"; WorkingDir: "{code:ObsBinDir}"; Description: "Start OBS Studio"; Flags: postinstall nowait skipifsilent runasoriginaluser; Check: ObsInstalled
 
 [UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM clip-cutter.exe"; Flags: runhidden; RunOnceId: "StopClipCutter"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""OBS Director (control and video)"""; Flags: runhidden; RunOnceId: "FirewallControl"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""OBS Director (discovery)"""; Flags: runhidden; RunOnceId: "FirewallDiscovery"
 

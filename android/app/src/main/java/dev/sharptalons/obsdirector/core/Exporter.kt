@@ -33,8 +33,9 @@ object Exporter {
             val a = tcf(c.startMs)
             val b = tcf(c.startMs + durFrames * 1000 / FPS)
             val colour = c.tags.firstOrNull()?.let { Tag.of(it)?.resolve } ?: "Green"
-            val name = listOf(tagNames(c).joinToString(", "), c.note).filter { it.isNotBlank() }.joinToString(" · ")
-                .ifBlank { "Clip ${i + 1}" }.replace("|", "/")
+            val cuts = c.cleanSkips().size
+            val name = (listOf(tagNames(c).joinToString(", "), c.note).filter { it.isNotBlank() }.joinToString(" · ")
+                .ifBlank { "Clip ${i + 1}" } + if (cuts > 0) " ($cuts part${if (cuts == 1) "" else "s"} cut out)" else "").replace("|", "/")
             append('\n')
             append("%03d  001      V     C        %s %s %s %s  \n".format(i + 1, a, b, a, b))
             append(" |C:ResolveColor").append(colour).append(" |M:").append(name).append(" |D:").append(durFrames).append('\n')
@@ -42,12 +43,14 @@ object Exporter {
     }
 
     fun csv(rec: Recording): String = buildString {
-        append("number,start,end,duration_s,tags,note\n")
+        append("number,start,end,duration_s,tags,note,cut_out\n")
         rec.clips.forEachIndexed { i, c ->
             append(i + 1).append(',').append(tcf(c.startMs)).append(',').append(tcf(c.endMs)).append(',')
-                .append("%.1f".format(c.lengthMs / 1000.0)).append(',')
+                .append("%.1f".format(c.keptMs / 1000.0)).append(',')
                 .append('"').append(tagNames(c).joinToString("; ")).append("\",")
-                .append('"').append(c.note.replace("\"", "\"\"")).append("\"\n")
+                .append('"').append(c.note.replace("\"", "\"\"")).append("\",")
+                // the parts cut out of the middle, which the video leaves out
+                .append('"').append(c.cleanSkips().joinToString("; ") { tcf(it.fromMs) + "-" + tcf(it.toMs) }).append("\"\n")
         }
     }
 

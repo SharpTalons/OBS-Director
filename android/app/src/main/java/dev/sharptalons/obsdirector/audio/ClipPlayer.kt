@@ -21,6 +21,8 @@ object ClipPlayer {
         val posMs: Long = 0,
         val playing: Boolean = false,
         val paused: Boolean = false,
+        /** parts cut out of the clip ([from, to) in the same times): playback jumps over them */
+        val skips: List<Pair<Long, Long>> = emptyList(),
     ) {
         /** Sound is coming out now. */
         val sounding: Boolean get() = playing && !paused
@@ -55,18 +57,28 @@ object ClipPlayer {
      * Plays [fromMs]..[toMs] (in the entry's own time) from [pieces]: each file with the time it
      * starts at, in order. Starts at [atMs] if given. Returns false if nothing could be played.
      */
-    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key)): Boolean {
+    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key),
+             skips: List<Pair<Long, Long>> = emptyList()): Boolean {
         if (ticket != latest) return false
         loadingState.value = null
         release()
         this.pieces = pieces
-        state.value = State(key, fromMs, toMs, atMs, false)
+        state.value = State(key, fromMs, toMs, atMs, false, skips = skips)
         return startAt(atMs.coerceIn(fromMs, toMs), paused = false)
     }
 
+    /** [ms], or the end of the cut-out it falls in */
+    private fun pastSkips(ms: Long): Long {
+        var at = ms
+        for ((a, b) in state.value.skips.sortedBy { it.first }) if (at >= a && at < b) at = b
+        return at
+    }
+
     /** Opens the pieces from the one holding [ms] onward, and starts there (or waits there, if [paused]). */
-    private fun startAt(ms: Long, paused: Boolean): Boolean {
+    private fun startAt(at: Long, paused: Boolean): Boolean {
         release()
+        val ms = pastSkips(at)
+        if (ms >= state.value.toMs && state.value.toMs > state.value.fromMs) { stop(); return true }
         val from = pieces.indexOfLast { it.second <= ms }.coerceAtLeast(0)
         val made = ArrayList<Pair<MediaPlayer, Long>>()
         try {
@@ -132,7 +144,9 @@ object ClipPlayer {
             val pos = runCatching { mp.currentPosition.toLong() + start }.getOrDefault(state.value.toMs)
             // it stops at the end of the stretch, and the playhead stays exactly there
             state.value = state.value.copy(posMs = minOf(pos, state.value.toMs))
-            if (pos >= state.value.toMs) stop() else tick()
+            // a cut-out: jump to its end
+            val past = pastSkips(pos)
+            if (past >= state.value.toMs || pos >= state.value.toMs) stop() else if (past != pos) startAt(past, false) else tick()
         }, 80)
     }
 

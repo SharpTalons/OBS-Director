@@ -235,6 +235,8 @@ const settings = Object.assign({
 	keepDays: 30,
 	chapters: true,
 	pcClipLists: true,
+	/* clips go to the booth list without a tap on Suggest to the booth (not the controller's: its own go straight on) */
+	suggestAuto: false,
 	exportFormat: 'Resolve EDL',
 	silenceSeconds: 10,
 	alertClipping: true,
@@ -326,9 +328,39 @@ function forObsFile(r, file) {
 			const a = Math.max(c.startMs, x.fromMs), b = Math.min(c.endMs, x.toMs);
 			if (b > a) parts.push([x.fileStartMs + a - x.fromMs, x.fileStartMs + b - x.fromMs]);
 		}
-		if (parts.length) clips.push(Object.assign({}, c, { startMs: Math.min(...parts.map((p) => p[0])), endMs: Math.max(...parts.map((p) => p[1])) }));
+		if (!parts.length) continue;
+		/* the cut-outs, in the file's times too */
+		const skips = cleanSkips(c).flatMap(([kf, kt]) => spans.map((x) => {
+			const a = Math.max(kf, x.fromMs), b = Math.min(kt, x.toMs);
+			return b > a ? [x.fileStartMs + a - x.fromMs, x.fileStartMs + b - x.fromMs] : null;
+		}).filter(Boolean));
+		clips.push(Object.assign({}, c, { startMs: Math.min(...parts.map((p) => p[0])), endMs: Math.max(...parts.map((p) => p[1])), skips }));
 	}
 	return { file, startedAt: r.startedAt, durationMs: r.durationMs, clips };
+}
+/**
+ * The parts cut out of a clip's middle (Cut out in the editor), as [from, to] in the clip's own
+ * times: inside the clip, at least 0.1 s, sorted, overlapping ones merged. Playback, the shared
+ * sound, the lists and the PC's videos all leave them out.
+ */
+function cleanSkips(c, skips = c.skips) {
+	const out = [];
+	const inside = (skips || []).map(([a, b]) => [Math.max(c.startMs, a), Math.min(c.endMs, b)]).filter(([a, b]) => b - a >= 100).sort((x, y) => x[0] - y[0]);
+	for (const k of inside) {
+		const last = out[out.length - 1];
+		if (last && k[0] <= last[1]) last[1] = Math.max(last[1], k[1]); else out.push([k[0], k[1]]);
+	}
+	return out;
+}
+/** What's left of a clip once its cut-outs are taken away. */
+const keptMs = (c, skips) => c.endMs - c.startMs - cleanSkips(c, skips).reduce((sum, [a, b]) => sum + b - a, 0);
+/** The parts of [from, to] that play, the cut-outs left out. */
+function keptParts(from, to, skips) {
+	const out = [];
+	let at = from;
+	for (const [a, b] of cleanSkips({ startMs: from, endMs: to }, skips)) { if (a > at) out.push([at, a]); at = Math.max(at, b); }
+	if (to > at) out.push([at, to]);
+	return out;
 }
 /** An entry with the OBS stretch still being recorded, for the session now. */
 const withOpen = (r) => (session && session.open && r.file === session.id ? Object.assign({}, r, { obs: r.obs.concat([session.open]) }) : r);
@@ -440,21 +472,24 @@ const Exporter = {
 			const durFrames = Math.max(1, Math.floor(((c.endMs - c.startMs) * this.FPS + 500) / 1000));
 			const a = this.tcf(c.startMs);
 			const b = this.tcf(c.startMs + Math.floor((durFrames * 1000) / this.FPS));
-			const name = (c.note || '').trim() ? c.note.replace(/\|/g, '/') : 'Clip ' + (i + 1);
+			const cuts = cleanSkips(c).length;
+			const name = (((c.note || '').trim() ? c.note : 'Clip ' + (i + 1)) + (cuts ? ' (' + cuts + (cuts === 1 ? ' part' : ' parts') + ' cut out)' : '')).replace(/\|/g, '/');
 			out += '\n' + String(i + 1).padStart(3, '0') + '  001      V     C        ' + a + ' ' + b + ' ' + a + ' ' + b + '  \n';
 			out += ' |C:ResolveColorGreen |M:' + name + ' |D:' + durFrames + '\n';
 		});
 		return out;
 	},
 	csv(r) {
-		let out = 'number,start,end,duration_s,tags,note\n';
+		let out = 'number,start,end,duration_s,tags,note,cut_out\n';
 		r.clips.forEach((c, i) => {
-			out += (i + 1) + ',' + this.tcf(c.startMs) + ',' + this.tcf(c.endMs) + ',' + ((c.endMs - c.startMs) / 1000).toFixed(1) + ',"' + (c.tags || []).join(' ').replace(/"/g, '""') + '","' + (c.note || '').replace(/"/g, '""') + '"\n';
+			/* the length kept, and the parts cut out of the middle, which the video leaves out */
+			const cuts = cleanSkips(c).map(([a, b]) => this.tcf(a) + '-' + this.tcf(b)).join('; ');
+			out += (i + 1) + ',' + this.tcf(c.startMs) + ',' + this.tcf(c.endMs) + ',' + (keptMs(c) / 1000).toFixed(1) + ',"' + (c.tags || []).join(' ').replace(/"/g, '""') + '","' + (c.note || '').replace(/"/g, '""') + '","' + cuts + '"\n';
 		});
 		return out;
 	},
 	text(r) {
-		return r.clips.map((c) => tc(c.startMs) + ' - ' + tc(c.endMs) + '  (' + len(c.endMs - c.startMs) + ')  ' + ((c.note || '').trim() || 'Clip')).join('\n');
+		return r.clips.map((c) => tc(c.startMs) + ' - ' + tc(c.endMs) + '  (' + len(keptMs(c)) + ')  ' + ((c.note || '').trim() || 'Clip')).join('\n');
 	},
 	export(r, id) { return id === 'Resolve EDL' ? this.edl(r) : id === 'CSV' ? this.csv(r) : this.text(r); },
 	ext(id) { return (this.formats.find((f) => f.id === id) || this.formats[2]).ext; },
@@ -533,6 +568,7 @@ function connect() {
 		for (const w of waiting.values()) w({ ok: false, error: 'not_connected' });
 		waiting.clear();
 		clearInterval(pingTimer);
+		booth.available = false;
 		if (state.link === 'connected') {
 			state.link = 'lost';
 			state.lostAt = Date.now();
@@ -623,6 +659,7 @@ function onMessage(m) {
 		/* plugins before 0.17 don't say, and take the clip list from any device that may control */
 		state.canSendClipList = m.canSendClipList === undefined ? state.canControl : m.canSendClipList === true;
 		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
+		boothWelcome(m);
 		wake.hold();
 		setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
 		state.error = '';
@@ -684,6 +721,7 @@ function nowFileTimeMs() {
 }
 
 function onEvent(name, d) {
+	if (boothEvent(name, d)) return;
 	if (name === 'record.stopped') {
 		if (settings.alertRecStop && d.by !== settings.deviceName && !stopRequestedHere)
 			raise({ id: 'recstop', severe: true, title: 'Recording stopped on the OBS PC.', body: d.by ? d.by + ' stopped it.' : 'Someone stopped it in OBS.', offerStart: true });
@@ -709,7 +747,7 @@ function onEvent(name, d) {
 		state.canControl = d.canControl !== false;
 		const list = d.canSendClipList === undefined ? state.canControl : d.canSendClipList === true;
 		/* the new controller sends its whole list again; one that lost control stops sending */
-		if (list && !state.canSendClipList) { sentClipLists.clear(); scheduleClipLists(); }
+		if (list && !state.canSendClipList) { sentClipLists.clear(); booth.written.clear(); scheduleClipLists(); }
 		state.canSendClipList = list;
 		applog.add('I', state.canControl ? 'This browser may start and stop the recording.' : 'Another device now controls the recording.');
 		toast(list ? 'This browser now controls OBS and sends the clip list.'
@@ -1122,7 +1160,8 @@ const player = {
 	paused: false,
 	pausedAt: 0,
 	got: null,
-	async play(key, file, fromMs, toMs, atMs = fromMs) {
+	/** [skips]: parts cut out of the middle, jumped over */
+	async play(key, file, fromMs, toMs, atMs = fromMs, skips = []) {
 		this.stop();
 		audio.unlock();
 		const got = await savedAudio(file, fromMs, toMs);
@@ -1131,29 +1170,39 @@ const player = {
 		this.key = key;
 		this.fromMs = fromMs;
 		this.toMs = toMs;
+		this.parts = keptParts(fromMs, toMs, skips);
 		this.startAt(Math.max(fromMs, Math.min(toMs, atMs)));
 		audio.duck(true);
 		/* the bars and times update in place (see tick); this only notices the end */
 		this.timer = setInterval(() => { if (!this.paused && (!audio.ctx || audio.ctx.currentTime >= this.endAt)) this.stop(); }, 250);
 		render();
 	},
-	/** Schedules the decoded pieces from [ms] on. */
+	/** Schedules the decoded pieces from [ms] on, each kept part straight after the one before. */
 	startAt(ms) {
 		this.stopSources();
 		const ctx = audio.ctx, t0 = ctx.currentTime + 0.05;
-		for (const p of this.got.pieces) {
-			const pEnd = p.atMs + p.durS * 1000;
-			if (pEnd <= ms) continue;
-			const skip = Math.max(0, ms - p.atMs) / 1000;
-			const src = ctx.createBufferSource();
-			src.buffer = p.buffer;
-			src.connect(audio.gain);
-			src.start(t0 + Math.max(0, p.atMs - ms) / 1000, p.offsetS + skip, p.durS - skip);
-			this.sources.push(src);
+		/* in a cut-out: carry on where it ends */
+		for (const [a, b] of this.parts || []) if (ms < a) { ms = a; break; } else if (ms < b) break;
+		let when = t0;
+		this.timeline = [];
+		for (const [a, b] of this.parts || [[this.fromMs, this.toMs]]) {
+			if (b <= ms) continue;
+			const from = Math.max(a, ms);
+			for (const p of this.got.pieces) {
+				const x = Math.max(from, p.atMs), y = Math.min(b, p.atMs + p.durS * 1000);
+				if (y <= x) continue;
+				const src = ctx.createBufferSource();
+				src.buffer = p.buffer;
+				src.connect(audio.gain);
+				src.start(when + (x - from) / 1000, p.offsetS + (x - p.atMs) / 1000, (y - x) / 1000);
+				this.sources.push(src);
+			}
+			this.timeline.push([when, from, b]);
+			when += (b - from) / 1000;
 		}
 		this.startedAt = t0;
 		this.base = ms;
-		this.endAt = t0 + (this.toMs - ms) / 1000;
+		this.endAt = when;
 	},
 	stopSources() {
 		for (const s of this.sources) { try { s.stop(); } catch { /* done */ } }
@@ -1180,7 +1229,11 @@ const player = {
 		if (!this.key) return 0;
 		if (this.paused) return this.pausedAt;
 		if (this.el) return this.el.currentTime * 1000;
-		return audio.ctx ? Math.min(this.toMs, this.base + Math.max(0, audio.ctx.currentTime - this.startedAt) * 1000) : 0;
+		if (!audio.ctx) return 0;
+		/* where the sound is now, the cut-outs jumped */
+		const now = audio.ctx.currentTime;
+		for (const [at, from, to] of this.timeline || []) if (now < at + (to - from) / 1000) return Math.max(from, from + (now - at) * 1000);
+		return this.timeline && this.timeline.length ? this.toMs : Math.min(this.toMs, this.base + Math.max(0, now - this.startedAt) * 1000);
 	},
 	/** Moves to [ms] of what is playing, playing on (or staying paused) from there. */
 	seek(ms) {
@@ -1211,6 +1264,8 @@ const player = {
 		if (this.el) { try { this.el.pause(); } catch { /* fine */ } URL.revokeObjectURL(this.url); this.el = null; this.url = null; }
 		this.stopSources();
 		this.got = null;
+		this.parts = null;
+		this.timeline = null;
 		clearInterval(this.timer);
 		const was = this.key, paused = this.paused;
 		this.paused = false;
@@ -1222,12 +1277,19 @@ const player = {
 async function clipWav(r, c) {
 	const got = await savedAudio(r.file, c.startMs, c.endMs);
 	if (!got) { toast('No audio saved in this browser for this clip.'); return null; }
-	const rate = got.sampleRate, n = Math.ceil(((c.endMs - c.startMs) / 1000) * rate);
+	/* the kept parts one after another: the cut-outs are left out and the gaps closed */
+	const rate = got.sampleRate, n = Math.ceil((keptMs(c) / 1000) * rate);
 	const L = new Float32Array(n), R = new Float32Array(n);
-	for (const p of got.pieces) {
-		const at = Math.round(((p.atMs - c.startMs) / 1000) * rate), off = Math.round(p.offsetS * rate), cnt = Math.round(p.durS * rate);
-		const l = p.buffer.getChannelData(0), rr = p.buffer.numberOfChannels > 1 ? p.buffer.getChannelData(1) : l;
-		for (let i = 0; i < cnt && at + i < n; i++) { L[at + i] = l[off + i] || 0; R[at + i] = rr[off + i] || 0; }
+	let outMs = 0;
+	for (const [a, b] of keptParts(c.startMs, c.endMs, c.skips)) {
+		for (const p of got.pieces) {
+			const x = Math.max(a, p.atMs), y = Math.min(b, p.atMs + p.durS * 1000);
+			if (y <= x) continue;
+			const at = Math.round(((outMs + x - a) / 1000) * rate), off = Math.round((p.offsetS + (x - p.atMs) / 1000) * rate), cnt = Math.round(((y - x) / 1000) * rate);
+			const l = p.buffer.getChannelData(0), rr = p.buffer.numberOfChannels > 1 ? p.buffer.getChannelData(1) : l;
+			for (let i = 0; i < cnt && at + i < n; i++) { L[at + i] = l[off + i] || 0; R[at + i] = rr[off + i] || 0; }
+		}
+		outMs += b - a;
 	}
 	const data = new DataView(new ArrayBuffer(44 + n * 4));
 	const str = (o, t) => { for (let i = 0; i < t.length; i++) data.setUint8(o + i, t.charCodeAt(i)); };
@@ -1834,12 +1896,18 @@ function clipListsByFile() {
 		const parts = all.map((r) => [r, forObsFile(r, file)]).filter(([, m]) => m.clips.length);
 		if (!parts.length) continue;
 		const merged = { file, clips: parts.flatMap(([, m]) => m.clips).sort((a, b) => a.startMs - b.startMs) };
-		out.push({ file, parts, merged, sig: JSON.stringify(merged.clips.map((c) => [c.startMs, c.endMs, c.note])) });
+		out.push({ file, parts, merged, sig: JSON.stringify(merged.clips.map((c) => [c.startMs, c.endMs, c.note, c.tags || [], cleanSkips(c)])) });
 	}
 	return out;
 }
 async function writeClipList(one) {
-	const res = await command('clips.write', { file: one.file, edl: Exporter.edl(one.merged), csv: Exporter.csv(one.merged) });
+	/* with a booth list on the PC: this browser's clips go onto it, and the lists saved beside the
+	 * recording are the official list, with the clips accepted from other devices */
+	let v = one.merged;
+	const official = await boothSync(one.file, one.merged.clips);
+	if (official) { v = officialView(one.file, official); booth.written.set(one.file, JSON.stringify(v.clips)); }
+	const res = await command('clips.write', { file: one.file, edl: Exporter.edl(v), csv: Exporter.csv(v) });
+	if (!res.ok) booth.written.delete(one.file);
 	if (res.ok) {
 		let changed = false;
 		for (const [e] of one.parts) { const r = recordings.find((x) => x.file === e.file); if (r && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; } }
@@ -1850,6 +1918,7 @@ async function writeClipList(one) {
 /* only the PC's chosen controller sends, and only when Settings say Automatically, so
  * browsers and phones don't overwrite each other's lists */
 async function writeClipLists() {
+	suggestChanged();
 	if (!settings.pcClipLists || !state.canSendClipList || state.link !== 'connected') return;
 	for (const one of clipListsByFile()) {
 		if (sentClipLists.get(one.file) === one.sig) continue;
@@ -1869,6 +1938,345 @@ async function sendClipListNow(file) {
 	else if (res.error === 'not_controller' || res.error === 'no_controller') toast(NOT_CONTROLLER_CLIP_LIST);
 	else if (res.error === 'unknown_recording') toast("The PC doesn't know this recording, so it can't save the clip list beside it.");
 	else toast("Couldn't send the clip list. Try again.");
+}
+
+/* =============================================================== the booth list and videos */
+
+/*
+ * The booth's side of clipping with several devices, as in the app (core/Booth.kt): each OBS
+ * recording's official clip list, kept on the PC; suggestions to it; and the real videos Clip
+ * Cutter makes on the PC. Only the controller adds to the list directly or accepts others' clips;
+ * the others suggest. Plugins before 0.18 know none of this, and the page works as before.
+ */
+const booth = {
+	/** the PC's plugin has the booth list and Clip Cutter */
+	available: false,
+	/** recording file -> its booth list, as far as this browser has seen it */
+	lists: {},
+	jobs: [],
+	/** requests waiting for the controller's yes or no */
+	requests: [],
+	/** others' requests for a video wait for the controller (on by default) */
+	approval: true,
+	/** what was last offered of each clip, so only changes go again */
+	sent: new Map(),
+	/** the official list last saved beside each recording, so a change to it is saved again */
+	written: new Map(),
+	asked: new Set(),
+};
+function boothWelcome(m) {
+	booth.available = m.cutter === true;
+	booth.approval = m.videoApproval !== false;
+	booth.sent.clear(); booth.written.clear(); booth.asked.clear();
+	if (!booth.available) return;
+	command('video.list', {}).then((res) => {
+		if (!res.ok || !res.data) return;
+		if (Array.isArray(res.data.jobs)) booth.jobs = res.data.jobs;
+		if (Array.isArray(res.data.requests)) booth.requests = res.data.requests;
+		if (typeof res.data.approval === 'boolean') booth.approval = res.data.approval;
+		render();
+	});
+}
+/** list.changed, video.requests, video.jobs, video.ready, video.settings */
+function boothEvent(name, d) {
+	if (name === 'list.changed') {
+		putBoothList(d);
+		writeOfficial(d.file);
+	} else if (name === 'video.requests') {
+		const before = new Set(booth.requests.map((q) => q.rid));
+		booth.requests = Array.isArray(d.requests) ? d.requests : [];
+		/* the controller hears of each new one */
+		if (state.canSendClipList) for (const q of booth.requests.filter((x) => !before.has(x.rid))) {
+			const what = (q.by || 'Someone') + ' asks for a video';
+			toast(what + ': ' + boothName(q.clip) + '. Approve it in Recordings.');
+			notify(what, boothName(q.clip) + '. Approve it in Recordings.');
+		}
+	} else if (name === 'video.jobs') {
+		booth.jobs = Array.isArray(d.jobs) ? d.jobs : booth.jobs;
+	} else if (name === 'video.settings') {
+		if (typeof d.approval === 'boolean') booth.approval = d.approval;
+	} else if (name === 'video.ready') {
+		booth.jobs = booth.jobs.filter((j) => j.id !== d.id).concat([d]);
+		/* the one who asked hears of it, and the controller who looks after the videos */
+		if (d.by === settings.deviceName || state.canSendClipList) {
+			const what = 'Video ready: ' + (d.title || 'Clip ' + d.n);
+			toast(what + ' · on ' + (state.pc || 'the PC'));
+			notify(what, 'Saved on ' + (state.pc || 'the PC') + ' in Videos › OBS Director.');
+		}
+	} else return false;
+	render();
+	return true;
+}
+function putBoothList(d) {
+	if (!d || !d.file || !Array.isArray(d.clips)) return;
+	booth.lists[d.file] = d.clips.filter((c) => c && c.id).map((c) => Object.assign({ state: 'official', skips: [], tags: [] }, c)).sort((a, b) => a.from - b.from);
+}
+/** A recording's booth list from the PC, once per connection (the OBS recording and clip sheets ask). */
+function boothLoad(file) {
+	if (!booth.available || !file || booth.asked.has(file)) return;
+	booth.asked.add(file);
+	command('list.get', { file }).then((res) => { if (res.ok && res.data) { putBoothList(res.data); render(); } });
+}
+const boothName = (b) => (b ? 'Clip ' + b.n + ((b.title || '').trim() ? ' – ' + b.title.trim() : '') : 'a clip');
+const boothKept = (b) => b.to - b.from - (b.skips || []).reduce((s, k) => s + k[1] - k[0], 0);
+/** a clip (in file times) as the PC takes it */
+const boothClipJson = (c) => ({ id: c.id, from: Math.round(c.startMs), to: Math.round(c.endMs), skips: cleanSkips(c).map(([a, b]) => [Math.round(a), Math.round(b)]), title: (c.note || '').trim(), tags: c.tags || [] });
+const boothSig = (c) => JSON.stringify(boothClipJson(c));
+/** The PC's word on a list or video command, in plain words. */
+function boothWords(code) {
+	switch (code) {
+	case 'not_controller': return 'Only the device that controls OBS can do that.';
+	case 'no_controller': return 'Choose a controller in OBS first (Tools › OBS Director › Devices).';
+	case 'unknown_recording': return "The PC doesn't know this recording.";
+	case 'unknown_clip': return "That clip isn't on the booth list any more.";
+	case 'not_yours': return 'Only the one who made this clip can change it.';
+	case 'bad_times': return 'The clip is too short or too long for a video.';
+	case 'bad_clip': return "The PC couldn't read this clip.";
+	case 'too_many': return 'Too many clips for one recording.';
+	case 'unknown_request': return 'That request was already answered.';
+	case 'bad_state': return "The PC didn't take that change.";
+	case 'write_failed': return "The PC couldn't save the booth list. Check its disk.";
+	case 'unknown_command': return "The PC's OBS Director is too old for this. Update it to 0.18 or later.";
+	case 'timeout': case 'not_connected': return 'No answer from the PC. Try again.';
+	default: return 'Something went wrong. Try again.';
+	}
+}
+/** Runs a list or video command; [then] gets its answer. A word on failure. */
+async function boothCall(cmd, args, done, then) {
+	const res = await command(cmd, args);
+	if (!res.ok) { toast(boothWords(res.error)); return null; }
+	if (then) then(res.data || {});
+	if (done) toast(done);
+	render();
+	return res.data || {};
+}
+
+/**
+ * The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the
+ * ones it no longer has). Answers the official list, or null when the PC can't keep one.
+ */
+async function boothSync(file, clips) {
+	if (!booth.available) return null;
+	const res = await command('list.sync', { file, clips: clips.map(boothClipJson) });
+	if (!res.ok || !res.data) return null;
+	putBoothList(res.data);
+	return booth.lists[file] || null;
+}
+/** The official list as the editor's .edl and .csv take it. */
+const officialView = (file, list) => ({ file, clips: list.filter((b) => b.state === 'official').map((b) => ({ id: b.id, startMs: b.from, endMs: b.to, note: b.title || '', tags: b.tags || [], skips: b.skips || [] })) });
+/**
+ * The controller saves the official list beside the recording again whenever it changes, also when
+ * it accepts or joins others' clips (without syncing, which would change it once more).
+ */
+async function writeOfficial(file) {
+	if (!booth.available || !state.canSendClipList || !settings.pcClipLists || state.link !== 'connected') return;
+	const list = booth.lists[file];
+	if (!list) return;
+	const v = officialView(file, list);
+	const sig = JSON.stringify(v.clips);
+	if (!v.clips.length || booth.written.get(file) === sig) return;
+	booth.written.set(file, sig);
+	const res = await command('clips.write', { file, edl: Exporter.edl(v), csv: Exporter.csv(v) });
+	if (!res.ok) booth.written.delete(file);
+}
+/** Offers this browser's clip to the booth (Suggest to the booth). From the controller it goes straight on. */
+async function boothSuggest(file, c, fileClip) {
+	if (!booth.available) return toast('Connect to a PC with OBS Director 0.18 or later to suggest clips.');
+	if (await sendSuggest(file, fileClip)) {
+		c.suggested = true;
+		saveRecordings();
+		toast(state.canSendClipList ? 'On the booth list.' : 'Suggested to the booth. The controller decides.');
+	}
+}
+async function sendSuggest(file, fileClip) {
+	const res = await command('list.suggest', { file, clip: boothClipJson(fileClip) });
+	if (!res.ok) { toast(res.error === 'not_connected' || res.error === 'timeout' ? 'Connect to the PC to suggest it.' : boothWords(res.error)); return false; }
+	putBoothList(res.data);
+	booth.sent.set(file + ':' + fileClip.id, boothSig(fileClip));
+	return true;
+}
+/**
+ * Clips offered before (or every clip, when Settings say Automatically) go again when they change,
+ * and on connecting again: so the booth has the latest times, also after it accepted them. The
+ * controller's own clips go by the sync instead. Runs with the clip lists, after each change.
+ */
+async function suggestChanged() {
+	if (!booth.available || state.canSendClipList || state.link !== 'connected') return;
+	for (const r of recordings.map(withOpen)) for (const f of obsFiles(r)) {
+		for (const fc of forObsFile(r, f).clips) {
+			const own = r.clips.find((x) => x.id === fc.id);
+			if (!own || (!own.suggested && !settings.suggestAuto)) continue;
+			const key = f + ':' + fc.id, sig = boothSig(fc);
+			if (booth.sent.get(key) === sig) continue;
+			const res = await command('list.suggest', { file: f, clip: boothClipJson(fc) });
+			if (res.error === 'not_connected' || res.error === 'timeout') return;
+			booth.sent.set(key, sig); // refused (too short, say): not again until it changes
+			if (res.ok) {
+				putBoothList(res.data);
+				if (!own.suggested) { const real = recordings.find((x) => x.file === r.file); const rc = real && real.clips.find((x) => x.id === own.id); if (rc) { rc.suggested = true; store.set('recordings', recordings); } }
+				render();
+			}
+		}
+	}
+}
+/** controller: official (accept), dismissed (no), hidden (put aside) */
+const boothSet = (file, id, st, done) => boothCall('list.set', { file, id, state: st }, done, putBoothList);
+/** controller: one clip from the first's start to the last's end */
+const boothJoin = (file, ids) => boothCall('list.join', { file, ids }, 'Joined into one clip.', putBoothList);
+/**
+ * Asks the PC for the real video of a clip on the booth list ([clipId]), or of this browser's own
+ * clip ([personal], in file times) that isn't on it: now, or after the service.
+ */
+function requestVideo(file, clipId, now, personal) {
+	const args = { file, clipId, when: now ? 'now' : 'after' };
+	if (personal) args.clip = boothClipJson(personal);
+	boothCall('video.request', args, null, (d) => toast(d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
+		: now ? 'The PC is making the video.' : 'The PC makes the video after the service.'));
+}
+/** Now or after the service: the question before a video. */
+function askWhen(title, go) {
+	view.ask = { title, plain: true, label: 'Make it now', run: () => go(true), alt: { label: 'After the service', run: () => go(false) },
+		body: 'Clip Cutter on the PC cuts it from the OBS recording, at full quality. After the service, it waits until OBS stops recording and streaming.' };
+	render();
+}
+const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
+const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
+	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
+/** the newest video of each clip of [file] */
+function latestVideos(file) {
+	const out = {};
+	for (const j of booth.jobs) if (j.file === file && j.state !== 'cancelled' && (!out[j.clipId] || j.created > out[j.clipId].created)) out[j.clipId] = j;
+	return out;
+}
+/** Overlaps among the clips still on the list; a duplicate shares 80% or more of the shorter one. */
+function boothOverlaps(clips) {
+	const live = clips.filter((c) => c.state === 'official' || c.state === 'suggested');
+	const out = {};
+	for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
+		const a = live[i], b = live[j], ms = Math.min(a.to, b.to) - Math.max(a.from, b.from);
+		if (ms <= 0) continue;
+		const duplicate = ms >= 0.8 * Math.min(a.to - a.from, b.to - b.from);
+		(out[a.id] = out[a.id] || []).push({ other: b, ms, duplicate });
+		(out[b.id] = out[b.id] || []).push({ other: a, ms, duplicate });
+	}
+	return out;
+}
+/** A video's state in a few words, and its colour. */
+function videoWords(j, clipSig) {
+	if (!j) return null;
+	if (j.state === 'done' && clipSig && j.sig && j.sig !== clipSig) return ['Changed since the video', 'warn'];
+	if (j.state === 'done') return ['Video ready', 'good'];
+	if (j.state === 'cutting') return ['Cutting ' + Math.floor((j.progress || 0) * 100) + '%', 'note'];
+	if (j.state === 'checking') return ['Checking the video', 'note'];
+	if (j.state === 'failed') return ["Video didn't work", 'warn'];
+	if (j.state === 'missing') return ['Recording not found on the PC', 'warn'];
+	if (j.state === 'paused') return ['Video paused', ''];
+	return [j.when === 'after' ? 'Video after the service' : 'Video waiting', ''];
+}
+const badge = ([text, kind]) => h('span.booth-badge' + (kind ? '.' + kind : ''), text);
+const videoAskable = (v) => !v || v.state === 'done' || v.state === 'failed' || v.state === 'missing';
+const spanText = (a, b) => hms(a) + ' → ' + hms(b);
+
+/** Requests for videos, for the controller to approve or decline. */
+function videoRequestsCard() {
+	if (!booth.available || !state.canSendClipList || !booth.requests.length) return null;
+	return h('section.requests-card', { 'aria-label': 'Videos asked for' },
+		h('div.card-title', booth.requests.length === 1 ? 'A video is asked for' : booth.requests.length + ' videos are asked for'),
+		booth.requests.map((q) => h('div.booth-row',
+			h('div', (q.by || 'Someone') + ' asks for the video of ' + boothName(q.clip)),
+			h('div.small', spanText(q.clip.from, q.clip.to) + ' · ' + hms(boothKept(q.clip)) + ' · ' + (q.when === 'after' ? 'after the service' : 'now') + ' · ' + fileBase(q.file)),
+			h('div.booth-actions',
+				h('button.btn.primary.small-btn', { type: 'button', onclick: () => decideVideo(q.rid, true) }, icon('check', 16), 'Approve'),
+				h('button.btn.tonal.small-btn', { type: 'button', onclick: () => decideVideo(q.rid, false) }, 'Decline')))));
+}
+
+/**
+ * The booth list of one OBS recording, on its sheet: each clip with who made it, its badges
+ * (Suggested, Changed by…, Same as or Overlaps Clip N, its video) and what can be done with it.
+ * The controller accepts, dismisses, joins, puts aside and makes videos; the others ask for them.
+ */
+function boothSection(file) {
+	if (!booth.available) return null;
+	boothLoad(file);
+	const list = booth.lists[file];
+	if (!list) return null;
+	const controller = state.canSendClipList;
+	const live = list.filter((c) => c.state === 'official' || c.state === 'suggested');
+	const aside = list.filter((c) => !(c.state === 'official' || c.state === 'suggested'));
+	const overlaps = boothOverlaps(list), videos = latestVideos(file);
+	const card = (c) => {
+		const mine = c.byId === deviceId, ov = overlaps[c.id] || [], v = videos[c.id];
+		const badges = [];
+		if (c.state === 'suggested') badges.push(['Suggested', 'warn']);
+		if (c.edited) badges.push(['Changed by ' + (mine ? 'you' : c.by || 'its maker'), 'warn']);
+		for (const o of ov) badges.push([o.duplicate ? 'Same as Clip ' + o.other.n : 'Overlaps Clip ' + o.other.n + ' by ' + hms(o.ms), o.duplicate ? 'warn' : '']);
+		const vw = videoWords(v, c.sig);
+		if (vw) badges.push(vw);
+		const actions = [];
+		if (controller && c.state === 'suggested') {
+			actions.push(h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'official', 'Accepted as Clip ' + c.n + '.') }, icon('check', 16), 'Accept'));
+			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'dismissed', 'Not taken. It stays on ' + (c.by || 'their') + ' device.') }, 'Dismiss'));
+		}
+		if (controller && ov.length) {
+			const o = ov[0];
+			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothJoin(file, [c.id, o.other.id]) }, 'Join with Clip ' + o.other.n));
+			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, o.other.id, 'hidden', 'Clip ' + o.other.n + ' put aside. Clip ' + c.n + ' stays.') }, 'Keep only this'));
+		}
+		if (c.state === 'official' && videoAskable(v)) {
+			const again = v && v.state === 'done' && v.sig !== c.sig;
+			const label = !controller ? 'Ask for the video' : again ? 'Make it again' : v && v.state === 'done' ? 'Make again' : 'Make video';
+			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
+				onclick: () => askWhen((controller ? 'Make the video of ' : 'Ask for the video of ') + boothName(c) + '?', (now) => requestVideo(file, c.id, now)) }, icon('cut', 16), label));
+		}
+		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
+		return h('div.booth-clip',
+			h('div', h('strong', 'Clip ' + c.n), (c.title || '').trim() ? ' – ' + c.title.trim() : ''),
+			h('div.small', (mine ? 'You' : c.by || 'Someone') + ' · ' + spanText(c.from, c.to) + ' · ' + hms(boothKept(c)) + ((c.skips || []).length ? ' · ' + c.skips.length + ' cut out' : '')),
+			badges.length ? h('div.booth-badges', { 'aria-live': 'polite' }, badges.map(badge)) : null,
+			actions.length ? h('div.booth-actions', actions) : null);
+	};
+	return h('div.booth',
+		h('div.row', h('h3.grow.tl-title', 'Booth list'), h('span.small', clipsText(live.length))),
+		h('div.small', controller ? 'The clips the booth will use, from every device. Others’ clips wait here as suggestions until you accept them.'
+			: 'The clips the booth will use, kept on the PC. The controller decides on suggestions.'),
+		live.length ? live.map(card) : h('div.small', 'Nothing on it yet.'),
+		aside.length ? h('details.other-formats', h('summary', 'Show ' + aside.length + ' put aside'),
+			aside.map((c) => h('div.booth-clip.aside',
+				h('div', boothName(c)),
+				h('div.small', (c.state === 'dismissed' ? 'Not taken' : c.joinedInto ? 'Joined into another clip' : 'Put aside') + ' · ' + spanText(c.from, c.to)),
+				controller ? h('div.booth-actions', h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'official', 'Back on the list.') }, 'Bring back')) : null))) : null);
+}
+
+/**
+ * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
+ * Clip 4…) and Get the real video. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ */
+function clipBoothRow(r, c) {
+	if (!booth.available) return null;
+	const full = withOpen(r);
+	const file = obsFiles(full).find((f) => forObsFile(full, f).clips.some((x) => x.id === c.id));
+	if (!file) return null;
+	boothLoad(file);
+	const fileClip = forObsFile(full, file).clips.find((x) => x.id === c.id);
+	const controller = state.canSendClipList;
+	const onList = (booth.lists[file] || []).find((b) => b.id === c.id);
+	const v = latestVideos(file)[c.id];
+	const status = !onList ? (controller ? 'Not on the booth list yet' : c.suggested ? 'Suggested. Waiting for the PC to hear of it.' : 'Only in this browser')
+		: onList.state === 'official' ? 'On the booth list as Clip ' + onList.n
+			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n + '. The controller decides.'
+				: onList.state === 'dismissed' ? 'The controller didn’t take it for the booth. It stays here.'
+					: onList.joinedInto ? 'Joined into another clip on the booth list' : 'Put aside on the booth list';
+	const vw = videoWords(v, onList && onList.sig);
+	return h('div.booth-row',
+		h('div.row', icon('device', 18), h('span.grow', status)),
+		vw ? h('div.booth-badges', badge(vw)) : null,
+		h('div.booth-actions',
+			!onList && !(c.suggested && !controller)
+				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
+			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen('The real video of ' + shortName(c) + '?',
+				/* a clip on the official list goes by its number; one that isn't goes as it is here */
+				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip)) }, icon('cut', 16), v && v.state === 'done' ? 'Make the video again' : 'Get the real video') : null),
+		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
 }
 
 /* =============================================================== alerts */
@@ -2415,9 +2823,9 @@ function clippingBlock() {
 			all.map(([x, c]) => {
 				const key = clipKey(x, c), playing = playingKey === key;
 				return h('div.latest-row' + (playing ? '.playing' : ''),
-					h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x), onclick: () => (playing ? player.stop() : player.play(key, x.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 20)),
+					h('button.clip-play', { type: 'button', 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x), onclick: () => (playing ? player.stop() : player.play(key, x.file, c.startMs, c.endMs, c.startMs, c.skips)) }, icon(playing ? 'stop' : 'play', 20)),
 					h('div.grow', h('div.latest-name', clipName(c, x)),
-						h('div.small', playing && settings.duckPct ? 'Playing · the live mix is lowered ' + settings.duckPct + '%' : clipLength(c.endMs - c.startMs) + ' · ' + clockAt(x, c.startMs))));
+						h('div.small', playing && settings.duckPct ? 'Playing · the live mix is lowered ' + settings.duckPct + '%' : clipLength(keptMs(c)) + ' · ' + clockAt(x, c.startMs))));
 			})) : null];
 }
 
@@ -2996,7 +3404,7 @@ function clipRow(r, c, file, playingKey, inside, st) {
 	const picked = selecting && view.selected.has(key);
 	const pick = () => { if (picked) view.selected.delete(key); else view.selected.add(key); render(); };
 	const open = selecting ? pick : () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
-	const len = clipLength(c.endMs - c.startMs);
+	const len = clipLength(keptMs(c));
 	const extra = c.recovered ? ' · saved after the page closed' : '';
 	const title = c.number ? 'Clip ' + c.number : shortName(c);
 	const note = c.number ? c.note : '';
@@ -3015,7 +3423,7 @@ function clipRow(r, c, file, playingKey, inside, st) {
 				h('span.row-check', { 'aria-hidden': 'true' }, picked ? icon('check', 18) : null), h('span.row-lines', lines)),
 			c.fav ? h('span.row-star', { role: 'img', 'aria-label': 'Starred' }, icon('starOn', 18)) : null);
 	return h('div.clip-row' + (playing ? '.playing' : '') + (inside ? '.inside' : ''),
-		h('button.clip-play' + (loaded ? '.on' : ''), { type: 'button', 'aria-label': (playing ? 'Stop ' : loaded ? 'Carry on playing ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : loaded ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs)) }, icon(playing ? 'stop' : 'play', 22)),
+		h('button.clip-play' + (loaded ? '.on' : ''), { type: 'button', 'aria-label': (playing ? 'Stop ' : loaded ? 'Carry on playing ' : 'Play ') + clipName(c, r), onclick: () => (playing ? player.stop() : loaded ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)) }, icon(playing ? 'stop' : 'play', 22)),
 		h('button.clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) + (c.fav ? ', starred' : '') }, lines),
 		c.fav ? h('span.row-star', { role: 'img', 'aria-label': 'Starred' }, icon('starOn', 18)) : null,
 		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
@@ -3263,7 +3671,7 @@ function recordingsPage() {
 	const selectBtn = tab === 'clips' && allClips.length
 		? h('button.line-action.select-toggle', { type: 'button', 'data-key': 'select', 'aria-pressed': String(!!view.selected), onclick: () => { view.selected = view.selected ? null : new Set(); render(); } }, view.selected ? 'Done' : 'Select')
 		: null;
-	const out = [h('div.title-row', h('h1.title.grow', 'Recordings'), selectBtn), tabs];
+	const out = [h('div.title-row', h('h1.title.grow', 'Recordings'), selectBtn), videoRequestsCard(), tabs];
 	const byDay = (list, at) => { const days = new Map(); for (const x of list) { const d = dayLabel(at(x)); if (!days.has(d)) days.set(d, []); days.get(d).push(x); } return days; };
 	if (tab === 'clips') {
 		if (!allClips.length) out.push(h('section.section', h('div.card-title', 'No clips yet'), h('div.small', 'Press Start clip on Monitor. It records the mix in this browser, whether or not OBS is recording.')));
@@ -3681,7 +4089,7 @@ function openEditor(r, c) {
 	if (state.listening) audio.stop();
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const [from, to] = Trim.centred(c.startMs, c.endMs);
-	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, active: 'start', from, to, head: c.startMs, ask: false };
+	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), cutFrom: null, active: 'start', from, to, head: c.startMs, ask: false };
 	render();
 }
 
@@ -3700,6 +4108,8 @@ function openEditor(r, c) {
  *   it stops at the clip's end. Zooming, by the buttons, two fingers or a trackpad pinch (Ctrl and
  *   the wheel), keeps the kept part in the middle.
  * - One end at a time: Start or End, then −1 s, −0.1, Set here (to the playhead), +0.1, +1 s.
+ * - Cut out (the scissors): a part of the middle to leave out, from the playhead to where it's moved
+ *   next (To here). Cut-outs show hatched grey, are skipped when it plays, and each has Bring back.
  * - The play controls at the bottom. Keys on the sound: arrows 1 s (Shift 5 s), Space plays.
  *
  * Nothing changes until Save or Share. Close or Escape with changes asks first.
@@ -3717,27 +4127,63 @@ function editorPage() {
 	if (!c) { view.edit = null; return null; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
-	const changed = () => t.start !== c.startMs || t.end !== c.endMs;
+	t.skips = t.skips || [];
+	const ownSkips = () => cleanSkips({ startMs: t.start, endMs: t.end }, t.skips);
+	const changed = () => t.start !== c.startMs || t.end !== c.endMs || JSON.stringify(ownSkips()) !== JSON.stringify(cleanSkips(c));
+	const keptNow = () => keptMs({ startMs: t.start, endMs: t.end }, t.skips);
+	const copySkips = () => t.skips.map((k) => k.slice());
 	const TIMES = 40, GRAB = 22, PILL_W = 10, PILL_H = 56; // only the pill (and a finger's edge round it) grabs an end
 	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
 	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
 	/* every change to the ends, to step back and forward through (Reset is one too); kept on the edit, so a redraw keeps it */
 	t.past = t.past || []; t.future = t.future || [];
-	/** the ends were [before] until a moment ago: remember that for Undo (nothing if they didn't change) */
+	/** the ends (and cut-outs) were [before] until a moment ago: remember that for Undo (nothing if they didn't change) */
 	const noteChange = (before) => {
-		if (before[0] === t.start && before[1] === t.end) return;
-		t.past.push(before); if (t.past.length > 100) t.past.shift();
+		const k = before[2] || copySkips();
+		if (before[0] === t.start && before[1] === t.end && JSON.stringify(k) === JSON.stringify(t.skips)) return;
+		t.past.push([before[0], before[1], k]); if (t.past.length > 100) t.past.shift();
 		t.future = [];
 	};
 	const restoreEnds = (to, word) => {
 		[t.start, t.end] = to;
+		if (to[2]) t.skips = to[2].map((k) => k.slice());
+		t.cutFrom = null;
 		if (t.start < t.from || t.end > t.to) [t.from, t.to] = Trim.centred(t.start, t.end);
 		feedback.detent();
-		toast(word + ' · ' + hms(t.end - t.start) + ', ' + clockAt(r, t.start) + ' → ' + clockAt(r, t.end));
+		toast(word + ' · ' + hms(keptNow()) + ', ' + clockAt(r, t.start) + ' → ' + clockAt(r, t.end));
 		render();
 	};
-	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end]); restoreEnds(t.past.pop(), 'Undone'); };
-	const redo = () => { if (!t.future.length) return; t.past.push([t.start, t.end]); restoreEnds(t.future.pop(), 'Redone'); };
+	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end, copySkips()]); restoreEnds(t.past.pop(), 'Undone'); };
+	const redo = () => { if (!t.future.length) return; t.past.push([t.start, t.end, copySkips()]); restoreEnds(t.future.pop(), 'Redone'); };
+	/**
+	 * Cut out: the first tap marks where the part to leave out begins (the playhead), the second
+	 * (To here) where it ends, whichever way the playhead moved. The clip keeps at least a second.
+	 */
+	const cutHere = () => {
+		if (t.cutFrom == null) {
+			if (t.head <= t.start || t.head >= t.end) return toast('Put the playhead inside the clip, where the part to leave out begins.');
+			t.cutFrom = Math.round(t.head);
+			feedback.detent();
+			return render();
+		}
+		const a = Math.max(t.start, Math.min(t.cutFrom, t.head)), b = Math.min(t.end, Math.max(t.cutFrom, t.head));
+		if (b - a < 100) return toast('Move the playhead to where the part to leave out ends, then tap To here.');
+		const before = [t.start, t.end, copySkips()];
+		const next = cleanSkips({ startMs: t.start, endMs: t.end }, t.skips.concat([[a, b]]));
+		if (keptMs({ startMs: t.start, endMs: t.end }, next) < Trim.MIN) return toast('That would leave almost nothing of the clip.');
+		t.skips = next; t.cutFrom = null;
+		noteChange(before);
+		feedback.detent();
+		toast('Cut out ' + hms(b - a) + ' · the clip is now ' + hms(keptNow()));
+		render();
+	};
+	const bringBack = (k) => {
+		const before = [t.start, t.end, copySkips()];
+		t.skips = t.skips.filter((x) => x[0] !== k[0] || x[1] !== k[1]);
+		noteChange(before);
+		toast('Brought back · the clip is now ' + hms(keptNow()));
+		render();
+	};
 	/* the sound of what's on screen, read from the saved audio (the clip first); drawn as it arrives */
 	/* the whole recording's sound, read in the background, what's on screen first */
 	Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
@@ -3767,7 +4213,7 @@ function editorPage() {
 		else if (t.head < from || t.head > far) t.head = t.start;
 		const inside = t.head >= t.start && t.head < t.end;
 		t.stopAt = null;
-		player.play('trim', r.file, from, inside ? t.end : far, t.head).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
+		player.play('trim', r.file, from, inside ? t.end : far, t.head, ownSkips()).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
 	};
 	/** the playhead to [ms]: if it's playing, it plays on from there; if paused, Play starts there */
 	const placeHead = (ms) => {
@@ -3784,24 +4230,44 @@ function editorPage() {
 	const zoom = (factor) => { zoomTo((t.to - t.from) * factor); render(); };
 
 	/* the top bar: Close, what's being edited, and Save (faint until something changed, then the one blue button) */
-	const doSave = () => { c.startMs = t.start; c.endMs = t.end; r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); };
+	const doSave = () => {
+		const k = ownSkips();
+		c.startMs = t.start; c.endMs = t.end;
+		if (k.length) c.skips = k; else delete c.skips;
+		r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
+	};
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
-		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + hms(t.end - t.start)); render();
+		player.stop(); doSave(); view.edit = null; toast('Clip trimmed to ' + hms(keptNow())); render();
 	} }, 'Save');
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
 		h('div.grow', h('div.small.editor-kind', 'Edit clip'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
 		save);
 	/* the tools, floating under the whole recording: Undo, Redo, Reset, then the zoom */
-	const reset = h('button.editor-icon', { type: 'button', 'aria-label': 'Reset: put both ends back', title: 'Reset', onclick: () => { const b = [t.start, t.end]; t.start = c.startMs; t.end = c.endMs; noteChange(b); centre(); render(); } }, icon('restore', 22));
+	const reset = h('button.editor-icon', { type: 'button', 'aria-label': 'Reset: put both ends and any cut-outs back', title: 'Reset', onclick: () => { const b = [t.start, t.end, copySkips()]; t.start = c.startMs; t.end = c.endMs; t.skips = cleanSkips(c); t.cutFrom = null; noteChange(b); centre(); render(); } }, icon('restore', 22));
+	const cutting = t.cutFrom != null;
+	const cutBtn = h('button.editor-icon' + (cutting ? '.on' : ''), { type: 'button', 'data-key': 'cut', 'aria-pressed': String(cutting),
+		'aria-label': cutting ? 'To here: end the part to leave out at the playhead' : 'Cut out: leave out a part of the middle, starting at the playhead',
+		title: cutting ? 'To here' : 'Cut out', onclick: cutHere }, icon(cutting ? 'check' : 'cut', 22));
 	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
 	const tools = h('div.editor-tools', h('div.tool-float',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
-		reset, h('span.tool-sep', { 'aria-hidden': 'true' }),
+		reset, cutBtn, h('span.tool-sep', { 'aria-hidden': 'true' }),
 		h('button.editor-icon', { type: 'button', 'data-key': 'zoom-out', 'aria-label': 'Zoom out. Showing ' + hms(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)),
 		zoomIn));
 
+	/* while cutting: where it began, with To here and Cancel; otherwise each cut-out, with Bring back */
+	const cutRow = cutting
+		? h('div.cut-row', { role: 'status' },
+			h('span.grow.small', 'Cutting out from ' + clockAt(r, t.cutFrom) + '. Move the playhead to where it ends.'),
+			h('button.btn.tonal.small-btn', { type: 'button', onclick: cutHere }, icon('check', 16), 'To here'),
+			h('button.btn.text.small-btn', { type: 'button', onclick: () => { t.cutFrom = null; render(); } }, 'Cancel'))
+		: ownSkips().length
+			? h('div.cut-row', { role: 'group', 'aria-label': 'Parts cut out' }, ownSkips().map((k) =>
+				h('button.cut-chip', { type: 'button', 'aria-label': 'Bring back the ' + hms(k[1] - k[0]) + ' cut out at ' + clockAt(r, k[0]), onclick: () => bringBack(k) },
+					h('span', clockAt(r, k[0]) + ' · ' + hms(k[1] - k[0]) + ' cut'), h('span.cut-back', 'Bring back'))))
+			: null;
 	/* Start, Length and End: the clip at a glance; Start and End also choose the end the keys below move */
 	const endTile = (which, label) => {
 		const time = h('span.tile-value');
@@ -3845,7 +4311,7 @@ function editorPage() {
 		for (let k = 0; k < bars; k++) {
 			const t0 = T * k / bars, t1 = T * (k + 1) / bars, v = Wave.bar(r.file, t0, t1), m = (t0 + t1) / 2;
 			const hh = v == null ? 2 : Math.max(2, Math.min(1, v / sc) * STRIP * 0.72);
-			const lit = m >= t.start && m <= t.end;
+			const lit = m >= t.start && m <= t.end && !t.skips.some(([a, b]) => m >= a && m <= b);
 			g.fillStyle = tokenColour(lit ? '--blue' : '--waveform');
 			g.globalAlpha = lit || (m >= t.from && m <= t.to) ? 1 : 0.55;
 			roundRect(g, k * bw + bw * 0.25, BR + (STRIP - hh) / 2, bw * 0.5, hh, bw * 0.25);
@@ -3933,9 +4399,25 @@ function editorPage() {
 			if (t1 <= 0 || (dur > 0 && t0 >= dur)) continue; // past the ends of the recording: no sound
 			const v = Wave.bar(r.file, t0, t1), a = v == null ? 0.08 : Math.min(1, v / sc);
 			const bh = Math.max(bw, a * maxH), cx = k * step + step / 2;
-			g.strokeStyle = tokenColour((t0 + t1) / 2 >= t.start && (t0 + t1) / 2 <= t.end ? '--blue' : '--waveform');
+			const m = (t0 + t1) / 2, kept = m >= t.start && m <= t.end && !t.skips.some(([a, b]) => m >= a && m <= b);
+			g.strokeStyle = tokenColour(kept ? '--blue' : '--waveform');
 			g.beginPath(); g.moveTo(cx, mid - bh / 2 + bw / 2); g.lineTo(cx, mid + bh / 2 - bw / 2); g.stroke();
 		}
+		/* the cut-outs, hatched grey over the sound; the one being marked, red from where it began to the playhead */
+		const region = (a, b, colour, hatch) => {
+			const x0 = Math.max(0, xAt(a)), x1 = Math.min(W, xAt(b));
+			if (x1 <= x0) return;
+			g.save();
+			g.beginPath(); g.rect(x0, top + inset, x1 - x0, bottom - top - 2 * inset); g.clip();
+			g.fillStyle = colour; g.globalAlpha = 0.22; g.fillRect(x0, top + inset, x1 - x0, bottom - top - 2 * inset);
+			if (hatch) {
+				g.globalAlpha = 0.5; g.strokeStyle = colour; g.lineWidth = 1.5;
+				for (let hx = x0 - (bottom - top); hx < x1; hx += 10) { g.beginPath(); g.moveTo(hx, bottom - inset); g.lineTo(hx + (bottom - top), top + inset); g.stroke(); }
+			}
+			g.restore();
+		};
+		for (const [a, b] of ownSkips()) region(a, b, tokenColour('--text-2'), true);
+		if (t.cutFrom != null) region(Math.min(t.cutFrom, t.head), Math.max(t.cutFrom, t.head), tokenColour('--rec'), false);
 		/* the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
 		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
 		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
@@ -4014,8 +4496,8 @@ function editorPage() {
 
 	const paint = () => {
 		const ch = changed();
-		lenT.textContent = hms(t.end - t.start);
-		lenLabel.textContent = ch ? 'Was ' + hms(c.endMs - c.startMs) : 'Length';
+		lenT.textContent = hms(keptNow());
+		lenLabel.textContent = ch ? 'Was ' + hms(keptMs(c)) : 'Length';
 		save.disabled = !ch; reset.disabled = !ch;
 		ts.time.textContent = clockAt(r, t.start); te.time.textContent = clockAt(r, t.end);
 		for (const [x, on] of [[ts.el, t.active === 'start'], [te.el, t.active === 'end']]) { x.classList.toggle('on', on); x.setAttribute('aria-pressed', String(on)); }
@@ -4143,14 +4625,14 @@ function editorPage() {
 		round('last', 'Playhead to 3 seconds before the end', () => { placeHead(Math.max(t.start, t.end - 3000)); if (t.to < t.end) { centre(); render(); } }));
 
 	dlg.append(h('div.editor-col', top,
-		h('div.editor-body', tiles, overviewRow, tools, sound, endCard),
+		h('div.editor-body', tiles, overviewRow, tools, cutRow, sound, endCard),
 		transport));
 
 	let ask = null;
 	if (t.ask) {
 		ask = h('dialog.confirm', { 'aria-labelledby': 'discard-title' },
 			h('h2.card-title#discard-title', 'Discard your changes?'),
-			h('p', 'The clip stays as it was: ' + hms(c.endMs - c.startMs) + ', from ' + clockAt(r, c.startMs) + '.'),
+			h('p', 'The clip stays as it was: ' + hms(keptMs(c)) + ', from ' + clockAt(r, c.startMs) + '.'),
 			h('div.row.end',
 				h('button.btn.text', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
 				h('button.btn.text.danger-text', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));
@@ -4187,7 +4669,7 @@ function recordingSheet() {
 		const mode = view.sheetMode || 'clip';
 		title = mode === 'note' ? 'Note and tags' : mode === 'delete' ? 'Delete ' + shortName(c) + '?' : clipName(c, r);
 		/* one time of day (when it began), then the day: never two clock times side by side */
-		sub = clipLength(c.endMs - c.startMs) + ' · ' + clockAt(r, c.startMs) + ' · ' + dayLabel(r.startedAt) + (c.recovered ? ' · saved after the page closed' : '');
+		sub = clipLength(keptMs(c)) + (cleanSkips(c).length ? ' · ' + cleanSkips(c).length + ' cut out' : '') + ' · ' + clockAt(r, c.startMs) + ' · ' + dayLabel(r.startedAt) + (c.recovered ? ' · saved after the page closed' : '');
 		/* the secondary actions are one neutral set; Play above is the one coloured action */
 		const tile = (label, ic, t, onclick) => h('button.sheet-tile', { type: 'button', onclick }, icon(ic, 22), label);
 		if (mode === 'note') {
@@ -4212,7 +4694,7 @@ function recordingSheet() {
 				h('div.row', h('button.btn.outline.grow', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'), h('button.btn.primary.grow', { type: 'button', onclick: save }, 'Save'))];
 		} else {
 			body = [
-				h('div.row', h('button.btn.primary.big.grow', { type: 'button', onclick: () => { player.play(key, r.file, c.startMs, c.endMs); close(); } }, icon('play', 18), player.key === key ? 'Playing…' : 'Play clip'),
+				h('div.row', h('button.btn.primary.big.grow', { type: 'button', onclick: () => { player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips); close(); } }, icon('play', 18), player.key === key ? 'Playing…' : 'Play clip'),
 					/* the star: one tap, so the best clips are easy to find again */
 					h('button.star-btn' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': c.fav ? 'Starred. Remove the star' : 'Star this clip',
 						onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
@@ -4226,6 +4708,8 @@ function recordingSheet() {
 					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share or save',
 						onclick: async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } } },
 						view.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22), view.sharing ? 'Preparing…' : 'Share')),
+				/* where it stands with the booth list, and the real video from the PC */
+				clipBoothRow(r, c),
 				/* Delete is there, but quieter than Play: a text button at the end, still asking first */
 				h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: () => { view.sheetMode = 'delete'; render(); } }, icon('trash', 18), 'Delete clip'))];
 			/* deleting asks first, then Undo still follows */
@@ -4278,6 +4762,7 @@ function recordingSheet() {
 		const others = Exporter.formats.filter((f) => f !== main);
 		body = [
 			v.clips.length ? obsTimeline(o, v.clips) : null,
+			boothSection(o.file),
 			sound,
 			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times.') : h('div.small', 'No clips in this recording.'),
 			v.clips.length ? h('div.export-list', exportRow(main)) : null,
@@ -4315,6 +4800,12 @@ function settingsPage() {
 			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */
 			...(state.canSendClipList ? [['choice', 'upload', ['Clip list on the PC', 'Saved beside the recording for the editor'], 'pcClipLists', [[true, 'Automatically'], [false, 'Only when I send it']]]]
 				: [['info', 'upload', 'Clip list on the PC', () => 'Controller only'], ['note', 'device', NOT_CONTROLLER_CLIP_LIST]]),
+			/* the booth list on the PC: the controller's clips go straight on; the others suggest */
+			...(booth.available ? (state.canSendClipList
+				? [['info', 'device', ['Booth list', 'Your clips go straight on it'], () => 'Controller'],
+					['choice', 'cut', ['Videos others ask for', 'Clip Cutter on the PC makes them'], 'videoApproval', [[true, 'Wait for my approval'], [false, 'Made straight away']]]]
+				: [['choice', 'device', ['Booth list', 'When your clips are offered to the controller'], 'suggestAuto', [[false, 'Only when I tap'], [true, 'Automatically']]],
+					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Made straight away')]]) : []),
 			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
 			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
 			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
@@ -4361,8 +4852,14 @@ function settingsPage() {
 			return h('button.setting', Object.assign({ type: 'button', role: 'switch', 'aria-checked': String(on), onclick: () => { settings[key] = !on; saveSettings(); if (key === 'keepScreenOn') { if (settings.keepScreenOn) wake.hold(); else wake.drop(); } render(); } }, base),
 				tile, named(), h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
 		}
+		if (kind === 'choice' && key === 'videoApproval') {
+			/* kept on the PC, not in this browser */
+			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => setVideoApproval(options[e.target.selectedIndex][0]) },
+				options.map(([v, l]) => h('option', { selected: booth.approval === v }, l)));
+			return h('label.setting', base, tile, named(), sel);
+		}
 		if (kind === 'choice') {
-			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); if (key === 'look') { applyLook(); tokenCache.clear(); } if (key === 'pcClipLists') scheduleClipLists(); render(); } },
+			const sel = h('select.choice', { 'aria-label': label, onchange: (e) => { const o = options[e.target.selectedIndex]; settings[key] = o[0]; if (key === 'suggestAuto') scheduleClipLists(); saveSettings(); if (key === 'touchSound' || key === 'haptics') feedback.tap(); if (key === 'haptics') feedback.buzz([60, 90, 60]); if (key === 'look') { applyLook(); tokenCache.clear(); } if (key === 'pcClipLists') scheduleClipLists(); render(); } },
 				options.map(([v, l]) => h('option', { selected: settings[key] === v }, l)));
 			return h('label.setting', base, tile, named(), sel);
 		}
@@ -4388,7 +4885,7 @@ function settingsPage() {
 		/* the whole value on hover, when it's cut short */
 		const v = bind(h('span.value.info'), key);
 		live.push([v, null, () => { if (v.title !== v.textContent) v.title = v.textContent; }]);
-		return h('div.setting', base, tile, h('span.grow', label), v);
+		return h('div.setting', base, tile, named(), v);
 	};
 	return [h('div', h('h1.title', 'Settings'), h('div.sub', 'Saved in this browser as you change them')),
 		groups.map(([title, t, rows]) => [h('div.group-label', title), h('div.list', rows.map((r, i) => item(r, t, i === 0)))]),
@@ -4411,7 +4908,9 @@ function askDialog() {
 		h('h2.card-title#ask-title', a.title),
 		h('p.small#ask-body', a.body),
 		h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
-			h('button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));
+			/* a question with two answers (now, or after the service) isn't a warning: no red */
+			a.alt ? h('button.btn.tonal', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.alt.run(); render(); } }, a.alt.label) : null,
+			h(a.plain ? 'button.btn.primary' : 'button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));
 	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;

@@ -109,7 +109,7 @@ internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     if (pieces.isEmpty()) { Director.toast("This clip's audio isn't saved on this device."); return }
     val dir = File(context.filesDir, "exports").apply { mkdirs() }
     val out = File(dir, dev.sharptalons.obsdirector.core.Exports.clipFileName(r, c) + ".m4a")
-    val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out) }
+    val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out, c.cleanSkips().map { it.fromMs to it.toMs }) }
     if (!ok) { Director.toast("Couldn't cut the clip's audio."); return }
     dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip")
 }

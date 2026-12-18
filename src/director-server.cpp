@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "udp-audio.hpp"
 #include "video-preview.hpp"
 #include "aac-export.hpp"
+#include "booth-lists.hpp"
 
 #include <obs-module.h>
 #include <obs.h>
@@ -28,6 +29,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <cstring>
 
 #include <QDateTime>
+#include <QLockFile>
+#include <QProcess>
 #include <QDir>
 #include <QFileInfo>
 #include <QSaveFile>
@@ -112,6 +115,16 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 {
 	loadConfig();
 	loadRecordings();
+
+	/* the booth list and Clip Cutter: a recording's path from its name, as for clips.write */
+	booth.resolve = [this](const QString &file) {
+		return recordingPath(file);
+	};
+	booth.load();
+	connect(&boothTimer, &QTimer::timeout, this, &DirectorServer::pollBooth);
+	boothTimer.start(2000);
+	/* Clip Cutter picks up an unfinished waiting list as soon as OBS opens */
+	QTimer::singleShot(8000, this, &DirectorServer::startCutter);
 
 	aac = new AacExport(this);
 	connect(aac, &AacExport::progress, this, [this](const QString &file, int pct) {
@@ -616,6 +629,8 @@ void DirectorServer::admit(Client &c)
 	w["canControl"] = mayControl(c);
 	w["canSendClipList"] = maySendClipList(c);
 	w["hasController"] = !controllerId.isEmpty();
+	w["videoApproval"] = booth.approval();
+	w["cutter"] = true; /* this plugin keeps the booth list and passes video requests to Clip Cutter */
 	send(c.sock, w);
 	send(c.sock, buildStatus());
 	updatePresence();
@@ -1033,6 +1048,8 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		d["pc"] = QHostInfo::localHostName();
 		return result(c, id, true, d);
 	}
+	if (handleBoothCommand(c, id, cmd, args))
+		return;
 	if (cmd == "desk.send") {
 		/* a chat message from a phone or browser, up to 1000 characters, lines kept */
 		const QString text = args.value("text").toString().trimmed().left(1000);
@@ -1629,4 +1646,112 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 	default:
 		break;
 	}
+}
+
+/* ---------------- the booth list and Clip Cutter ---------------- */
+
+bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, const QJsonObject &args)
+{
+	if (!cmd.startsWith("list.") && !cmd.startsWith("video."))
+		return false;
+	const BoothActor who{c.deviceId, c.device, maySendClipList(c)};
+	const QString file = args.value("file").toString();
+	QJsonObject out;
+	QString err;
+	bool listChanged = false, requestsChanged = false;
+	if (cmd == "list.get") {
+		out = booth.list(file);
+		if (out.isEmpty())
+			err = "unknown_recording";
+	} else if (cmd == "list.sync") {
+		err = booth.sync(file, who, args.value("clips").toArray(), &out);
+		listChanged = true;
+	} else if (cmd == "list.suggest") {
+		err = booth.suggest(file, who, args.value("clip").toObject(), &out);
+		listChanged = true;
+		if (err.isEmpty() && !who.controller)
+			dock->addFeed(tr("%1 suggested a clip for the booth list").arg(c.device));
+	} else if (cmd == "list.set") {
+		err = booth.setState(file, who, args.value("id").toString(), args.value("state").toString(), &out);
+		listChanged = true;
+	} else if (cmd == "list.join") {
+		QStringList ids;
+		for (const QJsonValue &v : args.value("ids").toArray())
+			ids << v.toString();
+		err = booth.join(file, who, ids, &out);
+		listChanged = true;
+	} else if (cmd == "video.request") {
+		err = booth.request(file, who, args.value("clipId").toString(), args.value("when").toString(),
+				    args.value("clip").toObject(), &out);
+		requestsChanged = true;
+		if (err.isEmpty() && out.value("state") == "waiting_approval")
+			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device));
+	} else if (cmd == "video.decide") {
+		err = booth.decide(args.value("rid").toString(), who, args.value("approve").toBool(), &out);
+		requestsChanged = true;
+	} else if (cmd == "video.settings") {
+		if (args.contains("approval")) {
+			if (!who.controller)
+				err = "not_controller";
+			else
+				booth.setApproval(args.value("approval").toBool(true));
+		}
+		out = QJsonObject{{"approval", booth.approval()}};
+		if (err.isEmpty())
+			event("video.settings", out);
+	} else if (cmd == "video.list") {
+		out = QJsonObject{{"requests", booth.pending()},
+				  {"jobs", booth.jobs()},
+				  {"approval", booth.approval()}};
+	} else {
+		err = "unknown_command";
+	}
+	if (!err.isEmpty()) {
+		result(c, id, false, {}, err);
+		return true;
+	}
+	result(c, id, true, out);
+	if (listChanged)
+		event("list.changed", out);
+	if (requestsChanged) {
+		event("video.requests", QJsonObject{{"requests", booth.pending()}});
+		pollBooth();
+	}
+	return true;
+}
+
+void DirectorServer::pollBooth()
+{
+	/* tells Clip Cutter whether the service is still on (it waits for "after the service",
+	 * and pauses while streaming); it counts this as gone once it is 15 s old */
+	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active());
+	const QJsonArray jobs = booth.jobs();
+	const QString json = QString::fromUtf8(QJsonDocument(jobs).toJson(QJsonDocument::Compact));
+	if (json != lastJobsJson) {
+		lastJobsJson = json;
+		event("video.jobs", QJsonObject{{"jobs", jobs}});
+	}
+	for (const QJsonValue &v : booth.newlyDone()) {
+		event("video.ready", v.toObject());
+		dock->addFeed(tr("Video ready: %1").arg(v.toObject().value("title").toString()));
+	}
+}
+
+void DirectorServer::startCutter()
+{
+	/* Clip Cutter sits next to the plugin (installer: obs-director\clip-cutter); if it already
+	 * runs, it holds its lock and there's nothing to do */
+	const char *bin = obs_get_module_binary_path(obs_current_module());
+	if (!bin)
+		return;
+	const QString exe = QFileInfo(QString::fromUtf8(bin)).absoluteDir().filePath("clip-cutter/clip-cutter.exe");
+	if (!QFileInfo::exists(exe))
+		return;
+	QDir().mkpath(QFileInfo(BoothFiles::cutterLock()).absolutePath());
+	QLockFile lock(BoothFiles::cutterLock());
+	if (!lock.tryLock(0))
+		return;
+	lock.unlock();
+	if (QProcess::startDetached(exe, {"--background"}))
+		obs_log(LOG_INFO, "started Clip Cutter for its waiting list");
 }

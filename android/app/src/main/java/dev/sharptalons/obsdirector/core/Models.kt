@@ -36,12 +36,38 @@ data class Clip(
     val ownToMs: Long = 0,
     /** starred, so the best clips are easy to find */
     val favourite: Boolean = false,
+    /** parts cut out of the middle (Cut out in the editor), in the same times as [startMs]; playback and videos skip them */
+    val skips: List<Skip> = emptyList(),
+    /** offered to the booth list (Suggest to the booth): later changes go to the booth too */
+    val suggested: Boolean = false,
 ) {
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =
         audioSource == "obs" && repairedFile.isNotEmpty() && fromMs >= repairedFromMs && toMs <= repairedToMs
 
     val lengthMs: Long get() = endMs - startMs
+
+    /** what's left once the cut-out parts are taken away */
+    val keptMs: Long get() = lengthMs - cleanSkips().sumOf { it.toMs - it.fromMs }
+
+    /** the cut-outs inside the clip, sorted, overlapping ones merged */
+    fun cleanSkips(): List<Skip> {
+        val out = ArrayList<Skip>()
+        for (k in skips.map { Skip(maxOf(startMs, it.fromMs), minOf(endMs, it.toMs)) }.filter { it.toMs - it.fromMs >= 100 }.sortedBy { it.fromMs }) {
+            val last = out.lastOrNull()
+            if (last != null && k.fromMs <= last.toMs) out[out.lastIndex] = Skip(last.fromMs, maxOf(last.toMs, k.toMs)) else out += k
+        }
+        return out
+    }
+
+    /** the parts that play: [startMs]..[endMs] less the cut-outs */
+    fun keptParts(): List<Pair<Long, Long>> {
+        val out = ArrayList<Pair<Long, Long>>()
+        var at = startMs
+        for (k in cleanSkips()) { if (k.fromMs > at) out += at to k.fromMs; at = maxOf(at, k.toMs) }
+        if (endMs > at) out += at to endMs
+        return out
+    }
 
     /** "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
     fun shortName(): String = when {
@@ -62,6 +88,10 @@ data class Clip(
 data class ObsRecording(val file: String, val startedAt: Long, val durationMs: Long, val live: Boolean) {
     val baseName: String get() = file.substringBeforeLast('.')
 }
+
+/** A part cut out of a clip's middle, in the clip's own times. */
+@Serializable
+data class Skip(val fromMs: Long, val toMs: Long)
 
 /** A gap in the audio saved on the phone (Wi-Fi drop), in file time. */
 @Serializable
@@ -143,7 +173,13 @@ data class Recording(
                 val a = maxOf(c.startMs, s.fromMs); val b = minOf(c.endMs, s.toMs)
                 if (b > a) (s.fileStartMs + a - s.fromMs) to (s.fileStartMs + b - s.fromMs) else null
             }
-            if (parts.isEmpty()) null else c.copy(startMs = parts.minOf { it.first }, endMs = parts.maxOf { it.second })
+            if (parts.isEmpty()) return@mapNotNull null
+            // the cut-outs, in the file's times too
+            val skips = c.cleanSkips().flatMap { k -> spans.mapNotNull { s ->
+                val a = maxOf(k.fromMs, s.fromMs); val b = minOf(k.toMs, s.toMs)
+                if (b > a) Skip(s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs) else null
+            } }
+            c.copy(startMs = parts.minOf { it.first }, endMs = parts.maxOf { it.second }, skips = skips)
         }
         return copy(file = file, clips = mapped, session = false, obs = emptyList(), segments = emptyList())
     }

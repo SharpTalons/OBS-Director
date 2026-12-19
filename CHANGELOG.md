@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-19
+
+### Added
+- **Photos over the video in Clip Studio** (phone): add photos from the phone or stills from the OBS recording, and show each one in one of three looks: **full screen**, **in a corner** (drag it to any corner, pinch to resize, or pick Small, Medium or Large) or **beside the speaker** (the video slides over and the photo sits next to it). Each photo shows for a few seconds or a part you choose, with a slow zoom and a fade in and out (both on by default). Photos have their own lane under the video; drag a block to move it or its ends to change how long it shows. If the sound changes and a part is cut out, you choose for each photo in that part whether it moves to the cut or is left out.
+- **Clip Studio in the browser**: open an extracted video from its clip card in the session page to add words (title, lower third, text) and photos (from the computer or from the recording) in the same three looks, then **Save and download** the finished video at 720p or full size. What you added is kept in the browser so you can come back to it.
+
 ## [0.23.0] - 2026-12-19
 
 ### Added

@@ -1474,3 +1474,62 @@ dialog.session-page .editor-body { gap: 10px; padding-bottom: 32px; }
 .sp-tile.blue { background: var(--blue-tint); color: var(--on-blue-tint); }
 .sp-tile.locked { background: var(--sunken); color: var(--muted); }
 .sp-bar { position: absolute; left: 14px; bottom: 4px; height: 3px; border-radius: 2px; background: var(--blue); }
+
+/* ---------- Clip Studio on the extracted video: the video, the photos and words over it, and their tracks */
+dialog.vstudio .vs-body { height: 100%; display: flex; flex-direction: column; }
+.vs-main { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding: 0 16px 12px; }
+.vs-stage { display: flex; flex-direction: column; align-items: center; }
+.vs-frame { width: 100%; padding: 0; }
+.vs-canvas { width: auto; height: auto; max-width: min(100%, 960px); max-height: 46vh; cursor: pointer; touch-action: none; border-radius: 14px; }
+.vs-tracks { width: 100%; max-width: 960px; margin: 0 auto; }
+.vs-grid { position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 6px 10px; align-items: center; padding: 6px 0; }
+.vs-lname { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.vs-lane { position: relative; height: 44px; border-radius: 10px; background: var(--surface); }
+.vs-empty { position: absolute; inset: 0; display: grid; place-items: center; font-size: 0.75rem; color: var(--muted); border: 1px dashed var(--rule); border-radius: 10px; }
+.vs-bar { position: absolute; inset: 0; border-radius: 10px; }
+.vs-bar.vs-vid { background: linear-gradient(135deg, #55627c, #1c2433 70%); }
+.vs-bar.vs-vid span { position: absolute; left: 6px; bottom: 5px; font-size: 0.6875rem; font-weight: 600; background: rgba(0, 0, 0, .55); padding: 1px 6px; border-radius: 4px; }
+.vs-bar.sound { background: repeating-linear-gradient(90deg, var(--blue) 0 2px, transparent 2px 5px); opacity: .6; }
+.vs-block { position: absolute; top: 3px; bottom: 3px; min-width: 24px; border-radius: 7px; overflow: hidden; cursor: grab; touch-action: none; user-select: none; }
+.vs-block.word { background: var(--tertiary-tint, #573e5f); color: var(--on-tertiary-tint, #f8d8fe); font-size: 0.75rem; font-weight: 600; display: flex; align-items: center; padding: 0 16px; white-space: nowrap; }
+.vs-block.word span { overflow: hidden; text-overflow: ellipsis; }
+.vs-block.photo img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.vs-block.on { outline: 2px solid var(--blue); outline-offset: 1px; overflow: visible; z-index: 2; }
+.vs-block:focus-visible { outline: 3px solid var(--text); }
+.vs-grip { position: absolute; top: 0; bottom: 0; width: 12px; background: rgba(255, 255, 255, .35); cursor: ew-resize; }
+.vs-block.on .vs-grip { background: var(--blue); }
+.vs-grip.l { left: 0; } .vs-grip.r { right: 0; }
+.vs-playhead { position: absolute; top: 0; bottom: 0; left: 74px; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; z-index: 3; }
+.vs-names { display: flex; flex-wrap: wrap; gap: 8px; }
+.vs-tools-wrap { flex: none; border-top: 1px solid var(--rule); background: var(--surface); }
+.vs-tools { max-width: 960px; margin: 0 auto; padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 10px; }
+.vs-toolrow { display: flex; gap: 8px; overflow-x: auto; }
+.vs-tool { flex: none; min-width: 96px; min-height: 64px; padding: 8px 14px; border: 0; border-radius: 16px; background: var(--surface-2); color: var(--text); font: inherit; font-size: 0.8125rem; font-weight: 500; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; cursor: pointer; }
+.vs-tool:hover { filter: brightness(1.15); }
+.vs-tool svg { fill: currentColor; }
+.vs-selhead { display: flex; align-items: center; font-weight: 500; }
+.vs-hint { color: var(--muted); }
+.vs-range { display: flex; flex-direction: column; gap: 4px; }
+.vs-range input { width: 100%; accent-color: var(--blue); }
+.vs-sheet-body { display: flex; flex-direction: column; gap: 12px; }
+.vs-looks { display: flex; gap: 8px; }
+.vs-look { flex: 1; display: flex; flex-direction: column; gap: 6px; align-items: center; padding: 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 0.75rem; font-weight: 600; cursor: pointer; }
+.vs-look.on { color: var(--text); }
+.vs-mini { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: linear-gradient(135deg, #55627c, #1c2433 70%); border: 2px solid transparent; }
+.vs-look.on .vs-mini { border-color: var(--blue); }
+.vs-mini .who { position: absolute; bottom: 0; left: 40%; width: 20%; height: 58%; border-radius: 10px 10px 0 0; background: #2a3242; }
+.vs-mini img { position: absolute; object-fit: cover; }
+.vs-mini.full img { inset: 0; width: 100%; height: 100%; }
+.vs-mini.corner img { right: 6%; top: 8%; width: 34%; height: 40%; border: 1px solid #fff; border-radius: 3px; }
+.vs-mini.beside .who { left: 12%; }
+.vs-mini.beside img { right: 6%; top: 10%; width: 42%; height: 80%; border-radius: 4px; }
+.vs-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.vs-pick { position: relative; aspect-ratio: 1; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--surface-2); cursor: pointer; }
+.vs-pick img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vs-pick b { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; border-radius: 13px; border: 2px solid rgba(255, 255, 255, .85); background: rgba(0, 0, 0, .35); color: #00315f; font-size: 0.8125rem; display: grid; place-items: center; }
+.vs-pick.on { outline: 3px solid var(--blue); outline-offset: -3px; }
+.vs-pick.on b { background: var(--blue); }
+.vs-thumb { flex: none; width: 40px; height: 40px; border-radius: 10px; object-fit: cover; display: grid; place-items: center; }
+.vs-thumb.vs-vid { background: linear-gradient(135deg, #55627c, #1c2433 70%); }
+.vs-thumb.word { background: var(--blue-tint, #004787); color: var(--on-blue-tint, #d5e3ff); }
+.vs-thumb.word svg { fill: currentColor; }

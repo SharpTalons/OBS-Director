@@ -4,6 +4,20 @@ import android.media.MediaPlayer
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PictureInPicture
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import dev.sharptalons.obsdirector.core.PhotoBlock
+import dev.sharptalons.obsdirector.core.LinkState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -133,7 +147,7 @@ private object LowerNames {
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> Unit, onClose: () -> Unit) {
+internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val inFile = remember(r, c, v.obsFile) { r.forObsFile(v.obsFile).clips.firstOrNull { it.id == c.id } ?: c }
@@ -143,6 +157,17 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
     var parts by remember(original) { mutableStateOf(original) }
     var base by remember(v) { mutableStateOf(v.base.ifEmpty { v.original.ifEmpty { v.path } }) }
     var words by remember(v) { mutableStateOf(v.words) }
+    var photos by remember(v) { mutableStateOf(v.photos) }
+    // the photo picked on the Photos track, its sheet, and the Add photos sheet (with the tab it opens on)
+    var picked by remember { mutableStateOf<String?>(null) }
+    var photoSheet by remember { mutableStateOf<PhotoBlock?>(null) }
+    var adding by remember { mutableStateOf<String?>(null) }
+    var swapping by remember { mutableStateOf<String?>(null) }
+    val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val id = swapping; swapping = null
+        if (uri == null || id == null) return@rememberLauncherForActivityResult
+        scope.launch { keepPhoto(context, uri)?.let { path -> photos = photos.map { if (it.id == id) it.copy(path = path) else it } } }
+    }
     val change by produceState<VideoEdit.Change?>(null, parts, inFile) {
         value = withContext(Dispatchers.IO) { VideoEdit.change(v.copy(parts = parts), inFile, r, c) }
     }
@@ -160,7 +185,7 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
     var running by remember { mutableStateOf<Transformer?>(null) }
     var undo by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     LaunchedEffect(undo) { if (undo != null) { delay(6000); undo = null } }
-    val changed = words != v.words || parts != original
+    val changed = words != v.words || photos != v.photos || parts != original
     val removedNow = change?.removed.orEmpty()
     val showChange = change?.let { !it.none && v.keptAs != sig } == true
 
@@ -181,7 +206,8 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
     fun close() { running?.cancel(); onClose() }
 
     /** Makes the video and puts it in place of the one on the phone. */
-    fun save(newParts: List<VideoPart> = parts, newWords: List<WordBlock> = words, newBase: String = base, keptAs: String = v.keptAs, done: String) {
+    fun save(newParts: List<VideoPart> = parts, newWords: List<WordBlock> = words, newBase: String = base, keptAs: String = v.keptAs, done: String,
+             newPhotos: List<PhotoBlock> = photos) {
         playing = false
         progress = 0
         scope.launch {
@@ -193,7 +219,7 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
             }
             val fixed = newParts.map { if (it.path == v.path) it.copy(path = orig) else it }
             val out = PhoneVideos.workFile("saving-" + File(v.path).name).apply { delete() }
-            running = VideoEdit.render(context, fixed, newWords, v.quality == "720", out, progress = { progress = it }) { err ->
+            running = VideoEdit.render(context, fixed, newWords, v.quality == "720", out, progress = { progress = it }, photos = newPhotos, done = { err ->
                 running = null
                 if (err != null) { progress = null; Director.toast("Couldn't save the video ($err)."); return@render }
                 scope.launch {
@@ -203,17 +229,17 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                     val uri = SavedFiles.save(context, File(v.path), SavedFiles.VIDEOS, v.name.ifBlank { File(v.path).name }, "video/mp4")
                     val origParts = VideoEdit.partsOf(v.copy(parts = emptyList(), original = orig))
                     val isPlain = fixed == origParts
-                    PhoneVideos.put(v.copy(original = orig, parts = if (isPlain) emptyList() else fixed, words = newWords,
+                    PhoneVideos.put(v.copy(original = orig, parts = if (isPlain) emptyList() else fixed, words = newWords, photos = newPhotos,
                         base = if (newBase == v.path) orig else newBase, keptAs = keptAs,
                         fromMs = inFile.startMs.takeIf { !isPlain || keptAs == sig } ?: v.fromMs, toMs = inFile.endMs.takeIf { !isPlain || keptAs == sig } ?: v.toMs,
                         skips = if (!isPlain || keptAs == sig) inFile.cleanSkips() else v.skips,
-                        additions = VideoEdit.additions(newWords, fixed, origParts), bytes = File(v.path).length(), savedAt = System.currentTimeMillis(),
+                        additions = VideoEdit.additions(newWords, fixed, origParts, newPhotos), bytes = File(v.path).length(), savedAt = System.currentTimeMillis(),
                         lengthMs = len, savedUri = uri?.toString() ?: ""))
                     progress = null
                     Director.toast(done)
                     onClose()
                 }
-            }
+            })
         }
     }
 
@@ -242,7 +268,7 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                     PrimaryButton("Save", enabled = changed && progress == null) { save(done = "Video saved. It replaced the one on the phone.") }
                 }
                 // what changed in the sound, and what can be done
-                if (showChange && progress == null) change?.let { ch -> ChangeNote(ch, onRemove = { askRemove = true }, onGrow = { askGrow = true }) }
+                if (showChange && progress == null) change?.let { ch -> ChangeNote(ch, VideoEdit.photosIn(photos, ch.removed).size, onRemove = { askRemove = true }, onGrow = { askGrow = true }) }
                 progress?.let { p ->
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
                         Text("Saving the video · $p%", style = Type.body.copy(fontWeight = FontWeight.Medium))
@@ -251,8 +277,25 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     // the picture, with the words showing now drawn over it
-                    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(16.dp)).background(Color.Black)
-                        .clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { playing = !playing }) {
+                    val sel = photos.firstOrNull { it.id == picked }
+                    val placing = sel?.takeIf { it.look == "corner" && t >= it.fromMs && t < it.toMs }
+                    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(16.dp)).background(Color.Black)
+                        .clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { playing = !playing }
+                        .pointerInput(placing?.id) {
+                            // a corner photo picked and showing: drag it to a corner, pinch to change its size
+                            val p0 = placing ?: return@pointerInput
+                            var cur = p0; var pinch = 1f
+                            detectTransformGestures { centroid, _, zoom, _ ->
+                                pinch *= zoom
+                                val sizes = listOf("s", "m", "l")
+                                var i = sizes.indexOf(cur.size)
+                                if (pinch > 1.25f && i < 2) { i++; pinch = 1f } else if (pinch < 0.8f && i > 0) { i--; pinch = 1f }
+                                val corner = (if (centroid.y < size.height / 2) "t" else "b") + (if (centroid.x < size.width / 2) "l" else "r")
+                                val next = cur.copy(corner = corner, size = sizes[i])
+                                if (next != cur) { cur = next; photos = photos.map { if (it.id == next.id) next else it } }
+                            }
+                        }) {
+                        val shift = maxWidth * (0.25f * VideoEdit.besideAmount(photos, t))
                         AndroidView(factory = { ctx ->
                             SurfaceView(ctx).apply {
                                 holder.addCallback(object : SurfaceHolder.Callback {
@@ -261,10 +304,14 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                                     override fun surfaceDestroyed(h: SurfaceHolder) { runCatching { mp.setDisplay(null) } }
                                 })
                             }
-                        }, update = { runCatching { mp.setDisplay(it.holder) } }, modifier = Modifier.fillMaxSize())
+                        }, update = { runCatching { mp.setDisplay(it.holder) } }, modifier = Modifier.fillMaxSize().offset(x = -shift))
                         val now = words.filter { t >= it.fromMs && t < it.toMs }
+                        val nowPhotos = photos.filter { t >= it.fromMs && t < it.toMs }
                         Canvas(Modifier.fillMaxSize()) {
-                            drawIntoCanvas { cv -> VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), now) }
+                            drawIntoCanvas { cv ->
+                                VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), nowPhotos, t, lowerShowing = now.any { it.kind == "lower" })
+                                VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), now)
+                            }
                         }
                         if (!playing) Box(Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)),
                             contentAlignment = Alignment.Center) { Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp)) }
@@ -274,14 +321,17 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                         Text(clipLength(t) + " / " + clipLength(total), style = Type.mono, modifier = Modifier.padding(start = 4.dp))
                     }
                     // the tracks: video, sound, words; a tap moves the playhead
-                    Tracks(parts, words, total, t, if (showChange) removedNow else emptyList(), onSeek = { playing = false; seek(it) },
-                        onWord = { editing = it }, onMove = { b -> words = words.map { if (it.id == b.id) b else it } })
+                    Tracks(parts, words, photos, picked, total, t, if (showChange) removedNow else emptyList(), onSeek = { playing = false; seek(it) },
+                        onWord = { editing = it }, onMove = { b -> words = words.map { if (it.id == b.id) b else it } },
+                        onPhoto = { p -> if (picked == p.id) photoSheet = p else { picked = p.id; group = "Picture"; if (t < p.fromMs || t >= p.toMs) seek(p.fromMs) } },
+                        onMovePhoto = { b -> photos = photos.map { if (it.id == b.id) b else it } })
+                    if (placing != null) Text("Drag the photo to a corner, or pinch to change its size.", style = Type.small)
                 }
                 // the tool groups
                 Column(Modifier.fillMaxWidth().background(T.surface).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.sunken).padding(4.dp)) {
-                        listOf("Picture & video", "Sound", "Words").forEach { g ->
+                        listOf("Picture", "Sound", "Words").forEach { g ->
                             val on = g == group
                             Box(Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(20.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
                                 .clickable(role = Role.Tab) { group = g }.semantics { selected = on }, contentAlignment = Alignment.Center) {
@@ -289,7 +339,18 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                             }
                         }
                     }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val sel = photos.firstOrNull { it.id == picked }
+                    if (sel != null && group == "Picture") PhotoBar(sel, onLook = { photoSheet = sel }, onChange = { swapping = sel.id; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        onCopy = {
+                            val d = sel.toMs - sel.fromMs
+                            val at = minOf(sel.toMs, (total - d).coerceAtLeast(0))
+                            val copy = sel.copy(id = ClipStore.newId(), fromMs = at, toMs = minOf(total, at + d))
+                            photos = photos + copy; picked = copy.id
+                        },
+                        onDelete = { val before = photos; photos = photos.filterNot { it.id == sel.id }; picked = null; undo = "Photo deleted" to { photos = before } },
+                        onSize = { sz -> photos = photos.map { if (it.id == sel.id) it.copy(size = sz) else it } },
+                        onDone = { picked = null })
+                    else Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         when (group) {
                             "Words" -> {
                                 val at = t.coerceAtMost(total - 1000).coerceAtLeast(0)
@@ -301,7 +362,8 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                                 ToolChip("Edit audio", Icons.Outlined.GraphicEq) { close(); ClipEditing.open(r, c) }
                             }
                             else -> {
-                                ToolChip("Photo video", Icons.Outlined.Image) { close(); onPhotos() }
+                                ToolChip("Photo", Icons.Outlined.Image) { adding = "phone" }
+                                ToolChip("From the recording", Icons.Outlined.PhotoCamera, wide = true) { adding = "recording" }
                                 ToolChip("Start again", Icons.AutoMirrored.Outlined.Undo) { whatsIn = true }
                             }
                         }
@@ -332,16 +394,38 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
             editing = null
         }, onDismiss = { editing = null })
     }
-    if (whatsIn) WhatsInSheet(words, parts, original, onEdit = { whatsIn = false; editing = it },
+    adding?.let { tab ->
+        AddPhotosSheet(r, v, tab, at = t.coerceIn(0, (total - 1000).coerceAtLeast(0)), onAdd = { paths, eachMs ->
+            adding = null
+            var at = t.coerceIn(0, (total - 1000).coerceAtLeast(0))
+            val added = paths.mapNotNull { path ->
+                if (at >= total - 300) return@mapNotNull null
+                PhotoBlock(ClipStore.newId(), path, fromMs = at, toMs = minOf(total, at + eachMs)).also { at += eachMs }
+            }
+            if (added.size < paths.size) Director.toast("${paths.size - added.size} didn't fit before the end of the video.")
+            photos = photos + added
+            added.firstOrNull()?.let { picked = it.id; seek(it.fromMs) }
+        }, onDismiss = { adding = null })
+    }
+    photoSheet?.let { p ->
+        PhotoSheet(p, total, onDone = { np -> photos = photos.map { if (it.id == np.id) np else it }; photoSheet = null },
+            onDelete = { val before = photos; photos = photos.filterNot { it.id == p.id }; picked = null; photoSheet = null; undo = "Photo deleted" to { photos = before } },
+            onDismiss = { photoSheet = null })
+    }
+    if (whatsIn) WhatsInSheet(words, photos, parts, original, onEdit = { whatsIn = false; editing = it },
         onDelete = { b -> val before = words; words = words.filterNot { it.id == b.id }; undo = "${b.label} deleted" to { words = before } },
+        onEditPhoto = { whatsIn = false; picked = it.id; group = "Picture"; photoSheet = it },
+        onDeletePhoto = { b -> val before = photos; photos = photos.filterNot { it.id == b.id }; undo = "Photo deleted" to { photos = before } },
         onStartAgain = {
             whatsIn = false
             val plain = VideoEdit.partsOf(v.copy(parts = emptyList()))
-            parts = plain; words = emptyList(); base = v.original.ifEmpty { v.path }
+            parts = plain; words = emptyList(); photos = emptyList(); picked = null; base = v.original.ifEmpty { v.path }
             Director.toast("Back to the extracted video. Save to keep it.")
         }, onDismiss = { whatsIn = false })
     if (askRemove) change?.let { ch ->
         val moved = words.filter { w -> ch.removed.any { (a, b) -> w.fromMs < b && w.toMs > a } }
+        val lost = VideoEdit.photosIn(photos, ch.removed)
+        var keep by remember(lost) { mutableStateOf(lost.map { it.id }.toSet()) }
         ConfirmSheet("Save with these parts removed?",
             "${secsText(ch.shrank)} leaves the video, in ${ch.removed.size} " + (if (ch.removed.size == 1) "part" else "parts") + ". " +
                 (if (moved.isEmpty()) "Nothing you added sits in them." else moved.joinToString { it.label.lowercase() + " “" + it.text + "”" } + " will be moved or shortened to fit.") +
@@ -350,8 +434,23 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                 askRemove = false
                 val np = VideoEdit.without(parts, ch.removed)
                 val nw = VideoEdit.moveWords(words, parts, np)
-                save(np, nw, newBase = base, keptAs = "", done = "Shorter video saved: ${secsText(ch.shrank)} removed.")
-            }, onDismiss = { askRemove = false })
+                val keptPhotos = VideoEdit.movePhotos(photos, parts, np, keep)
+                save(np, nw, newBase = base, keptAs = "", done = "Shorter video saved: ${secsText(ch.shrank)} removed.", newPhotos = keptPhotos)
+            }, onDismiss = { askRemove = false }) {
+            // a photo whose whole moment was cut out: move it to where the cut is, or leave it out
+            lost.forEach { p ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    PhotoThumb(p.path, Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)))
+                    Column(Modifier.weight(1f)) {
+                        Text("Photo · ${p.lookName}", style = Type.body.copy(fontWeight = FontWeight.Medium))
+                        Text("Its part was cut out (${clipLength(p.fromMs)} – ${clipLength(p.toMs)})", style = Type.small)
+                    }
+                }
+                Choices(listOf("move" to "Move it to the cut", "out" to "Leave it out"), if (p.id in keep) "move" else "out") {
+                    keep = if (it == "move") keep + p.id else keep - p.id
+                }
+            }
+        }
     }
     if (askGrow) change?.let { ch ->
         GrowSheet(ch, onFill = { still ->
@@ -364,7 +463,8 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onPhotos: () -> U
                 PhoneVideos.quiet(v.key)
                 if (np == null) { progress = null; return@launch }
                 val nw = VideoEdit.moveWords(words, parts, np)
-                rebase(np) { b -> parts = np; base = b; save(np, nw, newBase = b, keptAs = if (still) "" else sig, done = "Missing parts filled in. The video was replaced.") }
+                val nph = VideoEdit.movePhotos(photos, parts, np, photos.map { it.id }.toSet())
+                rebase(np) { b -> parts = np; base = b; save(np, nw, newBase = b, keptAs = if (still) "" else sig, done = "Missing parts filled in. The video was replaced.", newPhotos = nph) }
             }
         }, onLeave = {
             askGrow = false
@@ -392,8 +492,8 @@ private fun StudioIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 }
 
 @Composable
-private fun ToolChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
-    Column(Modifier.width(96.dp).heightIn(min = 72.dp).clip(RoundedCornerShape(16.dp)).background(T.surfaceHigh).clickable(role = Role.Button, onClick = onClick)
+private fun ToolChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, wide: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.width(if (wide) 148.dp else 96.dp).heightIn(min = 72.dp).clip(RoundedCornerShape(16.dp)).background(T.surfaceHigh).clickable(role = Role.Button, onClick = onClick)
         .padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, tint = T.text, modifier = Modifier.size(22.dp))
         Text(label, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium), maxLines = 1, modifier = Modifier.padding(top = 6.dp))
@@ -402,7 +502,7 @@ private fun ToolChip(label: String, icon: androidx.compose.ui.graphics.vector.Im
 
 /** The amber note at the top when the clip's sound changed (D2, D4, D7, D11). */
 @Composable
-private fun ChangeNote(ch: VideoEdit.Change, onRemove: () -> Unit, onGrow: () -> Unit) {
+private fun ChangeNote(ch: VideoEdit.Change, photosCut: Int, onRemove: () -> Unit, onGrow: () -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tints.amber.bg).padding(14.dp)
         .semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -413,6 +513,7 @@ private fun ChangeNote(ch: VideoEdit.Change, onRemove: () -> Unit, onGrow: () ->
             if (ch.shrank > 0) add("${secsText(ch.shrank)} left the clip (hatched red below)")
             if (ch.missing.isNotEmpty()) add("${secsText(ch.missing.sumOf { it.second - it.first })} more that the PC has")
             if (ch.noPictureStart + ch.noPictureEnd > 0) add("${secsText(ch.noPictureStart + ch.noPictureEnd)} from when OBS wasn't recording")
+            if (photosCut > 0) add(if (photosCut == 1) "a photo was in a part that was cut out" else "$photosCut photos were in parts that were cut out")
         }
         Text(bits.joinToString("; ") + ".", style = Type.meta.copy(color = Tints.amber.ink))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -428,8 +529,8 @@ private fun ChangeNote(ch: VideoEdit.Change, onRemove: () -> Unit, onGrow: () ->
  * words as blocks whose ends can be dragged.
  */
 @Composable
-private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, total: Long, t: Long, removed: List<Pair<Long, Long>>,
-                   onSeek: (Long) -> Unit, onWord: (WordBlock) -> Unit, onMove: (WordBlock) -> Unit) {
+private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<PhotoBlock>, picked: String?, total: Long, t: Long, removed: List<Pair<Long, Long>>,
+                   onSeek: (Long) -> Unit, onWord: (WordBlock) -> Unit, onMove: (WordBlock) -> Unit, onPhoto: (PhotoBlock) -> Unit, onMovePhoto: (PhotoBlock) -> Unit) {
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxWidth().pointerInput(total) {
         detectTapGestures { o -> onSeek((o.x / size.width * total).toLong()) }
@@ -446,6 +547,36 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, total: Long, 
                     at += p.lengthMs
                 }
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }
+            }
+            TrackName("Photos")
+            Box(Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(8.dp)).background(T.sunken)) {
+                val msPerPx = total / with(density) { w.toPx() }
+                photos.forEach { b ->
+                    val on = b.id == picked
+                    Box(Modifier.offset(x = x(b.fromMs)).width(maxOf(28.dp, x(b.toMs - b.fromMs))).fillMaxHeight().padding(vertical = 3.dp, horizontal = 1.dp)
+                        .clip(RoundedCornerShape(6.dp)).then(if (on) Modifier.border(2.dp, T.primary, RoundedCornerShape(6.dp)) else Modifier)
+                        .clickable(role = Role.Button, onClickLabel = if (on) "Change how it shows" else "Pick") { onPhoto(b) }
+                        // drag the middle to move it
+                        .pointerInput(b) {
+                            var cur = b
+                            detectHorizontalDragGestures { _, d ->
+                                val len = cur.toMs - cur.fromMs
+                                val from = (cur.fromMs + (d * msPerPx).toLong()).coerceIn(0, (total - len).coerceAtLeast(0))
+                                cur = cur.copy(fromMs = from, toMs = from + len); onMovePhoto(cur)
+                            }
+                        }
+                        .semantics { contentDescription = "Photo, ${b.lookName}, ${clipLength(b.fromMs)} to ${clipLength(b.toMs)}"; selected = on }) {
+                        PhotoThumb(b.path, Modifier.fillMaxSize())
+                        if (on) {
+                            // its two ends: drag to choose how long it shows
+                            Box(Modifier.align(Alignment.CenterStart).width(12.dp).fillMaxHeight().background(T.primary)
+                                .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(fromMs = (cur.fromMs + (d * msPerPx).toLong()).coerceIn(0, cur.toMs - 500)); onMovePhoto(cur) } })
+                            Box(Modifier.align(Alignment.CenterEnd).width(12.dp).fillMaxHeight().background(T.primary)
+                                .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(toMs = (cur.toMs + (d * msPerPx).toLong()).coerceIn(cur.fromMs + 500, total)); onMovePhoto(cur) } })
+                        }
+                    }
+                }
+                if (photos.isEmpty()) Text("Photos go here, over the video", style = Type.small, modifier = Modifier.align(Alignment.Center))
             }
             TrackName("Sound")
             Box(Modifier.fillMaxWidth().height(28.dp).clip(RoundedCornerShape(8.dp)).background(Tints.teal.bg)) {
@@ -471,7 +602,7 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, total: Long, 
             }
         }
         // the playhead
-        Box(Modifier.offset(x = x(t) - 1.dp).width(2.dp).height(200.dp).background(T.text))
+        Box(Modifier.offset(x = x(t) - 1.dp).width(2.dp).height(266.dp).background(T.text))
     }
 }
 
@@ -553,14 +684,14 @@ private fun Choices(options: List<Pair<String, String>>, current: String, onPick
 /** What's in this video (C5): every addition with Edit and Delete, and Start again from the extracted video. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WhatsInSheet(words: List<WordBlock>, parts: List<VideoPart>, original: List<VideoPart>, onEdit: (WordBlock) -> Unit, onDelete: (WordBlock) -> Unit,
-                         onStartAgain: () -> Unit, onDismiss: () -> Unit) {
+private fun WhatsInSheet(words: List<WordBlock>, photos: List<PhotoBlock>, parts: List<VideoPart>, original: List<VideoPart>, onEdit: (WordBlock) -> Unit, onDelete: (WordBlock) -> Unit,
+                         onEditPhoto: (PhotoBlock) -> Unit, onDeletePhoto: (PhotoBlock) -> Unit, onStartAgain: () -> Unit, onDismiss: () -> Unit) {
     var sure by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("What's in this video", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
             val other = VideoEdit.additions(emptyList(), parts, original)
-            if (words.isEmpty() && other.isEmpty()) Text("Nothing added yet: it's the video as the PC extracted it.", style = Type.support)
+            if (words.isEmpty() && photos.isEmpty() && other.isEmpty()) Text("Nothing added yet: it's the video as the PC extracted it.", style = Type.support)
             words.sortedBy { it.fromMs }.forEach { b ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.surfaceHigh).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -570,6 +701,19 @@ private fun WhatsInSheet(words: List<WordBlock>, parts: List<VideoPart>, origina
                     }
                     StudioIcon(Icons.Outlined.Edit, "Edit ${b.label}") { onEdit(b) }
                     StudioIcon(Icons.Outlined.Delete, "Delete ${b.label}") { onDelete(b) }
+                }
+            }
+            photos.sortedBy { it.fromMs }.forEachIndexed { i, b ->
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(T.surfaceHigh).padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PhotoThumb(b.path, Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)))
+                    Column(Modifier.weight(1f)) {
+                        Text("Photo ${i + 1} · ${b.lookName}", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(clipLength(b.fromMs) + " – " + clipLength(b.toMs) + listOfNotNull(if (b.zoom) "slow zoom" else null, if (b.fade) "fade" else null)
+                            .joinToString(", ").let { if (it.isEmpty()) "" else " · $it" }, style = Type.small)
+                    }
+                    StudioIcon(Icons.Outlined.Edit, "Edit photo ${i + 1}") { onEditPhoto(b) }
+                    StudioIcon(Icons.Outlined.Delete, "Delete photo ${i + 1}") { onDeletePhoto(b) }
                 }
             }
             other.forEach { Text("· " + it.replaceFirstChar { ch -> ch.uppercaseChar() }, style = Type.body) }
@@ -585,11 +729,12 @@ private fun WhatsInSheet(words: List<WordBlock>, parts: List<VideoPart>, origina
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ConfirmSheet(title: String, body: String, button: String, onGo: () -> Unit, onDismiss: () -> Unit) {
+private fun ConfirmSheet(title: String, body: String, button: String, onGo: () -> Unit, onDismiss: () -> Unit, extra: @Composable () -> Unit = {}) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
             Text(body, style = Type.support)
+            extra()
             PrimaryButton(button, Icons.Outlined.ContentCut, Modifier.fillMaxWidth(), height = 56.dp, onClick = onGo)
         }
     }
@@ -612,6 +757,230 @@ private fun GrowSheet(ch: VideoEdit.Change, onFill: (Boolean) -> Unit, onLeave: 
             }
             PrimaryButton("Fill in the missing parts", modifier = Modifier.fillMaxWidth(), height = 56.dp) { onFill(still) }
             OutlineButton("Leave it as it is", modifier = Modifier.fillMaxWidth()) { onLeave() }
+        }
+    }
+}
+
+
+/** Copies a photo the person chose into the app's own storage, upright and no bigger than 1920 px; its path, or null (said why). */
+private suspend fun keepPhoto(context: android.content.Context, uri: android.net.Uri): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        val bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+            val big = maxOf(info.size.width, info.size.height)
+            if (big > 1920) d.setTargetSize(info.size.width * 1920 / big, info.size.height * 1920 / big)
+            d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        val f = PhoneVideos.workFile("photo-${ClipStore.newId()}.jpg")
+        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        f.path
+    }.getOrNull()
+}.also { if (it == null) Director.toast("Couldn't open that photo.") }
+
+/** A small picture of a photo, cropped to fill. */
+@Composable
+private fun PhotoThumb(path: String, modifier: Modifier) {
+    val bmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, path) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                android.graphics.BitmapFactory.decodeFile(path, o)
+                var sample = 1
+                while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 256) sample *= 2
+                android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Box(modifier.background(T.raised)) {
+        bmp?.let { androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+/** The bar for the photo picked on the track (P4, P5): Look, Change, Copy, Delete, and its size when it's in a corner. */
+@Composable
+private fun PhotoBar(p: PhotoBlock, onLook: () -> Unit, onChange: () -> Unit, onCopy: () -> Unit, onDelete: () -> Unit, onSize: (String) -> Unit, onDone: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Photo · ${p.lookName}", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+            Text("Done", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onDone).padding(horizontal = 12.dp, vertical = 14.dp))
+        }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolChip("Look", Icons.Outlined.PictureInPicture) { onLook() }
+            ToolChip("Change", Icons.Outlined.SwapHoriz) { onChange() }
+            ToolChip("Copy", Icons.Outlined.ContentCopy) { onCopy() }
+            ToolChip("Delete", Icons.Outlined.Delete) { onDelete() }
+        }
+        if (p.look == "corner") Choices(listOf("s" to "Small", "m" to "Medium", "l" to "Large"), p.size, onSize)
+    }
+}
+
+/** Add photos (P2): from this phone, or pictures of the service from the recording; tapped in order, one after another. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AddPhotosSheet(r: Recording, v: PhoneVideo, startTab: String, at: Long, onAdd: (List<String>, Long) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf(startTab) }
+    var mine by remember { mutableStateOf<List<String>>(emptyList()) }
+    var stills by remember { mutableStateOf<List<String>?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf<List<String>>(emptyList()) }
+    var each by remember { mutableLongStateOf(5000L) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        loading = true
+        scope.launch {
+            val got = uris.mapNotNull { keepPhoto(context, it) }
+            mine = mine + got; chosen = chosen + got; loading = false
+        }
+    }
+    LaunchedEffect(tab) {
+        if (tab != "recording" || stills != null) return@LaunchedEffect
+        loading = true
+        stills = recordingStills(context, r, v)
+        loading = false
+    }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Add photos", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
+            Choices(listOf("phone" to "This phone", "recording" to "From the recording"), tab) { tab = it }
+            val list = if (tab == "phone") mine else stills.orEmpty()
+            if (tab == "phone") OutlineButton("Choose from this phone", Icons.Outlined.Image, Modifier.fillMaxWidth()) {
+                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            if (loading) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.primary, strokeWidth = 2.dp)
+                Text(if (tab == "phone") "Getting your photos…" else "Taking pictures from the recording…", style = Type.support)
+            }
+            if (tab == "recording" && !loading && list.isEmpty()) Text("No pictures came. Connect to the PC to take them from the recording.", style = Type.support)
+            list.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    row.forEach { path ->
+                        val n = chosen.indexOf(path)
+                        Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+                            .then(if (n >= 0) Modifier.border(3.dp, T.primary, RoundedCornerShape(10.dp)) else Modifier)
+                            .clickable(role = Role.Checkbox) { chosen = if (n >= 0) chosen - path else chosen + path }
+                            .semantics { selected = n >= 0; contentDescription = if (n >= 0) "Photo, number ${n + 1}" else "Photo" }) {
+                            PhotoThumb(path, Modifier.fillMaxSize())
+                            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp).clip(CircleShape)
+                                .background(if (n >= 0) T.primary else Color.Black.copy(alpha = 0.35f)).border(2.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                if (n >= 0) Text("${n + 1}", style = Type.label.copy(color = T.onPrimary, fontWeight = FontWeight.Bold))
+                            }
+                        }
+                    }
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            Text("Each one shows for", style = Type.body.copy(fontWeight = FontWeight.Medium))
+            Choices(listOf("3000" to "3 s", "5000" to "5 s", "8000" to "8 s", "10000" to "10 s"), each.toString()) { each = it.toLong() }
+            PrimaryButton(when (chosen.size) { 0 -> "Choose a photo"; 1 -> "Add 1 photo at ${clipLength(at)}"; else -> "Add ${chosen.size} photos at ${clipLength(at)}" },
+                Icons.Outlined.Add, Modifier.fillMaxWidth(), enabled = chosen.isNotEmpty(), height = 56.dp) {
+                // pictures that weren't used are let go
+                (mine + stills.orEmpty()).filter { it !in chosen }.forEach { File(it).delete() }
+                onAdd(chosen, each)
+            }
+        }
+    }
+}
+
+/**
+ * Pictures of the service for the video: about a dozen spread over the whole OBS recording,
+ * taken by the PC; without the PC, eight from the video on the phone.
+ */
+private suspend fun recordingStills(context: android.content.Context, r: Recording, v: PhoneVideo): List<String> {
+    val span = r.obsSpans().firstOrNull { it.file == v.obsFile }
+    if (span != null && Director.link.value == LinkState.CONNECTED) {
+        val len = span.toMs - span.fromMs
+        val times = (1..12).map { len * it / 13 }
+        val dir = File(context.cacheDir, "studio/frames")
+        val (got, _) = Director.fetchFrames(v.obsFile, times, 1920, dir)
+        if (got.isNotEmpty()) return got.mapNotNull { f ->
+            val out = PhoneVideos.workFile("photo-${ClipStore.newId()}.jpg")
+            runCatching { withContext(Dispatchers.IO) { f.copyTo(out, overwrite = true); f.delete() }; out.path }.getOrNull()
+        }
+    }
+    return withContext(Dispatchers.IO) {
+        runCatching {
+            val m = android.media.MediaMetadataRetriever()
+            try {
+                m.setDataSource(v.original.ifEmpty { v.path })
+                val len = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: 0L
+                (1..8).mapNotNull { i ->
+                    val bmp = m.getFrameAtTime(len * i / 9 * 1000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return@mapNotNull null
+                    val out = PhoneVideos.workFile("photo-${ClipStore.newId()}.jpg")
+                    out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+                    out.path
+                }
+            } finally { m.release() }
+        }.getOrDefault(emptyList())
+    }
+}
+
+/** How a photo shows (P3): the look, when, a slow zoom and a fade. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotoSheet(p: PhotoBlock, total: Long, onDone: (PhotoBlock) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    var look by remember { mutableStateOf(p.look) }
+    var from by remember { mutableLongStateOf(p.fromMs) }
+    var to by remember { mutableLongStateOf(p.toMs) }
+    var choose by remember { mutableStateOf(false) }
+    var zoom by remember { mutableStateOf(p.zoom) }
+    var fade by remember { mutableStateOf(p.fade) }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Photo", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("full" to "Whole screen", "corner" to "In a corner", "beside" to "Beside the speaker").forEach { (id, label) ->
+                    val on = look == id
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).clickable(role = Role.RadioButton) { look = id }.semantics { selected = on }.padding(4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LookPicture(id, p.path, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp))
+                            .border(2.dp, if (on) T.primary else Color.Transparent, RoundedCornerShape(8.dp)))
+                        Text(label, style = Type.label.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.text else T.text2), maxLines = 2)
+                    }
+                }
+            }
+            Text("Shows", style = Type.body.copy(fontWeight = FontWeight.Medium))
+            Choices(listOf("as" to "${(to - from + 500) / 1000} s from ${clipLength(from)}", "choose" to "Choose"), if (choose) "choose" else "as") { choose = it == "choose" }
+            if (choose) {
+                RangeSlider(value = from.toFloat()..to.toFloat(), onValueChange = { rg -> from = rg.start.toLong(); to = maxOf(rg.start.toLong() + 500, rg.endInclusive.toLong()) },
+                    valueRange = 0f..total.toFloat(), colors = SliderDefaults.colors(thumbColor = T.primary, activeTrackColor = T.primary, inactiveTrackColor = T.raised))
+                Text(clipLength(from) + " to " + clipLength(to), style = Type.meta)
+            }
+            SheetSwitch("Slow zoom", "The photo drifts in a little while it shows", zoom) { zoom = it }
+            SheetSwitch("Fade in and out", "Half a second each way", fade) { fade = it }
+            PrimaryButton("Done", Icons.Outlined.Check, Modifier.fillMaxWidth(), height = 56.dp) {
+                onDone(p.copy(look = look, fromMs = from, toMs = to.coerceAtMost(total), zoom = zoom, fade = fade))
+            }
+            DangerLink("Delete photo", onDelete)
+        }
+    }
+}
+
+@Composable
+private fun SheetSwitch(title: String, sub: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Switch) { onChange(!on) }.semantics(mergeDescendants = true) { selected = on },
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.body.copy(fontWeight = FontWeight.Medium))
+            Text(sub, style = Type.small)
+        }
+        androidx.compose.material3.Switch(on, null, colors = switchColors(), thumbContent = { SwitchCheck(on) })
+    }
+}
+
+/** A little picture of how a look places the photo. */
+@Composable
+private fun LookPicture(look: String, path: String, modifier: Modifier) {
+    BoxWithConstraints(modifier.background(Brush.linearGradient(listOf(Color(0xFF55627C), Color(0xFF1C2433))))) {
+        val w = maxWidth; val h = maxHeight
+        if (look != "full") Box(Modifier.offset(x = if (look == "beside") w * 0.12f else w * 0.40f, y = h * 0.42f).size(w * 0.2f, h * 0.58f)
+            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)).background(Color(0xFF2A3242)))
+        when (look) {
+            "full" -> PhotoThumb(path, Modifier.fillMaxSize())
+            "beside" -> PhotoThumb(path, Modifier.offset(x = w * 0.52f, y = h * 0.1f).size(w * 0.42f, h * 0.8f).clip(RoundedCornerShape(4.dp)))
+            else -> PhotoThumb(path, Modifier.offset(x = w * 0.6f, y = h * 0.08f).size(w * 0.34f, h * 0.4f).border(1.dp, Color.White, RoundedCornerShape(3.dp)).clip(RoundedCornerShape(3.dp)))
         }
     }
 }

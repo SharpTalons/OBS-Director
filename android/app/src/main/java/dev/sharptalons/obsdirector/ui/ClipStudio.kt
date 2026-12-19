@@ -190,7 +190,7 @@ fun ClipStudioHost() {
     val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
     val v = if (bits.getOrNull(2) == "photos") null else r.obsFiles().firstNotNullOfOrNull { f -> videos["$f|${c.id}"] }
     if (v != null) androidx.compose.runtime.key(key, v.savedAt) {
-        VideoStudio(r, c, v, onPhotos = { ClipStudioing.openPhotos(r, c) }, onClose = { ClipStudioing.close() })
+        VideoStudio(r, c, v, onClose = { ClipStudioing.close() })
     } else androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
 }
 

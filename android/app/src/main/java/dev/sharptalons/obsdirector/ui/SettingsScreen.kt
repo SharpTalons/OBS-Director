@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.material3.Icon
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -271,8 +272,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     }
     val aboutMatches = q.isEmpty() || listOf("about", "version", "update", "help", "how", "back", "privacy", Updates.CURRENT_VERSION).any { it.contains(q) || q.contains(it) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ScreenTitle("Settings", sub = "Saved on this phone as you change them")
+    Column(Modifier.semantics { paneTitle = "Settings" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // the OBS PC: who this phone is connected to, and the plugin's version there
         if (q.isEmpty()) ConnectionCard(link, pc, onConnect)
         SearchPill(query, { query = it.take(40) }, "Search settings", Modifier.padding(top = 4.dp), onStatus = { searchSays = it })

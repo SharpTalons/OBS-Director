@@ -5,6 +5,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-19
+
+### Added
+- **Desk ticks like WhatsApp**, in the app, the browser and the OBS dock: one grey tick while a message is on its way, two grey once the OBS PC has it, and two blue once someone has seen it: the OBS dock, or any other phone or browser with Desk open. Long-press your own message in the app (click it in the browser) for **Message info**: who has seen it, and when, and when it reached the desk.
+- **Name this phone** on the first connection: before connecting the first time, the app (and the browser) asks what to call it in OBS, filled in with the device's own name, with suggestions such as Camera 1 or Sound desk. **Keep the default name** goes ahead as it is. It asks only once; the name can still be changed in Settings, Connection.
+
+### Changed
+- **Recordings is one view**: the Clips and OBS tabs are gone. Clips show under the OBS recording that holds them, with a "Not in an OBS recording" group for the rest. A ⋮ at the end of the search bar switches to **All clips** (the old list by day), shows or hides **tags** (now shown in every view), and holds **Save sound to this phone**; in the browser it also has **Select clips**.
+- The big page titles on Monitor, Recordings, Desk and Settings are gone, so each page starts with what's on it. Screen readers still hear the page's name.
+
 ### Fixed
 - The clip editor's strip of the whole session counts the session's length again (00:00:00 at its start), as it did before 0.21.0; the times under the sound still count from the OBS recording.
 

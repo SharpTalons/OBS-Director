@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.outlined.Done
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +60,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
@@ -103,15 +106,27 @@ fun DeskScreen(modifier: Modifier) {
     val recordings by ClipStore.recordings.collectAsState()
     var voiceSays by remember { mutableStateOf("") }
 
-    DisposableEffect(Unit) { Director.setDeskOpen(true); onDispose { Director.setDeskOpen(false) } }
+    // open only while it's on screen: with the app in the background, nobody is reading it
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) Director.setDeskOpen(true)
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) Director.setDeskOpen(false)
+        }
+        lifecycle.addObserver(obs)
+        if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) Director.setDeskOpen(true)
+        onDispose { lifecycle.removeObserver(obs); Director.setDeskOpen(false) }
+    }
+    // hold one of your messages: who has seen it, like a messaging app's message info
+    var info by remember { mutableStateOf<String?>(null) }
+    info?.let { id -> msgs.firstOrNull { it.id == id }?.let { MessageInfo(it) { info = null } } }
     // newest at the bottom; follow new messages
     LaunchedEffect(msgs.size) { if (msgs.isNotEmpty()) list.animateScrollToItem(0) }
 
     val send = { if (connected && draft.text.isNotBlank()) { Director.sendDesk(draft.text); draft = TextFieldValue("") } }
 
-    Column(modifier.background(T.ground)) {
-        ScreenTitle("Desk", Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
-            sub = if (connected) "Everyone connected to OBS sees these" else "Connect to OBS to chat")
+    // no big title: the bottom bar names the page; a screen reader hears it as the pane's title
+    Column(modifier.background(T.ground).semantics { paneTitle = "Desk" }) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (msgs.isEmpty()) {
                 Text("No messages yet. Write to the volunteers at the OBS desk; everyone connected sees it.",
@@ -134,7 +149,7 @@ fun DeskScreen(modifier: Modifier) {
                         when (m.kind) {
                             "alert" -> AlertCard(m)
                             "note" -> NoteChip(m)
-                            else -> Bubble(m, showName = !m.mine && (older == null || older.kind != "message" || older.from != m.from || older.mine || dayLabel(older.at) != dayLabel(m.at)))
+                            else -> Bubble(m, showName = !m.mine && (older == null || older.kind != "message" || older.from != m.from || older.mine || dayLabel(older.at) != dayLabel(m.at)), onInfo = { info = m.id })
                         }
                     }
                 }
@@ -193,7 +208,7 @@ private fun DayChip(text: String) {
 }
 
 @Composable
-private fun Bubble(m: DeskMessage, showName: Boolean) {
+private fun Bubble(m: DeskMessage, showName: Boolean, onInfo: () -> Unit = {}) {
     val time = clockText(m.at)
     val failed = m.state == "failed"
     Row(Modifier.fillMaxWidth().padding(top = if (showName) 6.dp else 0.dp), horizontalArrangement = if (m.mine) Arrangement.End else Arrangement.Start) {
@@ -202,11 +217,13 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
             Modifier.widthIn(max = 320.dp)
                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = if (m.mine) 24.dp else 6.dp, bottomEnd = if (m.mine) 6.dp else 24.dp))
                 .background(if (m.mine) T.chatOut else T.chatIn)
-                .then(if (failed) Modifier.clickable(role = Role.Button) { Director.retryDesk(m.id) } else Modifier)
+                .then(if (failed) Modifier.clickable(role = Role.Button) { Director.retryDesk(m.id) }
+                    else if (m.mine) Modifier.combinedClickable(onClickLabel = null, onLongClickLabel = "Message info", onLongClick = onInfo, onClick = {})
+                    else Modifier)
                 .padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 8.dp)
                 .semantics(mergeDescendants = true) {
                     contentDescription = (if (m.mine) "You" else m.from) + ", " + time + ": " + m.text + when (m.state.takeIf { m.mine }) {
-                        "sending" -> ". Sending"; "seen" -> ". Seen at the desk"; "failed" -> ". Not sent, tap to try again"; "sent" -> ". Sent"; else -> ""
+                        "sending" -> ". Sent, not at the desk yet"; "seen" -> ". Seen"; "failed" -> ". Not sent, tap to try again"; "sent" -> ". Delivered to the desk"; else -> ""
                     }
                 },
         ) {
@@ -223,11 +240,12 @@ private fun Bubble(m: DeskMessage, showName: Boolean) {
                 Text(time, style = Type.tiny.copy(color = if (m.mine) T.chatOutMuted else T.muted))
                 if (m.mine) {
                     Spacer(Modifier.width(4.dp))
+                    // like a messaging app: one grey tick on its way, two grey at the desk, two blue once someone has looked
                     val (icon, tint) = when (m.state) {
-                        "sending" -> Icons.Outlined.Schedule to T.chatOutMuted
+                        "sending" -> Icons.Outlined.Done to TickGrey
                         "failed" -> Icons.Outlined.ErrorOutline to T.negative
-                        "seen" -> Icons.Outlined.DoneAll to T.accent
-                        else -> Icons.Outlined.DoneAll to T.chatOutMuted
+                        "seen" -> Icons.Outlined.DoneAll to TickBlue
+                        else -> Icons.Outlined.DoneAll to TickGrey
                     }
                     Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
                 }
@@ -307,6 +325,42 @@ private fun ClipLine(r: Recording, c: Clip) {
                 Text(text, style = Type.small.copy(color = T.text2), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 280.dp))
             }
+        }
+    }
+}
+
+
+/** The ticks' colours: a neutral grey, and a bright sky blue that stands out from it on the blue bubble. */
+private val TickGrey = androidx.compose.ui.graphics.Color(0xFF98A0AA)
+private val TickBlue = androidx.compose.ui.graphics.Color(0xFF3FD8FF)
+
+/** Message info: who has seen one of your messages and when, and when it reached the desk. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun MessageInfo(m: DeskMessage, onDismiss: () -> Unit) {
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = T.surface) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Message info", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.padding(bottom = 8.dp).semantics { heading() })
+            Bubble(m, false)
+            @Composable fun head(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: androidx.compose.ui.graphics.Color, text: String) {
+                Row(Modifier.padding(top = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
+                    Text(text, style = Type.support.copy(fontWeight = FontWeight.SemiBold, color = if (tint == TickBlue) T.primary else T.text2), modifier = Modifier.semantics { heading() })
+                }
+            }
+            @Composable fun line(name: String, at: Long?) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, style = Type.body, modifier = Modifier.weight(1f))
+                    if (at != null && at > 0) Text(clockText(at), style = Type.small.copy(color = T.text2))
+                }
+                androidx.compose.material3.HorizontalDivider(color = T.outlineVariant.copy(alpha = 0.4f))
+            }
+            head(Icons.Outlined.DoneAll, TickBlue, "Seen by")
+            if (m.seenBy.isEmpty()) Text(if (m.state == "seen") "The OBS desk" else "Nobody yet", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(vertical = 8.dp))
+            m.seenBy.forEach { line(if (it.desk) "OBS desk" else it.name, it.at) }
+            head(if (m.state == "sending") Icons.Outlined.Done else Icons.Outlined.DoneAll, TickGrey,
+                when (m.state) { "sending" -> "Sent, not at the desk yet"; "failed" -> "Not sent"; else -> "Delivered to the desk" })
+            if (m.state != "sending" && m.state != "failed") line(Director.pc.collectAsState().value?.name ?: "OBS PC", m.at)
         }
     }
 }

@@ -484,7 +484,8 @@ fun PillField(value: String, onValue: (String) -> Unit, label: String, modifier:
  * then Clear while there is text, or a mic to say what to look for.
  */
 @Composable
-fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onStatus: (String) -> Unit = {}) {
+fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onStatus: (String) -> Unit = {},
+               trailing: (@Composable () -> Unit)? = null) {
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape).background(T.raised).padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.Outlined.Search, null, tint = T.text2)
@@ -498,5 +499,6 @@ fun SearchPill(value: String, onValue: (String) -> Unit, placeholder: String, mo
             .semantics { contentDescription = "Clear the search" }, contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Close, null, tint = T.text2) }
         else VoiceButton(onText = { onValue(it) }, onStatus = onStatus, label = "Hold to say what to search for",
             done = "Searching for what you said.", outlined = false)
+        trailing?.invoke()
     }
 }

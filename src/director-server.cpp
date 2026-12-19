@@ -209,19 +209,8 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 		postChat(m);
 	});
 	/* the desk has read these: their senders' ticks turn blue */
-	connect(dock, &DeskDock::seen, this, [this](const QStringList &ids) {
-		QJsonArray seenIds;
-		for (ChatMessage &m : chat)
-			if (!m.seen && ids.contains(m.id)) {
-				m.seen = true;
-				seenIds.append(m.id);
-			}
-		if (seenIds.isEmpty())
-			return;
-		QJsonObject d;
-		d["ids"] = seenIds;
-		event("desk.seen", d);
-	});
+	connect(dock, &DeskDock::seen, this,
+		[this](const QStringList &ids) { markSeen(ids, tr("OBS desk"), QString()); });
 
 	obs_log(LOG_INFO, "listening on TCP %d (control), %d (video), %d (browser); beacon on UDP %d", kControlPort,
 		kVideoPort, kWebPort, kBeaconPort);
@@ -1072,6 +1061,15 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		postChat(m);
 		return result(c, id, true, QJsonObject{{"id", mid}, {"at", double(m.at)}});
 	}
+	if (cmd == "desk.seen") {
+		/* a phone or browser has the Desk open with these messages on screen */
+		QStringList ids;
+		for (const QJsonValue &v : args.value("ids").toArray())
+			if (ids.size() < 500)
+				ids << v.toString().left(64);
+		markSeen(ids, c.device, c.deviceId);
+		return result(c, id, true);
+	}
 	if (cmd == "desk.history") {
 		/* the chat so far, for a phone or browser that just connected */
 		QJsonArray list;
@@ -1100,7 +1098,41 @@ QJsonObject DirectorServer::chatJson(const ChatMessage &m, const Client &to) con
 	o["desk"] = m.fromDevice.isEmpty();
 	o["mine"] = !m.fromDevice.isEmpty() && m.fromDevice == to.deviceId;
 	o["seen"] = m.seen;
+	QJsonArray by;
+	for (const ChatMessage::Seer &s : m.seenBy)
+		by.append(QJsonObject{{"name", s.name}, {"desk", s.deviceId.isEmpty()}, {"at", double(s.at)}});
+	o["seenBy"] = by;
 	return o;
+}
+
+void DirectorServer::markSeen(const QStringList &ids, const QString &name, const QString &deviceId)
+{
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	QJsonArray seenIds;
+	for (ChatMessage &m : chat) {
+		if (!ids.contains(m.id))
+			continue;
+		/* your own messages, and the desk's own at the desk, aren't "seen" by their sender */
+		if (deviceId.isEmpty() ? m.fromDevice.isEmpty() : m.fromDevice == deviceId)
+			continue;
+		bool already = false;
+		for (const ChatMessage::Seer &s : m.seenBy)
+			if (s.deviceId == deviceId && (!deviceId.isEmpty() || s.name == name))
+				already = true;
+		if (already)
+			continue;
+		m.seen = true;
+		m.seenBy.append({name, deviceId, now});
+		seenIds.append(m.id);
+	}
+	if (seenIds.isEmpty())
+		return;
+	QJsonObject d;
+	d["ids"] = seenIds;
+	d["by"] = name;
+	d["desk"] = deviceId.isEmpty();
+	d["at"] = double(now);
+	event("desk.seen", d);
 }
 
 void DirectorServer::postChat(const ChatMessage &m)

@@ -16,8 +16,10 @@ object Trim {
     const val SNAP_MS = 500L
     /** The loudness envelope has one value per this many ms. */
     const val ENVELOPE_MS = 100L
-    /** How much of an edge "Hear the start" and "Hear the end" play. */
+    /** How much of an end each nudge plays: the first or the last 3 s of what the clip keeps. */
     const val EDGE_MS = 3000L
+    /** the least a cut-out takes out of a clip, as in the browser */
+    const val CUT_MIN_MS = 300L
 
     /**
      * The stretch of the recording the trimmer shows for a clip: the clip with [PAD_MS] either side,

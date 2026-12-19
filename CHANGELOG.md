@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-19
+
 ### Added
 - **Edit a clip on the PC.** Clip Cutter's Services tab has **Edit clip…**: the recording's picture at the playhead, frame by frame, the sound's outline, Start, Length and End to the millisecond, handles that land on pauses, Play with sound, cut-outs, Tighten, silences offered to cut out, and Undo. Saving puts the new times on the booth list, and every phone and browser gets them.
 - **Clip Studio, more ways to make the video:**

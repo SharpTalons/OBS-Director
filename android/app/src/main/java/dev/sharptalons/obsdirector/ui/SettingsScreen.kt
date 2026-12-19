@@ -9,6 +9,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.BatteryAlert
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Sync
@@ -127,6 +129,10 @@ fun SettingsScreen(onConnect: () -> Unit) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
     // one file with every clip, its note and its sound, to keep somewhere safe or move to another phone
+    // Files: the folder the person picks once; saved videos, clips and lists go in OBS Director there
+    val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) { dev.sharptalons.obsdirector.core.SavedFiles.choose(context, uri); dev.sharptalons.obsdirector.core.Director.toast("Saved files now go to " + dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context)) }
+    }
     val backupTo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
             val n = dev.sharptalons.obsdirector.core.Backup.write(context, uri)
@@ -195,6 +201,12 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 dev.sharptalons.obsdirector.core.Booth.setApproval(!videoApproval)
             } else Row.Info(Icons.Outlined.Movie, "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away"),
         )),
+        Group("Files", listOf(
+            // what the person saves (videos, clips, clip lists, Clip Studio) goes in one OBS Director folder, in subfolders
+            Row.Action(Icons.Outlined.Folder, "Saved files go to", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context)) { pickFolder.launch(null) },
+        ) + (if (s.filesTree.isNotEmpty()) listOf(Row.Action(Icons.Outlined.FolderOff, "Use the standard folders", "Movies, Music and Download") {
+            dev.sharptalons.obsdirector.core.SavedFiles.forget()
+        }) else emptyList())),
         Group("Storage on this phone", listOf(
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })

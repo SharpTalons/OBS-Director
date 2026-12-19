@@ -53,7 +53,7 @@ import java.io.File
  * or both, over the chosen photos, each shown for its own length, with an optional slow zoom,
  * dissolves or fades between them and the title on the first photo, as an H.264/AAC MP4 in the
  * chosen shape, full quality or small enough for WhatsApp.
- * Made on the phone with Media3 Transformer, then saved in Movies › OBS Director. The real video
+ * Made on the phone with Media3 Transformer, then saved in OBS Director › Clip Studio. The real video
  * from the OBS recording is made on the PC instead.
  */
 @OptIn(UnstableApi::class)
@@ -409,19 +409,7 @@ object StudioExport {
         return "$base ($n)"
     }
 
-    /** Puts [file] in Movies › OBS Director as [name].mp4; returns its uri, or null if it couldn't. */
-    fun saveToMovies(context: Context, file: File, name: String): Uri? = runCatching {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/OBS Director")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return null
-        resolver.openOutputStream(uri)?.use { o -> file.inputStream().use { it.copyTo(o) } } ?: return null
-        values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        uri
-    }.getOrNull()
+    /** Puts [file] in OBS Director › Clip Studio as [name].mp4; returns its uri, or null if it couldn't. */
+    fun saveToMovies(context: Context, file: File, name: String): Uri? =
+        SavedFiles.save(context, file, SavedFiles.STUDIO, "$name.mp4", "video/mp4")
 }

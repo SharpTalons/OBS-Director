@@ -102,7 +102,7 @@ internal fun shareAac(context: Context, file: String) {
 
 /**
  * Cuts the clip as it is now (edits included) and opens the share sheet with it, where **Save to
- * phone** puts it in Music › OBS Director. Takes a moment: callers run it through [dev.sharptalons.obsdirector.core.Busy].
+ * phone** puts it in OBS Director › Clips. Takes a moment: callers run it through [dev.sharptalons.obsdirector.core.Busy].
  */
 internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     val pieces = Director.clipAudio(r, c, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)

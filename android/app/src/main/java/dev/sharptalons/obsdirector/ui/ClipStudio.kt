@@ -1021,7 +1021,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                 }
                 val mb = "%.1f MB".format(out.length() / 1_000_000.0)
                 progress = null; tool = null
-                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in Movies › OBS Director" else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
+                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in OBS Director › Clip Studio" else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
             }
         }
     }

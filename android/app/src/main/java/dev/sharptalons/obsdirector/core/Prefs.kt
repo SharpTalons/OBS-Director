@@ -21,6 +21,8 @@ data class Settings(
     /** How far the mix is turned down while a clip plays, percent (80 to 100, where 100 = silent). */
     val duckPct: Int = 80,
     val keepDays: Int = 30, // 0 = forever
+    /** the folder the person chose for saved files (a document tree); empty: Movies or Music › OBS Director */
+    val filesTree: String = "",
     // clips
     val leadMinutes: Int = 1,
     val padSeconds: Int = 2,
@@ -101,6 +103,7 @@ object Prefs {
                 else if (sp.contains("volume")) dev.sharptalons.obsdirector.audio.Loudness.fromGain(sp.getFloat("volume", 1f)) else d.volumePct,
             duckPct = sp.getInt("duckPct", d.duckPct).coerceIn(80, 100),
             keepDays = sp.getInt("keepDays", d.keepDays),
+            filesTree = sp.getString("filesTree", "") ?: "",
             leadMinutes = sp.getInt("leadMinutes", d.leadMinutes),
             padSeconds = sp.getInt("padSeconds", d.padSeconds),
             askNote = sp.getBoolean("askNote", d.askNote),
@@ -151,6 +154,7 @@ object Prefs {
             putInt("volumePct", s.volumePct)
             putInt("duckPct", s.duckPct)
             putInt("keepDays", s.keepDays)
+            putString("filesTree", s.filesTree)
             putInt("leadMinutes", s.leadMinutes)
             putInt("padSeconds", s.padSeconds)
             putBoolean("askNote", s.askNote)

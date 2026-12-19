@@ -5,6 +5,22 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-19
+
+### Added
+- **A page for each session**, in the app and the browser: tap an OBS recording to see its length, how many clips it has and how many are extracted, a strip of where the clips fall, and a button to send the clip list to the PC (or why you can't yet). Each clip is a numbered card with **Edit**, **Make video**, **Extract video** (now, or after the service) and **To phone** (720p or full size), each showing its state as it goes: waiting, a percentage, extracted, on the phone.
+- **Videos on the phone**: a video brought to the phone shows as a box on the clip's card and as a thumbnail in the lists. Tap it for Watch, Play audio, Edit in Clip Studio, Share or Delete. The player switches between **Video** and **Audio only**. A **Videos** view in the ⋮ menu lists them all by session.
+- **Clip Studio on the real video**: open a video in Clip Studio to add a **Title**, a **Lower third** (with names it remembers) or **Text**, each for the first few seconds, the whole clip, or a part you choose. **Save** replaces the video; **What's in this video** lists everything added, with **Start again** to go back to the video as it came.
+- **When the sound changes after a video is made**: the video box turns amber with *The sound changed · Save it again*. Clip Studio shows the parts that were cut out in red and saves without them, and for parts that are now missing it can **fill them in** from the PC, use **a still picture**, or **leave that part out**.
+- **Sessions with no clips** show in Recordings as a dashed row, kept until the day they'd be deleted anyway, with **Delete this session**.
+- **An OBS Director folder** for what you save: Settings, Files, **Saved files go to** lets you pick it once (with Videos, Clips, Sessions, Clip lists and Clip Studio inside). Until then saves go to Movies, Music or Download, in an OBS Director folder. Working files stay in the app's own storage.
+- **Users on the PC**: the PC app has a Users page listing every phone and browser, when it first joined, and the clip lists each listener has sent. The booth chooses who may send lists.
+
+### Changed
+- **Clip Cutter is now OBS Director** on the PC, with a side bar, the Users page, pop-up notices, a status strip, and the look of the approved mock-ups. It can use the graphics card to make videos.
+- **Listeners**: a phone or browser that isn't the controller listens and makes its own clips; it sends its list to the booth only when the booth allows it, and nobody sends lists until a controller is chosen. Only the controller asks the PC for videos.
+- Tags show on clip rows only when **Show tags** is on in the ⋮ menu.
+
 ## [0.22.0] - 2026-12-19
 
 ### Added

@@ -24,6 +24,7 @@ the Free Software Foundation; either version 2 of the License, or
 #endif
 #include <windows.h>
 #include <pdh.h>
+#include <pdhmsg.h>
 #include <psapi.h>
 #include <tlhelp32.h>
 #include <vector>

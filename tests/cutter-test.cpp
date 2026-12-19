@@ -8,6 +8,7 @@ ffprobe on the PATH. Run by CI (.github/workflows/plugin-tests.yaml):
   ./cutter-test
 */
 #include "booth-lists.hpp"
+#include "clip-model.hpp"
 #include "cutter-engine.hpp"
 
 #include <QCoreApplication>
@@ -38,8 +39,88 @@ template<typename F> static void waitFor(F done, int ms)
 		QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
 }
 
+/* the editor's sums: cut-outs, snapping to a pause, Tighten, silences, undo, times */
+static void testModel()
+{
+	// 30 s of speech-like sound at 8 kHz: quiet for the first 1.2 s, 10.0-12.5 s and after 28.5 s
+	QByteArray pcm;
+	for (int i = 0; i < 30 * 8000; i++) {
+		const double t = i / 8000.0;
+		const bool quiet = t < 1.2 || (t >= 10.0 && t < 12.5) || t >= 28.5;
+		const qint16 v = quiet ? qint16((i * 7) % 60 - 30) : qint16(((i / 20) % 2 ? 1 : -1) * 9000);
+		pcm.append(reinterpret_cast<const char *>(&v), 2);
+	}
+	Outline o;
+	int carry = 0;
+	float carryPeak = 0;
+	o.addPcm(pcm.left(12346), 8000, &carry, &carryPeak); // in uneven pieces, as FFmpeg sends it
+	o.addPcm(pcm.mid(12346), 8000, &carry, &carryPeak);
+	CHECK(o.peaks.size() == 3000);
+	CHECK(o.endMs() == 30000);
+
+	// a handle near the pause lands in it; one far from any pause stays put
+	const qint64 snapped = o.snap(9900, 300);
+	CHECK(snapped >= 10000 && snapped <= 10200);
+	CHECK(o.snap(5000, 300) == 5000);
+
+	ClipEdit e;
+	e.from = 0;
+	e.to = 30000;
+	// Tighten trims the quiet start and end, keeping 150 ms of breath
+	const ClipEdit tight = o.tighten(e);
+	CHECK(tight.from >= 1000 && tight.from <= 1100);
+	CHECK(tight.to >= 28500 && tight.to <= 28700);
+
+	// the 2.5 s silence is offered, trimmed 200 ms each side; the edges are left to Tighten
+	const auto quiet = o.silences(tight);
+	CHECK(quiet.size() == 1);
+	CHECK(quiet.value(0).first >= 10150 && quiet.value(0).first <= 10250);
+	CHECK(quiet.value(0).second >= 12250 && quiet.value(0).second <= 12350);
+
+	// cut-outs merge, stay inside, can't leave under a second; Bring back removes one
+	ClipEdit c = tight;
+	CHECK(c.cutOut(quiet[0].first, quiet[0].second));
+	CHECK(c.skips.size() == 1);
+	CHECK(o.silences(c).isEmpty());
+	CHECK(c.cutOut(12000, 13000)); // overlaps: joined
+	CHECK(c.skips.size() == 1 && c.skips[0].second == 13000);
+	CHECK(!c.cutOut(c.from, c.to)); // nothing would be left
+	CHECK(c.kept() == (c.to - c.from) - (13000 - c.skips[0].first));
+	CHECK(c.bringBack(12500) && c.skips.isEmpty());
+	CHECK(!c.bringBack(12500));
+
+	// to and from the booth list's JSON
+	c.cutOut(5000, 6000);
+	c.title = "Welcome";
+	const QJsonObject j = c.applyTo(QJsonObject{{"id", "x"}, {"by", "Ana"}});
+	CHECK(j.value("by").toString() == "Ana" && j.value("title").toString() == "Welcome");
+	CHECK(ClipEdit::fromJson(j) == c);
+
+	// undo and redo
+	EditHistory h;
+	h.reset(e);
+	h.push(tight);
+	h.push(tight); // the same again: nothing new
+	h.push(c);
+	CHECK(h.undo() == tight);
+	CHECK(h.undo() == e);
+	CHECK(!h.canUndo());
+	CHECK(h.redo() == tight);
+	h.push(e);
+	CHECK(!h.canRedo());
+
+	// times
+	CHECK(hmsMs(3723456) == "01:02:03.456");
+	CHECK(parseHms("01:02:03.456") == 3723456);
+	CHECK(parseHms("02:03.5") == 123500);
+	CHECK(parseHms("75") == 75000);
+	CHECK(parseHms("1:00:00") == 3600000);
+	CHECK(parseHms("soon") == -1);
+}
+
 int main(int argc, char **argv)
 {
+	testModel();
 	QCoreApplication app(argc, argv);
 	QTemporaryDir d;
 	BoothFiles::setRoot(d.path());

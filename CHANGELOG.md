@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-19
+
 ### Added
 - **Clip Studio is a timeline editor**, in the app and now in the browser too (a clip's **Video** button):
   - a live preview in the chosen shape, with Play, before anything is made;

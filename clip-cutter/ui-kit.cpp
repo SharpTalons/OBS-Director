@@ -327,13 +327,14 @@ QFrame#cardRow { background: transparent; border-top: 1px solid %5; }
 QFrame#cardRow[sel="true"] { background: rgba(166,200,255,18); border-left: 3px solid %7; }
 QFrame#cardRow[last="true"] { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
 QFrame#sysbar { background: #0f1114; border-top: 1px solid %5; }
-QFrame#sysbar QLabel { font-size: 11.5px; color: %8; }
+QFrame#sysbar QLabel { font-size: 12px; color: %8; }
 QFrame#sysbar QLabel[r="g"] { color: %9; font-weight: 600; }
 QFrame#sysbar QFrame#vsep { background: #3a3d43; }
 QLabel { background: transparent; font-size: 14px; }
 QLabel[r="h1"] { font-size: 20px; font-weight: 500; }
 QLabel[r="app"] { font-size: 15px; font-weight: 600; }
 QLabel[r="b"] { font-weight: 600; }
+QLabel[r="b14"] { font-size: 14px; font-weight: 600; }
 QLabel[r="b15"] { font-size: 15px; font-weight: 600; }
 QLabel[r="b18"] { font-size: 18px; font-weight: 600; }
 QLabel[r="sub"] { font-size: 12px; color: %8; }
@@ -612,13 +613,14 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.drawRoundedRect(QRectF(rect()), 22, 22);
 	}
 	const QColor fg = on ? onSec : text2;
-	p.drawPixmap(14, 10, glyph(glyphName, fg, 24, devicePixelRatioF()));
+	p.drawPixmap(14, (height() - 20) / 2,
+		     glyph(glyphName, fg, 20, devicePixelRatioF())); // the mock-up's .nv: 20 px icon, 12 px gap
 	QFont f = font();
 	f.setPixelSize(14);
 	f.setWeight(on ? QFont::Bold : QFont::Medium);
 	p.setFont(f);
 	p.setPen(fg);
-	p.drawText(QRect(50, 0, width() - 100, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+	p.drawText(QRect(46, 0, width() - 96, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
 	if (count > 0) {
 		QFont cf = font();
 		cf.setPixelSize(12);
@@ -626,7 +628,7 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.setFont(cf);
 		const QString n = QString::number(count);
 		const int w = std::max(24, QFontMetrics(cf).horizontalAdvance(n) + 16);
-		const QRectF c(width() - 14 - w, (height() - 20) / 2.0, w, 20);
+		const QRectF c(width() - 14 - w, (height() - 18) / 2.0, w, 18);
 		p.setPen(Qt::NoPen);
 		p.setBrush(on ? bt : Kit::control);
 		p.drawRoundedRect(c, 10, 10);

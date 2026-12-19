@@ -116,6 +116,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
     var renaming by rememberSaveable { mutableStateOf(false) }
     var choosingOutput by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var showFiles by rememberSaveable { mutableStateOf(false) }
     val outputs by Director.router.available.collectAsState()
     val recordings by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
@@ -202,11 +203,9 @@ fun SettingsScreen(onConnect: () -> Unit) {
             } else Row.Info(Icons.Outlined.Movie, "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away"),
         )),
         Group("Files", listOf(
-            // what the person saves (videos, clips, clip lists, Clip Studio) goes in one OBS Director folder, in subfolders
-            Row.Action(Icons.Outlined.Folder, "Saved files go to", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context)) { pickFolder.launch(null) },
-        ) + (if (s.filesTree.isNotEmpty()) listOf(Row.Action(Icons.Outlined.FolderOff, "Use the standard folders", "Movies, Music and Download") {
-            dev.sharptalons.obsdirector.core.SavedFiles.forget()
-        }) else emptyList())),
+            // everything saved goes in one OBS Director folder; its page (F1) says what's inside and lets you change it
+            Row.Action(Icons.Outlined.Folder, "Files", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context) + " › OBS Director") { showFiles = true },
+        )),
         Group("Storage on this phone", listOf(
             Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
@@ -353,6 +352,9 @@ fun SettingsScreen(onConnect: () -> Unit) {
         }, onDismiss = { choosingOutput = false })
     }
     if (help) HelpDialog { help = false }
+    if (showFiles) FilesPage(onChange = { pickFolder.launch(null) },
+        onStandard = if (s.filesTree.isNotEmpty()) ({ dev.sharptalons.obsdirector.core.SavedFiles.forget() }) else null,
+        onClose = { showFiles = false })
     if (confirmClear) ConfirmDelete(
         title = "Delete all recordings and clips?",
         body = "Removes every recording, clip, note and saved audio from this phone. The recordings on the PC aren't touched. " +

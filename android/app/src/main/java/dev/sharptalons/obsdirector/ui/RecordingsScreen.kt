@@ -331,7 +331,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                                 Text(if (r != null && c != null) clipTitle(r, c) else v.name, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
                                     modifier = Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(10.dp)).clickable(enabled = o != null, role = Role.Button) { openSession = f }
                                         .padding(horizontal = 6.dp, vertical = 10.dp))
-                                VideoBox(v) { watchVideo = v.key }
+                                VideoBox(v, onOpen = { watchVideo = v.key })
                             }
                         }
                     }

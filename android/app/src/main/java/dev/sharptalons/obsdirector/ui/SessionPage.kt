@@ -116,6 +116,7 @@ import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.ShareOut
+import dev.sharptalons.obsdirector.core.VideoEdit
 import dev.sharptalons.obsdirector.core.VideoJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -523,7 +524,26 @@ private fun ClipCard(p: PageClip, job: VideoJob?, video: PhoneVideo?, coming: Ph
             }
         }
         if (coming != null && coming.fraction == null) Text(coming.words, style = Type.small, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        if (video != null) VideoBox(video, onVideo)
+        if (video != null) {
+            // the clip's sound changed since its video (D1, D3, D7): one amber line that opens Clip Studio
+            val change by produceState<VideoEdit.Change?>(null, video, p.inFile) {
+                value = withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, p.inFile, p.r, p.c) }.getOrNull() }
+            }
+            val ch = change?.takeIf { !it.none && video.keptAs != VideoEdit.sigOf(p.inFile) }
+            VideoBox(video, onVideo, warn = ch != null)
+            if (ch != null) Row(Modifier.padding(start = 8.dp).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).background(Tints.amber.bg)
+                .clickable(role = Role.Button) { ClipStudioing.open(p.r, p.c) }.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("The sound changed · Save it again", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
+                    Text(listOfNotNull(
+                        if (ch.shrank > 0) clipLength(ch.shrank) + " shorter" else null,
+                        if (ch.grew > 0) clipLength(ch.grew) + " longer" else null).joinToString(", ") + " · the old video still plays and shares",
+                        style = Type.meta.copy(color = Tints.amber.ink))
+                }
+                Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, tint = Tints.amber.ink, modifier = Modifier.size(20.dp))
+            }
+        }
     }
 }
 
@@ -560,12 +580,12 @@ private fun rememberFrame(path: String, stamp: Long): ImageBitmap? = produceStat
 
 /** The video box inside a clip (B1): indented, a blue edge, the picture and details; a tap opens its choices. */
 @Composable
-internal fun VideoBox(v: PhoneVideo, onOpen: () -> Unit) {
+internal fun VideoBox(v: PhoneVideo, onOpen: () -> Unit, warn: Boolean = false) {
     val frame = rememberFrame(v.path, v.savedAt)
     val edited = v.additions.isNotEmpty()
     Row(Modifier.padding(start = 8.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.surfaceHigh)
         .clickable(role = Role.Button, onClickLabel = "Choose what to do with the video") { onOpen() }
-        .drawBehind { drawRect(Tints.blue.ink.copy(alpha = 0.7f), size = size.copy(width = 4.dp.toPx())) }
+        .drawBehind { drawRect((if (warn) Tints.amber.ink else Tints.blue.ink).copy(alpha = 0.8f), size = size.copy(width = 4.dp.toPx())) }
         .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(Modifier.width(128.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(T.raised), contentAlignment = Alignment.Center) {

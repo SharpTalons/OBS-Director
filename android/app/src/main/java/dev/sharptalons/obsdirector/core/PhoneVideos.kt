@@ -40,6 +40,20 @@ data class PhoneVideo(
     val lengthMs: Long = 0,
     /** what Clip Studio added to it, in words ("lower third", "title"…); empty for the video as the PC made it */
     val additions: List<String> = emptyList(),
+    /** the clip in the OBS recording (file times) as this video has it, to see when its sound changes */
+    val fromMs: Long = 0,
+    val toMs: Long = 0,
+    val skips: List<Skip> = emptyList(),
+    /** the plain video as the PC made it, kept out of sight for Start again; empty until it is first edited */
+    val original: String = "",
+    /** how the video is put together, in order; empty: the plain video, whole */
+    val parts: List<VideoPart> = emptyList(),
+    /** the words on it (Title, Lower third, Text), in its own times */
+    val words: List<WordBlock> = emptyList(),
+    /** the video without words, as [parts] put it together, for Clip Studio's preview; empty: the original */
+    val base: String = "",
+    /** the clip's sound as the person chose to leave it (Leave it as it is): no note about it until it changes again */
+    val keptAs: String = "",
 ) {
     val key: String get() = "$obsFile|$clipId"
 }
@@ -106,12 +120,34 @@ object PhoneVideos {
     }
 
     private suspend fun fetch(key: String, obsFile: String, clipId: String, job: VideoJob, small: Boolean, title: String, lengthMs: Long) {
+        val safe = obsFile.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "_") + " " + clipId.take(12)
+        val out = File(dir(), "$safe-${if (small) "720" else "full"}.mp4")
+        if (!fetchJob(key, job.id, small, out)) return
+        val name = (title.ifBlank { "Clip" } + (if (small) "" else " (full)") + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        say(key, "Saving to ${SavedFiles.where(SavedFiles.VIDEOS)}")
+        val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
+        // a video replaced by this one goes from the phone
+        videosState.value[key]?.let { old -> if (old.path != out.path) remove(old, keepFile = false) }
+        // the clip as the video has it: from the booth list, else as the phone has it
+        val clip = Booth.lists.value[obsFile]?.firstOrNull { it.id == clipId }
+        val mine = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.forObsFile(obsFile).clips.firstOrNull { it.id == clipId } }
+        val v = PhoneVideo(obsFile, clipId, job.id, job.sig, if (small) "720" else "full", out.path, uri?.toString() ?: "", name,
+            out.length(), System.currentTimeMillis(), lengthMs,
+            fromMs = clip?.fromMs ?: mine?.startMs ?: 0, toMs = clip?.toMs ?: mine?.endMs ?: 0,
+            skips = clip?.skips ?: mine?.cleanSkips() ?: emptyList())
+        videosState.value = videosState.value + (key to v)
+        save()
+        Director.toast(if (uri != null) "Saved to ${SavedFiles.where(SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
+    }
+
+    /** Brings the video of PC job [jobId] into [out] (waiting for the PC's 720p copy if asked for); true when it came whole. */
+    suspend fun fetchJob(key: String, jobId: String, small: Boolean, out: File): Boolean {
         say(key, "Asking the PC")
-        var ask = job.id
+        var ask = jobId
         val deadline = System.currentTimeMillis() + 60 * 60 * 1000
         while (true) {
-            val res = Director.rpc("video.fetch", mapOf("job" to JsonPrimitive(job.id), "quality" to JsonPrimitive(if (small) "720" else "full")))
-                ?: run { Director.toast("Connect to the PC first."); return }
+            val res = Director.rpc("video.fetch", mapOf("job" to JsonPrimitive(jobId), "quality" to JsonPrimitive(if (small) "720" else "full")))
+                ?: run { Director.toast("Connect to the PC first."); return false }
             if (!res.ok()) {
                 Director.toast(when (res["error"]?.jsonPrimitive?.content) {
                     "not_controller", "no_controller" -> "Only the controller can get video from the PC."
@@ -119,19 +155,19 @@ object PhoneVideos {
                     "unknown_job" -> "The PC doesn't have this video any more. Extract it again."
                     else -> "Couldn't get the video. Try again."
                 })
-                return
+                return false
             }
-            val d = res.data() ?: return
+            val d = res.data() ?: return false
             if (d["state"]?.jsonPrimitive?.content == "making") {
                 // the PC makes the 720p copy first; wait for it, then ask again
                 ask = d["job"]?.jsonPrimitive?.content ?: ask
                 while (true) {
-                    if (System.currentTimeMillis() > deadline) { Director.toast("The phone copy is taking too long. Try again later."); return }
+                    if (System.currentTimeMillis() > deadline) { Director.toast("The phone copy is taking too long. Try again later."); return false }
                     val j = Booth.jobs.value.firstOrNull { it.id == ask }
                     when {
                         j == null -> say(key, "The PC is making a phone copy")
                         j.state == "done" -> break
-                        j.state == "failed" || j.state == "cancelled" -> { Director.toast("The PC couldn't make the phone copy."); return }
+                        j.state == "failed" || j.state == "cancelled" -> { Director.toast("The PC couldn't make the phone copy."); return false }
                         j.state == "cutting" -> say(key, "Phone copy ${(j.progress * 100).toInt()}%", j.progress.toFloat())
                         else -> say(key, "The PC is making a phone copy")
                     }
@@ -139,27 +175,30 @@ object PhoneVideos {
                 }
                 continue
             }
-            val token = d["token"]?.jsonPrimitive?.content ?: return
+            val token = d["token"]?.jsonPrimitive?.content ?: return false
             val port = d["port"]?.jsonPrimitive?.content?.toIntOrNull() ?: 4470
             val size = d["size"]?.jsonPrimitive?.longOrNull ?: -1
-            val safe = obsFile.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "_") + " " + clipId.take(12)
-            val out = File(dir(), "$safe-${if (small) "720" else "full"}.mp4")
             if (!download(key, Director.pcAddress(), port, "/video/$token", out, size)) {
                 Director.toast("The video didn't come whole. Try again.")
-                return
+                return false
             }
-            val name = (title.ifBlank { "Clip" } + (if (small) "" else " (full)") + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            say(key, "Saving to ${SavedFiles.where(SavedFiles.VIDEOS)}")
-            val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
-            // a video replaced by this one goes from the phone
-            videosState.value[key]?.let { old -> if (old.path != out.path) remove(old, keepFile = false) }
-            val v = PhoneVideo(obsFile, clipId, job.id, job.sig, if (small) "720" else "full", out.path, uri?.toString() ?: "", name,
-                out.length(), System.currentTimeMillis(), lengthMs)
-            videosState.value = videosState.value + (key to v)
-            save()
-            Director.toast(if (uri != null) "Saved to ${SavedFiles.where(SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
-            return
+            return true
         }
+    }
+
+    /** Clears what a video on its way was doing. */
+    fun quiet(key: String) { comingState.value = comingState.value - key }
+
+    /** Says what a change to a video is doing, on its clip's card. */
+    fun tell(key: String, words: String, fraction: Float? = null) = say(key, words, fraction)
+
+    /** A file in the app's own video folder. */
+    fun workFile(name: String): File = File(dir(), name)
+
+    /** Puts [v] in place of the video with its key, and keeps the list. */
+    fun put(v: PhoneVideo) {
+        videosState.value = videosState.value + (v.key to v)
+        save()
     }
 
     /** Deletes a clip's video from the phone, and from OBS Director › Videos. */

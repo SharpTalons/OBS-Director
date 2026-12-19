@@ -145,7 +145,7 @@ A clip, as devices send it and as the plugin sends it back, in the recording fil
 ```
 
 - `skips`: parts cut out of the middle (Cut out in the editor), inside the clip, in order, at least 0.1 s each, at most 50. The video, the playback and the lists leave them out.
-- `n`, `by`, `byId`, `state`, `sig`, `edited` and `joinedInto` come from the plugin. `state` is `official`, `suggested`, `hidden` (put aside), `dismissed` (not taken) or `removed`. `sig` changes whenever the times, cut-outs or title change, so a video made from an older `sig` is out of date. `edited` is true when the one who made it changed it after the controller accepted it.
+- `n`, `by`, `byId`, `state`, `sig`, `edited` and `joinedInto` come from the plugin. `state` is `official`, `suggested`, `hidden` (put aside), `dismissed` (not taken) or `removed`. `sig` changes whenever the times, cut-outs or title change, so a video made from an older `sig` is out of date. `edited` is true when the one who made it changed it after the controller accepted it (accepting it again clears it); `changedAt` is when the clip last changed, in ms since 1970 (from 0.19.0; before it, `edited` held that time).
 - A clip is 0.1 s to 6 hours long, with at least 0.1 s left after its cut-outs (`error:"bad_times"`), and a recording holds at most 500 (`too_many`).
 
 | Command | Args | Does |
@@ -156,7 +156,7 @@ A clip, as devices send it and as the plugin sends it back, in the recording fil
 | `list.set` | `file`, `id`, `state` | Controller only: `official` (accept, or bring back), `hidden` (put aside, or Keep only the other one), `dismissed`, `removed` |
 | `list.join` | `file`, `ids` | Controller only: one clip from the first's start to the last's end, keeping the first's number; the others get `joinedInto` and are hidden |
 
-Every change answers the list and also goes to everyone as the `list.changed` event, `{file, clips}`. Errors: `unknown_recording`, `not_controller`, `no_controller`, `unknown_clip`, `not_yours`, `bad_clip`, `bad_times`, `bad_state`, `too_many`, `write_failed`.
+Every change answers the list and also goes to everyone as the `list.changed` event, `{file, clips}`. From 0.19.0 the plugin also sends `list.changed` when Clip Cutter's editor saves a clip: it notices the list file change on disk within 2 seconds. Errors: `unknown_recording`, `not_controller`, `no_controller`, `unknown_clip`, `not_yours`, `bad_clip`, `bad_times`, `bad_state`, `too_many`, `write_failed`.
 
 **What the apps do with it.** A device that isn't the controller offers a clip only when someone taps **Suggest to the booth**, unless its Settings say Automatically. After that, the clip goes again by itself each time it changes, and on reconnecting. A clip made while the device was offline goes when it reconnects only when Automatically is on; a tap on Suggest while offline only says to connect first. The controller's own clips go by `list.sync`. Whenever the list changes (a suggestion accepted, two clips joined), the controller's app writes the official list beside the recording again with `clips.write`, without syncing.
 
@@ -180,6 +180,14 @@ A job: `{id, file, clipId, n, title, by, sig, state, progress (0–1), when, out
 | `video.jobs` | `{jobs}`: every job, when any of them changed (the plugin looks every 2 s) |
 | `video.ready` | A job that has just finished. The one who asked and the controller are told |
 | `video.settings` | `{approval}` |
+
+### Pictures from a recording (added in 0.19.0)
+
+| Command | Args | Does |
+| --- | --- | --- |
+| `recording.frames` | `file`, `times` (1 to 24 times in the recording, ms), `width` (160–3840 pixels, default 1080) | Result `{port, frames:[{at, token}]}`. Each token fetches one picture from the web port: `GET /frame/<token>` answers a JPEG of the recording at that time, made by FFmpeg (no wider than the recording). Tokens last an hour. Errors: `unknown_recording`, `bad_range` |
+
+Clip Studio uses it for **From the recording**: about eight pictures spread over the clip.
 
 The plugin and Clip Cutter share one folder, `%LOCALAPPDATA%\OBS Director`: `lists\`, `requests.json`, `cutter\jobs\<id>.json` (written by the plugin), `cutter\status\<id>.json` (written by Clip Cutter), `cutter\state.json` (the plugin says every 2 s whether OBS is recording or streaming; older than 15 s means OBS is closed), `cutter\settings.json` and `cutter\clip-cutter.lock`.
 
@@ -233,6 +241,7 @@ Added in 0.6.0. The plugin serves a small web app from its own resources (`src/w
 | `/` | The page |
 | `/app.js`, `/app.css`, `/icon.svg` | Its script, styles and icon |
 | `/ws` | The WebSocket (below) |
+| `/frame/<token>` | A picture of a recording (`image/jpeg`), from `recording.frames`. `500` when FFmpeg couldn't make it |
 | `/aac/<token>` | A recording's AAC copy (`audio/mp4`, with `Content-Length`, sent in pieces). The token comes only to paired devices, in `aac.ready` and `recordings.list`, and is kept across OBS restarts. From 0.10.0 it can be resumed: `Range: bytes=N-` gets `206 Partial Content` with `Content-Range` (a start past the end gets `416`); every reply has `Accept-Ranges: bytes` and `ETag: "<sha256>"`, and with `If-Range: "<sha256>"` a copy that was made again since is sent whole (`200`), so it isn't added to an old half |
 
 - **Methods:** only GET; anything else gets 405.

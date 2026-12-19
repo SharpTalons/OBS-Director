@@ -4327,16 +4327,17 @@ function editorPage() {
 		g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.25; g.beginPath(); g.arc(dot, bt, 10, 0, 2 * Math.PI); g.fill();
 		g.globalAlpha = 1; g.beginPath(); g.arc(dot, bt, 6, 0, 2 * Math.PI); g.fill();
 		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, BR, 2, STRIP);
-		/* the ruler: the recording's length from 00:00:00, the end marked with its whole length */
+		/* the ruler: the session's length from 00:00:00, the end marked with its whole length (the
+		 * sound's ruler below counts from the OBS recording instead) */
 		g.font = '11px ' + font; g.textBaseline = 'top';
-		const endLabel = lab(T), endW = g.measureText(endLabel).width;
+		const endLabel = hms(T), endW = g.measureText(endLabel).width;
 		const rl = ruler(T, W, g.measureText('00:00:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
 		const ink = tokenColour('--text-2');
 		for (let at = 0; at <= T; at += rl.minor) {
 			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
 			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
-			if (kind === 2 && at + off >= 0) {
-				const label = lab(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
+			if (kind === 2) {
+				const label = hms(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
 				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
 			}
 		}
@@ -4528,7 +4529,7 @@ function editorPage() {
 		barFill.style.width = (kept ? Math.min(100, at / kept * 100) : 0) + '%';
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + lab(t.start) + ' to ' + lab(t.end) + ', ' + hms(kept) +
 			'. Playhead at ' + lab(t.head) + ', ' + hms(at) + ' into the clip. Arrow keys move the playhead; use the buttons below to move the ends.');
-		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + lab(Math.max(0, t.from)) + ' to ' + lab(Math.min(total(), t.to)) +
+		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) +
 			'. Drag the window’s handles to show more or less, or its middle to move along; arrow keys move it.');
 		draw(); drawOver();
 	};

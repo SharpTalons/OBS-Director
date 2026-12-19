@@ -5,6 +5,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Fixed
+- The clip editor's strip of the whole session counts the session's length again (00:00:00 at its start), as it did before 0.21.0; the times under the sound still count from the OBS recording.
+
 ## [0.21.0] - 2026-12-19
 
 ### Changed

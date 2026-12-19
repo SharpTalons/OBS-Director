@@ -344,7 +344,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
 
                     // the whole recording, its length marked: a bracket over the clip with a dot on the end being moved,
                     // the playhead, and the part shown below (drag its sides to show more or less, its middle to move along)
-                    Overview(r, envelope, duration, view, start, end, head, active, skips, off, Modifier.fillMaxWidth().height(86.dp)) { v ->
+                    Overview(r, envelope, duration, view, start, end, head, active, skips, Modifier.fillMaxWidth().height(86.dp)) { v ->
                         span = (v.last - v.first).coerceAtLeast(4000)
                         head = ((v.first + v.last) / 2).coerceAtLeast(0)
                         if (trimPlaying) ClipPlayer.stop()
@@ -748,8 +748,7 @@ private fun SoundView(
  */
 @Composable
 private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: LongRange, start: Long, end: Long, head: Long, active: String,
-                     skips: List<Skip>, off: Long, modifier: Modifier, onChange: (LongRange) -> Unit) {
-    fun lab(ms: Long) = hms(ms + off)
+                     skips: List<Skip>, modifier: Modifier, onChange: (LongRange) -> Unit) {
     val total = maxOf(duration, end, 1L)
     val changer by rememberUpdatedState(onChange)
     val viewNow by rememberUpdatedState(view)
@@ -768,7 +767,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
         return a to b
     }
     Canvas(modifier
-        .semantics { contentDescription = "Whole recording, ${hms(total)}. Showing ${lab(view.first.coerceAtLeast(0))} to ${lab(view.last.coerceAtMost(total))}. Drag the window's handles to show more or less, or its middle to move along." }
+        .semantics { contentDescription = "Whole recording, ${hms(total)}. Showing ${hms(view.first.coerceAtLeast(0))} to ${hms(view.last.coerceAtMost(total))}. Drag the window's handles to show more or less, or its middle to move along." }
         .pointerInput(total) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -838,8 +837,9 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
         drawCircle(T.primary, 6.dp.toPx(), Offset(dot, bt))
         // the playhead
         drawLine(T.tertiary, Offset(xAt(head), top), Offset(xAt(head), top + stripH), 2.dp.toPx())
-        // the ruler: times in the OBS recording, the end marked
-        val endLabel = measurer.measure(lab(total), labelStyle)
+        // the ruler: the session's length from 00:00:00, the end marked with its whole length
+        // (the sound's ruler below counts from the OBS recording instead)
+        val endLabel = measurer.measure(hms(total), labelStyle)
         val ruler = Ruler.pick(total, w, measurer.measure("00:00:00", labelStyle).size.width + 18.dp.toPx(), w / 5f, 5.dp.toPx())
         val y0 = top + stripH + 4.dp.toPx()
         var t = 0L
@@ -848,8 +848,8 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
             val kind = ruler.kind(t)
             val len = when (kind) { 2 -> 7.dp.toPx(); 1 -> 5.dp.toPx(); else -> 3.dp.toPx() }
             drawLine(if (kind == 2) T.text2 else T.text2.copy(alpha = 0.5f), Offset(x.coerceAtMost(w - 1f), y0), Offset(x.coerceAtMost(w - 1f), y0 + len), 1.dp.toPx())
-            if (kind == 2 && t + off >= 0) {
-                val m = measurer.measure(lab(t), labelStyle)
+            if (kind == 2) {
+                val m = measurer.measure(hms(t), labelStyle)
                 val lx = (x - m.size.width / 2).coerceAtLeast(0f)
                 if (lx + m.size.width < w - endLabel.size.width - 8.dp.toPx()) drawText(m, topLeft = Offset(lx, y0 + 9.dp.toPx()))
             }

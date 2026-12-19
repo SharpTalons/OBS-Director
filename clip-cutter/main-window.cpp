@@ -1,5 +1,5 @@
 /*
-Clip Cutter (OBS Director)
+OBS Director (PC app)
 Copyright (C) 2026 SharpTalons
 
 This program is free software; you can redistribute it and/or modify
@@ -10,6 +10,9 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "main-window.hpp"
 #include "editor.hpp"
+#include "notify.hpp"
+#include "sys-stats.hpp"
+#include "users-page.hpp"
 
 #include "booth-lists.hpp"
 
@@ -22,38 +25,54 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
 #include <QPushButton>
+#include <QLocale>
+#include <QSet>
 #include <QSettings>
-#include <QTabWidget>
+#include <QStackedWidget>
+#include <QStatusBar>
+#include <QStyle>
 #include <QTableWidget>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shobjidl.h>
+#endif
+
 namespace {
 const QString kRunKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
-/* Clip Cutter starts with Windows (minimised to the tray) so videos left over finish */
+/* OBS Director starts with Windows (in the tray) so videos left over finish */
 void applyRunKey(bool on)
 {
 #ifdef Q_OS_WIN
 	QSettings run(kRunKey, QSettings::NativeFormat);
+	run.remove("OBS Director Clip Cutter"); /* its name before 0.23 */
 	if (on)
-		run.setValue("OBS Director Clip Cutter",
+		run.setValue("OBS Director",
 			     "\"" + QDir::toNativeSeparators(QApplication::applicationFilePath()) + "\" --background");
 	else
-		run.remove("OBS Director Clip Cutter");
+		run.remove("OBS Director");
 #else
 	Q_UNUSED(on);
 #endif
@@ -62,8 +81,15 @@ void applyRunKey(bool on)
 QString words(const QJsonObject &j)
 {
 	const QString st = j.value("state").toString();
-	if (st == "cutting")
-		return MainWindow::tr("Cutting %1%").arg(qRound(j.value("progress").toDouble() * 100));
+	if (st == "cutting") {
+		QString w = MainWindow::tr("Making %1%").arg(qRound(j.value("progress").toDouble() * 100));
+		const QString enc = j.value("encoder").toString();
+		if (enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf"))
+			w += MainWindow::tr(" · on the graphics card");
+		else if (!enc.isEmpty() && enc != "copy")
+			w += MainWindow::tr(" · on the processor");
+		return w;
+	}
 	if (st == "checking")
 		return MainWindow::tr("Checking");
 	if (st == "done")
@@ -91,21 +117,32 @@ QTableWidgetItem *cell(const QString &text, const QString &tip = {})
 
 QIcon MainWindow::appIcon()
 {
-	/* a red rounded square with two white cut marks: no image files to ship */
+	/* a play button on a blue tile with a red "recording" dot, as obs-director.ico (the .exe's) */
 	QIcon icon;
-	for (int size : {16, 24, 32, 48, 64, 256}) {
+	for (int size : {16, 20, 24, 32, 48, 64, 256}) {
 		QPixmap pm(size, size);
 		pm.fill(Qt::transparent);
 		QPainter p(&pm);
 		p.setRenderHint(QPainter::Antialiasing);
-		QPainterPath r;
-		r.addRoundedRect(QRectF(0.5, 0.5, size - 1, size - 1), size * 0.22, size * 0.22);
-		p.fillPath(r, QColor(0xE5, 0x39, 0x35));
-		p.setPen(QPen(Qt::white, std::max(1.5, size / 11.0), Qt::SolidLine, Qt::RoundCap));
-		p.drawLine(QPointF(size * 0.36, size * 0.24), QPointF(size * 0.36, size * 0.76));
-		p.drawLine(QPointF(size * 0.64, size * 0.24), QPointF(size * 0.64, size * 0.76));
-		p.setPen(QPen(QColor(255, 255, 255, 150), std::max(1.0, size / 16.0)));
-		p.drawLine(QPointF(size * 0.42, size * 0.5), QPointF(size * 0.58, size * 0.5));
+		const double k = size / 48.0;
+		QLinearGradient g(0, 0, size, size);
+		g.setColorAt(0, QColor(0xa6, 0xc8, 0xff));
+		g.setColorAt(1, QColor(0x2f, 0x4f, 0x8f));
+		QPainterPath tile;
+		tile.addRoundedRect(QRectF(2 * k, 2 * k, 44 * k, 44 * k), 12 * k, 12 * k);
+		p.fillPath(tile, g);
+		QPainterPath screen;
+		screen.addRoundedRect(QRectF(9 * k, 13 * k, 30 * k, 22 * k), 4 * k, 4 * k);
+		p.fillPath(screen, QColor(0x0f, 0x1a, 0x2e));
+		QPainterPath play;
+		play.moveTo(20 * k, 19 * k);
+		play.lineTo(20 * k, 29 * k);
+		play.lineTo(28 * k, 24 * k);
+		play.closeSubpath();
+		p.fillPath(play, Qt::white);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xff, 0x54, 0x49));
+		p.drawEllipse(QRectF(32 * k, 6 * k, 12 * k, 12 * k));
 		icon.addPixmap(pm);
 	}
 	return icon;
@@ -113,27 +150,77 @@ QIcon MainWindow::appIcon()
 
 MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), engine(e)
 {
-	setWindowTitle(tr("Clip Cutter"));
+	setWindowTitle(tr("OBS Director"));
 	setWindowIcon(appIcon());
-	resize(860, 540);
+	resize(1040, 620);
 
 	auto *central = new QWidget(this);
-	auto *v = new QVBoxLayout(central);
-	line = new QLabel(central);
+	auto *h = new QHBoxLayout(central);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(0);
+	side = new QListWidget(central);
+	side->setFrameShape(QFrame::NoFrame);
+	side->setIconSize(QSize(20, 20));
+	side->setFixedWidth(190);
+	side->setSpacing(2);
+	side->setStyleSheet(
+		"QListWidget{background:palette(window);padding:10px 8px}"
+		"QListWidget::item{padding:9px 10px;border-radius:18px}"
+		"QListWidget::item:selected{background:palette(highlight);color:palette(highlighted-text)}");
+	const QList<QPair<QString, QStyle::StandardPixmap>> items = {
+		{tr("Services"), QStyle::SP_DirIcon},
+		{tr("Waiting list"), QStyle::SP_BrowserReload},
+		{tr("Made videos"), QStyle::SP_MediaPlay},
+		{tr("Users"), QStyle::SP_DirHomeIcon},
+		{tr("Settings"), QStyle::SP_FileDialogDetailedView},
+	};
+	for (const auto &it : items)
+		new QListWidgetItem(style()->standardIcon(it.second), it.first, side);
+	h->addWidget(side);
+
+	auto *right = new QWidget(central);
+	auto *v = new QVBoxLayout(right);
+	v->setContentsMargins(14, 10, 14, 6);
+	line = new QLabel(right);
 	line->setWordWrap(true);
 	QFont f = line->font();
 	f.setPointSizeF(f.pointSizeF() * 1.15);
 	line->setFont(f);
 	v->addWidget(line);
-	tabs = new QTabWidget(central);
-	tabs->addTab(buildWaiting(), tr("Waiting list"));
-	tabs->addTab(buildLibrary(), tr("Services"));
-	tabs->addTab(buildSettings(), tr("Settings"));
-	v->addWidget(tabs, 1);
+	pages = new QStackedWidget(right);
+	users = new UsersPage(right);
+	pages->addWidget(buildLibrary());
+	pages->addWidget(buildWaiting());
+	pages->addWidget(buildMade());
+	pages->addWidget(users);
+	pages->addWidget(buildSettings());
+	v->addWidget(pages, 1);
+	h->addWidget(right, 1);
 	setCentralWidget(central);
+	connect(side, &QListWidget::currentRowChanged, this, &MainWindow::showPage);
+	connect(users, &UsersPage::changed, this, &MainWindow::usersChanged);
+
+	/* what OBS and this app use of the PC, along the bottom */
+	obsUse = new QLabel(this);
+	appUse = new QLabel(this);
+	diskUse = new QLabel(this);
+	for (QLabel *l : {obsUse, appUse, diskUse})
+		l->setContentsMargins(8, 0, 8, 0);
+	statusBar()->addWidget(obsUse);
+	statusBar()->addWidget(appUse);
+	statusBar()->addPermanentWidget(diskUse);
+	stats = new SysStats;
+	auto *every2s = new QTimer(this);
+	connect(every2s, &QTimer::timeout, this, [this] {
+		if (isVisible())
+			updateUse();
+		readInbox();
+		users->refresh();
+	});
+	every2s->start(2000);
 
 	auto *menu = new QMenu(this);
-	menu->addAction(tr("Open Clip Cutter"), this, &MainWindow::showFront);
+	menu->addAction(tr("Open OBS Director"), this, &MainWindow::showFront);
 	pauseAll = menu->addAction(tr("Pause all"));
 	pauseAll->setCheckable(true);
 	pauseAll->setChecked(engine->settings.pausedAll);
@@ -145,14 +232,15 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	menu->addSeparator();
 	menu->addAction(tr("Quit"), qApp, [this] {
 		if (engine->busy() &&
-		    QMessageBox::question(this, tr("Quit Clip Cutter?"),
-					  tr("A video is being cut. If you quit, it carries on from where it was "
-					     "the next time Clip Cutter starts.")) != QMessageBox::Yes)
+		    QMessageBox::question(this, tr("Quit OBS Director?"),
+					  tr("A video is being made. If you quit, it carries on from where it was "
+					     "the next time OBS Director starts.")) != QMessageBox::Yes)
 			return;
+		quitting = true; /* Qt closes every window first: let ours close */
 		qApp->quit();
 	});
 	tray.setIcon(appIcon());
-	tray.setToolTip(tr("Clip Cutter"));
+	tray.setToolTip(tr("OBS Director"));
 	tray.setContextMenu(menu);
 	connect(&tray, &QSystemTrayIcon::activated, this, [this](QSystemTrayIcon::ActivationReason r) {
 		if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick)
@@ -164,8 +252,9 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 
 	connect(engine, &CutterEngine::changed, this, [this] {
 		line->setText(engine->line());
-		tray.setToolTip(tr("Clip Cutter: %1").arg(engine->line()));
+		tray.setToolTip(tr("OBS Director: %1").arg(engine->line()));
 		refreshWaiting();
+		updateBadge();
 	});
 	connect(engine, &CutterEngine::finished, this, &MainWindow::videoReady);
 	connect(engine, &CutterEngine::allDone, this, [this] {
@@ -175,15 +264,37 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 		/* a minute's warning; "shutdown /a" stops it */
 		QProcess::startDetached("shutdown",
 					{"/s", "/t", "60", "/c",
-					 tr("Clip Cutter has finished the videos. The PC shuts down in a minute.")});
+					 tr("OBS Director has finished the videos. The PC shuts down in a minute.")});
 #endif
-	});
-	connect(tabs, &QTabWidget::currentChanged, this, [this](int i) {
-		if (i == 1)
-			refreshLibrary();
 	});
 	line->setText(engine->line());
 	refreshWaiting();
+	side->setCurrentRow(Services);
+	readInbox();
+}
+
+MainWindow::~MainWindow()
+{
+	delete stats;
+}
+
+void MainWindow::showPage(int page)
+{
+	pages->setCurrentIndex(page);
+	if (page == Services)
+		refreshLibrary();
+	else if (page == Made)
+		refreshMade();
+	else if (page == Users)
+		users->refresh(true);
+}
+
+void MainWindow::showEvent(QShowEvent *e)
+{
+	QMainWindow::showEvent(e);
+	updateUse();
+	badge = -1; /* a new taskbar button needs its number again */
+	QTimer::singleShot(0, this, &MainWindow::updateBadge);
 }
 
 void MainWindow::showFront()
@@ -195,14 +306,19 @@ void MainWindow::showFront()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-	/* the cutting goes on in the tray */
+	if (quitting) {
+		e->accept();
+		return;
+	}
+	/* the work goes on in the tray */
 	hide();
 	e->ignore();
 	static bool told = false;
 	if (!told && QSystemTrayIcon::supportsMessages()) {
 		told = true;
-		tray.showMessage(tr("Clip Cutter is still on"),
-				 tr("It keeps cutting videos here. Right-click this icon to quit."), appIcon(), 4000);
+		tray.showMessage(tr("OBS Director is still on"),
+				 tr("It keeps making videos and answering phones. Right-click this icon to quit."),
+				 appIcon(), 4000);
 	}
 }
 
@@ -296,6 +412,11 @@ void MainWindow::refreshWaiting()
 		QString name = n > 0 ? tr("Clip %1").arg(n) : tr("Clip");
 		if (!title.isEmpty())
 			name += " · " + title;
+		const QString kind = j.value("kind").toString();
+		if (kind == "phone")
+			name = tr("Phone copy (720p) · %1").arg(name);
+		else if (kind == "piece")
+			name = tr("Missing part · %1").arg(name);
 		waiting->setItem(r, 0, cell(name, j.value("note").toString()));
 		waiting->setItem(r, 1, cell(j.value("date").toString()));
 		waiting->setItem(r, 2, cell(BoothLists::hms(qint64(len * 1000))));
@@ -325,8 +446,10 @@ void MainWindow::videoReady(const QJsonObject &job)
 	if (QSystemTrayIcon::supportsMessages())
 		tray.showMessage(tr("Video ready"), QFileInfo(job.value("output").toString()).fileName(), appIcon(),
 				 6000);
-	if (tabs->currentIndex() == 1)
+	if (pages->currentIndex() == Services)
 		refreshLibrary();
+	else if (pages->currentIndex() == Made)
+		refreshMade();
 }
 
 /* ---- services ---- */
@@ -474,7 +597,7 @@ void MainWindow::makeVideo(bool now)
 		return engine->locate(path);
 	};
 	QJsonObject out;
-	const QString err = booth.request(file, BoothActor{"clip-cutter", tr("Clip Cutter"), true}, clipId,
+	const QString err = booth.request(file, BoothActor{"clip-cutter", tr("The booth PC"), true}, clipId,
 					  now ? "now" : "after", {}, &out);
 	if (err == "unknown_recording")
 		QMessageBox::warning(this, tr("Recording not found"),
@@ -519,7 +642,8 @@ QWidget *MainWindow::buildSettings()
 	fr->addWidget(browse);
 	form->addRow(tr("Save videos in"), fr);
 	pauseStreaming = new QCheckBox(tr("Pause while OBS streams, so the stream stays smooth"), w);
-	gpu = new QCheckBox(tr("Use the graphics card when the PC has one"), w);
+	gpu = new QCheckBox(tr("Use the graphics card when it can (the processor takes over by itself if it fails)"),
+			    w);
 	lowPriority = new QCheckBox(tr("Let OBS go first (low priority)"), w);
 	awake = new QCheckBox(tr("Keep the PC awake while cutting"), w);
 	withWindows = new QCheckBox(tr("Start with Windows, in the tray, to finish videos left over"), w);
@@ -571,4 +695,225 @@ void MainWindow::saveSettings()
 	s.shutdownWhenDone = shutdown->isChecked();
 	s.save();
 	applyRunKey(s.startWithWindows);
+}
+
+/* ---- made videos ---- */
+
+QWidget *MainWindow::buildMade()
+{
+	auto *w = new QWidget(this);
+	auto *v = new QVBoxLayout(w);
+	v->setContentsMargins(0, 0, 0, 0);
+	auto *hint = new QLabel(tr("Every video made here, under the service it came from, newest first."), w);
+	hint->setWordWrap(true);
+	v->addWidget(hint);
+	made = new QTreeWidget(w);
+	made->setColumnCount(3);
+	made->setHeaderLabels({tr("Video"), tr("Made"), tr("Size")});
+	made->header()->setStretchLastSection(false);
+	made->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+	made->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+	v->addWidget(made, 1);
+	auto *row = new QHBoxLayout;
+	auto *open = new QPushButton(tr("Play"), w);
+	auto *folder = new QPushButton(tr("Show in folder"), w);
+	auto path = [this] {
+		auto *it = made->currentItem();
+		return it ? it->data(0, Qt::UserRole).toString() : QString();
+	};
+	connect(open, &QPushButton::clicked, this, [path] {
+		const QString p = path();
+		if (!p.isEmpty() && QFileInfo::exists(p))
+			QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+	});
+	connect(folder, &QPushButton::clicked, this, [this, path] {
+		const QString p = path();
+		const QString dir = p.isEmpty() ? engine->settings.videosDir() : QFileInfo(p).absolutePath();
+		QDir().mkpath(dir);
+		QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+	});
+	connect(made, &QTreeWidget::itemDoubleClicked, this, [](QTreeWidgetItem *it) {
+		const QString p = it ? it->data(0, Qt::UserRole).toString() : QString();
+		if (!p.isEmpty() && QFileInfo::exists(p))
+			QDesktopServices::openUrl(QUrl::fromLocalFile(p));
+	});
+	row->addWidget(open);
+	row->addWidget(folder);
+	row->addStretch(1);
+	v->addLayout(row);
+	return w;
+}
+
+void MainWindow::refreshMade()
+{
+	made->clear();
+	QList<QJsonObject> done;
+	for (const QJsonValue &v : engine->jobs()) {
+		const QJsonObject j = v.toObject();
+		const QString kind = j.value("kind").toString();
+		if (j.value("state").toString() != "done" || kind == "phone" || kind == "piece")
+			continue;
+		if (!QFileInfo::exists(j.value("output").toString()))
+			continue;
+		done << j;
+	}
+	std::sort(done.begin(), done.end(), [](const QJsonObject &a, const QJsonObject &b) {
+		return a.value("updated").toInteger(a.value("created").toInteger()) >
+		       b.value("updated").toInteger(b.value("created").toInteger());
+	});
+	QHash<QString, QTreeWidgetItem *> groups;
+	for (const QJsonObject &j : done) {
+		const QString file = j.value("file").toString();
+		QTreeWidgetItem *g = groups.value(file);
+		if (!g) {
+			g = new QTreeWidgetItem(made, {file});
+			g->setExpanded(groups.size() < 3);
+			groups[file] = g;
+		}
+		const QFileInfo fi(j.value("output").toString());
+		const int n = j.value("n").toInt();
+		QString name = n > 0 ? tr("Clip %1").arg(n) : tr("Clip");
+		if (!j.value("title").toString().isEmpty())
+			name += " · " + j.value("title").toString();
+		auto *it = new QTreeWidgetItem(g, {name, QLocale().toString(fi.lastModified(), QLocale::ShortFormat),
+						   QLocale().formattedDataSize(fi.size())});
+		it->setData(0, Qt::UserRole, fi.absoluteFilePath());
+		it->setToolTip(0, QDir::toNativeSeparators(fi.absoluteFilePath()));
+	}
+	for (QTreeWidgetItem *g : groups) {
+		const int c = g->childCount();
+		g->setText(2, c == 1 ? tr("1 video") : tr("%1 videos").arg(c));
+	}
+	if (done.isEmpty())
+		new QTreeWidgetItem(made, {tr("No videos yet. They appear here once they're made.")});
+}
+
+/* ---- things the booth must answer ---- */
+
+void MainWindow::readInbox()
+{
+	/* the plugin drops a note here when someone asks to connect or sends a clip list */
+	QDir dir(QDir(BoothFiles::root()).filePath("inbox"));
+	if (!dir.exists())
+		return;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (const QString &name : dir.entryList({"*.json"}, QDir::Files, QDir::Time | QDir::Reversed)) {
+		const QJsonObject n = BoothFiles::readJson(dir.filePath(name));
+		QFile::remove(dir.filePath(name));
+		const QString kind = n.value("kind").toString(), id = n.value("id").toString();
+		const QString who = n.value("name").toString(tr("A phone"));
+		if (id.isEmpty() || now - n.value("at").toInteger() > 10 * 60 * 1000)
+			continue; /* from long ago (the PC app wasn't running): the Users page has it */
+		if (kind == "connect") {
+			Notice::show("connect:" + id, tr("%1 wants to connect").arg(who),
+				     n.value("ws").toBool()
+					     ? tr("A web browser on the church network. Allow it to "
+						  "listen and send messages to the booth?")
+					     : tr("A phone on the church network. Allow it to listen and "
+						  "send messages to the booth?"),
+				     {{tr("Deny"), [id] { UsersPage::act("deny", id); }, false},
+				      {tr("Allow"), [id] { UsersPage::act("allow", id); }, true}},
+				     120000);
+		} else if (kind == "list") {
+			const int c = n.value("clips").toInt();
+			Notice::show("list:" + id, tr("%1 sent a clip list").arg(who),
+				     (c == 1 ? tr("1 clip for %1.") : tr("%1 clips for %2.").arg(c))
+						     .arg(n.value("file").toString()) +
+					     " " + tr("Nothing is added to the booth list until you add it."),
+				     {{tr("Later"), nullptr, false},
+				      {tr("Look at it"),
+				       [this, id] {
+					       showFront();
+					       side->setCurrentRow(Users);
+					       users->openPerson(id);
+				       },
+				       true}},
+				     30000);
+		}
+	}
+}
+
+void MainWindow::usersChanged()
+{
+	/* a phone that was answered in OBS (or gave up) no longer needs its notice */
+	QSet<QString> waitingIds;
+	for (const QJsonValue &v : users->users().value("waiting").toArray())
+		waitingIds.insert(v.toObject().value("id").toString());
+	for (const QJsonValue &v : users->users().value("devices").toArray())
+		if (!waitingIds.contains(v.toObject().value("id").toString()))
+			Notice::dismiss("connect:" + v.toObject().value("id").toString());
+	for (const QJsonValue &v : users->users().value("denied").toArray())
+		Notice::dismiss("connect:" + v.toObject().value("id").toString());
+	updateBadge();
+}
+
+void MainWindow::updateUse()
+{
+	const PcUse u = stats->sample(engine->settings.videosDir());
+	auto pct = [](double v) {
+		return v < 0 ? QStringLiteral("–") : QStringLiteral("%1%").arg(qRound(v));
+	};
+	auto mem = [](qint64 b) {
+		return b < 0 ? QStringLiteral("–") : QLocale().formattedDataSize(b, 1);
+	};
+	auto use = [&](const QString &who, const ProcessUse &p) {
+		return tr("%1 · processor %2 · graphics %3 · memory %4").arg(who, pct(p.cpu), pct(p.gpu), mem(p.memory));
+	};
+	obsUse->setText(u.obs.running ? use(tr("OBS"), u.obs) : tr("OBS · not open"));
+	appUse->setText(use(tr("OBS Director"), u.app));
+	diskUse->setText(u.diskFree < 0 ? QString()
+					: tr("Free for videos: %1").arg(QLocale().formattedDataSize(u.diskFree, 0)));
+	const bool low = u.diskFree >= 0 && u.diskFree < 5LL * 1024 * 1024 * 1024;
+	diskUse->setStyleSheet(low ? "color:#ff5449;font-weight:600" : QString());
+}
+
+void MainWindow::updateBadge()
+{
+	/* a red number on the taskbar button and in the side bar: people waiting for an OK and clip
+	 * lists nobody looked at yet */
+	const int n = users->needsYou();
+	if (QListWidgetItem *it = side->item(Users))
+		it->setText(n > 0 ? tr("Users  (%1)").arg(n) : tr("Users"));
+	if (n == badge)
+		return;
+	badge = n;
+	tray.setToolTip(n > 0 ? (n == 1 ? tr("OBS Director: 1 thing to answer")
+					: tr("OBS Director: %1 things to answer").arg(n))
+			      : tr("OBS Director: %1").arg(engine->line()));
+#ifdef Q_OS_WIN
+	if (!isVisible())
+		return;
+	ITaskbarList3 *bar = nullptr;
+	if (FAILED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskbarList3,
+				    reinterpret_cast<void **>(&bar))) ||
+	    !bar)
+		return;
+	HICON icon = nullptr;
+	if (n > 0) {
+		QImage img(32, 32, QImage::Format_ARGB32_Premultiplied);
+		img.fill(Qt::transparent);
+		QPainter p(&img);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(QColor(0xd3, 0x2f, 0x2f));
+		p.drawEllipse(QRectF(1, 1, 30, 30));
+		QFont f = p.font();
+		f.setBold(true);
+		f.setPixelSize(n > 9 ? 15 : 20);
+		p.setFont(f);
+		p.setPen(Qt::white);
+		p.drawText(QRect(0, 0, 32, 32), Qt::AlignCenter, n > 9 ? QStringLiteral("9+") : QString::number(n));
+		p.end();
+		icon = img.toHICON();
+	}
+	if (SUCCEEDED(bar->HrInit()))
+		bar->SetOverlayIcon(
+			reinterpret_cast<HWND>(winId()), icon,
+			n > 0 ? reinterpret_cast<LPCWSTR>(
+					(n == 1 ? tr("1 thing to answer") : tr("%1 things to answer").arg(n)).utf16())
+			      : L"");
+	if (icon)
+		DestroyIcon(icon);
+	bar->Release();
+#endif
 }

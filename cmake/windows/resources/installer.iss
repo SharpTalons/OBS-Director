@@ -81,6 +81,8 @@ WelcomeLabel2=This installs the [name/ver] plugin for OBS Studio {#MinObsMajor} 
 FinishedLabel=[name] is installed.%n%nOpen OBS, then tap this PC in the OBS Director app on your phone. The first time, OBS asks you to allow the phone.
 
 [InstallDelete]
+; The PC app's Start menu shortcut before it was renamed OBS Director (0.23).
+Type: files; Name: "{commonprograms}\Clip Cutter (OBS Director).lnk"
 ; Legacy Program Files location (not loaded from OBS 34 onwards).
 Type: files; Name: "{commonpf64}\obs-studio\obs-plugins\64bit\{#PluginName}.dll"
 Type: files; Name: "{commonpf64}\obs-studio\obs-plugins\64bit\{#PluginName}.pdb"
@@ -101,7 +103,7 @@ Source: "{#SourceDir}\data\*"; DestDir: "{app}\data"; Flags: ignoreversion recur
 Source: "firewall.ps1"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{commonprograms}\Clip Cutter (OBS Director)"; Filename: "{app}\clip-cutter\clip-cutter.exe"; Comment: "Makes the videos of the booth's clips"
+Name: "{commonprograms}\OBS Director"; Filename: "{app}\clip-cutter\clip-cutter.exe"; Comment: "Makes the booth's clip videos and manages who may connect"
 
 [Tasks]
 Name: "firewall"; Description: "Allow phones and browsers on this network through Windows Firewall (recommended)"; GroupDescription: "Windows Firewall:"

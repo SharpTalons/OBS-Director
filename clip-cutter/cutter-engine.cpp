@@ -149,7 +149,7 @@ QJsonArray CutterEngine::jobs() const
 			continue;
 		const QJsonObject s = status(j.value("id").toString());
 		j["state"] = s.value("state").toString("waiting");
-		for (const char *k : {"progress", "output", "error", "reason", "updated", "attempt"})
+		for (const char *k : {"progress", "output", "error", "reason", "updated", "attempt", "encoder"})
 			if (s.contains(k))
 				j[k] = s.value(k);
 		if (s.contains("when"))

@@ -1,5 +1,5 @@
 /*
-Clip Cutter (OBS Director)
+OBS Director (PC app)
 Copyright (C) 2026 SharpTalons
 
 This program is free software; you can redistribute it and/or modify
@@ -11,9 +11,11 @@ the Free Software Foundation; either version 2 of the License, or
 #pragma once
 
 /*
- * Clip Cutter's window: the waiting list, the library of services (every recording that has a
- * booth list, with its clips and their videos) and the settings. Closing it hides it to the
- * tray: the cutting carries on.
+ * OBS Director on the PC (it was called Clip Cutter): a side bar with Services (every recording
+ * that has a booth list, its clips folded under it), the Waiting list, Made videos, Users and
+ * Settings, and a strip along the bottom with what OBS and this app use of the PC. Things the
+ * booth must answer pop up in the corner of the screen (notify.hpp). Closing the window hides
+ * it to the tray: the work carries on.
  */
 
 #include "cutter-engine.hpp"
@@ -26,25 +28,37 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
-class QTabWidget;
+class QListWidget;
+class QStackedWidget;
 class QTableWidget;
 class QTreeWidget;
+class SysStats;
+class UsersPage;
 
 class MainWindow : public QMainWindow {
 	Q_OBJECT
 
 public:
 	explicit MainWindow(CutterEngine *engine, QWidget *parent = nullptr);
+	~MainWindow() override;
 	void showFront();
 	static QIcon appIcon();
 
 protected:
 	void closeEvent(QCloseEvent *e) override;
+	void showEvent(QShowEvent *e) override;
 
 private:
 	QWidget *buildWaiting();
 	QWidget *buildLibrary();
 	QWidget *buildSettings();
+	QWidget *buildMade();
+	void refreshMade();
+	void showPage(int page);
+	void readInbox();
+	void updateUse();
+	void updateBadge();
+	void usersChanged();
 	void refreshWaiting();
 	void refreshLibrary();
 	void loadSettings();
@@ -57,7 +71,15 @@ private:
 
 	CutterEngine *engine;
 	QSystemTrayIcon tray;
-	QTabWidget *tabs = nullptr;
+	enum Page { Services, Waiting, Made, Users, Settings };
+	QListWidget *side = nullptr;
+	QStackedWidget *pages = nullptr;
+	UsersPage *users = nullptr;
+	QTreeWidget *made = nullptr;
+	QLabel *obsUse = nullptr, *appUse = nullptr, *diskUse = nullptr;
+	SysStats *stats = nullptr;
+	int badge = -1;
+	bool quitting = false;
 	QLabel *line = nullptr;
 	QTableWidget *waiting = nullptr;
 	QTreeWidget *library = nullptr;

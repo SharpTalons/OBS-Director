@@ -33,6 +33,18 @@ flowchart LR
 - **Services**: each recording's official booth list, and whether each clip has a video. A clip that changed after its video was made says **Changed since the video · make it again**.
 - **Settings**: Exact or Fast, the margin, the folder, pause while streaming, use the graphics card, run at low priority, keep the PC awake while working, start with Windows, and shut the PC down when the list is done.
 
+## Editing a clip on the PC
+
+On **Services**, pick a clip and press **Edit clip…** (or double-click it). The editor shows:
+
+- **The picture** of the recording at the playhead. ◀ and ▶ step one frame (← and →; Shift for a second). **Play** plays the clip with its sound, skipping its cut-outs (sound plays on Windows).
+- **The sound's outline** with the clip in blue and its cut-outs hatched red. Click to move the playhead. Drag a blue handle to move the start or end: it lands on the nearest pause (hold Alt to put it anywhere). The mouse wheel zooms with the clip kept in the middle; Shift and the wheel move along.
+- **Start, Length and End** to the millisecond (01:02:03.456). Type a new time and press Enter.
+- **Start here** (I) and **End here** (O) at the playhead. **Cut out from here**, then **To here** (X), leaves out a part in the middle; **Bring back** puts back the cut-out under the playhead. **Tighten** trims the quiet at the start and end.
+- **Silences** of a second and a half or more inside the clip are offered one at a time: **Show me**, **Next**, or **Cut it out**.
+- **Undo**, **Redo** (Ctrl+Z, Ctrl+Y) and **Reset** to the clip as the booth list had it.
+- **Save** writes the new times to the booth list as the controller would, so every phone and browser gets them within a few seconds. **Save and make video** also adds the video to the waiting list. Closing with unsaved changes asks first.
+
 ## Where things are
 
 Everything Clip Cutter and the plugin share is in `%LOCALAPPDATA%\OBS Director`. See [PROTOCOL.md](PROTOCOL.md), "Booth list" and "Videos and Clip Cutter", for the files and messages.

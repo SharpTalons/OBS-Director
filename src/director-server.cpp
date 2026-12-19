@@ -26,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <util/config-file.h>
 #include <obs-frontend-api.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include <QDateTime>
@@ -1652,7 +1653,7 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 
 bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, const QJsonObject &args)
 {
-	if (!cmd.startsWith("list.") && !cmd.startsWith("video."))
+	if (!cmd.startsWith("list.") && !cmd.startsWith("video.") && cmd != "recording.frames")
 		return false;
 	const BoothActor who{c.deviceId, c.device, maySendClipList(c)};
 	const QString file = args.value("file").toString();
@@ -1699,6 +1700,36 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 		out = QJsonObject{{"approval", booth.approval()}};
 		if (err.isEmpty())
 			event("video.settings", out);
+	} else if (cmd == "recording.frames") {
+		/* a token for each moment asked for (at most 24); the frames are made when fetched */
+		const QString path = recordingPath(file);
+		const QJsonArray times = args.value("times").toArray();
+		if (path.isEmpty() || !QFileInfo::exists(path))
+			err = "unknown_recording";
+		else if (times.isEmpty() || times.size() > 24)
+			err = "bad_range";
+		else {
+			const qint64 now = QDateTime::currentMSecsSinceEpoch();
+			/* tokens last an hour, and no more than 500 are kept */
+			for (auto it = frameAsks.begin(); it != frameAsks.end();) {
+				if (now - it->made > 3600 * 1000 || frameAsks.size() > 500)
+					it = frameAsks.erase(it);
+				else
+					++it;
+			}
+			QJsonArray frames;
+			for (const QJsonValue &v : times) {
+				FrameAsk a;
+				a.path = path;
+				a.atMs = std::max<qint64>(0, v.toInteger());
+				a.width = std::clamp(args.value("width").toInt(1080), 160, 3840);
+				a.made = now;
+				const QString token = QUuid::createUuid().toString(QUuid::Id128);
+				frameAsks.insert(token, a);
+				frames.append(QJsonObject{{"at", a.atMs}, {"token", token}});
+			}
+			out = QJsonObject{{"port", int(kWebPort)}, {"frames", frames}};
+		}
 	} else if (cmd == "video.list") {
 		out = QJsonObject{{"requests", booth.pending()},
 				  {"jobs", booth.jobs()},
@@ -1731,6 +1762,9 @@ void DirectorServer::pollBooth()
 		lastJobsJson = json;
 		event("video.jobs", QJsonObject{{"jobs", jobs}});
 	}
+	/* lists Clip Cutter's editor changed: everyone sees the new times */
+	for (const QString &file : booth.reloadChanged())
+		event("list.changed", booth.list(file));
 	for (const QJsonValue &v : booth.newlyDone()) {
 		event("video.ready", v.toObject());
 		dock->addFeed(tr("Video ready: %1").arg(v.toObject().value("title").toString()));

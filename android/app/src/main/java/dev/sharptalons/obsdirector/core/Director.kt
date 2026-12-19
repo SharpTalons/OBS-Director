@@ -33,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import kotlinx.coroutines.withContext
@@ -1124,6 +1125,60 @@ object Director {
             else -> "The PC couldn't make the AAC file ($error)."
         })
     }
+
+    /**
+     * Pictures from OBS recording [file] at [fileTimes] (ms), [width] pixels wide, as JPEGs in
+     * [dir]: the PC makes each one from the recording (recording.frames, then GET /frame/<token>).
+     * Answers the files it got, in order, and an error code when it got none.
+     */
+    suspend fun fetchFrames(file: String, fileTimes: List<Long>, width: Int, dir: File): Pair<List<File>, String?> {
+        val ip = pcState.value?.ip ?: return emptyList<File>() to "not_connected"
+        val res = rpc("recording.frames", mapOf("file" to JsonPrimitive(file), "width" to JsonPrimitive(width),
+            "times" to kotlinx.serialization.json.JsonArray(fileTimes.map { JsonPrimitive(it) }))) ?: return emptyList<File>() to "not_connected"
+        if (!res.ok()) return emptyList<File>() to (res["error"]?.jsonPrimitive?.content ?: "failed")
+        val d = runCatching { res["data"]!!.jsonObject }.getOrNull() ?: return emptyList<File>() to "bad_reply"
+        val port = d["port"]?.jsonPrimitive?.content?.toIntOrNull() ?: 4470
+        val frames = runCatching { d["frames"]!!.jsonArray.map { it.jsonObject } }.getOrDefault(emptyList())
+        dir.mkdirs()
+        val got = withContext(Dispatchers.IO) {
+            frames.mapNotNull { f ->
+                val token = f["token"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val at = f["at"]?.jsonPrimitive?.content ?: "0"
+                val out = File(dir, "${file.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_-]"), "_")}-$at.jpg")
+                if (httpGet(ip, port, "/frame/$token", out)) out else null
+            }
+        }
+        return got to (if (got.isEmpty()) "no_frames" else null)
+    }
+
+    /** A plain GET from the PC's web port into [out]; true when it came whole. */
+    private fun httpGet(ip: String, port: Int, path: String, out: File): Boolean = runCatching {
+        val part = File(out.path + ".part")
+        java.net.Socket().use { sock ->
+            sock.connect(java.net.InetSocketAddress(ip, port), 5000)
+            sock.soTimeout = 30_000
+            sock.getOutputStream().apply {
+                write("GET $path HTTP/1.1\r\nHost: $ip:$port\r\nConnection: close\r\n\r\n".toByteArray())
+                flush()
+            }
+            val input = java.io.BufferedInputStream(sock.getInputStream(), 1 shl 16)
+            fun line(): String {
+                val sb = StringBuilder()
+                while (true) { val b = input.read(); if (b < 0 || b == '\n'.code) break; if (b != '\r'.code) sb.append(b.toChar()) }
+                return sb.toString()
+            }
+            check(line().split(' ').getOrNull(1) == "200") { "not found" }
+            var length = -1L
+            while (true) {
+                val h = line()
+                if (h.isEmpty()) break
+                if (h.lowercase().startsWith("content-length:")) length = h.substringAfter(':').trim().toLongOrNull() ?: -1
+            }
+            val n = part.outputStream().use { input.copyTo(it) }
+            check(n > 0 && (length < 0 || n == length)) { "incomplete" }
+        }
+        check(part.renameTo(out))
+    }.onFailure { File(out.path + ".part").delete() }.isSuccess
 
     /** Copies the finished AAC from the PC's web port, a piece at a time, with progress. */
     private fun downloadAac(file: String, d: JsonObject) {

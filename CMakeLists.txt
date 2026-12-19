@@ -100,11 +100,19 @@ target_sources(
     clip-cutter/main-window.hpp
     clip-cutter/cutter-engine.cpp
     clip-cutter/cutter-engine.hpp
+    clip-cutter/clip-model.cpp
+    clip-cutter/clip-model.hpp
+    clip-cutter/editor.cpp
+    clip-cutter/editor.hpp
     src/booth-lists.cpp
     src/booth-lists.hpp
 )
 target_include_directories(clip-cutter PRIVATE src clip-cutter)
 target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
+if(WIN32)
+  # the editor plays the clip's sound through Windows' wave player
+  target_link_libraries(clip-cutter PRIVATE winmm)
+endif()
 set_target_properties(clip-cutter PROPERTIES AUTOMOC ON)
 install(TARGETS clip-cutter RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter")
 set(_qt_root "${QT6_INSTALL_PREFIX}")

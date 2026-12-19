@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Edit a clip on the PC.** Clip Cutter's Services tab has **Edit clip…**: the recording's picture at the playhead, frame by frame, the sound's outline, Start, Length and End to the millisecond, handles that land on pauses, Play with sound, cut-outs, Tighten, silences offered to cut out, and Undo. Saving puts the new times on the booth list, and every phone and browser gets them.
+- **Clip Studio, more ways to make the video:**
+  - drag the lines on a strip under the photos to give each photo its own length;
+  - **From the recording**: the PC takes about eight pictures across the clip from the OBS recording;
+  - **Dissolve** between photos (or Fade through black, or Cut);
+  - make the video of any accepted clip on the booth's shared list, not only your own;
+  - **Made for** presets: Reel, Square, YouTube, WhatsApp (a small file) and 4K archive.
+
+### Fixed
+- "Changed by …" on the booth list showed on every clip in the browser, and never in the app. It now shows only when a clip's maker changed it after it was accepted.
+
 ## [0.18.0] - 2026-12-18
 
 ### Added

@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "main-window.hpp"
+#include "editor.hpp"
 
 #include "booth-lists.hpp"
 
@@ -349,6 +350,8 @@ QWidget *MainWindow::buildLibrary()
 	auto *row = new QHBoxLayout;
 	auto *now = new QPushButton(tr("Make the video now"), w);
 	auto *after = new QPushButton(tr("Make it after the service"), w);
+	auto *edit = new QPushButton(tr("Edit clip…"), w);
+	edit->setToolTip(tr("Change the clip's start, end and cut-outs, with its picture and sound"));
 	auto *open = new QPushButton(tr("Open the video"), w);
 	auto *refresh = new QPushButton(tr("Refresh"), w);
 	connect(now, &QPushButton::clicked, this, [this] { makeVideo(true); });
@@ -360,6 +363,12 @@ QWidget *MainWindow::buildLibrary()
 			QDesktopServices::openUrl(QUrl::fromLocalFile(out));
 	});
 	connect(refresh, &QPushButton::clicked, this, &MainWindow::refreshLibrary);
+	connect(edit, &QPushButton::clicked, this, &MainWindow::editClip);
+	connect(library, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *it) {
+		if (it && it->parent())
+			editClip();
+	});
+	row->addWidget(edit);
 	row->addWidget(now);
 	row->addWidget(after);
 	row->addWidget(open);
@@ -421,6 +430,35 @@ void MainWindow::refreshLibrary()
 	if (!library->topLevelItemCount())
 		new QTreeWidgetItem(library, {tr("No booth lists yet. They appear when the controller's phone sends "
 						 "its clips.")});
+}
+
+void MainWindow::editClip()
+{
+	auto *it = library->currentItem();
+	if (!it || !it->parent())
+		return;
+	const QString clipId = it->data(0, Qt::UserRole).toString();
+	const QString file = it->parent()->text(0);
+	const QString path = engine->locate(it->parent()->data(0, Qt::UserRole + 1).toString());
+	if (path.isEmpty() || !QFileInfo::exists(path)) {
+		QMessageBox::warning(this, tr("Recording not found"),
+				     tr("%1 isn't where OBS saved it, so its picture can't be shown.").arg(file));
+		return;
+	}
+	BoothLists booth; /* fresh: the plugin may have changed the list */
+	booth.resolve = [&](const QString &) {
+		return path;
+	};
+	for (const QJsonValue &v : booth.list(file).value("clips").toArray())
+		if (v.toObject().value("id").toString() == clipId) {
+			auto *editor = new ClipEditor(engine, file, path, v.toObject(), this);
+			connect(editor, &QDialog::accepted, this, [this] {
+				refreshLibrary();
+				refreshWaiting();
+			});
+			editor->show();
+			return;
+		}
 }
 
 void MainWindow::makeVideo(bool now)

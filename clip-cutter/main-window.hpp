@@ -52,6 +52,7 @@ private:
 	QString selectedJob() const;
 	QJsonObject jobById(const QString &id) const;
 	void makeVideo(bool now);
+	void editClip();
 	void videoReady(const QJsonObject &job);
 
 	CutterEngine *engine;

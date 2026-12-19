@@ -101,8 +101,13 @@ public:
 
 	void load(); /* settings and pending requests */
 
+	/* Lists another program (Clip Cutter's editor) changed on disk since this one last read or
+	 * wrote them: read again, and answered so the plugin can tell the devices (list.changed). */
+	QStringList reloadChanged();
+
 private:
 	QHash<QString, QJsonObject> cache; /* file -> list */
+	QHash<QString, qint64> stamps;     /* file -> the list file's time when last read or written */
 	QJsonObject &listFor(const QString &file);
 	void save(const QString &file);
 	QJsonObject clean(const QJsonObject &in, QString *error) const;

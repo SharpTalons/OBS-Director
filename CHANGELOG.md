@@ -5,6 +5,28 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-19
+
+### Changed
+- **The clip editor, redesigned**, in the app and the browser:
+  - every time counts from the start of the OBS recording that holds the clip (00:42:10), as Clip Cutter and the PC's files count, instead of the time of day; where OBS wasn't recording, from the start of the session;
+  - the playhead is a fixed line in the middle and the sound scrolls under it as it plays. Drag the sound to move through it, or tap a moment to bring it to the line;
+  - a counter under the sound says how far into the clip you are (00:00:08 / 00:00:48), counting only what the clip keeps, with a bar;
+  - **Start | End** is one pill with both times in it: choose an end, then −1 s, −0.1, Set here, +0.1 and +1 s move it. Choosing an end no longer moves the playhead;
+  - the ends are plain handles, drawn over the playhead so it never hides one: the end being moved is ringed, the other is fainter;
+  - the play controls are named: Start, Back 5 s, Play, On 5 s and 3 s before the end. In the browser, Home and End go there too;
+  - the row for cutting is always there, so the sound no longer jumps down when cutting starts; the scissors are off, with a word why, while the playhead is outside the clip;
+  - Set here is quieter, so Save is the one blue button once something changed;
+  - on a computer the editor uses the whole width, with a taller sound.
+
+### Removed
+- The **Hear the start** and **Hear the end** buttons: Start and 3 s before the end put the playhead there, and every nudge plays 3 s at that end.
+
+### Fixed
+- The browser's nudges now leave out cut-out parts when they play, as the app does, and nudges play 3 s in both.
+- A cut-out is at least 0.3 s in both the app and the browser, and both say the same when a clip is saved, cut or brought back.
+- 3 s before the end, and what a screen reader hears as the clip's length, now leave out the cut-out parts.
+
 ## [0.20.0] - 2026-12-19
 
 ### Added

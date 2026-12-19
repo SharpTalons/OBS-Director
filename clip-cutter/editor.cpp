@@ -398,8 +398,8 @@ void TimelineView::mouseMoveEvent(QMouseEvent *e)
 {
 	const double x = e->position().x();
 	if (drag == Drag::None) {
-		const bool near = std::abs(x - xOf(edit.from)) <= 9 || std::abs(x - xOf(edit.to)) <= 9;
-		setCursor(near ? Qt::SizeHorCursor : Qt::ArrowCursor);
+		const bool onHandle = std::abs(x - xOf(edit.from)) <= 9 || std::abs(x - xOf(edit.to)) <= 9;
+		setCursor(onHandle ? Qt::SizeHorCursor : Qt::ArrowCursor);
 		return;
 	}
 	qint64 ms = std::clamp(msAt(x), limitA, limitB);

@@ -227,11 +227,13 @@ QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, QString *m
 			return {};
 		}
 		double a = s.value("from").toInteger() / 1000.0, b = s.value("to").toInteger() / 1000.0;
-		/* the extra time goes only on the video's two ends, not where two files join */
+		/* the extra time goes only on the video's two ends, not where two files join; a missing
+		 * part of a phone's video ("piece") has none, so it fits exactly */
+		const double margin = j.contains("margin") ? j.value("margin").toDouble() : settings.marginSec;
 		if (i == 0)
-			a = std::max(0.0, a - settings.marginSec);
+			a = std::max(0.0, a - margin);
 		if (i == sources.size() - 1)
-			b += settings.marginSec;
+			b += margin;
 		QList<QPair<double, double>> skips;
 		for (const QJsonValue &v : s.value("skips").toArray())
 			skips.append({v.toArray().at(0).toInteger() / 1000.0, v.toArray().at(1).toInteger() / 1000.0});
@@ -264,6 +266,8 @@ QString CutterEngine::outputFor(const QJsonObject &j) const
 			       .arg(date)
 			       .arg(j.value("by").toString().replace(bad, " ").simplified().left(30))
 			       .arg(title.isEmpty() ? "Clip" : title);
+	if (j.value("kind").toString() == "piece") /* only for the phone that asked: not in Videos */
+		return QDir(QDir(BoothFiles::root()).filePath("pieces")).filePath(j.value("id").toString() + ".mp4");
 	return QDir(QDir(settings.videosDir()).filePath(date)).filePath(name.trimmed() + ".mp4");
 }
 
@@ -340,6 +344,8 @@ void CutterEngine::begin(const QJsonObject &j)
 	current = j.value("id").toString();
 	cancelling = false;
 	attempt = j.value("attempt").toInt(0);
+	if (j.value("kind").toString() == "phone")
+		return makePhoneCopy();
 	QString missing;
 	parts = ranges(j, &missing);
 	if (!missing.isEmpty() || parts.isEmpty()) {
@@ -369,6 +375,7 @@ void CutterEngine::begin(const QJsonObject &j)
 		settings.exact = old.value("mode").toString() == "exact";
 	else
 		s["mode"] = settings.exact ? "exact" : "fast";
+	s["encoder"] = settings.exact ? encoder() : QString("copy");
 	writeStatus(current, s);
 	pieceIndex = 0;
 	didWork = true;
@@ -452,6 +459,14 @@ void CutterEngine::nextStep()
 		}
 		a << "-f" << "matroska" << tmp;
 		runFfmpeg(a, [this, tmp, name](bool ok, const QString &err) {
+			if (!ok && settings.exact && chosenEncoder != "libx264") {
+				/* the graphics card couldn't (busy, or its driver said no): the processor
+				 * carries on with this piece and the rest */
+				QFile::remove(tmp);
+				chosenEncoder = "libx264";
+				writeStatus(current, QJsonObject{{"encoder", chosenEncoder}});
+				return nextStep();
+			}
 			if (!ok || !QFile::rename(tmp, name))
 				return finishJob(false, err.isEmpty() ? tr("A piece could not be cut.") : err);
 			pieceIndex++;
@@ -536,11 +551,13 @@ void CutterEngine::finishJob(bool ok, const QString &error)
 	const QString id = current;
 	if (ok) {
 		QDir(workDir(id)).removeRecursively();
+		const double margin = job.contains("margin") ? job.value("margin").toDouble() : settings.marginSec;
 		writeStatus(id, QJsonObject{{"state", "done"},
 					    {"progress", 1.0},
 					    {"output", out},
 					    {"error", QJsonValue()},
-					    {"length", expected}});
+					    {"length", expected},
+					    {"margin", margin}});
 		QJsonObject j = job;
 		j["output"] = out;
 		current.clear();
@@ -639,4 +656,71 @@ void CutterEngine::setPausedAll(bool paused)
 		current.clear();
 	}
 	QTimer::singleShot(0, this, &CutterEngine::tick);
+}
+
+void CutterEngine::makePhoneCopy()
+{
+	/* a 720p copy of a finished video, for a phone: on the graphics card where it can */
+	const QString in = job.value("input").toString();
+	out = job.value("output").toString();
+	if (in.isEmpty() || !QFileInfo::exists(in) || out.isEmpty()) {
+		writeStatus(current, QJsonObject{{"state", "missing"}, {"error", tr("The video to copy is gone.")}});
+		current.clear();
+		return;
+	}
+	QDir().mkpath(QFileInfo(out).absolutePath());
+	didWork = true;
+	statusLine = tr("Making a phone copy of %1").arg(job.value("title").toString());
+	const QString enc = encoder();
+	writeStatus(current, QJsonObject{{"state", "cutting"}, {"progress", 0.1}, {"encoder", enc}});
+	const QString tmp = out + ".part.mp4";
+	QStringList a{"-hide_banner",
+		      "-nostdin",
+		      "-y",
+		      "-loglevel",
+		      "error",
+		      "-i",
+		      in,
+		      "-map",
+		      "0:v:0",
+		      "-map",
+		      "0:a:0?",
+		      "-vf",
+		      QString("scale=-2:'min(%1,ih)'").arg(job.value("height").toInt(720)),
+		      "-c:v",
+		      enc};
+	if (enc == "libx264")
+		a << "-preset" << "veryfast" << "-crf" << "23";
+	else if (enc == "h264_nvenc")
+		a << "-preset" << "p5" << "-rc" << "vbr" << "-cq" << "24" << "-b:v" << "0";
+	else if (enc == "h264_qsv")
+		a << "-global_quality" << "25";
+	else if (enc == "h264_amf")
+		a << "-rc" << "cqp" << "-qp_i" << "23" << "-qp_p" << "25";
+	a << "-pix_fmt" << "yuv420p" << "-c:a" << "aac" << "-b:a" << "128k" << "-movflags" << "+faststart" << tmp;
+	runFfmpeg(a, [this, tmp, enc](bool ok, const QString &err) {
+		if (!ok && enc != "libx264") {
+			QFile::remove(tmp);
+			chosenEncoder = "libx264";
+			return makePhoneCopy();
+		}
+		QFile::remove(out);
+		if (!ok || !QFile::rename(tmp, out)) {
+			QFile::remove(tmp);
+			writeStatus(current,
+				    QJsonObject{{"state", "failed"},
+						{"error", err.isEmpty() ? tr("The phone copy failed.") : err}});
+			current.clear();
+			QTimer::singleShot(0, this, &CutterEngine::tick);
+			return;
+		}
+		writeStatus(
+			current,
+			QJsonObject{{"state", "done"}, {"progress", 1.0}, {"output", out}, {"error", QJsonValue()}});
+		QJsonObject j = job;
+		j["output"] = out;
+		current.clear();
+		emit finished(j);
+		QTimer::singleShot(0, this, &CutterEngine::tick);
+	});
 }

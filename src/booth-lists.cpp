@@ -501,7 +501,7 @@ QJsonArray BoothLists::pending()
 }
 
 QString BoothLists::request(const QString &file, const BoothActor &who, const QString &clipId, const QString &when,
-			    const QJsonObject &personal, QJsonObject *out)
+			    const QJsonObject &personal, QJsonObject *out, const QString &kind)
 {
 	if (!goodFile(file) || !resolve || resolve(file).isEmpty())
 		return "unknown_recording";
@@ -528,6 +528,9 @@ QString BoothLists::request(const QString &file, const BoothActor &who, const QS
 	req["by"] = who.name;
 	req["byId"] = who.id;
 	req["at"] = now();
+	/* "piece": a missing part of a phone's video, cut with no extra time at the ends */
+	if (!kind.isEmpty())
+		req["kind"] = kind;
 	if (who.controller || !needApproval) {
 		QJsonObject job;
 		const QString err = createJob(req, &job);
@@ -636,6 +639,14 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job)
 	j["byId"] = req.value("byId");
 	j["sig"] = signature(clip);
 	j["sources"] = sources;
+	j["from"] = clip.value("from");
+	j["to"] = clip.value("to");
+	j["skips"] = clip.value("skips");
+	if (req.contains("kind")) {
+		j["kind"] = req.value("kind");
+		if (req.value("kind").toString() == "piece")
+			j["margin"] = 0;
+	}
 	if (clip.contains("align"))
 		j["align"] = clip.value("align");
 	if (!notes.isEmpty())
@@ -656,12 +667,13 @@ QJsonArray BoothLists::jobs()
 			continue;
 		const QJsonObject s = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(name));
 		QJsonObject o;
-		for (const char *k :
-		     {"id", "created", "when", "file", "date", "clipId", "n", "title", "by", "byId", "sig", "note"})
+		for (const char *k : {"id", "created", "when", "file", "date", "clipId", "n", "title", "by", "byId",
+				      "sig", "note", "from", "to", "skips", "kind", "of"})
 			if (j.contains(k))
 				o[k] = j.value(k);
 		o["state"] = s.value("state").toString("waiting");
-		for (const char *k : {"progress", "output", "error", "updated", "reason"})
+		for (const char *k :
+		     {"progress", "output", "error", "updated", "reason", "margin", "encoder", "length"})
 			if (s.contains(k))
 				o[k] = s.value(k);
 		all << o;

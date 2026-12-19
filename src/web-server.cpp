@@ -222,21 +222,17 @@ void DirectorServer::onHttpReadyRead(QTcpSocket *sock)
 		return serveAac(sock, path.mid(5), headers);
 	if (path.startsWith("/frame/"))
 		return serveFrame(sock, path.mid(7));
+	if (path.startsWith("/video/"))
+		return serveVideo(sock, path.mid(7), headers);
 	serveFile(sock, path, host);
 }
 
-void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers)
+static void streamFile(QTcpSocket *sock, const QString &path, const QByteArray &mime, const QString &sha,
+		       const QHash<QByteArray, QByteArray> &headers)
 {
-	/* A recording's sound as AAC, for whoever has its token (given only to paired devices). Sent
-	 * in pieces as the connection takes them, so a long recording isn't read into memory. A
+	/* Sent in pieces as the connection takes them, so a long file isn't read into memory. A
 	 * broken download carries on from where it stopped (Range: bytes=N-), and If-Range with the
-	 * file's ETag (its SHA-256) makes sure a copy made again isn't added to an old half. */
-	const QString name = QString::fromLatin1(token);
-	const QString path = catalog.aacPathForToken(name);
-	QString sha;
-	for (CatalogEntry *e : catalog.all())
-		if (e->aac.token == name)
-			sha = e->aac.sha256;
+	 * file's ETag makes sure a copy made again isn't added to an old half. */
 	auto *file = new QFile(path, sock);
 	if (path.isEmpty() || !file->open(QIODevice::ReadOnly))
 		return respond(sock, 404, "text/plain", "Not found\n");
@@ -267,7 +263,7 @@ void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const Q
 					      QByteArray::number(from) + "-" + QByteArray::number(size - 1) + "/" +
 					      QByteArray::number(size) + "\r\n"
 				    : QByteArray("HTTP/1.1 200 OK\r\n")) +
-			  "Content-Type: audio/mp4\r\nContent-Length: " + QByteArray::number(size - from) +
+			  "Content-Type: " + mime + "\r\nContent-Length: " + QByteArray::number(size - from) +
 			  "\r\nAccept-Ranges: bytes\r\n" + (sha.isEmpty() ? QByteArray() : "ETag: " + etag + "\r\n") +
 			  "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
 			  "Content-Disposition: attachment; filename=\"" +
@@ -283,8 +279,33 @@ void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const Q
 		if (file->atEnd() && sock->bytesToWrite() == 0)
 			sock->disconnectFromHost();
 	};
-	connect(sock, &QTcpSocket::bytesWritten, sock, pump);
+	QObject::connect(sock, &QTcpSocket::bytesWritten, sock, pump);
 	pump();
+}
+
+void DirectorServer::serveAac(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers)
+{
+	/* A recording's sound as AAC, for whoever has its token (given only to paired devices);
+	 * its ETag is the file's SHA-256 */
+	const QString name = QString::fromLatin1(token);
+	const QString path = catalog.aacPathForToken(name);
+	QString sha;
+	for (CatalogEntry *e : catalog.all())
+		if (e->aac.token == name)
+			sha = e->aac.sha256;
+	streamFile(sock, path, "audio/mp4", sha, headers);
+}
+
+void DirectorServer::serveVideo(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers)
+{
+	/* a finished clip video, for the controller's phone that asked with video.fetch; its ETag is
+	 * its size and time, so a video made again isn't joined to an old half */
+	const auto it = videoAsks.constFind(QString::fromLatin1(token));
+	if (it == videoAsks.constEnd() || !QFileInfo::exists(it->path))
+		return respond(sock, 404, "text/plain", "Not found\n");
+	const QFileInfo fi(it->path);
+	streamFile(sock, it->path, "video/mp4",
+		   QString("%1-%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch()), headers);
 }
 
 void DirectorServer::serveFrame(QTcpSocket *sock, const QByteArray &token)

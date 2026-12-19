@@ -93,6 +93,8 @@ public:
 	bool serviceLive(bool *streaming = nullptr) const;
 	/* the H.264 encoder to use: a graphics card's if it works here, else libx264 */
 	QString encoder();
+	/* the encoder the last video used, for the window ("on the graphics card") */
+	QString usedEncoder() const { return chosenEncoder; }
 	/* the recording at [path], or where it went (moved by hand, or remuxed by OBS to .mp4) */
 	QString locate(const QString &path) const;
 
@@ -108,6 +110,7 @@ private:
 	};
 	QList<Range> ranges(const QJsonObject &job, QString *missing) const;
 	void begin(const QJsonObject &job);
+	void makePhoneCopy();
 	void nextStep();
 	void runFfmpeg(const QStringList &args, std::function<void(bool ok, const QString &err)> done);
 	void finishJob(bool ok, const QString &error);

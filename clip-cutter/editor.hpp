@@ -123,10 +123,13 @@ public:
 	ClipEditor(CutterEngine *engine, const QString &file, const QString &recording, const QJsonObject &clip,
 		   QWidget *parent = nullptr);
 	~ClipEditor() override;
+	/* the way back along the top: "← Services › Sunday 20 December › Clip 2 · …" */
+	void setCrumbs(const QString &page, const QString &service);
+	/* leaves (asking first if there are changes) */
+	void reject() override;
 
 protected:
 	void keyPressEvent(QKeyEvent *e) override;
-	void reject() override;
 
 private:
 	void probe();
@@ -189,6 +192,7 @@ private:
 	QLineEdit *titleEdit = nullptr, *startEdit = nullptr, *lengthEdit = nullptr, *endEdit = nullptr;
 	QLabel *timeLabel = nullptr, *keptLabel = nullptr, *silenceLabel = nullptr, *note = nullptr;
 	QWidget *silenceRow = nullptr;
+	QPushButton *crumbA = nullptr, *crumbB = nullptr;
 	QPushButton *playButton = nullptr, *cutButton = nullptr, *backButton = nullptr, *undoButton = nullptr,
 		    *redoButton = nullptr, *resetButton = nullptr, *saveButton = nullptr, *makeButton = nullptr;
 };

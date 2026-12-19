@@ -65,6 +65,8 @@ Only one monitoring station at a time may start, stop, pause or resume a recordi
 - Apps hide the buttons for these when `canControl` is false, and show a lock.
 - **Clip list (0.17.0):** `welcome` and the `control` event also carry `"canSendClipList": true|false` and `"hasController": true|false`. Only the chosen controller may send `clips.write`; while no controller is chosen ("Let every device control"), nobody may. Others get `error:"not_controller"`, or `error:"no_controller"` when none is chosen. Plugins before 0.17.0 don't send `canSendClipList`, and an app then treats it as equal to `canControl`. The controller's app sends its list automatically, or only when someone taps Send to PC on an OBS recording's sheet, as its Settings say.
 
+- **Listeners and lists (0.23.0):** `welcome` and the `control` event also carry `"canSendLists": true|false`, and `welcome` carries `"users": true`. A device that isn't the controller (a *listener*) may send its clip list, or suggest a clip, only when the booth has allowed it on the PC app's Users page (the device's `lists` setting). While no controller is chosen nobody may, and the controller itself always says false here because it uses `list.sync`. Without the right, `list.suggest` answers `error:"not_allowed"`. Plugins before 0.23.0 don't send `canSendLists`; an app then treats every listener as allowed.
+
 ### Status (plugin → app, every 250 ms)
 
 ```json
@@ -157,6 +159,8 @@ A clip, as devices send it and as the plugin sends it back, in the recording fil
 | `list.set` | `file`, `id`, `state` | Controller only: `official` (accept, or bring back), `hidden` (put aside, or Keep only the other one), `dismissed`, `removed` |
 | `list.join` | `file`, `ids` | Controller only: one clip from the first's start to the last's end, keeping the first's number; the others get `joinedInto` and are hidden |
 
+| `list.submit` | `file`, `clips` | A listener's own clip list for one recording, from 0.23.0. It doesn't touch the official list: the PC app shows it under the listener's name on the Users page, and the booth adds what it wants. Up to 200 clips; sending again for the same recording replaces the last one, and the PC keeps the latest 30 lists per device. Result `{file, sent, clips}` (the count). Errors: `use_sync` (from the controller), `not_allowed`, `no_controller`, `unknown_recording`, `empty_list`, `write_failed` |
+
 Every change answers the list and also goes to everyone as the `list.changed` event, `{file, clips}`. From 0.19.0 the plugin also sends `list.changed` when Clip Cutter's editor saves a clip: it notices the list file change on disk within 2 seconds. Errors: `unknown_recording`, `not_controller`, `no_controller`, `unknown_clip`, `not_yours`, `bad_clip`, `bad_times`, `bad_state`, `too_many`, `write_failed`.
 
 **What the apps do with it.** A device that isn't the controller offers a clip only when someone taps **Suggest to the booth**, unless its Settings say Automatically. After that, the clip goes again by itself each time it changes, and on reconnecting. A clip made while the device was offline goes when it reconnects only when Automatically is on; a tap on Suggest while offline only says to connect first. The controller's own clips go by `list.sync`. Whenever the list changes (a suggestion accepted, two clips joined), the controller's app writes the official list beside the recording again with `clips.write`, without syncing.
@@ -167,7 +171,8 @@ Every change answers the list and also goes to everyone as the `list.changed` ev
 
 | Command | Args | Does |
 | --- | --- | --- |
-| `video.request` | `file`, `clipId`, `when` (`now` or `after`), `clip` (optional) | Asks for the video of a clip on the booth list, or, with `clip`, of the asker's own clip that isn't on it. `after` waits until OBS has stopped recording and streaming. Result `{state:"queued", job}`, or `{state:"waiting_approval", request}` when the controller must say yes first |
+| `video.request` | `file`, `clipId`, `when` (`now` or `after`), `clip` (optional), `piece` (optional) | Asks for the video of a clip on the booth list, or, with `clip`, of a clip that isn't on it. `after` waits until OBS has stopped recording and streaming. Result `{state:"queued", job}`, or `{state:"waiting_approval", request}` when the controller must say yes first. From 0.23.0 only the controller may ask (`no_controller`, `not_controller`). A normal video has a little extra time at each end (Clip Cutter's margin setting). With `piece:true` and a `clip`, it is a *piece*: a part missing from a video already on the phone, cut with no extra time and kept in `pieces\<id>.mp4`, not in Videos |
+| `video.fetch` | `job`, `quality` (`720` or `full`) | Controller only, from 0.23.0: brings a finished video to the phone. `full` answers `{state:"ready", token, port, size, name}` at once. `720` first has Clip Cutter make a 720p copy (a job of kind `phone`, id `<job>-720`) and answers `{state:"making", job}`; ask again once that job is done. The phone downloads with `GET /video/<token>` on the web port; a token lasts 6 hours. Errors: `no_controller`, `not_controller`, `unknown_job`, `not_ready`, `write_failed` |
 | `video.decide` | `rid`, `approve` | Controller only: approves or declines a request. `unknown_request` if it was already answered |
 | `video.settings` | `approval` (optional) | Controller only, to change it: whether others' requests wait for its approval (on by default). Result `{approval}`, also sent to everyone as `video.settings` |
 | `video.list` | | Result `{jobs, requests, approval}` |
@@ -243,6 +248,7 @@ Added in 0.6.0. The plugin serves a small web app from its own resources (`src/w
 | `/app.js`, `/app.css`, `/icon.svg` | Its script, styles and icon |
 | `/ws` | The WebSocket (below) |
 | `/frame/<token>` | A picture of a recording (`image/jpeg`), from `recording.frames`. `500` when FFmpeg couldn't make it |
+| `/video/<token>` | A finished video (`video/mp4`), from `video.fetch` (0.23.0). It can be resumed like `/aac/` |
 | `/aac/<token>` | A recording's AAC copy (`audio/mp4`, with `Content-Length`, sent in pieces). The token comes only to paired devices, in `aac.ready` and `recordings.list`, and is kept across OBS restarts. From 0.10.0 it can be resumed: `Range: bytes=N-` gets `206 Partial Content` with `Content-Range` (a start past the end gets `416`); every reply has `Accept-Ranges: bytes` and `ETag: "<sha256>"`, and with `If-Range: "<sha256>"` a copy that was made again since is sent whole (`200`), so it isn't added to an old half |
 
 - **Methods:** only GET; anything else gets 405.

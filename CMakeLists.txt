@@ -88,8 +88,9 @@ target_sources(
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 
-# Clip Cutter: a separate program that makes the booth's clip videos from OBS's recordings
-# (clip-cutter/main.cpp). It sits in obs-director/clip-cutter with its own Qt, ffmpeg.exe and
+# OBS Director's PC app (it was called Clip Cutter; the file is still clip-cutter.exe): a separate
+# program that makes the booth's clip videos from OBS's recordings and lets the booth manage who
+# may connect (clip-cutter/main.cpp). It sits in obs-director/clip-cutter with its own Qt, ffmpeg.exe and
 # ffprobe.exe, so it runs while OBS is closed and a slow cut never slows OBS.
 add_executable(clip-cutter WIN32)
 target_sources(
@@ -104,16 +105,28 @@ target_sources(
     clip-cutter/clip-model.hpp
     clip-cutter/editor.cpp
     clip-cutter/editor.hpp
+    clip-cutter/notify.cpp
+    clip-cutter/notify.hpp
+    clip-cutter/sys-stats.cpp
+    clip-cutter/sys-stats.hpp
+    clip-cutter/users-page.cpp
+    clip-cutter/users-page.hpp
+    clip-cutter/ui-kit.cpp
+    clip-cutter/ui-kit.hpp
+    clip-cutter/pc.qrc
     src/booth-lists.cpp
     src/booth-lists.hpp
 )
 target_include_directories(clip-cutter PRIVATE src clip-cutter)
 target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
 if(WIN32)
-  # the editor plays the clip's sound through Windows' wave player
-  target_link_libraries(clip-cutter PRIVATE winmm)
+  # the editor plays the clip's sound through Windows' wave player; the status strip reads the
+  # processes and the graphics card's counters
+  target_link_libraries(clip-cutter PRIVATE winmm pdh psapi dwmapi)
+  # the .exe's icon (Start menu, taskbar)
+  target_sources(clip-cutter PRIVATE clip-cutter/obs-director.rc)
 endif()
-set_target_properties(clip-cutter PROPERTIES AUTOMOC ON)
+set_target_properties(clip-cutter PROPERTIES AUTOMOC ON AUTORCC ON)
 install(TARGETS clip-cutter RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter")
 set(_qt_root "${QT6_INSTALL_PREFIX}")
 if(NOT _qt_root)

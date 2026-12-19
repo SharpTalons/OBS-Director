@@ -172,6 +172,8 @@ object ClipStudioing {
     private val state = MutableStateFlow<String?>(null)
     val open: StateFlow<String?> get() = state
     fun open(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}" }
+    /** the photo video, even when the clip has a video on the phone */
+    fun openPhotos(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}|photos" }
     fun close() { state.value = null }
 }
 
@@ -180,10 +182,16 @@ fun ClipStudioHost() {
     val id by ClipStudioing.open.collectAsState()
     val key = id ?: return
     val all by ClipStore.recordings.collectAsState()
-    val r = all.firstOrNull { it.file == key.substringBefore('|') }
-    val c = r?.clips?.firstOrNull { it.id == key.substringAfter('|') }
+    val bits = key.split('|')
+    val r = all.firstOrNull { it.file == bits[0] }
+    val c = r?.clips?.firstOrNull { it.id == bits.getOrNull(1) }
     if (r == null || c == null) { LaunchedEffect(key) { ClipStudioing.close() }; return }
-    androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
+    // a clip with its video on the phone opens on the video (the top track), unless the photo video was asked for
+    val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
+    val v = if (bits.getOrNull(2) == "photos") null else r.obsFiles().firstNotNullOfOrNull { f -> videos["$f|${c.id}"] }
+    if (v != null) androidx.compose.runtime.key(key, v.savedAt) {
+        VideoStudio(r, c, v, onPhotos = { ClipStudioing.openPhotos(r, c) }, onClose = { ClipStudioing.close() })
+    } else androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
 }
 
 /** One photo in Clip Studio and its share of the video's time (dragging its edges changes it). */
@@ -1021,7 +1029,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                 }
                 val mb = "%.1f MB".format(out.length() / 1_000_000.0)
                 progress = null; tool = null
-                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in Movies › OBS Director" else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
+                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in OBS Director › Clip Studio" else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
             }
         }
     }

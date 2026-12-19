@@ -1429,3 +1429,48 @@ html.glass .bubble.out .tick.seen { color: #8ff4ff; filter: drop-shadow(0 0 2px 
 .name-label { font-size: .75rem; color: var(--blue-ink); }
 .name-field input { border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 1.0625rem; padding: 0; min-height: 28px; }
 .filters:has(.menu-pop) { position: relative; z-index: 45; }
+
+/* ----- a session's own page (as the app's) ----- */
+dialog.session-page .editor-body { gap: 10px; padding-bottom: 32px; }
+.sp-head { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 4px; }
+.sp-head .grow { flex: 1; min-width: 0; }
+.sp-head h2 { margin: 0; font-size: 22px; line-height: 28px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-head .icon-btn { width: 48px; height: 48px; border-radius: 50%; background: transparent; border: 0; color: var(--text); display: grid; place-items: center; }
+.sp-day { color: var(--text-2); display: block; }
+.sp-label { font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--text-2); margin: 8px 6px 0; display: flex; align-items: center; gap: 10px; }
+.sp-count { background: var(--control); border-radius: 10px; padding: 1px 10px; letter-spacing: 0; }
+.sp-session { border: 1px solid var(--line-strong); background: var(--sunken); border-radius: 28px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.sp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.sp-stat { background: var(--surface-2); border-radius: 16px; padding: 10px 12px; display: flex; flex-direction: column; }
+.sp-stat b { white-space: nowrap; font: 600 20px/1.2 var(--mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+.sp-stat span { color: var(--text-2); font-size: 13px; }
+.sp-strip { position: relative; height: 36px; border-radius: 10px; background: var(--surface-2); overflow: hidden; }
+.sp-strip span { position: absolute; top: 7px; bottom: 7px; min-width: 6px; border-radius: 5px; background: var(--blue); opacity: .8; }
+.sp-send { display: flex; align-items: center; gap: 12px; min-height: 64px; border-radius: 32px; padding: 10px 20px; border: 0; width: 100%; text-align: left; font: inherit; }
+.sp-send span { display: flex; flex-direction: column; }
+.sp-send b { font-size: 17px; }
+.sp-send small { font-size: 13px; }
+.sp-send.go { background: var(--blue); color: var(--on-blue); justify-content: center; cursor: pointer; }
+.sp-send.go span { align-items: center; }
+.sp-send.done { background: var(--ok-tint); color: var(--ok-ink); border-radius: 24px; }
+.sp-send.done .btn.text { color: var(--ok-ink); }
+.sp-send.off { background: var(--control); color: var(--muted); }
+.sp-send-wrap { display: flex; flex-direction: column; gap: 8px; }
+.small.centre { text-align: center; }
+.sp-lock { display: flex; gap: 8px; align-items: center; }
+.sp-clip { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 24px; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+.sp-clip.lit { border: 2px solid var(--blue); }
+.sp-clip-head { display: flex; align-items: center; gap: 12px; }
+.sp-clip-head .grow { display: flex; flex-direction: column; min-width: 0; }
+.sp-clip-head b { font-size: 18px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-clip-head small { color: var(--text-2); font-size: 13px; }
+.sp-num { width: 44px; height: 44px; border-radius: 12px; background: var(--control); display: grid; place-items: center; font-weight: 700; flex: none; }
+.sp-len { font-family: var(--mono, ui-monospace, monospace); font-weight: 600; align-self: flex-start; }
+.sp-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.sp-tile { position: relative; min-height: 76px; border-radius: 16px; border: 0; background: var(--surface-2); color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font: 500 14px/1.2 inherit; padding: 8px 4px; cursor: pointer; overflow: hidden; }
+.sp-tile:disabled { cursor: default; opacity: 1; }
+.sp-tile.good { background: var(--ok-tint); color: var(--ok-ink); }
+.sp-tile.warn { background: var(--amber-tint); color: var(--amber-ink); }
+.sp-tile.blue { background: var(--blue-tint); color: var(--on-blue-tint); }
+.sp-tile.locked { background: var(--sunken); color: var(--muted); }
+.sp-bar { position: absolute; left: 14px; bottom: 4px; height: 3px; border-radius: 2px; background: var(--blue); }

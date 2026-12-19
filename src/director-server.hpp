@@ -66,6 +66,14 @@ public:
 		QString id;
 		QString name;
 		qint64 approvedAt = 0;
+		/* may send its clip list to the booth (a listener; the controller always may) */
+		bool lists = false;
+	};
+	/* a device the booth said no to: it isn't asked about again until the booth allows it */
+	struct DeniedDevice {
+		QString id;
+		QString name;
+		qint64 at = 0;
 	};
 	QList<TrustedDevice> trustedDevices() const { return trusted; }
 	void forgetDevice(const QString &id);
@@ -137,6 +145,28 @@ private:
 	void loadConfig();
 	void saveConfig();
 	QString controllerId;
+	QList<DeniedDevice> denied;
+	bool isDenied(const QString &id) const;
+	void deny(const QString &id, const QString &name);
+	/* a listener the booth lets send its clip list (the controller syncs the official list instead) */
+	bool maySendLists(const Client &c) const;
+	void setLists(const QString &id, bool on);
+	/* Users, for the OBS Director app on the PC: users.json in BoothFiles::root() says who is
+	 * allowed, waiting or denied and who is online; the app answers with files in actions/, and
+	 * gets word of new things to show (a phone asking to connect, a clip list) in inbox/. */
+	void writeUsers();
+	void readUserActions();
+	void inbox(const QJsonObject &note);
+	QString submitList(Client &c, const QJsonObject &args, QJsonObject *out);
+	/* Videos for a phone: video.fetch gives a token, GET /video/<token> sends the file (Range works);
+	 * a 720p copy is made first by the PC app when asked for */
+	struct VideoAsk {
+		QString path;
+		qint64 made = 0;
+	};
+	QHash<QString, VideoAsk> videoAsks;
+	QString fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out);
+	void serveVideo(QTcpSocket *sock, const QByteArray &token, const QHash<QByteArray, QByteArray> &headers);
 	bool mayControl(const Client &c) const;
 	bool maySendClipList(const Client &c) const;
 	void sendControl(); /* tells every device whether it may control the recording */

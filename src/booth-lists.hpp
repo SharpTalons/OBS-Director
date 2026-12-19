@@ -85,7 +85,7 @@ public:
 	void setApproval(bool on);
 	/* the real video of a clip of the list, or of [personal] (a clip not on the list) */
 	QString request(const QString &file, const BoothActor &who, const QString &clipId, const QString &when,
-			const QJsonObject &personal, QJsonObject *out);
+			const QJsonObject &personal, QJsonObject *out, const QString &kind = QString());
 	QString decide(const QString &rid, const BoothActor &who, bool approve, QJsonObject *out);
 	QJsonArray pending();
 	/* every job with Clip Cutter's word on it, newest first */

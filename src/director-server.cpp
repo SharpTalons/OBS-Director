@@ -30,6 +30,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <cstring>
 
 #include <QDateTime>
+#include <QFile>
+#include <QSet>
 #include <QLockFile>
 #include <QProcess>
 #include <QDir>
@@ -124,6 +126,7 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 	booth.load();
 	connect(&boothTimer, &QTimer::timeout, this, &DirectorServer::pollBooth);
 	boothTimer.start(2000);
+	connect(this, &DirectorServer::devicesChanged, this, &DirectorServer::writeUsers);
 	/* Clip Cutter picks up an unfinished waiting list as soon as OBS opens */
 	QTimer::singleShot(8000, this, &DirectorServer::startCutter);
 
@@ -257,11 +260,24 @@ void DirectorServer::loadConfig()
 		t.id = QString::fromUtf8(obs_data_get_string(d, "id"));
 		t.name = QString::fromUtf8(obs_data_get_string(d, "name"));
 		t.approvedAt = obs_data_get_int(d, "approvedAt");
+		t.lists = obs_data_get_bool(d, "lists");
 		if (!t.id.isEmpty())
 			trusted << t;
 		obs_data_release(d);
 	}
 	obs_data_array_release(arr);
+	obs_data_array_t *den = obs_data_get_array(data, "denied");
+	for (size_t i = 0, n = den ? obs_data_array_count(den) : 0; i < n; i++) {
+		obs_data_t *d = obs_data_array_item(den, i);
+		DeniedDevice x;
+		x.id = QString::fromUtf8(obs_data_get_string(d, "id"));
+		x.name = QString::fromUtf8(obs_data_get_string(d, "name"));
+		x.at = obs_data_get_int(d, "at");
+		if (!x.id.isEmpty())
+			denied << x;
+		obs_data_release(d);
+	}
+	obs_data_array_release(den);
 	obs_data_release(data);
 }
 
@@ -284,11 +300,23 @@ void DirectorServer::saveConfig()
 		obs_data_set_string(d, "id", t.id.toUtf8().constData());
 		obs_data_set_string(d, "name", t.name.toUtf8().constData());
 		obs_data_set_int(d, "approvedAt", t.approvedAt);
+		obs_data_set_bool(d, "lists", t.lists);
 		obs_data_array_push_back(arr, d);
 		obs_data_release(d);
 	}
 	obs_data_set_array(data, "devices", arr);
 	obs_data_array_release(arr);
+	obs_data_array_t *den = obs_data_array_create();
+	for (const DeniedDevice &x : denied) {
+		obs_data_t *d = obs_data_create();
+		obs_data_set_string(d, "id", x.id.toUtf8().constData());
+		obs_data_set_string(d, "name", x.name.toUtf8().constData());
+		obs_data_set_int(d, "at", x.at);
+		obs_data_array_push_back(den, d);
+		obs_data_release(d);
+	}
+	obs_data_set_array(data, "denied", den);
+	obs_data_array_release(den);
 	obs_data_save_json_safe(data, path, "tmp", "bak");
 	obs_data_release(data);
 	bfree(path);
@@ -316,6 +344,7 @@ void DirectorServer::sendControl()
 		m["event"] = "control";
 		m["data"] = QJsonObject{{"canControl", mayControl(*it)},
 					{"canSendClipList", maySendClipList(*it)},
+					{"canSendLists", maySendLists(*it)},
 					{"hasController", !controllerId.isEmpty()}};
 		send(it->sock, m);
 	}
@@ -528,6 +557,7 @@ void DirectorServer::refuse(Client &c, const char *code, const QString &message,
 		box->close();
 	}
 	c.sock->disconnectFromHost();
+	QTimer::singleShot(0, this, &DirectorServer::writeUsers);
 }
 
 void DirectorServer::askApproval(Client &c)
@@ -558,9 +588,9 @@ void DirectorServer::askApproval(Client &c)
 		   "this dock. Once allowed, it connects by itself next time; you can remove it under Tools, "
 		   "OBS Director."));
 	QPushButton *allow = box->addButton(tr("Allow"), QMessageBox::AcceptRole);
-	QPushButton *deny = box->addButton(tr("Deny"), QMessageBox::RejectRole);
-	box->setDefaultButton(deny);
-	box->setEscapeButton(deny);
+	QPushButton *no = box->addButton(tr("Deny"), QMessageBox::RejectRole);
+	box->setDefaultButton(no);
+	box->setEscapeButton(no);
 	box->setAttribute(Qt::WA_DeleteOnClose);
 	box->setWindowModality(Qt::NonModal);
 	c.prompt = box;
@@ -576,6 +606,7 @@ void DirectorServer::askApproval(Client &c)
 			admit(*it);
 		} else {
 			dock->addFeed(tr("%1 was not allowed to connect").arg(it->device));
+			deny(it->deviceId, it->device);
 			refuse(*it, "denied",
 			       tr("OBS on this PC said no. Ask the person at the PC to allow this phone."),
 			       kDeniedWaitMs);
@@ -593,6 +624,8 @@ void DirectorServer::askApproval(Client &c)
 	box->raise();
 	box->activateWindow();
 	QApplication::alert(main);
+	inbox(QJsonObject{{"kind", "connect"}, {"id", c.deviceId}, {"name", c.device}, {"ws", c.ws}});
+	writeUsers();
 	obs_log(LOG_INFO, "a phone at %s asks to connect", c.ip.toUtf8().constData());
 }
 
@@ -618,12 +651,15 @@ void DirectorServer::admit(Client &c)
 	w["videoPort"] = kVideoPort;
 	w["canControl"] = mayControl(c);
 	w["canSendClipList"] = maySendClipList(c);
+	w["canSendLists"] = maySendLists(c);
 	w["hasController"] = !controllerId.isEmpty();
+	w["users"] = true; /* listeners send their clip list with list.submit; videos come with video.fetch */
 	w["videoApproval"] = booth.approval();
 	w["cutter"] = true; /* this plugin keeps the booth list and passes video requests to Clip Cutter */
 	send(c.sock, w);
 	send(c.sock, buildStatus());
 	updatePresence();
+	writeUsers();
 	dock->addFeed(tr("%1 connected").arg(c.device));
 }
 
@@ -695,6 +731,7 @@ void DirectorServer::onDisconnected(QTcpSocket *sock)
 	updatePresence();
 	if (authed)
 		dock->addFeed(tr("%1 disconnected").arg(device));
+	writeUsers();
 }
 
 void DirectorServer::onReadyRead(QTcpSocket *sock)
@@ -782,6 +819,10 @@ void DirectorServer::handleMessage(Client &c, const QJsonObject &msg)
 				      tr("Update the OBS Director app on this phone to connect to this PC."), 0);
 		if (isTrusted(c.deviceId))
 			admit(c);
+		else if (isDenied(c.deviceId))
+			refuse(c, "denied",
+			       tr("The booth said no to this phone. Ask the person at the PC to allow it in OBS Director's Users."),
+			       kDeniedWaitMs);
 		else
 			askApproval(c);
 		return;
@@ -1699,8 +1740,13 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 	} else if (cmd == "list.sync") {
 		err = booth.sync(file, who, args.value("clips").toArray(), &out);
 		listChanged = true;
+	} else if (cmd == "list.submit") {
+		err = submitList(c, args, &out);
 	} else if (cmd == "list.suggest") {
-		err = booth.suggest(file, who, args.value("clip").toObject(), &out);
+		if (!who.controller && !maySendLists(c))
+			err = "not_allowed";
+		else
+			err = booth.suggest(file, who, args.value("clip").toObject(), &out);
 		listChanged = true;
 		if (err.isEmpty() && !who.controller)
 			dock->addFeed(tr("%1 suggested a clip for the booth list").arg(c.device));
@@ -1713,9 +1759,16 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 			ids << v.toString();
 		err = booth.join(file, who, ids, &out);
 		listChanged = true;
+	} else if (cmd == "video.fetch") {
+		err = fetchVideo(c, args, &out);
 	} else if (cmd == "video.request") {
-		err = booth.request(file, who, args.value("clipId").toString(), args.value("when").toString(),
-				    args.value("clip").toObject(), &out);
+		/* only the controller asks the PC for video (listeners listen and send clip lists) */
+		if (!who.controller)
+			err = controllerId.isEmpty() ? "no_controller" : "not_controller";
+		else
+			err = booth.request(file, who, args.value("clipId").toString(), args.value("when").toString(),
+					    args.value("clip").toObject(), &out,
+					    args.value("piece").toBool() ? "piece" : "");
 		requestsChanged = true;
 		if (err.isEmpty() && out.value("state") == "waiting_approval")
 			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device));
@@ -1785,6 +1838,7 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 
 void DirectorServer::pollBooth()
 {
+	readUserActions();
 	/* tells Clip Cutter whether the service is still on (it waits for "after the service",
 	 * and pauses while streaming); it counts this as gone once it is 15 s old */
 	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active());
@@ -1820,4 +1874,295 @@ void DirectorServer::startCutter()
 	lock.unlock();
 	if (QProcess::startDetached(exe, {"--background"}))
 		obs_log(LOG_INFO, "started Clip Cutter for its waiting list");
+}
+
+/* ---------------- users: rights, listener lists, the PC app ---------------- */
+
+bool DirectorServer::isDenied(const QString &id) const
+{
+	for (const DeniedDevice &x : denied)
+		if (x.id == id)
+			return true;
+	return false;
+}
+
+void DirectorServer::deny(const QString &id, const QString &name)
+{
+	if (id.isEmpty() || isDenied(id))
+		return;
+	denied << DeniedDevice{id, name, QDateTime::currentMSecsSinceEpoch()};
+	while (denied.size() > kMaxTrusted)
+		denied.removeFirst();
+	saveConfig();
+	writeUsers();
+}
+
+bool DirectorServer::maySendLists(const Client &c) const
+{
+	if (controllerId.isEmpty() || c.deviceId == controllerId)
+		return false; /* nobody sends lists until a controller is chosen; the controller syncs */
+	for (const TrustedDevice &t : trusted)
+		if (t.id == c.deviceId)
+			return t.lists;
+	return false;
+}
+
+void DirectorServer::setLists(const QString &id, bool on)
+{
+	for (TrustedDevice &t : trusted)
+		if (t.id == id && t.lists != on) {
+			t.lists = on;
+			saveConfig();
+			sendControl();
+			emit devicesChanged();
+		}
+}
+
+static QString userFile(const QString &id)
+{
+	static const QRegularExpression bad(QStringLiteral("[^A-Za-z0-9-]"));
+	QString safe = id;
+	safe.replace(bad, "_");
+	return QDir(QDir(BoothFiles::root()).filePath("users")).filePath(safe.left(64) + ".json");
+}
+
+void DirectorServer::writeUsers()
+{
+	QSet<QString> online;
+	QHash<QString, QPair<qint64, bool>> since; /* online device -> (connected at, in a browser) */
+	QJsonArray waiting;
+	for (auto it = clients.constBegin(); it != clients.constEnd(); ++it) {
+		if (it->authed) {
+			online.insert(it->deviceId);
+			if (!since.contains(it->deviceId) || since[it->deviceId].first > it->connectedAt)
+				since[it->deviceId] = {it->connectedAt, it->ws};
+		} else if (it->pending)
+			waiting.append(QJsonObject{{"id", it->deviceId},
+						   {"name", it->device},
+						   {"browser", it->ws},
+						   {"at", it->connectedAt}});
+	}
+	QJsonArray devices;
+	for (const TrustedDevice &t : trusted) {
+		const QJsonObject u = BoothFiles::readJson(userFile(t.id));
+		QJsonObject d{{"id", t.id},
+			      {"name", t.name},
+			      {"approvedAt", t.approvedAt},
+			      {"controller", t.id == controllerId},
+			      {"lists", t.lists},
+			      {"online", online.contains(t.id)},
+			      {"listCount", u.value("lists").toArray().size()}};
+		if (since.contains(t.id)) {
+			d["since"] = since[t.id].first;
+			d["browser"] = since[t.id].second;
+		}
+		devices.append(d);
+	}
+	QJsonArray den;
+	for (const DeniedDevice &x : denied)
+		den.append(QJsonObject{{"id", x.id}, {"name", x.name}, {"at", x.at}});
+	BoothFiles::writeJson(QDir(BoothFiles::root()).filePath("users.json"),
+			      QJsonObject{{"controller", controllerId},
+					  {"devices", devices},
+					  {"waiting", waiting},
+					  {"denied", den},
+					  {"pc", pcName()},
+					  {"at", QDateTime::currentMSecsSinceEpoch()}});
+}
+
+void DirectorServer::inbox(const QJsonObject &note)
+{
+	QJsonObject n = note;
+	n["at"] = QDateTime::currentMSecsSinceEpoch();
+	const QString dir = QDir(BoothFiles::root()).filePath("inbox");
+	QDir().mkpath(dir);
+	BoothFiles::writeJson(QDir(dir).filePath(QUuid::createUuid().toString(QUuid::Id128) + ".json"), n);
+}
+
+void DirectorServer::readUserActions()
+{
+	/* the PC app's answers: allow, deny, lists on/off, make controller, remove */
+	QDir dir(QDir(BoothFiles::root()).filePath("actions"));
+	if (!dir.exists())
+		return;
+	for (const QString &name : dir.entryList({"*.json"}, QDir::Files, QDir::Time | QDir::Reversed)) {
+		const QJsonObject a = BoothFiles::readJson(dir.filePath(name));
+		QFile::remove(dir.filePath(name));
+		const QString act = a.value("action").toString(), id = a.value("id").toString();
+		if (id.isEmpty())
+			continue;
+		if (act == "allow" || act == "deny") {
+			bool handled = false;
+			for (auto it = clients.begin(); it != clients.end(); ++it) {
+				if (!it->pending || it->deviceId != id)
+					continue;
+				handled = true;
+				if (it->prompt) {
+					QMessageBox *box = it->prompt;
+					it->prompt = nullptr;
+					box->close();
+				}
+				if (act == "allow") {
+					trust(*it);
+					admit(*it);
+				} else {
+					dock->addFeed(tr("%1 was not allowed to connect").arg(it->device));
+					deny(it->deviceId, it->device);
+					refuse(*it, "denied",
+					       tr("The booth said no. Ask the person at the PC to allow this phone."),
+					       kDeniedWaitMs);
+				}
+				break;
+			}
+			if (handled)
+				continue;
+			if (act == "allow") {
+				/* "Allow instead" on a denied device: it may ask again, and is let in at once */
+				for (int i = denied.size() - 1; i >= 0; i--)
+					if (denied[i].id == id) {
+						TrustedDevice t;
+						t.id = id;
+						t.name = denied[i].name;
+						t.approvedAt = QDateTime::currentMSecsSinceEpoch();
+						trusted << t;
+						denied.removeAt(i);
+					}
+				saveConfig();
+				emit devicesChanged();
+			} else {
+				QString nm;
+				for (const TrustedDevice &t : trusted)
+					if (t.id == id)
+						nm = t.name;
+				forgetDevice(id);
+				deny(id, nm);
+			}
+		} else if (act == "lists") {
+			setLists(id, a.value("on").toBool());
+		} else if (act == "controller") {
+			setController(a.value("on").toBool(true) ? id : QString());
+		} else if (act == "remove") {
+			forgetDevice(id);
+			for (int i = denied.size() - 1; i >= 0; i--)
+				if (denied[i].id == id)
+					denied.removeAt(i);
+			saveConfig();
+			writeUsers();
+		}
+	}
+}
+
+QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObject *out)
+{
+	/* a listener's own clips for one recording, kept under its name for the booth to look at;
+	 * nothing goes on the official list until the booth adds it */
+	if (maySendClipList(c))
+		return "use_sync";
+	if (!maySendLists(c))
+		return controllerId.isEmpty() ? "no_controller" : "not_allowed";
+	const QString file = args.value("file").toString();
+	if (file.isEmpty() || file.size() > 200 || file.contains('/') || file.contains('\\'))
+		return "unknown_recording";
+	QJsonArray clips;
+	for (const QJsonValue &v : args.value("clips").toArray()) {
+		const QJsonObject o = v.toObject();
+		const qint64 from = o.value("from").toInteger(), to = o.value("to").toInteger();
+		if (to <= from || from < 0 || clips.size() >= 200)
+			continue;
+		QJsonObject k{{"id", o.value("id").toString().left(64)},
+			      {"from", from},
+			      {"to", to},
+			      {"title", o.value("title").toString().left(200)},
+			      {"tags", o.value("tags")},
+			      {"skips", o.value("skips")}};
+		clips.append(k);
+	}
+	if (clips.isEmpty())
+		return "empty_list";
+	const QString path = userFile(c.deviceId);
+	QDir().mkpath(QFileInfo(path).absolutePath());
+	QJsonObject u = BoothFiles::readJson(path);
+	QJsonArray lists = u.value("lists").toArray(), kept;
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (const QJsonValue &v : lists)
+		if (v.toObject().value("file").toString() != file)
+			kept.append(v);
+	kept.prepend(QJsonObject{{"file", file}, {"clips", clips}, {"sent", now}, {"added", false}});
+	while (kept.size() > 30)
+		kept.removeLast();
+	u["id"] = c.deviceId;
+	u["name"] = c.device;
+	u["lists"] = kept;
+	if (!BoothFiles::writeJson(path, u))
+		return "write_failed";
+	*out = QJsonObject{{"file", file}, {"sent", now}, {"clips", int(clips.size())}};
+	dock->addFeed(tr("%1 sent a clip list (%2 clips)").arg(c.device).arg(clips.size()));
+	inbox(QJsonObject{{"kind", "list"},
+			  {"id", c.deviceId},
+			  {"name", c.device},
+			  {"file", file},
+			  {"clips", int(clips.size())}});
+	writeUsers();
+	return {};
+}
+
+QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out)
+{
+	/* a finished video for the controller's phone: full size as made, or a 720p copy the PC app
+	 * makes first (the phone asks again once that job is done) */
+	if (!maySendClipList(c))
+		return controllerId.isEmpty() ? "no_controller" : "not_controller";
+	const QString jobId = args.value("job").toString();
+	const bool small = args.value("quality").toString() == "720";
+	QJsonObject job;
+	for (const QJsonValue &v : booth.jobs())
+		if (v.toObject().value("id").toString() == jobId)
+			job = v.toObject();
+	if (job.isEmpty())
+		return "unknown_job";
+	const QString made = job.value("output").toString();
+	if (job.value("state").toString() != "done" || made.isEmpty() || !QFileInfo::exists(made))
+		return "not_ready";
+	QString path = made;
+	if (small) {
+		const QString copyId = jobId + "-720";
+		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
+		if (!QFileInfo::exists(copy)) {
+			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
+			if (!QFileInfo::exists(jobPath)) {
+				QDir().mkpath(QFileInfo(copy).absolutePath());
+				QJsonObject j{{"id", copyId},
+					      {"kind", "phone"},
+					      {"of", jobId},
+					      {"input", made},
+					      {"output", copy},
+					      {"height", 720},
+					      {"when", "now"},
+					      {"file", job.value("file")},
+					      {"clipId", job.value("clipId")},
+					      {"n", job.value("n")},
+					      {"title", job.value("title")},
+					      {"by", c.device},
+					      {"byId", c.deviceId},
+					      {"created", QDateTime::currentMSecsSinceEpoch()}};
+				if (!BoothFiles::writeJson(jobPath, j))
+					return "write_failed";
+				startCutter();
+			}
+			*out = QJsonObject{{"state", "making"}, {"job", copyId}};
+			return {};
+		}
+		path = copy;
+	}
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	for (auto it = videoAsks.begin(); it != videoAsks.end();)
+		it = (now - it->made > 6 * 3600 * 1000) ? videoAsks.erase(it) : std::next(it);
+	const QString token = QUuid::createUuid().toString(QUuid::Id128);
+	videoAsks.insert(token, VideoAsk{path, now});
+	*out = QJsonObject{{"state", "ready"},
+			   {"token", token},
+			   {"port", int(kWebPort)},
+			   {"size", QFileInfo(path).size()},
+			   {"name", QFileInfo(made).fileName()}};
+	return {};
 }

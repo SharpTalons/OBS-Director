@@ -98,6 +98,34 @@ object Director {
     /** This device is the PC's chosen controller, so its clip list is the one saved beside the recording. */
     private val canSendClipListState = MutableStateFlow(false)
     val canSendClipList: StateFlow<Boolean> get() = canSendClipListState
+    private val canSendListsState = MutableStateFlow(false)
+    /** a listener the booth lets send its own clip list (it shows on the PC under its name) */
+    val canSendLists: StateFlow<Boolean> get() = canSendListsState
+    private val hasControllerState = MutableStateFlow(false)
+    /** the PC has chosen a controller (nobody sends lists until it has) */
+    val hasController: StateFlow<Boolean> get() = hasControllerState
+    private val usersState = MutableStateFlow(false)
+    /** the plugin knows users and rights (0.23 on): listeners' lists, video to the phone */
+    val users: StateFlow<Boolean> get() = usersState
+
+    /** When each recording's clip list last went to the PC, and with how many clips. */
+    @kotlinx.serialization.Serializable
+    data class SentList(val at: Long, val clips: Int, val ids: List<String> = emptyList())
+    private val sentState = MutableStateFlow<Map<String, SentList>>(emptyMap())
+    val sentLists: StateFlow<Map<String, SentList>> get() = sentState
+
+    private fun loadSent() {
+        sentState.value = runCatching {
+            kotlinx.serialization.json.Json.decodeFromString<Map<String, SentList>>(File(app.filesDir, "sent-lists.json").readText())
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun markSent(file: String, ids: List<String>) {
+        val m = (sentState.value + (file to SentList(System.currentTimeMillis(), ids.size, ids))).entries
+            .sortedByDescending { it.value.at }.take(200).associate { it.key to it.value }
+        sentState.value = m
+        runCatching { File(app.filesDir, "sent-lists.json").writeText(kotlinx.serialization.json.Json.encodeToString(m)) }
+    }
 
     private val listenState = MutableStateFlow(true)
     val listening: StateFlow<Boolean> get() = listenState
@@ -181,6 +209,7 @@ object Director {
 
     fun init(context: Context) {
         app = context.applicationContext
+        loadSent()
         router = dev.sharptalons.obsdirector.audio.OutputRouter(app).also { it.start() }
         AppLog.stateLine = {
             "link ${linkState.value}, listening ${listenState.value}, clip running ${runningClip.value != null}, " +
@@ -309,6 +338,7 @@ object Director {
                     val res = writeClipList(conn, file, clips, recs)
                     val err = res["error"]?.jsonPrimitive?.content
                     if (err == "not_connected" || err == "timeout") sentClipLists.remove(file) // try again on the next change or reconnect
+                    else if (err == null) markSent(file, clips.map { it.id })
                 }
             }
     }
@@ -375,13 +405,41 @@ object Director {
             if (clips.isNullOrEmpty()) { toast("This recording has no clips to send."); return@launch }
             val res = writeClipList(conn, file, clips, recs)
             when (res["error"]?.jsonPrimitive?.content) {
-                null -> { sentClipLists[file] = clips.hashCode(); toast("Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}.") }
+                null -> {
+                    sentClipLists[file] = clips.hashCode(); markSent(file, clips.map { it.id })
+                    toast("Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}.")
+                }
                 "not_controller", "no_controller" -> toast(NOT_CONTROLLER_CLIP_LIST)
                 "unknown_recording" -> toast("The PC doesn't know this recording, so it can't save the clip list beside it.")
                 else -> toast("Couldn't send the clip list. Try again.")
             }
         }
     }
+
+    /**
+     * A listener's own clip list for [file], to the booth: it shows on the PC under this phone's
+     * name, and nothing goes on the booth list until the booth adds it.
+     */
+    fun submitList(file: String) {
+        scope.launch {
+            if (linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
+            val recs = ClipStore.recordings.value
+            val clips = recs.flatMap { r -> r.forObsFile(file).clips }
+            if (clips.isEmpty()) { toast("This recording has no clips to send."); return@launch }
+            val res = rpc("list.submit", mapOf("file" to JsonPrimitive(file),
+                "clips" to kotlinx.serialization.json.JsonArray(clips.map { Booth.clipJson(it) }))) ?: run { toast("Connect to the PC first."); return@launch }
+            when (if (res.ok()) null else res["error"]?.jsonPrimitive?.content ?: "failed") {
+                null -> { markSent(file, clips.map { it.id }); toast("On the booth, under your name.") }
+                "not_allowed" -> toast("The booth hasn't let this phone send clip lists.")
+                "no_controller" -> toast("Nobody can send clip lists until the booth chooses a controller.")
+                "use_sync" -> sendClipListNow(file)
+                else -> toast("Couldn't send the clip list. Try again.")
+            }
+        }
+    }
+
+    /** The PC's address, for downloads from its web port. */
+    fun pcAddress(): String = pcState.value?.ip ?: Prefs.settings.value.lastIp
 
     const val NOT_CONTROLLER_CLIP_LIST = "Only the device that controls OBS can send the clip list."
 
@@ -447,6 +505,9 @@ object Director {
         canControlState.value = info["canControl"]?.jsonPrimitive?.content != "false"
         // plugins before 0.17 don't say, and take the clip list from any device that may control
         canSendClipListState.value = info["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: canControlState.value
+        canSendListsState.value = info["canSendLists"]?.jsonPrimitive?.content == "true"
+        hasControllerState.value = info["hasController"]?.jsonPrimitive?.content?.let { it == "true" } ?: canSendClipListState.value
+        usersState.value = info["users"]?.jsonPrimitive?.content == "true"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
@@ -544,6 +605,8 @@ object Director {
                 // the new controller sends its whole list again; one that lost control stops sending
                 if (list && !canSendClipListState.value) { sentClipLists.clear(); writtenOfficial.clear() }
                 canSendClipListState.value = list
+                d["canSendLists"]?.jsonPrimitive?.content?.let { canSendListsState.value = it == "true" }
+                d["hasController"]?.jsonPrimitive?.content?.let { hasControllerState.value = it == "true" }
                 AppLog.i("control", if (can) "This phone may start and stop the recording." else "Another device now controls the recording.")
                 toast(when {
                     list -> "This phone now controls OBS and sends the clip list."

@@ -1,5 +1,5 @@
 /*
-Clip Cutter (OBS Director)
+OBS Director (PC app)
 Copyright (C) 2026 SharpTalons
 
 This program is free software; you can redistribute it and/or modify
@@ -9,7 +9,8 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 /*
- * Clip Cutter: makes the real videos of the booth's clips from OBS's recordings, on the booth PC,
+ * OBS Director on the PC (called Clip Cutter before 0.23; the file is still clip-cutter.exe, which
+ * the plugin starts): makes the real videos of the booth's clips from OBS's recordings, on the booth PC,
  * apart from OBS so a slow cut never slows the stream. The OBS Director plugin starts it (with
  * --background, into the tray) when OBS loads; it also starts with Windows so videos left over
  * get finished. One copy runs at a time: starting it again shows the first copy's window.
@@ -18,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "booth-lists.hpp"
 #include "cutter-engine.hpp"
 #include "main-window.hpp"
+#include "ui-kit.hpp"
 
 #include <QApplication>
 #include <QDir>
@@ -28,7 +30,8 @@ the Free Software Foundation; either version 2 of the License, or
 int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
-	QApplication::setApplicationName("Clip Cutter");
+	QApplication::setApplicationName("Clip Cutter"); /* kept: its saved settings live under this name */
+	Kit::install(app);                               /* the mock-ups' look: colours, Roboto Flex, icons */
 	QApplication::setOrganizationName("OBS Director");
 	QApplication::setQuitOnLastWindowClosed(false);
 	const bool background = app.arguments().contains("--background");

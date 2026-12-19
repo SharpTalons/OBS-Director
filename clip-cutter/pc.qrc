@@ -1,0 +1,8 @@
+<RCC>
+  <qresource prefix="/fonts">
+    <file alias="roboto-flex-regular.ttf">../src/web/fonts/roboto-flex-regular.ttf</file>
+    <file alias="roboto-flex-medium.ttf">../src/web/fonts/roboto-flex-medium.ttf</file>
+    <file alias="roboto-flex-semibold.ttf">../src/web/fonts/roboto-flex-semibold.ttf</file>
+    <file alias="roboto-flex-bold.ttf">../src/web/fonts/roboto-flex-bold.ttf</file>
+  </qresource>
+</RCC>

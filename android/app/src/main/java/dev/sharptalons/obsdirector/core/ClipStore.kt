@@ -179,8 +179,11 @@ object ClipStore {
         if (days <= 0) return
         val cutoff = System.currentTimeMillis() - days * 86_400_000L
         val list = state.value
-        var changed = false
-        val out = list.map { r ->
+        // a session with no clips and no OBS recording is only its sound: on the auto-delete day it goes whole
+        val quiet = list.filter { !it.live && it.session && it.clips.isEmpty() && it.obs.isEmpty() && it.startedAt < cutoff }
+        quiet.forEach { AppLog.i("store", "Deleting ${it.file}: no clips, no OBS recording, older than $days days."); deleteAudio(it) }
+        var changed = quiet.isNotEmpty()
+        val out = list.filterNot { q -> quiet.any { it.file == q.file } }.map { r ->
             if (!r.live && r.startedAt < cutoff && r.audioSegments().isNotEmpty() && r.clips.all { ClipKeeper.fileOf(it) != null }) {
                 AppLog.i("store", "Clearing the session audio of ${r.file} (older than $days days); its ${r.clips.size} clips keep their own sound.")
                 deleteAudio(r)

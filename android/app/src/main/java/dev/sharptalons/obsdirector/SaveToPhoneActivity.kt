@@ -25,7 +25,7 @@ class SaveToPhoneActivity : Activity() {
             val ok = ShareOut.saveToPhone(app, uri, name, mime)
             if (!ok) AppLog.w("share", "Couldn't save $name to the phone.")
             runOnUiThread {
-                Toast.makeText(app, if (ok) "Saved to ${ShareOut.placeFor(mime)}" else "Couldn't save it to the phone", Toast.LENGTH_LONG).show()
+                Toast.makeText(app, if (ok) "Saved to ${ShareOut.placeFor(mime, name)}" else "Couldn't save it to the phone", Toast.LENGTH_LONG).show()
             }
         }.start()
         finish()

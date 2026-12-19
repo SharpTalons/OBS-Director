@@ -672,6 +672,9 @@ function onMessage(m) {
 		state.canControl = m.canControl !== false;
 		/* plugins before 0.17 don't say, and take the clip list from any device that may control */
 		state.canSendClipList = m.canSendClipList === undefined ? state.canControl : m.canSendClipList === true;
+		/* 0.23: listeners may send their clip list to the booth only if allowed, and once there is a controller */
+		state.canSendLists = m.canSendLists === true;
+		state.hasController = m.hasController !== false;
 		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
 		boothWelcome(m);
 		wake.hold();
@@ -763,6 +766,8 @@ function onEvent(name, d) {
 		/* the new controller sends its whole list again; one that lost control stops sending */
 		if (list && !state.canSendClipList) { sentClipLists.clear(); booth.written.clear(); scheduleClipLists(); }
 		state.canSendClipList = list;
+		if ('canSendLists' in d) state.canSendLists = d.canSendLists === true;
+		if ('hasController' in d) state.hasController = d.hasController !== false;
 		applog.add('I', state.canControl ? 'This browser may start and stop the recording.' : 'Another device now controls the recording.');
 		toast(list ? 'This browser now controls OBS and sends the clip list.'
 			: state.canControl ? 'Every device can start and stop the recording. No clip list is sent until the PC chooses a controller.'
@@ -1932,6 +1937,7 @@ async function writeClipLists() {
 		if (sentClipLists.get(one.file) === one.sig) continue;
 		sentClipLists.set(one.file, one.sig);
 		const res = await writeClipList(one);
+		if (res.ok) markSent(one.file, one.merged.clips.map((c) => c.id));
 		if (!res.ok && (res.error === 'not_connected' || res.error === 'timeout')) sentClipLists.delete(one.file);
 	}
 }
@@ -1942,7 +1948,7 @@ async function sendClipListNow(file) {
 	const one = clipListsByFile().find((x) => x.file === file);
 	if (!one) return toast('This recording has no clips to send.');
 	const res = await writeClipList(one);
-	if (res.ok) { sentClipLists.set(file, one.sig); toast('Clip list saved beside the recording on ' + state.pc + '.'); }
+	if (res.ok) { sentClipLists.set(file, one.sig); markSent(file, one.merged.clips.map((c) => c.id)); toast('Clip list saved beside the recording on ' + state.pc + '.'); }
 	else if (res.error === 'not_controller' || res.error === 'no_controller') toast(NOT_CONTROLLER_CLIP_LIST);
 	else if (res.error === 'unknown_recording') toast("The PC doesn't know this recording, so it can't save the clip list beside it.");
 	else toast("Couldn't send the clip list. Try again.");
@@ -3574,7 +3580,8 @@ function obsRow_(o, clipCount, showing) {
 	const v = obsState(o);
 	const pc = state.pc || 'OBS PC';
 	const d = new Date(o.startedAt), time = pad2(d.getHours()) + ':' + pad2(d.getMinutes()); // 24-hour, as in the app
-	const open = () => { view.sheet = { obs: o.file }; render(); };
+	/* a tap opens the session's own page; the clips chip still folds them here */
+	const open = () => { view.session = o.file; render(); };
 	return h('div.clip-row' + (player.key === 'aac:' + o.file ? '.playing' : ''),
 		obsButton(o, v),
 		h('div.obs-text',
@@ -3782,8 +3789,8 @@ function recordingsPage() {
 			view.selected ? h('button.line-action.select-toggle', { type: 'button', 'data-key': 'select', 'aria-pressed': 'true', onclick: () => { view.selected = null; render(); } }, 'Done') : null),
 			allClips.length ? h('div.pill-row',
 				allClips.some(([, c]) => c.fav) ? pill('Starred', !!view.favOnly, () => { view.favOnly = !view.favOnly; render(); }, 'star') : null,
-				top.map((t) => pill(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
-				more ? pill('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null));
+				settings.showTags !== false ? top.map((t) => pill(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })) : null,
+				more && settings.showTags !== false ? pill('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null));
 		if (allClips.length && !clips.length) out.push(h('section.section', h('div.card-title', 'No clips match'), h('div.small', 'Nothing fits what you typed or chose.'),
 			h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.q = ''; view.tag = null; view.favOnly = false; render(); } }, 'Clear search and filters'))));
 		if (view.tagSheet) out.push(tagSheet(tagsInUse, uses));
@@ -5568,11 +5575,130 @@ function studioDialog(r, c, sound) {
 	return dlg;
 }
 
+/* =============================================================== a session's own page */
+
+/*
+ * A session's own page, as in the app (mock-ups A2–A6, U1–U3): opened by tapping a session row.
+ * The Session card (length, clips, how many are extracted, where the clips fall, and the clip
+ * list button), then the numbered clips, each with Edit, Make video, Extract video and Download.
+ * Only the controller asks the PC for video; listeners send their clip list to the booth.
+ */
+const sentList = (file) => (settings.sentLists || {})[file] || null;
+function markSent(file, ids) {
+	settings.sentLists = { ...(settings.sentLists || {}), [file]: { at: Date.now(), clips: ids.length, ids } };
+	saveSettings();
+}
+/** A listener's own clip list for [file], to the booth: it shows on the PC under this browser's name. */
+async function submitList(file) {
+	if (state.link !== 'connected') return toast('Connect to the PC first.');
+	const one = clipListsByFile().find((x) => x.file === file);
+	if (!one) return toast('This recording has no clips to send.');
+	const res = await command('list.submit', { file, clips: one.merged.clips.map(boothClipJson) });
+	if (res.ok) { markSent(file, one.merged.clips.map((c) => c.id)); toast('On the booth, under your name.'); render(); }
+	else if (res.error === 'not_allowed') toast("The booth hasn't let this browser send clip lists.");
+	else if (res.error === 'no_controller') toast('Nobody can send clip lists until the booth chooses a controller.');
+	else if (res.error === 'use_sync') sendClipListNow(file);
+	else toast("Couldn't send the clip list. Try again.");
+}
+/** Brings a clip's finished video from the PC as a download: 720p (made on the PC first) or full size. */
+async function downloadVideo(job, small, name) {
+	toast(small ? 'Asking the PC for the 720p copy…' : 'Asking the PC for the video…');
+	for (let tries = 0; tries < 2400; tries++) {
+		const res = await command('video.fetch', { job: job.id, quality: small ? '720' : 'full' });
+		if (!res.ok) {
+			return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
+				: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't get the video. Try again.");
+		}
+		const d = res.data || {};
+		if (d.state === 'making') { await new Promise((ok) => setTimeout(ok, 1500)); continue; }
+		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: d.name || name + '.mp4' });
+		document.body.append(a); a.click(); a.remove();
+		return toast('Downloading ' + (d.name || 'the video') + '.');
+	}
+	toast('The phone copy is taking too long. Try again later.');
+}
+function sessionPage() {
+	const file = view.session;
+	const o = obsRecordings().find((x) => x.file === file);
+	if (!o) { view.session = null; return null; }
+	boothLoad(file);
+	const controller = state.canSendClipList;
+	const all = recordings.map(withOpen);
+	const boothList = booth.lists[file] || [];
+	const items = all.flatMap((r) => forObsFile(r, file).clips.map((fc) => [r, r.clips.find((x) => x.id === fc.id), fc])).filter((x) => x[1])
+		.sort((a, b) => a[2].startMs - b[2].startMs)
+		.map(([r, c, fc], i) => { const on = boothList.find((b) => b.id === fc.id); return { r, c, fc, n: on ? on.n : c.number || i + 1, by: (on && on.by) || settings.deviceName || 'This browser', on }; });
+	const videos = latestVideos(file);
+	const extracted = items.filter((x) => videos[x.c.id] && videos[x.c.id].state === 'done').length;
+	const dlg = h('dialog.editor.session-page', { 'aria-labelledby': 'session-title' });
+	const leave = () => { view.session = null; dlg.close(); render(); };
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
+	const total = Math.max(1, o.durationMs || 0, ...items.map((x) => x.fc.endMs));
+	const stat = (value, label) => h('div.sp-stat', h('b', value), h('span', label));
+	const strip = items.length ? h('div.sp-strip', { role: 'img', 'aria-label': 'Where the ' + items.length + ' clips fall in the recording' },
+		items.map((x) => h('span', { style: { left: (x.fc.startMs / total * 100) + '%', width: Math.max(0.8, (x.fc.endMs - x.fc.startMs) / total * 100) + '%' } }))) : null;
+	/* the clip list button: green once sent, the bright one again with new clips; grey with the reason when it can't */
+	const sent = sentList(file), ids = items.map((x) => x.c.id);
+	const fresh = ids.filter((id) => !sent || !sent.ids.includes(id)).length;
+	const at = sent ? new Date(sent.at) : null, atText = at ? pad2(at.getHours()) + ':' + pad2(at.getMinutes()) : '';
+	const send = () => (controller ? sendClipListNow(file).then(render) : submitList(file));
+	const reason = state.link !== 'connected' ? 'Connect to the PC to send the clip list.' : controller ? null
+		: !state.hasController ? 'Nobody can send clip lists until the booth chooses a controller.'
+			: !state.canSendLists ? "The booth hasn't let this browser send clip lists. You still hear the service and keep your own clips." : null;
+	const sendBox = !items.length ? null : reason ? h('div.sp-send.off', icon('lock', 20), h('span', h('b', controller ? 'Send clip list to the PC' : 'Send my clip list to the booth'), h('small', reason)))
+		: sent && !fresh ? h('div.sp-send.done', { role: 'status' }, icon('check', 20), h('span.grow', h('b', controller ? 'Clip list is on the PC' : 'On the booth, under your name'),
+			h('small', 'Sent at ' + atText + ' with ' + (sent.clips === 1 ? 'its 1 clip' : controller ? 'all ' + sent.clips + ' clips' : sent.clips + ' clips'))),
+			h('button.btn.text', { type: 'button', onclick: send }, 'Send again'))
+			: h('div.sp-send-wrap', h('button.sp-send.go', { type: 'button', onclick: send }, icon('log', 22),
+				h('span', h('b', controller ? 'Send clip list to the PC' : 'Send my clip list to the booth'), controller ? null : h('small', 'The booth sees it under your name'))),
+			sent ? h('div.small.centre', fresh === 1 ? '1 new clip since it was sent at ' + atText : fresh + ' new clips since it was sent at ' + atText) : null);
+	const tile = (label, ic, kind, onclick, extra) => h('button.sp-tile' + (kind ? '.' + kind : ''), { type: 'button', disabled: !onclick, onclick: onclick || undefined }, icon(ic, 22), h('span', label), extra || null);
+	const card = (x) => {
+		const j = videos[x.c.id];
+		const changed = j && j.state === 'done' && x.on && j.sig && j.sig !== x.on.sig;
+		const official = x.on && x.on.state === 'official';
+		const extract = () => askWhen('Extract the video of ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc));
+		const ex = !controller ? tile('Extract video', 'lock', 'locked', null)
+			: !j || ['failed', 'missing', 'cancelled'].includes(j.state) ? tile(j && j.state === 'failed' ? 'Try again' : 'Extract video', 'pc', '', extract)
+				: changed ? tile('Extract again', 'pc', 'warn', extract)
+					: j.state === 'done' ? tile('Extracted', 'check', 'good', extract)
+						: j.state === 'cutting' || j.state === 'checking' ? tile(Math.floor((j.progress || 0) * 100) + '% done', 'pc', '', null, h('i.sp-bar', { style: { width: Math.floor((j.progress || 0) * 100) + '%' } }))
+							: j.when === 'after' ? tile('After service', 'clock', 'warn', extract) : tile('Waiting', 'clock', '', null);
+		const dl = !controller ? tile('Download', 'lock', 'locked', null)
+			: j && j.state === 'done' ? tile('Download', 'down', 'blue', () => {
+				view.ask = { title: 'Download ' + shortName(x.c), plain: true, label: '720p · about ' + mb(keptMs(x.fc) / 1000 * 190000), run: () => downloadVideo(j, true, shortName(x.c)),
+					alt: { label: 'Full size · about ' + mb(keptMs(x.fc) / 1000 * 1000000), run: () => downloadVideo(j, false, shortName(x.c)) },
+					body: 'The 720p copy is made by the PC first, then comes over the Wi-Fi. Full size is the video as the PC extracted it.' };
+				render();
+			}) : tile('Download', 'down', 'locked', null);
+		const lit = j && j.state !== 'done' && !['failed', 'missing', 'cancelled'].includes(j.state);
+		return h('article.sp-clip' + (lit ? '.lit' : ''),
+			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
+				h('div.grow', h('b', shortName(x.c)), h('small', spanText(x.fc.startMs, x.fc.endMs) + ' · ' + x.by)),
+				h('span.sp-len', clipLength(keptMs(x.c)))),
+			h('div.sp-tiles', tile('Edit', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Make video', 'photo', '', () => { leave(); openStudio(x.r, x.c); }), ex, dl));
+	};
+	const d = new Date(o.startedAt);
+	dlg.append(
+		h('div.sp-head', h('button.icon-btn', { type: 'button', 'aria-label': 'Back', onclick: leave }, icon('back', 22)),
+			h('div.grow', h('small.sp-day', dayLabel(o.startedAt) + ' · started ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())), h('h2#session-title', fileBase(file))),
+			h('button.icon-btn', { type: 'button', 'aria-label': 'More about this recording', onclick: () => { view.sheet = { obs: file }; leave(); } }, icon('moreV', 22))),
+		h('div.editor-body',
+			h('h3.sp-label', 'Session'),
+			h('section.sp-session', h('div.sp-stats', stat(hms(o.durationMs), o.live ? 'So far' : 'Length'), stat(String(items.length), items.length === 1 ? 'Clip' : 'Clips'), stat(String(extracted), 'Extracted')),
+				strip, sendBox),
+			h('h3.sp-label', 'Clips ', h('span.sp-count', String(items.length))),
+			!controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC. Edit and Make video work on this browser’s own sound.') : null,
+			items.length ? items.map(card) : h('div.small', 'No clips in this recording yet. Press Start clip on Monitor while it records.')));
+	setTimeout(() => { openModal(dlg); }, 0);
+	return dlg;
+}
+
 /** The player and the clip editor, over every page while they're open. */
 function overlays() {
 	const key = nowPlaying();
 	if (!key) view.fullPlayer = false;
-	return [view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
+	return [view.session && !view.edit ? sessionPage() : null, view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
 }
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */

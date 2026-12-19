@@ -32,27 +32,27 @@ object ShareOut {
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }
 
-    /** Where [mime] goes on the phone, as the person sees it. */
-    fun placeFor(mime: String) = if (mime.startsWith("audio/")) "Music › OBS Director" else "Download › OBS Director"
+    /** Which OBS Director subfolder [mime] goes in: sound to Clips, clip lists to Clip lists, videos to Videos. */
+    private fun subFor(mime: String, name: String) = when {
+        mime.startsWith("audio/") -> SavedFiles.CLIPS
+        mime.startsWith("video/") -> SavedFiles.VIDEOS
+        name.endsWith(".edl", true) || name.endsWith(".csv", true) || mime.startsWith("text/") -> SavedFiles.LISTS
+        else -> SavedFiles.CLIPS
+    }
 
-    /** Copies [uri] (one of this app's own shared files) into the phone's storage. Returns false if it couldn't. */
+    /** Where [mime] goes on the phone, as the person sees it. */
+    fun placeFor(mime: String, name: String = "") = SavedFiles.where(subFor(mime, name))
+
+    /** Copies [uri] (one of this app's own shared files) into OBS Director on the phone. Returns false if it couldn't. */
     fun saveToPhone(context: Context, uri: Uri, name: String, mime: String): Boolean {
-        val audio = mime.startsWith("audio/")
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, if (audio) Exports.FOLDER else "Download/OBS Director")
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        val tmp = File(context.cacheDir, "save-" + System.nanoTime())
+        return try {
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) }; true } ?: false
+            }.getOrDefault(false)
+            copied && SavedFiles.save(context, tmp, subFor(mime, name), name, mime) != null
+        } finally {
+            tmp.delete()
         }
-        val resolver = context.contentResolver
-        val target = runCatching {
-            resolver.insert(if (audio) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-        }.getOrNull() ?: return false
-        val ok = runCatching {
-            resolver.openInputStream(uri)?.use { input -> resolver.openOutputStream(target)?.use { input.copyTo(it); true } } ?: false
-        }.getOrDefault(false)
-        if (!ok) { runCatching { resolver.delete(target, null, null) }; return false }
-        runCatching { resolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) }
-        return true
     }
 }

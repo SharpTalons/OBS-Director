@@ -5,6 +5,19 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Clip Studio is a timeline editor**, in the app and now in the browser too (a clip's **Video** button):
+  - a live preview in the chosen shape, with Play, before anything is made;
+  - a timeline with a ruler and a fixed line in the middle: the photos, each as wide as it shows, the clip's sound and the song. Tap a photo to choose it, drag its blue edges to change its length, hold it and drag to move it, **+** to add more. In the browser, photos can also be dragged in from the computer, and Space plays;
+  - **Music**: a song under the clip's sound or instead of it, with its volume, where it starts, fades in and out, and lowered while someone speaks;
+  - **Time frame** (Trim): make the video of part of the clip, Start, Length and End in 00:00:00, without changing the clip itself;
+  - the **Export** sheet: the file name (the title and the day, changed as you like; a name already used gets (2)), the shape and a **WhatsApp size** switch with the file's size before and after;
+  - after exporting, **Your video** plays right there, with Share and Keep editing.
+- In the browser the video is made in the browser as it plays through once, so nothing is sent anywhere. It's an MP4 where the browser can make one (Chrome, Edge, Safari), otherwise WebM, and goes to Downloads.
+
+### Changed
+- Clip Studio's shapes are now 9:16, 1:1 and 16:9, with WhatsApp size as a separate switch that keeps the shape and makes a smaller file. The Made for presets, and the 4K archive size, are gone.
+
 ## [0.19.0] - 2026-12-19
 
 ### Added

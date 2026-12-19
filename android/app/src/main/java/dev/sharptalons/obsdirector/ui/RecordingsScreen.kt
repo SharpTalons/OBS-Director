@@ -73,6 +73,10 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.automirrored.outlined.Label
@@ -264,6 +268,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
             r.clips.map { c -> Triple(r, c, inObs[c.id]) }
         }.sortedByDescending { it.second.createdAt }
     }
+    // where each clip starts in its OBS recording, "00:05:12" as the session page counts it
+    val inObsAt = remember(all) {
+        all.flatMap { r -> r.obsFiles().flatMap { f -> r.forObsFile(f).clips.map { "$f|${it.id}" to it.startMs } } }.toMap()
+    }
     val tagsInUse = remember(clips) { distinctTags(clips.flatMap { it.second.tags }).sortedBy { tagLabel(it).lowercase() } }
     val filtering = query.isNotBlank() || tagFilter != null || favOnly || noteOnly
     val shown = remember(clips, query, tagFilter, favOnly, noteOnly) {
@@ -376,46 +384,33 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
                 val quiet = if (filtering) emptyList() else all.filter { isQuietSession(it) }
                 val rows: List<Pair<Long, Any>> = (shownObs.map { it.startedAt to it } + quiet.map { it.startedAt to it }).sortedByDescending { it.first }
                 rows.groupBy { recordingDay(it.first) }.forEach { (day, entries) ->
-                    gapItem("obs-day-$day") { GroupLabel(day, Modifier.padding(top = 0.dp)) }
+                    gapItem("obs-day-$day") { DayLabel(day) }
                     entries.filter { it.second is Recording }.forEach { (_, q) ->
                         q as Recording
                         gapItem("quiet-${q.file}", gap = 0.dp) { QuietSessionRow(q, settings.keepDays) { openQuiet = q.file } }
                     }
                     val list = entries.mapNotNull { it.second as? ObsRecording }
-                    // Material You's list: one rounded group, split by 2 dp gaps; one list item each
+                    // each session its own rounded group: the session, then its clips 2 dp apart
                     list.forEachIndexed { i, o ->
-                                gapItem("obs-${o.file}", gap = if (i == 0) 0.dp else 2.dp, shape = groupShape(i, list.size)) { Column {
+                                gapItem("obs-${o.file}", gap = if (i == 0) 0.dp else 10.dp, shape = RoundedCornerShape(24.dp)) { Column {
                                     val its = shown.filter { it.third == o.file }.sortedBy { it.second.createdAt }
                                     val v = obsView(o, jobs[o.file], syncs[o.file], syncPaused, connected, o.file in savedHere, 0)
-                                    val action = {
-                                        when (v.action) {
-                                            ObsAction.PLAY -> if (playingKey == "aac:${o.file}") ClipPlayer.stop() else playAac(o.file)
-                                            ObsAction.SAVE, ObsAction.RETRY -> dev.sharptalons.obsdirector.core.SyncManager.want(o.file, true)
-                                            ObsAction.STOP -> if (jobs[o.file] != null) Director.cancelAac(o.file) else dev.sharptalons.obsdirector.core.SyncManager.want(o.file, false)
-                                            ObsAction.NONE -> {}
-                                        }
-                                    }
                                     val showing = o.file !in closedClips
-                                    // the PC it was made on: from its clips, else the last PC this phone used
-                                    val pc = its.firstNotNullOfOrNull { (r, c, _) -> c.pc.ifBlank { r.savedOnPc } }
-                                        ?: settings.lastPcName.ifBlank { "OBS PC" }
-                                    ObsRow(o, v, pc, playing = playingKey == "aac:${o.file}", clipCount = its.size, clipsOpen = showing,
-                                        onAction = action,
-                                        // a tap opens the session's own page; only the round button plays, and the clips pill folds
+                                    val videoCount = its.count { (_, c, _) -> phoneVideos["${o.file}|${c.id}"] != null }
+                                    SessionRow(o, v, today = recordingDay(o.startedAt) == recordingDay(System.currentTimeMillis()),
+                                        clipCount = its.size, videoCount = videoCount, clipsOpen = showing,
+                                        // a tap opens the session's own page; the chevron folds its clips away
                                         onTap = { openSession = o.file },
                                         onClips = { closedClips = if (showing) closedClips + o.file else closedClips - o.file })
-                                    // its clips, to play or work on right here
-                                    if (showing) Column(Modifier.fillMaxWidth().background(T.sunken)) {
-                                        its.forEachIndexed { k, (r, c, _) ->
-                                            if (k > 0) HorizontalDivider(color = T.ground, thickness = 2.dp)
-                                            val key = clipKey(r, c)
-                                            Box(Modifier.padding(start = 16.dp)) {
-                                                ClipRow(r, c, playing = playingKey == key, where = null, obsFile = o.file, inRecording = true, tags = settings.showTags,
-                                                    video = phoneVideos["${o.file}|${c.id}"], onVideo = { watchVideo = "${o.file}|${c.id}" },
-                                                    onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
-                                                    onOpen = { sheetClip = "${r.file}|${c.id}" })
-                                            }
-                                        }
+                                    // its clips, to play or work on right here, each its own row 2 dp under the last
+                                    if (showing) its.forEach { (r, c, _) ->
+                                        val key = clipKey(r, c)
+                                        Spacer(Modifier.height(2.dp))
+                                        ClipRow(r, c, playing = playingKey == key, where = null, obsFile = o.file, inRecording = true, tags = settings.showTags,
+                                            video = phoneVideos["${o.file}|${c.id}"], onVideo = { watchVideo = "${o.file}|${c.id}" },
+                                            at = inObsAt["${o.file}|${c.id}"]?.let { BoothClock.hms(it) },
+                                            onPlay = { if (playingKey == key) ClipPlayer.stop() else playClip(r, c, key) },
+                                            onOpen = { sheetClip = "${r.file}|${c.id}" })
                                     }
                                 } }
                     }
@@ -548,25 +543,6 @@ private fun EmptyNote(title: String, body: String) {
 }
 
 /** The round button at the start of a row. */
-@Composable
-private fun RowButton(icon: ImageVector, description: String, on: Boolean = false, enabled: Boolean = true, progress: Float? = null,
-                      cookie: Boolean = false, tone: Tint? = null, working: Boolean = false, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-        if (progress != null) androidx.compose.material3.CircularProgressIndicator(
-            progress = { progress.coerceIn(0.02f, 1f) }, modifier = Modifier.size(48.dp), color = T.accent, trackColor = T.raised, strokeWidth = 3.dp)
-        // a clip's play button is a Material You "cookie" in the primary container; others are round
-        Box(Modifier.size(if (progress != null) 38.dp else if (cookie) 52.dp else 48.dp).clip(if (cookie) CookieShape(8, 0.06f) else CircleShape)
-            .background(if (on) T.accent else if (cookie) (tone?.bg ?: T.primaryContainer) else T.raised)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
-            val ink = when { on -> T.ground; !enabled -> T.muted; cookie -> tone?.ink ?: T.onPrimaryContainer; else -> T.text }
-            // its sound is still loading: a spinner, so a second tap isn't needed
-            if (working) CircularProgressIndicator(Modifier.size(22.dp), color = ink, strokeWidth = 2.5.dp)
-            else Icon(icon, null, tint = ink, modifier = Modifier.size(if (progress != null) 20.dp else 24.dp))
-        }
-    }
-}
-
 /**
  * One clip, in three short lines: the PC it was made with, the OBS recording it belongs to, and
  * the clip itself with its length and time. A dot before the PC says if it's in an OBS recording
@@ -575,62 +551,45 @@ private fun RowButton(icon: ImageVector, description: String, on: Boolean = fals
  */
 @Composable
 private fun ClipRow(r: Recording, c: Clip, playing: Boolean, where: Pair<String, Color>?, obsFile: String?, inRecording: Boolean = false, tags: Boolean = true,
-                    video: dev.sharptalons.obsdirector.core.PhoneVideo? = null, onVideo: () -> Unit = {}, onPlay: () -> Unit, onOpen: () -> Unit) {
+                    video: dev.sharptalons.obsdirector.core.PhoneVideo? = null, onVideo: () -> Unit = {}, at: String? = null,
+                    onPlay: () -> Unit, onOpen: () -> Unit) {
     val settings by Prefs.settings.collectAsState()
     val pc = c.pc.ifBlank { r.savedOnPc ?: settings.lastPcName }.ifBlank { "OBS PC" }
     val recording = c.name.ifBlank { obsFile?.substringBeforeLast('.') ?: "" }.ifBlank { "Not in an OBS recording" }
-    val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + if (c.recovered) " · saved after the app closed" else ""
+    val time = at ?: clockAt(r, c.startMs)
+    val third = c.shortName() + " · " + clipLength(c.lengthMs) + " · " + time + if (c.recovered) " · saved after the app closed" else ""
     val clean = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
     // Choppy: the live copy broke up near it and it has no clean OBS sound yet; OBS sound: it has
     val choppy = !clean && dev.sharptalons.obsdirector.core.ClipRepair.choppy(c, r)
     val status = if (clean) "Clean sound from OBS" to Tints.ok.ink else where
-    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else if (inRecording) T.sunken else T.surface)
+    val loading by ClipPlayer.loading.collectAsState()
+    // the mock-up's clip row: thumbnail, "Clip 1  00:05:12", then the note; nested ones step in under their session
+    Row(Modifier.fillMaxWidth().background(if (playing) Tints.blue.bg else T.surface)
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }
         .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(if (inRecording) null else pc, if (inRecording) null else recording, third, status?.first).joinToString(", ") }
-        .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // the cookie's colour backs up its labels: purple when choppy, grey with the clean OBS sound, blue otherwise
-        val tone = when { choppy -> Tint(T.tertiaryContainer, T.onTertiaryContainer); clean -> Tint(T.secondaryContainer, T.onSecondaryContainer); else -> null }
-        val loading by ClipPlayer.loading.collectAsState()
-        // a clip with a video on this phone shows its picture; a quick tap plays the video, otherwise the sound
-        if (video != null) VideoThumb(video, clipTitle(r, c), onVideo)
-        else RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + clipTitle(r, c), on = playing, cookie = true,
-            tone = tone, working = loading == clipKey(r, c), onClick = onPlay)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (inRecording) {
-                // under its recording: just the clip, its length and time
-                Text(c.shortName(), style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(clipLength(c.lengthMs) + " · " + clockAt(r, c.startMs) + (if (status != null) " · " + status.first else "") +
-                    (if (c.recovered) " · saved after the app closed" else ""),
-                    style = Type.small.copy(color = if (status != null) status.second else T.muted), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                // its tags here too, unless they're turned off in the ⋮ menu
-                if (tags && c.tags.isNotEmpty()) Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) { c.tags.take(3).forEach { SmallLabel(tagLabel(it)) } }
-            } else {
-                // "Clip 7  10:58 ……… 0:22", then its note, then its labels; the day heading above says the PC and the OBS copy
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(if (c.number > 0) "Clip ${c.number}" else "Clip", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
-                    Text(clockAt(r, c.startMs), style = Type.monoSmall.copy(color = T.text2), maxLines = 1, softWrap = false,
-                        modifier = Modifier.padding(start = 10.dp, bottom = 1.dp).weight(1f))
-                    Text(clipLength(c.lengthMs), style = Type.mono.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
-                    if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.padding(start = 6.dp).size(18.dp))
-                }
-                if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.row.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // its state only when it's an exception: in no OBS recording at all (the day's heading says when OBS still records)
-                val exception = where?.takeIf { !clean && it.second == Tints.amber.ink }
-                val showTags = tags && c.tags.isNotEmpty()
-                if (showTags || clean || choppy || exception != null || c.recovered) Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (showTags) c.tags.take(3).forEach { SmallLabel(tagLabel(it)) }
-                    if (choppy) SmallLabel("Choppy", Tint(T.tertiaryContainer, T.onTertiaryContainer))
-                    if (clean) SmallLabel("OBS sound", Tint(T.secondaryContainer, T.onSecondaryContainer))
-                    if (exception != null) SmallLabel("Not in OBS", Tints.amber)
-                    if (c.recovered) SmallLabel("Saved after a close")
-                }
+        .padding(start = if (inRecording) 26.dp else 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        ClipThumb(clipTitle(r, c), c.lengthMs, video, playing, loading == clipKey(r, c), onPlay, onVideo)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (c.number > 0) "Clip ${c.number}" else "Clip", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
+                Text(time, style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false,
+                    modifier = Modifier.padding(bottom = 1.dp).weight(1f))
+                if (c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Color(0xFFF5C26B), modifier = Modifier.size(18.dp))
+            }
+            if (c.note.isNotBlank()) Text(c.note.trim(), style = Type.body.copy(fontSize = 14.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // its state only when it's an exception: in no OBS recording at all (the day's heading says when OBS still records)
+            val exception = where?.takeIf { !clean && it.second == Tints.amber.ink }
+            val showTags = tags && c.tags.isNotEmpty()
+            if (showTags || clean || choppy || exception != null || c.recovered) Row(Modifier.padding(top = 3.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (showTags) c.tags.take(3).forEach { SmallLabel(tagLabel(it)) }
+                if (choppy) SmallLabel("Choppy", Tint(T.tertiaryContainer, T.onTertiaryContainer))
+                if (clean) SmallLabel("OBS sound", Tint(T.secondaryContainer, T.onSecondaryContainer))
+                if (exception != null) SmallLabel("Not in OBS", Tints.amber)
+                if (c.recovered) SmallLabel("Saved after a close")
             }
         }
-        if (inRecording && c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(20.dp))
-        if (inRecording) Icon(Icons.Outlined.ChevronRight, null, tint = T.muted, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -793,52 +752,92 @@ private fun obsView(o: ObsRecording, job: Director.AacJob?, sync: dev.sharptalon
 }
 
 /**
- * One OBS recording: the PC it was made on, its name, then its time, length and where its sound
- * is, in words. Its round button plays, saves, stops a save or tries again; a tap on the row opens
- * it, as a clip row does. A recording with clips has a clips button that shows them underneath.
+ * One session, as the mock-up draws it: a 48 dp square (red for today's), its name, then its
+ * length, clips and videos. Saving, recording now and a failed save show on a second line. A tap
+ * opens its page; the chevron folds its clips away.
  */
 @Composable
-private fun ObsRow(o: ObsRecording, v: ObsView, pc: String, playing: Boolean, clipCount: Int, clipsOpen: Boolean,
-                   onAction: () -> Unit, onTap: () -> Unit, onClips: () -> Unit) {
-    val time = clockText(o.startedAt)
-    Row(Modifier.fillMaxWidth().background(if (playing) T.primaryContainer else T.surface)
+private fun SessionRow(o: ObsRecording, v: ObsView, today: Boolean, clipCount: Int, videoCount: Int, clipsOpen: Boolean,
+                       onTap: () -> Unit, onClips: () -> Unit) {
+    Row(Modifier.fillMaxWidth().background(T.surface2)
         .clickable(role = Role.Button, onClickLabel = "Open") { onTap() }
-        .padding(start = 12.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+        .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        // its one button, a cookie toned by what it does: play (blue), save (grey), try again (amber); a ring while saving
-        if (o.live) Box(Modifier.size(52.dp).clip(CookieShape(8, 0.06f)).background(T.errorContainer).semantics { contentDescription = "Recording now" },
+        val red = o.live || today
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(if (red) Color(0xFF4A1A1C) else T.secondaryContainer),
             contentAlignment = Alignment.Center) {
-            Box(Modifier.size(14.dp).clip(CircleShape).background(T.onErrorContainer))
-        } else when (v.action) {
-            ObsAction.PLAY -> RowButton(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, (if (playing) "Stop " else "Play ") + o.baseName,
-                on = playing, cookie = true, onClick = onAction)
-            ObsAction.STOP -> RowButton(Icons.Outlined.Close, "Stop saving ${o.baseName}", progress = v.progress ?: 0f, onClick = onAction)
-            ObsAction.RETRY -> RowButton(Icons.Outlined.Sync, "Try saving ${o.baseName} again", enabled = v.enabled, cookie = true, tone = Tints.amber, onClick = onAction)
-            else -> RowButton(Icons.Outlined.FileDownload, "Save ${o.baseName} to this phone", enabled = v.enabled, cookie = true,
-                tone = Tint(T.secondaryContainer, T.onSecondaryContainer), onClick = onAction)
+            Icon(Icons.Filled.Movie, null, tint = if (red) Tints.rec.ink else T.onSecondaryContainer, modifier = Modifier.size(24.dp))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            // its name and length, then where its sound is (in words; the colour only backs it up), then the PC and time
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(o.baseName, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = if (playing) T.onPrimaryContainer else T.text),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                Text(Director.len(o.durationMs) + if (o.live) " so far" else "", style = Type.mono.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(sessionName(o.startedAt), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val facts = listOfNotNull(BoothClock.hms(o.durationMs) + if (o.live) " so far" else "", clipsText(clipCount),
+                if (videoCount > 0) "$videoCount with video" else null).joinToString(" · ")
+            Text(facts, style = Type.body.copy(fontSize = 13.sp, color = if (o.live) Tints.rec.ink else T.text2, fontFeatureSettings = "tnum"),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // only the exceptions get a line: recording now, saving, or a save that failed
+            val exception = o.live || v.action == ObsAction.STOP || v.action == ObsAction.RETRY
+            if (exception) Text(v.line, style = Type.body.copy(fontSize = 13.sp, color = if (o.live) Tints.rec.ink else v.lineColor),
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        if (clipCount > 0) Box(Modifier.size(48.dp).clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
+            .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }, contentAlignment = Alignment.Center) {
+            Icon(if (clipsOpen) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null, tint = T.text2, modifier = Modifier.size(24.dp))
+        } else Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.ChevronRight, null, tint = T.text2, modifier = Modifier.size(24.dp))
+        }
+    }
+}
+
+/** The mock-up's day heading over a list group: 14 sp, the primary colour, tucked close above it. */
+@Composable
+private fun DayLabel(day: String) {
+    Text(day, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
+        modifier = Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() })
+}
+
+/** A session's name in words, as the mock-up's "Sunday service": its weekday and the part of the day. */
+internal fun sessionName(at: Long): String {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = at }
+    val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
+    val part = when { h < 12 -> "morning"; h < 17 -> "afternoon"; else -> "evening" }
+    return SimpleDateFormat("EEEE", Locale.getDefault()).format(java.util.Date(at)) + " " + part
+}
+
+/** "Wednesday 16 December": the day line over a quiet session's page. */
+internal fun sessionWeekday(at: Long): String = SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(java.util.Date(at))
+
+/** "20 December": the date line over a session page's name. */
+internal fun sessionDate(at: Long): String = SimpleDateFormat("d MMMM", Locale.getDefault()).format(java.util.Date(at))
+
+/**
+ * A clip's thumbnail in the list, 64 by 44: the video's picture with a play button once it has a
+ * video, otherwise a picture of its sound. Its length sits in the corner. A tap plays it.
+ */
+@Composable
+private fun ClipThumb(label: String, lengthMs: Long, video: dev.sharptalons.obsdirector.core.PhoneVideo?, playing: Boolean, working: Boolean,
+                      onPlay: () -> Unit, onVideo: () -> Unit) {
+    Box(Modifier.size(64.dp, 44.dp).clip(RoundedCornerShape(10.dp))
+        .background(if (video != null) Brush.linearGradient(listOf(Color(0xFF40506C), Color(0xFF151A24))) else Brush.linearGradient(listOf(Color(0xFF2A3346), Color(0xFF2A3346))))
+        .clickable(role = Role.Button, onClick = if (video != null) onVideo else onPlay)
+        .semantics { contentDescription = (if (playing) "Stop " else if (video != null) "Play the video of " else "Play ") + label },
+        contentAlignment = Alignment.Center) {
+        if (video != null) {
+            val frame = rememberFrame(video.path, video.savedAt)
+            if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Box(Modifier.size(22.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(14.dp))
             }
-            Text(v.line, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (o.live) Tints.rec.ink else v.lineColor),
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            Text("$pc · $time", style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            // its clips: a tonal pill in a 48 dp tap area
-            if (clipCount > 0) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button, onClickLabel = if (clipsOpen) "Hide clips" else "Show clips") { onClips() }
-                .semantics { stateDescription = if (clipsOpen) "Shown" else "Hidden" }, contentAlignment = Alignment.CenterStart) {
-                Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(10.dp)).background(if (clipsOpen) T.secondaryContainer else T.raised).padding(start = 12.dp, end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(clipsText(clipCount), style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = if (clipsOpen) T.onSecondaryContainer else T.text2))
-                    Icon(if (clipsOpen) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.size(18.dp))
-                }
+        } else if (working) CircularProgressIndicator(Modifier.size(20.dp), color = T.primary, strokeWidth = 2.dp)
+        else if (playing) Icon(Icons.Outlined.Stop, null, tint = T.primary, modifier = Modifier.size(22.dp))
+        else Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf(6, 14, 9, 18, 11, 16, 7, 12, 5).forEach { h ->
+                Box(Modifier.size(3.dp, h.dp).clip(RoundedCornerShape(2.dp)).background(T.primary))
             }
         }
+        Text(clipLength(lengthMs), style = Type.label.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color.White,
+            shadow = androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 3f)),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 1.dp))
     }
 }
 

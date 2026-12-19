@@ -145,8 +145,8 @@ QHBoxLayout *rowLayout(QWidget *row, int left = 16)
 	return h;
 }
 
-QWidget *twoLines(const QString &a, const QString &b, QWidget *parent, const char *roleA = "b15",
-		  const char *roleB = "sub13")
+QWidget *twoLines(const QString &a, const QString &b, QWidget *parent, const char *roleA = "b14",
+		  const char *roleB = "sub")
 {
 	auto *w = new QWidget(parent);
 	auto *v = new QVBoxLayout(w);
@@ -678,7 +678,7 @@ void MainWindow::refreshServices()
 		auto *head = Kit::cardHead(c, !isOpen);
 		auto *hh = new QHBoxLayout(head);
 		hh->setContentsMargins(10, 12, 16, 12);
-		hh->setSpacing(12);
+		hh->setSpacing(8);
 		auto *fold = Kit::button(QString(), "kb", head);
 		fold->setIcon(Kit::icon(isOpen ? "expand" : "chev", Kit::blue, 24));
 		fold->setIconSize(QSize(24, 24));
@@ -1244,7 +1244,7 @@ QWidget *MainWindow::buildSettings()
 		v->setSpacing(0);
 		auto *head = Kit::cardHead(c);
 		auto *hh = new QHBoxLayout(head);
-		hh->setContentsMargins(16, 14, 16, 14);
+		hh->setContentsMargins(16, 11, 16, 11);
 		hh->addWidget(Kit::label(title, "b15", head));
 		v->addWidget(head);
 		body->addWidget(c);
@@ -1253,13 +1253,13 @@ QWidget *MainWindow::buildSettings()
 	auto row = [&](QFrame *c, const QString &title, QLabel *&sub, QWidget *right) {
 		auto *r = Kit::cardRow(c);
 		auto *h = rowLayout(r);
-		h->setContentsMargins(16, 12, 16, 12);
+		h->setContentsMargins(16, 10, 16, 10); // the mock-up's settings row: 14 px title, 12 px line under it
 		auto *w = new QWidget(r);
 		auto *v = new QVBoxLayout(w);
 		v->setContentsMargins(0, 0, 0, 0);
 		v->setSpacing(1);
-		v->addWidget(Kit::label(title, "b15", w));
-		sub = Kit::label(QString(), "sub13", w);
+		v->addWidget(Kit::label(title, "b14", w));
+		sub = Kit::label(QString(), "sub", w);
 		sub->setWordWrap(true);
 		v->addWidget(sub);
 		h->addWidget(w, 1);

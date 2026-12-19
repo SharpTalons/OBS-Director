@@ -50,6 +50,8 @@ data class PhoneVideo(
     val parts: List<VideoPart> = emptyList(),
     /** the words on it (Title, Lower third, Text), in its own times */
     val words: List<WordBlock> = emptyList(),
+    /** the photos over it (Clip Studio's Picture, Photo), in its own times */
+    val photos: List<PhotoBlock> = emptyList(),
     /** the video without words, as [parts] put it together, for Clip Studio's preview; empty: the original */
     val base: String = "",
     /** the clip's sound as the person chose to leave it (Leave it as it is): no note about it until it changes again */
@@ -224,7 +226,11 @@ object PhoneVideos {
     }
 
     private fun remove(v: PhoneVideo, keepFile: Boolean) {
-        if (!keepFile) File(v.path).delete()
+        if (!keepFile) {
+            File(v.path).delete()
+            // its hidden copies and the photos put over it go with it
+            (listOf(v.original, v.base) + v.photos.map { it.path }).filter { it.isNotEmpty() }.forEach { File(it).delete() }
+        }
         SavedFiles.delete(app, v.savedUri)
     }
 

@@ -3,18 +3,21 @@ package dev.sharptalons.obsdirector.core
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.core.graphics.withSave
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
@@ -66,6 +69,28 @@ data class WordBlock(
     val toMs: Long,
 ) {
     val label: String get() = when (kind) { "title" -> "Title"; "lower" -> "Lower third"; else -> "Text" }
+}
+
+/**
+ * A photo over the video (Clip Studio's Picture, Photo): [path] is the app's own copy, shown
+ * [fromMs]..[toMs]. [look]: full (covers the picture), corner (a framed photo in [corner], tl tr
+ * bl br, of [size] s m l), or beside (the speaker moves left and the photo takes the right).
+ */
+@Serializable
+data class PhotoBlock(
+    val id: String,
+    val path: String,
+    val look: String = "corner",
+    val corner: String = "tr",
+    val size: String = "m",
+    val fromMs: Long,
+    val toMs: Long,
+    /** a slow drift in while it shows */
+    val zoom: Boolean = true,
+    /** half a second in and out */
+    val fade: Boolean = true,
+) {
+    val lookName: String get() = when (look) { "full" -> "Whole screen"; "beside" -> "Beside the speaker"; else -> "In a corner" }
 }
 
 /**
@@ -288,6 +313,26 @@ object VideoEdit {
         }
     }
 
+    /**
+     * [photos] moved with the picture they were over. One whose whole moment left the video goes,
+     * unless it is in [keep]: then it shows for as long as before from where its moment was.
+     */
+    fun movePhotos(photos: List<PhotoBlock>, old: List<VideoPart>, now: List<VideoPart>, keep: Set<String> = emptySet()): List<PhotoBlock> {
+        val len = now.sumOf { it.lengthMs }
+        return photos.mapNotNull { b ->
+            val a = remap(b.fromMs, old, now); val e = remap(b.toMs, old, now).coerceAtMost(len)
+            when {
+                e - a >= 300 -> b.copy(fromMs = a, toMs = e)
+                b.id in keep -> { val d = b.toMs - b.fromMs; val s = a.coerceAtMost((len - d).coerceAtLeast(0)); b.copy(fromMs = s, toMs = minOf(len, s + d)) }
+                else -> null
+            }
+        }
+    }
+
+    /** The photos whose whole moment is in [removed] (video times). */
+    fun photosIn(photos: List<PhotoBlock>, removed: List<Pair<Long, Long>>): List<PhotoBlock> =
+        photos.filter { p -> minus(listOf(p.fromMs to p.toMs), removed).sumOf { it.second - it.first } < 300 }
+
     /** A short mark of the clip's sound in the recording, to see when it changes. */
     fun sigOf(c: Clip): String = "${c.startMs}-${c.endMs}-" + c.cleanSkips().joinToString(",") { "${it.fromMs}:${it.toMs}" }
 
@@ -335,8 +380,9 @@ object VideoEdit {
     private fun secs(ms: Long) = if (ms < 60_000) "${(ms + 500) / 1000} s" else "${ms / 60_000} min ${(ms / 1000) % 60} s"
 
     /** What the words and changes on a video are, in a few words each, for its box. */
-    fun additions(words: List<WordBlock>, parts: List<VideoPart>, original: List<VideoPart>): List<String> = buildList {
+    fun additions(words: List<WordBlock>, parts: List<VideoPart>, original: List<VideoPart>, photos: List<PhotoBlock> = emptyList()): List<String> = buildList {
         words.groupBy { it.label }.forEach { (label, w) -> add(if (w.size == 1) label.lowercase() else "${w.size} ${label.lowercase()}s") }
+        if (photos.isNotEmpty()) add(if (photos.size == 1) "1 photo" else "${photos.size} photos")
         if (parts.any { it.still }) add("still picture")
         if (parts.any { p -> original.none { it.path == p.path } && !p.still }) add("missing parts filled in")
         if (parts.sumOf { it.lengthMs } < original.sumOf { it.lengthMs } - 300) add("parts removed")
@@ -347,7 +393,7 @@ object VideoEdit {
      * [progress] gets 0..100, [done] null when it worked, else what went wrong.
      */
     fun render(context: Context, parts: List<VideoPart>, words: List<WordBlock>, small: Boolean, out: File,
-               progress: (Int) -> Unit, done: (String?) -> Unit): Transformer {
+               progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), done: (String?) -> Unit): Transformer {
         val first = parts.firstOrNull { !it.still } ?: parts.first()
         val (w, h) = sizeOf(first.path, small)
         var at = 0L
@@ -356,7 +402,8 @@ object VideoEdit {
             at += p.lengthMs
             val effects = ArrayList<Effect>()
             effects += Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
-            if (words.isNotEmpty()) effects += OverlayEffect(listOf(Words(words, w, h, offset)))
+            if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
+            if (words.isNotEmpty() || photos.isNotEmpty()) effects += OverlayEffect(listOf(Layers(words, photos, w, h, offset)))
             val item = MediaItem.Builder().setUri(Uri.fromFile(File(p.path))).setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs).setEndPositionMs(p.toMs).build()).build()
             EditedMediaItem.Builder(item).setEffects(Effects(emptyList(), effects)).build()
@@ -408,28 +455,128 @@ object VideoEdit {
         fun at(t: Long): Long { if (t < first) first = t; return t - first }
     }
 
-    /** The words showing at each moment, drawn the size of the frame. */
-    private class Words(private val words: List<WordBlock>, private val w: Int, private val h: Int, private val offsetMs: Long) : BitmapOverlay() {
+    /** The photos and words showing at each moment, drawn the size of the frame; redrawn every frame only while a photo moves or fades. */
+    private class Layers(private val words: List<WordBlock>, private val photos: List<PhotoBlock>, private val w: Int, private val h: Int,
+                         private val offsetMs: Long) : BitmapOverlay() {
         private val clock = LocalClock()
-        private var shown: List<String>? = null
+        private var shown: String? = null
         private var bitmap: Bitmap? = null
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
             val t = offsetMs + clock.at(presentationTimeUs) / 1000
-            val now = words.filter { t >= it.fromMs && t < it.toMs }
-            val ids = now.map { it.id }
+            val nowWords = words.filter { t >= it.fromMs && t < it.toMs }
+            val nowPhotos = photos.filter { t >= it.fromMs && t < it.toMs }
+            val moving = nowPhotos.any { it.zoom || (it.fade && (t - it.fromMs < FADE_MS || it.toMs - t < FADE_MS)) || it.look == "beside" }
+            val key = nowWords.joinToString { it.id } + "|" + nowPhotos.joinToString { it.id } + (if (moving) "|$t" else "")
             val b = bitmap
-            if (b != null && ids == shown) return b
+            if (b != null && key == shown) return b
             val out = b ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             out.eraseColor(android.graphics.Color.TRANSPARENT)
-            drawWords(Canvas(out), w, h, now)
-            bitmap = out; shown = ids
+            val canvas = Canvas(out)
+            drawPhotos(canvas, w, h, nowPhotos, t, lowerShowing = nowWords.any { it.kind == "lower" })
+            drawWords(canvas, w, h, nowWords)
+            bitmap = out; shown = key
             return out
         }
 
         override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = StaticOverlaySettings.Builder().build()
 
         override fun release() { super.release(); bitmap = null }
+    }
+
+    /** Moves the picture left while a photo shows beside the speaker, so the photo can take the right. */
+    private class Beside(private val photos: List<PhotoBlock>, private val offsetMs: Long) : MatrixTransformation {
+        private val clock = LocalClock()
+        override fun getMatrix(presentationTimeUs: Long): Matrix {
+            val t = offsetMs + clock.at(presentationTimeUs) / 1000
+            // in the frame's own units the picture is 2 wide: a quarter of its width is 0.5
+            return Matrix().apply { setTranslate(-0.5f * besideAmount(photos, t), 0f) }
+        }
+    }
+
+    const val FADE_MS = 500L
+
+    /** How far in (0..1) photo [p] is at [t]: fades in and out over half a second. */
+    fun showing(p: PhotoBlock, t: Long): Float {
+        if (t < p.fromMs || t >= p.toMs) return 0f
+        if (!p.fade) return 1f
+        val len = (p.toMs - p.fromMs).coerceAtLeast(1)
+        val edge = minOf(FADE_MS, len / 2)
+        return minOf(1f, (t - p.fromMs).toFloat() / edge, (p.toMs - t).toFloat() / edge).coerceIn(0f, 1f)
+    }
+
+    /** How far (0..1) the speaker has moved left for a photo beside them at [t]. */
+    fun besideAmount(photos: List<PhotoBlock>, t: Long): Float =
+        photos.filter { it.look == "beside" }.maxOfOrNull { showing(it, t) } ?: 0f
+
+    /** The app's copies of the photos, read once each, no bigger than needed. */
+    private val photoCache = android.util.LruCache<String, Bitmap>(8)
+
+    fun photoBitmap(path: String): Bitmap? {
+        photoCache.get(path)?.let { return it }
+        val b = runCatching {
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(path, o)
+            var sample = 1
+            while (maxOf(o.outWidth, o.outHeight) / (sample * 2) >= 1920) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(path, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull() ?: return null
+        photoCache.put(path, b)
+        return b
+    }
+
+    /** Where a corner photo of [p] sits on a [w]×[h] frame, for a photo [pw]×[ph]. */
+    fun cornerRect(p: PhotoBlock, w: Int, h: Int, pw: Int, ph: Int, lowerShowing: Boolean): RectF {
+        val u = minOf(w, h) / 1080f
+        val bw = w * when (p.size) { "s" -> 0.26f; "l" -> 0.46f; else -> 0.36f }
+        var bh = bw * ph / pw.coerceAtLeast(1)
+        val maxH = h * 0.6f
+        val fw = if (bh > maxH) { bh = maxH; maxH * pw / ph.coerceAtLeast(1) } else bw
+        val m = 48 * u
+        // a lower third sits at the lower left: a photo below keeps clear of it
+        val bottom = if (lowerShowing && p.corner == "bl") h - 260 * u else h - m
+        val left = if (p.corner.endsWith("l")) m else w - m - fw
+        val top = if (p.corner.startsWith("t")) m else bottom - bh
+        return RectF(left, top, left + fw, top + bh)
+    }
+
+    /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview. */
+    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean) {
+        val u = minOf(w, h) / 1080f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        for (p in photos) {
+            val a = showing(p, t)
+            if (a <= 0f) continue
+            val bmp = photoBitmap(p.path) ?: continue
+            val grow = if (p.zoom) 1f + 0.08f * ((t - p.fromMs).toFloat() / (p.toMs - p.fromMs).coerceAtLeast(1)).coerceIn(0f, 1f) else 1f
+            val box = when (p.look) {
+                "full" -> RectF(0f, 0f, w.toFloat(), h.toFloat())
+                "beside" -> RectF(w * 0.52f + (1 - a) * w * 0.1f, h * 0.08f, w * 0.96f + (1 - a) * w * 0.1f, h * 0.92f)
+                else -> cornerRect(p, w, h, bmp.width, bmp.height, lowerShowing)
+            }
+            val radius = if (p.look == "full") 0f else 14 * u
+            canvas.withSave {
+                if (p.look != "full") {
+                    // a soft shadow and a thin white frame
+                    paint.color = android.graphics.Color.argb((110 * a).toInt(), 0, 0, 0)
+                    canvas.drawRoundRect(RectF(box.left, box.top + 6 * u, box.right, box.bottom + 10 * u), radius, radius, paint)
+                    if (p.look == "corner") {
+                        paint.color = android.graphics.Color.argb((255 * a).toInt(), 255, 255, 255)
+                        canvas.drawRoundRect(RectF(box.left - 5 * u, box.top - 5 * u, box.right + 5 * u, box.bottom + 5 * u), radius + 4 * u, radius + 4 * u, paint)
+                    }
+                }
+                val clip = android.graphics.Path().apply { addRoundRect(box, radius, radius, android.graphics.Path.Direction.CW) }
+                canvas.clipPath(clip)
+                if (p.look == "full") canvas.drawColor(android.graphics.Color.argb((255 * a).toInt(), 0, 0, 0))
+                // fill the box, cropped from the middle, a little bigger while it zooms
+                val scale = maxOf(box.width() / bmp.width, box.height() / bmp.height) * grow
+                val dw = bmp.width * scale; val dh = bmp.height * scale
+                val dst = RectF(box.centerX() - dw / 2, box.centerY() - dh / 2, box.centerX() + dw / 2, box.centerY() + dh / 2)
+                paint.alpha = (255 * a).toInt()
+                canvas.drawBitmap(bmp, null, dst, paint)
+                paint.alpha = 255
+            }
+        }
     }
 
     /** Draws [words] on a [w]×[h] frame: titles near the top, lower thirds at the lower left, texts in the middle. Also used for the preview. */

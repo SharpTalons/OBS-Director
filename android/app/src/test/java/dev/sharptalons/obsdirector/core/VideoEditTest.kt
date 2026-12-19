@@ -34,4 +34,31 @@ class VideoEditTest {
         assertEquals(26_000L, moved.fromMs)
         assertEquals(31_000L, moved.toMs)
     }
+
+    @Test fun aPhotoInACutPartMovesOrGoes() {
+        val old = listOf(VideoPart("a", 0, 30_000, fileMs = 0))
+        val removed = listOf(10_000L to 16_000L)
+        val now = VideoEdit.without(old, removed)
+        val inCut = PhotoBlock("2", "p2", fromMs = 11_000, toMs = 15_000)
+        val after = PhotoBlock("3", "p3", fromMs = 20_000, toMs = 25_000)
+        assertEquals(listOf(inCut), VideoEdit.photosIn(listOf(inCut, after), removed))
+        // left out: only the later one stays, moved up with its picture
+        val gone = VideoEdit.movePhotos(listOf(inCut, after), old, now)
+        assertEquals(listOf("3"), gone.map { it.id })
+        assertEquals(14_000L, gone.single().fromMs)
+        // kept: it shows for as long as before, from where the cut was
+        val kept = VideoEdit.movePhotos(listOf(inCut), old, now, setOf("2")).single()
+        assertEquals(10_000L, kept.fromMs)
+        assertEquals(14_000L, kept.toMs)
+    }
+
+    @Test fun aPhotoFadesInAndOut() {
+        val p = PhotoBlock("1", "p", fromMs = 1_000, toMs = 6_000)
+        assertEquals(0f, VideoEdit.showing(p, 500), 0.001f)
+        assertEquals(0.5f, VideoEdit.showing(p, 1_250), 0.001f)
+        assertEquals(1f, VideoEdit.showing(p, 3_000), 0.001f)
+        assertEquals(1f, VideoEdit.showing(p.copy(fade = false), 1_000), 0.001f)
+        assertEquals(0f, VideoEdit.besideAmount(listOf(p), 3_000), 0.001f)
+        assertEquals(1f, VideoEdit.besideAmount(listOf(p.copy(look = "beside")), 3_000), 0.001f)
+    }
 }

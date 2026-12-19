@@ -32,8 +32,9 @@ public:
 		bool main = false;
 	};
 	/* shows it at once; it closes itself after [ms] (0: stays until a button is pressed) */
-	static Notice *show(const QString &key, const QString &title, const QString &text, const QList<Button> &buttons,
-			    int ms = 0);
+	/* glyph: the picture in the round on the left ("person", "list") */
+	static Notice *show(const QString &key, const QString &glyph, const QString &title, const QString &text,
+			    const QList<Button> &buttons, int ms = 0);
 	/* closes the notice shown under [key], if any (answered somewhere else) */
 	static void dismiss(const QString &key);
 	static bool showing(const QString &key);

@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "booth-lists.hpp"
 #include "cutter-engine.hpp"
 #include "main-window.hpp"
+#include "ui-kit.hpp"
 
 #include <QApplication>
 #include <QDir>
@@ -30,6 +31,7 @@ int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
 	QApplication::setApplicationName("Clip Cutter"); /* kept: its saved settings live under this name */
+	Kit::install(app);                               /* the mock-ups' look: colours, Roboto Flex, icons */
 	QApplication::setOrganizationName("OBS Director");
 	QApplication::setQuitOnLastWindowClosed(false);
 	const bool background = app.arguments().contains("--background");

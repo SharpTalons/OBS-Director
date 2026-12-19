@@ -1,0 +1,655 @@
+/*
+OBS Director (PC app)
+Copyright (C) 2026 SharpTalons
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+*/
+
+#include "ui-kit.hpp"
+
+#include <QApplication>
+#include <QBoxLayout>
+#include <QEnterEvent>
+#include <QFontDatabase>
+#include <QHash>
+#include <QLayout>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPalette>
+#include <QStyleFactory>
+#include <QWidget>
+
+#include <cmath>
+
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dwmapi.h>
+#endif
+
+namespace {
+/* Material icons, the same paths as the approved mock-ups (24 x 24) */
+const QHash<QString, const char *> &glyphPaths()
+{
+	static const QHash<QString, const char *> paths = {
+		{"close",
+		 "M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"},
+		{"play", "M8 5v14l11-7z"},
+		{"more",
+		 "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"},
+		{"search",
+		 "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"},
+		{"check", "M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"},
+		{"star", "M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"},
+		{"movie",
+		 "M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"},
+		{"photo",
+		 "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"},
+		{"music", "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"},
+		{"text", "M2.5 4v3h5v12h3V7h5V4h-13zm19 5h-9v3h3v7h3v-7h3V9z"},
+		{"cut",
+		 "M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zM19 3l-6 6 2 2 7-7V3z"},
+		{"share",
+		 "M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"},
+		{"edit",
+		 "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"},
+		{"phone",
+		 "M17 1.01 7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"},
+		{"pc",
+		 "M20 18c1.1 0 1.99-.9 1.99-2L22 6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z"},
+		{"clock",
+		 "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"},
+		{"chev", "M10 6 8.59 7.41 13.17 12l-4.58 4.59L10 18l6-6z"},
+		{"back", "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"},
+		{"folder",
+		 "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"},
+		{"tune",
+		 "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z"},
+		{"list", "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"},
+		{"down", "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"},
+		{"pause", "M6 19h4V5H6v14zm8-14v14h4V5h-4z"},
+		{"between", "M3 6h7v12H3zM14 6h7v12h-7z"},
+		{"add", "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"},
+		{"vol", "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"},
+		{"drag", "M20 9H4v2h16V9zM4 15h16v-2H4v2z"},
+		{"expand", "M16.59 8.59 12 13.17 7.41 8.59 6 10l6 6 6-6z"},
+		{"mic",
+		 "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"},
+		{"head",
+		 "M12 1c-4.97 0-9 4.03-9 9v7c0 1.66 1.34 3 3 3h3v-8H5v-2c0-3.87 3.13-7 7-7s7 3.13 7 7v2h-4v8h3c1.66 0 3-1.34 3-3v-7c0-4.97-4.03-9-9-9z"},
+		{"lib",
+		 "M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-8 12.5v-9l6 4.5-6 4.5z"},
+		{"chat",
+		 "M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z"},
+		{"gear",
+		 "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"},
+		{"person",
+		 "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"},
+		{"lock",
+		 "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"},
+		{"bell",
+		 "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"},
+	};
+	return paths;
+}
+
+/* SVG path data (M L H V C S Q T A Z, absolute and relative) to a QPainterPath */
+class PathReader {
+public:
+	explicit PathReader(const char *d) : s(d) {}
+
+	QPainterPath read()
+	{
+		QPainterPath p;
+		QPointF cur, start, lastCtl;
+		char cmd = 0, prev = 0;
+		while (true) {
+			skip();
+			if (!*s)
+				break;
+			if (std::isalpha(static_cast<unsigned char>(*s)))
+				cmd = *s++;
+			else if (!cmd)
+				break;
+			const bool rel = std::islower(static_cast<unsigned char>(cmd));
+			const QPointF o = rel ? cur : QPointF();
+			switch (std::toupper(static_cast<unsigned char>(cmd))) {
+			case 'M':
+				cur = o + pt();
+				p.moveTo(cur);
+				start = cur;
+				cmd = rel ? 'l' : 'L'; /* more pairs are lines */
+				break;
+			case 'L':
+				cur = o + pt();
+				p.lineTo(cur);
+				break;
+			case 'H':
+				cur.setX((rel ? cur.x() : 0) + num());
+				p.lineTo(cur);
+				break;
+			case 'V':
+				cur.setY((rel ? cur.y() : 0) + num());
+				p.lineTo(cur);
+				break;
+			case 'C': {
+				const QPointF a = o + pt(), b = o + pt();
+				cur = o + pt();
+				p.cubicTo(a, b, cur);
+				lastCtl = b;
+				break;
+			}
+			case 'S': {
+				const QPointF a = (prev == 'C' || prev == 'S') ? 2 * cur - lastCtl : cur;
+				const QPointF b = o + pt();
+				cur = o + pt();
+				p.cubicTo(a, b, cur);
+				lastCtl = b;
+				break;
+			}
+			case 'Q': {
+				const QPointF a = o + pt();
+				cur = o + pt();
+				p.quadTo(a, cur);
+				lastCtl = a;
+				break;
+			}
+			case 'T': {
+				const QPointF a = (prev == 'Q' || prev == 'T') ? 2 * cur - lastCtl : cur;
+				cur = o + pt();
+				p.quadTo(a, cur);
+				lastCtl = a;
+				break;
+			}
+			case 'A': {
+				const double rx = std::abs(num()), ry = std::abs(num());
+				num(); /* rotation: the icons used here have none */
+				const bool large = flag(), sweep = flag();
+				const QPointF to = o + pt();
+				arc(p, cur, to, rx, ry, large, sweep);
+				cur = to;
+				break;
+			}
+			case 'Z':
+				p.closeSubpath();
+				cur = start;
+				break;
+			default:
+				return p;
+			}
+			prev = static_cast<char>(std::toupper(static_cast<unsigned char>(cmd)));
+		}
+		return p;
+	}
+
+private:
+	const char *s;
+
+	void skip()
+	{
+		while (*s == ' ' || *s == ',' || *s == '\n' || *s == '\t')
+			s++;
+	}
+	double num()
+	{
+		skip();
+		const char *b = s;
+		if (*s == '-' || *s == '+')
+			s++;
+		bool dot = false;
+		while (std::isdigit(static_cast<unsigned char>(*s)) || (*s == '.' && !dot)) {
+			if (*s == '.')
+				dot = true;
+			s++;
+		}
+		if (*s == 'e' || *s == 'E') {
+			s++;
+			if (*s == '-' || *s == '+')
+				s++;
+			while (std::isdigit(static_cast<unsigned char>(*s)))
+				s++;
+		}
+		return QByteArray(b, int(s - b)).toDouble();
+	}
+	bool flag()
+	{
+		skip();
+		const bool f = *s == '1';
+		if (*s)
+			s++;
+		return f;
+	}
+	QPointF pt()
+	{
+		const double x = num();
+		return {x, num()};
+	}
+	static void arc(QPainterPath &p, QPointF a, QPointF b, double rx, double ry, bool large, bool sweep)
+	{
+		if (rx == 0 || ry == 0) {
+			p.lineTo(b);
+			return;
+		}
+		/* SVG's endpoint form to a centre and two angles (SVG 1.1, F.6.5) */
+		const double dx = (a.x() - b.x()) / 2, dy = (a.y() - b.y()) / 2;
+		double l = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+		if (l > 1) {
+			rx *= std::sqrt(l);
+			ry *= std::sqrt(l);
+		}
+		double num = rx * rx * ry * ry - rx * rx * dy * dy - ry * ry * dx * dx;
+		const double den = rx * rx * dy * dy + ry * ry * dx * dx;
+		double k = den > 0 ? std::sqrt(std::max(0.0, num / den)) : 0;
+		if (large == sweep)
+			k = -k;
+		const double cx1 = k * rx * dy / ry, cy1 = -k * ry * dx / rx;
+		const QPointF c(cx1 + (a.x() + b.x()) / 2, cy1 + (a.y() + b.y()) / 2);
+		auto ang = [](double ux, double uy) {
+			return std::atan2(uy, ux);
+		};
+		const double t1 = ang((dx - cx1) / rx, (dy - cy1) / ry);
+		double dt = ang((-dx - cx1) / rx, (-dy - cy1) / ry) - t1;
+		if (sweep && dt < 0)
+			dt += 2 * M_PI;
+		else if (!sweep && dt > 0)
+			dt -= 2 * M_PI;
+		/* Qt counts angles the other way round, with y up */
+		p.arcTo(QRectF(c.x() - rx, c.y() - ry, 2 * rx, 2 * ry), -t1 * 180 / M_PI, -dt * 180 / M_PI);
+	}
+};
+
+const QPainterPath &glyphPath(const QString &name)
+{
+	static QHash<QString, QPainterPath> cache;
+	auto it = cache.find(name);
+	if (it == cache.end()) {
+		const char *d = glyphPaths().value(name, nullptr);
+		QPainterPath p = d ? PathReader(d).read() : QPainterPath();
+		p.setFillRule(Qt::WindingFill);
+		it = cache.insert(name, p);
+	}
+	return *it;
+}
+
+QString css(const QColor &c)
+{
+	return c.alpha() == 255
+		       ? c.name()
+		       : QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+}
+} // namespace
+
+namespace Kit {
+
+void install(QApplication &app)
+{
+	for (const char *w : {"regular", "medium", "semibold", "bold"})
+		QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/roboto-flex-%1.ttf").arg(w));
+	QFont f(QStringLiteral("Roboto Flex"));
+	f.setPixelSize(14);
+	f.setStyleStrategy(QFont::PreferAntialias);
+	app.setFont(f);
+	app.setStyle(QStyleFactory::create("Fusion"));
+	QPalette p;
+	p.setColor(QPalette::Window, ground);
+	p.setColor(QPalette::WindowText, text);
+	p.setColor(QPalette::Base, surface);
+	p.setColor(QPalette::AlternateBase, surface2);
+	p.setColor(QPalette::Text, text);
+	p.setColor(QPalette::Button, control);
+	p.setColor(QPalette::ButtonText, text);
+	p.setColor(QPalette::Highlight, bt);
+	p.setColor(QPalette::HighlightedText, onBt);
+	p.setColor(QPalette::ToolTipBase, control);
+	p.setColor(QPalette::ToolTipText, text);
+	p.setColor(QPalette::PlaceholderText, muted);
+	p.setColor(QPalette::Mid, muted);
+	p.setColor(QPalette::Disabled, QPalette::Text, muted);
+	p.setColor(QPalette::Disabled, QPalette::WindowText, muted);
+	p.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
+	app.setPalette(p);
+	app.setStyleSheet(QStringLiteral(R"(
+QWidget { color: %1; }
+QMainWindow, QDialog, QMessageBox { background: %2; }
+QWidget#side { background: %3; }
+QWidget#content, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget#page { background: %2; }
+QFrame#strip { background: %4; border-bottom: 1px solid %5; }
+QFrame#card { background: %4; border-radius: 16px; }
+QFrame#cardHead { background: %6; border-top-left-radius: 16px; border-top-right-radius: 16px; }
+QFrame#cardHead[alone="true"] { border-radius: 16px; }
+QFrame#cardHead[tone="wait"] { background: #3a2f17; }
+QFrame#cardRow { background: transparent; border-top: 1px solid %5; }
+QFrame#cardRow[sel="true"] { background: rgba(166,200,255,18); border-left: 3px solid %7; }
+QFrame#cardRow[last="true"] { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+QFrame#sysbar { background: #0f1114; border-top: 1px solid %5; }
+QFrame#sysbar QLabel { font-size: 11.5px; color: %8; }
+QFrame#sysbar QLabel[r="g"] { color: %9; font-weight: 600; }
+QFrame#sysbar QFrame#vsep { background: #3a3d43; }
+QLabel { background: transparent; font-size: 14px; }
+QLabel[r="h1"] { font-size: 20px; font-weight: 500; }
+QLabel[r="app"] { font-size: 15px; font-weight: 600; }
+QLabel[r="b"] { font-weight: 600; }
+QLabel[r="b15"] { font-size: 15px; font-weight: 600; }
+QLabel[r="b18"] { font-size: 18px; font-weight: 600; }
+QLabel[r="sub"] { font-size: 12px; color: %8; }
+QLabel[r="sub13"] { font-size: 13px; color: %8; }
+QLabel[r="muted"] { font-size: 12px; color: %10; }
+QLabel[r="over"] { font-size: 12px; font-weight: 600; color: %7; letter-spacing: 1px; }
+QLabel[r="wait"] { font-size: 15px; font-weight: 600; color: %11; }
+QLabel[r="mono"] { font-variant-numeric: tabular-nums; font-weight: 600; }
+QLabel[r="cnt"] { font-size: 12px; color: %8; }
+QLabel[r="link"] { color: %7; font-weight: 700; }
+QLabel[pill] { border-radius: 13px; padding: 0 10px; font-size: 12px; font-weight: 600; min-height: 26px; max-height: 26px; }
+QLabel[pill="ok"] { background: #173628; color: %9; }
+QLabel[pill="wait"] { background: #3a2f17; color: %11; }
+QLabel[pill="blue"] { background: %12; color: %13; }
+QLabel[pill="grey"] { background: %14; color: %8; }
+QLabel[pill="red"] { background: #4a1a1c; color: %15; }
+QPushButton { background: %16; color: %17; border: none; border-radius: 16px; min-height: 32px; max-height: 32px;
+	padding: 0 12px; font-size: 13px; font-weight: 600; }
+QPushButton:hover { background: #46536a; }
+QPushButton:disabled { background: %14; color: %10; }
+QPushButton[k="p"] { background: %7; color: %18; }
+QPushButton[k="p"]:hover { background: #bcd5ff; }
+QPushButton[k="o"] { background: transparent; border: 1px solid %19; color: %7; }
+QPushButton[k="o"]:hover { background: rgba(166,200,255,20); }
+QPushButton[k="danger"] { background: #4a1a1c; color: %15; }
+QPushButton[k="danger"]:hover { background: #5a2224; }
+QPushButton[k="kb"] { background: transparent; min-width: 32px; max-width: 32px; padding: 0; }
+QPushButton[k="kb"]:hover { background: %14; }
+QPushButton[k="big"] { min-height: 44px; max-height: 44px; border-radius: 22px; font-size: 15px; }
+QPushButton[k="crumb"] { background: transparent; color: %8; padding: 0 4px; font-size: 13px; font-weight: 400; }
+QPushButton[k="crumb"]:hover { color: %1; }
+QPushButton:focus { outline: none; }
+QLineEdit { background: %20; color: %1; border: 1px solid %19; border-radius: 8px; padding: 5px 8px;
+	selection-background-color: %12; }
+QLineEdit:focus { border-color: %7; }
+QMenu { background: #282a2f; border-radius: 12px; padding: 8px 0; }
+QMenu::item { padding: 9px 24px 9px 16px; color: %1; font-size: 14px; }
+QMenu::item:selected { background: %14; }
+QMenu::item:disabled { color: %10; }
+QMenu::separator { height: 1px; background: %19; margin: 6px 0; }
+QToolTip { background: %14; color: %1; border: none; padding: 6px 8px; }
+QScrollArea { border: none; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: %19; border-radius: 3px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QTableWidget, QTreeWidget { background: %4; border: none; border-radius: 12px; gridline-color: %5; }
+QHeaderView::section { background: %6; color: %8; border: none; padding: 6px 8px; }
+QCheckBox { spacing: 10px; }
+)")
+				  .arg(css(text), css(ground), css(side), css(surface), css(divider), css(surface2),
+				       css(blue), css(text2), css(ok))
+				  .arg(css(muted), css(amber), css(bt), css(onBt), css(control), css(rec), css(sec),
+				       css(onSec), css(onBlue), css(line))
+				  .arg(css(QColor(0x19, 0x1c, 0x20))));
+}
+
+void darkTitleBar(QWidget *w)
+{
+#ifdef Q_OS_WIN
+	const BOOL on = TRUE;
+	/* DWMWA_USE_IMMERSIVE_DARK_MODE: 20, and 19 on Windows 10 before 20H1 */
+	if (FAILED(DwmSetWindowAttribute(reinterpret_cast<HWND>(w->winId()), 20, &on, sizeof(on))))
+		DwmSetWindowAttribute(reinterpret_cast<HWND>(w->winId()), 19, &on, sizeof(on));
+#else
+	Q_UNUSED(w);
+#endif
+}
+
+QPixmap glyph(const QString &name, const QColor &color, int size, qreal dpr)
+{
+	QPixmap pm(QSize(size, size) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.scale(size / 24.0, size / 24.0);
+	p.fillPath(glyphPath(name), color);
+	return pm;
+}
+
+QIcon icon(const QString &name, const QColor &color, int size)
+{
+	QIcon i;
+	i.addPixmap(glyph(name, color, size, 1.0));
+	i.addPixmap(glyph(name, color, size, 2.0));
+	return i;
+}
+
+QLabel *glyphLabel(const QString &name, const QColor &color, int size, QWidget *parent)
+{
+	auto *l = new QLabel(parent);
+	l->setPixmap(glyph(name, color, size, parent ? parent->devicePixelRatioF() * 2 : 2.0));
+	l->setFixedSize(size, size);
+	return l;
+}
+
+QLabel *label(const QString &t, const char *role, QWidget *parent)
+{
+	auto *l = new QLabel(t, parent);
+	l->setTextFormat(Qt::PlainText);
+	if (role && *role)
+		l->setProperty("r", role);
+	return l;
+}
+
+QLabel *pill(const QString &t, const char *kind, QWidget *parent)
+{
+	auto *l = new QLabel(t, parent);
+	l->setTextFormat(Qt::PlainText);
+	l->setProperty("pill", kind);
+	l->setAlignment(Qt::AlignCenter);
+	l->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+	return l;
+}
+
+QPushButton *button(const QString &t, const char *kind, QWidget *parent, const QString &glyphName)
+{
+	auto *b = new QPushButton(t, parent);
+	if (kind && *kind)
+		b->setProperty("k", kind);
+	b->setCursor(Qt::PointingHandCursor);
+	if (!glyphName.isEmpty()) {
+		const QString k = kind ? QString::fromLatin1(kind) : QString();
+		const QColor c = k == "p" ? onBlue : k == "o" ? blue : k == "danger" ? rec : onSec;
+		b->setIcon(icon(glyphName, c, 18));
+		b->setIconSize(QSize(18, 18));
+	}
+	return b;
+}
+
+QPushButton *kebab(QWidget *parent)
+{
+	auto *b = button(QString(), "kb", parent);
+	b->setIcon(icon("more", text2, 20));
+	b->setIconSize(QSize(20, 20));
+	b->setToolTip(QObject::tr("More"));
+	return b;
+}
+
+QFrame *card(QWidget *parent)
+{
+	auto *f = new QFrame(parent);
+	f->setObjectName("card");
+	return f;
+}
+
+QFrame *cardHead(QWidget *parent, bool alone)
+{
+	auto *f = new QFrame(parent);
+	f->setObjectName("cardHead");
+	if (alone)
+		f->setProperty("alone", true);
+	return f;
+}
+
+QFrame *cardRow(QWidget *parent, bool selected)
+{
+	auto *f = new QFrame(parent);
+	f->setObjectName("cardRow");
+	if (selected)
+		f->setProperty("sel", true);
+	return f;
+}
+
+QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int size, QWidget *parent)
+{
+	const qreal dpr = 2.0;
+	QPixmap pm(QSize(size, size) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	{
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(bg);
+		p.drawEllipse(QRectF(0, 0, size, size));
+		const int g = qRound(size * 0.5);
+		p.drawPixmap(QPointF((size - g) / 2.0, (size - g) / 2.0), glyph(glyphName, fg, g, dpr));
+	}
+	auto *l = new QLabel(parent);
+	l->setPixmap(pm);
+	l->setFixedSize(size, size);
+	return l;
+}
+
+QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor)
+{
+	auto *w = new QWidget(parent);
+	auto *h = new QHBoxLayout(w);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(8);
+	auto *d = new QLabel(w);
+	d->setFixedSize(10, 10);
+	d->setStyleSheet(QStringLiteral("background: %1; border-radius: 5px;").arg(css(dot)));
+	auto *l = new QLabel(t, w);
+	l->setStyleSheet(QStringLiteral("color: %1;").arg(css(textColor)));
+	h->addWidget(d);
+	h->addWidget(l);
+	return w;
+}
+
+void clear(QLayout *layout)
+{
+	if (!layout)
+		return;
+	while (QLayoutItem *i = layout->takeAt(0)) {
+		if (QWidget *w = i->widget()) {
+			w->hide();
+			w->deleteLater();
+		}
+		if (QLayout *l = i->layout())
+			clear(l);
+		delete i;
+	}
+}
+
+/* ---- switch ---- */
+
+Toggle::Toggle(QWidget *parent) : QAbstractButton(parent)
+{
+	setCheckable(true);
+	setCursor(Qt::PointingHandCursor);
+	setFixedSize(52, 32);
+}
+
+void Toggle::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r(1, 1, 50, 30);
+	const bool on = isChecked();
+	p.setOpacity(isEnabled() ? 1.0 : 0.55);
+	p.setPen(on ? Qt::NoPen : QPen(QColor(0x8e, 0x90, 0x99), 2));
+	p.setBrush(on ? blue : control);
+	p.drawRoundedRect(r.adjusted(on ? 0 : 1, on ? 0 : 1, on ? 0 : -1, on ? 0 : -1), 15, 15);
+	p.setPen(Qt::NoPen);
+	if (on) {
+		p.setBrush(onBlue);
+		p.drawEllipse(QPointF(r.right() - 15, r.center().y()), 12, 12);
+	} else {
+		p.setBrush(QColor(0x8e, 0x90, 0x99));
+		p.drawEllipse(QPointF(r.left() + 15, r.center().y()), 8, 8);
+	}
+	if (underMouse() && isEnabled()) {
+		p.setBrush(QColor(255, 255, 255, 20));
+		p.drawRoundedRect(r, 15, 15);
+	}
+}
+
+/* ---- side bar entry ---- */
+
+NavItem::NavItem(const QString &g, const QString &t, QWidget *parent) : QAbstractButton(parent), glyphName(g)
+{
+	setText(t);
+	setCheckable(true);
+	setAutoExclusive(true);
+	setCursor(Qt::PointingHandCursor);
+	setFixedHeight(44);
+}
+
+void NavItem::setCount(int n)
+{
+	count = n;
+	update();
+}
+
+void NavItem::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const bool on = isChecked();
+	if (on || underMouse()) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(on ? sec : QColor(255, 255, 255, 12));
+		p.drawRoundedRect(QRectF(rect()), 22, 22);
+	}
+	const QColor fg = on ? onSec : text2;
+	p.drawPixmap(14, 10, glyph(glyphName, fg, 24, devicePixelRatioF()));
+	QFont f = font();
+	f.setPixelSize(14);
+	f.setWeight(on ? QFont::Bold : QFont::Medium);
+	p.setFont(f);
+	p.setPen(fg);
+	p.drawText(QRect(50, 0, width() - 100, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+	if (count > 0) {
+		QFont cf = font();
+		cf.setPixelSize(12);
+		cf.setWeight(QFont::Bold);
+		p.setFont(cf);
+		const QString n = QString::number(count);
+		const int w = std::max(24, QFontMetrics(cf).horizontalAdvance(n) + 16);
+		const QRectF c(width() - 14 - w, (height() - 20) / 2.0, w, 20);
+		p.setPen(Qt::NoPen);
+		p.setBrush(on ? bt : Kit::control);
+		p.drawRoundedRect(c, 10, 10);
+		p.setPen(on ? onBt : Kit::text);
+		p.drawText(c, Qt::AlignCenter, n);
+	}
+}
+
+/* ---- progress ---- */
+
+Progress::Progress(QWidget *parent) : QWidget(parent)
+{
+	setFixedHeight(4);
+}
+
+void Progress::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(control);
+	p.drawRoundedRect(QRectF(rect()), 2, 2);
+	p.setBrush(blue);
+	p.drawRoundedRect(QRectF(0, 0, width() * std::clamp(value, 0.0, 1.0), height()), 2, 2);
+}
+} // namespace Kit

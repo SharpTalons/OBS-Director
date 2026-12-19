@@ -11,29 +11,37 @@ the Free Software Foundation; either version 2 of the License, or
 #pragma once
 
 /*
- * OBS Director on the PC (it was called Clip Cutter): a side bar with Services (every recording
- * that has a booth list, its clips folded under it), the Waiting list, Made videos, Users and
- * Settings, and a strip along the bottom with what OBS and this app use of the PC. Things the
- * booth must answer pop up in the corner of the screen (notify.hpp). Closing the window hides
- * it to the tray: the work carries on.
+ * OBS Director on the PC (it was called Clip Cutter), laid out as the approved mock-ups: a side
+ * bar (Services, Waiting list, Made videos, Users, Settings), a status line across the top, the
+ * page, and a strip along the bottom with what OBS and this app use of the PC. Services lists
+ * each recording as a card whose arrow folds its clips; each clip has one button for its next
+ * step and the rest in its ⋮. The clip editor opens in the window itself. Things the booth must
+ * answer pop up in the corner of the screen (notify.hpp). Closing the window hides it to the
+ * tray: the work carries on.
  */
 
 #include "cutter-engine.hpp"
 
+#include <QHash>
+#include <QJsonArray>
 #include <QMainWindow>
+#include <QPointer>
+#include <QSet>
 #include <QSystemTrayIcon>
 
-class QCheckBox;
-class QComboBox;
-class QDoubleSpinBox;
+class QFrame;
 class QLabel;
-class QLineEdit;
-class QListWidget;
+class QPushButton;
 class QStackedWidget;
-class QTableWidget;
-class QTreeWidget;
+class QVBoxLayout;
 class SysStats;
 class UsersPage;
+class ClipEditor;
+namespace Kit {
+class NavItem;
+class Toggle;
+class Progress;
+} // namespace Kit
 
 class MainWindow : public QMainWindow {
 	Q_OBJECT
@@ -43,52 +51,84 @@ public:
 	~MainWindow() override;
 	void showFront();
 	static QIcon appIcon();
+	/* "Sunday 20 December" from a recording's name ("2026-12-20 10-00-00.mkv") */
+	static QString serviceName(const QString &file);
 
 protected:
 	void closeEvent(QCloseEvent *e) override;
 	void showEvent(QShowEvent *e) override;
+	bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
+	enum Page { Services, Waiting, Made, Users, Settings, Editor };
+
+	QWidget *scrollPage(QVBoxLayout *&body, const QString &title, QWidget *action = nullptr);
+	QWidget *buildServices();
 	QWidget *buildWaiting();
-	QWidget *buildLibrary();
-	QWidget *buildSettings();
 	QWidget *buildMade();
-	void refreshMade();
+	QWidget *buildSettings();
 	void showPage(int page);
-	void readInbox();
-	void updateUse();
-	void updateBadge();
-	void usersChanged();
-	void refreshWaiting();
-	void refreshLibrary();
+	void refreshServices();
+	void refreshWaiting(bool force = false);
+	void refreshMade();
+	void refreshTop();
+	void refreshSide();
 	void loadSettings();
 	void saveSettings();
-	QString selectedJob() const;
+
 	QJsonObject jobById(const QString &id) const;
-	void makeVideo(bool now);
-	void editClip();
+	QHash<QString, QJsonObject> latestJobs() const;
+	void makeVideo(const QString &file, const QString &path, const QString &clipId, bool now);
+	void editClip(const QString &file, const QString &path, const QString &clipId);
+	void findRecording(const QJsonObject &job);
+	void openFile(const QString &path);
 	void videoReady(const QJsonObject &job);
+	void readInbox();
+	void usersChanged();
+	void updateUse();
+	void updateBadge();
 
 	CutterEngine *engine;
 	QSystemTrayIcon tray;
-	enum Page { Services, Waiting, Made, Users, Settings };
-	QListWidget *side = nullptr;
-	QStackedWidget *pages = nullptr;
-	UsersPage *users = nullptr;
-	QTreeWidget *made = nullptr;
-	QLabel *obsUse = nullptr, *appUse = nullptr, *diskUse = nullptr;
 	SysStats *stats = nullptr;
+
+	Kit::NavItem *nav[5] = {};
+	QStackedWidget *pages = nullptr;
+	QFrame *strip = nullptr;
+	QLabel *recPill = nullptr, *line = nullptr, *sideFoot = nullptr;
+	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr;
+	QLabel *obsDot = nullptr;
+
+	/* services */
+	QVBoxLayout *servicesBox = nullptr;
+	QHash<QString, bool> open;                    /* recording -> unfolded */
+	QString selectedClip;                         /* "file|clipId" */
+	QString servicesSignature;                    /* rebuilt only when a job's state changes */
+	QHash<QString, QPointer<QLabel>> makingPills; /* job id -> its "Making 64%" pill */
+
+	/* waiting list */
+	QVBoxLayout *waitingBox = nullptr;
+	QString waitingSignature;
+	QJsonArray shown;
+	QPointer<QLabel> nowSub, nowTitle;
+	QPointer<Kit::Progress> nowBar;
+	QHash<QString, QPair<qint64, double>> progressSeen; /* job id -> (first seen at, progress then) */
+
+	/* made videos */
+	QVBoxLayout *madeBox = nullptr;
+
+	UsersPage *users = nullptr;
+
+	/* editor */
+	QWidget *editorPage = nullptr;
+	QPointer<ClipEditor> editor;
+
+	/* settings */
+	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
+		    *withWindows = nullptr, *shutdown = nullptr;
+	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr;
+	QAction *pauseAll = nullptr;
+
 	int badge = -1;
 	bool quitting = false;
-	QLabel *line = nullptr;
-	QTableWidget *waiting = nullptr;
-	QTreeWidget *library = nullptr;
-	QJsonArray shown;
-
-	QComboBox *quality = nullptr;
-	QDoubleSpinBox *margin = nullptr;
-	QLineEdit *folder = nullptr;
-	QCheckBox *pauseStreaming = nullptr, *gpu = nullptr, *awake = nullptr, *lowPriority = nullptr,
-		  *withWindows = nullptr, *shutdown = nullptr;
-	QAction *pauseAll = nullptr;
 };

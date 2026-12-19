@@ -1,5 +1,5 @@
 /*
-Clip Cutter (OBS Director)
+OBS Director (PC app)
 Copyright (C) 2026 SharpTalons
 
 This program is free software; you can redistribute it and/or modify
@@ -20,6 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "editor.hpp"
 #include "cutter-engine.hpp"
 #include "booth-lists.hpp"
+#include "ui-kit.hpp"
 
 #include <QApplication>
 #include <QFrame>
@@ -28,6 +29,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPainterPath>
@@ -117,47 +119,44 @@ const QColor kGround("#111318"), kSunken("#191c20"), kSurface("#1d2024"), kContr
 	kPanel(60, 71, 88, 140), kRec("#ffb4ab"), kRecTint("#4a1a1c");
 
 const char *kStyle = R"(
-QDialog#clipEditor { background: #111318; }
-QLabel { color: #e2e2e9; }
+QDialog#clipEditor { background: #16181c; }
+QFrame#rightPanel { background: #1a1c20; border-left: 1px solid #2b2e33; }
 QLabel[muted="true"] { color: #a3a5ae; }
-QFrame#tile { background: #1d2024; border-radius: 12px; }
-QFrame#silence { background: #3a2f17; border-radius: 12px; }
-QFrame#silence QLabel { color: #f2c46b; }
-QLineEdit { background: #191c20; color: #e2e2e9; border: 1px solid #44474e; border-radius: 8px;
-	padding: 5px 8px; selection-background-color: #004787; }
-QLineEdit:focus { border-color: #a6c8ff; }
-QLineEdit#time { font-family: Consolas, "DejaVu Sans Mono", monospace; font-size: 15px; border: none;
-	background: transparent; padding: 0; }
-QLineEdit#title { font-size: 16px; font-weight: 600; }
-QPushButton { background: #33353a; color: #e2e2e9; border: none; border-radius: 18px; padding: 8px 16px;
-	min-height: 20px; }
-QPushButton:hover { background: #3d4046; }
-QPushButton:pressed { background: #44474e; }
-QPushButton:disabled { color: #6b6e75; background: #1d2024; }
-QPushButton:focus { border: 2px solid #a6c8ff; padding: 6px 14px; }
-QPushButton[primary="true"] { background: #a6c8ff; color: #00315f; font-weight: 600; }
-QPushButton[primary="true"]:hover { background: #bcd5ff; }
-QPushButton[tonal="true"] { background: #3c4758; color: #d8e3f8; }
-QPushButton[tonal="true"]:hover { background: #46536a; }
+QLineEdit#time { font-size: 15px; font-weight: 700; border: none; background: transparent; padding: 4px 0;
+	color: #e2e2e9; }
+QLineEdit#time:focus { border-bottom: 2px solid #a6c8ff; }
+QLineEdit#title { font-size: 13px; font-weight: 700; border: none; background: transparent; padding: 2px 2px; }
+QLineEdit#title:focus { border-bottom: 2px solid #a6c8ff; }
+QPushButton[chip="true"] { border-radius: 16px; padding: 0 12px; }
 QPushButton[warn="true"] { background: #4a1a1c; color: #ffdad6; }
-QPushButton[round="true"] { border-radius: 18px; min-width: 36px; max-width: 36px; min-height: 36px; max-height: 36px; padding: 0; }
-QPushButton[round="true"]:focus { padding: 0; }
+QPushButton[round="true"] { border-radius: 18px; min-width: 36px; max-width: 36px; min-height: 36px;
+	max-height: 36px; padding: 0; }
+QPushButton[k="p"][splitL="true"] { min-height: 44px; max-height: 44px; font-size: 15px;
+	border-radius: 22px; border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
+QPushButton[k="p"][splitR="true"] { min-height: 44px; max-height: 44px; min-width: 44px; max-width: 44px;
+	padding: 0; border-radius: 22px; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
+QPushButton[k="link"] { background: transparent; color: #a6c8ff; padding: 0 4px; min-height: 22px;
+	max-height: 22px; font-size: 13px; font-weight: 700; }
+QPushButton[k="link"]:hover { text-decoration: underline; }
 )";
-
-QPushButton *button(const QString &text, QWidget *parent, const char *kind = nullptr)
-{
-	auto *b = new QPushButton(text, parent);
-	if (kind)
-		b->setProperty(kind, true);
-	b->setCursor(Qt::PointingHandCursor);
-	return b;
-}
 
 QLabel *muted(const QString &text, QWidget *parent)
 {
 	auto *l = new QLabel(text, parent);
 	l->setProperty("muted", true);
 	return l;
+}
+
+/* "36:52", "1:02:03" */
+QString shortLen(qint64 ms)
+{
+	const qint64 t = (ms + 500) / 1000;
+	if (t >= 3600)
+		return QStringLiteral("%1:%2:%3")
+			.arg(t / 3600)
+			.arg(t / 60 % 60, 2, 10, QChar('0'))
+			.arg(t % 60, 2, 10, QChar('0'));
+	return QStringLiteral("%1:%2").arg(t / 60).arg(t % 60, 2, 10, QChar('0'));
 }
 
 /* a time with its milliseconds only when they matter */
@@ -221,7 +220,7 @@ TimelineView::TimelineView(QWidget *parent) : QWidget(parent)
 {
 	setMouseTracking(true);
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-	setFixedHeight(150);
+	setFixedHeight(118);
 	setFocusPolicy(Qt::NoFocus);
 }
 
@@ -459,138 +458,204 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &rec, 
 	playhead = original.from;
 	sink = std::make_unique<WaveSink>();
 
-	auto *v = new QVBoxLayout(this);
-	v->setContentsMargins(20, 16, 20, 16);
-	v->setSpacing(12);
+	/* as the mock-up: the picture, play and the sound on the left; the times, the tools and
+	 * saving on the right; the way back to Services along the top */
+	auto *outer = new QHBoxLayout(this);
+	outer->setContentsMargins(0, 0, 0, 0);
+	outer->setSpacing(0);
+	auto *left = new QVBoxLayout;
+	left->setContentsMargins(20, 14, 20, 16);
+	left->setSpacing(12);
+	outer->addLayout(left, 1);
 
-	/* the clip's name */
-	auto *head = new QHBoxLayout;
-	auto *number = new QLabel(tr("Clip %1").arg(clip.value("n").toInt()), this);
-	number->setStyleSheet("font-size: 16px; font-weight: 600; color: #a6c8ff;");
+	/* ← Services › Sunday 20 December › Clip 2 · its name */
+	auto *crumbs = new QHBoxLayout;
+	crumbs->setSpacing(2);
+	auto *backArrow = Kit::button(QString(), "crumb", this);
+	backArrow->setIcon(Kit::icon("back", Kit::text2, 20));
+	backArrow->setIconSize(QSize(20, 20));
+	backArrow->setToolTip(tr("Back without saving (Esc)"));
+	crumbA = Kit::button(tr("Services"), "crumb", this);
+	crumbB = Kit::button(file, "crumb", this);
+	auto chev = [this] {
+		return Kit::glyphLabel("chev", Kit::text2, 18, this);
+	};
+	auto *number = Kit::label(tr("Clip %1 ·").arg(clip.value("n").toInt()), "b", this);
+	number->setStyleSheet("font-size: 13px; font-weight: 700; padding-left: 4px;");
 	titleEdit = new QLineEdit(original.title, this);
 	titleEdit->setObjectName("title");
 	titleEdit->setPlaceholderText(tr("Name this clip"));
 	titleEdit->setMaxLength(120);
-	head->addWidget(number);
-	head->addWidget(titleEdit, 1);
-	head->addWidget(muted(file, this));
-	v->addLayout(head);
+	titleEdit->setToolTip(tr("The clip's name: click to change it"));
+	crumbs->addWidget(backArrow);
+	crumbs->addWidget(crumbA);
+	crumbs->addWidget(chev());
+	crumbs->addWidget(crumbB);
+	crumbs->addWidget(chev());
+	crumbs->addWidget(number);
+	crumbs->addWidget(titleEdit, 1);
+	left->addLayout(crumbs);
+	for (QPushButton *b : {backArrow, crumbA, crumbB})
+		connect(b, &QPushButton::clicked, this, &ClipEditor::reject);
 
 	picture = new PictureView(this);
 	picture->setNote(tr("Loading the picture…"));
-	v->addWidget(picture, 1);
+	left->addWidget(picture, 1);
 
 	/* play and step */
 	auto *transport = new QHBoxLayout;
-	auto *back = button("◀", this, "round");
+	transport->setSpacing(8);
+	auto *back = Kit::button(QString(), "", this);
+	back->setProperty("round", true);
+	back->setIcon(Kit::icon("play", Kit::onSec, 20).pixmap(20, 20).transformed(QTransform().scale(-1, 1)));
 	back->setToolTip(tr("One frame back (←). Shift+← for a second."));
-	playButton = button(tr("Play"), this, "primary");
-	playButton->setMinimumWidth(96);
-	auto *fwd = button("▶", this, "round");
+	playButton = Kit::button(tr("Play"), "p", this, "play");
+	playButton->setMinimumWidth(72);
+	auto *fwd = Kit::button(QString(), "", this);
+	fwd->setProperty("round", true);
+	fwd->setIcon(Kit::icon("play", Kit::onSec, 20));
 	fwd->setToolTip(tr("One frame on (→). Shift+→ for a second."));
-	timeLabel = new QLabel(this);
-	timeLabel->setStyleSheet("font-family: Consolas, 'DejaVu Sans Mono', monospace; font-size: 15px;");
+	timeLabel = Kit::label(QString(), "", this);
+	timeLabel->setStyleSheet("font-size: 13px; color: #c4c6d0;");
 	keptLabel = muted(QString(), this);
-	auto *zoomOut = button("−", this, "round");
-	zoomOut->setToolTip(tr("Show more (wheel)"));
-	auto *zoomIn = button("+", this, "round");
-	zoomIn->setToolTip(tr("Show less (wheel)"));
+	keptLabel->hide();
+	auto *zoomOut = Kit::button(QString(), "", this);
+	auto *zoomIn = Kit::button(QString(), "", this);
+	zoomOut->hide(); /* the wheel zooms the sound */
+	zoomIn->hide();
 	transport->addWidget(back);
 	transport->addWidget(playButton);
 	transport->addWidget(fwd);
-	transport->addSpacing(12);
-	transport->addWidget(timeLabel);
 	transport->addStretch(1);
-	transport->addWidget(keptLabel);
-	transport->addSpacing(12);
-	transport->addWidget(zoomOut);
-	transport->addWidget(zoomIn);
-	v->addLayout(transport);
+	transport->addWidget(timeLabel);
+	left->addLayout(transport);
 
 	timeline = new TimelineView(this);
 	timeline->setOutline(&outline);
 	timeline->setEdit(original);
-	v->addWidget(timeline);
+	timeline->setToolTip(tr("Drag the blue edges to move the start and end · the wheel shows more or less"));
+	left->addWidget(timeline);
 
-	/* start, length, end */
-	auto *tiles = new QHBoxLayout;
-	tiles->setSpacing(10);
-	auto tile = [this, tiles](const QString &caption, QLineEdit *&edit) {
-		auto *t = new QFrame(this);
-		t->setObjectName("tile");
-		auto *tv = new QVBoxLayout(t);
-		tv->setContentsMargins(14, 8, 14, 8);
-		tv->setSpacing(2);
-		tv->addWidget(muted(caption, t));
-		edit = new QLineEdit(t);
+	/* the right panel */
+	auto *panel = new QFrame(this);
+	panel->setObjectName("rightPanel");
+	panel->setFixedWidth(280);
+	auto *rv = new QVBoxLayout(panel);
+	rv->setContentsMargins(16, 14, 16, 16);
+	rv->setSpacing(4);
+	outer->addWidget(panel);
+	auto timeRow = [&](const QString &caption, QLineEdit *&edit) {
+		auto *h = new QHBoxLayout;
+		h->addWidget(Kit::label(caption, "", panel));
+		edit = new QLineEdit(panel);
 		edit->setObjectName("time");
+		edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 		edit->setToolTip(tr("Type a time, like 01:02:03.500"));
-		tv->addWidget(edit);
-		tiles->addWidget(t, 1);
+		h->addWidget(edit, 1);
+		rv->addLayout(h);
 	};
-	tile(tr("Start"), startEdit);
-	tile(tr("Length"), lengthEdit);
-	tile(tr("End"), endEdit);
-	v->addLayout(tiles);
+	timeRow(tr("Start"), startEdit);
+	timeRow(tr("End"), endEdit);
+	timeRow(tr("Length"), lengthEdit);
+	lengthEdit->setReadOnly(true);
+	lengthEdit->setFocusPolicy(Qt::NoFocus);
+	lengthEdit->setToolTip(tr("How long the video plays, and how much is cut out"));
+	rv->addSpacing(10);
 
-	/* tools */
-	auto *tools = new QHBoxLayout;
-	auto *startHere = button(tr("Start here"), this, "tonal");
+	/* tools, two to a row */
+	auto *startHere = Kit::button(tr("Start here · I"), "", panel);
 	startHere->setToolTip(tr("The clip starts at the playhead (I)"));
-	auto *endHere = button(tr("End here"), this, "tonal");
+	auto *endHere = Kit::button(tr("End here · O"), "", panel);
 	endHere->setToolTip(tr("The clip ends at the playhead (O)"));
-	cutButton = button(tr("Cut out from here"), this, "tonal");
+	cutButton = Kit::button(tr("Cut out · X"), "", panel);
 	cutButton->setToolTip(tr("Marks where a part to leave out begins; then move on and press To here (X)"));
-	backButton = button(tr("Bring back"), this);
-	backButton->setToolTip(tr("Puts back the cut-out under the playhead"));
-	auto *tighten = button(tr("Tighten"), this);
+	auto *tighten = Kit::button(tr("Tighten"), "", panel);
 	tighten->setToolTip(tr("Trims the quiet at the start and the end"));
-	tools->addWidget(startHere);
-	tools->addWidget(endHere);
-	tools->addSpacing(16);
-	tools->addWidget(cutButton);
-	tools->addWidget(backButton);
-	tools->addSpacing(16);
-	tools->addWidget(tighten);
-	tools->addStretch(1);
-	note = muted(QString(), this);
-	tools->addWidget(note);
-	v->addLayout(tools);
+	backButton = Kit::button(tr("Bring back"), "", panel);
+	backButton->setToolTip(tr("Puts back the cut-out under the playhead"));
+	for (QPushButton *b : {startHere, endHere, cutButton, tighten, backButton})
+		b->setProperty("chip", true);
+	auto *r1 = new QHBoxLayout;
+	r1->setSpacing(8);
+	r1->addWidget(startHere);
+	r1->addWidget(endHere);
+	r1->addStretch(1);
+	auto *r2 = new QHBoxLayout;
+	r2->setSpacing(8);
+	r2->addWidget(cutButton);
+	r2->addWidget(tighten);
+	r2->addWidget(backButton);
+	r2->addStretch(1);
+	rv->addLayout(r1);
+	rv->addSpacing(4);
+	rv->addLayout(r2);
+	rv->addSpacing(10);
 
-	/* a silence worth cutting out */
-	auto *sf = new QFrame(this);
-	sf->setObjectName("silence");
+	/* pauses worth cutting out: "3 silences over 1.5 s inside · Show me" */
+	auto *sf = new QWidget(panel);
 	silenceRow = sf;
-	auto *sl = new QHBoxLayout(sf);
-	sl->setContentsMargins(14, 6, 8, 6);
-	silenceLabel = new QLabel(sf);
-	auto *cutSilence = button(tr("Cut it out"), sf, "tonal");
-	auto *nextOne = button(tr("Next"), sf);
-	auto *goThere = button(tr("Show me"), sf);
-	sl->addWidget(silenceLabel, 1);
-	sl->addWidget(goThere);
-	sl->addWidget(nextOne);
-	sl->addWidget(cutSilence);
+	auto *sl = new QVBoxLayout(sf);
+	sl->setContentsMargins(0, 0, 0, 0);
+	sl->setSpacing(2);
+	silenceLabel = Kit::label(QString(), "", sf);
+	silenceLabel->setWordWrap(true);
+	silenceLabel->setTextFormat(Qt::RichText);
+	silenceLabel->setStyleSheet("font-size: 13px; color: #c4c6d0;");
+	auto *links = new QHBoxLayout;
+	links->setSpacing(4);
+	auto *goThere = Kit::button(tr("Show me"), "link", sf);
+	auto *nextOne = Kit::button(tr("Next"), "link", sf);
+	auto *cutSilence = Kit::button(tr("Cut it out"), "link", sf);
+	links->addWidget(goThere);
+	links->addWidget(nextOne);
+	links->addWidget(cutSilence);
+	links->addStretch(1);
+	sl->addWidget(silenceLabel);
+	sl->addLayout(links);
 	sf->hide();
-	v->addWidget(sf);
+	rv->addWidget(sf);
+	note = Kit::label(QString(), "sub13", panel);
+	note->setWordWrap(true);
+	rv->addWidget(note);
+	rv->addStretch(1);
 
-	/* undo and save */
+	/* undo, and the split save button */
 	auto *foot = new QHBoxLayout;
-	undoButton = button(tr("Undo"), this);
-	redoButton = button(tr("Redo"), this);
-	resetButton = button(tr("Reset"), this);
+	foot->setSpacing(8);
+	undoButton = Kit::button(tr("Undo"), "o", panel);
+	redoButton = Kit::button(tr("Redo"), "o", panel);
+	resetButton = Kit::button(tr("Reset"), "o", panel);
 	resetButton->setToolTip(tr("Back to the clip as the booth list had it"));
-	auto *cancel = button(tr("Cancel"), this);
-	saveButton = button(tr("Save"), this, "tonal");
-	makeButton = button(tr("Save and make video"), this, "primary");
 	foot->addWidget(undoButton);
 	foot->addWidget(redoButton);
 	foot->addWidget(resetButton);
 	foot->addStretch(1);
-	foot->addWidget(cancel);
-	foot->addWidget(saveButton);
-	foot->addWidget(makeButton);
-	v->addLayout(foot);
+	rv->addLayout(foot);
+	rv->addSpacing(10);
+	auto *split = new QHBoxLayout;
+	split->setSpacing(2);
+	makeButton = Kit::button(tr("Save and make video"), "p", panel);
+	makeButton->setProperty("splitL", true);
+	auto *more = Kit::button(QString(), "p", panel);
+	more->setProperty("splitR", true);
+	more->setIcon(Kit::icon("expand", Kit::onBlue, 22));
+	more->setIconSize(QSize(22, 22));
+	more->setToolTip(tr("Save only, or leave without saving"));
+	split->addWidget(makeButton, 1);
+	split->addWidget(more);
+	rv->addLayout(split);
+	/* the menu's two choices, as buttons the keys can press too */
+	saveButton = new QPushButton(this);
+	saveButton->hide();
+	auto *cancel = new QPushButton(this);
+	cancel->hide();
+	connect(more, &QPushButton::clicked, this, [this, more, cancel] {
+		QMenu m(this);
+		auto *only = m.addAction(tr("Save only · Ctrl+S"), saveButton, &QPushButton::click);
+		only->setEnabled(saveButton->isEnabled());
+		m.addAction(tr("Cancel · Esc"), cancel, &QPushButton::click);
+		m.exec(more->mapToGlobal(QPoint(more->width() - m.sizeHint().width(), -m.sizeHint().height() - 4)));
+	});
 
 	/* what it all does */
 	connect(back, &QPushButton::clicked, this, [this] { step(-1); });
@@ -917,7 +982,10 @@ void ClipEditor::refresh()
 	if (!endEdit->hasFocus())
 		endEdit->setText(hmsMs(e.to));
 	if (!lengthEdit->hasFocus())
-		lengthEdit->setText(hmsMs(e.to - e.from));
+		lengthEdit->setText(
+			e.skips.isEmpty()
+				? shortLen(e.kept())
+				: tr("%1 (cut-out %2)").arg(shortLen(e.kept()), shortLen(e.to - e.from - e.kept())));
 	if (!titleEdit->hasFocus() && titleEdit->text().trimmed() != e.title)
 		titleEdit->setText(e.title);
 	QString kept = tr("Plays %1").arg(hmsMs(e.kept()));
@@ -928,8 +996,8 @@ void ClipEditor::refresh()
 	redoButton->setEnabled(history.canRedo());
 	resetButton->setEnabled(e != original);
 	saveButton->setEnabled(e != original);
-	backButton->setEnabled(e.skipAt(playhead) >= 0);
-	cutButton->setText(cutFrom >= 0 ? tr("To here") : tr("Cut out from here"));
+	backButton->setVisible(e.skipAt(playhead) >= 0);
+	cutButton->setText(cutFrom >= 0 ? tr("To here · X") : tr("Cut out · X"));
 	cutButton->setProperty("warn", cutFrom >= 0);
 	cutButton->style()->unpolish(cutButton);
 	cutButton->style()->polish(cutButton);
@@ -945,12 +1013,12 @@ void ClipEditor::refresh()
 		silenceRow->hide();
 	} else {
 		const auto s = silenceList[silenceIndex];
-		silenceLabel->setText(tr("Silence of %1 s at %2 · cut it out?")
-					      .arg(QString::number(double(s.second - s.first + 400) / 1000.0, 'f', 1),
-						   hmsMs(s.first).left(8)) +
-				      (silenceList.size() > 1
-					       ? "   " + tr("%1 of %2").arg(silenceIndex + 1).arg(silenceList.size())
-					       : QString()));
+		const QString len = QString::number(double(s.second - s.first + 400) / 1000.0, 'f', 1);
+		silenceLabel->setText(
+			(silenceList.size() == 1 ? tr("1 silence over 1.5 s inside")
+						 : tr("%1 silences over 1.5 s inside").arg(silenceList.size())) +
+			"<br><span style='color:#a3a5ae'>" +
+			tr("Now: %1 s at %2").arg(len, hmsMs(s.first).left(8)).toHtmlEscaped() + "</span>");
 		silenceRow->show();
 	}
 }
@@ -996,6 +1064,12 @@ bool ClipEditor::save(bool makeVideo)
 	saved = true;
 	engine->tick();
 	return true;
+}
+
+void ClipEditor::setCrumbs(const QString &page, const QString &service)
+{
+	crumbA->setText(page);
+	crumbB->setText(service);
 }
 
 void ClipEditor::reject()

@@ -1929,11 +1929,14 @@ static QString userFile(const QString &id)
 void DirectorServer::writeUsers()
 {
 	QSet<QString> online;
+	QHash<QString, QPair<qint64, bool>> since; /* online device -> (connected at, in a browser) */
 	QJsonArray waiting;
 	for (auto it = clients.constBegin(); it != clients.constEnd(); ++it) {
-		if (it->authed)
+		if (it->authed) {
 			online.insert(it->deviceId);
-		else if (it->pending)
+			if (!since.contains(it->deviceId) || since[it->deviceId].first > it->connectedAt)
+				since[it->deviceId] = {it->connectedAt, it->ws};
+		} else if (it->pending)
 			waiting.append(QJsonObject{{"id", it->deviceId},
 						   {"name", it->device},
 						   {"browser", it->ws},
@@ -1942,13 +1945,18 @@ void DirectorServer::writeUsers()
 	QJsonArray devices;
 	for (const TrustedDevice &t : trusted) {
 		const QJsonObject u = BoothFiles::readJson(userFile(t.id));
-		devices.append(QJsonObject{{"id", t.id},
-					   {"name", t.name},
-					   {"approvedAt", t.approvedAt},
-					   {"controller", t.id == controllerId},
-					   {"lists", t.lists},
-					   {"online", online.contains(t.id)},
-					   {"listCount", u.value("lists").toArray().size()}});
+		QJsonObject d{{"id", t.id},
+			      {"name", t.name},
+			      {"approvedAt", t.approvedAt},
+			      {"controller", t.id == controllerId},
+			      {"lists", t.lists},
+			      {"online", online.contains(t.id)},
+			      {"listCount", u.value("lists").toArray().size()}};
+		if (since.contains(t.id)) {
+			d["since"] = since[t.id].first;
+			d["browser"] = since[t.id].second;
+		}
+		devices.append(d);
 	}
 	QJsonArray den;
 	for (const DeniedDevice &x : denied)

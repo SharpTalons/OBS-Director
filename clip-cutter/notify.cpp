@@ -10,6 +10,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "notify.hpp"
 #include "main-window.hpp"
+#include "ui-kit.hpp"
 
 #include <QApplication>
 #include <QCloseEvent>
@@ -40,61 +41,82 @@ Notice::Notice(const QString &k) : QWidget(nullptr), key(k)
 	setFixedWidth(380);
 }
 
-Notice *Notice::show(const QString &key, const QString &title, const QString &text, const QList<Button> &buttons,
-		     int ms)
+Notice *Notice::show(const QString &key, const QString &glyph, const QString &title, const QString &text,
+		     const QList<Button> &buttons, int ms)
 {
+	/* as the mock-up: the app's name and "now ✕" on top, a round picture, the title and one
+	 * line, and two equal buttons with the main one first */
 	dismiss(key);
 	auto *n = new Notice(key);
 	auto *v = new QVBoxLayout(n);
-	v->setContentsMargins(18, 16, 18, 14);
-	v->setSpacing(6);
+	v->setContentsMargins(16, 14, 16, 14);
+	v->setSpacing(10);
 	auto *head = new QHBoxLayout;
+	head->setSpacing(8);
 	auto *icon = new QLabel(n);
-	icon->setPixmap(MainWindow::appIcon().pixmap(20, 20));
-	auto *app = new QLabel(QStringLiteral("OBS Director"), n);
-	app->setStyleSheet("color:#aab3c5;font-size:12px");
-	auto *x = new QPushButton(QStringLiteral("✕"), n);
+	icon->setPixmap(MainWindow::appIcon().pixmap(16, 16));
+	icon->setFixedSize(16, 16);
+	auto *app = Kit::label(QStringLiteral("OBS Director"), "", n);
+	auto *now = Kit::label(QObject::tr("now"), "", n);
+	auto *x = new QPushButton(n);
+	x->setIcon(Kit::icon("close", Kit::text, 16));
+	x->setIconSize(QSize(16, 16));
+	x->setFixedSize(20, 20);
 	x->setFlat(true);
-	x->setFixedSize(26, 26);
+	x->setCursor(Qt::PointingHandCursor);
 	x->setToolTip(QObject::tr("Close"));
-	x->setStyleSheet("QPushButton{color:#aab3c5;border:none;font-size:14px}QPushButton:hover{color:white}");
+	x->setStyleSheet("QPushButton{border:none;background:transparent}QPushButton:hover{background:#33353a;"
+			 "border-radius:10px}");
 	connect(x, &QPushButton::clicked, n, &QWidget::close);
 	head->addWidget(icon);
 	head->addWidget(app, 1);
+	head->addWidget(now);
 	head->addWidget(x);
 	v->addLayout(head);
+
+	auto *mid = new QHBoxLayout;
+	mid->setSpacing(12);
+	const bool person = glyph == "person";
+	mid->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph,
+				   person ? QColor(0x3a, 0x2f, 0x55) : Kit::bt, person ? Kit::text : Kit::onBt, 40, n),
+		       0, Qt::AlignTop);
+	auto *words = new QVBoxLayout;
+	words->setSpacing(0);
 	auto *t = new QLabel(title, n);
 	t->setTextFormat(Qt::PlainText);
 	t->setWordWrap(true);
-	t->setStyleSheet("color:white;font-size:15px;font-weight:600");
-	v->addWidget(t);
+	t->setStyleSheet("color:#e2e2e9;font-size:16px;font-weight:700");
+	words->addWidget(t);
 	if (!text.isEmpty()) {
 		auto *b = new QLabel(text, n);
 		b->setTextFormat(Qt::PlainText);
 		b->setWordWrap(true);
-		b->setStyleSheet("color:#d6dbe6;font-size:13px");
-		v->addWidget(b);
+		b->setStyleSheet("color:#c4c6d0;font-size:13px");
+		words->addWidget(b);
 	}
+	mid->addLayout(words, 1);
+	v->addLayout(mid);
+
 	if (!buttons.isEmpty()) {
 		auto *row = new QHBoxLayout;
-		row->setContentsMargins(0, 8, 0, 0);
-		row->addStretch(1);
+		row->setContentsMargins(0, 2, 0, 0);
+		row->setSpacing(8);
 		for (const Button &bt : buttons) {
 			auto *b = new QPushButton(bt.text, n);
 			b->setCursor(Qt::PointingHandCursor);
-			b->setMinimumHeight(32);
+			b->setFixedHeight(32);
 			b->setStyleSheet(
-				bt.main ? "QPushButton{background:#a6c8ff;color:#0f1a2e;border:none;border-radius:16px;"
-					  "padding:0 18px;font-weight:600}QPushButton:hover{background:#c2d8ff}"
-					: "QPushButton{background:transparent;color:#a6c8ff;border:1px solid #4a5468;"
-					  "border-radius:16px;padding:0 16px}QPushButton:hover{background:#252d3c}");
+				bt.main ? "QPushButton{background:#a6c8ff;color:#00315f;border:none;border-radius:"
+					  "8px;font-size:13px;font-weight:600}QPushButton:hover{background:#bcd6ff}"
+					: "QPushButton{background:#3c4758;color:#d8e3f8;border:none;border-radius:"
+					  "8px;font-size:13px;font-weight:600}QPushButton:hover{background:#475366}");
 			auto act = bt.act;
 			connect(b, &QPushButton::clicked, n, [n, act] {
 				if (act)
 					act();
 				n->close();
 			});
-			row->addWidget(b);
+			row->addWidget(b, 1);
 		}
 		v->addLayout(row);
 	}
@@ -143,9 +165,9 @@ void Notice::paintEvent(QPaintEvent *)
 	QPainter p(this);
 	p.setRenderHint(QPainter::Antialiasing);
 	QPainterPath r;
-	r.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14);
-	p.fillPath(r, QColor(0x1b, 0x21, 0x2c));
-	p.setPen(QColor(0x3a, 0x43, 0x55));
+	r.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
+	p.fillPath(r, QColor(0x24, 0x27, 0x2d));
+	p.setPen(QColor(0x34, 0x37, 0x3d));
 	p.drawPath(r);
 }
 

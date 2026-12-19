@@ -111,6 +111,9 @@ target_sources(
     clip-cutter/sys-stats.hpp
     clip-cutter/users-page.cpp
     clip-cutter/users-page.hpp
+    clip-cutter/ui-kit.cpp
+    clip-cutter/ui-kit.hpp
+    clip-cutter/pc.qrc
     src/booth-lists.cpp
     src/booth-lists.hpp
 )
@@ -119,11 +122,11 @@ target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::N
 if(WIN32)
   # the editor plays the clip's sound through Windows' wave player; the status strip reads the
   # processes and the graphics card's counters
-  target_link_libraries(clip-cutter PRIVATE winmm pdh psapi)
+  target_link_libraries(clip-cutter PRIVATE winmm pdh psapi dwmapi)
   # the .exe's icon (Start menu, taskbar)
   target_sources(clip-cutter PRIVATE clip-cutter/obs-director.rc)
 endif()
-set_target_properties(clip-cutter PROPERTIES AUTOMOC ON)
+set_target_properties(clip-cutter PROPERTIES AUTOMOC ON AUTORCC ON)
 install(TARGETS clip-cutter RUNTIME DESTINATION "${CMAKE_PROJECT_NAME}/clip-cutter")
 set(_qt_root "${QT6_INSTALL_PREFIX}")
 if(NOT _qt_root)

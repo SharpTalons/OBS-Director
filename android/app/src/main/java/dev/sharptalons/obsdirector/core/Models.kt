@@ -158,6 +158,15 @@ data class Recording(
     /** Its saved audio, in its own timeline. */
     fun audioSegments(): List<AudioSeg> = if (session) segments else listOfNotNull(audioFile?.let { AudioSeg(it, audioOffsetMs, Long.MAX_VALUE / 4) })
 
+    /** Where session time [ms] is in an OBS recording: its file and the time in it; null outside them. */
+    fun toObsFile(ms: Long): Pair<String, Long>? =
+        obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.file to (it.fileStartMs + ms - it.fromMs) }
+
+    /** Time [fileMs] of OBS recording [file] in this entry's own timeline; null when it isn't in it. */
+    fun fromObsFile(file: String, fileMs: Long): Long? =
+        obsSpans().firstOrNull { it.file == file && fileMs >= it.fileStartMs && fileMs < it.fileStartMs + (it.toMs - it.fromMs) }
+            ?.let { it.fromMs + fileMs - it.fileStartMs }
+
     /** The OBS recording files this entry overlaps, in order. */
     fun obsFiles(): List<String> = obsSpans().map { it.file }.distinct()
 

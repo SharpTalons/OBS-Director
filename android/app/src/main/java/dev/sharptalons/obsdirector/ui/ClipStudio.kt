@@ -9,12 +9,35 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import dev.sharptalons.obsdirector.core.Booth
+import dev.sharptalons.obsdirector.core.BoothClip
+import dev.sharptalons.obsdirector.core.Skip
+import dev.sharptalons.obsdirector.core.LinkState
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -102,20 +125,30 @@ fun ClipStudioHost() {
     androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
 }
 
-/** A photo's thumbnail, read small off the main thread. */
+/** One photo in Clip Studio and its share of the clip's time (the lengths strip changes it). */
+private data class StudioPhoto(val uri: Uri, val weight: Float = 1f)
+
+/** A photo read small, off the main thread. */
 @Composable
-private fun Thumb(uri: Uri, onRemove: () -> Unit) {
+private fun rememberThumb(uri: Uri, longest: Float = 240f): Bitmap? {
     val context = LocalContext.current
     val bmp by produceState<Bitmap?>(null, uri) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
-                    val s = 240f / maxOf(info.size.width, info.size.height)
+                    val s = longest / maxOf(info.size.width, info.size.height)
                     if (s < 1f) d.setTargetSize((info.size.width * s).toInt().coerceAtLeast(1), (info.size.height * s).toInt().coerceAtLeast(1))
                 }
             }.getOrNull()
         }
     }
+    return bmp
+}
+
+/** A photo's thumbnail, with its ✕. */
+@Composable
+private fun Thumb(uri: Uri, onRemove: () -> Unit) {
+    val bmp = rememberThumb(uri)
     Box(Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).background(T.raised)) {
         bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
         Box(Modifier.align(Alignment.TopEnd).size(48.dp).clickable(role = Role.Button, onClick = onRemove)
@@ -124,6 +157,18 @@ private fun Thumb(uri: Uri, onRemove: () -> Unit) {
                 Icon(Icons.Outlined.Close, null, tint = T.text, modifier = Modifier.size(18.dp))
             }
         }
+    }
+}
+
+/** An add tile beside the photos: Add photos, From the recording. */
+@Composable
+private fun AddTile(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, busy: Boolean = false, onClick: () -> Unit) {
+    Column(Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, T.outlineVariant, RoundedCornerShape(16.dp))
+        .clickable(enabled = !busy, role = Role.Button, onClick = onClick).padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        if (busy) CircularProgressIndicator(Modifier.size(22.dp), color = T.primary, strokeWidth = 2.5.dp)
+        else Icon(icon, null, tint = T.primary)
+        Text(label, style = Type.small.copy(color = T.primary), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -145,53 +190,203 @@ private fun Segments(options: List<String>, current: String, said: String, onPic
     }
 }
 
+/** Choices that may not fit a row: pills that scroll sideways. */
+@Composable
+private fun Pills(options: List<String>, current: String, said: String, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        options.forEach { o ->
+            val on = o == current
+            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
+                .background(if (on) T.secondaryContainer else T.surfaceHigh)
+                .then(if (on) Modifier else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(24.dp)))
+                .clickable(role = Role.RadioButton) { onPick(o) }.semantics { selected = on; contentDescription = "$said: $o" }
+                .padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
+                Text(o, style = Type.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (on) T.onSecondaryContainer else T.text))
+            }
+        }
+    }
+}
+
 /**
- * Clip Studio: a short video of the clip made on this phone, for sharing straight away. Photos
- * from the gallery, one after another for an equal share of the clip's sound, in a shape for the
- * place it's going (9:16 for Stories and Shorts, 1:1, 16:9), with a slow zoom, fades and the
- * title. The clip's cut-outs are left out. The video of the OBS recording itself is the PC's job:
- * Get the real video on the clip sheet.
+ * How long each photo shows: the clip's time as a strip, one piece per photo. Drag the line
+ * between two photos to give one more time and the other less; each keeps half a second at least.
+ */
+@Composable
+private fun LengthStrip(photos: SnapshotStateList<StudioPhoto>, soundMs: Long, onChanged: () -> Unit) {
+    val sound by rememberUpdatedState(soundMs)
+    val ms = StudioExport.durations(soundMs, photos.map { it.weight })
+    /** [i] gets [d] ms more, [i]+1 as much less */
+    fun move(i: Int, d: Long) {
+        val now = StudioExport.durations(sound, photos.map { it.weight })
+        if (i + 1 > now.lastIndex) return
+        val a = now[i] + d; val b = now[i + 1] - d
+        if (a < StudioExport.MIN_PHOTO_MS || b < StudioExport.MIN_PHOTO_MS) return
+        now.forEachIndexed { j, v -> photos[j] = photos[j].copy(weight = when (j) { i -> a; i + 1 -> b; else -> v }.toFloat()) }
+        onChanged()
+    }
+    val handle = 36.dp
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp)) {
+        val widthPx = constraints.maxWidth.coerceAtLeast(1)
+        val width by rememberUpdatedState(widthPx)
+        Row(Modifier.fillMaxSize().clip(RoundedCornerShape(14.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            photos.forEachIndexed { i, p ->
+                val bmp = rememberThumb(p.uri, 160f)
+                Box(Modifier.weight(ms.getOrElse(i) { 1L }.toFloat().coerceAtLeast(1f)).fillMaxHeight().background(T.raised)) {
+                    bmp?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), alpha = 0.75f) }
+                    Text("%.1f s".format(ms.getOrElse(i) { 0L } / 1000.0), style = Type.small.copy(color = T.text, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp)).background(T.ground.copy(alpha = 0.7f)).padding(horizontal = 5.dp, vertical = 1.dp))
+                }
+            }
+        }
+        var at = 0L
+        for (i in 0 until photos.size - 1) {
+            at += ms.getOrElse(i) { 0L }
+            val x = at.toFloat() / soundMs.coerceAtLeast(1) * widthPx
+            val half = with(density) { (handle / 2).toPx() }
+            Box(Modifier.offset { IntOffset((x - half).roundToInt(), 0) }.width(handle).fillMaxHeight()
+                .pointerInput(i) {
+                    var carry = 0f
+                    detectHorizontalDragGestures(onDragStart = { carry = 0f }) { change, dx ->
+                        change.consume()
+                        carry += dx / width * sound
+                        val step = carry.toLong()
+                        if (step != 0L) { move(i, step); carry -= step }
+                    }
+                }
+                .semantics {
+                    contentDescription = "Between photo ${i + 1} and photo ${i + 2}. Drag to change how long each shows."
+                    customActions = listOf(
+                        CustomAccessibilityAction("Photo ${i + 1} half a second longer") { move(i, 500); true },
+                        CustomAccessibilityAction("Photo ${i + 2} half a second longer") { move(i, -500); true },
+                    )
+                }, contentAlignment = Alignment.Center) {
+                Box(Modifier.width(8.dp).height(40.dp).clip(CircleShape).background(T.primary).border(2.dp, T.ground, CircleShape))
+            }
+        }
+    }
+}
+
+/** A clip of the booth list as a clip of recording [r] (its times in [r]'s own timeline), for its sound; null when [r] doesn't hold it. */
+private fun sharedClip(r: Recording, file: String, b: BoothClip): Clip? {
+    val a = r.fromObsFile(file, b.fromMs) ?: return null
+    val z = (r.fromObsFile(file, b.toMs - 1) ?: return null) + 1
+    val skips = b.skips.mapNotNull { k ->
+        val x = r.fromObsFile(file, k.fromMs); val y = r.fromObsFile(file, k.toMs - 1)
+        if (x != null && y != null) Skip(x, y + 1) else null
+    }
+    return Clip(id = "booth-${b.id}", startMs = a, endMs = z, note = b.title, skips = skips)
+}
+
+/** [n] moments spread evenly over the parts of [c] that are kept */
+private fun keptMoments(c: Clip, n: Int): List<Long> {
+    val parts = ArrayList<Pair<Long, Long>>()
+    var cur = c.startMs
+    for (k in c.cleanSkips()) { if (k.fromMs > cur) parts += cur to k.fromMs; cur = maxOf(cur, k.toMs) }
+    if (c.endMs > cur) parts += cur to c.endMs
+    val total = parts.sumOf { it.second - it.first }
+    if (total <= 0) return emptyList()
+    return (0 until n).map { i ->
+        var off = (total * (i + 0.5) / n).toLong()
+        var t = parts.last().second - 1
+        for (p in parts) { val len = p.second - p.first; if (off < len) { t = p.first + off; break }; off -= len }
+        t
+    }
+}
+
+/**
+ * Clip Studio: a short video of a clip made on this phone, for sharing straight away. The clip is
+ * this one or one of the booth's shared list; the pictures are photos from the gallery and
+ * pictures from the OBS recording itself (the PC takes them). Each photo shows for its own length
+ * (drag the lines on the strip), with dissolves, fades or straight cuts between them, a slow zoom
+ * and the title, in the size and quality of a preset. The clip's cut-outs are left out. The video
+ * of the OBS recording itself is the PC's job: Get the real video on the clip sheet.
  */
 @Composable
 private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val photos = remember { mutableStateListOf<Uri>() }
-    var shape by remember { mutableStateOf(StudioExport.Shape.TALL) }
+    val photos = remember { mutableStateListOf<StudioPhoto>() }
+    var preset by remember { mutableStateOf(StudioExport.Preset.REEL) }
     var fill by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(true) }
-    var fades by remember { mutableStateOf(true) }
+    var between by remember { mutableStateOf(StudioExport.Between.DISSOLVE) }
     var title by remember { mutableStateOf(c.note.trim()) }
+    var source by remember { mutableStateOf(c) }
+    var fetching by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Int?>(null) } // while making it
     var made by remember { mutableStateOf<File?>(null) }
     var savedTo by remember { mutableStateOf<Uri?>(null) }
     var running by remember { mutableStateOf<Transformer?>(null) }
+    fun changed() { made = null; savedTo = null }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
-        photos.addAll(uris.filter { it !in photos }.take(20 - photos.size))
-        made = null; savedTo = null
+        photos.addAll(uris.filter { u -> photos.none { it.uri == u } }.take(20 - photos.size).map { StudioPhoto(it) })
+        changed()
     }
     DisposableEffect(Unit) { onDispose { running?.cancel() } }
-    val per = StudioExport.perPhotoMs(c.keptMs, photos.size)
+
+    // the booth's shared clips of this recording, to make the video of one of them instead
+    val link by Director.link.collectAsState()
+    val boothOn by Booth.available.collectAsState()
+    val lists by Booth.lists.collectAsState()
+    val files = remember(r) { r.obsFiles() }
+    LaunchedEffect(boothOn, files) { if (boothOn) files.forEach { Booth.load(it) } }
+    val shared = remember(lists, files, r) {
+        files.flatMap { f -> (lists[f] ?: emptyList()).filter { it.state == "official" && it.id != c.id }.mapNotNull { b -> sharedClip(r, f, b)?.let { b to it } } }
+            .sortedBy { it.second.startMs }
+    }
+
+    /** about eight pictures from the OBS recording, spread over the clip's kept parts */
+    fun fromRecording() {
+        val room = 20 - photos.size
+        if (room <= 0) { Director.toast("That's 20 photos already."); return }
+        val wanted = keptMoments(source, minOf(8, room)).mapNotNull { r.toObsFile(it) }
+        if (wanted.isEmpty()) { Director.toast("This clip isn't in an OBS recording."); return }
+        fetching = true
+        scope.launch {
+            val dir = File(context.cacheDir, "studio/frames")
+            val width = if (preset == StudioExport.Preset.ARCHIVE) 3840 else 1920
+            var error: String? = null
+            for ((file, times) in wanted.groupBy({ it.first }, { it.second })) {
+                val (got, err) = Director.fetchFrames(file, times, width, dir)
+                if (err != null) error = err
+                photos.addAll(got.map { StudioPhoto(Uri.fromFile(it)) }.filter { p -> photos.none { it.uri == p.uri } }.take(20 - photos.size))
+            }
+            fetching = false
+            changed()
+            if (error != null) Director.toast(when (error) {
+                "not_connected" -> "Connect to the PC to take pictures from the recording."
+                "unknown_recording" -> "The PC can't find this recording. It may have been moved."
+                "unknown_command" -> "Update OBS Director on the PC to take pictures from the recording."
+                else -> "The PC couldn't take pictures from the recording."
+            })
+        }
+    }
 
     fun make() {
         if (photos.isEmpty()) { Director.toast("Add at least one photo first."); return }
-        progress = 0; made = null; savedTo = null
+        progress = 0; changed()
+        val src = source
         scope.launch {
             // the clip's own sound, exactly its kept parts
-            val pieces = Director.clipAudio(r, c, c.startMs, c.endMs)
+            val pieces = Director.clipAudio(r, src, src.startMs, src.endMs)
             val dir = File(context.cacheDir, "studio").apply { mkdirs() }
             val audio = File(dir, "sound.m4a")
             val ok = pieces.isNotEmpty() && withContext(Dispatchers.IO) {
-                ClipAudio.cut(pieces, c.startMs, c.endMs, audio, c.cleanSkips().map { it.fromMs to it.toMs }, spareMs = 0)
+                ClipAudio.cut(pieces, src.startMs, src.endMs, audio, src.cleanSkips().map { it.fromMs to it.toMs }, spareMs = 0)
             }
             if (!ok) { progress = null; Director.toast("This clip's sound isn't saved on this phone."); return@launch }
             val out = File(dir, "video.mp4").apply { delete() }
-            running = StudioExport.start(context, StudioExport.Options(photos.toList(), shape, fill, zoom, fades, title), audio, c.keptMs, out,
-                progress = { progress = it }) { err ->
+            val options = StudioExport.Options(photos.map { it.uri }, StudioExport.durations(src.keptMs, photos.map { it.weight }),
+                preset, fill, zoom, between, title)
+            running = StudioExport.start(context, options, audio, src.keptMs, out, progress = { progress = it }) { err ->
                 running = null
                 if (err != null) { progress = null; Director.toast("Couldn't make the video ($err).") ; return@start }
                 scope.launch {
-                    val uri = withContext(Dispatchers.IO) { StudioExport.saveToMovies(context, out, Exports.clipFileName(r, c)) }
+                    val name = Exports.clipFileName(r, src) + if (preset == StudioExport.Preset.REEL) "" else " (${preset.label})"
+                    val uri = withContext(Dispatchers.IO) { StudioExport.saveToMovies(context, out, name) }
                     progress = null; made = out; savedTo = uri
                     Director.toast(if (uri != null) "Video saved in Movies › OBS Director" else "Video made. Share it to keep it.")
                 }
@@ -210,43 +405,85 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                     }
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
                         Text("Clip Studio", style = Type.meta.copy(color = T.text2))
-                        Text(clipTitle(r, c), style = Type.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(if (source === c) clipTitle(r, c) else shared.firstOrNull { it.second === source }?.first?.name ?: clipTitle(r, c),
+                            style = Type.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    // which clip: this one, or one from the booth's shared list
+                    if (shared.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Clip", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface)) {
+                            val rows = listOf(Triple("This clip", clipTitle(r, c), c)) + shared.map { (b, clip) ->
+                                Triple(b.name, "by ${b.by.ifBlank { "the booth" }} · ${clipLength(b.keptMs)}", clip)
+                            }
+                            rows.forEach { (name, sub, clip) ->
+                                val on = source === clip
+                                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                                    .selectable(on, role = Role.RadioButton) {
+                                        if (!on) { source = clip; title = clip.note.trim(); changed() }
+                                    }.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    RadioButton(on, null, colors = RadioButtonDefaults.colors(selectedColor = T.primary, unselectedColor = T.text2))
+                                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                        Text(name, style = Type.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(sub, style = Type.support, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                        Text("Clips on the booth's shared list. Their sound comes from this phone's recording of the service.", style = Type.support)
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Photos", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            photos.toList().forEach { u -> Thumb(u) { photos.remove(u); made = null; savedTo = null } }
-                            if (photos.size < 20) Column(Modifier.size(96.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, T.outlineVariant, RoundedCornerShape(16.dp))
-                                .clickable(role = Role.Button) { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.primary)
-                                Text("Add photos", style = Type.small.copy(color = T.primary), modifier = Modifier.padding(top = 4.dp))
+                            photos.toList().forEach { p -> Thumb(p.uri) { photos.remove(p); changed() } }
+                            if (photos.size < 20) {
+                                AddTile("Add photos", Icons.Outlined.AddPhotoAlternate) {
+                                    pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }
+                                if (link == LinkState.CONNECTED) AddTile(if (fetching) "Getting pictures…" else "From the recording", Icons.Outlined.VideoLibrary, busy = fetching) { fromRecording() }
                             }
                         }
-                        Text(if (photos.isEmpty()) "Each photo shows for an equal share of the clip's ${clipLength(c.keptMs)}."
-                            else "${photos.size} photo${if (photos.size == 1) "" else "s"} · ${"%.1f".format(per / 1000.0)} s each · ${clipLength(c.keptMs)} in all",
-                            style = Type.support)
+                        if (photos.size >= 2) {
+                            LengthStrip(photos, source.keptMs) { changed() }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Drag a line to give a photo more time or less · ${clipLength(source.keptMs)} in all",
+                                    style = Type.support, modifier = Modifier.weight(1f))
+                                if (photos.any { it.weight != photos.first().weight }) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
+                                    .clickable(role = Role.Button) { photos.indices.forEach { photos[it] = photos[it].copy(weight = 1f) }; changed() }
+                                    .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                    Text("Even out", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium))
+                                }
+                            }
+                        } else Text(if (photos.isEmpty()) "Photos from your gallery, or pictures the PC takes from the OBS recording of this clip."
+                            else "One photo for the whole ${clipLength(source.keptMs)}.", style = Type.support)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Shape", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
-                        Segments(StudioExport.Shape.entries.map { it.label }, shape.label, "Shape") { l -> shape = StudioExport.Shape.entries.first { it.label == l } }
-                        Text(when (shape) { StudioExport.Shape.TALL -> "Upright, for Stories, Reels and Shorts."
-                            StudioExport.Shape.SQUARE -> "Square, for feeds."; StudioExport.Shape.WIDE -> "Wide, for YouTube and screens." }, style = Type.support)
-                        Segments(listOf("Fill", "Fit"), if (fill) "Fill" else "Fit", "Photos") { fill = it == "Fill" }
+                        Text("Made for", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                        Pills(StudioExport.Preset.entries.map { it.label }, preset.label, "Made for") { l -> preset = StudioExport.Preset.entries.first { it.label == l }; changed() }
+                        Text(preset.hint, style = Type.support)
+                        Segments(listOf("Fill", "Fit"), if (fill) "Fill" else "Fit", "Photos") { fill = it == "Fill"; changed() }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Between photos", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.semantics { heading() })
+                        Segments(StudioExport.Between.entries.map { it.label }, between.label, "Between photos") { l ->
+                            between = StudioExport.Between.entries.first { it.label == l }; changed()
+                        }
+                        Text(when (between) {
+                            StudioExport.Between.DISSOLVE -> "Each photo melts into the next."
+                            StudioExport.Between.FADE -> "Each photo fades to black and the next fades in."
+                            StudioExport.Between.CUT -> "Straight from one photo to the next."
+                        }, style = Type.support)
                     }
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface)) {
-                        listOf(Triple("Slow zoom", zoom) { v: Boolean -> zoom = v }, Triple("Fade between photos", fades) { v: Boolean -> fades = v }).forEach { (label, on, set) ->
-                            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(on, role = Role.Switch) { set(it) }.padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
-                                androidx.compose.material3.Switch(on, null, colors = switchColors())
-                            }
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(zoom, role = Role.Switch) { zoom = it; changed() }.padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("Slow zoom", style = Type.bodyLarge, modifier = Modifier.weight(1f))
+                            androidx.compose.material3.Switch(zoom, null, colors = switchColors())
                         }
                     }
-                    PillField(title, { title = it.take(80) }, "Title on the first photo")
+                    PillField(title, { title = it.take(80); changed() }, "Title on the first photo")
                     Text("The sound is this phone's copy of the clip, with its cut-outs left out. For the clip from the OBS recording itself, use Get the real video on the clip: the PC makes it.",
                         style = Type.small)
                 }
@@ -270,7 +507,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                             }
                             OutlineButton("Make again", Icons.Outlined.Movie, Modifier.weight(1f), height = 56.dp) { make() }
                         }
-                    } else PrimaryButton("Make video", Icons.Outlined.Movie, Modifier.fillMaxWidth(), enabled = photos.isNotEmpty(), height = 64.dp) { make() }
+                    } else PrimaryButton("Make video", Icons.Outlined.Movie, Modifier.fillMaxWidth(), enabled = photos.isNotEmpty() && !fetching, height = 64.dp) { make() }
                 }
             }
         }

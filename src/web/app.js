@@ -86,6 +86,7 @@ function icon(name, size = 20) {
 		volume: '<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/>',
 		head: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="2"/><rect x="16" y="14" width="5" height="7" rx="2"/>',
 		pc: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+		browser: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/>',
 		power: '<path d="M12 3v9M6.3 7.3a8 8 0 1 0 11.4 0"/>',
 		export: '<path d="M12 15V3M7 8l5-5 5 5M5 14v6h14v-6"/>',
 		check: '<path d="M5 12l5 5 9-10"/>',
@@ -117,6 +118,7 @@ function icon(name, size = 20) {
 		tap: '<path d="M9 11V5a2 2 0 0 1 4 0v6M13 10a2 2 0 0 1 4 0v4a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-3l-1.5-3a1.6 1.6 0 0 1 2.8-1.6L9 15"/>',
 		vibrate: '<rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 8v8M20 8v8"/>',
 		more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+		moreV: '<circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/>',
 		zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6M11 8v6"/>',
 		zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6"/>',
 		first: '<path d="M6 5v14M18 6l-7 6 7 6"/>',
@@ -202,7 +204,7 @@ window.addEventListener('pagehide', () => { applog.add('I', 'Page closed or put 
 function defaultName() {
 	const ua = navigator.userAgent;
 	const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
-	const os = /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : 'this computer';
+	const os = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Windows/.test(ua) ? 'Windows' : /Mac OS/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : 'this computer';
 	return browser + ' on ' + os;
 }
 
@@ -269,6 +271,12 @@ const settings = Object.assign({
 	walkthroughSeen: false,
 	/** how the page looks: 'auto' (Liquid Glass on an iPhone, iPad or Mac, Material You elsewhere), 'material' or 'glass' */
 	look: 'auto',
+	/** Recordings: clips under their OBS recording ('rec') or one list by day ('all'), from its ⋮ menu */
+	recView: 'rec',
+	/** clips show their tags on Recordings */
+	showTags: true,
+	/** the name in OBS was chosen (or the default kept) before the first connection; a browser used before keeps its name */
+	nameChosen: store.get('settings', null) != null,
 }, store.get('settings', {}));
 /* three steps, as Settings offers them: 80%, 90% or silent */
 settings.duckPct = [80, 90, 100].reduce((best, v) => (Math.abs(v - (Number(settings.duckPct) || 80)) < Math.abs(best - (Number(settings.duckPct) || 80)) ? v : best), 80);
@@ -772,16 +780,23 @@ function onEvent(name, d) {
 	} else if (name === 'desk.message') {
 		const m = chatMessage(d);
 		const known = state.desk.find((x) => x.id === m.id);
-		if (known) { known.at = m.at; if (known.state !== 'seen') known.state = m.state; }
+		if (known) { known.at = m.at; if (known.state !== 'seen') known.state = m.state; if (m.seenBy.length > (known.seenBy || []).length) known.seenBy = m.seenBy; }
 		else {
 			state.desk.push(m);
 			if (state.desk.length > 500) state.desk.splice(0, state.desk.length - 500);
 			if (!m.mine && view.name !== 'desk') { state.deskUnread++; toast(m.from + ': ' + m.text.slice(0, 80)); }
+			if (!m.mine) setTimeout(reportSeen, 0);
 		}
 		render();
 	} else if (name === 'desk.seen') {
 		const ids = new Set(d.ids || []);
-		for (const m of state.desk) if (m.mine && ids.has(m.id)) m.state = 'seen';
+		/* from an older plugin there's no name: the desk saw it */
+		const by = { name: d.by || 'OBS desk', desk: d.desk !== false, at: Number(d.at) || Date.now() };
+		for (const m of state.desk) if (m.mine && ids.has(m.id)) {
+			m.state = 'seen';
+			m.seenBy = m.seenBy || [];
+			if (!m.seenBy.some((x) => x.name === by.name && x.desk === by.desk)) m.seenBy.push(by);
+		}
 		render();
 	}
 }
@@ -2410,7 +2425,8 @@ document.addEventListener('click', (e) => {
 /* =============================================================== desk */
 
 function chatMessage(d) {
-	return { id: String(d.id), from: d.from || '', text: String(d.text || ''), at: Number(d.at) || Date.now(), desk: !!d.desk, mine: !!d.mine, state: d.seen ? 'seen' : 'sent' };
+	const seenBy = Array.isArray(d.seenBy) ? d.seenBy.filter((x) => x && x.name).map((x) => ({ name: String(x.name), desk: !!x.desk, at: Number(x.at) || 0 })) : [];
+	return { id: String(d.id), from: d.from || '', text: String(d.text || ''), at: Number(d.at) || Date.now(), desk: !!d.desk, mine: !!d.mine, state: d.seen ? 'seen' : 'sent', seenBy };
 }
 
 /** After connecting: the chat so far, from OBS, plus anything of ours that hadn't gone. */
@@ -2424,8 +2440,23 @@ async function loadDesk() {
 	const local = state.desk.filter((m) => m.kind === 'alert' || m.kind === 'note');
 	state.desk = msgs.concat(pending, local).sort((a, b) => a.at - b.at);
 	pending.forEach(postDesk);
+	/* a new connection may be to a PC that restarted: say again what's on screen */
+	reportedSeen.clear();
+	setTimeout(reportSeen, 0);
 	render();
 }
+
+/** Others' messages this browser has told OBS it has seen, so each goes once. */
+const reportedSeen = new Set();
+/** With Desk on screen, tell OBS which of the others' messages are showing: their senders' ticks turn blue. */
+function reportSeen() {
+	if (view.name !== 'desk' || document.visibilityState !== 'visible' || state.link !== 'connected') return;
+	const ids = state.desk.filter((m) => !m.mine && !m.kind && !String(m.id).startsWith('local-') && !reportedSeen.has(m.id)).map((m) => m.id);
+	if (!ids.length) return;
+	ids.forEach((id) => reportedSeen.add(id));
+	command('desk.seen', { ids }).then((r) => { if (!r.ok) ids.forEach((id) => reportedSeen.delete(id)); });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reportSeen(); });
 
 function sendDesk(text) {
 	const t = text.trim().slice(0, 1000);
@@ -2630,6 +2661,10 @@ function connectView() {
 			step('2', tint('amber'), 'At the PC, press ', h('b', 'Allow'), ' on ', h('i', 'Allow "' + settings.deviceName + '" to connect?'), " Check the taskbar if you don't see it."),
 			step('3', { bg: 'var(--control)', ink: 'var(--muted)' }, 'This page opens Monitor by itself. Next time this browser connects straight away.'),
 		];
+	} else if (state.link === 'naming') {
+		headline = 'Connecting to OBS';
+		sub = 'OBS Director at ' + host;
+		steps = [];
 	} else if (state.link === 'refused') {
 		headline = 'Not connected';
 		sub = state.error || 'OBS refused the connection.';
@@ -2639,6 +2674,8 @@ function connectView() {
 		sub = 'Looking for the OBS Director plugin at ' + host + '.';
 		steps = [step(icon('info', 16), tint('blue'), 'OBS needs to be open on that PC with the OBS Director plugin. If this takes long, check the address under Tools, OBS Director in OBS.')];
 	}
+	if (state.link === 'naming') return h('main.center', h('section.connect', { 'aria-labelledby': 'connect-title' },
+		h('div.connect-head', h('span.tint-tile.connect-icon', icon('pc', 30)), h('h1.title#connect-title', headline), h('div.sub', sub))), nameSheet());
 	return h('main.center', h('section.connect', { 'aria-labelledby': 'connect-title' },
 		/* the PC above the words, as the app draws it, so a long title wraps without the icon floating */
 		h('div.connect-head', h('span.tint-tile.connect-icon', icon('pc', 30)),
@@ -2650,6 +2687,47 @@ function connectView() {
 				onchange: (e) => { settings.deviceName = e.target.value.trim() || defaultName(); saveSettings(); } }))));
 }
 
+/**
+ * Asked once, before the first connection: what OBS and everyone at the desk call this browser.
+ * The box starts with the default; type a name, tap a suggestion, or keep the default.
+ */
+function nameSheet() {
+	const dlg = h('dialog.sheet.name-sheet', { 'aria-labelledby': 'name-title' });
+	const def = defaultName();
+	const field = h('input', { type: 'text', value: view.nameDraft != null ? view.nameDraft : settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', autocomplete: 'off' });
+	const go = (name) => {
+		const n = String(name || '').trim().slice(0, 40);
+		if (!n) { field.focus(); return; }
+		settings.deviceName = n;
+		settings.nameChosen = true;
+		saveSettings();
+		view.nameDraft = null;
+		dlg.close();
+		state.link = 'connecting';
+		connect();
+		render();
+	};
+	const btn = h('button.btn.primary.wide', { type: 'button', onclick: () => go(field.value) });
+	const label = () => { const n = field.value.trim(); btn.textContent = n ? 'Connect as \u201c' + n.slice(0, 40) + '\u201d' : 'Type a name'; btn.disabled = !n; };
+	field.addEventListener('input', () => { view.nameDraft = field.value; label(); });
+	field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(field.value); } });
+	label();
+	dlg.append(h('div.sheet-body',
+		h('span.tint-tile.name-icon', icon('browser', 28)),
+		h('h2.card-title#name-title', 'Name this browser'),
+		h('div.small', 'This is how OBS and everyone at the desk will see this browser: on the Allow question at the PC, in the Desk chat and next to the clips it marks.'),
+		h('label.name-field', h('span.name-label', 'Name in OBS'), field),
+		h('div.pill-row', ['Camera 1', 'Camera 2', 'Sound desk', 'Livestream'].map((t) =>
+			h('button.pill-filter', { type: 'button', onclick: () => { field.value = t; view.nameDraft = t; label(); field.focus(); } }, t))),
+		btn,
+		h('button.btn.text.wide', { type: 'button', onclick: () => go(def) }, 'Keep the default name'),
+		h('div.small.muted', 'You can change it any time in Settings, Connection.')));
+	/* it has to be answered: Escape and a click outside don't close it */
+	dlg.addEventListener('cancel', (e) => e.preventDefault());
+	setTimeout(() => { if (!dlg.open) openModal(dlg); field.focus(); field.select(); }, 0);
+	return dlg;
+}
+
 /* ---------- the app: navigation and pages ---------- */
 function appView() {
 	/* the navigation is chrome: plain grey icons, the current page in the text colour; colour stays for status */
@@ -2657,7 +2735,7 @@ function appView() {
 	const nav = [['monitor', 'Monitor', 'head'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
 	const current = view.name === 'recording' ? 'recordings' : view.name === 'stream' ? 'monitor' : view.name;
 	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, settings: settingsPage }[view.name] || monitorPage;
-	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; }
+	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; setTimeout(reportSeen, 0); }
 	return h('div.app',
 		h('nav.nav', { 'aria-label': 'Main' },
 			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-label': label, 'aria-current': current === id ? 'page' : 'false', onclick: () => { view.name = id; view.open = null; render(); } },
@@ -2812,7 +2890,7 @@ function clippingBlock() {
 		'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' }, icon('replay', 18), 'Clip that · last ' + clipLength(settings.clipLastSec * 1000));
 	return [clipBtn, back, statusLine(r, running),
 		all.length ? h('div.latest',
-			h('div.row', h('h2.grow.latest-title', 'Latest clips'), h('button.line-action', { type: 'button', onclick: () => { view.name = 'recordings'; view.recTab = 'clips'; render(); } }, 'See all')),
+			h('div.row', h('h2.grow.latest-title', 'Latest clips'), h('button.line-action', { type: 'button', onclick: () => { view.name = 'recordings'; render(); } }, 'See all')),
 			all.map(([x, c]) => {
 				const key = clipKey(x, c), playing = playingKey === key;
 				return h('div.latest-row' + (playing ? '.playing' : ''),
@@ -3040,9 +3118,14 @@ function deskPage() {
 		lastFrom = m.mine ? null : (m.desk ? '\u0000desk' : m.from);
 		const time = pad2(new Date(m.at).getHours()) + ':' + pad2(new Date(m.at).getMinutes());
 		const press = touchScreen() ? 'tap' : 'click';
-		const tick = m.mine ? ({ sending: ['clock', 'Sending'], failed: ['alert', 'Not sent, ' + press + ' to try again'], seen: ['ticks', 'Seen at the desk'] }[m.state] || ['ticks', 'Sent']) : null;
-		const bubble = h('div.bubble' + (m.mine ? '.out' : '.in') + (m.state === 'failed' ? '.failed' : ''),
-			{ onclick: m.state === 'failed' ? () => postDesk(m) : null, title: m.state === 'failed' ? 'Not sent: ' + press + ' to try again' : null },
+		/* like a messaging app: one grey tick on its way, two grey at the desk, two blue once someone has looked */
+		const tick = m.mine ? ({ sending: ['check', 'Sent, not at the desk yet'], failed: ['alert', 'Not sent, ' + press + ' to try again'], seen: ['ticks', 'Seen'] }[m.state] || ['ticks', 'Delivered to the desk']) : null;
+		const info = m.mine && m.state !== 'failed';
+		const bubble = h('div.bubble' + (m.mine ? '.out' : '.in') + (m.state === 'failed' ? '.failed' : '') + (info ? '.has-info' : ''),
+			{ onclick: m.state === 'failed' ? () => postDesk(m) : info ? () => { view.deskInfo = m.id; render(); } : null,
+				title: m.state === 'failed' ? 'Not sent: ' + press + ' to try again' : info ? press[0].toUpperCase() + press.slice(1) + ' for who has seen it' : null,
+				role: info || m.state === 'failed' ? 'button' : null, tabindex: info || m.state === 'failed' ? '0' : null,
+				onkeydown: info || m.state === 'failed' ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } : null },
 			showName && h('div.who', { style: { color: m.desk ? 'var(--ok-ink)' : nameInk(m.from) } }, m.from || 'Someone'),
 			h('div.text', m.text),
 			h('div.meta', m.state === 'failed' && h('span.fail', 'Not sent · ' + press + ' to try again'),
@@ -3065,13 +3148,36 @@ function deskPage() {
 	});
 	sendBtn.addEventListener('click', go);
 	setTimeout(grow, 0);
-	return [h('div.chat-head', h('h1.title', 'Desk'), h('div.sub', connected ? 'Everyone connected to OBS sees these' : 'Connect to OBS to chat')),
-		list, h('div.composer', box, sendBtn)];
+	/* no big title: the bottom bar names the page; a screen reader still hears it as the page's heading */
+	const infoMsg = view.deskInfo && state.desk.find((m) => m.id === view.deskInfo);
+	return [h('h1.sr', 'Desk'), list, h('div.composer', box, sendBtn), infoMsg ? messageInfoSheet(infoMsg) : null];
+}
+
+/** Message info: who has seen one of your messages and when, and when it reached the desk. */
+function messageInfoSheet(m) {
+	const dlg = h('dialog.sheet', { 'aria-labelledby': 'msg-info-title' });
+	const close = () => { view.deskInfo = null; dlg.close(); render(); };
+	const hhmm = (t) => pad2(new Date(t).getHours()) + ':' + pad2(new Date(t).getMinutes());
+	const line = (name, at) => h('div.info-line', h('span.grow', name), at ? h('span.small', hhmm(at)) : null);
+	const seen = m.seenBy || [];
+	dlg.append(h('div.sheet-body',
+		h('div.row', h('h2.card-title.grow#msg-info-title', 'Message info'), h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 22))),
+		h('div.chat-row.mine', h('div.bubble.out', h('div.text', m.text),
+			h('div.meta', h('span', hhmm(m.at)), h('span.tick' + (m.state === 'seen' ? '.seen' : ''), { 'aria-hidden': 'true' }, icon(m.state === 'sending' ? 'check' : 'ticks', 15))))),
+		h('div.info-head.seen', { role: 'heading', 'aria-level': '3' }, icon('ticks', 16), 'Seen by'),
+		seen.length ? seen.map((x) => line(x.desk ? 'OBS desk' : x.name, x.at)) : h('div.small.info-none', m.state === 'seen' ? 'The OBS desk' : 'Nobody yet'),
+		h('div.info-head', { role: 'heading', 'aria-level': '3' }, icon(m.state === 'sending' ? 'check' : 'ticks', 16),
+			m.state === 'sending' ? 'Sent, not at the desk yet' : 'Delivered to the desk'),
+		m.state === 'sending' ? null : line(state.pc || 'OBS PC', m.at)));
+	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+	setTimeout(() => { openModal(dlg); }, 0);
+	return dlg;
 }
 
 function monitorPage() {
 	const col = { style: { display: 'flex', flexDirection: 'column', gap: '16px' } };
-	return [h('div.page-head', h('h1.title.page-title.grow', 'Monitor')),
+	return [h('h1.sr', 'Monitor'),
 		installCard(),
 		/* Clipping is the job during a service: right under the recording, so turning Listen on
 		 * (meter, volume, network) can never push it off a phone screen. On a wide screen the two
@@ -3393,7 +3499,7 @@ const shortName = (c) => (c.number ? 'Clip ' + c.number + (c.note ? ' – ' + c.
 function clipRow(r, c, file, playingKey, inside, st) {
 	/* a paused clip reads as paused, as the player bar says: Play carries on from where it stopped */
 	const key = clipKey(r, c), loaded = playingKey === key, playing = loaded && !player.paused;
-	const selecting = !inside && !!view.selected;
+	const selecting = !!view.selected;
 	const picked = selecting && view.selected.has(key);
 	const pick = () => { if (picked) view.selected.delete(key); else view.selected.add(key); render(); };
 	const open = selecting ? pick : () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
@@ -3402,10 +3508,11 @@ function clipRow(r, c, file, playingKey, inside, st) {
 	const title = c.number ? 'Clip ' + c.number : shortName(c);
 	const note = c.number ? c.note : '';
 	/* the tags, then the one exception worth a colour: red while OBS still records it, amber when no OBS recording has it */
-	const chips = [...(c.tags || []).map((t) => h('span.row-tag', tagLabel(t))),
+	const tagChips = settings.showTags !== false ? (c.tags || []).map((t) => h('span.row-tag', tagLabel(t))) : [];
+	const chips = [...tagChips,
 		st && st[1] !== 'var(--muted)' ? h('span.row-tag', { style: { background: st[1] === 'var(--rec-ink)' ? 'var(--rec-tint)' : 'var(--amber-tint)', color: st[1] } }, st[0]) : null].filter(Boolean);
 	const lines = inside
-		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra)]
+		? [h('span.line-main', shortName(c)), h('span.line-small', len + ' · ' + clockAt(r, c.startMs) + extra), tagChips.length ? h('span.row-tags', tagChips) : null]
 		: [h('span.clip-title', h('b', title), h('span.clip-at', clockAt(r, c.startMs)), h('span.clip-len', len)),
 			note ? h('span.clip-note-line', note) : null,
 			extra ? h('span.line-small', extra.replace(/^ · /, '')) : null,
@@ -3477,7 +3584,7 @@ function obsRow_(o, clipCount, showing) {
 				h('span.line-small', { style: { color: `var(--${v.ink}-ink)` } }, v.line),
 				h('span.line-small', pc + ' · ' + fileBase(o.file))),
 			h('div.obs-chips',
-				clipCount ? h('button.clips-chip', { type: 'button', 'aria-expanded': String(showing), onclick: () => { if (showing) view.openClips.delete(o.file); else view.openClips.add(o.file); render(); } },
+				clipCount ? h('button.clips-chip', { type: 'button', 'aria-expanded': String(showing), onclick: () => { if (showing) view.closedClips.add(o.file); else view.closedClips.delete(o.file); render(); } },
 					h('span', clipsText(clipCount) + (showing ? ' ▴' : ' ▾'))) : null,
 				obsSaveChip(o, v))),
 		h('span.row-chev', { 'aria-hidden': 'true' }, icon('chev', 20)));
@@ -3635,7 +3742,6 @@ function tagSheet(tags, uses) {
 
 function recordingsPage() {
 	if (view.name === 'recording') view.name = 'recordings';
-	const tab = view.recTab || 'clips';
 	const playingKey = player.key && player.key.includes(':') ? player.key : null;
 	const s = state.status || {};
 	const allClips = recordings.flatMap((r) => {
@@ -3655,73 +3761,102 @@ function recordingsPage() {
 	view.shownClips = clips.map(([r, c]) => clipKey(r, c));
 	const obs = obsRecordings();
 
-	const tabs = h('div.rec-tabs', { role: 'tablist', 'aria-label': 'Show' },
-		[['clips', 'Clips', allClips.length], ['obs', 'OBS', obs.length]].map(([id, label, n]) =>
-			h('button' + (tab === id ? '.on' : ''), { type: 'button', role: 'tab', id: 'rec-tab-' + id, 'aria-controls': 'rec-panel', 'aria-selected': String(tab === id), 'aria-label': label + ', ' + n, onclick: () => { view.recTab = id; render(); } },
-				label, h('span.tab-count', String(n)))));
-
-	/* Select is a mode, not a filter: it sits by the title */
-	const selectBtn = tab === 'clips' && allClips.length
-		? h('button.line-action.select-toggle', { type: 'button', 'data-key': 'select', 'aria-pressed': String(!!view.selected), onclick: () => { view.selected = view.selected ? null : new Set(); render(); } }, view.selected ? 'Done' : 'Select')
-		: null;
-	const out = [h('div.title-row', h('h1.title.grow', 'Recordings'), selectBtn), videoRequestsCard(), tabs];
+	const byRec = settings.recView !== 'all';
+	const out = [h('h1.sr', 'Recordings'), videoRequestsCard()];
 	const byDay = (list, at) => { const days = new Map(); for (const x of list) { const d = dayLabel(at(x)); if (!days.has(d)) days.set(d, []); days.get(d).push(x); } return days; };
-	if (tab === 'clips') {
+	{
+		const box = h('input.search', { type: 'search', value: view.q || '', placeholder: 'Search clips, notes, tags', 'aria-label': 'Search clips, notes, tags and times', maxlength: 60 });
+		box.addEventListener('input', () => { if (box.value === (view.q || '')) return; view.q = box.value; view.focusSearch = true; render(); });
+		if (view.focusSearch) { view.focusSearch = false; setTimeout(() => { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch { /* fine */ } }, 0); }
+		const pill = (label, on, onclick, ic) => h('button.pill-filter' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), onclick }, ic ? icon(ic, 16) : null, label);
+		/* the three tags used most, and the one chosen; the rest behind More tags, so the row never becomes a wall */
+		const uses = new Map(tagsInUse.map((t) => [t, allClips.filter(([, c]) => (c.tags || []).includes(t)).length]));
+		const top = [...tagsInUse].sort((a, b) => uses.get(b) - uses.get(a) || a.localeCompare(b)).slice(0, 3);
+		if (view.tag && !top.includes(view.tag)) top.push(view.tag);
+		const more = tagsInUse.length > top.length;
+		/* Select is a mode: while it's on, Done sits by the search to end it */
+		out.push(h('div.filters', h('div.search-row',
+			h('div.search-wrap', icon('search', 18), box,
+				view.q ? h('button.search-clear', { type: 'button', 'aria-label': 'Clear the search', onclick: () => { view.q = ''; view.focusSearch = true; render(); } }, icon('close', 18)) : null,
+				recordingsMenu(allClips.length)),
+			view.selected ? h('button.line-action.select-toggle', { type: 'button', 'data-key': 'select', 'aria-pressed': 'true', onclick: () => { view.selected = null; render(); } }, 'Done') : null),
+			allClips.length ? h('div.pill-row',
+				allClips.some(([, c]) => c.fav) ? pill('Starred', !!view.favOnly, () => { view.favOnly = !view.favOnly; render(); }, 'star') : null,
+				top.map((t) => pill(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
+				more ? pill('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null));
+		if (allClips.length && !clips.length) out.push(h('section.section', h('div.card-title', 'No clips match'), h('div.small', 'Nothing fits what you typed or chose.'),
+			h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.q = ''; view.tag = null; view.favOnly = false; render(); } }, 'Clear search and filters'))));
+		if (view.tagSheet) out.push(tagSheet(tagsInUse, uses));
+		if (view.bulkTag && view.selected && view.selected.size) out.push(bulkTagSheet());
+	}
+	if (!byRec) {
 		if (!allClips.length) out.push(h('section.section', h('div.card-title', 'No clips yet'), h('div.small', 'Press Start clip on Monitor. It records the mix in this browser, whether or not OBS is recording.')));
-		else {
-			const box = h('input.search', { type: 'search', value: view.q || '', placeholder: 'Search clips, notes, tags, times', 'aria-label': 'Search clips, notes, tags and times', maxlength: 60 });
-			box.addEventListener('input', () => { if (box.value === (view.q || '')) return; view.q = box.value; view.focusSearch = true; render(); });
-			if (view.focusSearch) { view.focusSearch = false; setTimeout(() => { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch { /* fine */ } }, 0); }
-			const pill = (label, on, onclick, ic) => h('button.pill-filter' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), onclick }, ic ? icon(ic, 16) : null, label);
-			const clearAll = () => { view.q = ''; view.tag = null; view.favOnly = false; render(); };
-			/* the three tags used most, and the one chosen; the rest behind More tags, so the row never becomes a wall */
-			const uses = new Map(tagsInUse.map((t) => [t, allClips.filter(([, c]) => (c.tags || []).includes(t)).length]));
-			const top = [...tagsInUse].sort((a, b) => uses.get(b) - uses.get(a) || a.localeCompare(b)).slice(0, 3);
-			if (view.tag && !top.includes(view.tag)) top.push(view.tag);
-			const more = tagsInUse.length > top.length;
-			out.push(h('div.filters', h('div.search-wrap', icon('search', 18), box,
-				view.q ? h('button.search-clear', { type: 'button', 'aria-label': 'Clear the search', onclick: () => { view.q = ''; view.focusSearch = true; render(); } }, icon('close', 18)) : null),
-				h('div.pill-row',
-					allClips.some(([, c]) => c.fav) ? pill('Starred', !!view.favOnly, () => { view.favOnly = !view.favOnly; render(); }, 'star') : null,
-					top.map((t) => pill(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
-					more ? pill('More tags', false, () => { view.tagSheet = true; render(); }) : null)));
-			if (!clips.length) out.push(h('section.section', h('div.card-title', 'No clips match'), h('div.small', 'Nothing fits what you typed or chose.'),
-				h('div.row', h('button.btn.tonal', { type: 'button', onclick: clearAll }, 'Clear search and filters'))));
-			if (view.tagSheet) out.push(tagSheet(tagsInUse, uses));
-			if (view.bulkTag && view.selected && view.selected.size) out.push(bulkTagSheet());
-		}
 		for (const [day, list] of byDay(clips, (x) => x[1].createdAt || x[0].startedAt)) {
 			out.push(dayHeading(day, list));
 			out.push(h('section.rec-card', list.map(([r, c, file]) => {
-				// colour only for the exceptions: red while OBS still records it, amber when no OBS recording has it
-				// the day heading already says a session is live, so only a clip no OBS recording has takes a colour
+				// colour only for the exceptions: the day heading already says a session is live, so only a clip no OBS recording has takes a colour
 				const st = file ? ['In the OBS recording', 'var(--muted)'] : ['Not in an OBS recording', 'var(--amber-ink)'];
 				return clipRow(r, c, file, playingKey, false, st);
 			})));
 		}
-
 	} else {
-		view.selected = null;
-		out.push(autoSaveRow());
-		if (!obs.length) out.push(h('section.section', h('div.card-title', 'No OBS recordings'), h('div.small', 'Recordings OBS makes while this browser is connected show up here. They stay on the PC; save one’s sound to this browser, or open one to export its clip list.')));
-		view.openClips = view.openClips || new Set();
-		for (const [day, list] of byDay(obs, (o) => o.startedAt)) {
+		if (!obs.length && !allClips.length) out.push(h('section.section', h('div.card-title', 'No recordings yet'), h('div.small', 'Recordings OBS makes while this browser is connected show up here, with the clips marked in them. They stay on the PC. Press Start clip on Monitor to mark one.')));
+		/* each recording's clips show under it unless folded away; while searching, only recordings with a match */
+		view.closedClips = view.closedClips || new Set();
+		const shownObs = filtering ? obs.filter((o) => clips.some((x) => x[2] === o.file)) : obs;
+		for (const [day, list] of byDay(shownObs, (o) => o.startedAt)) {
 			out.push(h('div.day-head', { role: 'heading', 'aria-level': '2' }, h('div.day-name', day),
 				h('div.day-sub', list.length === 1 ? '1 recording' : list.length + ' recordings')));
 			out.push(h('section.rec-card', list.flatMap((o) => {
 				const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
-				const showing = view.openClips.has(o.file);
+				const showing = !view.closedClips.has(o.file);
 				const rows = [obsRow_(o, its.length, showing)];
 				if (showing) for (const [r, c] of its) rows.push(clipRow(r, c, o.file, playingKey, true, null));
 				return rows;
 			})));
 		}
+		/* clips no OBS recording holds: made while OBS wasn't recording, or not connected */
+		const loose = clips.filter((x) => !x[2]);
+		if (loose.length) {
+			out.push(h('div.day-head', { role: 'heading', 'aria-level': '2' }, h('div.day-name', 'Not in an OBS recording'),
+				h('div.day-sub', clipsText(loose.length))));
+			out.push(h('section.rec-card', loose.map(([r, c]) => clipRow(r, c, null, playingKey, false, null))));
+		}
 	}
 
 	/* Undo floats at the bottom with the player (see appView), so nothing in the list moves */
 	if (view.sheet && !view.edit) out.push(recordingSheet());
-	/* everything under the tabs is the chosen tab's panel */
-	return [out[0], out[1], h('div.tab-panel#rec-panel', { role: 'tabpanel', 'aria-labelledby': 'rec-tab-' + tab }, out.slice(2))];
+	return out;
+}
+
+/** Recordings' ⋮ menu, at the end of the search bar: the layout, tags, saving sound, and Select. */
+function recordingsMenu(clipCount) {
+	const open = !!view.recMenu;
+	const close = () => { view.recMenu = false; render(); };
+	const set = (k, v) => { settings[k] = v; saveSettings(); render(); };
+	const radio = (id, label, sub) => h('button.menu-item', { type: 'button', role: 'menuitemradio', 'aria-checked': String(settings.recView === id || (id === 'rec' && settings.recView !== 'all')),
+		onclick: () => { view.recMenu = false; set('recView', id); } },
+		h('span.menu-check', (settings.recView === id || (id === 'rec' && settings.recView !== 'all')) ? icon('check', 18) : null),
+		h('span.grow', h('span.menu-label', label), h('span.menu-sub', sub)));
+	const toggle = (key, label, sub, ic, on) => h('button.menu-item', { type: 'button', role: 'menuitemcheckbox', 'aria-checked': String(on), onclick: () => set(key, !on) },
+		h('span.menu-check', icon(ic, 18)), h('span.grow', h('span.menu-label', label), sub ? h('span.menu-sub', sub) : null),
+		h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
+	const btn = h('button.search-more' + (open ? '.on' : ''), { type: 'button', 'aria-label': 'View options', 'aria-haspopup': 'menu', 'aria-expanded': String(open),
+		onclick: () => { view.recMenu = !open; render(); } }, icon('moreV', 22));
+	if (!open) return btn;
+	const menu = h('div.menu-pop', { role: 'menu', 'aria-label': 'View options' },
+		h('div.menu-head', 'View'),
+		radio('rec', 'By recording', 'Clips under their OBS recording'),
+		radio('all', 'All clips', 'One list, newest first, by day'),
+		h('div.menu-sep'),
+		toggle('showTags', 'Show tags', '', 'tag', settings.showTags !== false),
+		toggle('autoSaveAac', 'Save sound to this browser', 'Every recording, as soon as OBS stops it', 'sync', !!settings.autoSaveAac),
+		clipCount ? h('div.menu-sep') : null,
+		clipCount ? h('button.menu-item', { type: 'button', role: 'menuitem', onclick: () => { view.recMenu = false; view.selected = new Set(); render(); } },
+			h('span.menu-check', icon('check', 18)), h('span.grow', h('span.menu-label', 'Select clips'))) : null);
+	menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); btn.focus(); } });
+	setTimeout(() => { const first = menu.querySelector('.menu-item'); if (first) first.focus(); }, 0);
+	return h('span.menu-anchor', h('button.menu-scrim', { type: 'button', tabindex: '-1', 'aria-hidden': 'true', onclick: close }), btn, menu);
 }
 
 const cssId = (s) => s.replace(/[^\w-]/g, '_');
@@ -4327,16 +4462,17 @@ function editorPage() {
 		g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.25; g.beginPath(); g.arc(dot, bt, 10, 0, 2 * Math.PI); g.fill();
 		g.globalAlpha = 1; g.beginPath(); g.arc(dot, bt, 6, 0, 2 * Math.PI); g.fill();
 		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, BR, 2, STRIP);
-		/* the ruler: the recording's length from 00:00:00, the end marked with its whole length */
+		/* the ruler: the session's length from 00:00:00, the end marked with its whole length (the
+		 * sound's ruler below counts from the OBS recording instead) */
 		g.font = '11px ' + font; g.textBaseline = 'top';
-		const endLabel = lab(T), endW = g.measureText(endLabel).width;
+		const endLabel = hms(T), endW = g.measureText(endLabel).width;
 		const rl = ruler(T, W, g.measureText('00:00:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
 		const ink = tokenColour('--text-2');
 		for (let at = 0; at <= T; at += rl.minor) {
 			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
 			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
-			if (kind === 2 && at + off >= 0) {
-				const label = lab(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
+			if (kind === 2) {
+				const label = hms(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
 				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
 			}
 		}
@@ -4528,7 +4664,7 @@ function editorPage() {
 		barFill.style.width = (kept ? Math.min(100, at / kept * 100) : 0) + '%';
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + lab(t.start) + ' to ' + lab(t.end) + ', ' + hms(kept) +
 			'. Playhead at ' + lab(t.head) + ', ' + hms(at) + ' into the clip. Arrow keys move the playhead; use the buttons below to move the ends.');
-		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + lab(Math.max(0, t.from)) + ' to ' + lab(Math.min(total(), t.to)) +
+		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) +
 			'. Drag the window’s handles to show more or less, or its middle to move along; arrow keys move it.');
 		draw(); drawOver();
 	};
@@ -5671,7 +5807,7 @@ function settingsPage() {
 		live.push([v, null, () => { if (v.title !== v.textContent) v.title = v.textContent; }]);
 		return h('div.setting', base, tile, named(), v);
 	};
-	return [h('div', h('h1.title', 'Settings'), h('div.sub', 'Saved in this browser as you change them')),
+	return [h('h1.sr', 'Settings'),
 		groups.map(([title, t, rows]) => [h('div.group-label', title), h('div.list', rows.map((r, i) => item(r, t, i === 0)))]),
 		h('div.group-label', 'About'),
 		h('section.section', h('div', { style: { fontWeight: 500 } }, 'OBS Director page ' + VERSION + (state.plugin ? ' · plugin ' + state.plugin : '')),
@@ -5892,5 +6028,7 @@ async function recoverClip() {
 recoverClip();
 
 idb.prune(settings.keepDays);
+/* the first time, ask what to call this browser before connecting: OBS shows it on its Allow question */
+if (!settings.nameChosen) state.link = 'naming';
 render();
-connect();
+if (settings.nameChosen) connect();

@@ -103,6 +103,7 @@ Only one monitoring station at a time may start, stop, pause or resume a recordi
 | `recording.sync.done` | `file`, `sha256` | Confirms this device has a verified copy. Error `sha256_mismatch` if it isn't the catalog's. Added in 0.10.0 |
 | `recording.aac.cancel` | `file` | Stops making it; `aac.failed` follows with `error:"cancelled"` |
 | `desk.send` | `id`, `text` | Posts a message in the desk chat (up to 1000 characters, line breaks kept). `id` is the app's own message ID (letters, digits, dashes, up to 64); sending the same `id` again doesn't post twice. Result has `id` and `at` |
+| `desk.seen` | `ids` (up to 500) | This device has now seen these messages (Desk is open on screen). Its own messages are skipped; each device counts once |
 | `desk.history` | | Result has `messages`: the chat so far in this OBS session (up to 500), each as in `desk.message` |
 | `desk.feed` | `text` | Adds a line to the dock's activity feed |
 
@@ -128,8 +129,8 @@ A ping keeps the line warm: `{"type":"ping","t":…}` gets `{"type":"pong","t":�
 | `aac.progress` | `file`, `percent` (0–100) while a recording's sound is being saved as AAC |
 | `aac.ready` | `file`, `token`, `port` (the web port), `bytes`, `name` (`<name>.m4a`). Fetch it with `GET /aac/<token>` on that port. From 0.10.0 also `sha256`, `track` (the OBS track, 1-6, the sound came from), `trackMatchesLive` (it is track 1, the mix the phones hear) and `durationMs`, and sent to every device when the plugin makes a copy as a recording stops |
 | `aac.failed` | `file`, `error` (`cancelled`, `no_audio`, `open_failed`, `write_failed`, `recording_missing`, `aac_unavailable`, …) |
-| `desk.message` | A new chat message, to everyone connected: `id`, `from` (the sender's name, or "Desk"), `text`, `at` (ms), `desk` (written in OBS), `mine` (sent by this device), `seen` (read at the desk) |
-| `desk.seen` | `ids`: messages the desk has now read (the dock was showing with OBS in front). The sender's ticks turn blue |
+| `desk.message` | A new chat message, to everyone connected: `id`, `from` (the sender's name, or "Desk"), `text`, `at` (ms), `desk` (written in OBS), `mine` (sent by this device), `seen` (someone has seen it), `seenBy` (who: `{name, desk, at}`) |
+| `desk.seen` | `ids`: messages now seen; `by`: who saw them ("OBS desk" for the dock); `desk`: true when it was the dock; `at`: when. Sent when the dock is showing with OBS in front, or a phone or browser has Desk open. The sender's ticks turn blue, and each message's `seenBy` lists `{name, desk, at}` |
 
 The app raises "Recording stopped on the OBS PC" when `by` is not this device.
 

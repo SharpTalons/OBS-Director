@@ -1,5 +1,10 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -112,9 +117,22 @@ fun ConnectDialog(onDismiss: () -> Unit) {
 
     LaunchedEffect(link) { if (tapped != null && link == LinkState.CONNECTED) onDismiss() }
 
+    // the first time, ask what to call this phone before connecting: OBS shows it on its Allow question
+    var naming by remember { mutableStateOf<FoundPc?>(null) }
     val connectTo = { p: FoundPc ->
-        tapped = p.ip
-        Director.connect(p)
+        if (!settings.nameChosen) naming = p
+        else {
+            tapped = p.ip
+            Director.connect(p)
+        }
+    }
+    naming?.let { p ->
+        NameSheet(context, settings.deviceName, onDismiss = { naming = null }) { name ->
+            Prefs.update { it.copy(deviceName = name, nameChosen = true) }
+            naming = null
+            tapped = p.ip
+            Director.connect(p)
+        }
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -274,6 +292,55 @@ private fun PcRow(p: FoundPc, status: RowStatus, onDisconnect: () -> Unit, onCli
             }
             is RowStatus.Connecting, is RowStatus.Waiting -> androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = Tints.amber.ink, strokeWidth = 2.5.dp)
             else -> Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2, modifier = Modifier.size(22.dp))
+        }
+    }
+}
+
+
+/** The phone's own name from Android ("Ama's Galaxy S24"), else the model the app used before. */
+internal fun friendlyDeviceName(context: android.content.Context, current: String): String {
+    if (current != android.os.Build.MODEL) return current // already chosen
+    val own = runCatching { android.provider.Settings.Global.getString(context.contentResolver, "device_name") }.getOrNull()
+    return own?.trim()?.takeIf { it.isNotEmpty() }?.take(40) ?: current
+}
+
+/**
+ * Asked once, before the first connection: what OBS and everyone at the desk call this phone.
+ * The box starts with the default; type a name, tap a suggestion, or keep the default.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+internal fun NameSheet(context: android.content.Context, current: String, onDismiss: () -> Unit, onConnect: (String) -> Unit) {
+    val default = remember { friendlyDeviceName(context, current) }
+    var name by remember { mutableStateOf(default) }
+    val clean = name.trim().take(40)
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss, containerColor = T.surface,
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp).navigationBarsPadding().imePadding(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(56.dp).clip(RoundedCornerShape(18.dp)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PhoneAndroid, null, tint = T.onPrimaryContainer, modifier = Modifier.size(28.dp))
+            }
+            Text("Name this phone", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
+            Text("This is how OBS and everyone at the desk will see this phone: on the Allow question at the PC, in the Desk chat and next to the clips it marks.",
+                style = Type.body.copy(color = T.text2))
+            PillField(name, { name = it.take(40) }, "Name in OBS",
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { if (clean.isNotEmpty()) onConnect(clean) }))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Camera 1", "Camera 2", "Sound desk", "Livestream", "Pastor\u2019s phone").forEach { sug ->
+                    Text(sug, style = Type.small.copy(color = T.text2),
+                        modifier = Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, T.outlineVariant, RoundedCornerShape(8.dp))
+                            .clickable(role = androidx.compose.ui.semantics.Role.Button) { name = sug }.padding(horizontal = 12.dp).wrapContentHeight())
+                }
+            }
+            PrimaryButton(if (clean.isEmpty()) "Type a name" else "Connect as \u201c$clean\u201d", Icons.Outlined.Power, Modifier.fillMaxWidth(),
+                enabled = clean.isNotEmpty()) { onConnect(clean) }
+            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button) { onConnect(default) },
+                contentAlignment = Alignment.Center) {
+                Text("Keep the default name", style = Type.bodyLarge.copy(color = T.primary, fontWeight = FontWeight.SemiBold))
+            }
+            Text("You can change it any time in Settings, Connection.", style = Type.small.copy(color = T.muted))
         }
     }
 }

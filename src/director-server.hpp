@@ -250,9 +250,17 @@ private:
 		QString fromDevice; /* the sender's deviceId, never sent out; empty for the desk */
 		QString text;
 		qint64 at = 0;
-		bool seen = false; /* seen at the desk */
+		bool seen = false; /* seen by someone: the desk, or another phone or browser with Desk open */
+		struct Seer {
+			QString name;
+			QString deviceId; /* empty for the desk */
+			qint64 at = 0;
+		};
+		QList<Seer> seenBy; /* who has seen it, first look only, oldest first */
 	};
 	QList<ChatMessage> chat;
+	/* [name] (the desk when [deviceId] is empty) has these on screen: their senders' ticks turn blue */
+	void markSeen(const QStringList &ids, const QString &name, const QString &deviceId);
 	QJsonObject chatJson(const ChatMessage &m, const Client &to) const;
 	void postChat(const ChatMessage &m);
 };

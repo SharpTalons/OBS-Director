@@ -194,6 +194,10 @@ data class Recording(
     }
 }
 
+/** Someone who has seen a message: the OBS desk, or a phone or browser with Desk open. */
+@Serializable
+data class DeskSeer(val name: String, val desk: Boolean = false, val at: Long = 0L)
+
 /** One message in the desk chat, a group chat with the OBS desk and every connected device. */
 @Serializable
 data class DeskMessage(
@@ -207,8 +211,10 @@ data class DeskMessage(
     val from: String = "",
     /** sent from this phone */
     val mine: Boolean = false,
-    /** for this phone's own messages: sending, sent (OBS has it), seen (the desk read it), failed */
+    /** for this phone's own messages: sending (one grey tick), sent (OBS has it: two grey), seen (someone looked: two blue), failed */
     val state: String = "sent",
+    /** for this phone's own messages: who has seen it, and when, oldest first */
+    val seenBy: List<DeskSeer> = emptyList(),
     /** "message"; "alert" (shown on this phone only, with its actions); "note" (connection events) */
     val kind: String = "message",
     val severe: Boolean = false,

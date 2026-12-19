@@ -126,7 +126,6 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
     val lost = link == LinkState.LOST
 
     Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ScreenTitle("Monitor")
 
         // ---------------- once: what Back does here (it steps down, rather than leaving the app) ----------------
         val listeningNow by Director.listening.collectAsState()

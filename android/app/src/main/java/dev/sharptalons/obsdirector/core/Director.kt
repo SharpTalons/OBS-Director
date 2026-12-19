@@ -131,7 +131,22 @@ object Director {
     private val deskAlert = MutableStateFlow(0)
     /** The most urgent unread line: 0 messages only, 1 an alert, 2 a severe alert. */
     val deskUnreadAlert: StateFlow<Int> get() = deskAlert
-    fun setDeskOpen(open: Boolean) { deskOpen = open; if (open) { deskUnread.value = 0; deskAlert.value = 0 } }
+    fun setDeskOpen(open: Boolean) { deskOpen = open; if (open) { deskUnread.value = 0; deskAlert.value = 0; reportSeen() } }
+
+    /** Others' messages this phone has told OBS it has seen (so each goes once). */
+    private val reportedSeen = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    /** With Desk open, tell OBS which of the others' messages are on screen: their senders' ticks turn blue. */
+    private fun reportSeen() {
+        if (!deskOpen) return
+        val ids = deskState.value.filter { !it.mine && it.kind == "message" && it.id !in reportedSeen }.map { it.id }
+        if (ids.isEmpty()) return
+        val c = connection ?: return
+        scope.launch {
+            val r = c.command("desk.seen", mapOf("ids" to kotlinx.serialization.json.JsonArray(ids.map { JsonPrimitive(it) })))
+            if (r?.ok() == true) reportedSeen.addAll(ids)
+        }
+    }
     private val toastState = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> get() = toastState
 
@@ -582,10 +597,12 @@ object Director {
                 val list = deskState.value
                 if (list.any { it.id == m.id }) {
                     // our own message coming back: it reached OBS
-                    deskState.value = list.map { if (it.id == m.id) it.copy(at = m.at, state = if (m.state == "seen") "seen" else "sent") else it }
+                    deskState.value = list.map { if (it.id == m.id) it.copy(at = m.at, state = if (m.state == "seen" || it.state == "seen") "seen" else "sent",
+                        seenBy = if (m.seenBy.size > it.seenBy.size) m.seenBy else it.seenBy) else it }
                 } else {
                     deskState.value = (list + m).takeLast(500)
                     if (!m.mine) {
+                        reportSeen()
                         if (!deskOpen) deskUnread.value = deskUnread.value + 1
                         vibrate(FeedbackTokens.MESSAGE)
                         if (!deskOpen) Notifier.desk(app, "${m.from}: ${m.text}")
@@ -594,7 +611,14 @@ object Director {
             }
             "desk.seen" -> {
                 val ids = (d["ids"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { it.jsonPrimitive.content }?.toSet() ?: return
-                deskState.value = deskState.value.map { if (it.mine && it.id in ids) it.copy(state = "seen", seenAt = System.currentTimeMillis()) else it }
+                val at = d["at"]?.jsonPrimitive?.content?.toDoubleOrNull()?.toLong() ?: System.currentTimeMillis()
+                // from an older plugin there's no name: the desk saw it
+                val by = DeskSeer(d["by"]?.jsonPrimitive?.content ?: "OBS desk", d["desk"]?.jsonPrimitive?.content != "false", at)
+                deskState.value = deskState.value.map {
+                    if (it.mine && it.id in ids) it.copy(state = "seen", seenAt = it.seenAt ?: at,
+                        seenBy = if (it.seenBy.any { s -> s.name == by.name && s.desk == by.desk }) it.seenBy else it.seenBy + by)
+                    else it
+                }
             }
         }
     }
@@ -1322,10 +1346,15 @@ object Director {
         val text = o["text"]?.jsonPrimitive?.content ?: return null
         val prim = { k: String -> o[k]?.jsonPrimitive?.content }
         val seen = prim("seen") == "true"
+        val seenBy = (o["seenBy"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { v ->
+            val s = v as? JsonObject ?: return@mapNotNull null
+            DeskSeer(s["name"]?.jsonPrimitive?.content ?: return@mapNotNull null, s["desk"]?.jsonPrimitive?.content == "true",
+                s["at"]?.jsonPrimitive?.content?.toDoubleOrNull()?.toLong() ?: 0L)
+        } ?: emptyList()
         return DeskMessage(
             id = id, fromDesk = prim("desk") == "true", text = text,
             at = prim("at")?.toDoubleOrNull()?.toLong() ?: System.currentTimeMillis(),
-            from = prim("from") ?: "", mine = prim("mine") == "true", state = if (seen) "seen" else "sent",
+            from = prim("from") ?: "", mine = prim("mine") == "true", state = if (seen) "seen" else "sent", seenBy = seenBy,
         )
     }
 
@@ -1341,6 +1370,8 @@ object Director {
         val local = deskState.value.filter { it.kind != "message" }
         deskState.value = (msgs + pending + local).sortedBy { it.at }.takeLast(500)
         pending.filter { it.state == "failed" || it.state == "sending" }.forEach { postDesk(it) }
+        reportedSeen.clear() // a new connection may be to a PC that restarted: say again what's on screen
+        reportSeen()
     }
 
     private suspend fun deskFeed(text: String) {

@@ -5,6 +5,17 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-20
+
+### Added
+- **The browser link, with a QR code, in the phone app, the PC app and the OBS plugin.** Anyone on the booth's network can open the link to use OBS Director in a browser, or scan its QR code with a phone's camera.
+  - **Phone app:** Settings shows "Connect in a browser" under the connected PC, with Copy and QR code.
+  - **PC app:** the Users page starts with a "Connect in a browser" card, with Copy and QR code.
+  - **OBS plugin:** Tools › OBS Director has a QR code button beside the "In a browser" link.
+
+### Changed
+- **Calmer light mode and a clearer dark mode in the PC app.** Light mode uses the soft neutral greys and blue of Windows' own apps, so it sits quietly beside them. Dark mode is a charcoal grey with lighter cards, so the window and its cards stand out even on a true black desktop. Cards have a thin border in both.
+
 ## [0.26.0] - 2026-12-20
 
 ### Added

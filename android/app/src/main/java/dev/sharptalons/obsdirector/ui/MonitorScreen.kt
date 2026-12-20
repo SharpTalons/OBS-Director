@@ -151,6 +151,10 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
             }
         }
 
+        // ---------------- OBS is closed: the PC app answers, so lists and videos still work ----------------
+        val obsClosed by Director.obsClosed.collectAsState()
+        if (obsClosed && !lost) ObsClosedNote(Director.pc.collectAsState().value?.name ?: "the PC")
+
         // ---------------- OBS recording: a compact row; the recording itself stays on the PC ----------------
         ObsRecordingRow(status, lost, settings.holdMs)
 
@@ -196,6 +200,18 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
     }
 }
 
+
+/** OBS is closed at the PC; its OBS Director app answers, so the booth's lists and videos still work. */
+@Composable
+internal fun ObsClosedNote(pc: String) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Tints.blue.bg)
+        .semantics(mergeDescendants = true) { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }
+        .padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("OBS is closed on $pc", style = Type.body.copy(fontWeight = FontWeight.Medium, color = Tints.blue.ink))
+        Text("The OBS Director app there is answering: you can send the clip list, ask for videos and download them. " +
+            "Listening and recording come back when OBS opens.", style = Type.body.copy(color = T.text2))
+    }
+}
 
 /**
  * The OBS recording, small: its state, time and name (or the name OBS will give the next one),

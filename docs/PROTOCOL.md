@@ -236,6 +236,30 @@ The app marks a recording with `recording.sync.want` (from Settings' default whe
 
 From 0.11.0 the app uses a synced copy from track 1 to repair clips (no protocol change): it lines the copy up with its own live copy of each stretch OBS recorded (loudness envelopes cross-correlated over ±500 ms, refined at full rate; accepted at a correlation of 0.6 or more), and puts together the sound of each clip with dropouts in its live copy (`sessionGaps`) from the OBS copy, the live copy covering what OBS didn't record.
 
+## The PC app without OBS (added in 0.28.0)
+
+While OBS runs, the plugin answers the phones. Once OBS has been closed for 5 seconds, the
+OBS Director PC app (clip-cutter.exe) answers the part that doesn't need OBS, on its own ports,
+and steps aside the moment OBS opens again:
+
+- **Beacon** on UDP 4467, every 2 seconds, as the plugin's but with `"port":4476`, `"obs":""` and
+  `"pcApp":true`. It uses the PC id and address the plugin writes to `users.json` (`pcId`,
+  `address`), so phones see the same PC. It doesn't answer probes.
+- **Control** on TCP 4476, the same newline-delimited JSON. Only phones OBS already allowed (in
+  `users.json`) are let in; any other gets `{"type":"error","code":"obs_closed","message":…}`.
+  `welcome` carries `"obsClosed":true`, `"canControl":false` and `"videoPort":0`; `status` comes
+  every second with nothing recording or streaming and `"obsClosed":true`.
+  It answers `list.get`, `list.sync`, `list.suggest`, `list.set`, `list.join`, `clips.write`,
+  `video.request`, `video.fetch`, `video.decide`, `video.settings` and `video.list`, and sends
+  `list.changed`, `video.requests`, `video.jobs` and `video.ready`. Anything else answers the
+  error `obs_closed`.
+- **Videos** on TCP 4478: `video.fetch` answers `"port":4478` and `GET /video/<token>` serves the
+  file, resuming with `Range`, as the plugin's web port does.
+
+The phone tries OBS's port and the PC app's port in turn when a connection drops or fails, so it
+follows the PC as OBS is closed and opened. Windows Firewall gets TCP 4476 and 4478 with the
+plugin's ports.
+
 ## The browser version (TCP 4470)
 
 Added in 0.6.0. The plugin serves a small web app from its own resources (`src/web/`) and speaks the same protocol to it over a WebSocket, so a browser on any computer on the network can do what the phone app does.

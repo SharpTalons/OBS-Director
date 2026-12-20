@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "sys-stats.hpp"
 #include "ui-kit.hpp"
 #include "users-page.hpp"
+#include "booth-link.hpp"
 #include "pc-tools.hpp"
 
 #include "booth-lists.hpp"
@@ -361,7 +362,15 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 		else
 			openObs->setText(tr("Opening OBS…"));
 	});
+	/* OBS is closed: this app answers the phones OBS already allowed (clip lists and videos) */
+	phonePill = Kit::pill(tr("Phones answered here"), "blue", strip);
+	phonePill->setToolTip(tr("OBS is closed. Phones OBS already allowed can still send clip lists, ask for "
+				 "videos and download them from this app."));
+	phonePill->setVisible(false);
+	link = new BoothLink(engine, this);
+	connect(link, &BoothLink::changed, this, &MainWindow::refreshTop);
 	sh->addWidget(recPill);
+	sh->addWidget(phonePill);
 	sh->addWidget(line, 1);
 	sh->addWidget(openObs);
 	sh->addWidget(folderButton);
@@ -565,8 +574,16 @@ void MainWindow::refreshTop()
 			openObs->setText(tr("Open OBS"));
 		openObs->setVisible(!obs && !ObsLauncher::exe().isEmpty());
 	}
+	if (phonePill) {
+		const int n = link ? link->phones() : 0;
+		phonePill->setText(n ? tr("%n phone(s) answered here", nullptr, n) : tr("Phones answered here"));
+		phonePill->setVisible(link && link->active());
+	}
 	if (obsSettingSub)
-		obsSettingSub->setText(obs ? tr("Open") : tr("Closed · videos are still made from here"));
+		obsSettingSub->setText(obs ? tr("Open")
+					   : (link && link->active()
+						      ? tr("Closed · clip lists and videos still work from here")
+						      : tr("Closed · videos are still made from here")));
 }
 
 void MainWindow::refreshSide()

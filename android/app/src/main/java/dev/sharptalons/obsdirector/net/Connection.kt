@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class Connection(
     private val host: String,
-    private val port: Int,
+    startPort: Int,
     private val deviceId: String,
     private val device: String,
     private val listener: Listener,
@@ -61,6 +61,8 @@ class Connection(
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
     @Volatile private var closed = false
     val peerHost: String get() = host
+    /** OBS's port, or the PC app's while OBS is closed: after each failed try the other is tried */
+    @Volatile private var port = startPort
 
     fun start() {
         job = scope.launch {
@@ -76,6 +78,11 @@ class Connection(
                         if (!everConnected && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason)); break }
                         if (!autoReconnect && everConnected) break
                     }
+                }
+                port = when (port) {
+                    Protocol.CONTROL_PORT -> Protocol.PC_APP_PORT
+                    Protocol.PC_APP_PORT -> Protocol.CONTROL_PORT
+                    else -> port
                 }
                 attempt++
                 listener.onRetry(attempt)

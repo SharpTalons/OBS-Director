@@ -96,6 +96,9 @@ object Director {
     private val canControlState = MutableStateFlow(true)
     val canControl: StateFlow<Boolean> get() = canControlState
     /** This device is the PC's chosen controller, so its clip list is the one saved beside the recording. */
+    /** OBS is closed on the PC and the OBS Director PC app is answering: clip lists and videos only */
+    private val obsClosedState = MutableStateFlow(false)
+    val obsClosed: StateFlow<Boolean> get() = obsClosedState
     private val canSendClipListState = MutableStateFlow(false)
     val canSendClipList: StateFlow<Boolean> get() = canSendClipListState
     private val canSendListsState = MutableStateFlow(false)
@@ -493,6 +496,7 @@ object Director {
         Booth.onLost()
         linkState.value = LinkState.DISCONNECTED
         approvalState.value = null
+        obsClosedState.value = false
         if (!keepError) linkError.value = null
         alertState.value = emptyList()
         if (::app.isInitialized) MonitorService.stop(app)
@@ -508,6 +512,7 @@ object Director {
         canSendListsState.value = info["canSendLists"]?.jsonPrimitive?.content == "true"
         hasControllerState.value = info["hasController"]?.jsonPrimitive?.content?.let { it == "true" } ?: canSendClipListState.value
         usersState.value = info["users"]?.jsonPrimitive?.content == "true"
+        obsClosedState.value = info["obsClosed"]?.jsonPrimitive?.content == "true"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
@@ -528,6 +533,11 @@ object Director {
         AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
+        if (obsClosedState.value) {
+            // nothing to hear or record until OBS is open; the clip list and videos still work
+            AppLog.i("link", "OBS is closed on ${pcState.value?.name ?: "the PC"}; the OBS Director PC app is answering.")
+            return
+        }
         startAudio()
         scope.launch {
             loadDeskHistory()

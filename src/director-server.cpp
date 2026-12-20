@@ -1971,6 +1971,9 @@ void DirectorServer::writeUsers()
 					  {"waiting", waiting},
 					  {"denied", den},
 					  {"pc", pcName()},
+					  /* the PC app answers phones under the same id while OBS is closed */
+					  {"pcId", pcId},
+					  {"address", advertisedAddress()},
 					  {"web", webAddress()},
 					  {"at", QDateTime::currentMSecsSinceEpoch()}});
 }

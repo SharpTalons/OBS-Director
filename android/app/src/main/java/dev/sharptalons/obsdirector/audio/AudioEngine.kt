@@ -113,7 +113,13 @@ class AudioEngine(private val onPcm: (pcm: ShortArray, fileTimeUs: Long, recordi
 
     private fun bufferedMs(): Long {
         val t = track ?: return 0
-        val head = t.playbackHeadPosition.toLong() and 0xffffffffL
+        /* the screen asks from the main thread while the audio thread may be releasing the track
+         * (listening turned off, or the output changed): a released track throws, so count nothing */
+        val head = try {
+            t.playbackHeadPosition.toLong() and 0xffffffffL
+        } catch (_: IllegalStateException) {
+            return 0
+        }
         val buffered = max(0L, framesWritten - head)
         return buffered * 1000 / RATE
     }

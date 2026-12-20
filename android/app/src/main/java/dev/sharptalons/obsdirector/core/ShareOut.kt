@@ -20,7 +20,14 @@ object ShareOut {
     const val EXTRA_NAME = "dev.sharptalons.obsdirector.NAME"
 
     fun open(context: Context, file: File, mime: String, title: String, subject: String? = null) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+        /* a file outside the folders in share_paths.xml can't be shared: say so, never crash */
+        val uri = try {
+            FileProvider.getUriForFile(context, "${context.packageName}.share", file)
+        } catch (e: IllegalArgumentException) {
+            AppLog.e("share", "Couldn't share ${file.name}: ${e.message}")
+            Director.toast("Couldn't share this file. Settings › Troubleshooting has the log.")
+            return
+        }
         val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject)

@@ -802,7 +802,7 @@ void UsersPage::openList(const QJsonObject &list, const QString &name)
 		num->setFixedSize(34, 34);
 		num->setAlignment(Qt::AlignCenter);
 		num->setStyleSheet(
-			"background:#3c4758;color:#d8e3f8;border-radius:10px;font-weight:700;font-size:13px;");
+			"background:#4f378b;color:#eaddff;border-radius:10px;font-weight:700;font-size:13px;");
 		h->addWidget(num);
 		const qint64 from = cl.value("from").toInteger(), to = cl.value("to").toInteger();
 		qint64 len = to - from;

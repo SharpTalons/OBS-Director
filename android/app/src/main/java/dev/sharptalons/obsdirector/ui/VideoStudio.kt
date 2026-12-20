@@ -395,12 +395,12 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Un
                             "Words" -> {
                                 val at = t.coerceAtMost(total - 1000).coerceAtLeast(0)
                                 Tool("Title", Icons.Outlined.TextFields) { editing = WordBlock(ClipStore.newId(), "title", "", fromMs = 0, toMs = minOf(total, 5000)) }
-                                Tool("Lower third", Icons.AutoMirrored.Outlined.List, on = true) { editing = WordBlock(ClipStore.newId(), "lower", "", fromMs = at, toMs = minOf(total, at + 8000)) }
+                                Tool("Lower third", Icons.AutoMirrored.Outlined.List, on = true, tone = Level.words) { editing = WordBlock(ClipStore.newId(), "lower", "", fromMs = at, toMs = minOf(total, at + 8000)) }
                                 Tool("Text", Icons.Outlined.Edit) { editing = WordBlock(ClipStore.newId(), "text", "", look = "plain", fromMs = at, toMs = minOf(total, at + 5000)) }
                             }
-                            "Sound" -> Tool("Edit audio", Icons.Outlined.GraphicEq, on = true) { close(); ClipEditing.open(r, c) }
+                            "Sound" -> Tool("Edit audio", Icons.Outlined.GraphicEq, on = true, tone = Level.clip) { close(); ClipEditing.open(r, c) }
                             else -> {
-                                Tool("Photo", Icons.Outlined.Image, on = true) { adding = "phone" }
+                                Tool("Photo", Icons.Outlined.Image, on = true, tone = Level.video) { adding = "phone" }
                                 Tool("From the recording", Icons.Outlined.PhotoCamera) { adding = "recording" }
                                 Tool("Start again", Icons.Outlined.RestartAlt) { whatsIn = true }
                             }
@@ -411,10 +411,11 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Un
                         listOf(Triple("Picture", Icons.Outlined.Movie, "Picture"), Triple("Sound", Icons.Outlined.MusicNote, "Sound"), Triple("Words", Icons.Outlined.TextFields, "Words"))
                             .forEach { (g, icon, label) ->
                                 val on = g == group
+                                val lv = when (g) { "Picture" -> Level.video; "Sound" -> Level.clip; else -> Level.words }
                                 Column(Modifier.weight(1f).clickable(role = Role.Tab) { group = g; if (g != "Picture") picked = null }.semantics { selected = on }
                                     .padding(bottom = 10.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(Modifier.size(56.dp, 32.dp).clip(RoundedCornerShape(16.dp)).background(if (on) T.secondaryContainer else Color.Transparent),
-                                        contentAlignment = Alignment.Center) { Icon(icon, null, tint = if (on) T.onSecondaryContainer else T.text2, modifier = Modifier.size(24.dp)) }
+                                    Box(Modifier.size(56.dp, 32.dp).clip(RoundedCornerShape(16.dp)).background(if (on) lv.bg else Color.Transparent),
+                                        contentAlignment = Alignment.Center) { Icon(icon, null, tint = if (on) lv.ink else T.text2, modifier = Modifier.size(24.dp)) }
                                     Text(label, style = Type.label.copy(fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, color = if (on) T.text else T.text2))
                                 }
                             }
@@ -525,11 +526,11 @@ private fun StudioIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, la
 
 /** A tool in the bar above the groups (mock-ups P1, P4, C1): an icon and a word, or an icon alone; [on] for the one most used. */
 @Composable
-private fun Tool(text: String?, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String = text ?: "", on: Boolean = false, ink: Color = T.text, onClick: () -> Unit) {
-    Row(Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(if (on) T.primaryContainer else T.surfaceHigh).clickable(role = Role.Button, onClick = onClick)
+private fun Tool(text: String?, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String = text ?: "", on: Boolean = false, ink: Color = T.text, tone: Tint? = null, onClick: () -> Unit) {
+    Row(Modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(if (on) (tone?.bg ?: T.primaryContainer) else T.surfaceHigh).clickable(role = Role.Button, onClick = onClick)
         .semantics { contentDescription = label }.padding(horizontal = if (text == null) 11.dp else 14.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        val c = if (on) T.onPrimaryContainer else ink
+        val c = if (on) (tone?.ink ?: T.onPrimaryContainer) else ink
         Icon(icon, null, tint = c, modifier = Modifier.size(18.dp))
         if (text != null) Text(text, style = Type.body.copy(fontWeight = FontWeight.Medium, color = c), maxLines = 1)
     }
@@ -622,7 +623,7 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
                 parts.forEachIndexed { i, p ->
                     val filled = i > 0 && p.fileMs >= 0 && parts.first().path != p.path
                     val bg = when { p.still -> Brush.linearGradient(listOf(T.raised, T.raised)); filled -> Brush.linearGradient(listOf(Color(0xFF2F6B4D), Color(0xFF173628)))
-                        else -> Brush.linearGradient(listOf(Color(0xFF55627C), Color(0xFF1C2433))) }
+                        else -> Brush.linearGradient(listOf(Color(0xFF1F5A54), Color(0xFF0C1F1D))) }
                     Box(Modifier.offset(x = x(at)).width(x(p.lengthMs)).fillMaxHeight().padding(horizontal = 1.dp).clip(RoundedCornerShape(8.dp)).background(bg)) {
                         val chip = when { p.still -> "Still"; filled -> "From the PC"; i == 0 -> "Extracted · " + clipLength(parts.filter { it.path == p.path && !it.still }.sumOf { it.lengthMs }); else -> null }
                         if (chip != null && x(p.lengthMs) > 60.dp) Text(chip, style = Type.tiny.copy(color = Color.White, fontWeight = FontWeight.SemiBold), maxLines = 1,
@@ -638,7 +639,7 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
                 photos.sortedBy { it.fromMs }.forEachIndexed { n, b ->
                     val on = b.id == picked
                     Box(Modifier.offset(x = x(b.fromMs)).width(maxOf(28.dp, x(b.toMs - b.fromMs))).fillMaxHeight()
-                        .then(if (on) Modifier.border(2.dp, T.primary, RoundedCornerShape(9.dp)).padding(2.dp) else Modifier)
+                        .then(if (on) Modifier.border(2.dp, Level.videoLine, RoundedCornerShape(9.dp)).padding(2.dp) else Modifier)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(role = Role.Button, onClickLabel = if (on) "Change how it shows" else "Pick") { onPhoto(b) }
                         // drag the middle to move it
@@ -672,7 +673,7 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
             }
             Lane("Words", 30.dp, onSeek, w, total) {
                 words.forEach { b ->
-                    val tint = when (b.kind) { "lower" -> Tints.blue; "title" -> Tints.purple; else -> Tints.neutral }
+                    val tint = Level.words
                     Box(Modifier.offset(x = x(b.fromMs)).width(maxOf(24.dp, x(b.toMs - b.fromMs))).fillMaxHeight()
                         .clip(RoundedCornerShape(8.dp)).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Edit") { onWord(b) }
                         .semantics { contentDescription = "${b.label}: ${b.text}, ${clipLength(b.fromMs)} to ${clipLength(b.toMs)}" }) {
@@ -688,7 +689,7 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }
             }
             Lane("Sound", 40.dp, onSeek, w, total) {
-                val bar = T.primary
+                val bar = Level.clipSoft.ink
                 Canvas(Modifier.fillMaxSize()) {
                     val pitch = 5.dp.toPx(); val bw = 2.dp.toPx()
                     val n = (size.width / pitch).toInt()

@@ -166,11 +166,24 @@ QLabel *numberBox(int n, QWidget *parent)
 	auto *l = new QLabel(n > 0 ? QString::number(n) : QStringLiteral("·"), parent);
 	l->setFixedSize(34, 34);
 	l->setAlignment(Qt::AlignCenter);
-	l->setStyleSheet("background:#3c4758;color:#d8e3f8;border-radius:10px;font-weight:700;font-size:13px;");
+	l->setStyleSheet(
+		"background:#4f378b;color:#eaddff;border-radius:10px;font-weight:700;font-size:13px;"); /* a clip: lavender */
 	return l;
 }
 
-/* the video picture's stand-in: a dark blue tile with the film icon */
+/* a session: a blue tile with the film icon (red while OBS records), as in the app */
+QLabel *sessionTile(bool recording, QWidget *parent)
+{
+	auto *l = new QLabel(parent);
+	l->setFixedSize(36, 36);
+	l->setAlignment(Qt::AlignCenter);
+	l->setPixmap(Kit::glyph("movie", recording ? QColor("#ffb4ab") : QColor("#a6c8ff"), 20));
+	l->setStyleSheet(recording ? "background:#4a1a1c;border-radius:10px;"
+				   : "background:#00315f;border-radius:10px;");
+	return l;
+}
+
+/* the video picture's stand-in: a dark teal tile with the film icon (a video is teal, as in the app) */
 QLabel *thumb(int w, int h, int glyph, QWidget *parent)
 {
 	const qreal dpr = 2.0;
@@ -181,13 +194,13 @@ QLabel *thumb(int w, int h, int glyph, QWidget *parent)
 		QPainter p(&pm);
 		p.setRenderHint(QPainter::Antialiasing);
 		QLinearGradient g(0, 0, w, h);
-		g.setColorAt(0, QColor(0x3a, 0x4a, 0x66));
-		g.setColorAt(1, QColor(0x1c, 0x23, 0x30));
+		g.setColorAt(0, QColor(0x1f, 0x5a, 0x54));
+		g.setColorAt(1, QColor(0x0c, 0x1f, 0x1d));
 		QPainterPath r;
 		r.addRoundedRect(QRectF(0, 0, w, h), 10, 10);
 		p.fillPath(r, g);
 		p.drawPixmap(QPointF((w - glyph) / 2.0, (h - glyph) / 2.0),
-			     Kit::glyph("movie", Kit::text2, glyph, dpr));
+			     Kit::glyph("movie", QColor("#9cf2e8"), glyph, dpr));
 	}
 	auto *l = new QLabel(parent);
 	l->setPixmap(pm);
@@ -688,6 +701,8 @@ void MainWindow::refreshServices()
 			refreshServices();
 		});
 		hh->addWidget(fold);
+		hh->addWidget(sessionTile(recordingNow, head));
+		hh->addSpacing(4);
 		hh->addWidget(Kit::label(serviceName(file), "b15", head));
 		QString sub;
 		if (isOpen) {

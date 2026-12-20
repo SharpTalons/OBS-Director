@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-20
+
+### Fixed
+- **Phone app: sharing a video the PC made no longer closes the app.** Share and Save to phone on a video in Recordings or on a session's page crashed the app, because Android wasn't allowed to read the app's videos folder. Videos made in Clip Studio had the same problem. Both now share, and any file the app can't share shows a message instead of closing the app.
+- **Phone app: turning listening off no longer can close the app** at the moment the speaker stops.
+
 ## [0.27.0] - 2026-12-20
 
 ### Changed

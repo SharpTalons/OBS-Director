@@ -16,6 +16,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QFontDatabase>
 #include <QHash>
 #include <QLayout>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
@@ -511,6 +513,11 @@ QString sheet(const char *withNames)
 	return out;
 }
 
+QString appSheet()
+{
+	return sheet(kSheet);
+}
+
 void install(QApplication &app)
 {
 	for (const char *w : {"regular", "medium", "semibold", "bold"})
@@ -576,6 +583,41 @@ QLabel *glyphLabel(const QString &name, const QColor &color, int size, QWidget *
 	l->setPixmap(glyph(name, color, size, parent ? parent->devicePixelRatioF() * 2 : 2.0));
 	l->setFixedSize(size, size);
 	return l;
+}
+
+QPixmap roundGlyph(const QString &name, const QColor &bg, const QColor &fg, int size, qreal dpr)
+{
+	QPixmap pm(QSize(size, size) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	QPainter p(&pm);
+	p.setRenderHint(QPainter::Antialiasing);
+	p.setPen(Qt::NoPen);
+	p.setBrush(bg);
+	p.drawEllipse(QRectF(0, 0, size, size));
+	const int g = size * 5 / 9;
+	p.drawPixmap(QPointF((size - g) / 2.0, (size - g) / 2.0), glyph(name, fg, g, dpr));
+	return pm;
+}
+
+void dressBox(QMessageBox *box, const QString &glyphName, const QColor &bg, const QColor &fg, QPushButton *main)
+{
+	/* the roles first: the style sheet reads them when it is put on */
+	for (QAbstractButton *b : box->buttons()) {
+		if (b->property("k").isNull())
+			b->setProperty("k", b == main ? "p" : "o");
+		b->setCursor(Qt::PointingHandCursor);
+	}
+	box->setIconPixmap(roundGlyph(glyphName, bg, fg, 48));
+	box->setStyleSheet(appSheet() + sheet(R"(
+QMessageBox { background: {surface}; }
+QMessageBox QLabel { color: {text2}; font-size: 13px; }
+QMessageBox QLabel#qt_msgbox_label { color: {text}; font-size: 17px; font-weight: 700; min-width: 380px; }
+QMessageBox QLabel#qt_msgbox_informativelabel { min-width: 380px; }
+QMessageBox QPushButton { padding: 0 16px; }
+QMessageBox QTextEdit { background: {field}; color: {text}; border: 1px solid {line}; border-radius: 8px; }
+)"));
+	darkTitleBar(box);
 }
 
 QLabel *label(const QString &t, const char *role, QWidget *parent)

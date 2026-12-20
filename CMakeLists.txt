@@ -27,7 +27,7 @@ set_target_properties(
   PROPERTIES AUTOMOC ON AUTOUIC ON AUTORCC ON
 )
 
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winhttp)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ws2_32 winhttp dwmapi)
 
 # Save as AAC uses FFmpeg from obs-deps, delay-loaded on first use. OBS ships its own FFmpeg, but
 # its version changes with OBS, so the plugin brings the copy it was built with, in
@@ -87,8 +87,13 @@ target_sources(
     src/qr-image.hpp
     src/third-party/qrcodegen/qrcodegen.cpp
     src/third-party/qrcodegen/qrcodegen.hpp
+    clip-cutter/ui-kit.cpp
+    clip-cutter/ui-kit.hpp
     src/web/web.qrc
 )
+
+# the plugin's own windows share the PC app's look
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE clip-cutter)
 
 set_target_properties_plugin(${CMAKE_PROJECT_NAME} PROPERTIES OUTPUT_NAME ${_name})
 

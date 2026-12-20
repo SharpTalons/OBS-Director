@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-20
+
+### Changed
+- **The OBS plugin's windows now look like the PC app.**
+  - **Tools › OBS Director** is laid out in three cards: connecting a phone or browser (with Copy and QR code), the phones and browsers allowed to connect (round icons, a star for the controller, red Remove buttons), and recordings and updates (with a switch for the daily check).
+  - **The desk chat dock** uses OBS Director's blue instead of green: your messages in blue, others' in grey with a round initial in their colour, a green dot while someone listens, and a round message box and send button.
+  - **"Allow this phone to connect?"** has a round phone or computer picture and a blue Allow button. Enter still means Deny, so a stray key lets nobody in.
+  - **"An update is out"** has a green download picture and a blue Download button; "Skip this version" is quieter so it isn't pressed by accident.
+
 ## [0.26.1] - 2026-12-20
 
 ### Added

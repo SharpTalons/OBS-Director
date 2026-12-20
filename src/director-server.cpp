@@ -17,6 +17,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "video-preview.hpp"
 #include "aac-export.hpp"
 #include "booth-lists.hpp"
+#include "ui-kit.hpp"
 
 #include <obs-module.h>
 #include <obs.h>
@@ -579,7 +580,6 @@ void DirectorServer::askApproval(Client &c)
 	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
 	auto *box = new QMessageBox(main);
 	box->setWindowTitle(QStringLiteral("OBS Director"));
-	box->setIcon(QMessageBox::Question);
 	box->setTextFormat(Qt::PlainText); /* the name comes from the phone */
 	box->setText(tr("Allow \"%1\" to connect?").arg(c.device));
 	box->setInformativeText(
@@ -590,6 +590,9 @@ void DirectorServer::askApproval(Client &c)
 		   "OBS Director."));
 	QPushButton *allow = box->addButton(tr("Allow"), QMessageBox::AcceptRole);
 	QPushButton *no = box->addButton(tr("Deny"), QMessageBox::RejectRole);
+	/* blue Allow, the main choice; Enter still means Deny, so a stray key lets nobody in */
+	Kit::dressBox(box, c.ws ? QStringLiteral("pc") : QStringLiteral("phone"), Kit::lvSession, Kit::lvSessionInk,
+		      allow);
 	box->setDefaultButton(no);
 	box->setEscapeButton(no);
 	box->setAttribute(Qt::WA_DeleteOnClose);

@@ -29,6 +29,9 @@ class QApplication;
 class QBoxLayout;
 class QLayout;
 
+class QMessageBox;
+class QPushButton;
+
 namespace Kit {
 /* colours: the dark set by default; applyTheme switches every one of them to the light set and back.
  * Pages read them when they build, so a page is rebuilt after a switch. */
@@ -64,6 +67,9 @@ void applySavedTheme();
 inline std::function<void()> themeFollowed;
 /* a style sheet with {name} for any colour above, filled in with the colours shown now */
 QString sheet(const char *withNames);
+/* the whole app's style sheet in the colours shown now: the OBS plugin puts it on its own
+ * windows only, so they look like the PC app without changing OBS */
+QString appSheet();
 /* the text colour, see-through: hover and faint lines on either background */
 QColor wash(int alpha);
 
@@ -77,6 +83,11 @@ void darkTitleBar(QWidget *window);
 QPixmap glyph(const QString &name, const QColor &color, int size = 24, qreal dpr = 2.0);
 QIcon icon(const QString &name, const QColor &color, int size = 24);
 QLabel *glyphLabel(const QString &name, const QColor &color, int size, QWidget *parent);
+/* a glyph on a round coloured disc: a person, a phone, the app's own mark */
+QPixmap roundGlyph(const QString &name, const QColor &bg, const QColor &fg, int size = 36, qreal dpr = 2.0);
+/* a question box in the app's look: its colours, a round picture in place of Qt's icon, and
+ * `main` as the blue button (the others outlined) */
+void dressBox(QMessageBox *box, const QString &glyphName, const QColor &bg, const QColor &fg, QPushButton *main);
 
 /* label roles: h1 (page title), b (bold 14), b15, b18, sub (12, second colour), sub13, muted,
  * over (the small blue heading over a card, "MAKING NOW"), mono */

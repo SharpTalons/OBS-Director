@@ -141,7 +141,10 @@ target_compile_definitions(clip-cutter PRIVATE OBSD_VERSION="${PLUGIN_VERSION}")
 if(WIN32)
   # the editor plays the clip's sound through Windows' wave player; the status strip reads the
   # processes and the graphics card's counters
-  target_link_libraries(clip-cutter PRIVATE winmm pdh psapi dwmapi winhttp shell32)
+  target_link_libraries(
+    clip-cutter
+    PRIVATE winmm pdh psapi dwmapi winhttp shell32
+  )
   # the .exe's icon (Start menu, taskbar)
   target_sources(clip-cutter PRIVATE clip-cutter/obs-director.rc)
 endif()

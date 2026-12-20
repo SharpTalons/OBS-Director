@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Clip audio cut for sharing (Clips, Share audio). -->
+<!-- What the app may share: clip audio cut for sharing, the log, the videos the PC made for this
+     phone (Recordings, a session's page) and the videos made in Clip Studio. -->
 <paths>
     <files-path name="exports" path="exports/" />
     <files-path name="aac" path="aac/" />
+    <files-path name="videos" path="videos/" />
+    <cache-path name="studio" path="studio/" />
 </paths>

@@ -114,28 +114,30 @@ public:
 
 namespace {
 
-const QColor kGround("#111318"), kSunken("#191c20"), kSurface("#1d2024"), kControl("#33353a"), kLine("#44474e"),
-	kText("#e2e2e9"), kMuted("#a3a5ae"), kBlue("#a6c8ff"), kKeptBar("#d5e3ff"), kWave("#5c5f66"),
-	kPanel(60, 71, 88, 140), kRec("#ffb4ab"), kRecTint("#4a1a1c");
+/* the app's colours, dark or light (Kit::applyTheme sets them) */
+const QColor &kGround = Kit::edGround, &kSunken = Kit::field, &kSurface = Kit::surface, &kControl = Kit::control,
+	     &kLine = Kit::line, &kText = Kit::text, &kMuted = Kit::muted, &kBlue = Kit::blue, &kKeptBar = Kit::kept,
+	     &kWave = Kit::wave, &kPanel = Kit::edBand, &kRec = Kit::rec, &kRecTint = Kit::redBg;
 
+/* {name} is one of the colours above, filled in by editorStyle() */
 const char *kStyle = R"(
-QDialog#clipEditor { background: #16181c; }
-QFrame#rightPanel { background: #1a1c20; border-left: 1px solid #2b2e33; }
-QLabel[muted="true"] { color: #a3a5ae; }
+QDialog#clipEditor { background: {edDialog}; }
+QFrame#rightPanel { background: {edPanel}; border-left: 1px solid {divider}; }
+QLabel[muted="true"] { color: {muted}; }
 QLineEdit#time { font-size: 15px; font-weight: 700; border: none; background: transparent; padding: 4px 0;
-	color: #e2e2e9; }
-QLineEdit#time:focus { border-bottom: 2px solid #a6c8ff; }
+	color: {text}; }
+QLineEdit#time:focus { border-bottom: 2px solid {blue}; }
 QLineEdit#title { font-size: 13px; font-weight: 700; border: none; background: transparent; padding: 2px 2px; }
-QLineEdit#title:focus { border-bottom: 2px solid #a6c8ff; }
+QLineEdit#title:focus { border-bottom: 2px solid {blue}; }
 QPushButton[chip="true"] { border-radius: 16px; padding: 0 12px; }
-QPushButton[warn="true"] { background: #4a1a1c; color: #ffdad6; }
+QPushButton[warn="true"] { background: {redBg}; color: {onRedBg}; }
 QPushButton[round="true"] { border-radius: 18px; min-width: 36px; max-width: 36px; min-height: 36px;
 	max-height: 36px; padding: 0; }
 QPushButton[k="p"][splitL="true"] { min-height: 44px; max-height: 44px; font-size: 15px;
 	border-radius: 22px; border-top-right-radius: 6px; border-bottom-right-radius: 6px; }
 QPushButton[k="p"][splitR="true"] { min-height: 44px; max-height: 44px; min-width: 44px; max-width: 44px;
 	padding: 0; border-radius: 22px; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
-QPushButton[k="link"] { background: transparent; color: #a6c8ff; padding: 0 4px; min-height: 22px;
+QPushButton[k="link"] { background: transparent; color: {blue}; padding: 0 4px; min-height: 22px;
 	max-height: 22px; font-size: 13px; font-weight: 700; }
 QPushButton[k="link"]:hover { text-decoration: underline; }
 )";
@@ -306,12 +308,12 @@ void TimelineView::paintEvent(QPaintEvent *)
 			const qint64 m = (a + b) / 2;
 			QColor c = kWave;
 			if (m >= edit.from && m <= edit.to)
-				c = edit.skipAt(m) >= 0 ? QColor("#7a5254") : kKeptBar;
+				c = edit.skipAt(m) >= 0 ? Kit::skipBar : kKeptBar;
 			p.setBrush(c);
 			p.drawRoundedRect(QRectF(x, mid - h, 2, h * 2), 1, 1);
 		}
 	}
-	p.setPen(QPen(QColor(255, 255, 255, 18), 1));
+	p.setPen(QPen(Kit::wash(18), 1));
 	p.drawLine(QPointF(r.left(), mid), QPointF(r.right(), mid));
 
 	/* where a cut-out begins, while one is being made */
@@ -331,7 +333,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 		p.setPen(Qt::NoPen);
 		p.setBrush(kBlue);
 		p.drawRoundedRect(QRectF(x - 5, mid - 16, 10, 32), 5, 5);
-		p.setBrush(QColor("#00315f"));
+		p.setBrush(Kit::onBlue);
 		for (int i = -1; i <= 1; i++)
 			p.drawRect(QRectF(x - 2, mid + i * 5 - 0.5, 4, 1));
 	}
@@ -340,14 +342,14 @@ void TimelineView::paintEvent(QPaintEvent *)
 	/* the playhead */
 	const double px = xOf(playhead);
 	if (px >= r.left() - 1 && px <= r.right() + 1) {
-		p.setPen(QPen(Qt::white, 2));
+		p.setPen(QPen(kText, 2));
 		p.drawLine(QPointF(px, r.top()), QPointF(px, r.bottom()));
 		QPainterPath tri;
 		tri.moveTo(px - 6, r.top());
 		tri.lineTo(px + 6, r.top());
 		tri.lineTo(px, r.top() + 8);
 		tri.closeSubpath();
-		p.fillPath(tri, Qt::white);
+		p.fillPath(tri, kText);
 	}
 
 	/* time marks under it */
@@ -450,7 +452,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &rec, 
 	  clip(c)
 {
 	setObjectName("clipEditor");
-	setStyleSheet(kStyle);
+	setStyleSheet(Kit::sheet(kStyle));
 	setAttribute(Qt::WA_DeleteOnClose);
 	resize(1100, 860);
 	original = ClipEdit::fromJson(clip);
@@ -516,7 +518,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &rec, 
 	fwd->setIcon(Kit::icon("play", Kit::onSec, 20));
 	fwd->setToolTip(tr("One frame on (→). Shift+→ for a second."));
 	timeLabel = Kit::label(QString(), "", this);
-	timeLabel->setStyleSheet("font-size: 13px; color: #c4c6d0;");
+	timeLabel->setStyleSheet(QString("font-size: 13px; color: %1;").arg(Kit::text2.name()));
 	keptLabel = muted(QString(), this);
 	keptLabel->hide();
 	auto *zoomOut = Kit::button(QString(), "", this);
@@ -600,7 +602,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &rec, 
 	silenceLabel = Kit::label(QString(), "", sf);
 	silenceLabel->setWordWrap(true);
 	silenceLabel->setTextFormat(Qt::RichText);
-	silenceLabel->setStyleSheet("font-size: 13px; color: #c4c6d0;");
+	silenceLabel->setStyleSheet(QString("font-size: 13px; color: %1;").arg(Kit::text2.name()));
 	auto *links = new QHBoxLayout;
 	links->setSpacing(4);
 	auto *goThere = Kit::button(tr("Show me"), "link", sf);
@@ -1017,7 +1019,7 @@ void ClipEditor::refresh()
 		silenceLabel->setText(
 			(silenceList.size() == 1 ? tr("1 silence over 1.5 s inside")
 						 : tr("%1 silences over 1.5 s inside").arg(silenceList.size())) +
-			"<br><span style='color:#a3a5ae'>" +
+			"<br><span style='color:" + Kit::muted.name() + "'>" +
 			tr("Now: %1 s at %2").arg(len, hmsMs(s.first).left(8)).toHtmlEscaped() + "</span>");
 		silenceRow->show();
 	}

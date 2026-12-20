@@ -65,8 +65,9 @@ Notice *Notice::show(const QString &key, const QString &glyph, const QString &ti
 	x->setFlat(true);
 	x->setCursor(Qt::PointingHandCursor);
 	x->setToolTip(QObject::tr("Close"));
-	x->setStyleSheet("QPushButton{border:none;background:transparent}QPushButton:hover{background:#33353a;"
-			 "border-radius:10px}");
+	x->setStyleSheet(QString("QPushButton{border:none;background:transparent}QPushButton:hover{background:%1;"
+				 "border-radius:10px}")
+				 .arg(Kit::control.name()));
 	connect(x, &QPushButton::clicked, n, &QWidget::close);
 	head->addWidget(icon);
 	head->addWidget(app, 1);
@@ -77,21 +78,21 @@ Notice *Notice::show(const QString &key, const QString &glyph, const QString &ti
 	auto *mid = new QHBoxLayout;
 	mid->setSpacing(12);
 	const bool person = glyph == "person";
-	mid->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph,
-				   person ? QColor(0x3a, 0x2f, 0x55) : Kit::bt, person ? Kit::text : Kit::onBt, 40, n),
+	mid->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph, person ? Kit::personBg : Kit::bt,
+				   person ? Kit::text : Kit::onBt, 40, n),
 		       0, Qt::AlignTop);
 	auto *words = new QVBoxLayout;
 	words->setSpacing(0);
 	auto *t = new QLabel(title, n);
 	t->setTextFormat(Qt::PlainText);
 	t->setWordWrap(true);
-	t->setStyleSheet("color:#e2e2e9;font-size:16px;font-weight:700");
+	t->setStyleSheet(QString("color:%1;font-size:16px;font-weight:700").arg(Kit::text.name()));
 	words->addWidget(t);
 	if (!text.isEmpty()) {
 		auto *b = new QLabel(text, n);
 		b->setTextFormat(Qt::PlainText);
 		b->setWordWrap(true);
-		b->setStyleSheet("color:#c4c6d0;font-size:13px");
+		b->setStyleSheet(QString("color:%1;font-size:13px").arg(Kit::text2.name()));
 		words->addWidget(b);
 	}
 	mid->addLayout(words, 1);
@@ -105,11 +106,11 @@ Notice *Notice::show(const QString &key, const QString &glyph, const QString &ti
 			auto *b = new QPushButton(bt.text, n);
 			b->setCursor(Qt::PointingHandCursor);
 			b->setFixedHeight(32);
-			b->setStyleSheet(
-				bt.main ? "QPushButton{background:#a6c8ff;color:#00315f;border:none;border-radius:"
-					  "8px;font-size:13px;font-weight:600}QPushButton:hover{background:#bcd6ff}"
-					: "QPushButton{background:#3c4758;color:#d8e3f8;border:none;border-radius:"
-					  "8px;font-size:13px;font-weight:600}QPushButton:hover{background:#475366}");
+			b->setStyleSheet(QString("QPushButton{background:%1;color:%2;border:none;border-radius:8px;"
+						 "font-size:13px;font-weight:600}QPushButton:hover{background:%3}")
+						 .arg((bt.main ? Kit::blue : Kit::sec).name(),
+						      (bt.main ? Kit::onBlue : Kit::onSec).name(),
+						      (bt.main ? Kit::blueHover : Kit::secHover).name()));
 			auto act = bt.act;
 			connect(b, &QPushButton::clicked, n, [n, act] {
 				if (act)
@@ -166,8 +167,8 @@ void Notice::paintEvent(QPaintEvent *)
 	p.setRenderHint(QPainter::Antialiasing);
 	QPainterPath r;
 	r.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 16, 16);
-	p.fillPath(r, QColor(0x24, 0x27, 0x2d));
-	p.setPen(QColor(0x34, 0x37, 0x3d));
+	p.fillPath(r, Kit::toast);
+	p.setPen(Kit::toastEdge);
 	p.drawPath(r);
 }
 

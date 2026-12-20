@@ -166,8 +166,8 @@ QLabel *numberBox(int n, QWidget *parent)
 	auto *l = new QLabel(n > 0 ? QString::number(n) : QStringLiteral("·"), parent);
 	l->setFixedSize(34, 34);
 	l->setAlignment(Qt::AlignCenter);
-	l->setStyleSheet(
-		"background:#4f378b;color:#eaddff;border-radius:10px;font-weight:700;font-size:13px;"); /* a clip: lavender */
+	l->setStyleSheet(QString("background:%1;color:%2;border-radius:10px;font-weight:700;font-size:13px;")
+				 .arg(Kit::lvClip.name(), Kit::lvClipInk.name())); /* a clip: lavender */
 	return l;
 }
 
@@ -177,9 +177,9 @@ QLabel *sessionTile(bool recording, QWidget *parent)
 	auto *l = new QLabel(parent);
 	l->setFixedSize(36, 36);
 	l->setAlignment(Qt::AlignCenter);
-	l->setPixmap(Kit::glyph("movie", recording ? QColor("#ffb4ab") : QColor("#a6c8ff"), 20));
-	l->setStyleSheet(recording ? "background:#4a1a1c;border-radius:10px;"
-				   : "background:#00315f;border-radius:10px;");
+	l->setPixmap(Kit::glyph("movie", recording ? Kit::rec : Kit::lvSessionInk, 20));
+	l->setStyleSheet(
+		QString("background:%1;border-radius:10px;").arg((recording ? Kit::redBg : Kit::lvSession).name()));
 	return l;
 }
 
@@ -194,13 +194,13 @@ QLabel *thumb(int w, int h, int glyph, QWidget *parent)
 		QPainter p(&pm);
 		p.setRenderHint(QPainter::Antialiasing);
 		QLinearGradient g(0, 0, w, h);
-		g.setColorAt(0, QColor(0x1f, 0x5a, 0x54));
-		g.setColorAt(1, QColor(0x0c, 0x1f, 0x1d));
+		g.setColorAt(0, Kit::lvVideoTop);
+		g.setColorAt(1, Kit::lvVideoEnd);
 		QPainterPath r;
 		r.addRoundedRect(QRectF(0, 0, w, h), 10, 10);
 		p.fillPath(r, g);
 		p.drawPixmap(QPointF((w - glyph) / 2.0, (h - glyph) / 2.0),
-			     Kit::glyph("movie", QColor("#9cf2e8"), glyph, dpr));
+			     Kit::glyph("movie", Kit::lvVideoInk, glyph, dpr));
 	}
 	auto *l = new QLabel(parent);
 	l->setPixmap(pm);
@@ -384,7 +384,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	auto dot = [&](QLabel *&l) {
 		l = new QLabel(sys);
 		l->setFixedSize(8, 8);
-		l->setStyleSheet("background:#8fe3b4;border-radius:4px;");
+		l->setStyleSheet(QString("background:%1;border-radius:4px;").arg(Kit::ok.name()));
 		bh->addWidget(l);
 	};
 	dot(obsDot);
@@ -1248,6 +1248,21 @@ void MainWindow::refreshMade()
 
 /* ---------------- settings ---------------- */
 
+/* after a switch between light and dark: the style sheet already changed; the pages build their
+ * rows again so the icons and tiles drawn in colour change too */
+void MainWindow::retheme()
+{
+	Kit::darkTitleBar(this);
+	refreshServices();
+	refreshWaiting(true);
+	refreshMade();
+	refreshTop();
+	refreshSide();
+	users->refresh(true);
+	for (QWidget *w : findChildren<QWidget *>())
+		w->update();
+}
+
 QWidget *MainWindow::buildSettings()
 {
 	QVBoxLayout *body = nullptr;
@@ -1293,6 +1308,40 @@ QWidget *MainWindow::buildSettings()
 		if (!rows.isEmpty())
 			rows.last()->setProperty("last", true);
 	};
+
+	QFrame *look = section(tr("Appearance"));
+	QLabel *lookSub = nullptr;
+	auto *lookButton = Kit::button(tr("Change"), "o", nullptr);
+	row(look, tr("Light or dark"), lookSub, lookButton);
+	auto showLook = [lookSub] {
+		const Kit::Theme t = Kit::savedTheme();
+		lookSub->setText(t == Kit::Theme::Light  ? tr("Light")
+				 : t == Kit::Theme::Dark ? tr("Dark")
+							 : (Kit::isLight() ? tr("Same as Windows · light now")
+									   : tr("Same as Windows · dark now")));
+	};
+	showLook();
+	connect(lookButton, &QPushButton::clicked, this, [this, lookButton, showLook] {
+		QMenu m(this);
+		const Kit::Theme now = Kit::savedTheme();
+		auto add = [&](const QString &text, Kit::Theme t) {
+			auto *a = m.addAction(text);
+			a->setCheckable(true);
+			a->setChecked(now == t);
+			a->setData(int(t));
+		};
+		add(tr("Same as Windows"), Kit::Theme::System);
+		add(tr("Light"), Kit::Theme::Light);
+		add(tr("Dark"), Kit::Theme::Dark);
+		QAction *a = m.exec(lookButton->mapToGlobal(QPoint(0, lookButton->height())));
+		if (!a)
+			return;
+		Kit::saveTheme(Kit::Theme(a->data().toInt()));
+		Kit::applySavedTheme();
+		showLook();
+		retheme();
+	});
+	lastRow(look);
 
 	QFrame *making = section(tr("Making videos"));
 	row(making, tr("Use the graphics card when it can"), gpuSub, toggle(gpu));
@@ -1494,8 +1543,8 @@ void MainWindow::updateUse()
 			g += " " + tr("(making a video)");
 		return tr("processor %1").arg(pct(p.cpu)) + " · " + g + " · " + tr("memory %1").arg(mem(p.memory));
 	};
-	obsDot->setStyleSheet(u.obs.running ? "background:#8fe3b4;border-radius:4px;"
-					    : "background:#8e9099;border-radius:4px;");
+	obsDot->setStyleSheet(
+		QString("background:%1;border-radius:4px;").arg((u.obs.running ? Kit::ok : Kit::outline).name()));
 	obsName->setProperty("r", u.obs.running ? "g" : "");
 	obsName->style()->unpolish(obsName);
 	obsName->style()->polish(obsName);
@@ -1503,7 +1552,7 @@ void MainWindow::updateUse()
 	appUse->setText(use(u.app, engine->busy()));
 	diskUse->setText(u.diskFree < 0 ? QString() : tr("Disk %1 free").arg(bytes(u.diskFree)));
 	const bool low = u.diskFree >= 0 && u.diskFree < 5LL * 1024 * 1024 * 1024;
-	diskUse->setStyleSheet(low ? "color:#ffb4ab;font-weight:600" : QString());
+	diskUse->setStyleSheet(low ? QString("color:%1;font-weight:600").arg(Kit::rec.name()) : QString());
 }
 
 void MainWindow::updateBadge()

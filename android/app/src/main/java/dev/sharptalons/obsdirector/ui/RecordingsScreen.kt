@@ -1,5 +1,13 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.FileDownload
+import dev.sharptalons.obsdirector.core.PhoneVideos
 import androidx.compose.material.icons.outlined.Sync
 
 import android.content.Context
@@ -843,7 +851,7 @@ private fun ClipSheet(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
 
 /** What the clip sheet holds, apart from the sheet itself. */
 @Composable
-private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
+internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
     var mode by rememberSaveable(c.id) { mutableStateOf("clip") } // clip, note
     val all by ClipStore.recordings.collectAsState()
     val loading by ClipPlayer.loading.collectAsState()
@@ -896,34 +904,117 @@ private fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () ->
         // the booth list and the real video, made on the PC
         ClipBoothRow(r, c)
 
-        // change it, then send it away: a connected button group, like the player's
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                val keys = listOf<Triple<String, ImageVector, () -> Unit>>(
-                    // the editor is a page of its own over this sheet; closing it comes back here
-                    Triple("Edit", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
-                    Triple("Note", Icons.Outlined.Edit) { mode = "note" },
-                    // Clip Studio: photos and the clip's sound, as a video to share
-                    Triple("Video", Icons.Outlined.Movie) { ClipStudioing.open(r, c) },
-                    Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare),
-                )
-                keys.forEachIndexed { i, (label, icon, act) ->
-                    val first = i == 0; val last = i == keys.lastIndex
-                    val shape = RoundedCornerShape(if (first) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (last) 24.dp else 8.dp, if (first) 24.dp else 8.dp)
-                    val working = last && sharing
-                    Column(Modifier.weight(1f).heightIn(min = 76.dp).clip(shape).background(T.secondaryContainer).clickable(enabled = !working, role = Role.Button, onClick = act),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        if (working) CircularProgressIndicator(Modifier.size(22.dp), color = T.onSecondaryContainer, strokeWidth = 2.5.dp)
-                        else Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
-                        Text(label, style = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
-                            modifier = Modifier.padding(top = 6.dp), maxLines = 1)
-                    }
-                }
+        // the clip's six actions, in this order: Note, Edit audio, Audio to video,
+        // Extract original video, Save to phone, Share; two rows of three
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        val saving = "save:" + clipKey(r, c) in busy
+        val pv = rememberClipVideo(r, c)
+        val phone by PhoneVideos.videos.collectAsState()
+        val coming by PhoneVideos.coming.collectAsState()
+        val status by Director.status.collectAsState()
+        val onPhone = pv?.let { phone["${it.file}|${c.id}"] }
+        val arriving = pv?.let { coming["${it.file}|${c.id}"] }
+        var extracting by remember { mutableStateOf(false) }
+        var sending by remember { mutableStateOf(false) }
+        var downloading by remember { mutableStateOf(false) }
+        val job = pv?.job
+        val extract: SheetKey = when {
+            pv == null -> SheetKey("Extract original video", Icons.Outlined.Laptop, enabled = false)
+            job?.state == "failed" || job?.state == "missing" -> SheetKey("Try again", Icons.Outlined.ErrorOutline, Tints.rec) { extracting = true }
+            job == null || job.state == "cancelled" -> SheetKey(if (pv.controller) "Extract original video" else "Ask for original video", Icons.Outlined.Laptop) { extracting = true }
+            pv.changed -> SheetKey("Extract again", Icons.Outlined.Laptop, Tints.amber) { extracting = true }
+            job.done -> SheetKey("Extracted", Icons.Outlined.Check, Tints.ok) { extracting = true }
+            job.state == "cutting" || job.state == "checking" -> SheetKey("Extracting ${(job.progress * 100).toInt()}%", Icons.Outlined.Laptop, Tints.blue, progress = job.progress.toFloat())
+            job.whenToMake == "after" -> SheetKey("After the service", Icons.Outlined.Schedule, Tints.amber) { extracting = true }
+            else -> SheetKey("Waiting on the PC", Icons.Outlined.HourglassTop)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            KeyRow(listOf(
+                SheetKey(if (c.note.isBlank()) "Note" else "Edit note", Icons.Outlined.Edit) { mode = "note" },
+                // the editor is a page of its own over this sheet; closing it comes back here
+                SheetKey("Edit audio", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
+                // Clip Studio: photos and the clip's sound, as a video to share
+                SheetKey("Audio to video", Icons.Outlined.Movie) { ClipStudioing.open(r, c) },
+            ), top = true)
+            KeyRow(listOf(
+                extract,
+                SheetKey(if (saving) "Saving…" else "Save to phone", Icons.Outlined.FileDownload, working = saving) {
+                    Busy.launch(scope, "save:" + clipKey(r, c)) { saveClipAudio(context, r, c) }
+                },
+                SheetKey(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, working = sharing, onClick = onShare),
+            ), top = false)
+        }
+        // the original video, once there's one: ready on the PC (with Download to phone), on its way, or on this phone
+        if (pv != null) when {
+            onPhone != null -> StateLine(Icons.Outlined.Smartphone, Tints.ok, "Original video on this phone", onPhone.name.ifBlank { "In OBS Director › Videos" })
+            arriving != null -> StateLine(Icons.Outlined.FileDownload, Tints.blue, "Downloading to this phone", arriving.words, arriving.fraction)
+            job?.done == true -> StateLine(Icons.Outlined.CheckCircle, Tints.ok, "Video ready on the PC", "Download it to this phone when you want it",
+                action = if (pv.controller) "Download to phone" else null) { downloading = true }
+            job?.state == "failed" || job?.state == "missing" -> StateLine(Icons.Outlined.ErrorOutline, Tints.rec, "The video didn't work",
+                if (job.state == "missing") "The PC can't find this recording. Check it's in OBS's recordings folder, then Try again."
+                else job.error.ifBlank { "Something went wrong on the PC. Try again." })
+            job != null && !job.done -> PhoneVideos.wanted.collectAsState().value["${pv.file}|${c.id}"]?.let {
+                StateLine(Icons.Outlined.HourglassTop, Tint(T.surfaceHigh, T.text), "Comes to this phone when it's ready", "You don't need to do anything")
             }
-            Text("Share also offers Save to phone, which puts the clip, as it is now, in OBS Director › Clips.",
-                style = Type.small, modifier = Modifier.padding(horizontal = 4.dp))
         }
         DangerLink("Delete clip", onDelete)
+        if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
+        onGo = { now -> pv.request(now); if (pv.controller) sending = true }, onDismiss = { extracting = false })
+    if (sending && pv != null) SendWhenReadySheet(pv.file, c.id, clipTitle(r, c), pv.fileClip.keptMs) { sending = false }
+    if (downloading && pv != null && job?.done == true)
+        DownloadSheet(pv.file, c.id, job, c.shortName(), clipTitle(r, c), pv.fileClip.keptMs) { downloading = false }
+    }
+}
+
+/** One of the clip sheet's six buttons. */
+private class SheetKey(val label: String, val icon: ImageVector, val tone: Tint? = null, val enabled: Boolean = true, val working: Boolean = false,
+                       val progress: Float? = null, val onClick: (() -> Unit)? = null)
+
+/** Three of the clip sheet's buttons as one connected row: the outer corners round, the rest nearly square. */
+@Composable
+private fun KeyRow(keys: List<SheetKey>, top: Boolean) {
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        keys.forEachIndexed { i, k ->
+            val big = 24.dp; val small = 8.dp
+            val shape = RoundedCornerShape(
+                topStart = if (top && i == 0) big else small, topEnd = if (top && i == keys.lastIndex) big else small,
+                bottomEnd = if (!top && i == keys.lastIndex) big else small, bottomStart = if (!top && i == 0) big else small)
+            val bg = k.tone?.bg ?: T.secondaryContainer
+            val ink = if (!k.enabled) T.muted else k.tone?.ink ?: T.onSecondaryContainer
+            Box(Modifier.weight(1f).height(84.dp).clip(shape).background(if (k.enabled) bg else T.surfaceHigh)
+                .clickable(enabled = k.enabled && !k.working && k.onClick != null, role = Role.Button) { k.onClick?.invoke() }) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    if (k.working) CircularProgressIndicator(Modifier.size(22.dp), color = ink, strokeWidth = 2.5.dp)
+                    else Icon(k.icon, null, tint = ink, modifier = Modifier.size(22.dp))
+                    Text(k.label, style = Type.body.copy(fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, color = ink),
+                        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp), maxLines = 2)
+                }
+                if (k.progress != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(k.progress.coerceIn(0f, 1f)).height(3.dp).background(T.primary))
+            }
+        }
+    }
+}
+
+/** A line on the clip sheet saying where something stands: done, on its way, waiting or wrong, with its one action if any. */
+@Composable
+private fun StateLine(icon: ImageVector, tone: Tint, title: String, sub: String, fraction: Float? = null, action: String? = null, onAction: () -> Unit = {}) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(tone.bg).padding(14.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(icon, null, tint = tone.ink, modifier = Modifier.size(24.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = Type.row.copy(color = tone.ink))
+                Text(sub, style = Type.meta.copy(color = tone.ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (fraction != null) androidx.compose.material3.LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = tone.ink, trackColor = T.surface)
+        if (action != null) Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(26.dp)).background(T.primary)
+            .clickable(role = Role.Button, onClick = onAction), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(Icons.Outlined.FileDownload, null, tint = T.onPrimary, modifier = Modifier.size(22.dp))
+            Text(action, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
+        }
     }
 }
 

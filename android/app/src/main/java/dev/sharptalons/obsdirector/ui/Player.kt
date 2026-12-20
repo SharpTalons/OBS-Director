@@ -303,7 +303,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (r != null && c != null) {
-                    add(Triple("Edit", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
+                    add(Triple("Edit audio", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
                     add(Triple("Share", Icons.Outlined.Share) {
                         dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
                     })

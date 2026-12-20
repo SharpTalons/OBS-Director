@@ -82,12 +82,62 @@ object PhoneVideos {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** A video asked to come to this phone by itself once the PC has made it (Send to this phone: when it's ready). */
+    @Serializable
+    data class Wanted(val obsFile: String, val clipId: String, val small: Boolean, val title: String, val lengthMs: Long)
+    private val wantedState = MutableStateFlow<Map<String, Wanted>>(emptyMap())
+    /** "obs file|clip id" -> how it should come, for videos that come by themselves when ready */
+    val wanted: StateFlow<Map<String, Wanted>> get() = wantedState
+
     fun init(context: Context) {
         app = context.applicationContext
         videosState.value = runCatching {
             json.decodeFromString<List<PhoneVideo>>(store().readText()).filter { File(it.path).exists() }.associateBy { it.key }
         }.getOrDefault(emptyMap())
+        wantedState.value = runCatching {
+            json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
+        }.getOrDefault(emptyMap())
+        // a wanted video sets off as soon as its job on the PC is done
+        scope.launch {
+            Booth.jobs.collect { jobs ->
+                wantedState.value.forEach { (key, w) ->
+                    val job = jobs.lastOrNull { it.file == w.obsFile && it.clipId == w.clipId && it.done } ?: return@forEach
+                    forget(key)
+                    get(w.obsFile, w.clipId, job, w.small, w.title, w.lengthMs)
+                }
+            }
+        }
     }
+
+    /** After Extract original video: bring the video here by itself once the PC has made it. */
+    fun fetchWhenReady(obsFile: String, clipId: String, small: Boolean, title: String, lengthMs: Long) {
+        val key = "$obsFile|$clipId"
+        wantedState.value = wantedState.value + (key to Wanted(obsFile, clipId, small, title, lengthMs))
+        saveWanted()
+    }
+
+    private fun forget(key: String) {
+        wantedState.value = wantedState.value - key
+        saveWanted()
+    }
+
+    private fun wantedStore() = File(app.filesDir, "videos-wanted.json")
+    private fun saveWanted() {
+        runCatching { wantedStore().writeText(json.encodeToString(wantedState.value.values.toList())) }
+    }
+
+    /** The video's height as people say it ("1080p", "720p", "480p"), read from the file; [fallback] when it can't be read. */
+    private fun qualityOf(f: File, fallback: String): String = runCatching {
+        val m = android.media.MediaMetadataRetriever()
+        try {
+            m.setDataSource(f.path)
+            val w = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: 0
+            val h = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: 0
+            // a portrait video is named by its short side too: 1080 x 1920 is 1080p
+            val short = minOf(w, h).takeIf { it > 0 } ?: maxOf(w, h)
+            if (short > 0) "${short}p" else fallback
+        } finally { m.release() }
+    }.getOrDefault(fallback)
 
     private fun store() = File(app.filesDir, "videos.json")
     private fun dir() = File(app.filesDir, "videos").apply { mkdirs() }
@@ -125,7 +175,8 @@ object PhoneVideos {
         val safe = obsFile.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "_") + " " + clipId.take(12)
         val out = File(dir(), "$safe-${if (small) "720" else "full"}.mp4")
         if (!fetchJob(key, job.id, small, out)) return
-        val name = (title.ifBlank { "Clip" } + (if (small) "" else " (full)") + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        // the file is named by its quality, 1080p, 720p, 480p, as it really is (not "full")
+        val name = (title.ifBlank { "Clip" } + " · " + qualityOf(out, if (small) "720p" else "1080p") + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
         say(key, "Saving to ${SavedFiles.where(SavedFiles.VIDEOS)}")
         val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
         // a video replaced by this one goes from the phone

@@ -105,11 +105,26 @@ internal fun shareAac(context: Context, file: String) {
  * phone** puts it in OBS Director › Clips. Takes a moment: callers run it through [dev.sharptalons.obsdirector.core.Busy].
  */
 internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
+    val out = cutClipAudio(context, r, c) ?: return
+    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip")
+}
+
+/** Cuts the clip as it is now and puts it in OBS Director › Clips on this phone (Save to phone on the clip sheet). */
+internal suspend fun saveClipAudio(context: Context, r: Recording, c: Clip) {
+    val out = cutClipAudio(context, r, c) ?: return
+    val ok = withContext(Dispatchers.IO) {
+        dev.sharptalons.obsdirector.core.SavedFiles.save(context, out, dev.sharptalons.obsdirector.core.SavedFiles.CLIPS, out.name, "audio/mp4") != null
+    }
+    Director.toast(if (ok) "Saved to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.CLIPS) + "." else "Couldn't save the clip to the phone.")
+}
+
+/** The clip's sound as it is now (edits included), cut into a file to share or save; null (with a message) when it can't be. */
+private suspend fun cutClipAudio(context: Context, r: Recording, c: Clip): File? {
     val pieces = Director.clipAudio(r, c, (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), c.endMs + ClipAudio.SPARE_MS)
-    if (pieces.isEmpty()) { Director.toast("This clip's audio isn't saved on this device."); return }
+    if (pieces.isEmpty()) { Director.toast("This clip's audio isn't saved on this device."); return null }
     val dir = File(context.filesDir, "exports").apply { mkdirs() }
     val out = File(dir, dev.sharptalons.obsdirector.core.Exports.clipFileName(r, c) + ".m4a")
     val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out, c.cleanSkips().map { it.fromMs to it.toMs }) }
-    if (!ok) { Director.toast("Couldn't cut the clip's audio."); return }
-    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip")
+    if (!ok) { Director.toast("Couldn't cut the clip's audio."); return null }
+    return out
 }

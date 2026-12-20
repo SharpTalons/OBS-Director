@@ -124,6 +124,14 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: () -> Unit) {
     val settings by Prefs.settings.collectAsState()
     // no ticker here: only the pieces that show running time read one, so the screen isn't redrawn 4 times a second
     val lost = link == LinkState.LOST
+    // the clip editor switched listening off; once it's closed and Monitor shows, it comes back on
+    val editing by ClipEditing.open.collectAsState()
+    LaunchedEffect(editing) {
+        if (editing == null && Director.resumeListening) {
+            Director.setListening(true)
+            Director.toast("Listening back on")
+        }
+    }
 
     Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
 

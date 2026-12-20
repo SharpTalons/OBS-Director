@@ -329,7 +329,9 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                             }
                             // the strip with no clips on it yet
                             Box(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(8.dp)).background(T.surface2))
-                            Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button) {
+                            if (r.segments.isEmpty()) Text("No sound was saved for this session.", textAlign = TextAlign.Center,
+                                style = Type.body.copy(fontSize = 15.sp, color = T.text2), modifier = Modifier.fillMaxWidth())
+                            else Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button) {
                                 val from = r.segments.minOfOrNull { it.startMs } ?: 0L
                                 val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, length)),
                                     name = recordingTitle(r), number = 1)
@@ -340,7 +342,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                                 Icon(Icons.Outlined.ContentCut, null, tint = T.onPrimary, modifier = Modifier.size(22.dp))
                                 Text("Make a clip from the sound", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
                             }
-                            Text(if (settings.keepDays > 0) "Sound kept until ${keptUntil(r.startedAt, settings.keepDays, short = false)}, then deleted" else "Sound kept until you delete it",
+                            Text(if (settings.keepDays > 0) "Kept until ${keptUntil(r.startedAt, settings.keepDays, short = false)}, then deleted" else "Kept until you delete it",
                                 style = Type.body.copy(fontSize = 14.sp, color = Color(0xFFF2C46B)), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                         }
                     }
@@ -367,7 +369,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
         }
     }
     if (confirm) ConfirmDelete(title = "Delete ${recordingTitle(r)} now?",
-        body = "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy.",
+        body = if (r.segments.isEmpty()) "It has no clips and no sound, so nothing else is lost." else "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy.",
         confirmLabel = "Delete", onConfirm = { ClipStore.removeRecording(r.file); onClose() }, onDone = { confirm = false })
 }
 
@@ -388,16 +390,16 @@ internal fun QuietSessionRow(r: Recording, keepDays: Int, onOpen: () -> Unit) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(recordingTitle(r), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(BoothClock.hms(length) + " · On this phone · no clips yet", style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"),
+            Text(if (r.segments.isEmpty()) "No sound · no clips yet" else BoothClock.hms(length) + " · On this phone · no clips yet", style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (keepDays > 0) "Sound kept until " + keptUntil(r.startedAt, keepDays, short = false) else "Sound kept until you delete it",
+            Text(if (keepDays > 0) "Kept until " + keptUntil(r.startedAt, keepDays, short = false) else "Kept until you delete it",
                 style = Type.body.copy(fontSize = 13.sp, color = Color(0xFFF2C46B)))
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = T.text2, modifier = Modifier.size(24.dp))
     }
 }
 
-internal fun isQuietSession(r: Recording) = r.session && !r.live && r.clips.isEmpty() && r.obs.isEmpty() && r.segments.isNotEmpty()
+internal fun isQuietSession(r: Recording) = r.session && !r.live && r.clips.isEmpty() && r.obs.isEmpty()
 
 private fun keptUntil(startedAt: Long, days: Int, short: Boolean): String {
     if (days <= 0) return "Forever"

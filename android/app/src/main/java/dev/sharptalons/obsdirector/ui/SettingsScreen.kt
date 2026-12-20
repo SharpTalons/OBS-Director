@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -240,8 +241,12 @@ fun SettingsScreen(onConnect: () -> Unit) {
         )),
         Group("Troubleshooting", listOf(
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            // the share sheet also offers Save to phone (Download › OBS Director); writing the file takes a moment
-            Row.Action(Icons.Outlined.IosShare, "Share or save the log",
+            // saved straight to its own Logs folder, or sent with the share sheet; writing the file takes a moment
+            Row.Action(Icons.Outlined.SaveAlt, "Save the log",
+                if ("logsave" in busy) "Saving…" else "OBS Director › Logs") {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
+            },
+            Row.Action(Icons.Outlined.IosShare, "Share the log",
                 if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") {
                 dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
             },

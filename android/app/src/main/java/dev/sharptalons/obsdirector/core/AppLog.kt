@@ -239,6 +239,14 @@ object AppLog {
         return out
     }
 
+    /** Saves the log straight into its own folder on the phone (OBS Director › Logs). */
+    suspend fun saveToPhone(c: Context) {
+        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { val f = export(c); SavedFiles.save(c, f, SavedFiles.LOGS, f.name, "text/plain") }.getOrNull()
+        }
+        Director.toast(if (ok != null) "Log saved to ${SavedFiles.where(SavedFiles.LOGS)}" else "Couldn't save the log.")
+    }
+
     /**
      * Opens Android's share sheet with the log, to send by email or chat, or **Save to phone**
      * (Download › OBS Director). The file is written in the background first.

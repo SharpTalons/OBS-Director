@@ -762,7 +762,11 @@ object Director {
         levelsState.value = Levels()
     }
 
+    /** Set when the clip editor switched listening off: Monitor switches it back on when it shows again. */
+    @Volatile var resumeListening = false
+
     fun setListening(on: Boolean) {
+        resumeListening = false
         AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
         engine?.listening = on

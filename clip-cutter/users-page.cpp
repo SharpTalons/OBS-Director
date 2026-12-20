@@ -101,7 +101,7 @@ QLabel *listIcon(QWidget *parent)
 	l->setFixedSize(34, 34);
 	l->setAlignment(Qt::AlignCenter);
 	l->setPixmap(Kit::glyph("list", Kit::onSec, 20));
-	l->setStyleSheet("background:#3c4758;border-radius:10px;");
+	l->setStyleSheet(QString("background:%1;border-radius:10px;").arg(Kit::sec.name()));
 	return l;
 }
 
@@ -393,7 +393,7 @@ void UsersPage::fillList()
 			h->addWidget(dash(r, Lists));
 		} else if (n > 0) {
 			auto *b = Kit::button(QStringLiteral("%1 ›").arg(n), "crumb", r);
-			b->setStyleSheet("color:#a6c8ff;font-weight:700;font-size:14px;");
+			b->setStyleSheet(QString("color:%1;font-weight:700;font-size:14px;").arg(Kit::blue.name()));
 			b->setToolTip(tr("See the clip lists from %1").arg(name));
 			connect(b, &QPushButton::clicked, this, [this, id] { openPerson(id); });
 			h->addWidget(fixed(b, Lists, Qt::AlignCenter));
@@ -801,8 +801,8 @@ void UsersPage::openList(const QJsonObject &list, const QString &name)
 		auto *num = new QLabel(QString::number(i + 1), r);
 		num->setFixedSize(34, 34);
 		num->setAlignment(Qt::AlignCenter);
-		num->setStyleSheet(
-			"background:#3c4758;color:#d8e3f8;border-radius:10px;font-weight:700;font-size:13px;");
+		num->setStyleSheet(QString("background:%1;color:%2;border-radius:10px;font-weight:700;font-size:13px;")
+					   .arg(Kit::lvClip.name(), Kit::lvClipInk.name()));
 		h->addWidget(num);
 		const qint64 from = cl.value("from").toInteger(), to = cl.value("to").toInteger();
 		qint64 len = to - from;

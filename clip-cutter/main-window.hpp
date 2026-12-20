@@ -75,6 +75,7 @@ private:
 	void refreshSide();
 	void loadSettings();
 	void saveSettings();
+	void retheme();
 
 	QJsonObject jobById(const QString &id) const;
 	QHash<QString, QJsonObject> latestJobs() const;

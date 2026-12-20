@@ -1657,3 +1657,26 @@ button.mk-fold:hover { background: rgba(255,255,255,.06); }
 .mk-x { color: var(--rec-ink); }
 .mk-danger { width: 100%; height: 52px; border: 1px solid var(--rec-ink); border-radius: 20px; background: transparent; color: var(--rec-ink); font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; }
 .mk-sheet .vs-look { font-size: 13px; }
+
+/* One colour per level, as in the app: a session is blue, a clip lavender, a video teal, words peach.
+   Day headings stay white; red, amber and green only ever mean a state. */
+:root { --lv-session: #00315f; --lv-session-ink: #a6c8ff; --lv-clip: #4f378b; --lv-clip-ink: #eaddff; --lv-clip-soft: #2e2546; --lv-clip-line: #d0bcff;
+	--lv-video: #00504a; --lv-video-ink: #9cf2e8; --lv-video-line: #7fdcd0; --lv-words: #6d3a14; --lv-words-ink: #ffdbc8; }
+.mk-day { color: var(--text); }
+.mk-sq { background: var(--lv-session); color: var(--lv-session-ink); }
+.mk-sq.red { background: #4a1a1c; color: var(--rec-ink); }
+.mk-thumb { background: var(--lv-clip-soft); color: var(--lv-clip-line); }
+.mk-bars i { background: var(--lv-clip-line); }
+.sp-label.lv-session { color: var(--lv-session-ink); }
+.sp-label.lv-clip { color: var(--lv-clip-line); }
+.sp-num { background: var(--lv-clip); color: var(--lv-clip-ink); }
+.vs-bar.vs-vid, .vs-thumb.vs-vid { background: linear-gradient(135deg, #1f5a54, #0c1f1d 70%); }
+.vs-bar.sound { background: repeating-linear-gradient(90deg, var(--lv-clip-line) 0 2px, transparent 2px 5px); }
+.vs-block.word, .vs-thumb.word, .mk-sheet .vs-thumb.word { background: var(--lv-words); color: var(--lv-words-ink); }
+.vs-block.photo.on { outline-color: var(--lv-video-line); }
+.vstudio .vs-tools.lv-video .vs-tool.on { background: var(--lv-video); color: var(--lv-video-ink); }
+.vstudio .vs-tools.lv-clip .vs-tool.on { background: var(--lv-clip); color: var(--lv-clip-ink); }
+.vstudio .vs-tools.lv-words .vs-tool.on { background: var(--lv-words); color: var(--lv-words-ink); }
+.vs-tab.lv-video.on i { background: var(--lv-video); color: var(--lv-video-ink); }
+.vs-tab.lv-clip.on i { background: var(--lv-clip); color: var(--lv-clip-ink); }
+.vs-tab.lv-words.on i { background: var(--lv-words); color: var(--lv-words-ink); }

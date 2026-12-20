@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-20
+
+### Added
+- **Light and dark mode in the PC app.** Settings has a new Appearance card with "Light or dark": Same as Windows (the default), Light or Dark. The choice is kept, and the whole app changes at once: every page, the clip editor, the pop-up notices and the window's title bar. Set to Same as Windows, it follows Windows when Windows switches. The level colours and the state colours have light versions that stay readable on white.
+
+### Changed
+- **One colour for each level, the same in the phone app, the browser and the PC app.** A session is blue, a clip lavender, a video teal, and words in Clip Studio peach. Day headings are plain white. Red, amber and green only ever mean a state: a session turns red only while OBS is recording it, no longer just because it is today's.
+  - **Recordings:** blue session tiles; lavender sound pictures on clips; a teal frame around a clip that has a video.
+  - **Session page:** a blue "Session" label, a lavender "Clips" label and clip numbers, and a teal edge on the video box.
+  - **Clip Studio:** the Video lane and the Picture tools are teal, the Sound lane and its tools lavender, the Words lane, its tools and its tab peach.
+  - **PC app:** each session in Services gets a blue tile, clip numbers are lavender, and video pictures are teal.
+
 ## [0.25.1] - 2026-12-20
 
 ### Fixed

@@ -3760,7 +3760,7 @@ function tagSheet(tags, uses) {
  * line. A tap opens its page; the chevron folds its clips away.
  */
 function mkSessionRow(o, clipCount, showing, today) {
-	const v = obsState(o), red = o.live || today;
+	const v = obsState(o), red = o.live; // red only while OBS records (today alone isn't a state)
 	const open = () => { view.session = o.file; render(); };
 	const exception = o.live || v.action === 'stop' || v.action === 'retry';
 	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), clipsText(clipCount)].join(' · ');
@@ -6014,9 +6014,9 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 						tool('From the recording', 'film', () => { S.sheet = { add: 'recording' }; paint(); }),
 						tool('Start again', 'restore', () => { S.sheet = 'whatsin'; paint(); })])];
 		}
-		const tab = (v, ic) => h('button.vs-tab' + (S.group === v ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(S.group === v), onclick: () => { S.group = v; paint(); } },
+		const tab = (v, ic) => h('button.vs-tab.lv-' + ({ Picture: 'video', Sound: 'clip', Words: 'words' })[v] + (S.group === v ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(S.group === v), onclick: () => { S.group = v; paint(); } },
 			h('i', icon(ic, 24)), h('span', v));
-		toolsEl.replaceChildren(h('div.vs-tools', ...row), h('div.vs-tabs', { role: 'tablist', 'aria-label': 'Tools' }, tab('Picture', 'movie'), tab('Sound', 'music'), tab('Words', 'text')));
+		toolsEl.replaceChildren(h('div.vs-tools.lv-' + ({ Picture: 'video', Sound: 'clip', Words: 'words' })[S.group], ...row), h('div.vs-tabs', { role: 'tablist', 'aria-label': 'Tools' }, tab('Picture', 'movie'), tab('Sound', 'music'), tab('Words', 'text')));
 	}
 
 	/* ---------- the sheets */
@@ -6291,11 +6291,11 @@ function sessionPage() {
 			headSound(o),
 			h('button.icon-btn', { type: 'button', 'aria-label': 'More about this recording', onclick: () => { view.sheet = { obs: file }; leave(); } }, icon('moreV', 22))),
 		h('div.editor-body',
-			h('h3.sp-label', 'Session'),
+			h('h3.sp-label.lv-session', 'Session'),
 			h('section.sp-session', h('div.sp-stats', stat(hms(o.durationMs), o.live ? 'So far' : 'Length'), stat(String(items.length), controller ? (items.length === 1 ? 'Clip' : 'Clips') : 'My clips'),
 				controller ? stat(String(extracted), 'Extracted') : h('div.sp-stat', icon('device', 22), h('span', 'Listener'))),
 				strip, sendBox),
-			h('h3.sp-label', 'Clips ', h('span.sp-count', String(items.length))),
+			h('h3.sp-label.lv-clip', 'Clips ', h('span.sp-count', String(items.length))),
 			items.length ? items.map(card) : h('div.small', 'No clips in this recording yet. Press Start clip on Monitor while it records.'),
 			!controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
 	setTimeout(() => { openModal(dlg); }, 0);

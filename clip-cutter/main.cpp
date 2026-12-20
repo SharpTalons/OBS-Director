@@ -31,8 +31,8 @@ int main(int argc, char **argv)
 {
 	QApplication app(argc, argv);
 	QApplication::setApplicationName("Clip Cutter"); /* kept: its saved settings live under this name */
-	Kit::install(app);                               /* the mock-ups' look: colours, Roboto Flex, icons */
 	QApplication::setOrganizationName("OBS Director");
+	Kit::install(app); /* the mock-ups' look: colours, Roboto Flex, icons, light or dark as set */
 	QApplication::setQuitOnLastWindowClosed(false);
 	const bool background = app.arguments().contains("--background");
 	const QString pipe = "obs-director-clip-cutter";

@@ -200,7 +200,7 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     item("session") {
-                        SectionLabel("Session")
+                        SectionLabel("Session", Level.session.ink)
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).border(1.dp, Color(0xFF3A3D44), RoundedCornerShape(24.dp))
                             .background(T.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,7 +214,7 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
                     }
                     item("clips-label") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionLabel("Clips")
+                            SectionLabel("Clips", Level.clipSoft.ink)
                             Text("${clips.size}", style = Type.label.copy(fontWeight = FontWeight.Bold, color = T.text2),
                                 modifier = Modifier.padding(bottom = 2.dp).clip(RoundedCornerShape(10.dp)).background(T.raised).padding(horizontal = 8.dp))
                         }
@@ -315,7 +315,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                     playing = playback.playing && playback.key == playKey, onMore = { confirm = true })
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Column {
-                        SectionLabel("Session")
+                        SectionLabel("Session", Level.session.ink)
                         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).border(1.dp, Color(0xFF3A3D44), RoundedCornerShape(24.dp))
                             .background(T.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -342,7 +342,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                     }
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionLabel("Clips")
+                            SectionLabel("Clips", Level.clipSoft.ink)
                             Text("0", style = Type.label.copy(fontWeight = FontWeight.Bold, color = T.text2),
                                 modifier = Modifier.padding(bottom = 2.dp).clip(RoundedCornerShape(10.dp)).background(T.raised).padding(horizontal = 8.dp))
                         }
@@ -379,8 +379,8 @@ internal fun QuietSessionRow(r: Recording, keepDays: Int, onOpen: () -> Unit) {
         }
         .clickable(role = Role.Button, onClickLabel = "Open") { onOpen() }.padding(start = 12.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Mic, null, tint = T.onSecondaryContainer, modifier = Modifier.size(24.dp))
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Level.session.bg), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Mic, null, tint = Level.session.ink, modifier = Modifier.size(24.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(recordingTitle(r), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -429,8 +429,8 @@ private fun RoundIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
 }
 
 @Composable
-internal fun SectionLabel(text: String) {
-    Text(text.uppercase(), style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.96.sp, color = T.muted),
+internal fun SectionLabel(text: String, color: Color = T.muted) {
+    Text(text.uppercase(), style = Type.label.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.96.sp, color = color),
         modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 8.dp).semantics { heading() })
 }
 
@@ -547,11 +547,11 @@ private fun ClipCard(p: PageClip, job: VideoJob?, video: PhoneVideo?, coming: Ph
         .background(T.surface).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // its number (a tap plays its sound), name, file times, who made it, and length
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(if (playing) T.primary else T.secondaryContainer)
+            Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(if (playing) T.primary else Level.clip.bg)
                 .clickable(role = Role.Button, onClickLabel = if (playing) "Stop" else "Play its sound") { onPlay() }
                 .semantics { contentDescription = "Clip ${p.n}" }, contentAlignment = Alignment.Center) {
                 if (playing) Icon(Icons.Outlined.Stop, null, tint = T.onPrimary, modifier = Modifier.size(20.dp))
-                else Text("${p.n}", style = Type.body.copy(fontWeight = FontWeight.Bold, color = T.onSecondaryContainer))
+                else Text("${p.n}", style = Type.body.copy(fontWeight = FontWeight.Bold, color = Level.clip.ink))
             }
             Column(Modifier.weight(1f)) {
                 Text(p.c.note.ifBlank { clipTitle(p.r, p.c) }, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -638,14 +638,14 @@ internal fun rememberFrame(path: String, stamp: Long): ImageBitmap? = produceSta
 internal fun VideoBox(v: PhoneVideo, onOpen: () -> Unit, warn: String? = null, onFix: () -> Unit = {}) {
     val frame = rememberFrame(v.path, v.savedAt)
     val edited = v.additions.isNotEmpty()
-    val edge = if (warn != null) Tints.amber.ink else T.primary
+    val edge = if (warn != null) Tints.amber.ink else Level.videoLine
     Column(Modifier.padding(start = 18.dp).fillMaxWidth().clip(RoundedCornerShape(4.dp, 14.dp, 14.dp, 4.dp)).background(T.surfaceHigh)
         .drawBehind { drawRect(edge, size = size.copy(width = 3.dp.toPx())) }
         .padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Choose what to do with the video") { onOpen() },
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.size(128.dp, 72.dp).clip(RoundedCornerShape(10.dp))
-                .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF55627C), Color(0xFF1C2433)))), contentAlignment = Alignment.Center) {
+                .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF1F5A54), Color(0xFF0C1F1D)))), contentAlignment = Alignment.Center) {
                 if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 Box(Modifier.size(36.dp).clip(CircleShape).background(Color(0xB30A0C10)), contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))

@@ -763,10 +763,10 @@ private fun SessionRow(o: ObsRecording, v: ObsView, today: Boolean, clipCount: I
         .clickable(role = Role.Button, onClickLabel = "Open") { onTap() }
         .padding(start = 12.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        val red = o.live || today
-        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(if (red) Color(0xFF4A1A1C) else T.secondaryContainer),
+        val red = o.live
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(if (red) Color(0xFF4A1A1C) else Level.session.bg),
             contentAlignment = Alignment.Center) {
-            Icon(Icons.Filled.Movie, null, tint = if (red) Tints.rec.ink else T.onSecondaryContainer, modifier = Modifier.size(24.dp))
+            Icon(Icons.Filled.Movie, null, tint = if (red) Tints.rec.ink else Level.session.ink, modifier = Modifier.size(24.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(o.baseName, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -792,7 +792,7 @@ private fun SessionRow(o: ObsRecording, v: ObsView, today: Boolean, clipCount: I
 /** The mock-up's day heading over a list group: 14 sp, the primary colour, tucked close above it. */
 @Composable
 private fun DayLabel(day: String) {
-    Text(day, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
+    Text(day, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.text),
         modifier = Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() })
 }
 
@@ -804,7 +804,8 @@ private fun DayLabel(day: String) {
 private fun ClipThumb(label: String, lengthMs: Long, video: dev.sharptalons.obsdirector.core.PhoneVideo?, playing: Boolean, working: Boolean,
                       onPlay: () -> Unit, onVideo: () -> Unit) {
     Box(Modifier.size(64.dp, 44.dp).clip(RoundedCornerShape(10.dp))
-        .background(if (video != null) Brush.linearGradient(listOf(Color(0xFF40506C), Color(0xFF151A24))) else Brush.linearGradient(listOf(Color(0xFF2A3346), Color(0xFF2A3346))))
+        .background(if (video != null) Brush.linearGradient(listOf(Color(0xFF1F5A54), Color(0xFF0C1F1D))) else Brush.linearGradient(listOf(Level.clipSoft.bg, Level.clipSoft.bg)))
+        .then(if (video != null) Modifier.border(2.dp, Level.videoLine, RoundedCornerShape(10.dp)) else Modifier)
         .clickable(role = Role.Button, onClick = if (video != null) onVideo else onPlay)
         .semantics { contentDescription = (if (playing) "Stop " else if (video != null) "Play the video of " else "Play ") + label },
         contentAlignment = Alignment.Center) {
@@ -818,7 +819,7 @@ private fun ClipThumb(label: String, lengthMs: Long, video: dev.sharptalons.obsd
         else if (playing) Icon(Icons.Outlined.Stop, null, tint = T.primary, modifier = Modifier.size(22.dp))
         else Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
             listOf(6, 14, 9, 18, 11, 16, 7, 12, 5).forEach { h ->
-                Box(Modifier.size(3.dp, h.dp).clip(RoundedCornerShape(2.dp)).background(T.primary))
+                Box(Modifier.size(3.dp, h.dp).clip(RoundedCornerShape(2.dp)).background(Level.clipSoft.ink))
             }
         }
         Text(clipLength(lengthMs), style = Type.label.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color.White,

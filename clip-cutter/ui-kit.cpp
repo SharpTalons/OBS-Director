@@ -19,6 +19,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QSettings>
+#include <QStyleHints>
+#include <QGuiApplication>
 #include <QStyleFactory>
 #include <QWidget>
 
@@ -282,19 +285,194 @@ QString css(const QColor &c)
 		       ? c.name()
 		       : QStringLiteral("rgba(%1,%2,%3,%4)").arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
 }
+struct Swatch {
+	const char *name;
+	QColor *color;
+	QColor dark, light;
+};
+
+/* every colour of the app, dark and light; light is Material 3's light scheme from the same blue */
+QList<Swatch> &swatches()
+{
+	using namespace Kit;
+	static QList<Swatch> all = {
+		{"ground", &ground, ground, {0xf9, 0xf9, 0xff}},
+		{"side", &side, side, {0xf0, 0xf3, 0xfa}},
+		{"surface", &surface, surface, {0xff, 0xff, 0xff}},
+		{"surface2", &surface2, surface2, {0xed, 0xf0, 0xf7}},
+		{"control", &control, control, {0xe1, 0xe2, 0xe9}},
+		{"line", &line, line, {0xc4, 0xc6, 0xd0}},
+		{"divider", &divider, divider, {0xe1, 0xe2, 0xe9}},
+		{"text", &text, text, {0x19, 0x1c, 0x20}},
+		{"text2", &text2, text2, {0x44, 0x47, 0x4e}},
+		{"muted", &muted, muted, {0x5d, 0x60, 0x68}},
+		{"blue", &blue, blue, {0x41, 0x5f, 0x91}},
+		{"onBlue", &onBlue, onBlue, {0xff, 0xff, 0xff}},
+		{"sec", &sec, sec, {0xda, 0xe2, 0xf9}},
+		{"onSec", &onSec, onSec, {0x12, 0x1c, 0x2b}},
+		{"bt", &bt, bt, {0xd6, 0xe3, 0xff}},
+		{"onBt", &onBt, onBt, {0x00, 0x1b, 0x3e}},
+		{"ok", &ok, ok, {0x1e, 0x6b, 0x45}},
+		{"online", &online, online, {0x1e, 0x8a, 0x52}},
+		{"rec", &rec, rec, {0xba, 0x1a, 0x1a}},
+		{"amber", &amber, amber, {0x7a, 0x59, 0x00}},
+		{"waitBg", &waitBg, waitBg, {0xff, 0xef, 0xc9}},
+		{"okBg", &okBg, okBg, {0xd4, 0xf5, 0xe2}},
+		{"redBg", &redBg, redBg, {0xff, 0xda, 0xd6}},
+		{"redHover", &redHover, redHover, {0xff, 0xc9, 0xc3}},
+		{"onRedBg", &onRedBg, onRedBg, {0x41, 0x00, 0x02}},
+		{"sysbar", &sysbar, sysbar, {0xe9, 0xec, 0xf3}},
+		{"vsep", &vsep, vsep, {0xc4, 0xc6, 0xd0}},
+		{"secHover", &secHover, secHover, {0xc9, 0xd3, 0xec}},
+		{"blueHover", &blueHover, blueHover, {0x4f, 0x6e, 0xa3}},
+		{"menu", &menu, menu, {0xff, 0xff, 0xff}},
+		{"field", &field, field, {0xff, 0xff, 0xff}},
+		{"outline", &outline, outline, {0x74, 0x77, 0x7f}},
+		{"selRow", &selRow, selRow, {0x41, 0x5f, 0x91, 22}},
+		{"oHover", &oHover, oHover, {0x41, 0x5f, 0x91, 20}},
+		{"toast", &toast, toast, {0xff, 0xff, 0xff}},
+		{"toastEdge", &toastEdge, toastEdge, {0xd9, 0xdb, 0xe3}},
+		{"edGround", &edGround, edGround, {0xee, 0xf0, 0xf6}},
+		{"edDialog", &edDialog, edDialog, {0xf9, 0xf9, 0xff}},
+		{"edPanel", &edPanel, edPanel, {0xf3, 0xf4, 0xfa}},
+		{"kept", &kept, kept, {0x41, 0x5f, 0x91}},
+		{"wave", &wave, wave, {0xc4, 0xc6, 0xd0}},
+		{"skipBar", &skipBar, skipBar, {0xe6, 0xb0, 0xab}},
+		{"edBand", &edBand, edBand, {0xd6, 0xe3, 0xff, 150}},
+		{"personBg", &personBg, personBg, {0xea, 0xdd, 0xff}},
+		{"lvSession", &lvSession, lvSession, {0xd6, 0xe3, 0xff}},
+		{"lvSessionInk", &lvSessionInk, lvSessionInk, {0x0d, 0x3a, 0x6e}},
+		{"lvClip", &lvClip, lvClip, {0xea, 0xdd, 0xff}},
+		{"lvClipInk", &lvClipInk, lvClipInk, {0x4f, 0x37, 0x8b}},
+		{"lvVideoTop", &lvVideoTop, lvVideoTop, {0xc8, 0xf4, 0xee}},
+		{"lvVideoEnd", &lvVideoEnd, lvVideoEnd, {0x8f, 0xd8, 0xce}},
+		{"lvVideoInk", &lvVideoInk, lvVideoInk, {0x00, 0x50, 0x4a}},
+	};
+	return all;
+}
+
+bool lightNow = false;
+
+const char *kSheet = R"(
+QWidget { color: {text}; }
+QMainWindow, QDialog, QMessageBox { background: {ground}; }
+QWidget#side { background: {side}; }
+QWidget#content, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget#page { background: {ground}; }
+QFrame#strip { background: {surface}; border-bottom: 1px solid {divider}; }
+QFrame#card { background: {surface}; border-radius: 16px; }
+QFrame#cardHead { background: {surface2}; border-top-left-radius: 16px; border-top-right-radius: 16px; }
+QFrame#cardHead[alone="true"] { border-radius: 16px; }
+QFrame#cardHead[tone="wait"] { background: {waitBg}; }
+QFrame#cardRow { background: transparent; border-top: 1px solid {divider}; }
+QFrame#cardRow[sel="true"] { background: {selRow}; border-left: 3px solid {blue}; }
+QFrame#cardRow[last="true"] { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
+QFrame#sysbar { background: {sysbar}; border-top: 1px solid {divider}; }
+QFrame#sysbar QLabel { font-size: 12px; color: {text2}; }
+QFrame#sysbar QLabel[r="g"] { color: {ok}; font-weight: 600; }
+QFrame#sysbar QFrame#vsep { background: {vsep}; }
+QLabel#dot { background: {ok}; border-radius: 4px; }
+QLabel#dot[off="true"] { background: {outline}; }
+QLabel { background: transparent; font-size: 14px; }
+QLabel[r="h1"] { font-size: 20px; font-weight: 500; }
+QLabel[r="app"] { font-size: 15px; font-weight: 600; }
+QLabel[r="b"] { font-weight: 600; }
+QLabel[r="b14"] { font-size: 14px; font-weight: 600; }
+QLabel[r="b15"] { font-size: 15px; font-weight: 600; }
+QLabel[r="b18"] { font-size: 18px; font-weight: 600; }
+QLabel[r="sub"] { font-size: 12px; color: {text2}; }
+QLabel[r="sub13"] { font-size: 13px; color: {text2}; }
+QLabel[r="muted"] { font-size: 12px; color: {muted}; }
+QLabel[r="over"] { font-size: 12px; font-weight: 600; color: {blue}; letter-spacing: 1px; }
+QLabel[r="wait"] { font-size: 15px; font-weight: 600; color: {amber}; }
+QLabel[r="mono"] { font-variant-numeric: tabular-nums; font-weight: 600; }
+QLabel[r="cnt"] { font-size: 12px; color: {text2}; }
+QLabel[r="link"] { color: {blue}; font-weight: 700; }
+QLabel[pill] { border-radius: 13px; padding: 0 10px; font-size: 12px; font-weight: 600; min-height: 26px; max-height: 26px; }
+QLabel[pill="ok"] { background: {okBg}; color: {ok}; }
+QLabel[pill="wait"] { background: {waitBg}; color: {amber}; }
+QLabel[pill="blue"] { background: {bt}; color: {onBt}; }
+QLabel[pill="grey"] { background: {control}; color: {text2}; }
+QLabel[pill="red"] { background: {redBg}; color: {rec}; }
+QPushButton { background: {sec}; color: {onSec}; border: none; border-radius: 16px; min-height: 32px; max-height: 32px;
+	padding: 0 12px; font-size: 13px; font-weight: 600; }
+QPushButton:hover { background: {secHover}; }
+QPushButton:disabled { background: {control}; color: {muted}; }
+QPushButton[k="p"] { background: {blue}; color: {onBlue}; }
+QPushButton[k="p"]:hover { background: {blueHover}; }
+QPushButton[k="o"] { background: transparent; border: 1px solid {line}; color: {blue}; }
+QPushButton[k="o"]:hover { background: {oHover}; }
+QPushButton[k="danger"] { background: {redBg}; color: {rec}; }
+QPushButton[k="danger"]:hover { background: {redHover}; }
+QPushButton[k="kb"] { background: transparent; min-width: 32px; max-width: 32px; padding: 0; }
+QPushButton[k="kb"]:hover { background: {control}; }
+QPushButton[k="big"] { min-height: 44px; max-height: 44px; border-radius: 22px; font-size: 15px; }
+QPushButton[k="crumb"] { background: transparent; color: {text2}; padding: 0 4px; font-size: 13px; font-weight: 400; }
+QPushButton[k="crumb"]:hover { color: {text}; }
+QPushButton:focus { outline: none; }
+QLineEdit { background: {field}; color: {text}; border: 1px solid {line}; border-radius: 8px; padding: 5px 8px;
+	selection-background-color: {bt}; }
+QLineEdit:focus { border-color: {blue}; }
+QMenu { background: {menu}; border-radius: 12px; padding: 8px 0; }
+QMenu::item { padding: 9px 24px 9px 16px; color: {text}; font-size: 14px; }
+QMenu::item:selected { background: {control}; }
+QMenu::item:disabled { color: {muted}; }
+QMenu::separator { height: 1px; background: {line}; margin: 6px 0; }
+QToolTip { background: {control}; color: {text}; border: none; padding: 6px 8px; }
+QScrollArea { border: none; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: {line}; border-radius: 3px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QTableWidget, QTreeWidget { background: {surface}; border: none; border-radius: 12px; gridline-color: {divider}; }
+QHeaderView::section { background: {surface2}; color: {text2}; border: none; padding: 6px 8px; }
+QCheckBox { spacing: 10px; }
+)";
+
+bool windowsIsLight()
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+	return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light;
+#elif defined(Q_OS_WIN)
+	return QSettings("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+			 QSettings::NativeFormat)
+		       .value("AppsUseLightTheme", 0)
+		       .toInt() != 0;
+#else
+	return false;
+#endif
+}
 } // namespace
 
 namespace Kit {
 
-void install(QApplication &app)
+Theme savedTheme()
 {
-	for (const char *w : {"regular", "medium", "semibold", "bold"})
-		QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/roboto-flex-%1.ttf").arg(w));
-	QFont f(QStringLiteral("Roboto Flex"));
-	f.setPixelSize(14);
-	f.setStyleStrategy(QFont::PreferAntialias);
-	app.setFont(f);
-	app.setStyle(QStyleFactory::create("Fusion"));
+	const QString v = QSettings().value("appearance").toString();
+	return v == "light" ? Theme::Light : v == "dark" ? Theme::Dark : Theme::System;
+}
+
+void saveTheme(Theme t)
+{
+	QSettings().setValue("appearance", t == Theme::Light ? "light" : t == Theme::Dark ? "dark" : "system");
+}
+
+QColor wash(int alpha)
+{
+	QColor c = text;
+	c.setAlpha(alpha);
+	return c;
+}
+
+bool isLight()
+{
+	return lightNow;
+}
+
+void applyTheme(bool light)
+{
+	lightNow = light;
+	for (const Swatch &s : swatches())
+		*s.color = light ? s.light : s.dark;
 	QPalette p;
 	p.setColor(QPalette::Window, ground);
 	p.setColor(QPalette::WindowText, text);
@@ -312,90 +490,55 @@ void install(QApplication &app)
 	p.setColor(QPalette::Disabled, QPalette::Text, muted);
 	p.setColor(QPalette::Disabled, QPalette::WindowText, muted);
 	p.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
-	app.setPalette(p);
-	app.setStyleSheet(QStringLiteral(R"(
-QWidget { color: %1; }
-QMainWindow, QDialog, QMessageBox { background: %2; }
-QWidget#side { background: %3; }
-QWidget#content, QWidget#page, QScrollArea, QScrollArea > QWidget > QWidget#page { background: %2; }
-QFrame#strip { background: %4; border-bottom: 1px solid %5; }
-QFrame#card { background: %4; border-radius: 16px; }
-QFrame#cardHead { background: %6; border-top-left-radius: 16px; border-top-right-radius: 16px; }
-QFrame#cardHead[alone="true"] { border-radius: 16px; }
-QFrame#cardHead[tone="wait"] { background: #3a2f17; }
-QFrame#cardRow { background: transparent; border-top: 1px solid %5; }
-QFrame#cardRow[sel="true"] { background: rgba(166,200,255,18); border-left: 3px solid %7; }
-QFrame#cardRow[last="true"] { border-bottom-left-radius: 16px; border-bottom-right-radius: 16px; }
-QFrame#sysbar { background: #0f1114; border-top: 1px solid %5; }
-QFrame#sysbar QLabel { font-size: 12px; color: %8; }
-QFrame#sysbar QLabel[r="g"] { color: %9; font-weight: 600; }
-QFrame#sysbar QFrame#vsep { background: #3a3d43; }
-QLabel { background: transparent; font-size: 14px; }
-QLabel[r="h1"] { font-size: 20px; font-weight: 500; }
-QLabel[r="app"] { font-size: 15px; font-weight: 600; }
-QLabel[r="b"] { font-weight: 600; }
-QLabel[r="b14"] { font-size: 14px; font-weight: 600; }
-QLabel[r="b15"] { font-size: 15px; font-weight: 600; }
-QLabel[r="b18"] { font-size: 18px; font-weight: 600; }
-QLabel[r="sub"] { font-size: 12px; color: %8; }
-QLabel[r="sub13"] { font-size: 13px; color: %8; }
-QLabel[r="muted"] { font-size: 12px; color: %10; }
-QLabel[r="over"] { font-size: 12px; font-weight: 600; color: %7; letter-spacing: 1px; }
-QLabel[r="wait"] { font-size: 15px; font-weight: 600; color: %11; }
-QLabel[r="mono"] { font-variant-numeric: tabular-nums; font-weight: 600; }
-QLabel[r="cnt"] { font-size: 12px; color: %8; }
-QLabel[r="link"] { color: %7; font-weight: 700; }
-QLabel[pill] { border-radius: 13px; padding: 0 10px; font-size: 12px; font-weight: 600; min-height: 26px; max-height: 26px; }
-QLabel[pill="ok"] { background: #173628; color: %9; }
-QLabel[pill="wait"] { background: #3a2f17; color: %11; }
-QLabel[pill="blue"] { background: %12; color: %13; }
-QLabel[pill="grey"] { background: %14; color: %8; }
-QLabel[pill="red"] { background: #4a1a1c; color: %15; }
-QPushButton { background: %16; color: %17; border: none; border-radius: 16px; min-height: 32px; max-height: 32px;
-	padding: 0 12px; font-size: 13px; font-weight: 600; }
-QPushButton:hover { background: #46536a; }
-QPushButton:disabled { background: %14; color: %10; }
-QPushButton[k="p"] { background: %7; color: %18; }
-QPushButton[k="p"]:hover { background: #bcd5ff; }
-QPushButton[k="o"] { background: transparent; border: 1px solid %19; color: %7; }
-QPushButton[k="o"]:hover { background: rgba(166,200,255,20); }
-QPushButton[k="danger"] { background: #4a1a1c; color: %15; }
-QPushButton[k="danger"]:hover { background: #5a2224; }
-QPushButton[k="kb"] { background: transparent; min-width: 32px; max-width: 32px; padding: 0; }
-QPushButton[k="kb"]:hover { background: %14; }
-QPushButton[k="big"] { min-height: 44px; max-height: 44px; border-radius: 22px; font-size: 15px; }
-QPushButton[k="crumb"] { background: transparent; color: %8; padding: 0 4px; font-size: 13px; font-weight: 400; }
-QPushButton[k="crumb"]:hover { color: %1; }
-QPushButton:focus { outline: none; }
-QLineEdit { background: %20; color: %1; border: 1px solid %19; border-radius: 8px; padding: 5px 8px;
-	selection-background-color: %12; }
-QLineEdit:focus { border-color: %7; }
-QMenu { background: #282a2f; border-radius: 12px; padding: 8px 0; }
-QMenu::item { padding: 9px 24px 9px 16px; color: %1; font-size: 14px; }
-QMenu::item:selected { background: %14; }
-QMenu::item:disabled { color: %10; }
-QMenu::separator { height: 1px; background: %19; margin: 6px 0; }
-QToolTip { background: %14; color: %1; border: none; padding: 6px 8px; }
-QScrollArea { border: none; }
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: %19; border-radius: 3px; min-height: 30px; }
-QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-QTableWidget, QTreeWidget { background: %4; border: none; border-radius: 12px; gridline-color: %5; }
-QHeaderView::section { background: %6; color: %8; border: none; padding: 6px 8px; }
-QCheckBox { spacing: 10px; }
-)")
-				  .arg(css(text), css(ground), css(side), css(surface), css(divider), css(surface2),
-				       css(blue), css(text2), css(ok))
-				  .arg(css(muted), css(amber), css(bt), css(onBt), css(control), css(rec), css(sec),
-				       css(onSec), css(onBlue), css(line))
-				  .arg(css(QColor(0x19, 0x1c, 0x20))));
+	QApplication::setPalette(p);
+	qApp->setStyleSheet(sheet(kSheet));
+	for (QWidget *w : QApplication::allWidgets())
+		if (auto *b = qobject_cast<QPushButton *>(w); b && b->property("glyph").isValid())
+			reIcon(b);
+	for (QWidget *w : QApplication::topLevelWidgets())
+		if (w->isWindow() && w->testAttribute(Qt::WA_WState_Created))
+			darkTitleBar(w);
+}
+
+QString sheet(const char *withNames)
+{
+	QString out = QString::fromUtf8(withNames);
+	for (const Swatch &s : swatches())
+		out.replace(QStringLiteral("{%1}").arg(QLatin1String(s.name)), css(*s.color));
+	return out;
+}
+
+void install(QApplication &app)
+{
+	for (const char *w : {"regular", "medium", "semibold", "bold"})
+		QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/roboto-flex-%1.ttf").arg(w));
+	QFont f(QStringLiteral("Roboto Flex"));
+	f.setPixelSize(14);
+	f.setStyleStrategy(QFont::PreferAntialias);
+	app.setFont(f);
+	app.setStyle(QStyleFactory::create("Fusion"));
+	applySavedTheme();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+	QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [] {
+		if (savedTheme() != Theme::System || windowsIsLight() == lightNow)
+			return;
+		applySavedTheme();
+		if (themeFollowed)
+			themeFollowed();
+	});
+#endif
+}
+
+void applySavedTheme()
+{
+	const Theme t = savedTheme();
+	applyTheme(t == Theme::Light || (t == Theme::System && windowsIsLight()));
 }
 
 void darkTitleBar(QWidget *w)
 {
 #ifdef Q_OS_WIN
-	const BOOL on = TRUE;
+	const BOOL on = lightNow ? FALSE : TRUE;
 	/* DWMWA_USE_IMMERSIVE_DARK_MODE: 20, and 19 on Windows 10 before 20H1 */
 	if (FAILED(DwmSetWindowAttribute(reinterpret_cast<HWND>(w->winId()), 20, &on, sizeof(on))))
 		DwmSetWindowAttribute(reinterpret_cast<HWND>(w->winId()), 19, &on, sizeof(on));
@@ -451,6 +594,16 @@ QLabel *pill(const QString &t, const char *kind, QWidget *parent)
 	return l;
 }
 
+/* a button's icon in the colour of its kind, now: again after a switch between light and dark */
+void reIcon(QPushButton *b)
+{
+	const QString k = b->property("k").toString(), g = b->property("glyph").toString();
+	const QColor c = k == "p" ? onBlue : k == "o" ? blue : k == "danger" ? rec : k == "kb" ? text2 : onSec;
+	const int size = k == "kb" ? 20 : 18;
+	b->setIcon(icon(g, c, size));
+	b->setIconSize(QSize(size, size));
+}
+
 QPushButton *button(const QString &t, const char *kind, QWidget *parent, const QString &glyphName)
 {
 	auto *b = new QPushButton(t, parent);
@@ -458,19 +611,15 @@ QPushButton *button(const QString &t, const char *kind, QWidget *parent, const Q
 		b->setProperty("k", kind);
 	b->setCursor(Qt::PointingHandCursor);
 	if (!glyphName.isEmpty()) {
-		const QString k = kind ? QString::fromLatin1(kind) : QString();
-		const QColor c = k == "p" ? onBlue : k == "o" ? blue : k == "danger" ? rec : onSec;
-		b->setIcon(icon(glyphName, c, 18));
-		b->setIconSize(QSize(18, 18));
+		b->setProperty("glyph", glyphName);
+		reIcon(b);
 	}
 	return b;
 }
 
 QPushButton *kebab(QWidget *parent)
 {
-	auto *b = button(QString(), "kb", parent);
-	b->setIcon(icon("more", text2, 20));
-	b->setIconSize(QSize(20, 20));
+	auto *b = button(QString(), "kb", parent, "more");
 	b->setToolTip(QObject::tr("More"));
 	return b;
 }
@@ -568,7 +717,7 @@ void Toggle::paintEvent(QPaintEvent *)
 	const QRectF r(1, 1, 50, 30);
 	const bool on = isChecked();
 	p.setOpacity(isEnabled() ? 1.0 : 0.55);
-	p.setPen(on ? Qt::NoPen : QPen(QColor(0x8e, 0x90, 0x99), 2));
+	p.setPen(on ? Qt::NoPen : QPen(outline, 2));
 	p.setBrush(on ? blue : control);
 	p.drawRoundedRect(r.adjusted(on ? 0 : 1, on ? 0 : 1, on ? 0 : -1, on ? 0 : -1), 15, 15);
 	p.setPen(Qt::NoPen);
@@ -576,11 +725,11 @@ void Toggle::paintEvent(QPaintEvent *)
 		p.setBrush(onBlue);
 		p.drawEllipse(QPointF(r.right() - 15, r.center().y()), 12, 12);
 	} else {
-		p.setBrush(QColor(0x8e, 0x90, 0x99));
+		p.setBrush(outline);
 		p.drawEllipse(QPointF(r.left() + 15, r.center().y()), 8, 8);
 	}
 	if (underMouse() && isEnabled()) {
-		p.setBrush(QColor(255, 255, 255, 20));
+		p.setBrush(wash(20));
 		p.drawRoundedRect(r, 15, 15);
 	}
 }
@@ -609,7 +758,7 @@ void NavItem::paintEvent(QPaintEvent *)
 	const bool on = isChecked();
 	if (on || underMouse()) {
 		p.setPen(Qt::NoPen);
-		p.setBrush(on ? sec : QColor(255, 255, 255, 12));
+		p.setBrush(on ? sec : wash(12));
 		p.drawRoundedRect(QRectF(rect()), 22, 22);
 	}
 	const QColor fg = on ? onSec : text2;

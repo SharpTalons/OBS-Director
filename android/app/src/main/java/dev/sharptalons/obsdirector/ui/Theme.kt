@@ -100,6 +100,17 @@ object Tints {
 }
 
 /** OBS's own meter colours: green to -20 dB, yellow to -9 dB, red above; dim when unlit. */
+/** One colour per level, the same everywhere: a session is blue, a clip lavender, a video teal, words peach. */
+object Level {
+    val session = Tint(Color(0xFF00315F), Color(0xFFA6C8FF))
+    val clip = Tint(Color(0xFF4F378B), Color(0xFFEADDFF))
+    val clipSoft = Tint(Color(0xFF2E2546), Color(0xFFD0BCFF))
+    val video = Tint(Color(0xFF00504A), Color(0xFF9CF2E8))
+    val videoLine = Color(0xFF7FDCD0)
+    val words = Tint(Color(0xFF6D3A14), Color(0xFFFFDBC8))
+    val wordsLine = Color(0xFFFFB68A)
+}
+
 object MeterColors {
     val green = Color(0xFF4CFF4C)
     val yellow = Color(0xFFFFFF4C)

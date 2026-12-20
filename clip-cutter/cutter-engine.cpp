@@ -665,7 +665,7 @@ void CutterEngine::setPausedAll(bool paused)
 
 void CutterEngine::makePhoneCopy()
 {
-	/* a 720p copy of a finished video, for a phone: on the graphics card where it can */
+	/* a 720p or 1080p copy of a finished video, for a phone: on the graphics card where it can */
 	const QString in = job.value("input").toString();
 	out = job.value("output").toString();
 	if (in.isEmpty() || !QFileInfo::exists(in) || out.isEmpty()) {
@@ -675,7 +675,8 @@ void CutterEngine::makePhoneCopy()
 	}
 	QDir().mkpath(QFileInfo(out).absolutePath());
 	didWork = true;
-	statusLine = tr("Making a phone copy of %1").arg(job.value("title").toString());
+	statusLine =
+		tr("Making a %1p copy of %2").arg(job.value("height").toInt(720)).arg(job.value("title").toString());
 	const QString enc = encoder();
 	writeStatus(current, QJsonObject{{"state", "cutting"}, {"progress", 0.1}, {"encoder", enc}});
 	const QString tmp = out + ".part.mp4";

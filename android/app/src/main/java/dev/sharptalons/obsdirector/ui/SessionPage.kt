@@ -187,7 +187,6 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
     val extracted = clips.count { videos[it.c.id]?.done == true }
 
     var extractFor by remember { mutableStateOf<PageClip?>(null) }
-    var sendFor by remember { mutableStateOf<PageClip?>(null) } // just asked for: to this phone now or later
     var phoneFor by remember { mutableStateOf<PageClip?>(null) }
     var videoFor by remember { mutableStateOf<String?>(null) } // a phone video's key: its pop-up
     var watch by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // key, audio only
@@ -255,20 +254,13 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
     }
 
     extractFor?.let { p ->
-        val busy = status.recActive && status.file == o.file
-        PickSheet("Extract video using clip · Clip ${p.n}",
-            "Cut from the OBS recording on the PC, full camera quality, " + clipLength(p.inFile.keptMs),
-            listOf(Triple("now", "Extract it now", "Ready in about ${maxOf(1, p.inFile.keptMs / 60_000)} min. The PC works harder" + if (busy) " while OBS records." else "."),
-                Triple("after", "After the service", "Starts when OBS stops recording and streaming.")),
-            initial = if (busy) "after" else "now", button = "Extract video using clip",
-            onGo = { w ->
+        ExtractSheet(o.file, p.n, p.c, p.inFile.keptMs, status.recActive && status.file == o.file, controller = true,
+            onGo = { now, send ->
                 val official = booth.firstOrNull { it.id == p.c.id }?.state == "official"
-                Booth.requestVideo(o.file, p.c.id, w == "now", personal = if (official) null else p.inFile)
-                // straight after: should it come to this phone by itself?
-                sendFor = p
+                Booth.requestVideo(o.file, p.c.id, now, personal = if (official) null else p.inFile)
+                if (send != null) PhoneVideos.fetchWhenReady(o.file, p.c.id, send, clipTitle(p.r, p.c), p.inFile.keptMs)
             }, onDismiss = { extractFor = null })
     }
-    sendFor?.let { p -> SendWhenReadySheet(o.file, p.c.id, clipTitle(p.r, p.c), p.inFile.keptMs, onDismiss = { sendFor = null }) }
     phoneFor?.let { p ->
         val job = videos[p.c.id]
         if (job == null || !job.done) LaunchedEffect(p) { phoneFor = null }
@@ -656,40 +648,102 @@ private fun ReadyLine(title: String, sub: String, waiting: Boolean = false) {
     }
 }
 
-/**
- * Straight after Extract video using clip: should the video come to this phone by itself once the
- * PC has made it, and at what size, or later (the Download button, when it's wanted).
- */
-@Composable
-internal fun SendWhenReadySheet(obsFile: String, clipId: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
-    PickSheet("Send it to this phone?", "$title · " + clipLength(lengthMs),
-        listOf(Triple("720", "When it's ready · Phone size 720p", "About ${mbText(PhoneVideos.estimate(lengthMs, true))}. Comes by itself, good for WhatsApp and Status."),
-            Triple("full", "When it's ready · Full quality", "About ${mbText(PhoneVideos.estimate(lengthMs, false))}. Comes by itself, for YouTube or editing."),
-            Triple("later", "Later", "It stays on the PC. Tap Download on the clip when you want it.")),
-        initial = "720", button = "Done", icon = Icons.Outlined.Check,
-        onGo = { q -> if (q != "later") PhoneVideos.fetchWhenReady(obsFile, clipId, q == "720", title, lengthMs) }, onDismiss = onDismiss)
-}
-
-/** Download to phone: the extracted video from the PC, at phone size or full quality. */
+/** Download to phone: the extracted video from the PC, at 720p, 1080p or as extracted. */
 @Composable
 internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, heading: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
-    PickSheet("Download to phone", heading + " · " + clipLength(lengthMs),
-        listOf(Triple("720", "Phone size · 720p", "About ${mbText(PhoneVideos.estimate(lengthMs, true))}. Good for WhatsApp, Status and Reels."),
-            Triple("full", "Full quality · 1080p", "About ${mbText(PhoneVideos.estimate(lengthMs, false))}. For YouTube or editing later.")),
-        initial = "720", button = "Download to phone", icon = Icons.Outlined.FileDownload,
+    ToggleSheet("Download to phone", heading + " · " + clipLength(lengthMs),
+        listOf(qualityToggle(lengthMs)),
+        button = "Download to phone", icon = Icons.Outlined.FileDownload,
         note = "It goes to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
-        onGo = { q -> PhoneVideos.get(obsFile, clipId, job, q == "720", title, lengthMs) }, onDismiss = onDismiss)
+        onGo = { picked -> PhoneVideos.get(obsFile, clipId, job, picked.getValue("quality"), title, lengthMs) }, onDismiss = onDismiss)
 }
 
-/** Extract video using clip: now or after the service, then straight on to whether it comes to this phone. */
+/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
+internal fun qualityToggle(lengthMs: Long, shownWhen: (Map<String, String>) -> Boolean = { true }) =
+    Toggle("quality", "Quality", listOf("720" to "720p", "1080" to "1080p", "full" to "Original"), "720",
+        hint = { q -> "About ${mbText(PhoneVideos.estimate(lengthMs, q))}. " + when (q) {
+            "720" -> "Good for WhatsApp, Status and Reels."
+            "1080" -> "Sharp, for YouTube and Facebook."
+            else -> "As the PC extracted it, full camera quality. For editing."
+        } }, shownWhen = shownWhen)
+
+/**
+ * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
+ * the controller, whether it comes to this phone by itself once it's ready, and at what quality.
+ * [onGo] gets now or not, and the quality to send it at ("720", "1080", "full"), or null for later.
+ */
 @Composable
-internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean, onGo: (Boolean) -> Unit, onDismiss: () -> Unit) {
-    PickSheet(if (controller) "Extract video using clip" + (n?.let { " · Clip $it" } ?: "") else "Ask for the video",
+internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean,
+                          onGo: (now: Boolean, send: String?) -> Unit, onDismiss: () -> Unit, sendFirst: String = "later") {
+    val toggles = buildList {
+        add(Toggle("when", "When", listOf("now" to "Now", "after" to "After the service"), if (recording) "after" else "now",
+            hint = { w -> if (w == "now") "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")
+                else "Starts when OBS stops recording and streaming." }))
+        if (controller) {
+            add(Toggle("send", "Send to this phone", listOf("later" to "Later", "ready" to "When it's ready"), sendFirst,
+                hint = { w -> if (w == "later") "It stays on the PC. Tap Download on the clip when you want it." else "It comes by itself. You don't need to do anything." }))
+            add(qualityToggle(lengthMs) { it["send"] == "ready" })
+        }
+    }
+    ToggleSheet(if (controller) "Extract video using clip" + (n?.let { " · Clip $it" } ?: "") else "Ask for the video",
         (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality, " + clipLength(lengthMs),
-        listOf(Triple("now", "Extract it now", "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + if (recording) " while OBS records." else "."),
-            Triple("after", "After the service", "Starts when OBS stops recording and streaming.")),
-        initial = if (recording) "after" else "now", button = if (controller) "Extract video using clip" else "Ask for it",
-        onGo = { w -> onGo(w == "now") }, onDismiss = onDismiss)
+        toggles, button = if (controller) "Extract video using clip" else "Ask for it", icon = Icons.Outlined.Laptop,
+        onGo = { picked -> onGo(picked["when"] == "now", if (picked["send"] == "ready") picked["quality"] else null) }, onDismiss = onDismiss)
+}
+
+/** One row of a [ToggleSheet]: a label, two or three choices side by side, and a line about the one picked. */
+internal class Toggle(val id: String, val label: String, val options: List<Pair<String, String>>, val initial: String,
+                      val hint: (String) -> String? = { null }, val shownWhen: (Map<String, String>) -> Boolean = { true })
+
+/** A sheet of toggle rows and one big button, as a bottom sheet (or in place, for screenshots). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ToggleSheet(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector,
+                         onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit, note: String? = null) {
+    if (PickSheetInline.on) { ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss); return }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+        ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss)
+    }
+}
+
+@Composable
+private fun ToggleBody(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector, note: String?,
+                       onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit) {
+    var picked by remember { mutableStateOf(toggles.associate { it.id to it.initial }) }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
+            Text(title, style = Type.body.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium))
+            Text(body, style = Type.body.copy(color = T.text2))
+        }
+        toggles.filter { it.shownWhen(picked) }.forEach { t ->
+            val now = picked[t.id] ?: t.initial
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t.label, style = Type.meta.copy(color = T.text2, fontWeight = FontWeight.SemiBold))
+                // the choices side by side in one rounded track; the picked one filled
+                Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(T.surfaceHigh).padding(4.dp)
+                    .semantics { contentDescription = t.label },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    t.options.forEach { (id, label) ->
+                        val on = now == id
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (on) T.primary else Color.Transparent)
+                            .clickable(role = Role.RadioButton) { picked = picked + (t.id to id) }.semantics { selected = on },
+                            contentAlignment = Alignment.Center) {
+                            Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimary else T.text), maxLines = 1)
+                        }
+                    }
+                }
+                t.hint(now)?.let { Text(it, style = Type.meta.copy(color = T.text2)) }
+            }
+        }
+        if (note != null) Text(note, style = Type.meta.copy(color = T.text2))
+        Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(T.primary)
+            .clickable(role = Role.Button) { onGo(picked); onDismiss() },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(icon, null, tint = T.onPrimary, modifier = Modifier.size(24.dp))
+            Text(button, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
+        }
+    }
 }
 
 /** A frame from the video, read once off the main thread. */

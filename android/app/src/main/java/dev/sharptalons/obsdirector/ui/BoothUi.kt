@@ -46,6 +46,7 @@ import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.BoothClip
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Overlap
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
@@ -82,12 +83,6 @@ private fun BoothButton(label: String, icon: ImageVector? = null, strong: Boolea
         if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
         Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
     }
-}
-
-/** Now or after the service, then [go]. */
-@Composable
-private fun WhenSheet(title: String, go: (Boolean) -> Unit, onDismiss: () -> Unit) {
-    ChoiceSheet(title, listOf("Extract it now", "After the service"), "", onPick = { go(it == "Extract it now"); onDismiss() }, onDismiss = onDismiss)
 }
 
 /** The controller's yes or no on someone's request for a video. */
@@ -220,8 +215,11 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             if (controller && c.state == "official" && !mine) BoothButton("Put aside") { Booth.setState(file, c.id, "hidden", "${c.name} put aside.") }
         }
     }
-    if (asking) WhenSheet(if (controller) "Extract video using clip · ${c.name}" else "Ask for the video · ${c.name}",
-        go = { now -> Booth.requestVideo(file, c.id, now) }, onDismiss = { asking = false })
+    if (asking) ExtractSheet(file, c.n, Clip(c.id, c.fromMs, c.toMs), c.keptMs, Director.status.collectAsState().value.let { it.recActive && it.file == file }, controller,
+        onGo = { now, send ->
+            Booth.requestVideo(file, c.id, now)
+            if (send != null) PhoneVideos.fetchWhenReady(file, c.id, send, c.name, c.keptMs)
+        }, onDismiss = { asking = false })
 }
 
 /**

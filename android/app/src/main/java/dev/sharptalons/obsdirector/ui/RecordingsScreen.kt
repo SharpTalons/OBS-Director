@@ -916,7 +916,6 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         val onPhone = pv?.let { phone["${it.file}|${c.id}"] }
         val arriving = pv?.let { coming["${it.file}|${c.id}"] }
         var extracting by remember { mutableStateOf(false) }
-        var sending by remember { mutableStateOf(false) }
         var downloading by remember { mutableStateOf(false) }
         val job = pv?.job
         val extract: SheetKey = when {
@@ -960,8 +959,8 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         }
         DangerLink("Delete clip", onDelete)
         if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
-        onGo = { now -> pv.request(now); if (pv.controller) sending = true }, onDismiss = { extracting = false })
-    if (sending && pv != null) SendWhenReadySheet(pv.file, c.id, clipTitle(r, c), pv.fileClip.keptMs) { sending = false }
+        onGo = { now, send -> pv.request(now); if (send != null) PhoneVideos.fetchWhenReady(pv.file, c.id, send, clipTitle(r, c), pv.fileClip.keptMs) },
+        onDismiss = { extracting = false })
     if (downloading && pv != null && job?.done == true)
         DownloadSheet(pv.file, c.id, job, c.shortName(), clipTitle(r, c), pv.fileClip.keptMs) { downloading = false }
     }

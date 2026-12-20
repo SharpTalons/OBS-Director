@@ -2156,25 +2156,34 @@ function requestVideo(file, clipId, now, personal) {
 		: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.'));
 }
 /** Now or after the service: the question before a video. */
-function askWhen(title, go, later) {
-	view.ask = { title, plain: true, label: 'Extract it now', run: () => { go(true); if (later) setTimeout(() => askSendWhenReady(later), 0); },
-		alt: { label: 'After the service', run: () => go(false) },
-		body: 'The OBS Director app on the PC extracts it from the OBS recording, at full quality. After the service, it waits until OBS stops recording and streaming.' };
-	render();
+/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
+function qualityToggle(lenMs, shownWhen) {
+	return { id: 'quality', label: 'Quality', options: [['720', '720p'], ['1080', '1080p'], ['full', 'Original']], initial: '720', shownWhen,
+		hint: (q) => 'About ' + mb(lenMs / 1000 * (q === '720' ? 190000 : q === '1080' ? 500000 : 1000000)) + '. '
+			+ (q === '720' ? 'Good for WhatsApp, Status and Reels.' : q === '1080' ? 'Sharp, for YouTube and Facebook.' : 'As the PC extracted it, full camera quality. For editing.') };
 }
 /**
- * After Extract it now: download it to this device as soon as the PC has it, or later with the
- * Download button that shows once it's ready. [later] = { file, clipId, name }.
+ * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
+ * the controller, whether it downloads here by itself once it's ready, and at what quality.
+ * [later] = { file, clipId, name, lenMs }.
  */
-const autoDownloads = [];
-function askSendWhenReady(later) {
-	if (!state.canSendClipList) return;
-	view.ask = { title: 'Send it to this device?', plain: true, label: 'When it’s ready · 720p',
-		run: () => { autoDownloads.push({ ...later, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); },
-		alt: { label: 'Later', run: () => toast('Download it from the clip once it says Video ready.') },
-		body: 'The PC extracts it first. Later: a Download button shows on the clip once the video is ready.' };
+function askWhen(title, go, later) {
+	const controller = state.canSendClipList, lenMs = (later && later.lenMs) || 0;
+	const busy = state.status && state.status.recActive;
+	const toggles = [{ id: 'when', label: 'When', options: [['now', 'Now'], ['after', 'After the service']], initial: busy ? 'after' : 'now',
+		hint: (w) => (w === 'now' ? (lenMs ? 'Ready in about ' + Math.max(1, Math.round(lenMs / 60000)) + ' min. ' : '') + 'The PC works harder' + (busy ? ' while OBS records.' : '.') : 'Starts when OBS stops recording and streaming.') }];
+	if (controller && later) toggles.push({ id: 'send', label: 'Send to this device', options: [['later', 'Later'], ['ready', 'When it’s ready']], initial: 'later',
+		hint: (w) => (w === 'later' ? 'It stays on the PC. A Download button shows on the clip once it’s ready.' : 'It downloads here by itself. Keep this page open.') },
+	qualityToggle(lenMs, (p) => p.send === 'ready'));
+	view.ask = { title, plain: true, toggles, icon: 'pc', label: controller ? 'Extract video using clip' : 'Ask for it',
+		body: (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC, full camera quality' + (lenMs ? ', ' + clipLength(lenMs) : '') + '.',
+		run: (p) => {
+			go(p.when === 'now');
+			if (p.send === 'ready' && later) { autoDownloads.push({ ...later, quality: p.quality, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); }
+		} };
 	render();
 }
+const autoDownloads = [];
 /** a video asked for "when it's ready" is done: download it once */
 function autoDownloadReady() {
 	for (let i = autoDownloads.length - 1; i >= 0; i--) {
@@ -2182,11 +2191,11 @@ function autoDownloadReady() {
 		const j = booth.jobs.find((x) => x.file === a.file && x.clipId === a.clipId && x.state === 'done' && (x.created || 0) >= a.since - 60000);
 		if (!j) continue;
 		autoDownloads.splice(i, 1);
-		downloadVideo(j, true, a.name);
+		downloadVideo(j, a.quality || '720', a.name);
 	}
 }
 /** the height of a video the PC made, as people say it: 1080p, 720p… */
-const qualityName = (job, small) => (small ? '720p' : (job && job.height ? job.height + 'p' : '1080p'));
+const qualityName = (job, q) => (q === '720' || q === true ? '720p' : q === '1080' ? '1080p' : (job && job.height ? job.height + 'p' : 'original'));
 const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
@@ -2207,11 +2216,11 @@ function videoReadyLine(j, controller, name, lenMs) {
 	if (j.state === 'waiting_approval') return line('wait', 'clock', 'Waiting for the controller', 'The video is extracted once they say yes.');
 	return line('wait', 'clock', j.when === 'after' ? 'Extracted after the service' : 'Waiting on the PC', j.when === 'after' ? 'Once OBS stops recording and streaming.' : 'Next in the PC’s list.');
 }
-/** Download: the 720p copy or the full size, each with its size */
+/** Download: 720p, 1080p or the original, with the same quality toggle as Extract */
 function askDownload(j, name, lenMs) {
-	view.ask = { title: 'Download ' + name, plain: true, label: '720p · about ' + mb(lenMs / 1000 * 190000), run: () => downloadVideo(j, true, name),
-		alt: { label: qualityName(j, false) + ' · about ' + mb(lenMs / 1000 * 1000000), run: () => downloadVideo(j, false, name) },
-		body: 'The 720p copy is made by the PC first, then comes over the Wi-Fi. ' + qualityName(j, false) + ' is the video as the PC extracted it.' };
+	view.ask = { title: 'Download ' + name, plain: true, toggles: [qualityToggle(lenMs)], icon: 'down', label: 'Download',
+		body: 'A 720p or 1080p copy is made by the PC first, then comes over the Wi-Fi. Original is the video as the PC extracted it.',
+		run: (p) => downloadVideo(j, p.quality, name) };
 	render();
 }
 /** the newest video of each clip of [file] */
@@ -2298,7 +2307,7 @@ function boothSection(file) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
 			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
-				onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c) }) }, icon('cut', 16), label));
+				onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c), lenMs: boothKept(c) }) }, icon('cut', 16), label));
 		}
 		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
 		return h('div.booth-clip',
@@ -2345,7 +2354,7 @@ function clipBoothRow(r, c) {
 				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
 			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + shortName(c),
 				/* a clip on the official list goes by its number; one that isn't goes as it is here */
-				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c) }) },
+				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c), lenMs: keptMs(fileClip) }) },
 				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract video' : 'Ask for the video') : null),
 		videoReadyLine(v, controller, shortName(c), keptMs(fileClip)),
 		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
@@ -5727,17 +5736,18 @@ async function submitList(file) {
 	else toast("Couldn't send the clip list. Try again.");
 }
 /** Brings a clip's finished video from the PC as a download: 720p (made on the PC first) or full size. */
-async function downloadVideo(job, small, name) {
-	toast(small ? 'Asking the PC for the 720p copy…' : 'Asking the PC for the video…');
+async function downloadVideo(job, quality, name) {
+	const small = quality === '720' || quality === '1080';
+	toast(small ? 'Asking the PC for the ' + quality + 'p copy…' : 'Asking the PC for the video…');
 	for (let tries = 0; tries < 2400; tries++) {
-		const res = await command('video.fetch', { job: job.id, quality: small ? '720' : 'full' });
+		const res = await command('video.fetch', { job: job.id, quality: small ? quality : 'full' });
 		if (!res.ok) {
 			return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
 				: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't get the video. Try again.");
 		}
 		const d = res.data || {};
 		if (d.state === 'making') { await new Promise((ok) => setTimeout(ok, 1500)); continue; }
-		const called = ((name || (d.name || 'Clip').replace(/\.mp4$/i, '')) + ' · ' + qualityName(job, small) + '.mp4').replace(/[\\/:*?"<>|]/g, '_');
+		const called = ((name || (d.name || 'Clip').replace(/\.mp4$/i, '')) + ' · ' + qualityName(job, quality) + '.mp4').replace(/[\\/:*?"<>|]/g, '_');
 		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: called });
 		document.body.append(a); a.click(); a.remove();
 		return toast('Downloading ' + called + '.');
@@ -6325,7 +6335,7 @@ function sessionPage() {
 		const j = videos[x.c.id];
 		const changed = j && j.state === 'done' && x.on && j.sig && j.sig !== x.on.sig;
 		const official = x.on && x.on.state === 'official';
-		const extract = () => askWhen('Extract video using clip · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c) });
+		const extract = () => askWhen('Extract video using clip · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c), lenMs: keptMs(x.fc) });
 		const ex = !controller ? tile('Extract video', 'lock', 'locked', null)
 			: j && (j.state === 'failed' || j.state === 'missing') ? tile('Try again', 'alert', 'bad', extract)
 			: !j || j.state === 'cancelled' ? tile('Extract video', 'pc', '', extract)
@@ -6634,10 +6644,26 @@ function askDialog() {
 	const a = view.ask;
 	const dlg = h('dialog.ask', { 'aria-labelledby': 'ask-title', 'aria-describedby': 'ask-body' });
 	const close = () => { view.ask = null; dlg.close(); render(); };
+	/* a question with choices: toggle rows (When, Send, Quality), then one button that takes them all */
+	const picked = {};
+	for (const t of a.toggles || []) picked[t.id] = t.initial;
+	const rows = h('div.toggle-rows');
+	const paint = () => rows.replaceChildren(...(a.toggles || []).filter((t) => !t.shownWhen || t.shownWhen(picked)).map((t) => {
+		const hint = t.hint ? t.hint(picked[t.id]) : null;
+		return h('div.toggle-row', h('div.toggle-label', t.label),
+			h('div.toggle-track', { role: 'radiogroup', 'aria-label': t.label },
+				t.options.map(([id, label]) => h('button.toggle-opt' + (picked[t.id] === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(picked[t.id] === id),
+					onclick: () => { picked[t.id] = id; paint(); } }, label))),
+			hint ? h('div.small', hint) : null);
+	}));
+	paint();
 	dlg.append(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
 		h('h2.card-title#ask-title', a.title),
 		h('p.small#ask-body', a.body),
-		h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
+		a.toggles ? rows : null,
+		a.toggles ? h('button.btn.primary.big.toggle-go', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(picked); render(); } }, a.icon ? icon(a.icon, 20) : null, a.label) : null,
+		a.toggles ? h('button.btn.text.toggle-cancel', { type: 'button', onclick: close }, 'Cancel') : null,
+		a.toggles ? null : h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
 			/* a question with two answers (now, or after the service) isn't a warning: no red */
 			a.alt ? h('button.btn.tonal', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.alt.run(); render(); } }, a.alt.label) : null,
 			h(a.plain ? 'button.btn.primary' : 'button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));

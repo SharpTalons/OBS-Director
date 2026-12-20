@@ -2121,7 +2121,10 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 	if (!maySendClipList(c))
 		return controllerId.isEmpty() ? "no_controller" : "not_controller";
 	const QString jobId = args.value("job").toString();
-	const bool small = args.value("quality").toString() == "720";
+	/* "720" or "1080": a copy that size, made first; anything else ("original", "full"): as extracted */
+	const QString quality = args.value("quality").toString();
+	const int height = quality == "720" ? 720 : quality == "1080" ? 1080 : 0;
+	const bool small = height > 0;
 	QJsonObject job;
 	for (const QJsonValue &v : booth.jobs())
 		if (v.toObject().value("id").toString() == jobId)
@@ -2133,7 +2136,7 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 		return "not_ready";
 	QString path = made;
 	if (small) {
-		const QString copyId = jobId + "-720";
+		const QString copyId = jobId + "-" + QString::number(height);
 		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
 		if (!QFileInfo::exists(copy)) {
 			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
@@ -2144,7 +2147,7 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 					      {"of", jobId},
 					      {"input", made},
 					      {"output", copy},
-					      {"height", 720},
+					      {"height", height},
 					      {"when", "now"},
 					      {"file", job.value("file")},
 					      {"clipId", job.value("clipId")},

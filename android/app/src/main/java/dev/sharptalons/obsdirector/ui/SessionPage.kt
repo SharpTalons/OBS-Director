@@ -256,11 +256,11 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
 
     extractFor?.let { p ->
         val busy = status.recActive && status.file == o.file
-        PickSheet("Extract original video · Clip ${p.n}",
+        PickSheet("Extract video using clip · Clip ${p.n}",
             "Cut from the OBS recording on the PC, full camera quality, " + clipLength(p.inFile.keptMs),
             listOf(Triple("now", "Extract it now", "Ready in about ${maxOf(1, p.inFile.keptMs / 60_000)} min. The PC works harder" + if (busy) " while OBS records." else "."),
                 Triple("after", "After the service", "Starts when OBS stops recording and streaming.")),
-            initial = if (busy) "after" else "now", button = "Extract original video",
+            initial = if (busy) "after" else "now", button = "Extract video using clip",
             onGo = { w ->
                 val official = booth.firstOrNull { it.id == p.c.id }?.state == "official"
                 Booth.requestVideo(o.file, p.c.id, w == "now", personal = if (official) null else p.inFile)
@@ -577,7 +577,7 @@ private fun ClipCard(p: PageClip, job: VideoJob?, video: PhoneVideo?, coming: Ph
         val showDownload = video != null || coming != null || job?.done == true
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Tile("Edit audio", Icons.Outlined.ContentCut, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), place = 0) { ClipEditing.open(p.r, p.c) }
-            Tile("Audio to video", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
+            Tile("Clip to video", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
             // Extract video: its state on the PC (waiting, working, done, failed), or locked for listeners
             val changed = job?.done == true && p.sig != null && job.sig.isNotEmpty() && job.sig != p.sig
             val last = if (showDownload) 1 else 3
@@ -657,7 +657,7 @@ private fun ReadyLine(title: String, sub: String, waiting: Boolean = false) {
 }
 
 /**
- * Straight after Extract original video: should the video come to this phone by itself once the
+ * Straight after Extract video using clip: should the video come to this phone by itself once the
  * PC has made it, and at what size, or later (the Download button, when it's wanted).
  */
 @Composable
@@ -681,14 +681,14 @@ internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, headi
         onGo = { q -> PhoneVideos.get(obsFile, clipId, job, q == "720", title, lengthMs) }, onDismiss = onDismiss)
 }
 
-/** Extract original video: now or after the service, then straight on to whether it comes to this phone. */
+/** Extract video using clip: now or after the service, then straight on to whether it comes to this phone. */
 @Composable
 internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean, onGo: (Boolean) -> Unit, onDismiss: () -> Unit) {
-    PickSheet(if (controller) "Extract original video" + (n?.let { " · Clip $it" } ?: "") else "Ask for the original video",
+    PickSheet(if (controller) "Extract video using clip" + (n?.let { " · Clip $it" } ?: "") else "Ask for the video",
         (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality, " + clipLength(lengthMs),
         listOf(Triple("now", "Extract it now", "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + if (recording) " while OBS records." else "."),
             Triple("after", "After the service", "Starts when OBS stops recording and streaming.")),
-        initial = if (recording) "after" else "now", button = if (controller) "Extract original video" else "Ask for it",
+        initial = if (recording) "after" else "now", button = if (controller) "Extract video using clip" else "Ask for it",
         onGo = { w -> onGo(w == "now") }, onDismiss = onDismiss)
 }
 

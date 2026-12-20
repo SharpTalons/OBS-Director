@@ -2146,14 +2146,14 @@ const boothSet = (file, id, st, done) => boothCall('list.set', { file, id, state
 /** controller: one clip from the first's start to the last's end */
 const boothJoin = (file, ids) => boothCall('list.join', { file, ids }, 'Joined into one clip.', putBoothList);
 /**
- * Asks the PC for the real video of a clip on the booth list ([clipId]), or of this browser's own
+ * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this browser's own
  * clip ([personal], in file times) that isn't on it: now, or after the service.
  */
 function requestVideo(file, clipId, now, personal) {
 	const args = { file, clipId, when: now ? 'now' : 'after' };
 	if (personal) args.clip = boothClipJson(personal);
 	boothCall('video.request', args, null, (d) => toast(d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
-		: now ? 'The PC is making the video.' : 'The PC makes the video after the service.'));
+		: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.'));
 }
 /** Now or after the service: the question before a video. */
 function askWhen(title, go, later) {
@@ -2296,9 +2296,9 @@ function boothSection(file) {
 		}
 		if (c.state === 'official' && videoAskable(v)) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
-			const label = !controller ? 'Ask for the original video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract original video';
+			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
-				onclick: () => askWhen((controller ? 'Extract original video · ' : 'Ask for the original video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c) }) }, icon('cut', 16), label));
+				onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c) }) }, icon('cut', 16), label));
 		}
 		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
 		return h('div.booth-clip',
@@ -2321,7 +2321,7 @@ function boothSection(file) {
 
 /**
  * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
- * Clip 4…) and Get the real video. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * Clip 4…) and Extract video using clip. Only for clips inside an OBS recording, on a PC with 0.18 on.
  */
 function clipBoothRow(r, c) {
 	if (!booth.available) return null;
@@ -2343,10 +2343,10 @@ function clipBoothRow(r, c) {
 		h('div.booth-actions',
 			!onList && !(c.suggested && !controller)
 				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
-			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract original video · ' : 'Ask for the original video · ') + shortName(c),
+			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + shortName(c),
 				/* a clip on the official list goes by its number; one that isn't goes as it is here */
 				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c) }) },
-				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract original video' : 'Ask for the original video') : null),
+				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract video' : 'Ask for the video') : null),
 		videoReadyLine(v, controller, shortName(c), keptMs(fileClip)),
 		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
 }
@@ -5706,7 +5706,7 @@ function studioDialog(r, c, sound) {
 /*
  * A session's own page, as in the app (mock-ups A2–A6, U1–U3): opened by tapping a session row.
  * The Session card (length, clips, how many are extracted, where the clips fall, and the clip
- * list button), then the numbered clips, each with Edit, Make video, Extract video and Download.
+ * list button), then the numbered clips, each with Edit audio, Clip to video, Extract video and Download.
  * Only the controller asks the PC for video; listeners send their clip list to the booth.
  */
 const sentList = (file) => (settings.sentLists || {})[file] || null;
@@ -6325,7 +6325,7 @@ function sessionPage() {
 		const j = videos[x.c.id];
 		const changed = j && j.state === 'done' && x.on && j.sig && j.sig !== x.on.sig;
 		const official = x.on && x.on.state === 'official';
-		const extract = () => askWhen('Extract original video · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c) });
+		const extract = () => askWhen('Extract video using clip · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c) });
 		const ex = !controller ? tile('Extract video', 'lock', 'locked', null)
 			: j && (j.state === 'failed' || j.state === 'missing') ? tile('Try again', 'alert', 'bad', extract)
 			: !j || j.state === 'cancelled' ? tile('Extract video', 'pc', '', extract)
@@ -6340,7 +6340,7 @@ function sessionPage() {
 			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
 				h('div.grow', h('b', x.c.note || shortName(x.c)), h('small', hms(x.fc.startMs) + ' – ' + hms(x.fc.endMs) + ' · ' + x.by)),
 				h('span.sp-len', clipLength(keptMs(x.c)))),
-			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Audio to video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
+			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Clip to video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
 			/* a word under the tiles once it's extracted, so "Video ready" is plain to see */
 			controller && j && j.state === 'done' && !changed ? h('div.sp-ready', icon('check', 16), 'Video ready on the PC · tap Download') : null);
 	};
@@ -6426,7 +6426,7 @@ function recordingSheet() {
 				h('div.sheet-tiles.five',
 					tile(c.note ? 'Edit note' : 'Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
 					tile('Edit audio', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Audio to video', 'video', 'purple', () => { close(); openStudio(r, c); }),
+					tile('Clip to video', 'video', 'purple', () => { close(); openStudio(r, c); }),
 					h('button.sheet-tile', { type: 'button', disabled: !!view.saving, 'aria-label': 'Save the clip to this device',
 						onclick: async () => { view.saving = true; render(); try { const w = await clipWav(r, c); if (w) { download(w.name, w.blob); toast('Saved to Downloads as ' + w.name + '.'); } } finally { view.saving = false; render(); } } },
 						view.saving ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('down', 22), view.saving ? 'Saving…' : 'Save'),

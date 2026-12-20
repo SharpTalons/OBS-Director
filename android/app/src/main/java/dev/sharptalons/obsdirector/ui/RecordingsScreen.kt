@@ -904,8 +904,8 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         // the booth list and the real video, made on the PC
         ClipBoothRow(r, c)
 
-        // the clip's six actions, in this order: Note, Edit audio, Audio to video,
-        // Extract original video, Save to phone, Share; two rows of three
+        // the clip's six actions, in this order: Note, Edit audio, Clip to video,
+        // Extract video, Save to phone, Share; two rows of three
         val context = LocalContext.current
         val scope = rememberCoroutineScope()
         val saving = "save:" + clipKey(r, c) in busy
@@ -920,9 +920,9 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         var downloading by remember { mutableStateOf(false) }
         val job = pv?.job
         val extract: SheetKey = when {
-            pv == null -> SheetKey("Extract original video", Icons.Outlined.Laptop, enabled = false)
+            pv == null -> SheetKey("Extract video", Icons.Outlined.Laptop, enabled = false)
             job?.state == "failed" || job?.state == "missing" -> SheetKey("Try again", Icons.Outlined.ErrorOutline, Tints.rec) { extracting = true }
-            job == null || job.state == "cancelled" -> SheetKey(if (pv.controller) "Extract original video" else "Ask for original video", Icons.Outlined.Laptop) { extracting = true }
+            job == null || job.state == "cancelled" -> SheetKey(if (pv.controller) "Extract video" else "Ask for the video", Icons.Outlined.Laptop) { extracting = true }
             pv.changed -> SheetKey("Extract again", Icons.Outlined.Laptop, Tints.amber) { extracting = true }
             job.done -> SheetKey("Extracted", Icons.Outlined.Check, Tints.ok) { extracting = true }
             job.state == "cutting" || job.state == "checking" -> SheetKey("Extracting ${(job.progress * 100).toInt()}%", Icons.Outlined.Laptop, Tints.blue, progress = job.progress.toFloat())
@@ -935,7 +935,7 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
                 // the editor is a page of its own over this sheet; closing it comes back here
                 SheetKey("Edit audio", Icons.Outlined.ContentCut) { ClipEditing.open(r, c) },
                 // Clip Studio: photos and the clip's sound, as a video to share
-                SheetKey("Audio to video", Icons.Outlined.Movie) { ClipStudioing.open(r, c) },
+                SheetKey("Clip to video", Icons.Outlined.Movie) { ClipStudioing.open(r, c) },
             ), top = true)
             KeyRow(listOf(
                 extract,

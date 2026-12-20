@@ -109,7 +109,7 @@ object PhoneVideos {
         }
     }
 
-    /** After Extract original video: bring the video here by itself once the PC has made it. */
+    /** After Extract video using clip: bring the video here by itself once the PC has made it. */
     fun fetchWhenReady(obsFile: String, clipId: String, small: Boolean, title: String, lengthMs: Long) {
         val key = "$obsFile|$clipId"
         wantedState.value = wantedState.value + (key to Wanted(obsFile, clipId, small, title, lengthMs))

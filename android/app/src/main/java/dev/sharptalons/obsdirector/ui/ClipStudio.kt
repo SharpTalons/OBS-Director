@@ -799,7 +799,7 @@ private fun ToolButton(label: String, icon: ImageVector, on: Boolean, busy: Bool
  * The photos come from the gallery or from the OBS recording itself (the PC takes them); they can
  * be moved, lengthened and shortened on the timeline. Then a shape (9:16, 1:1, 16:9), WhatsApp
  * size for a small file, a file name, and the video is made here and shown here. The real video
- * from the OBS recording is the PC's job: Get the real video on the clip sheet.
+ * from the OBS recording is the PC's job: Extract video on the clip sheet.
  */
 @Composable
 private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
@@ -1134,7 +1134,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
             }
 
             when (tool) {
-                Tool.CLIP -> StudioSheet("Clip", "Make the video of this clip, or of one on the booth's shared list.", { tool = null }) {
+                Tool.CLIP -> StudioSheet("Clip", "Turn this clip into a video, or one on the booth's shared list.", { tool = null }) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.sunken)) {
                         val rows = listOf(Triple("This clip", clipTitle(r, c), c)) + shared.map { (b, clip) ->
                             Triple(b.name, "by ${b.by.ifBlank { "the booth" }} · ${clipLength(b.keptMs)}", clip)

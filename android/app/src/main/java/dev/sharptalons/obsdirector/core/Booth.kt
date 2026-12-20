@@ -236,7 +236,7 @@ object Booth {
         mapOf("file" to JsonPrimitive(file), "ids" to JsonArray(ids.map { JsonPrimitive(it) })), "Joined into one clip.") { putList(it) }
 
     /**
-     * Asks the PC for the real video of a clip on the booth list ([clipId]), or of this phone's
+     * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this phone's
      * own clip ([personal], in file times) that isn't on it. [now] or after the service.
      */
     fun requestVideo(file: String, clipId: String, now: Boolean, personal: Clip? = null) {
@@ -246,7 +246,7 @@ object Booth {
         call("video.request", args, null) { d ->
             Director.toast(when (d["state"]?.jsonPrimitive?.content) {
                 "waiting_approval" -> "Asked. The video is made once the controller says yes."
-                else -> if (now) "The PC is making the video." else "The PC makes the video after the service."
+                else -> if (now) "The PC is extracting the video." else "The PC makes the video after the service."
             })
         }
     }

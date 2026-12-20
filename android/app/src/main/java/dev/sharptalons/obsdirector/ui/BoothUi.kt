@@ -54,7 +54,7 @@ import dev.sharptalons.obsdirector.core.VideoRequest
 
 /*
  * The booth list and the real videos, on the phone: the OBS recording sheet's Booth list
- * section, the clip sheet's Suggest to the booth and Get the real video, and the controller's
+ * section, the clip sheet's Suggest to the booth and Extract video using clip, and the controller's
  * approvals. The list itself lives on the PC (core/Booth.kt).
  */
 
@@ -213,20 +213,20 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             }
             if (c.state == "official") {
                 val again = video?.done == true && video.sig != c.sig
-                val label = when { !controller -> "Ask for the original video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract original video" }
+                val label = when { !controller -> "Ask for the video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract video" }
                 if (video == null || video.done || video.state == "failed" || video.state == "missing")
                     BoothButton(label, Icons.Outlined.Movie, strong = controller && c.state == "official" && (video == null || again)) { asking = true }
             }
             if (controller && c.state == "official" && !mine) BoothButton("Put aside") { Booth.setState(file, c.id, "hidden", "${c.name} put aside.") }
         }
     }
-    if (asking) WhenSheet(if (controller) "Extract original video · ${c.name}" else "Ask for the original video · ${c.name}",
+    if (asking) WhenSheet(if (controller) "Extract video using clip · ${c.name}" else "Ask for the video · ${c.name}",
         go = { now -> Booth.requestVideo(file, c.id, now) }, onDismiss = { asking = false })
 }
 
 /**
  * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
- * Clip 4…) and Get the real video. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * Clip 4…) and Extract video using clip. Only for clips inside an OBS recording, on a PC with 0.18 on.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -263,7 +263,7 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
     }
 }
 
-/** A clip's original video on the PC, for the clip sheet's Extract original video and Download to phone. */
+/** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
 internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
     /** the clip changed since its video was made */
     val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig

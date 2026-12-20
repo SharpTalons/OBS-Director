@@ -534,7 +534,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
 	if (!told && QSystemTrayIcon::supportsMessages()) {
 		told = true;
 		tray.showMessage(tr("OBS Director is still on"),
-				 tr("It keeps making videos and answering phones. Right-click this icon to quit."),
+				 tr("It keeps extracting videos and answering phones. Right-click this icon to quit."),
 				 appIcon(), 4000);
 	}
 }
@@ -691,7 +691,8 @@ void MainWindow::refreshServices()
 		for (auto it = makingPills.constBegin(); it != makingPills.constEnd(); ++it)
 			if (it.value()) {
 				const QJsonObject j = jobById(it.key());
-				it.value()->setText(tr("Making %1%").arg(qRound(j.value("progress").toDouble() * 100)));
+				it.value()->setText(
+					tr("Extracting %1%").arg(qRound(j.value("progress").toDouble() * 100)));
 			}
 		return;
 	}
@@ -758,8 +759,8 @@ void MainWindow::refreshServices()
 		}
 		hh->addWidget(Kit::label(sub, "sub13", head), 1);
 		if (isOpen && waitingNoVideo > 0) {
-			auto *all =
-				Kit::button(live ? tr("Make all after the service") : tr("Make all now"), "t", head);
+			auto *all = Kit::button(live ? tr("Extract all after the service") : tr("Extract all now"), "t",
+						head);
 			connect(all, &QPushButton::clicked, this, [this, file, path, clips, latest, live] {
 				for (const QJsonObject &cl : clips) {
 					const QJsonObject j = latest.value(file + "|" + cl.value("id").toString());
@@ -810,13 +811,13 @@ void MainWindow::refreshServices()
 				QPushButton *act = nullptr;
 				if (j.isEmpty() || st == "cancelled") {
 					pl = Kit::pill(tr("No video yet"), "grey", row);
-					act = Kit::button(tr("Make video"), "p", row, "movie");
+					act = Kit::button(tr("Extract video using clip"), "p", row, "movie");
 					connect(act, &QPushButton::clicked, this,
 						[this, file, path, id, live] { makeVideo(file, path, id, !live); });
 				} else if (st == "done") {
 					if (j.value("sig").toString() != BoothLists::signature(cl)) {
 						pl = Kit::pill(tr("Changed since the video"), "grey", row);
-						act = Kit::button(tr("Make it again"), "p", row);
+						act = Kit::button(tr("Extract again"), "p", row);
 						connect(act, &QPushButton::clicked, this, [this, file, path, id, live] {
 							makeVideo(file, path, id, !live);
 						});
@@ -828,7 +829,7 @@ void MainWindow::refreshServices()
 					}
 				} else if (st == "cutting" || st == "checking") {
 					pl = Kit::pill(
-						tr("Making %1%").arg(qRound(j.value("progress").toDouble() * 100)),
+						tr("Extracting %1%").arg(qRound(j.value("progress").toDouble() * 100)),
 						"blue", row);
 					makingPills[jid] = pl;
 				} else if (st == "failed") {
@@ -861,10 +862,10 @@ void MainWindow::refreshServices()
 					QMenu m(this);
 					m.addAction(tr("Edit clip…"), this,
 						    [this, file, path, id] { editClip(file, path, id); });
-					m.addAction(tr("Make the video now"), this,
+					m.addAction(tr("Extract video using clip now"), this,
 						    [this, file, path, id] { makeVideo(file, path, id, true); });
 					if (live)
-						m.addAction(tr("Make it after the service"), this,
+						m.addAction(tr("Extract it after the service"), this,
 							    [this, file, path, id] {
 								    makeVideo(file, path, id, false);
 							    });
@@ -941,7 +942,7 @@ void MainWindow::makeVideo(const QString &file, const QString &path, const QStri
 					  now ? "now" : "after", {}, &out);
 	if (err == "unknown_recording")
 		QMessageBox::warning(this, tr("Recording not found"),
-				     tr("%1 isn't where OBS saved it. Make the video, then use Find recording… in "
+				     tr("%1 isn't where OBS saved it. Extract the video, then use Find recording… in "
 					"its ⋮.")
 					     .arg(file));
 	else if (!err.isEmpty())
@@ -1385,7 +1386,7 @@ QWidget *MainWindow::buildSettings()
 	});
 	lastRow(look);
 
-	QFrame *making = section(tr("Making videos"));
+	QFrame *making = section(tr("Extracting videos"));
 	row(making, tr("Use the graphics card when it can"), gpuSub, toggle(gpu));
 	QLabel *fallbackSub = nullptr;
 	row(making, tr("If the graphics card can't"), fallbackSub, Kit::pill(tr("Automatic"), "ok", nullptr));
@@ -1429,7 +1430,7 @@ QWidget *MainWindow::buildSettings()
 	row(making, tr("Let OBS go first"), lowSub, toggle(lowPriority));
 	lowSub->setText(tr("Videos are made at low priority, so OBS never waits"));
 	QLabel *awakeSub = nullptr;
-	row(making, tr("Keep the PC awake while making videos"), awakeSub, toggle(awake));
+	row(making, tr("Keep the PC awake while extracting videos"), awakeSub, toggle(awake));
 	awakeSub->setText(tr("So a long list finishes"));
 	lastRow(making);
 
@@ -1518,7 +1519,7 @@ void MainWindow::loadSettings()
 	const QString enc = engine->usedEncoder();
 	const QString card = gpuName();
 	if (!s.useGpu)
-		gpuSub->setText(tr("Off · the processor makes the videos"));
+		gpuSub->setText(tr("Off · the processor extracts the videos"));
 	else if (enc.isEmpty())
 		gpuSub->setText(card.isEmpty() ? tr("Checked when the first video is made")
 					       : tr("%1 · checked when the first video is made").arg(card));
@@ -1529,7 +1530,7 @@ void MainWindow::loadSettings()
 					     : enc.contains("qsv")   ? tr("Intel graphics")
 								     : tr("An AMD graphics card")));
 	else
-		gpuSub->setText(tr("No graphics card that can make videos was found · the processor does it"));
+		gpuSub->setText(tr("No graphics card that can extract videos was found · the processor does it"));
 	qualitySub->setText(s.exact ? tr("Same as the OBS recording") : tr("Fast copy · may start a little early"));
 	marginSub->setText(s.marginSec <= 0
 				   ? tr("None")
@@ -1618,7 +1619,7 @@ void MainWindow::updateUse()
 	auto use = [&](const ProcessUse &p, bool making) {
 		QString g = tr("graphics %1").arg(pct(p.gpu));
 		if (making)
-			g += " " + tr("(making a video)");
+			g += " " + tr("(extracting a video)");
 		return tr("processor %1").arg(pct(p.cpu)) + " · " + g + " · " + tr("memory %1").arg(mem(p.memory));
 	};
 	obsDot->setProperty("off", !u.obs.running);

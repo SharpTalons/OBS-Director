@@ -28,6 +28,9 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "ui-kit.hpp"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QPainter>
@@ -123,6 +126,27 @@ static QFrame *toolRow(QVBoxLayout *card, const QString &title, QWidget *under, 
 }
 
 /* Tools > OBS Director: how to connect, this PC's address, and the phones allowed to connect. */
+/* The OBS Director PC app, installed next to the plugin (obs-director\clip-cutter). Started
+ * without --background it opens its window; if it already runs, it brings that window forward. */
+static QString pcAppExe()
+{
+	const char *bin = obs_get_module_binary_path(obs_current_module());
+	if (!bin)
+		return {};
+	const QString exe = QFileInfo(QString::fromUtf8(bin)).absoluteDir().filePath("clip-cutter/clip-cutter.exe");
+	return QFileInfo::exists(exe) ? exe : QString();
+}
+
+static void openPcApp(void * = nullptr)
+{
+	const QString exe = pcAppExe();
+	if (exe.isEmpty() || !QProcess::startDetached(exe, {})) {
+		obs_log(LOG_WARNING, "could not open the OBS Director PC app (%s)", qUtf8Printable(exe));
+		QMessageBox::warning(static_cast<QMainWindow *>(obs_frontend_get_main_window()), text("OBSDirector"),
+				     text("OBSDirector.Tools.NoPcApp"));
+	}
+}
+
 static void showConnectInfo(void *)
 {
 	if (!server)
@@ -169,6 +193,11 @@ static void showConnectInfo(void *)
 		version->setToolTip(QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"));
 		words->addWidget(version);
 		head->addLayout(words, 1);
+		/* the PC app: videos, the waiting list and users, in its own window */
+		auto *pcApp = Kit::button(text("OBSDirector.Tools.OpenPcApp"), "p", page);
+		pcApp->setEnabled(!pcAppExe().isEmpty());
+		QObject::connect(pcApp, &QPushButton::clicked, &dlg, [] { openPcApp(); });
+		head->addWidget(pcApp, 0, Qt::AlignVCenter);
 		root->addLayout(head);
 		auto *intro = Kit::label(text("OBSDirector.Tools.Intro"), "sub13", page);
 		intro->setWordWrap(true);
@@ -409,6 +438,7 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 			obs_log(LOG_WARNING, "could not add the desk dock");
 		server = new DirectorServer(dock);
 		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools"), showConnectInfo, nullptr);
+		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools.OpenPcApp"), openPcApp, nullptr);
 		updates = new UpdateCheck(
 			[](const QString &line) {
 				if (dock)

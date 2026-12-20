@@ -35,6 +35,7 @@ class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
 class SysStats;
+class PcUpdate;
 class UsersPage;
 class ClipEditor;
 namespace Kit {
@@ -97,6 +98,9 @@ private:
 	QStackedWidget *pages = nullptr;
 	QFrame *strip = nullptr;
 	QLabel *recPill = nullptr, *line = nullptr, *sideFoot = nullptr;
+	QPushButton *openObs = nullptr;
+	PcUpdate *pcUpdate = nullptr;
+	QLabel *obsSettingSub = nullptr;
 	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr;
 	QLabel *obsDot = nullptr;
 

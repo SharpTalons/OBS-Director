@@ -170,6 +170,11 @@ QJsonArray CutterEngine::jobs() const
 	return arr;
 }
 
+bool CutterEngine::obsRunning() const
+{
+	return now() - BoothFiles::readJson(BoothFiles::stateFile()).value("at").toInteger() < 15000;
+}
+
 bool CutterEngine::serviceLive(bool *streaming) const
 {
 	const QJsonObject s = BoothFiles::readJson(BoothFiles::stateFile());

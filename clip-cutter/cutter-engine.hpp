@@ -59,6 +59,8 @@ class CutterEngine : public QObject {
 	Q_OBJECT
 
 public:
+	/* OBS is open: the plugin rewrote state.json within the last 15 s */
+	bool obsRunning() const;
 	explicit CutterEngine(QObject *parent = nullptr);
 	~CutterEngine() override;
 

@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "sys-stats.hpp"
 #include "ui-kit.hpp"
 #include "users-page.hpp"
+#include "pc-tools.hpp"
 
 #include "booth-lists.hpp"
 
@@ -349,8 +350,20 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 		QDir().mkpath(engine->settings.videosDir());
 		QDesktopServices::openUrl(QUrl::fromLocalFile(engine->settings.videosDir()));
 	});
+	/* OBS is closed: open it from here (OBS Director carries on making videos either way) */
+	openObs = Kit::button(tr("Open OBS"), "p", strip, "play");
+	openObs->setVisible(false);
+	connect(openObs, &QPushButton::clicked, this, [this] {
+		if (!ObsLauncher::open())
+			QMessageBox::information(
+				this, tr("OBS Director"),
+				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
+		else
+			openObs->setText(tr("Opening OBS…"));
+	});
 	sh->addWidget(recPill);
 	sh->addWidget(line, 1);
+	sh->addWidget(openObs);
 	sh->addWidget(folderButton);
 	cv->addWidget(strip);
 
@@ -546,6 +559,14 @@ void MainWindow::refreshTop()
 	recPill->setText(QStringLiteral("● ") + (streaming ? tr("OBS is streaming") : tr("OBS is recording")));
 	recPill->setVisible(live);
 	line->setText(engine->line());
+	const bool obs = engine->obsRunning();
+	if (openObs) {
+		if (obs || !openObs->isVisible())
+			openObs->setText(tr("Open OBS"));
+		openObs->setVisible(!obs && !ObsLauncher::exe().isEmpty());
+	}
+	if (obsSettingSub)
+		obsSettingSub->setText(obs ? tr("Open") : tr("Closed · videos are still made from here"));
 }
 
 void MainWindow::refreshSide()
@@ -1419,6 +1440,42 @@ QWidget *MainWindow::buildSettings()
 	row(files, tr("Shared with OBS"), sharedSub, shared);
 	sharedSub->setText(QDir::toNativeSeparators(BoothFiles::root()));
 	lastRow(files);
+
+	/* OBS, and updating OBS Director (the plugin and this app) from here */
+	QFrame *obsCard = section(tr("OBS and updates"));
+	auto *obsButton = Kit::button(tr("Open OBS"), "o", nullptr, "play");
+	connect(obsButton, &QPushButton::clicked, this, [this] {
+		if (!ObsLauncher::open())
+			QMessageBox::information(
+				this, tr("OBS Director"),
+				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
+	});
+	row(obsCard, tr("OBS Studio"), obsSettingSub, obsButton);
+	pcUpdate = new PcUpdate(this);
+	QLabel *updateSub = nullptr;
+	auto *updateButton = Kit::button(tr("Check now"), "o", nullptr);
+	row(obsCard, tr("OBS Director plugin and app"), updateSub, updateButton);
+	auto showUpdate = [this, updateSub, updateButton] {
+		updateSub->setText(pcUpdate->status());
+		updateButton->setText(pcUpdate->available() ? tr("Update") : tr("Check now"));
+		updateButton->setProperty("k", pcUpdate->available() ? "p" : "o");
+		updateButton->style()->polish(updateButton);
+		updateButton->setEnabled(!pcUpdate->busy());
+	};
+	showUpdate();
+	connect(pcUpdate, &PcUpdate::changed, this, showUpdate);
+	connect(pcUpdate, &PcUpdate::tell, this,
+		[this](const QString &t) { QMessageBox::information(this, tr("OBS Director"), t); });
+	/* the installer replaces this app too: close it, and OBS starts it again */
+	connect(pcUpdate, &PcUpdate::installing, this, [] { QTimer::singleShot(500, qApp, &QCoreApplication::quit); });
+	connect(updateButton, &QPushButton::clicked, this, [this] {
+		if (pcUpdate->available())
+			pcUpdate->install(engine->obsRunning());
+		else
+			pcUpdate->check();
+	});
+	lastRow(obsCard);
+	QTimer::singleShot(3000, pcUpdate, &PcUpdate::check);
 
 	loadSettings();
 	return page;

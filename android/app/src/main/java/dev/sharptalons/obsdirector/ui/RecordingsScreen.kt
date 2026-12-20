@@ -769,7 +769,7 @@ private fun SessionRow(o: ObsRecording, v: ObsView, today: Boolean, clipCount: I
             Icon(Icons.Filled.Movie, null, tint = if (red) Tints.rec.ink else T.onSecondaryContainer, modifier = Modifier.size(24.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(sessionName(o.startedAt), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(o.baseName, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             val facts = listOfNotNull(BoothClock.hms(o.durationMs) + if (o.live) " so far" else "", clipsText(clipCount),
                 if (videoCount > 0) "$videoCount with video" else null).joinToString(" · ")
             Text(facts, style = Type.body.copy(fontSize = 13.sp, color = if (o.live) Tints.rec.ink else T.text2, fontFeatureSettings = "tnum"),
@@ -795,20 +795,6 @@ private fun DayLabel(day: String) {
     Text(day, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
         modifier = Modifier.padding(start = 4.dp, top = 8.dp).semantics { heading() })
 }
-
-/** A session's name in words, as the mock-up's "Sunday service": its weekday and the part of the day. */
-internal fun sessionName(at: Long): String {
-    val cal = java.util.Calendar.getInstance().apply { timeInMillis = at }
-    val h = cal.get(java.util.Calendar.HOUR_OF_DAY)
-    val part = when { h < 12 -> "morning"; h < 17 -> "afternoon"; else -> "evening" }
-    return SimpleDateFormat("EEEE", Locale.getDefault()).format(java.util.Date(at)) + " " + part
-}
-
-/** "Wednesday 16 December": the day line over a quiet session's page. */
-internal fun sessionWeekday(at: Long): String = SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(java.util.Date(at))
-
-/** "20 December": the date line over a session page's name. */
-internal fun sessionDate(at: Long): String = SimpleDateFormat("d MMMM", Locale.getDefault()).format(java.util.Date(at))
 
 /**
  * A clip's thumbnail in the list, 64 by 44: the video's picture with a play button once it has a

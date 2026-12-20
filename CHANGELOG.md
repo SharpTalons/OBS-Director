@@ -5,6 +5,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Fixed
+- **Session and recording names are back to what they were before 0.25.0.** Recordings and the session page in the phone app and the browser show each recording's OBS name again (for example "2026-12-20 10-00-00"), and sessions OBS didn't record show their time, instead of names like "Sunday morning".
+
 ## [0.25.0] - 2026-12-20
 
 ### Changed

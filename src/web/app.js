@@ -2013,10 +2013,12 @@ function boothEvent(name, d) {
 		}
 	} else if (name === 'video.jobs') {
 		booth.jobs = Array.isArray(d.jobs) ? d.jobs : booth.jobs;
+		autoDownloadReady();
 	} else if (name === 'video.settings') {
 		if (typeof d.approval === 'boolean') booth.approval = d.approval;
 	} else if (name === 'video.ready') {
 		booth.jobs = booth.jobs.filter((j) => j.id !== d.id).concat([d]);
+		autoDownloadReady();
 		/* the one who asked hears of it, and the controller who looks after the videos */
 		if (d.by === settings.deviceName || state.canSendClipList) {
 			const what = 'Video ready: ' + (d.title || 'Clip ' + d.n);
@@ -2154,14 +2156,64 @@ function requestVideo(file, clipId, now, personal) {
 		: now ? 'The PC is making the video.' : 'The PC makes the video after the service.'));
 }
 /** Now or after the service: the question before a video. */
-function askWhen(title, go) {
-	view.ask = { title, plain: true, label: 'Make it now', run: () => go(true), alt: { label: 'After the service', run: () => go(false) },
-		body: 'Clip Cutter on the PC cuts it from the OBS recording, at full quality. After the service, it waits until OBS stops recording and streaming.' };
+function askWhen(title, go, later) {
+	view.ask = { title, plain: true, label: 'Extract it now', run: () => { go(true); if (later) setTimeout(() => askSendWhenReady(later), 0); },
+		alt: { label: 'After the service', run: () => go(false) },
+		body: 'The OBS Director app on the PC extracts it from the OBS recording, at full quality. After the service, it waits until OBS stops recording and streaming.' };
 	render();
 }
+/**
+ * After Extract it now: download it to this device as soon as the PC has it, or later with the
+ * Download button that shows once it's ready. [later] = { file, clipId, name }.
+ */
+const autoDownloads = [];
+function askSendWhenReady(later) {
+	if (!state.canSendClipList) return;
+	view.ask = { title: 'Send it to this device?', plain: true, label: 'When it’s ready · 720p',
+		run: () => { autoDownloads.push({ ...later, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); },
+		alt: { label: 'Later', run: () => toast('Download it from the clip once it says Video ready.') },
+		body: 'The PC extracts it first. Later: a Download button shows on the clip once the video is ready.' };
+	render();
+}
+/** a video asked for "when it's ready" is done: download it once */
+function autoDownloadReady() {
+	for (let i = autoDownloads.length - 1; i >= 0; i--) {
+		const a = autoDownloads[i];
+		const j = booth.jobs.find((x) => x.file === a.file && x.clipId === a.clipId && x.state === 'done' && (x.created || 0) >= a.since - 60000);
+		if (!j) continue;
+		autoDownloads.splice(i, 1);
+		downloadVideo(j, true, a.name);
+	}
+}
+/** the height of a video the PC made, as people say it: 1080p, 720p… */
+const qualityName = (job, small) => (small ? '720p' : (job && job.height ? job.height + 'p' : '1080p'));
 const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
+/**
+ * Where the original video stands, in words: ready on the PC (with Download, for the controller),
+ * extracting, waiting, or why it didn't work. Nothing before it is asked for, so Download never
+ * shows before there is a video.
+ */
+function videoReadyLine(j, controller, name, lenMs) {
+	if (!j || j.state === 'cancelled') return null;
+	const line = (kind, ic, title, sub, action) => h('div.ready-line.' + kind, { role: 'status' }, icon(ic, 20),
+		h('span.grow', h('b', title), h('small', sub)), action || null);
+	if (j.state === 'done') return line('good', 'check', 'Video ready on the PC', controller ? 'Download it to this device when you want it' : 'The controller can download it',
+		controller ? h('button.btn.primary.small-btn', { type: 'button', onclick: () => askDownload(j, name, lenMs) }, icon('down', 16), 'Download') : null);
+	if (j.state === 'failed' || j.state === 'missing') return line('bad', 'alert', 'The video didn’t work',
+		j.state === 'missing' ? 'The PC can’t find this recording. Check it’s in OBS’s recordings folder, then try again.' : j.error || 'Something went wrong on the PC. Try again.');
+	if (j.state === 'cutting' || j.state === 'checking') return line('busy', 'pc', 'Extracting ' + Math.floor((j.progress || 0) * 100) + '%', 'On the PC. You can close this; it carries on.');
+	if (j.state === 'waiting_approval') return line('wait', 'clock', 'Waiting for the controller', 'The video is extracted once they say yes.');
+	return line('wait', 'clock', j.when === 'after' ? 'Extracted after the service' : 'Waiting on the PC', j.when === 'after' ? 'Once OBS stops recording and streaming.' : 'Next in the PC’s list.');
+}
+/** Download: the 720p copy or the full size, each with its size */
+function askDownload(j, name, lenMs) {
+	view.ask = { title: 'Download ' + name, plain: true, label: '720p · about ' + mb(lenMs / 1000 * 190000), run: () => downloadVideo(j, true, name),
+		alt: { label: qualityName(j, false) + ' · about ' + mb(lenMs / 1000 * 1000000), run: () => downloadVideo(j, false, name) },
+		body: 'The 720p copy is made by the PC first, then comes over the Wi-Fi. ' + qualityName(j, false) + ' is the video as the PC extracted it.' };
+	render();
+}
 /** the newest video of each clip of [file] */
 function latestVideos(file) {
 	const out = {};
@@ -2244,9 +2296,9 @@ function boothSection(file) {
 		}
 		if (c.state === 'official' && videoAskable(v)) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
-			const label = !controller ? 'Ask for the video' : again ? 'Make it again' : v && v.state === 'done' ? 'Make again' : 'Make video';
+			const label = !controller ? 'Ask for the original video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract original video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
-				onclick: () => askWhen((controller ? 'Make the video of ' : 'Ask for the video of ') + boothName(c) + '?', (now) => requestVideo(file, c.id, now)) }, icon('cut', 16), label));
+				onclick: () => askWhen((controller ? 'Extract original video · ' : 'Ask for the original video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c) }) }, icon('cut', 16), label));
 		}
 		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
 		return h('div.booth-clip',
@@ -2286,16 +2338,16 @@ function clipBoothRow(r, c) {
 			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n + '. The controller decides.'
 				: onList.state === 'dismissed' ? 'The controller didn’t take it for the booth. It stays here.'
 					: onList.joinedInto ? 'Joined into another clip on the booth list' : 'Put aside on the booth list';
-	const vw = videoWords(v, onList && onList.sig);
 	return h('div.booth-row',
 		h('div.row', icon('device', 18), h('span.grow', status)),
-		vw ? h('div.booth-badges', badge(vw)) : null,
 		h('div.booth-actions',
 			!onList && !(c.suggested && !controller)
 				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
-			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen('The real video of ' + shortName(c) + '?',
+			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract original video · ' : 'Ask for the original video · ') + shortName(c),
 				/* a clip on the official list goes by its number; one that isn't goes as it is here */
-				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip)) }, icon('cut', 16), v && v.state === 'done' ? 'Make the video again' : 'Get the real video') : null),
+				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c) }) },
+				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract original video' : 'Ask for the original video') : null),
+		videoReadyLine(v, controller, shortName(c), keptMs(fileClip)),
 		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
 }
 
@@ -2517,6 +2569,11 @@ function structureKey() {
 
 /** Rebuild the screen. Whatever is being typed (text, cursor, focus) carries over. */
 function render() {
+	if (view.resumeListen && !view.edit && view.name === 'monitor' && state.link === 'connected') {
+		view.resumeListen = false;
+		audio.start();
+		toast('Listening back on');
+	}
 	/* lets the stylesheet hide the header on a phone off Monitor while all is well */
 	document.body.dataset.view = view.name;
 	document.body.dataset.link = state.link;
@@ -3267,6 +3324,13 @@ function installCard() {
 }
 
 /** The log, for sending for diagnosis: the share sheet where there is one, otherwise a download. */
+/** the log as a file in Downloads, to keep or send later */
+function saveLog() {
+	applog.flush();
+	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
+	download(name, new Blob([applog.text()], { type: 'text/plain' }));
+	toast('Saved to Downloads as ' + name + '.');
+}
 async function shareLog() {
 	applog.flush();
 	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
@@ -4278,7 +4342,8 @@ const Trim = {
 /** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
 function openEditor(r, c) {
 	if (player.key && player.key !== 'trim') player.stop();
-	if (state.listening) audio.stop();
+	/* the editor plays the clip, so listening stops; back on Monitor it comes on again */
+	if (state.listening) { audio.stop(); view.resumeListen = true; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const [a, b] = Trim.centred(c.startMs, c.endMs), from = Math.round(c.startMs - (b - a) / 2);
 	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), cutFrom: null, active: 'start', from, to: from + b - a, head: c.startMs, ask: false };
@@ -5506,6 +5571,10 @@ function studioDialog(r, c, sound) {
 		h('div.st-viewer-stage', v),
 		h('div.st-saved', icon('check', 18), 'Downloaded as ' + m.name + ' · ' + m.about),
 		h('div.row.st-viewer-actions', h('button.btn.primary.big.grow', { type: 'button', onclick: share }, icon('share', 18), 'Share'),
+			/* as the phone's mini player: keep watching in a small window over other tabs and apps */
+			document.pictureInPictureEnabled ? h('button.btn.tonal.big', { type: 'button', 'aria-label': 'Play in a small window',
+				onclick: async () => { try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else { await v.play(); await v.requestPictureInPicture(); } } catch { toast('This browser can’t play it in a small window.'); } } },
+				icon('video', 18), 'Mini player') : null,
 			h('button.btn.tonal.big.grow', { type: 'button', onclick: () => { v.pause(); S.made = null; paint(); } }, icon('edit', 18), 'Keep editing'))];
 	}
 
@@ -5668,9 +5737,10 @@ async function downloadVideo(job, small, name) {
 		}
 		const d = res.data || {};
 		if (d.state === 'making') { await new Promise((ok) => setTimeout(ok, 1500)); continue; }
-		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: d.name || name + '.mp4' });
+		const called = ((name || (d.name || 'Clip').replace(/\.mp4$/i, '')) + ' · ' + qualityName(job, small) + '.mp4').replace(/[\\/:*?"<>|]/g, '_');
+		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: called });
 		document.body.append(a); a.click(); a.remove();
-		return toast('Downloading ' + (d.name || 'the video') + '.');
+		return toast('Downloading ' + called + '.');
 	}
 	toast('The phone copy is taking too long. Try again later.');
 }
@@ -6255,26 +6325,24 @@ function sessionPage() {
 		const j = videos[x.c.id];
 		const changed = j && j.state === 'done' && x.on && j.sig && j.sig !== x.on.sig;
 		const official = x.on && x.on.state === 'official';
-		const extract = () => askWhen('Extract the video of ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc));
+		const extract = () => askWhen('Extract original video · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c) });
 		const ex = !controller ? tile('Extract video', 'lock', 'locked', null)
-			: !j || ['failed', 'missing', 'cancelled'].includes(j.state) ? tile(j && j.state === 'failed' ? 'Try again' : 'Extract video', 'pc', '', extract)
+			: j && (j.state === 'failed' || j.state === 'missing') ? tile('Try again', 'alert', 'bad', extract)
+			: !j || j.state === 'cancelled' ? tile('Extract video', 'pc', '', extract)
 				: changed ? tile('Extract again', 'pc', 'warn', extract)
 					: j.state === 'done' ? tile('Extracted', 'check', 'good', extract)
-						: j.state === 'cutting' || j.state === 'checking' ? tile(Math.floor((j.progress || 0) * 100) + '% done', 'pc', '', null, h('i.sp-bar', { style: { width: Math.floor((j.progress || 0) * 100) + '%' } }))
+						: j.state === 'cutting' || j.state === 'checking' ? tile('Extracting ' + Math.floor((j.progress || 0) * 100) + '%', 'pc', 'busy', null, h('i.sp-bar', { style: { width: Math.floor((j.progress || 0) * 100) + '%' } }))
 							: j.when === 'after' ? tile('After service', 'clock', 'warn', extract) : tile('Waiting', 'clock', '', null);
 		const dl = !controller ? tile('Download', 'lock', 'locked', null)
-			: j && j.state === 'done' ? tile('Download', 'down', 'blue', () => {
-				view.ask = { title: 'Download ' + shortName(x.c), plain: true, label: '720p · about ' + mb(keptMs(x.fc) / 1000 * 190000), run: () => downloadVideo(j, true, shortName(x.c)),
-					alt: { label: 'Full size · about ' + mb(keptMs(x.fc) / 1000 * 1000000), run: () => downloadVideo(j, false, shortName(x.c)) },
-					body: 'The 720p copy is made by the PC first, then comes over the Wi-Fi. Full size is the video as the PC extracted it.' };
-				render();
-			}) : tile('Download', 'down', 'locked', null);
+			: j && j.state === 'done' ? tile('Download', 'down', 'blue', () => askDownload(j, shortName(x.c), keptMs(x.fc))) : null;
 		const lit = j && j.state !== 'done' && !['failed', 'missing', 'cancelled'].includes(j.state);
 		return h('article.sp-clip' + (lit ? '.lit' : ''),
 			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
 				h('div.grow', h('b', x.c.note || shortName(x.c)), h('small', hms(x.fc.startMs) + ' – ' + hms(x.fc.endMs) + ' · ' + x.by)),
 				h('span.sp-len', clipLength(keptMs(x.c)))),
-			h('div.sp-tiles', tile('Edit', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Make video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl));
+			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Audio to video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
+			/* a word under the tiles once it's extracted, so "Video ready" is plain to see */
+			controller && j && j.state === 'done' && !changed ? h('div.sp-ready', icon('check', 16), 'Video ready on the PC · tap Download') : null);
 	};
 	/* the session's sound in the head, as the phone's ▶: play it once it is in this browser, else save it */
 	const headSound = (rec) => {
@@ -6355,11 +6423,14 @@ function recordingSheet() {
 				(c.tags && c.tags.length) ? h('div.row-tags.sheet-tags', c.tags.map((t) => h('span.row-tag', tagLabel(t)))) : null,
 				/* one Share, as in the app: the share sheet where the browser has one (Save to Files is there
 				 * on an iPhone), otherwise a download; always the clip as it is now */
-				h('div.sheet-tiles.four',
-					tile('Edit', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
-					tile('Video', 'video', 'purple', () => { close(); openStudio(r, c); }),
-					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share or save',
+				h('div.sheet-tiles.five',
+					tile(c.note ? 'Edit note' : 'Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
+					tile('Edit audio', 'cut', 'teal', () => openEditor(r, c)),
+					tile('Audio to video', 'video', 'purple', () => { close(); openStudio(r, c); }),
+					h('button.sheet-tile', { type: 'button', disabled: !!view.saving, 'aria-label': 'Save the clip to this device',
+						onclick: async () => { view.saving = true; render(); try { const w = await clipWav(r, c); if (w) { download(w.name, w.blob); toast('Saved to Downloads as ' + w.name + '.'); } } finally { view.saving = false; render(); } } },
+						view.saving ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('down', 22), view.saving ? 'Saving…' : 'Save'),
+					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share',
 						onclick: async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } } },
 						view.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22), view.sharing ? 'Preparing…' : 'Share')),
 				/* where it stands with the booth list, and the real video from the PC */
@@ -6446,25 +6517,29 @@ function settingsPage() {
 			['info', 'pc', 'OBS PC', () => state.pc + ' · ' + location.host],
 			['text', 'name', 'This browser in OBS', 'deviceName'],
 		]],
-		['Listening and clips', 'rec', [
+		['Listening', 'teal', [
 			['switch', 'head', 'Start listening when connected', 'autoListen'],
 			['choice', 'mute', 'When you play a clip, lower the mix', 'duckPct', [[80, 'By 80%'], [90, 'By 90%'], [100, 'All the way']]],
+		]],
+		['Clips', 'rec', [
+			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
+			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
+			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
 			['switch', 'bookmark', ['Mark clips in the OBS recording', 'Adds a chapter at each clip, which editors and players show'], 'chapters'],
 			['choice', 'export', 'Export as', 'exportFormat', Exporter.formats.map((f) => [f.id, f.label])],
+		]],
+		['Booth and PC', 'ok', [
 			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */
 			...(state.canSendClipList ? [['choice', 'upload', ['Clip list on the PC', 'Saved beside the recording for the editor'], 'pcClipLists', [[true, 'Automatically'], [false, 'Only when I send it']]]]
 				: [['info', 'upload', 'Clip list on the PC', () => 'Controller only'], ['note', 'device', NOT_CONTROLLER_CLIP_LIST]]),
 			/* the booth list on the PC: the controller's clips go straight on; the others suggest */
 			...(booth.available ? (state.canSendClipList
 				? [['info', 'device', ['Booth list', 'Your clips go straight on it'], () => 'Controller'],
-					['choice', 'cut', ['Videos others ask for', 'Clip Cutter on the PC makes them'], 'videoApproval', [[true, 'Wait for my approval'], [false, 'Made straight away']]]]
+					['choice', 'cut', ['Videos others ask for', 'The OBS Director app on the PC extracts them'], 'videoApproval', [[true, 'Wait for my approval'], [false, 'Extracted straight away']]]]
 				: [['choice', 'device', ['Booth list', 'When your clips are offered to the controller'], 'suggestAuto', [[false, 'Only when I tap'], [true, 'Automatically']]],
-					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Made straight away')]]) : []),
-			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
-			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
-			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
+					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Extracted straight away')]]) : []),
 		]],
-		['Storage in this browser', 'purple', [
+		['Files and storage', 'purple', [
 			['choice', 'calendar', ['Keep clip sound for', 'The mix this browser saved for each service'], 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
 			['info', 'disk', 'Sound saved here', () => deviceSpace.line()],
 			...(deviceSpace.note() ? [['note', 'device', deviceSpace.note()]] : []),
@@ -6473,7 +6548,7 @@ function settingsPage() {
 			...(clipCount() ? [['danger', 'trash', 'Delete all clips', 'Delete', askDeleteAll]] : []),
 			['danger', 'trash', ['Forget this browser', 'Removes clips, sound and settings here; OBS asks to allow it again'], 'Remove', askForget],
 		]],
-		['Recording safety', 'orange', [
+		['Recording and stream', 'orange', [
 			/* stopping the service recording can't be undone: never shorter than a second */
 			['choice', 'timer', 'Hold to stop recording', 'holdMs', [[1000, '1 s'], [2000, '2 s']]],
 			['choice', 'mute', 'Warn if the mix is silent for', 'silenceSeconds', [[0, 'Off'], [10, '10 s'], [20, '20 s'], [30, '30 s']]],
@@ -6489,8 +6564,9 @@ function settingsPage() {
 			...(navigator.vibrate ? [['choice', 'vibrate', 'Vibration (phones only)', 'haptics', [[0, 'Off'], [1, 'Light'], [2, 'Medium'], [3, 'Strong']]]] : []),
 			...(navigator.wakeLock ? [['switch', 'device', 'Keep the screen on while connected', 'keepScreenOn']] : []),
 		]],
-		['Troubleshooting', 'orange', [
+		['Help and troubleshooting', 'orange', [
 			['info', 'log', 'Page log', () => applog.items.length + (applog.items.length === 1 ? ' line · ' : ' lines · ') + applog.kb() + ' KB'],
+			['action', 'install', ['Save the log', 'To this device’s Downloads'], 'Save', () => saveLog()],
 			['action', 'share', 'Share the log', 'Send it', () => shareLog()],
 			['action', 'trash', 'Clear the log', 'Clear', () => { applog.clear(); toast('Log cleared'); render(); }],
 		]],

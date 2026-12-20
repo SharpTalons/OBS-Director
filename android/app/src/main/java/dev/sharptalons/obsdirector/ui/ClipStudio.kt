@@ -215,7 +215,7 @@ private fun sharedClip(r: Recording, file: String, b: BoothClip): Clip? {
 }
 
 /** "0:14.2" */
-private fun shortTime(ms: Long): String {
+internal fun shortTime(ms: Long): String {
     val t = ms.coerceAtLeast(0)
     return "%d:%02d.%d".format(t / 60_000, t / 1000 % 60, t / 100 % 10)
 }

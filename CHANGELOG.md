@@ -5,6 +5,21 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-20
+
+### Changed
+- **The phone app now looks like the approved mock-ups**:
+  - **Recordings** groups each session in its own card under a day heading, with the session's length and clips, and clip rows with a small sound picture.
+  - **The session page** looks like the mock-ups for the controller, for listeners ("My clips") and for sessions OBS didn't record.
+  - **The clip player** shows a big headphones circle in Audio only, sound bars, a seek line, a large play button, Video / Audio only, and Edit audio or Edit video.
+  - **Settings › Files** is a page of its own, showing where everything is saved and how much each folder holds.
+  - **Clip Studio's panels** (words, photos, cutting parts out, a longer sound, What's in this video) share one mock-up layout.
+- **The browser** matches the phone: Recordings, the session page, and Clip Studio with its panels.
+- **The PC app**: the side bar, the status strip and the Settings rows are sized as in the mock-ups.
+
+### Fixed
+- The browser's Lower third panel showed the word "null" under Shows.
+
 ## [0.24.0] - 2026-12-19
 
 ### Added

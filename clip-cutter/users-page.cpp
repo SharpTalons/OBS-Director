@@ -306,8 +306,8 @@ void UsersPage::fillList()
 		auto *wv = new QVBoxLayout(who);
 		wv->setContentsMargins(0, 0, 0, 0);
 		wv->setSpacing(0);
-		auto *name = Kit::label(o.value("name").toString(tr("Unnamed phone")), "b15", who);
-		auto *subLabel = Kit::label(sub, "sub13", who);
+		auto *name = Kit::label(o.value("name").toString(tr("Unnamed phone")), "b14", who);
+		auto *subLabel = Kit::label(sub, "sub", who);
 		subLabel->setWordWrap(true);
 		wv->addWidget(name);
 		wv->addWidget(subLabel);

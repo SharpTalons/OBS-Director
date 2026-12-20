@@ -129,6 +129,9 @@ function icon(name, size = 20) {
 		setEnd: '<path d="M20 4v16M4 7h12M8 12h8M4 17h12"/>',
 		restore: '<path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 4v4.5h4.5M12 8v4l3 2"/>',
 		star: '<path d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>',
+		movie: '<path fill="currentColor" stroke="none" d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V4z"/>',
+		list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor"/><circle cx="4.5" cy="12" r="1" fill="currentColor"/><circle cx="4.5" cy="18" r="1" fill="currentColor"/>',
+		chevDown: '<path d="M6 9l6 6 6-6"/>',
 		starOn: '<path fill="currentColor" d="M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z"/>',
 		search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/>',
 		cut: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.1 8.1L20 20M8.1 15.9L20 4"/>',
@@ -3750,6 +3753,63 @@ function tagSheet(tags, uses) {
 	return dlg;
 }
 
+/** A session's name in words, as the mock-up's "Sunday service": its weekday and the part of the day. As in the app. */
+function sessionName(at) {
+	const d = new Date(at), hr = d.getHours();
+	return d.toLocaleDateString(undefined, { weekday: 'long' }) + ' ' + (hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening');
+}
+/** "20 December": the date line over a session page's name. */
+const sessionDate = (at) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
+
+/**
+ * One session in the list, as the mock-up (R1) draws it: a 48 px square (red for today's or a live
+ * one), its name, then its length and clips. Recording now, saving or a failed save get a second
+ * line. A tap opens its page; the chevron folds its clips away.
+ */
+function mkSessionRow(o, clipCount, showing, today) {
+	const v = obsState(o), red = o.live || today;
+	const open = () => { view.session = o.file; render(); };
+	const exception = o.live || v.action === 'stop' || v.action === 'retry';
+	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), clipsText(clipCount)].join(' · ');
+	return h('div.mk-rec' + (player.key === 'aac:' + o.file ? '.playing' : ''),
+		h('button.mk-rec-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + sessionName(o.startedAt) + ', ' + facts },
+			h('span.mk-sq' + (red ? '.red' : ''), { 'aria-hidden': 'true' }, icon('movie', 24)),
+			h('span.mk-rec-text',
+				h('span.mk-name', sessionName(o.startedAt)),
+				h('span.mk-sub' + (o.live ? '.red' : ''), facts),
+				exception ? h('span.mk-sub', { 'aria-live': 'polite', style: { color: o.live ? 'var(--rec-ink)' : `var(--${v.ink}-ink)` } }, v.line) : null)),
+		clipCount ? h('button.mk-fold', { type: 'button', 'aria-expanded': String(showing), 'aria-label': (showing ? 'Hide' : 'Show') + ' its clips',
+			onclick: () => { if (showing) view.closedClips.add(o.file); else view.closedClips.delete(o.file); render(); } }, icon(showing ? 'chevDown' : 'chev', 24))
+			: h('span.mk-fold', { 'aria-hidden': 'true' }, icon('chev', 24)));
+}
+
+/** A clip's thumbnail, 64 by 44: a picture of its sound with its length in the corner. A tap plays it. */
+function mkThumb(r, c, key, playing, loaded) {
+	const bars = [6, 14, 9, 18, 11, 16, 7, 12, 5].map((x) => h('i', { style: { height: x + 'px' } }));
+	return h('button.mk-thumb', { type: 'button', 'aria-label': (playing ? 'Stop ' : loaded ? 'Carry on playing ' : 'Play ') + clipName(c, r),
+		onclick: () => (playing ? player.stop() : loaded ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)) },
+		playing ? icon('stop', 22) : h('span.mk-bars', { 'aria-hidden': 'true' }, bars),
+		h('small', { 'aria-hidden': 'true' }, clipLength(keptMs(c))));
+}
+
+/** One clip under its session (R1): the thumbnail, "Clip N" with its time in the recording, its note, and a star. */
+function mkClipRow(r, c, file, playingKey) {
+	const key = clipKey(r, c), loaded = playingKey === key, playing = loaded && !player.paused;
+	/* its time in the OBS file, as the session page and the app show it (00:05:12) */
+	const span = file && obsSpans(r).find((x) => x.file === file && c.startMs < x.toMs && c.endMs > x.fromMs);
+	const at = span ? hms(span.fileStartMs + Math.max(c.startMs, span.fromMs) - span.fromMs) : clockAt(r, c.startMs);
+	const open = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
+	const tagChips = settings.showTags !== false ? (c.tags || []).map((t) => h('span.row-tag', tagLabel(t))) : [];
+	return h('div.mk-clip' + (playing ? '.playing' : ''),
+		mkThumb(r, c, key, playing, loaded),
+		h('button.mk-clip-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + clipName(c, r) + (c.fav ? ', starred' : '') },
+			h('span.mk-clip-top', h('b', c.number ? 'Clip ' + c.number : shortName(c)), h('span', at), c.fav ? h('span.mk-star', icon('starOn', 16)) : null),
+			c.number && c.note ? h('span.mk-note', c.note) : null,
+			tagChips.length ? h('span.row-tags', tagChips) : null));
+}
+/** While Select is on, a clip keeps its tick-box row; otherwise the mock-up's row. */
+const selectingOr = (r, c, file, playingKey) => (view.selected ? clipRow(r, c, file, playingKey, true, null) : mkClipRow(r, c, file, playingKey));
+
 function recordingsPage() {
 	if (view.name === 'recording') view.name = 'recordings';
 	const playingKey = player.key && player.key.includes(':') ? player.key : null;
@@ -3814,16 +3874,17 @@ function recordingsPage() {
 		/* each recording's clips show under it unless folded away; while searching, only recordings with a match */
 		view.closedClips = view.closedClips || new Set();
 		const shownObs = filtering ? obs.filter((o) => clips.some((x) => x[2] === o.file)) : obs;
+		const todayLabel = dayLabel(Date.now());
 		for (const [day, list] of byDay(shownObs, (o) => o.startedAt)) {
-			out.push(h('div.day-head', { role: 'heading', 'aria-level': '2' }, h('div.day-name', day),
-				h('div.day-sub', list.length === 1 ? '1 recording' : list.length + ' recordings')));
-			out.push(h('section.rec-card', list.flatMap((o) => {
+			/* R1: the day in blue, then each session as its own rounded group with its clips under it */
+			out.push(h('div.mk-day', { role: 'heading', 'aria-level': '2' }, day));
+			for (const o of list) {
 				const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
 				const showing = !view.closedClips.has(o.file);
-				const rows = [obsRow_(o, its.length, showing)];
-				if (showing) for (const [r, c] of its) rows.push(clipRow(r, c, o.file, playingKey, true, null));
-				return rows;
-			})));
+				const rows = [mkSessionRow(o, its.length, showing, day === todayLabel)];
+				if (showing) for (const [r, c] of its) rows.push(selectingOr(r, c, o.file, playingKey));
+				out.push(h('section.mk-group', rows));
+			}
 		}
 		/* clips no OBS recording holds: made while OBS wasn't recording, or not connected */
 		const loose = clips.filter((x) => !x[2]);
@@ -5864,7 +5925,7 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 	const switchRow = (label, sub, on, set) => h('label.st-switch-row', h('span.grow', h('span', label), sub ? h('small', sub) : null),
 		h('input', { type: 'checkbox', role: 'switch', checked: on, onchange: (e) => set(e.target.checked) }));
 	const sheet = (title, kids, onClose = () => { S.sheet = null; paint(); }) => h('div.st-scrim', { onclick: (e) => { if (e.target === e.currentTarget) onClose(); } },
-		h('div.st-sheet', { role: 'dialog', 'aria-label': title }, h('div.st-sheet-head', h('h3', title), h('button.st-icon', { type: 'button', 'aria-label': 'Close', onclick: onClose }, icon('close', 20))), ...kids));
+		h('div.st-sheet.mk-sheet', { role: 'dialog', 'aria-label': title }, h('button.mk-grab', { type: 'button', 'aria-label': 'Close', onclick: onClose }), h('div.st-sheet-head', h('h3', title)), ...kids));
 	const tool = (label, ic, onclick, on) => h('button.vs-tool' + (on ? '.on' : ''), { type: 'button', onclick }, icon(ic, 20), h('span', label));
 
 	const timeEl = h('div.st-time');
@@ -5872,20 +5933,21 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 	dlg.append(picker, h('div.vs-body', headEl, h('div.vs-main', stageEl, tracksEl), toolsEl), sheetEl);
 
 	function paintTime() {
-		timeEl.replaceChildren(h('b', clipLength(S.t)), ' / ' + clipLength(S.total));
+		const tenths = (ms) => { const x = Math.max(0, Math.round(ms / 100)); return Math.floor(x / 600) + ':' + pad2(Math.floor(x / 10) % 60) + '.' + (x % 10); };
+		timeEl.replaceChildren(h('b', tenths(S.t)), h('span', ' / ' + tenths(S.total)));
 		const ph = tracksEl.querySelector('.vs-playhead');
-		if (ph) ph.style.left = 'calc(74px + (100% - 74px) * ' + (S.t / S.total).toFixed(5) + ')';
+		if (ph) ph.style.left = 'calc(78px + (100% - 78px) * ' + (S.t / S.total).toFixed(5) + ')';
 	}
 	function paintHead() {
 		headEl.replaceChildren(h('div.st-head',
 			h('button.st-icon', { type: 'button', 'aria-label': 'Close Clip Studio', onclick: tryClose }, icon('close', 22)),
-			h('div.st-title', h('small', 'Clip Studio · the video'), h('b', shortName(c))),
+			h('div.st-title', h('small', 'Clip Studio · ' + (c.number ? 'Clip ' + c.number : 'the video')), h('b', c.note || shortName(c))),
 			h('button.st-icon', { type: 'button', 'aria-label': 'What’s in this video', onclick: () => { S.sheet = 'whatsin'; paint(); } }, icon('moreV', 22)),
-			h('button.btn.primary', { type: 'button', disabled: !!S.exporting, onclick: () => { S.sheet = 'save'; paint(); } }, 'Save')));
+			h('button.vs-save', { type: 'button', disabled: !!S.exporting, onclick: () => { S.sheet = 'save'; paint(); } }, 'Save')));
 	}
 	function paintStage() {
-		stageEl.replaceChildren(h('div.st-frame.vs-frame', cv),
-			h('div.st-transport', h('button.st-play', { type: 'button', 'aria-label': S.playing ? 'Pause' : 'Play', onclick: play }, icon(S.playing ? 'pause' : 'play', 26)), timeEl));
+		stageEl.replaceChildren(h('div.st-frame.vs-frame', cv,
+			S.playing ? null : h('button.vs-bigplay', { type: 'button', 'aria-label': 'Play', onclick: play }, icon('play', 30))));
 		paintTime();
 		draw();
 	}
@@ -5920,7 +5982,10 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 		const lane = (name, kids, empty) => [h('span.vs-lname', name), h('div.vs-lane', kids.length ? kids : h('span.vs-empty', empty))];
 		const pickWord = (b) => { S.sheet = { word: b }; paint(); };
 		const pickPhoto = (p) => { if (S.picked === p.id) S.sheet = { photo: p }; else { S.picked = p.id; S.group = 'Picture'; if (S.t < p.from || S.t >= p.to) seek(p.from); } paint(); };
+		const step = S.total > 240000 ? 60000 : S.total > 120000 ? 30000 : 10000;
+		const marks = []; for (let t = 0; t < S.total; t += step) marks.push(h('span', { style: { left: (t / S.total * 100) + '%' } }, clipLength(t)));
 		const body = h('div.vs-grid',
+			h('span.vs-lname'), h('div.vs-ruler', { 'aria-hidden': 'true' }, marks),
 			lane('Video', [h('div.vs-bar.vs-vid', h('span', 'Extracted · ' + clipLength(S.total)))], ''),
 			lane('Photos', P.photos.map((p) => block(p, 'photo', 'Photo, ' + VS.lookName(p.look), p.id === S.picked, () => pickPhoto(p), p.url)), 'Photos go here, over the video'),
 			lane('Words', P.words.map((b) => block(b, 'word', b.text || VS.wordLabel(b.kind), false, () => pickWord(b))), 'Words you add show here'),
@@ -5931,7 +5996,7 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			const r0 = body.querySelector('.vs-lane').getBoundingClientRect();
 			seek((e.clientX - r0.left) / r0.width * S.total);
 		});
-		tracksEl.replaceChildren(body);
+		tracksEl.replaceChildren(timeEl, body);
 		paintTime();
 	}
 	function paintTools() {
@@ -5948,15 +6013,17 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 				p.look === 'corner' ? h('small.vs-hint', 'Drag the photo on the picture to move it to another corner.') : null];
 		} else {
 			row = [h('div.vs-toolrow', S.group === 'Words' ? [
-				tool('Title', 'text', () => { S.sheet = { word: newWord('title'), isNew: true }; paint(); }),
-				tool('Lower third', 'name', () => { S.sheet = { word: newWord('lower'), isNew: true }; paint(); }),
-				tool('Text', 'edit', () => { S.sheet = { word: newWord('text'), isNew: true }; paint(); })]
+				tool('Title', 'text', () => { S.sheet = { word: newWord('title'), isNew: true }; paint(); }, S.sheet && S.sheet.word && S.sheet.word.kind === 'title'),
+				tool('Lower third', 'list', () => { S.sheet = { word: newWord('lower'), isNew: true }; paint(); }, S.sheet && S.sheet.word && S.sheet.word.kind === 'lower'),
+				tool('Text', 'edit', () => { S.sheet = { word: newWord('text'), isNew: true }; paint(); }, S.sheet && S.sheet.word && S.sheet.word.kind === 'text')]
 				: S.group === 'Sound' ? [tool('Edit audio', 'cut', () => { if (!changed() || confirm('Leave Clip Studio? What you added since the last save goes.')) { close(); openEditor(r, c); } })]
 					: [tool('Photo', 'photo', () => { S.sheet = { add: 'computer' }; paint(); }),
 						tool('From the recording', 'film', () => { S.sheet = { add: 'recording' }; paint(); }),
 						tool('Start again', 'restore', () => { S.sheet = 'whatsin'; paint(); })])];
 		}
-		toolsEl.replaceChildren(h('div.vs-tools', ...row, seg('Tools', [['Picture', 'Picture'], ['Sound', 'Sound'], ['Words', 'Words']], S.group, (v) => { S.group = v; paint(); })));
+		const tab = (v, ic) => h('button.vs-tab' + (S.group === v ? '.on' : ''), { type: 'button', role: 'tab', 'aria-selected': String(S.group === v), onclick: () => { S.group = v; paint(); } },
+			h('i', icon(ic, 24)), h('span', v));
+		toolsEl.replaceChildren(h('div.vs-tools', ...row), h('div.vs-tabs', { role: 'tablist', 'aria-label': 'Tools' }, tab('Picture', 'movie'), tab('Sound', 'music'), tab('Words', 'text')));
 	}
 
 	/* ---------- the sheets */
@@ -5973,9 +6040,9 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			const lab = h('small', clipLength(b.from) + ' to ' + clipLength(b.to));
 			from.oninput = () => { b.from = Math.min(+from.value, b.to - 500); lab.textContent = clipLength(b.from) + ' to ' + clipLength(b.to); };
 			to.oninput = () => { b.to = Math.max(+to.value, b.from + 500); lab.textContent = clipLength(b.from) + ' to ' + clipLength(b.to); };
-			host.replaceChildren(h('small', 'Shows for'), seg('Shows for', [['first', 'First ' + first / 1000 + ' s'], ['whole', 'Whole clip'], ['choose', 'Choose']], shows, (v) => {
+			host.replaceChildren(h('small', 'Shows'), seg('Shows for', [['first', 'First ' + first / 1000 + ' s'], ['whole', 'Whole clip'], ['choose', 'Choose']], shows, (v) => {
 				shows = v; if (v === 'whole') { b.from = 0; b.to = S.total; } else if (v === 'first') { b.from = 0; b.to = first; } paintShows();
-			}), shows === 'choose' ? h('div.vs-range', from, to, lab) : null);
+			}), ...(shows === 'choose' ? [h('div.vs-range', from, to, lab)] : []));
 		};
 		paintShows();
 		const lookHost = h('div.st-field');
@@ -5996,7 +6063,7 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			names.length ? h('div.vs-names', names.map((n) => h('button.btn.outline', { type: 'button', onclick: () => { text.value = n; } }, n))) : null,
 			b.kind === 'lower' ? h('div.st-field', h('small', 'Second line'), line2) : null,
 			lookHost, host,
-			h('button.btn.primary.big', { type: 'button', onclick: done }, icon('check', 18), o.isNew ? 'Add' : 'Done'),
+			h('button.mk-main', { type: 'button', onclick: done }, icon('check', 22), o.isNew ? 'Add' : 'Done'),
 			o.isNew ? null : h('button.btn.text.danger-text', { type: 'button', onclick: () => { P.words = P.words.filter((x) => x.id !== b.id); S.sheet = null; toast(VS.wordLabel(b.kind) + ' deleted'); paint(); } }, icon('trash', 18), 'Delete ' + VS.wordLabel(b.kind).toLowerCase())]);
 	}
 	function photoSheet(o) {
@@ -6010,16 +6077,17 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			const lab = h('small', clipLength(b.from) + ' to ' + clipLength(b.to) + ' · ' + Math.round((b.to - b.from) / 1000) + ' s');
 			from.oninput = () => { b.from = Math.min(+from.value, b.to - 500); lab.textContent = clipLength(b.from) + ' to ' + clipLength(b.to) + ' · ' + Math.round((b.to - b.from) / 1000) + ' s'; };
 			to.oninput = () => { b.to = Math.max(+to.value, b.from + 500); lab.textContent = clipLength(b.from) + ' to ' + clipLength(b.to) + ' · ' + Math.round((b.to - b.from) / 1000) + ' s'; };
+			const span = Math.round((b.to - b.from) / 1000) + ' s from ' + clipLength(b.from);
 			host.replaceChildren(
 				h('div.vs-looks', { role: 'radiogroup', 'aria-label': 'How it shows' }, look('full', 'Whole screen'), look('corner', 'In a corner'), look('beside', 'Beside the speaker')),
-				h('div.st-field', h('small', 'Shows'), h('div.vs-range', from, to, lab)),
+				h('div.st-field', h('small', 'Shows'), seg('Shows', [['as', span], ['choose', 'Choose']], b.choosing ? 'choose' : 'as', (v) => { b.choosing = v === 'choose'; paintIt(); }),
+					...(b.choosing ? [h('div.vs-range', from, to, lab)] : [])),
 				switchRow('Slow zoom', 'The photo drifts in a little while it shows', b.zoom, (v) => { b.zoom = v; }),
 				switchRow('Fade in and out', 'Half a second each way', b.fade, (v) => { b.fade = v; }),
-				h('button.btn.primary.big', { type: 'button', onclick: () => { Object.assign(p, b); S.sheet = null; paint(); } }, icon('check', 18), 'Done'),
-				h('button.btn.text.danger-text', { type: 'button', onclick: () => { P.photos = P.photos.filter((x) => x !== p); if (p.url) URL.revokeObjectURL(p.url); S.picked = null; S.sheet = null; toast('Photo deleted'); paint(); } }, icon('trash', 18), 'Delete photo'));
+				h('button.mk-main', { type: 'button', onclick: () => { delete b.choosing; Object.assign(p, b); S.sheet = null; paint(); } }, icon('check', 22), 'Done'));
 		};
 		paintIt();
-		return sheet('Photo', [host]);
+		return sheet('Photo ' + (P.photos.slice().sort((x, y) => x.from - y.from).indexOf(p) + 1), [host]);
 	}
 	function addSheet(o) {
 		const st = o.state || (o.state = { tab: o.add, mine: [], stills: null, chosen: [], each: 5000, loading: false });
@@ -6046,28 +6114,28 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			st.tab === 'recording' && !st.loading && st.stills && !st.stills.length ? h('div.small', 'No pictures came. Connect to the PC to take them from the recording.') : null,
 			grid,
 			h('div.st-field', h('small', 'Each one shows for'), seg('Each one shows for', [[3000, '3 s'], [5000, '5 s'], [8000, '8 s'], [10000, '10 s']], st.each, (v) => { st.each = v; paintSheet(); })),
-			h('button.btn.primary.big', { type: 'button', disabled: !st.chosen.length, onclick: go }, icon('plus', 18),
+			h('button.mk-main', { type: 'button', disabled: !st.chosen.length, onclick: go }, icon('plus', 18),
 				!st.chosen.length ? 'Choose a photo' : 'Add ' + st.chosen.length + (st.chosen.length === 1 ? ' photo' : ' photos') + ' at ' + clipLength(at))], leave);
 	}
 	function whatsInSheet() {
 		let sure = false;
 		const host = h('div.vs-sheet-body');
-		const row = (thumb, title, sub, onEdit, onDel) => h('div.st-card', thumb, h('span.grow', h('b', title), h('small', sub)),
+		const row = (thumb, title, sub, onEdit, onDel) => h('div.st-card.mk-layer', thumb, h('span.grow', h('b', title), h('small', sub)),
 			h('button.st-icon', { type: 'button', 'aria-label': 'Edit ' + title, onclick: onEdit }, icon('edit', 20)),
-			h('button.st-icon', { type: 'button', 'aria-label': 'Delete ' + title, onclick: onDel }, icon('trash', 20)));
+			onDel ? h('button.st-icon.mk-x', { type: 'button', 'aria-label': 'Delete ' + title, onclick: onDel }, icon('close', 20)) : null);
 		const paintIt = () => {
 			const words = [...P.words].sort((a, b) => a.from - b.from), photos = [...P.photos].sort((a, b) => a.from - b.from);
 			host.replaceChildren(
-				h('div.st-card', h('span.vs-thumb.vs-vid'), h('span.grow', h('b', 'Extracted video'), h('small', 'From the PC · ' + clipLength(S.total) + ' · the base')), h('small', 'Always kept')),
-				...words.map((b) => row(h('span.vs-thumb.word', icon(b.kind === 'lower' ? 'name' : 'text', 18)), VS.wordLabel(b.kind) + ' · ' + b.text, clipLength(b.from) + ' – ' + clipLength(b.to),
-					() => { S.sheet = { word: b }; paint(); }, () => { P.words = P.words.filter((x) => x !== b); paintIt(); paint(); })),
+				h('div.st-card.mk-layer', h('span.vs-thumb.vs-vid'), h('span.grow', h('b', 'Extracted video'), h('small', 'From the PC · ' + clipLength(S.total) + ' · the base')), h('small', 'Always kept')),
+				...words.map((b) => row(h('span.vs-thumb.word', icon(b.kind === 'lower' ? 'list' : 'text', 18)), VS.wordLabel(b.kind) + ' · ' + b.text, clipLength(b.from) + ' – ' + clipLength(b.to),
+					() => { S.sheet = { word: b }; paint(); }, null)),
 				...photos.map((p, i) => row(h('img.vs-thumb', { src: p.url, alt: '' }), 'Photo ' + (i + 1) + ' · ' + VS.lookName(p.look),
 					clipLength(p.from) + ' – ' + clipLength(p.to) + [p.zoom ? 'slow zoom' : '', p.fade ? 'fade' : ''].filter(Boolean).map((x, k) => (k ? ', ' : ' · ') + x).join(''),
 					() => { S.picked = p.id; S.group = 'Picture'; S.sheet = { photo: p }; paint(); }, () => { P.photos = P.photos.filter((x) => x !== p); S.picked = null; paintIt(); paint(); })),
-				!words.length && !photos.length ? h('p.small', 'Nothing added yet: it’s the video as the PC extracted it.') : null,
+				...(!words.length && !photos.length ? [h('p.small', 'Nothing added yet: it’s the video as the PC extracted it.')] : []),
 				sure ? h('div.vs-sheet-body', h('p.small', 'Everything above goes at once. The video goes back to how the PC extracted it.'),
-					h('button.btn.primary.big', { type: 'button', onclick: () => { for (const p of P.photos) if (p.url) URL.revokeObjectURL(p.url); P.words = []; P.photos = []; S.picked = null; S.sheet = null; toast('Back to the extracted video.'); paint(); } }, 'Start again'))
-					: h('button.btn.outline.danger-text', { type: 'button', onclick: () => { sure = true; paintIt(); } }, icon('restore', 18), 'Start again from the extracted video'));
+					h('button.mk-main', { type: 'button', onclick: () => { for (const p of P.photos) if (p.url) URL.revokeObjectURL(p.url); P.words = []; P.photos = []; S.picked = null; S.sheet = null; toast('Back to the extracted video.'); paint(); } }, 'Start again'))
+					: h('button.mk-danger', { type: 'button', onclick: () => { sure = true; paintIt(); } }, 'Start again from the extracted video'));
 		};
 		paintIt();
 		return sheet('What’s in this video', [host]);
@@ -6089,7 +6157,7 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 			h('div.st-field', h('small', 'Size'), seg('Size', [[true, '720p · smaller'], [false, 'Full · ' + natural + 'p']], S2.small, (v) => { S2.small = v; paintSheet(); })),
 			ex ? h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')),
 				h('button.btn.outline', { type: 'button', onclick: () => ex.stop() }, 'Stop'))
-				: h('button.btn.primary.big', { type: 'button', onclick: makeVideo }, icon('down', 18), 'Save and download')], () => { if (!S.exporting) { S.sheet = null; paint(); } });
+				: h('button.mk-main', { type: 'button', onclick: makeVideo }, icon('down', 18), 'Save and download')], () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
 	function makeVideo() {
 		if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('This browser can’t make videos. Try Chrome, Edge or Safari 14.1 or later.');
@@ -6185,9 +6253,10 @@ function sessionPage() {
 		: sent && !fresh ? h('div.sp-send.done', { role: 'status' }, icon('check', 20), h('span.grow', h('b', controller ? 'Clip list is on the PC' : 'On the booth, under your name'),
 			h('small', 'Sent at ' + atText + ' with ' + (sent.clips === 1 ? 'its 1 clip' : controller ? 'all ' + sent.clips + ' clips' : sent.clips + ' clips'))),
 			h('button.btn.text', { type: 'button', onclick: send }, 'Send again'))
-			: h('div.sp-send-wrap', h('button.sp-send.go', { type: 'button', onclick: send }, icon('log', 22),
-				h('span', h('b', controller ? 'Send clip list to the PC' : 'Send my clip list to the booth'), controller ? null : h('small', 'The booth sees it under your name'))),
-			sent ? h('div.small.centre', fresh === 1 ? '1 new clip since it was sent at ' + atText : fresh + ' new clips since it was sent at ' + atText) : null);
+			: h('div.sp-send-wrap', h('button.sp-send.go', { type: 'button', onclick: send }, icon('list', 22),
+				h('span', h('b', controller ? 'Send clip list to the PC' : 'Send my clip list to the booth'))),
+			sent ? h('div.small.centre', fresh === 1 ? '1 new clip since it was sent at ' + atText : fresh + ' new clips since it was sent at ' + atText)
+				: controller ? null : h('div.small.centre', 'The booth sees it under your name' + (settings.deviceName ? ', ' + settings.deviceName : '')));
 	const tile = (label, ic, kind, onclick, extra) => h('button.sp-tile' + (kind ? '.' + kind : ''), { type: 'button', disabled: !onclick, onclick: onclick || undefined }, icon(ic, 22), h('span', label), extra || null);
 	const card = (x) => {
 		const j = videos[x.c.id];
@@ -6210,22 +6279,32 @@ function sessionPage() {
 		const lit = j && j.state !== 'done' && !['failed', 'missing', 'cancelled'].includes(j.state);
 		return h('article.sp-clip' + (lit ? '.lit' : ''),
 			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
-				h('div.grow', h('b', shortName(x.c)), h('small', spanText(x.fc.startMs, x.fc.endMs) + ' · ' + x.by)),
+				h('div.grow', h('b', x.c.note || shortName(x.c)), h('small', hms(x.fc.startMs) + ' – ' + hms(x.fc.endMs) + ' · ' + x.by)),
 				h('span.sp-len', clipLength(keptMs(x.c)))),
 			h('div.sp-tiles', tile('Edit', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Make video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl));
 	};
-	const d = new Date(o.startedAt);
+	/* the session's sound in the head, as the phone's ▶: play it once it is in this browser, else save it */
+	const headSound = (rec) => {
+		const v = obsState(rec);
+		if (v.action === 'play') { const on = player.key === 'aac:' + rec.file; return h('button.icon-btn', { type: 'button', 'aria-label': (on ? 'Stop ' : 'Play ') + 'the session', onclick: () => { if (on) player.stop(); else player.playAac(rec.file); render(); } }, icon(on ? 'stop' : 'play', 22)); }
+		if (v.action === 'stop') return h('button.icon-btn', { type: 'button', 'aria-label': 'Stop saving the sound, ' + Math.floor(v.pct) + '%', onclick: () => cancelAac(rec.file) }, icon('close', 22));
+		if (v.action === 'save' || v.action === 'retry') return h('button.icon-btn', { type: 'button', disabled: !v.enabled, 'aria-label': (v.action === 'retry' ? 'Try saving' : 'Save') + ' the session\u2019s sound in this browser', onclick: () => saveAac(rec.file) }, icon(v.action === 'retry' ? 'sync' : 'down', 22));
+		return null;
+	};
 	dlg.append(
 		h('div.sp-head', h('button.icon-btn', { type: 'button', 'aria-label': 'Back', onclick: leave }, icon('back', 22)),
-			h('div.grow', h('small.sp-day', dayLabel(o.startedAt) + ' · started ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes())), h('h2#session-title', fileBase(file))),
+			h('div.grow', h('small.sp-day', controller ? sessionDate(o.startedAt) + ' · ' + file.split(/[\\/]/).pop().replace(/^\S+ /, '') : sessionDate(o.startedAt) + ' · ' + sessionName(o.startedAt)),
+				h('h2#session-title', controller ? sessionName(o.startedAt) : 'My clips')),
+			headSound(o),
 			h('button.icon-btn', { type: 'button', 'aria-label': 'More about this recording', onclick: () => { view.sheet = { obs: file }; leave(); } }, icon('moreV', 22))),
 		h('div.editor-body',
 			h('h3.sp-label', 'Session'),
-			h('section.sp-session', h('div.sp-stats', stat(hms(o.durationMs), o.live ? 'So far' : 'Length'), stat(String(items.length), items.length === 1 ? 'Clip' : 'Clips'), stat(String(extracted), 'Extracted')),
+			h('section.sp-session', h('div.sp-stats', stat(hms(o.durationMs), o.live ? 'So far' : 'Length'), stat(String(items.length), controller ? (items.length === 1 ? 'Clip' : 'Clips') : 'My clips'),
+				controller ? stat(String(extracted), 'Extracted') : h('div.sp-stat', icon('device', 22), h('span', 'Listener'))),
 				strip, sendBox),
 			h('h3.sp-label', 'Clips ', h('span.sp-count', String(items.length))),
-			!controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC. Edit and Make video work on this browser’s own sound.') : null,
-			items.length ? items.map(card) : h('div.small', 'No clips in this recording yet. Press Start clip on Monitor while it records.')));
+			items.length ? items.map(card) : h('div.small', 'No clips in this recording yet. Press Start clip on Monitor while it records.'),
+			!controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }

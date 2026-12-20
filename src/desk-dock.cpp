@@ -25,9 +25,9 @@ namespace {
 constexpr int kMaxRows = 600;
 
 /*
- * The chat keeps its own colours, the same in every OBS theme, like a messaging app, picked to
- * read well on a dark screen: white message text (at least 6.5:1 on its bubble), light grey times
- * and notes (at least 5.5:1), and bubbles edged so they stand out from the background. Text
+ * The chat keeps its own colours, the same in every OBS theme: OBS Director's dark blue look, as
+ * in the phone app and the PC app. White message text (at least 7:1 on its bubble), light grey
+ * times and notes (at least 5.5:1), and bubbles edged so they stand out from the background. Text
  * sizes follow the PC's own text size (Windows, Accessibility, Text size), so they're worked
  * out from OBS's font rather than fixed in pixels.
  */
@@ -37,21 +37,25 @@ QString chatStyle(double pt)
 		return QString::number(qMax(7.0, pt * scale), 'f', 1) + QStringLiteral("pt");
 	};
 	return QStringLiteral(R"(
-QWidget#chat { background: #0b141a; }
-QLabel#presence { background: #1c2a31; color: #e3e9ec; font-weight: 600; font-size: %2; }
-QLabel#empty { color: #c9d3d8; font-size: %2; }
-QFrame#in { background: #2b3b45; border: 1px solid #3d4e59; border-radius: 10px; }
-QFrame#out { background: #005c4b; border: 1px solid #0a7a63; border-radius: 10px; }
+QWidget#chat { background: #16181c; }
+QLabel#presence { background: #1d2024; color: #e2e2e9; font-weight: 600; font-size: %2;
+	border-bottom: 1px solid #2b2e33; }
+QLabel#empty { color: #c4c6d0; font-size: %2; }
+QFrame#in { background: #2a2d32; border: 1px solid #383b41; border-radius: 16px; border-bottom-left-radius: 4px; }
+QFrame#out { background: #0b4a8a; border: 1px solid #1d5c9c; border-radius: 16px; border-bottom-right-radius: 4px; }
 QLabel#body { color: #ffffff; font-size: %1; background: transparent; border: none; }
-QLabel#time { color: #c9d3d8; font-size: %3; background: transparent; border: none; }
-QLabel#outtime { color: #d9f2ea; font-size: %3; background: transparent; border: none; }
-QLabel#note { background: #223038; color: #c9d3d8; font-size: %4; border-radius: 8px; padding: 3px 10px; }
-QLabel#day { background: #223038; color: #c9d3d8; font-size: %4; border-radius: 8px; padding: 3px 10px; }
-QWidget#bar { background: #1c2a31; }
-QPlainTextEdit#input { background: #34444f; color: #ffffff; border: none; border-radius: 18px; padding: 6px 10px; font-size: %1; }
-QPushButton#send { background: #00a884; color: #0b141a; border: none; border-radius: 18px; font-weight: 600; min-width: 36px; min-height: 36px; }
-QPushButton#send:disabled { background: #34444f; color: #b7c2c8; }
-QPushButton:focus { outline: none; border: 2px solid #7fd0f5; }
+QLabel#time { color: #b4b7c0; font-size: %3; background: transparent; border: none; }
+QLabel#outtime { color: #cfe0ff; font-size: %3; background: transparent; border: none; }
+QLabel#note { background: #23262b; color: #c4c6d0; font-size: %4; border-radius: 11px; padding: 3px 12px; }
+QLabel#day { background: transparent; color: #a6c8ff; font-size: %4; font-weight: 700; padding: 3px 10px; }
+QLabel#avatar { border-radius: 14px; color: #16181c; font-weight: 700; font-size: %3; }
+QWidget#bar { background: #1d2024; border-top: 1px solid #2b2e33; }
+QPlainTextEdit#input { background: #2a2d32; color: #ffffff; border: 1px solid #44474e; border-radius: 20px; padding: 5px 12px; font-size: %1; }
+QPlainTextEdit#input:focus { border-color: #a6c8ff; }
+QPushButton#send { background: #a6c8ff; color: #00315f; border: none; border-radius: 20px; font-weight: 700; min-width: 40px; min-height: 40px; }
+QPushButton#send:hover { background: #bcd5ff; }
+QPushButton#send:disabled { background: #33353a; color: #8e9099; }
+QPushButton:focus { outline: none; border: 2px solid #ffffff; }
 )")
 		.arg(size(1.0), size(0.92), size(0.78), size(0.85));
 }
@@ -86,13 +90,14 @@ DeskDock::DeskDock(QWidget *parent) : QWidget(parent)
 	root->setContentsMargins(0, 0, 0, 0);
 	root->setSpacing(0);
 
-	presence = new QLabel(tr("No remote connected"), this);
+	presence = new QLabel(this);
 	presence->setWordWrap(true);
-	presence->setTextFormat(Qt::PlainText);
-	presence->setContentsMargins(10, 6, 10, 6);
+	presence->setTextFormat(Qt::RichText); /* the dot; the text itself is escaped */
+	presence->setContentsMargins(12, 9, 12, 9);
 	/* in the chat's own colours, so it doesn't stand out as a light strip in light OBS themes */
 	presence->setObjectName("presence");
 	root->addWidget(presence);
+	setPresence(tr("No remote connected"), false);
 
 	scroll = new QScrollArea(this);
 	scroll->setWidgetResizable(true);
@@ -102,8 +107,8 @@ DeskDock::DeskDock(QWidget *parent) : QWidget(parent)
 	inner = new QWidget(scroll);
 	inner->setObjectName("chat");
 	list = new QVBoxLayout(inner);
-	list->setContentsMargins(10, 10, 10, 10);
-	list->setSpacing(4);
+	list->setContentsMargins(10, 12, 10, 12);
+	list->setSpacing(6);
 	list->addStretch(1); /* messages sit at the bottom, newest last, like a chat */
 	empty = new QLabel(tr("Messages with the phones and browsers appear here.\n"
 			      "Write below: Enter starts a new line, Ctrl+Enter sends."),
@@ -138,10 +143,11 @@ DeskDock::DeskDock(QWidget *parent) : QWidget(parent)
 	{
 		/* the hint in the empty box, light enough to read on the dark bar */
 		QPalette pal = input->palette();
-		pal.setColor(QPalette::PlaceholderText, QColor("#b7c2c8"));
+		pal.setColor(QPalette::PlaceholderText, QColor("#b4b7c0"));
 		input->setPalette(pal);
 	}
 	input->setTabChangesFocus(true);
+	input->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 	input->installEventFilter(this);
 	auto *sendBtn = new QPushButton(QStringLiteral("➤"), bar);
 	sendBtn->setObjectName("send");
@@ -154,7 +160,7 @@ DeskDock::DeskDock(QWidget *parent) : QWidget(parent)
 	connect(input, &QPlainTextEdit::textChanged, this, [this, sendBtn]() {
 		sendBtn->setEnabled(!input->toPlainText().trimmed().isEmpty());
 		const int lines = qBound(1, int(input->document()->size().height()), 5);
-		input->setFixedHeight(lines * input->fontMetrics().lineSpacing() + 22);
+		input->setFixedHeight(lines * input->fontMetrics().lineSpacing() + 26);
 	});
 	row->addWidget(input, 1);
 	row->addWidget(sendBtn, 0, Qt::AlignBottom);
@@ -178,7 +184,7 @@ void DeskDock::applyStyle()
 	styling = true;
 	setStyleSheet(chatStyle(QApplication::font().pointSizeF() > 0 ? QApplication::font().pointSizeF() : 9.0));
 	styling = false;
-	input->setFixedHeight(input->fontMetrics().lineSpacing() + 22);
+	input->setFixedHeight(input->fontMetrics().lineSpacing() + 26);
 }
 
 void DeskDock::changeEvent(QEvent *event)
@@ -231,7 +237,10 @@ void DeskDock::send()
 
 void DeskDock::setPresence(const QString &text, bool listening)
 {
-	presence->setText((listening ? QStringLiteral("● ") : QString()) + text);
+	/* a green dot while someone listens, grey when nobody is connected */
+	presence->setText(
+		QStringLiteral("<span style=\"color:%1\">●</span>&nbsp; %2")
+			.arg(listening ? QStringLiteral("#8fe3b4") : QStringLiteral("#8e9099"), text.toHtmlEscaped()));
 }
 
 QColor DeskDock::nameColour(const QString &name) const
@@ -313,7 +322,7 @@ void DeskDock::addMessage(const QString &id, const QString &from, const QString 
 	/* a screen reader reads the bubble as one line: who, when and what */
 	bubble->setAccessibleName(mine ? tr("You, %1: %2").arg(time, text) : tr("%1, %2: %3").arg(from, time, text));
 	auto *v = new QVBoxLayout(bubble);
-	v->setContentsMargins(9, 6, 9, 5);
+	v->setContentsMargins(12, 7, 12, 6);
 	v->setSpacing(2);
 	if (!mine) {
 		auto *name = new QLabel(from, bubble);
@@ -335,8 +344,19 @@ void DeskDock::addMessage(const QString &id, const QString &from, const QString 
 	bodies << body;
 
 	auto *row = new QHBoxLayout();
+	row->setSpacing(6);
 	if (mine)
 		row->addStretch(1);
+	else {
+		/* the sender's initial in their colour, as in a group chat */
+		auto *avatar = new QLabel(from.trimmed().left(1).toUpper(), inner);
+		avatar->setObjectName("avatar");
+		avatar->setFixedSize(28, 28);
+		avatar->setAlignment(Qt::AlignCenter);
+		avatar->setStyleSheet(QStringLiteral("background: %1;").arg(nameColour(from).name()));
+		avatar->setAccessibleName(QString()); /* the bubble already says who */
+		row->addWidget(avatar, 0, Qt::AlignBottom);
+	}
 	row->addWidget(bubble);
 	if (!mine)
 		row->addStretch(1);

@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "update-check.hpp"
+#include "ui-kit.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -282,7 +283,6 @@ void UpdateCheck::offer(bool manual)
 	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
 	auto *box = new QMessageBox(main);
 	box->setWindowTitle(text("OBSDirector"));
-	box->setIcon(QMessageBox::Information);
 	box->setTextFormat(Qt::PlainText);
 	box->setText(text("OBSDirector.Update.Title").arg(latest, QString::fromUtf8(PLUGIN_VERSION)));
 	box->setInformativeText(text("OBSDirector.Update.How"));
@@ -291,6 +291,8 @@ void UpdateCheck::offer(bool manual)
 	QPushButton *download = box->addButton(text("OBSDirector.Update.Download"), QMessageBox::AcceptRole);
 	QPushButton *skip = box->addButton(text("OBSDirector.Update.Skip"), QMessageBox::DestructiveRole);
 	box->addButton(text("OBSDirector.Update.Later"), QMessageBox::RejectRole);
+	skip->setProperty("k", "crumb"); /* the quiet choice, out of the way */
+	Kit::dressBox(box, QStringLiteral("down"), Kit::okBg, Kit::ok, download);
 	box->setDefaultButton(download);
 	box->setAttribute(Qt::WA_DeleteOnClose);
 	box->setWindowModality(Qt::NonModal);

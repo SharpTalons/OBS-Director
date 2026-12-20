@@ -51,6 +51,8 @@ If it doesn't, the plugin asks in OBS: a non-modal "Allow "Stage phone" to conne
 - **No answer within 2 minutes:** `{"type":"error","code":"approval_timeout",…}`; that address waits 30 s.
 - If the phone gives up first, the question in OBS goes away and doesn't count as Deny.
 
+**Booth PIN (0.28.0):** the booth can set a 4-digit PIN in Tools, OBS Director, or on the PC app's Users page (kept salted and hashed in `pin.json` in the booth folder, so both read the same one). While it is set, a device OBS doesn't already allow must send it in `hello` as `"pin":"1234"` before OBS asks anyone to press Allow; Allow is still needed after it. Without it the answer is `{"type":"error","code":"pin_needed",…}`; a wrong one is `pin_wrong`. Five wrong PINs from one address turn it away for 5 minutes (`locked_out`). Allowed devices never send it.
+
 Other refusals: `update_app` (a hello without a valid `deviceId`, from a version 1 app), `busy` (this phone is already waiting, or three phones already are), `locked_out`. At most eight connections that haven't been welcomed are held at once; more are refused. Removing a phone in OBS disconnects it at once.
 
 The status carries the recording's file name only, never its full path.
@@ -236,6 +238,14 @@ The app marks a recording with `recording.sync.want` (from Settings' default whe
 
 From 0.11.0 the app uses a synced copy from track 1 to repair clips (no protocol change): it lines the copy up with its own live copy of each stretch OBS recorded (loudness envelopes cross-correlated over ±500 ms, refined at full rate; accepted at a correlation of 0.6 or more), and puts together the sound of each clip with dropouts in its live copy (`sessionGaps`) from the OBS copy, the live copy covering what OBS didn't record.
 
+### Copies made for a phone (0.28.0)
+
+The extracted video, at the recording's own quality, is the only copy kept, until someone deletes
+it. A smaller copy made for `video.fetch` at `720` or `1080` (`phone/<job>-<height>.mp4` in the
+booth folder) is deleted a minute after it has been sent whole, or after a day if nobody came for
+it, with its job; asking again makes it afresh. A phone that already has a clip's video in the same
+or a better quality doesn't download it again.
+
 ## The PC app without OBS (added in 0.28.0)
 
 While OBS runs, the plugin answers the phones. Once OBS has been closed for 5 seconds, the
@@ -262,6 +272,19 @@ and steps aside the moment OBS opens again:
   that OBS is closed and leaves listening, the picture and the desk off. The PC app lets go of
   4470 as soon as it sees OBS open; the plugin, finding 4470 busy when it starts, tries again every
   second until it has it.
+
+**When it starts** is the person's choice in its Settings (`startWhen` in `cutter/settings.json`):
+`windows` (with Windows, into the taskbar), `obs` (the plugin starts it, into the taskbar, 8
+seconds after OBS loads) or `manual` (only when opened; the plugin still starts it when a video is
+waiting to be made). `startWithWindows` is kept in step for older plugins.
+
+**Backups:** once a day the PC app writes `OBS Director backup <date>.obsdbackup` (JSON:
+`kind`, `version`, `made`, `files`, the booth folder's settings, users, lists, PIN, waiting jobs and
+`plugin-config.json`) to `Documents\OBS Director backups` or a folder the person chose, and keeps
+the last 14. The plugin writes `plugin-config.json` (its allowed devices, controller and PC id) to
+the booth folder whenever it saves, and takes its devices from there when its own config has none,
+so a reinstalled OBS or a restored backup brings them back. On a fresh install the PC app offers to
+put back the newest backup.
 
 The phone tries OBS's port and the PC app's port in turn when a connection drops or fails, so it
 follows the PC as OBS is closed and opened. Windows Firewall gets TCP 4476 and 4478 with the

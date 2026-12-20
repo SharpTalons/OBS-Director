@@ -228,7 +228,7 @@ void DirectorServer::onHttpReadyRead(QTcpSocket *sock)
 }
 
 static void streamFile(QTcpSocket *sock, const QString &path, const QByteArray &mime, const QString &sha,
-		       const QHash<QByteArray, QByteArray> &headers)
+		       const QHash<QByteArray, QByteArray> &headers, std::function<void()> sentWhole = {})
 {
 	/* Sent in pieces as the connection takes them, so a long file isn't read into memory. A
 	 * broken download carries on from where it stopped (Range: bytes=N-), and If-Range with the
@@ -269,15 +269,18 @@ static void streamFile(QTcpSocket *sock, const QString &path, const QByteArray &
 			  "Content-Disposition: attachment; filename=\"" +
 			  QFileInfo(path).fileName().toUtf8().replace('"', '_') + "\"\r\nConnection: close\r\n\r\n";
 	sock->write(head);
-	auto pump = [sock, file]() {
+	auto pump = [sock, file, sentWhole]() {
 		while (sock->bytesToWrite() < 1024 * 1024 && !file->atEnd()) {
 			const QByteArray chunk = file->read(256 * 1024);
 			if (chunk.isEmpty())
 				break;
 			sock->write(chunk);
 		}
-		if (file->atEnd() && sock->bytesToWrite() == 0)
+		if (file->atEnd() && sock->bytesToWrite() == 0 && sock->state() == QAbstractSocket::ConnectedState) {
 			sock->disconnectFromHost();
+			if (sentWhole)
+				sentWhole();
+		}
 	};
 	QObject::connect(sock, &QTcpSocket::bytesWritten, sock, pump);
 	pump();
@@ -304,8 +307,12 @@ void DirectorServer::serveVideo(QTcpSocket *sock, const QByteArray &token, const
 	if (it == videoAsks.constEnd() || !QFileInfo::exists(it->path))
 		return respond(sock, 404, "text/plain", "Not found\n");
 	const QFileInfo fi(it->path);
-	streamFile(sock, it->path, "video/mp4",
-		   QString("%1-%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch()), headers);
+	const QString path = it->path;
+	/* a smaller copy made for sending goes a minute after it has all gone: only the extracted
+	 * video is kept (asking again makes the copy afresh) */
+	streamFile(sock, path, "video/mp4", QString("%1-%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch()),
+		   headers,
+		   [this, path]() { QTimer::singleShot(60000, this, [path]() { BoothFiles::dropPhoneCopy(path); }); });
 }
 
 void DirectorServer::serveFrame(QTcpSocket *sock, const QByteArray &token)

@@ -76,6 +76,8 @@ private:
 	void refreshTop();
 	void refreshSide();
 	void loadSettings();
+	/* asks, puts a backup back and restarts the app */
+	void restoreBackup(const QString &file);
 	void saveSettings();
 	void retheme();
 
@@ -133,8 +135,9 @@ private:
 
 	/* settings */
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
-		    *withWindows = nullptr, *shutdown = nullptr;
-	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr;
+		    *shutdown = nullptr;
+	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr,
+	       *startSub = nullptr, *backupSub = nullptr;
 	QAction *pauseAll = nullptr;
 
 	int badge = -1;

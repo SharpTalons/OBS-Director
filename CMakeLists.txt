@@ -125,6 +125,8 @@ target_sources(
     clip-cutter/booth-link.cpp
     clip-cutter/booth-link.hpp
     clip-cutter/booth-web.cpp
+    clip-cutter/booth-backup.cpp
+    clip-cutter/booth-backup.hpp
     clip-cutter/ui-kit.cpp
     clip-cutter/ui-kit.hpp
     clip-cutter/pc.qrc

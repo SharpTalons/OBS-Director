@@ -155,10 +155,20 @@ object PhoneVideos {
     /** How [quality] is said: 720p, 1080p, Original */
     fun qualityLabel(quality: String) = when (quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" }
 
-    /** Brings the video of [job] (a clip of [obsFile]) to this phone. */
+    /** 720p below 1080p below the PC's own (Original) */
+    private fun rank(quality: String) = when (quality) { "720" -> 0; "1080" -> 1; else -> 2 }
+
+    /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
+     *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
     fun get(obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long) {
         val key = "$obsFile|$clipId"
         if (running[key]?.isActive == true) return
+        videosState.value[key]?.let { have ->
+            if (have.sig == job.sig && rank(have.quality) >= rank(quality) && File(have.path).exists()) {
+                Director.toast("This phone already has it in ${qualityLabel(have.quality)}.")
+                return
+            }
+        }
         running[key] = scope.launch {
             try {
                 fetch(key, obsFile, clipId, job, quality, title, lengthMs)

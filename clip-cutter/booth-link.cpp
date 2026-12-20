@@ -469,6 +469,8 @@ QString BoothLink::fetchVideo(const Client &c, const QJsonObject &args, QJsonObj
 	QString path = made;
 	if (small) {
 		const QString copyId = jobId + "-" + QString::number(height);
+		/* a copy already sent and dropped: made again */
+		BoothFiles::forgetMissingCopy(copyId);
 		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
 		if (!QFileInfo::exists(copy)) {
 			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
@@ -547,7 +549,8 @@ void BoothLink::serveVideo(QTcpSocket *sock, const QByteArray &request)
 	const QString token = QString::fromLatin1(first[1].mid(7));
 	if (!videoAsks.contains(token))
 		return fail("404 Not Found");
-	auto *file = new QFile(videoAsks.value(token).path, sock);
+	const QString path = videoAsks.value(token).path;
+	auto *file = new QFile(path, sock);
 	if (!file->open(QIODevice::ReadOnly))
 		return fail("404 Not Found");
 	const qint64 size = file->size();
@@ -573,15 +576,19 @@ void BoothLink::serveVideo(QTcpSocket *sock, const QByteArray &request)
 		"Content-Type: video/mp4\r\nContent-Length: " + QByteArray::number(size - from) +
 		"\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
 	sock->write(head);
-	auto pump = [sock, file]() {
+	auto pump = [this, sock, file, path]() {
 		while (sock->bytesToWrite() < 1024 * 1024 && !file->atEnd()) {
 			const QByteArray chunk = file->read(256 * 1024);
 			if (chunk.isEmpty())
 				break;
 			sock->write(chunk);
 		}
-		if (file->atEnd() && sock->bytesToWrite() == 0)
+		if (file->atEnd() && sock->bytesToWrite() == 0 && sock->state() == QAbstractSocket::ConnectedState) {
 			sock->disconnectFromHost();
+			/* a smaller copy made for sending goes a minute after it has all gone; only the
+			 * extracted video is kept */
+			QTimer::singleShot(60000, this, [path] { BoothFiles::dropPhoneCopy(path); });
+		}
 	};
 	connect(sock, &QTcpSocket::bytesWritten, sock, pump);
 	pump();

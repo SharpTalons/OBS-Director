@@ -110,6 +110,9 @@ fun AppShell() {
         if (!firstRunShown && settings.lastIp.isBlank() && link == LinkState.DISCONNECTED) { connectOpen = true; firstRunShown = true }
     }
     if (connectOpen) ConnectDialog(onDismiss = { connectOpen = false })
+    // the PC wants the booth's PIN from this phone, the first time
+    val pinAsk by Director.pinAsk.collectAsState()
+    pinAsk?.let { PinDialog(it) }
     val disconnectedMonitor = screen == "monitor" && link == LinkState.DISCONNECTED
     // The update prompt waits while the connect pop-up is up.
     val pendingUpdate = UpdateController.update

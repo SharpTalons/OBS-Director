@@ -107,7 +107,8 @@ fun StageScreen(onExit: () -> Unit) {
         // landscape: the time and meter on the left, the Clip button filling the right
         val wide = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.let { it.width > it.height }
         val running = clipStart != null
-        val enabled = !lost && Director.sessionId != null
+        val obsClosed by Director.obsClosed.collectAsState()
+        val enabled = !lost && Director.sessionId != null && !obsClosed
         val stillMin by Director.stillClipping.collectAsState()
         val info: @Composable (Modifier) -> Unit = { m -> Column(m, verticalArrangement = Arrangement.spacedBy(22.dp, Alignment.CenterVertically)) {
             StageTime(status.recActive && !lost, status.fileTimeMs)
@@ -143,7 +144,7 @@ fun StageScreen(onExit: () -> Unit) {
                     // the same words as Monitor: the action big, the clip's name under it
                     Text("Start clip", style = Type.body.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) Stage.text else Stage.muted), maxLines = 1)
                 }
-                Text(if (enabled) Director.nextClipName() else if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"}" else "Waiting for OBS",
+                Text(if (enabled) Director.nextClipName() else if (lost) "No connection to ${Director.pc.value?.name ?: "the PC"}" else if (obsClosed) "OBS is closed" else "Waiting for OBS",
                     style = Type.bodyLarge.copy(color = Stage.hint), modifier = Modifier.padding(top = 6.dp))
             }
         } }

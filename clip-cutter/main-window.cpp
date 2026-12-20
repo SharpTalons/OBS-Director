@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "main-window.hpp"
+#include "booth-backup.hpp"
 #include "editor.hpp"
 #include "notify.hpp"
 #include "sys-stats.hpp"
@@ -600,8 +601,10 @@ void MainWindow::refreshSide()
 	const CutterSettings &s = engine->settings;
 	QString where = s.outputDir.isEmpty() ? tr("Videos › OBS Director") : QDir::toNativeSeparators(s.outputDir);
 	QStringList foot{tr("Saves to %1").arg(where)};
-	if (s.startWithWindows)
+	if (s.startWhen == "windows")
 		foot << tr("Starts with Windows");
+	else if (s.startWhen == "obs")
+		foot << tr("Starts with OBS");
 	sideFoot->setText(foot.join('\n'));
 }
 
@@ -1447,9 +1450,66 @@ QWidget *MainWindow::buildSettings()
 			saveSettings();
 		}
 	});
-	QLabel *winSub = nullptr;
-	row(files, tr("Start with Windows"), winSub, toggle(withWindows));
-	winSub->setText(tr("Opens quietly in the taskbar"));
+	/* when this app starts: with Windows, when OBS starts (the plugin starts it), or only by hand */
+	auto *startButton = Kit::button(tr("Change"), "o", nullptr);
+	row(files, tr("Start OBS Director"), startSub, startButton);
+	connect(startButton, &QPushButton::clicked, this, [this, startButton] {
+		QMenu m(this);
+		const QList<QPair<QString, QString>> choices{{"windows",
+							      tr("When Windows starts · quietly in the taskbar")},
+							     {"obs", tr("When OBS starts · quietly in the taskbar")},
+							     {"manual", tr("Only when I open it")}};
+		for (const auto &[key, label] : choices) {
+			QAction *a = m.addAction(label);
+			a->setCheckable(true);
+			a->setChecked(engine->settings.startWhen == key);
+			a->setData(key);
+		}
+		QAction *a = m.exec(startButton->mapToGlobal(QPoint(0, startButton->height())));
+		if (a) {
+			engine->settings.startWhen = a->data().toString();
+			saveSettings();
+		}
+	});
+	/* a backup a day of the settings, allowed devices, PIN and lists, outside the booth folder */
+	auto *backupButton = Kit::button(tr("Backups"), "o", nullptr, "backup");
+	row(files, tr("Back up settings and devices"), backupSub, backupButton);
+	connect(backupButton, &QPushButton::clicked, this, [this, backupButton] {
+		QMenu m(this);
+		QAction *now = m.addAction(tr("Back up now"));
+		QAction *restore = m.addAction(tr("Restore from a backup…"));
+		m.addSeparator();
+		QAction *folder = m.addAction(tr("Keep backups in another folder…"));
+		QAction *open = m.addAction(tr("Open the backups folder"));
+		QAction *a = m.exec(backupButton->mapToGlobal(QPoint(0, backupButton->height())));
+		CutterSettings &s = engine->settings;
+		if (a == now) {
+			QString why;
+			if (BoothBackup::make(s.backupsDir(), &why).isEmpty()) {
+				QMessageBox::warning(this, tr("Couldn't back up"), why);
+				return;
+			}
+			s.lastBackup = QDateTime::currentMSecsSinceEpoch();
+			saveSettings();
+		} else if (a == restore) {
+			const QString file = QFileDialog::getOpenFileName(this, tr("Restore from a backup"),
+									  s.backupsDir(),
+									  tr("OBS Director backups (*.obsdbackup)"));
+			if (!file.isEmpty())
+				restoreBackup(file);
+		} else if (a == folder) {
+			const QString d =
+				QFileDialog::getExistingDirectory(this, tr("Keep backups in"), s.backupsDir());
+			if (!d.isEmpty()) {
+				s.backupDir = d;
+				s.lastBackup = 0; /* a first one there on the next look */
+				saveSettings();
+			}
+		} else if (a == open) {
+			QDir().mkpath(s.backupsDir());
+			QDesktopServices::openUrl(QUrl::fromLocalFile(s.backupsDir()));
+		}
+	});
 	QLabel *offSub = nullptr;
 	row(files, tr("Shut down the PC when every video is done"), offSub, toggle(shutdown));
 	offSub->setText(tr("With a minute's warning"));
@@ -1504,20 +1564,21 @@ QWidget *MainWindow::buildSettings()
 void MainWindow::loadSettings()
 {
 	const CutterSettings &s = engine->settings;
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, withWindows, shutdown})
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
 		t->blockSignals(true);
 	gpu->setChecked(s.useGpu);
 	pauseStreaming->setChecked(s.pauseWhileStreaming);
 	lowPriority->setChecked(s.lowPriority);
 	awake->setChecked(s.keepAwake);
-	withWindows->setChecked(s.startWithWindows);
 	shutdown->setChecked(s.shutdownWhenDone);
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, withWindows, shutdown})
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
 		t->blockSignals(false);
 #ifndef Q_OS_WIN
-	withWindows->setEnabled(false);
 	shutdown->setEnabled(false);
 #endif
+	startSub->setText(s.startWhen == "windows" ? tr("When Windows starts · quietly in the taskbar")
+			  : s.startWhen == "obs"   ? tr("When OBS starts · quietly in the taskbar")
+						   : tr("Only when you open it, or when OBS needs a video made"));
 	const QString enc = engine->usedEncoder();
 	const QString card = gpuName();
 	if (!s.useGpu)
@@ -1538,6 +1599,42 @@ void MainWindow::loadSettings()
 				   ? tr("None")
 				   : tr("%1 s before and after each clip").arg(QLocale().toString(s.marginSec)));
 	folderSub->setText(QDir::toNativeSeparators(s.videosDir()));
+	const QString where = QDir::toNativeSeparators(s.backupsDir());
+	backupSub->setText(
+		s.lastBackup <= 0 ? tr("Every day, to %1").arg(where)
+				  : tr("Every day, to %1 · last one %2")
+					    .arg(where, QLocale().toString(QDateTime::fromMSecsSinceEpoch(s.lastBackup),
+									   QLocale::ShortFormat)));
+}
+
+void MainWindow::restoreBackup(const QString &file)
+{
+	auto *box = new QMessageBox(this);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowTitle(tr("Restore from a backup"));
+	box->setText(tr("Put back the settings in this backup?"));
+	box->setInformativeText(
+		tr("The settings, allowed phones and browsers, PIN, users and their lists, and the videos waiting to be "
+		   "made come back as they were in %1. The videos themselves aren't in a backup. OBS Director restarts "
+		   "to use them; restart OBS too.")
+			.arg(QFileInfo(file).completeBaseName()));
+	QPushButton *go = box->addButton(tr("Restore"), QMessageBox::AcceptRole);
+	box->addButton(tr("Cancel"), QMessageBox::RejectRole);
+	Kit::dressBox(box, "backup", Kit::okBg, Kit::ok, go);
+	connect(box, &QMessageBox::buttonClicked, this, [this, box, go, file](QAbstractButton *b) {
+		if (b != go)
+			return;
+		QString why;
+		if (!BoothBackup::restore(file, &why)) {
+			QMessageBox::warning(this, tr("Couldn't restore"), why);
+			return;
+		}
+		/* start afresh on what came back */
+		QProcess::startDetached(QApplication::applicationFilePath(), {});
+		quitting = true;
+		qApp->quit();
+	});
+	box->open();
 }
 
 void MainWindow::saveSettings()
@@ -1547,7 +1644,7 @@ void MainWindow::saveSettings()
 	s.pauseWhileStreaming = pauseStreaming->isChecked();
 	s.lowPriority = lowPriority->isChecked();
 	s.keepAwake = awake->isChecked();
-	s.startWithWindows = withWindows->isChecked();
+	s.startWithWindows = s.startWhen == "windows";
 	s.shutdownWhenDone = shutdown->isChecked();
 	s.save();
 	applyRunKey(s.startWithWindows);

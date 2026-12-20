@@ -41,12 +41,15 @@ class Connection(
     private val deviceId: String,
     private val device: String,
     private val listener: Listener,
+    /** the booth's 4-digit PIN, sent with hello when the PC asked for it (0.28) */
+    private val pin: String? = null,
 ) {
     interface Listener {
         fun onWelcome(info: JsonObject)
         fun onMessage(msg: JsonObject)
         fun onLost(reason: String)
-        fun onRejected(message: String)
+        /** [code] is the PC's reason, such as "denied", "pin_needed" or "pin_wrong" */
+        fun onRejected(message: String, code: String)
         /** OBS is asking someone at the PC to press Allow for this phone. */
         fun onPending(message: String)
         fun onRetry(attempt: Int)
@@ -72,10 +75,10 @@ class Connection(
                 val result = runOnce()
                 if (closed) break
                 when (result) {
-                    is Result.Rejected -> { listener.onRejected(result.message); break }
+                    is Result.Rejected -> { listener.onRejected(result.message, result.code); break }
                     is Result.Lost -> {
                         if (result.wasConnected) { everConnected = true; listener.onLost(result.reason) }
-                        if (!everConnected && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason)); break }
+                        if (!everConnected && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason), "unreachable"); break }
                         if (!autoReconnect && everConnected) break
                     }
                 }
@@ -108,7 +111,7 @@ class Connection(
     }
 
     private sealed class Result {
-        data class Rejected(val message: String) : Result()
+        data class Rejected(val message: String, val code: String) : Result()
         data class Lost(val reason: String, val wasConnected: Boolean) : Result()
     }
 
@@ -127,6 +130,7 @@ class Connection(
             val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
             write(buildJsonObject {
                 put("type", "hello"); put("deviceId", deviceId); put("device", device); put("proto", Protocol.VERSION)
+                if (pin != null) put("pin", pin)
             })
             while (isActive && !closed) {
                 val line = reader.readLine() ?: return@withContext Result.Lost("closed", connected)
@@ -135,7 +139,8 @@ class Connection(
                 when (msg["type"]?.jsonPrimitive?.content) {
                     "welcome" -> { connected = true; s.soTimeout = 6000; listener.onWelcome(msg) }
                     "pending" -> listener.onPending(msg["message"]?.jsonPrimitive?.content ?: "Waiting for someone to press Allow in OBS.")
-                    "error" -> return@withContext Result.Rejected(msg["message"]?.jsonPrimitive?.content ?: "Rejected by the PC")
+                    "error" -> return@withContext Result.Rejected(msg["message"]?.jsonPrimitive?.content ?: "Rejected by the PC",
+                        msg["code"]?.jsonPrimitive?.content ?: "")
                     "result" -> {
                         val id = msg["id"]?.jsonPrimitive?.int ?: -1
                         pending.remove(id)?.complete(msg)

@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "cutter-engine.hpp"
+#include "booth-backup.hpp"
 #include "booth-lists.hpp"
 
 #include <QDateTime>
@@ -59,7 +60,13 @@ CutterSettings CutterSettings::load()
 	s.shutdownWhenDone = o.value("shutdownWhenDone").toBool(false);
 	s.lowPriority = o.value("lowPriority").toBool(true);
 	s.startWithWindows = o.value("startWithWindows").toBool(true);
+	s.startWhen = o.value("startWhen").toString(s.startWithWindows ? "windows" : "manual");
+	if (s.startWhen != "windows" && s.startWhen != "obs" && s.startWhen != "manual")
+		s.startWhen = "windows";
+	s.startWithWindows = s.startWhen == "windows";
 	s.pausedAll = o.value("pausedAll").toBool(false);
+	s.backupDir = o.value("backupDir").toString();
+	s.lastBackup = o.value("lastBackup").toInteger(0);
 	s.moved = o.value("moved").toObject();
 	for (const QJsonValue &v : o.value("order").toArray())
 		s.order << v.toString();
@@ -77,8 +84,11 @@ void CutterSettings::save() const
 	o["keepAwake"] = keepAwake;
 	o["shutdownWhenDone"] = shutdownWhenDone;
 	o["lowPriority"] = lowPriority;
-	o["startWithWindows"] = startWithWindows;
+	o["startWithWindows"] = startWhen == "windows";
+	o["startWhen"] = startWhen;
 	o["pausedAll"] = pausedAll;
+	o["backupDir"] = backupDir;
+	o["lastBackup"] = lastBackup;
 	o["moved"] = moved;
 	o["order"] = QJsonArray::fromStringList(order);
 	BoothFiles::writeJson(path(), o);
@@ -89,6 +99,11 @@ QString CutterSettings::videosDir() const
 	if (!outputDir.isEmpty())
 		return outputDir;
 	return QDir(QStandardPaths::writableLocation(QStandardPaths::MoviesLocation)).filePath("OBS Director");
+}
+
+QString CutterSettings::backupsDir() const
+{
+	return backupDir.isEmpty() ? BoothBackup::defaultFolder() : backupDir;
 }
 
 /* ---------------- the engine ---------------- */
@@ -287,6 +302,21 @@ void CutterEngine::keepAwake(bool on)
 
 void CutterEngine::tick()
 {
+	/* copies made for sending that nobody came for go after a day; the extracted videos stay */
+	if (now() - lastPrune > 3600 * 1000) {
+		lastPrune = now();
+		BoothFiles::prunePhoneCopies(24 * 3600 * 1000);
+	}
+	/* a backup of the settings, devices, PIN and lists once a day, kept outside the booth folder */
+	if (now() - settings.lastBackup > 24 * 3600 * 1000 && !BoothBackup::boothIsEmpty()) {
+		settings.lastBackup = now();
+		QString why;
+		if (BoothBackup::make(settings.backupsDir(), &why).isEmpty())
+			settings.lastBackup = now() - 23 * 3600 * 1000; /* try again in an hour */
+		CutterSettings saved = CutterSettings::load();
+		saved.lastBackup = settings.lastBackup;
+		saved.save();
+	}
 	if (!current.isEmpty())
 		return;
 	settings.order = CutterSettings::load().order; /* the window may have moved one */

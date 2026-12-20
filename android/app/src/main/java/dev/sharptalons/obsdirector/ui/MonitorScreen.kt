@@ -227,6 +227,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
     val stoppingAt by Director.stopping.collectAsState()
     val lastStop by Director.lastStop.collectAsState()
     val lostAt by Director.lostAt.collectAsState()
+    val obsClosed by Director.obsClosed.collectAsState()
     // one device at a time controls the recording; the others watch and clip
     val canControl by Director.canControl.collectAsState()
     val pcName = Director.pc.collectAsState().value?.name ?: "the PC"
@@ -249,6 +250,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
             // Without a live link the row can't know what OBS is doing, so it says what it last saw;
             // before the first status it promises nothing.
             val (label, tint) = when {
+                obsClosed && !lost -> "OBS CLOSED" to Tints.neutral
                 !seen -> "Waiting" to Tints.neutral
                 lost -> "Offline" to Tints.amber
                 stopping -> "Stopping…" to Tints.amber
@@ -267,6 +269,7 @@ private fun ObsRecordingRow(status: dev.sharptalons.obsdirector.core.Status, los
                     color = ink ?: if (seen && status.recActive && !lost) T.text else T.muted), modifier = Modifier.padding(top = 4.dp))
                 val receipt = lastStop
                 when {
+                    obsClosed && !lost -> Text("Nothing is recorded until OBS opens on $pcName", style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     !seen -> Text("Waiting for OBS to say whether it is recording", style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                     lost -> {
                         @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(1000)
@@ -468,6 +471,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
     // for a moment already gone by: the last half minute, saved at once
     if (!running) ClipLastButton(Modifier.fillMaxWidth())
     val stillMin by Director.stillClipping.collectAsState()
+    val obsClosedLine by Director.obsClosed.collectAsState()
     // One line about clipping, always the same height: what just happened and the one thing to do about it. Nothing
     // appears or disappears, so nothing below moves.
     var noteOpen by remember { mutableStateOf(false) }
@@ -482,6 +486,7 @@ private fun Clipping(lost: Boolean, onOpenRecording: (String) -> Unit) {
         note != null -> (saved ?: "Clip saved") to ("Add note" to { noteOpen = true })
         saved != null -> saved!! to null
         lost -> "No connection to ${Director.pc.value?.name ?: "the PC"}" to null
+        obsClosedLine -> "OBS is closed. Clipping comes back when OBS opens." to null
         sessionId == null -> "Waiting for OBS" to null
         else -> "Clip starts $nextName at your tap. Trim it later to take in more." to null
     }
@@ -564,8 +569,9 @@ private fun ClipCard(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharp
 fun ClipLastButton(modifier: Modifier = Modifier, ink: androidx.compose.ui.graphics.Color = T.onSecondaryContainer, bg: androidx.compose.ui.graphics.Color = T.secondaryContainer) {
     val settings by Prefs.settings.collectAsState()
     val link by Director.link.collectAsState()
+    val obsClosed by Director.obsClosed.collectAsState()
     rememberTicker(1000)
-    val enabled = link == LinkState.CONNECTED && Director.canClipLast()
+    val enabled = link == LinkState.CONNECTED && !obsClosed && Director.canClipLast()
     val label = "Clip that · last " + clipLength(settings.clipLastSec * 1000L)
     androidx.compose.material3.Surface(
         onClick = { Director.clipLast() }, enabled = enabled,
@@ -591,15 +597,17 @@ fun ClipFab(modifier: Modifier = Modifier) = ClipButton(modifier, floating = tru
 private fun ClipButton(modifier: Modifier = Modifier, floating: Boolean) {
     val clipStart by Director.clipStart.collectAsState()
     val link by Director.link.collectAsState()
+    val obsClosed by Director.obsClosed.collectAsState()
     val running = clipStart != null
     if (running) rememberTicker()
-    val enabled = link != LinkState.LOST && Director.sessionId != null
+    // grey while OBS is closed: there is no recording for a clip to belong to
+    val enabled = link != LinkState.LOST && Director.sessionId != null && !obsClosed
     val bg = when { running -> T.primary; enabled -> T.primaryContainer; else -> T.raised }
     val ink = when { running -> T.onPrimary; enabled -> T.onPrimaryContainer; else -> T.muted }
     val length = clipLength(Director.runningClipMs())
     androidx.compose.material3.Surface(
         onClick = { if (running) Director.endClip() else Director.startClip() }, enabled = enabled || running,
-        modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (running) "End clip, $length long" else "Start clip" },
+        modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (running) "End clip, $length long" else if (obsClosed) "Start clip, OBS is closed" else "Start clip" },
         shape = RoundedCornerShape(20.dp), color = bg, contentColor = ink, shadowElevation = if (floating) 6.dp else 0.dp,
         interactionSource = rememberTapSource(),
     ) {

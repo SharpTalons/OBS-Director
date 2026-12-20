@@ -1705,3 +1705,10 @@ button.mk-fold:hover { background: rgba(255,255,255,.06); }
 .toggle-opt:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .toggle-go { width: 100%; justify-content: center; }
 .toggle-cancel { align-self: center; }
+
+/* the booth's PIN, asked once before OBS asks to allow this browser (0.28) */
+.pin-step { list-style: none; }
+.pin-form { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.pin-field { width: 9.5ch; font-size: 1.75rem; letter-spacing: 0.4em; text-align: center; padding: 10px 12px; border-radius: 14px;
+	border: 1px solid var(--control); background: var(--sunken); color: var(--text); font-variant-numeric: tabular-nums; }
+.pin-field:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 1px; border-color: transparent; }

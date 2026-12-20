@@ -25,6 +25,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "director-server.hpp"
 #include "video-preview.hpp"
 #include "qr-image.hpp"
+#include "booth-lists.hpp"
 #include "ui-kit.hpp"
 
 #include <QClipboard>
@@ -268,7 +269,37 @@ static void showConnectInfo(void *)
 			qv->addWidget(close, 0, Qt::AlignRight);
 			q.exec();
 		});
-		toolRow(card, text("OBSDirector.Tools.InBrowser"), web, buttons, true);
+		toolRow(card, text("OBSDirector.Tools.InBrowser"), web, buttons);
+
+		/* the booth's PIN: a new phone or browser gives it before OBS asks to allow it; the PC app
+		 * sets the same one (both keep it in the booth folder) */
+		auto *pinLine = Kit::label(QString(), "sub", nullptr);
+		pinLine->setWordWrap(true);
+		auto *pinButtons = new QHBoxLayout;
+		pinButtons->setSpacing(8);
+		auto *pinOff = Kit::button(text("OBSDirector.Tools.PinOff"), "o", page);
+		auto *pinSet = Kit::button(text("OBSDirector.Tools.SetPin"), "p", page, "lock");
+		pinButtons->addWidget(pinOff);
+		pinButtons->addWidget(pinSet);
+		auto showPin = [pinLine, pinOff, pinSet]() {
+			const bool on = BoothPin::isSet();
+			pinLine->setText(Kit::pinState(on));
+			pinOff->setVisible(on);
+			pinSet->setText(text(on ? "OBSDirector.Tools.ChangePin" : "OBSDirector.Tools.SetPin"));
+		};
+		showPin();
+		QObject::connect(pinSet, &QPushButton::clicked, &dlg, [&dlg, showPin] {
+			const QString pin = Kit::askNewPin(&dlg);
+			if (!pin.isEmpty() && BoothPin::set(pin))
+				obs_log(LOG_INFO, "the booth PIN was set");
+			showPin();
+		});
+		QObject::connect(pinOff, &QPushButton::clicked, &dlg, [showPin] {
+			BoothPin::clear();
+			obs_log(LOG_INFO, "the booth PIN was turned off");
+			showPin();
+		});
+		toolRow(card, text("OBSDirector.Tools.Pin"), pinLine, pinButtons, true);
 	}
 
 	/* the phones and browsers allowed to connect, and who controls the recording */

@@ -46,10 +46,33 @@ QString stateFile();
 QString requestsFile();
 /* the lock Clip Cutter holds while it runs */
 QString cutterLock();
+/* The smaller copies made to send a video to a phone or browser (phone/<job>-<height>.mp4). Only
+ * the extracted video is kept: a copy goes once it has been sent, or after a day if nobody came
+ * for it, with its job and status, so asking again makes it afresh. */
+QString phoneCopies();
+void dropPhoneCopy(const QString &path);
+/* drops copies older than maxAgeMs; how many went */
+int prunePhoneCopies(qint64 maxAgeMs);
+/* a copy whose file is gone but whose job says done: forgotten, so it can be made again */
+void forgetMissingCopy(const QString &copyId);
 /* writes atomically; false if it couldn't */
 bool writeJson(const QString &path, const QJsonObject &o);
 QJsonObject readJson(const QString &path);
 } // namespace BoothFiles
+
+/* The booth's 4-digit PIN (0.28): a phone or browser OBS hasn't allowed yet must give it before
+ * OBS asks someone to press Allow. Kept in pin.json in the booth folder, salted and hashed, so the
+ * plugin and the PC app read and set the same one. */
+namespace BoothPin {
+bool isSet();
+/* true when pin is exactly four digits and matches */
+bool check(const QString &pin);
+/* four digits sets it; false if pin isn't four digits or it couldn't be saved */
+bool set(const QString &pin);
+void clear();
+/* "1234"-style: exactly four digits */
+bool valid(const QString &pin);
+} // namespace BoothPin
 
 /* who is asking: a connected phone or browser */
 struct BoothActor {

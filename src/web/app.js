@@ -562,6 +562,8 @@ let nextCmd = 1;
 const waiting = new Map();
 let retry = 0;
 let pingTimer = 0;
+/** the booth's PIN, typed when the PC asked for it; sent with the next hello (0.28) */
+let pendingPin = '';
 
 function connect() {
 	state.link = state.link === 'connected' ? 'lost' : state.link === 'lost' ? 'lost' : 'connecting';
@@ -573,7 +575,7 @@ function connect() {
 	ws.binaryType = 'arraybuffer';
 	ws.onopen = () => {
 		retry = 0;
-		send({ type: 'hello', deviceId, device: settings.deviceName.slice(0, 40), proto: 2, client: 'web', page: VERSION });
+		send(Object.assign({ type: 'hello', deviceId, device: settings.deviceName.slice(0, 40), proto: 2, client: 'web', page: VERSION }, pendingPin ? { pin: pendingPin } : {}));
 	};
 	ws.onmessage = (e) => {
 		if (typeof e.data === 'string') {
@@ -670,6 +672,7 @@ function onMessage(m) {
 		break;
 	case 'welcome': {
 		const wasLost = state.link === 'lost';
+		pendingPin = '';
 		state.link = 'connected';
 		beginSession();
 		state.pc = m.pc || 'OBS PC';
@@ -1617,11 +1620,11 @@ function onBinary(u8) {
  * and ends at your next one, whether or not OBS records, and starting or stopping the recording
  * never ends it. Trim it afterwards to take in more: the sound around it is kept. Each clip is
  * named after the OBS recording ("2026-11-28 19-02-11 clip 2"), or the name OBS would give one. */
-const canClip = () => state.link === 'connected' && !!session;
+const canClip = () => state.link === 'connected' && !!session && !state.obsClosed;
 /** The last clip line, only while the link is up: after a drop it would read as news about the drop. */
 const freshSaved = () => (state.link === 'connected' ? state.lastSaved : '');
 /** Why Start clip is grey, in the words of the thing to fix: the link to the PC, or OBS not answering yet. */
-const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : 'Waiting for OBS');
+const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS');
 let idleName = null; // {name, session}: the name OBS would have given, kept for this session's clips while OBS isn't recording
 function localName() {
 	const d = new Date();
@@ -2757,7 +2760,16 @@ function connectView() {
 	} else if (state.link === 'refused') {
 		headline = 'Not connected';
 		sub = state.error || 'OBS refused the connection.';
-		steps = [step(icon('alert', 16), tint('rec'), state.errorCode === 'denied' ? 'This page asks again in a minute, or reload it after someone at the PC is ready to press Allow.' : 'This page tries again by itself in a moment.')];
+		if (state.errorCode === 'pin_needed' || state.errorCode === 'pin_wrong') {
+			/* the booth's PIN, the first time; then someone at OBS still presses Allow */
+			headline = 'Booth PIN';
+			const field = h('input.pin-field', { type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 4, pattern: '[0-9]{4}', 'aria-label': 'Booth PIN, 4 digits', placeholder: '····' });
+			const go = h('button.btn.primary', { type: 'submit', disabled: true }, 'Connect');
+			field.addEventListener('input', () => { field.value = field.value.replace(/[^0-9]/g, '').slice(0, 4); go.disabled = field.value.length !== 4; });
+			const form = h('form.pin-form', { onsubmit: (e) => { e.preventDefault(); if (field.value.length !== 4) return; pendingPin = field.value; state.link = 'connecting'; state.error = ''; connect(); render(); } }, field, go);
+			setTimeout(() => field.focus(), 0);
+			steps = [h('li.pin-step', form), step(icon('info', 16), tint('blue'), 'Ask the person at the PC for the PIN. Once this browser is allowed, it isn\u2019t asked again.')];
+		} else steps = [step(icon('alert', 16), tint('rec'), state.errorCode === 'denied' ? 'This page asks again in a minute, or reload it after someone at the PC is ready to press Allow.' : 'This page tries again by itself in a moment.')];
 	} else {
 		headline = 'Connecting to OBS';
 		sub = 'Looking for the OBS Director plugin at ' + host + '.';
@@ -2886,7 +2898,10 @@ function obsRow() {
 	/* Without a live link the row can't know what OBS is doing, so it says what it last saw and when,
 	 * instead of a REC that looks live. Before the first status it promises nothing. */
 	let pill, line;
-	if (!known) {
+	if (state.obsClosed && !off) {
+		pill = h('span.pill.off', 'OBS closed');
+		line = h('div.small.obs-file', 'Nothing is recorded until OBS opens');
+	} else if (!known) {
 		pill = h('span.pill.off', 'Waiting');
 		line = h('div.small.obs-file', 'Waiting for OBS to say whether it is recording');
 	} else if (off) {
@@ -3017,7 +3032,7 @@ function statusLine(r, running) {
 		}
 		state.noteFor = null;
 	}
-	const text = freshSaved() || 'Starts at your click. Trim it later to take in more.';
+	const text = freshSaved() || (state.obsClosed ? 'OBS is closed. Clipping comes back when OBS opens.' : 'Starts at your click. Trim it later to take in more.');
 	/* "See all" lives once, on the Latest clips heading just below */
 	return h('div.status-line', h('span.grow', { role: 'status' }, text));
 }

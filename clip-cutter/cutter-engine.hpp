@@ -44,8 +44,15 @@ struct CutterSettings {
 	bool keepAwake = true;
 	bool shutdownWhenDone = false;
 	bool lowPriority = true;
-	bool startWithWindows = true;
+	bool startWithWindows = true; /* kept in step with startWhen, for older plugins */
+	/* when this app starts, in the taskbar: "windows" (with Windows), "obs" (when OBS starts; the
+	 * plugin starts it) or "manual" (only when opened, or when OBS needs a video made) */
+	QString startWhen = "windows";
 	bool pausedAll = false;
+	/* the daily backup (booth-backup.hpp): where, empty for "<Documents>/OBS Director backups",
+	 * and when the last one was made */
+	QString backupDir;
+	qint64 lastBackup = 0;
 	QJsonObject moved; /* recording path -> where it is now (Find recording…) */
 	QStringList order; /* job ids in the order the person put them */
 
@@ -53,6 +60,7 @@ struct CutterSettings {
 	static CutterSettings load();
 	void save() const;
 	QString videosDir() const;
+	QString backupsDir() const;
 };
 
 class CutterEngine : public QObject {
@@ -124,6 +132,7 @@ private:
 	void keepAwake(bool on);
 
 	QTimer timer;
+	qint64 lastPrune = 0; /* when copies made for sending were last tidied */
 	QString current;
 	QJsonObject job;
 	QList<Range> parts;

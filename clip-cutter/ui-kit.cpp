@@ -12,6 +12,9 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QApplication>
 #include <QBoxLayout>
+#include <QDialog>
+#include <QLineEdit>
+#include <QRegularExpressionValidator>
 #include <QEnterEvent>
 #include <QFontDatabase>
 #include <QHash>
@@ -97,6 +100,8 @@ const QHash<QString, const char *> &glyphPaths()
 		 "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"},
 		{"qr",
 		 "M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4zM19 19h2v2h-2zM13 13h2v2h-2zM15 15h2v2h-2zM13 17h2v2h-2zM15 19h2v2h-2zM17 17h2v2h-2zM17 13h2v2h-2zM19 15h2v2h-2z"},
+		{"backup",
+		 "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"},
 		{"lock",
 		 "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"},
 		{"bell",
@@ -618,6 +623,69 @@ QMessageBox QPushButton { padding: 0 16px; }
 QMessageBox QTextEdit { background: {field}; color: {text}; border: 1px solid {line}; border-radius: 8px; }
 )"));
 	darkTitleBar(box);
+}
+
+QString pinState(bool on)
+{
+	return on ? QCoreApplication::translate("Kit",
+						"On · a new phone or browser must enter it before OBS asks to allow it")
+		  : QCoreApplication::translate("Kit", "Off · anyone on the network can ask to connect");
+}
+
+QString askNewPin(QWidget *parent)
+{
+	auto tr = [](const char *s) {
+		return QCoreApplication::translate("Kit", s);
+	};
+	QDialog d(parent);
+	d.setWindowTitle(tr("Booth PIN"));
+	auto *v = new QVBoxLayout(&d);
+	v->setContentsMargins(24, 20, 24, 20);
+	v->setSpacing(10);
+	v->addWidget(label(tr("Set the booth PIN"), "h1", &d));
+	auto *how = label(tr("Four digits. A phone or browser connecting for the first time enters it, then someone "
+			     "at OBS still presses Allow. Devices already allowed aren't asked."),
+			  "sub13", &d);
+	how->setWordWrap(true);
+	how->setMaximumWidth(340);
+	v->addWidget(how);
+	auto field = [&d](const QString &placeholder) {
+		auto *e = new QLineEdit(&d);
+		e->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{0,4}"), e));
+		e->setEchoMode(QLineEdit::Password);
+		e->setInputMethodHints(Qt::ImhDigitsOnly);
+		e->setMaxLength(4);
+		e->setPlaceholderText(placeholder);
+		e->setAccessibleName(placeholder);
+		e->setStyleSheet("font-size: 22px; letter-spacing: 8px; padding: 8px 12px;");
+		return e;
+	};
+	QLineEdit *first = field(tr("New PIN"));
+	QLineEdit *again = field(tr("The same PIN again"));
+	v->addWidget(first);
+	v->addWidget(again);
+	auto *why = label(QString(), "sub13", &d);
+	why->setStyleSheet("color: #ffb4ab;");
+	v->addWidget(why);
+	auto *row = new QHBoxLayout;
+	row->addStretch(1);
+	auto *cancel = button(tr("Cancel"), "o", &d);
+	auto *ok = button(tr("Set PIN"), "p", &d);
+	ok->setEnabled(false);
+	row->addWidget(cancel);
+	row->addWidget(ok);
+	v->addLayout(row);
+	auto check = [=] {
+		const bool full = first->text().size() == 4 && again->text().size() == 4;
+		ok->setEnabled(full && first->text() == again->text());
+		why->setText(full && first->text() != again->text() ? tr("The two PINs aren't the same.") : QString());
+	};
+	QObject::connect(first, &QLineEdit::textChanged, &d, check);
+	QObject::connect(again, &QLineEdit::textChanged, &d, check);
+	QObject::connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
+	QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
+	first->setFocus();
+	return d.exec() == QDialog::Accepted ? first->text() : QString();
 }
 
 QLabel *label(const QString &t, const char *role, QWidget *parent)

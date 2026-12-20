@@ -203,6 +203,8 @@ private:
 	QHash<QString, qint64> lockouts;
 	bool lockedOut(const QString &ip);
 	void lockOut(const QString &ip, qint64 ms);
+	/* wrong PINs from each address: (how many, since when) */
+	QHash<QString, QPair<int, qint64>> pinFails;
 	int unpairedCount() const;
 	int openPrompts() const;
 	bool isTrusted(const QString &id) const;

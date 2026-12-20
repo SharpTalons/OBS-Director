@@ -294,6 +294,46 @@ void UsersPage::fillList()
 		v->addWidget(c);
 	}
 
+	/* the booth's PIN: a new phone or browser enters it before OBS asks to allow it (the plugin
+	 * sets the same one under Tools, OBS Director; both keep it in the booth folder) */
+	{
+		const bool on = BoothPin::isSet();
+		auto *c = Kit::card(page);
+		auto *cv = new QVBoxLayout(c);
+		cv->setContentsMargins(0, 0, 0, 0);
+		cv->setSpacing(0);
+		auto *h = Kit::cardHead(c, true);
+		auto *hh = new QHBoxLayout(h);
+		hh->setContentsMargins(16, 12, 12, 12);
+		hh->setSpacing(10);
+		hh->addWidget(Kit::glyphLabel("lock", on ? Kit::blue : Kit::text2, 20, h));
+		auto *words = new QVBoxLayout;
+		words->setSpacing(1);
+		words->addWidget(Kit::label(tr("Booth PIN"), "b15", h));
+		auto *state = Kit::label(Kit::pinState(on), "sub13", h);
+		state->setWordWrap(true);
+		words->addWidget(state);
+		hh->addLayout(words, 1);
+		if (on) {
+			auto *off = Kit::button(tr("Turn off"), "o", h);
+			connect(off, &QPushButton::clicked, this, [this] {
+				BoothPin::clear();
+				showList();
+			});
+			hh->addWidget(off);
+		}
+		auto *set = Kit::button(on ? tr("Change PIN") : tr("Set PIN"), "p", h, "lock");
+		connect(set, &QPushButton::clicked, this, [this] {
+			const QString pin = Kit::askNewPin(this);
+			if (!pin.isEmpty() && !BoothPin::set(pin))
+				QMessageBox::warning(this, tr("Booth PIN"), tr("The PIN couldn't be saved."));
+			showList();
+		});
+		hh->addWidget(set);
+		cv->addWidget(h);
+		v->addWidget(c);
+	}
+
 	/* one card per group, with an optional row of column names */
 	auto card = [&](const QString &title, const QString &sub, bool wait, bool columns, bool alone) {
 		auto *c = Kit::card(page);

@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QAbstractButton>
 #include <QColor>
+#include <functional>
 #include <QFrame>
 #include <QIcon>
 #include <QLabel>
@@ -59,6 +60,8 @@ bool isLight();
 void applyTheme(bool light);
 /* applyTheme for the saved setting, asking Windows when it follows Windows */
 void applySavedTheme();
+/* called after the colours change by themselves, when Windows switches and the app follows it */
+inline std::function<void()> themeFollowed;
 /* a style sheet with {name} for any colour above, filled in with the colours shown now */
 QString sheet(const char *withNames);
 /* the text colour, see-through: hover and faint lines on either background */
@@ -83,6 +86,8 @@ QLabel *pill(const QString &text, const char *kind, QWidget *parent);
 /* buttons: p (filled blue), o (outlined), t (tonal), danger (red tonal), kb (round ⋮) */
 QPushButton *button(const QString &text, const char *kind, QWidget *parent, const QString &glyphName = {});
 QPushButton *kebab(QWidget *parent);
+/* sets a Kit button's icon again in the colours shown now */
+void reIcon(QPushButton *b);
 /* a rounded card; head() is its lighter top row */
 QFrame *card(QWidget *parent);
 QFrame *cardHead(QWidget *parent, bool alone = false);

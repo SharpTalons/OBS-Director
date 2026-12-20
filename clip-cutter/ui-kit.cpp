@@ -370,6 +370,8 @@ QFrame#sysbar { background: {sysbar}; border-top: 1px solid {divider}; }
 QFrame#sysbar QLabel { font-size: 12px; color: {text2}; }
 QFrame#sysbar QLabel[r="g"] { color: {ok}; font-weight: 600; }
 QFrame#sysbar QFrame#vsep { background: {vsep}; }
+QLabel#dot { background: {ok}; border-radius: 4px; }
+QLabel#dot[off="true"] { background: {outline}; }
 QLabel { background: transparent; font-size: 14px; }
 QLabel[r="h1"] { font-size: 20px; font-weight: 500; }
 QLabel[r="app"] { font-size: 15px; font-weight: 600; }
@@ -490,6 +492,9 @@ void applyTheme(bool light)
 	p.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
 	QApplication::setPalette(p);
 	qApp->setStyleSheet(sheet(kSheet));
+	for (QWidget *w : QApplication::allWidgets())
+		if (auto *b = qobject_cast<QPushButton *>(w); b && b->property("glyph").isValid())
+			reIcon(b);
 	for (QWidget *w : QApplication::topLevelWidgets())
 		if (w->isWindow() && w->testAttribute(Qt::WA_WState_Created))
 			darkTitleBar(w);
@@ -513,6 +518,15 @@ void install(QApplication &app)
 	app.setFont(f);
 	app.setStyle(QStyleFactory::create("Fusion"));
 	applySavedTheme();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+	QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, &app, [] {
+		if (savedTheme() != Theme::System || windowsIsLight() == lightNow)
+			return;
+		applySavedTheme();
+		if (themeFollowed)
+			themeFollowed();
+	});
+#endif
 }
 
 void applySavedTheme()
@@ -580,6 +594,16 @@ QLabel *pill(const QString &t, const char *kind, QWidget *parent)
 	return l;
 }
 
+/* a button's icon in the colour of its kind, now: again after a switch between light and dark */
+void reIcon(QPushButton *b)
+{
+	const QString k = b->property("k").toString(), g = b->property("glyph").toString();
+	const QColor c = k == "p" ? onBlue : k == "o" ? blue : k == "danger" ? rec : k == "kb" ? text2 : onSec;
+	const int size = k == "kb" ? 20 : 18;
+	b->setIcon(icon(g, c, size));
+	b->setIconSize(QSize(size, size));
+}
+
 QPushButton *button(const QString &t, const char *kind, QWidget *parent, const QString &glyphName)
 {
 	auto *b = new QPushButton(t, parent);
@@ -587,19 +611,15 @@ QPushButton *button(const QString &t, const char *kind, QWidget *parent, const Q
 		b->setProperty("k", kind);
 	b->setCursor(Qt::PointingHandCursor);
 	if (!glyphName.isEmpty()) {
-		const QString k = kind ? QString::fromLatin1(kind) : QString();
-		const QColor c = k == "p" ? onBlue : k == "o" ? blue : k == "danger" ? rec : onSec;
-		b->setIcon(icon(glyphName, c, 18));
-		b->setIconSize(QSize(18, 18));
+		b->setProperty("glyph", glyphName);
+		reIcon(b);
 	}
 	return b;
 }
 
 QPushButton *kebab(QWidget *parent)
 {
-	auto *b = button(QString(), "kb", parent);
-	b->setIcon(icon("more", text2, 20));
-	b->setIconSize(QSize(20, 20));
+	auto *b = button(QString(), "kb", parent, "more");
 	b->setToolTip(QObject::tr("More"));
 	return b;
 }

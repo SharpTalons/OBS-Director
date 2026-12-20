@@ -281,6 +281,9 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 {
 	setWindowTitle(tr("OBS Director"));
 	setWindowIcon(appIcon());
+	Kit::themeFollowed = [this] {
+		retheme();
+	};
 	resize(1060, 680);
 	setMinimumSize(900, 560);
 
@@ -384,7 +387,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	auto dot = [&](QLabel *&l) {
 		l = new QLabel(sys);
 		l->setFixedSize(8, 8);
-		l->setStyleSheet(QString("background:%1;border-radius:4px;").arg(Kit::ok.name()));
+		l->setObjectName("dot"); /* green, or grey when off: the app's style sheet */
 		bh->addWidget(l);
 	};
 	dot(obsDot);
@@ -1253,6 +1256,7 @@ void MainWindow::refreshMade()
 void MainWindow::retheme()
 {
 	Kit::darkTitleBar(this);
+	servicesSignature.clear();
 	refreshServices();
 	refreshWaiting(true);
 	refreshMade();
@@ -1543,8 +1547,9 @@ void MainWindow::updateUse()
 			g += " " + tr("(making a video)");
 		return tr("processor %1").arg(pct(p.cpu)) + " · " + g + " · " + tr("memory %1").arg(mem(p.memory));
 	};
-	obsDot->setStyleSheet(
-		QString("background:%1;border-radius:4px;").arg((u.obs.running ? Kit::ok : Kit::outline).name()));
+	obsDot->setProperty("off", !u.obs.running);
+	obsDot->style()->unpolish(obsDot);
+	obsDot->style()->polish(obsDot);
 	obsName->setProperty("r", u.obs.running ? "g" : "");
 	obsName->style()->unpolish(obsName);
 	obsName->style()->polish(obsName);

@@ -24,6 +24,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "update-check.hpp"
 #include "director-server.hpp"
 #include "video-preview.hpp"
+#include "qr-image.hpp"
 
 #include <QDateTime>
 #include <QCheckBox>
@@ -88,7 +89,41 @@ static void showConnectInfo(void *)
 	};
 	showWeb();
 	QObject::connect(server, &DirectorServer::addressChanged, &dlg, showWeb);
-	form->addRow(text("OBSDirector.Tools.InBrowser"), web);
+	/* the link as a QR code: a phone's camera scans it to open the browser version */
+	auto *qrButton = new QPushButton(text("OBSDirector.Tools.QrCode"), &dlg);
+	qrButton->setEnabled(!server->webAddress().isEmpty());
+	QObject::connect(server, &DirectorServer::addressChanged, qrButton,
+			 [qrButton] { qrButton->setEnabled(!server->webAddress().isEmpty()); });
+	QObject::connect(qrButton, &QPushButton::clicked, &dlg, [&dlg] {
+		const QString w = server->webAddress();
+		if (w.isEmpty())
+			return;
+		QDialog q(&dlg);
+		q.setWindowTitle(text("OBSDirector.Tools.QrTitle"));
+		auto *qv = new QVBoxLayout(&q);
+		qv->setSpacing(10);
+		auto *how = new QLabel(text("OBSDirector.Tools.QrHow"), &q);
+		how->setWordWrap(true);
+		how->setMaximumWidth(300);
+		qv->addWidget(how);
+		auto *code = new QLabel(&q);
+		code->setPixmap(qrPixmap(w, 300, q.devicePixelRatioF()));
+		code->setFixedSize(300, 300);
+		code->setAccessibleName(w);
+		qv->addWidget(code, 0, Qt::AlignHCenter);
+		auto *link = new QLabel(w, &q);
+		link->setAlignment(Qt::AlignCenter);
+		link->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		qv->addWidget(link);
+		auto *close = new QPushButton(text("OBSDirector.Tools.Close"), &q);
+		QObject::connect(close, &QPushButton::clicked, &q, &QDialog::accept);
+		qv->addWidget(close, 0, Qt::AlignRight);
+		q.exec();
+	});
+	auto *webRow = new QHBoxLayout();
+	webRow->addWidget(web, 1);
+	webRow->addWidget(qrButton);
+	form->addRow(text("OBSDirector.Tools.InBrowser"), webRow);
 	{
 		/* the version, and every release (installers, phone app, what changed) on GitHub */
 		auto *version =

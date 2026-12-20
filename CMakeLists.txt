@@ -83,6 +83,10 @@ target_sources(
     src/recording-catalog.hpp
     src/booth-lists.cpp
     src/booth-lists.hpp
+    src/qr-image.cpp
+    src/qr-image.hpp
+    src/third-party/qrcodegen/qrcodegen.cpp
+    src/third-party/qrcodegen/qrcodegen.hpp
     src/web/web.qrc
 )
 
@@ -116,6 +120,10 @@ target_sources(
     clip-cutter/pc.qrc
     src/booth-lists.cpp
     src/booth-lists.hpp
+    src/qr-image.cpp
+    src/qr-image.hpp
+    src/third-party/qrcodegen/qrcodegen.cpp
+    src/third-party/qrcodegen/qrcodegen.hpp
 )
 target_include_directories(clip-cutter PRIVATE src clip-cutter)
 target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)

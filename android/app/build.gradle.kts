@@ -96,6 +96,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-process:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
+    // the browser link as a QR code in Settings (encoding only)
+    implementation("com.google.zxing:core:3.5.3")
     // Clip Studio: photos and a clip's sound made into an MP4 on the phone
     implementation("androidx.media3:media3-transformer:1.8.0")
     implementation("androidx.media3:media3-effect:1.8.0")

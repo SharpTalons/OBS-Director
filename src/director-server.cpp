@@ -482,6 +482,7 @@ void DirectorServer::notePhoneSeen(const QHostAddress &phone, const QHostAddress
 		return;
 	phoneAddress = mine;
 	emit addressChanged();
+	writeUsers(); /* the PC app shows the browser link from users.json */
 }
 
 QString DirectorServer::pcName() const
@@ -1967,6 +1968,7 @@ void DirectorServer::writeUsers()
 					  {"waiting", waiting},
 					  {"denied", den},
 					  {"pc", pcName()},
+					  {"web", webAddress()},
 					  {"at", QDateTime::currentMSecsSinceEpoch()}});
 }
 

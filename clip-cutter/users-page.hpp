@@ -54,6 +54,7 @@ private:
 	void addList(const QString &id, const QString &name, int index);
 	void markSeen(const QString &id);
 	void roles();
+	void showQr(const QString &web);
 
 	QStackedWidget *stack = nullptr;
 	QScrollArea *listScroll = nullptr, *personScroll = nullptr;

@@ -39,10 +39,11 @@ object ShareOut {
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }
 
-    /** Which OBS Director subfolder [mime] goes in: sound to Clips, clip lists to Clip lists, videos to Videos. */
+    /** Which OBS Director subfolder [mime] goes in: sound to Clips, clip lists to Clip lists, videos to Videos, logs to Logs. */
     private fun subFor(mime: String, name: String) = when {
         mime.startsWith("audio/") -> SavedFiles.CLIPS
         mime.startsWith("video/") -> SavedFiles.VIDEOS
+        name.startsWith("OBS-Director-log-") -> SavedFiles.LOGS
         name.endsWith(".edl", true) || name.endsWith(".csv", true) || mime.startsWith("text/") -> SavedFiles.LISTS
         else -> SavedFiles.CLIPS
     }

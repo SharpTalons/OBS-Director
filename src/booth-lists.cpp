@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -114,7 +115,109 @@ QJsonObject readJson(const QString &path)
 		return {};
 	return QJsonDocument::fromJson(f.readAll()).object();
 }
+QString phoneCopies()
+{
+	return QDir(root()).filePath("phone");
+}
+
+void dropPhoneCopy(const QString &path)
+{
+	const QFileInfo fi(path);
+	/* only ever a copy in the phone folder, never an extracted video */
+	if (QDir::cleanPath(fi.absolutePath()) != QDir::cleanPath(phoneCopies()) || fi.suffix() != "mp4")
+		return;
+	const QString id = fi.completeBaseName();
+	QFile::remove(fi.absoluteFilePath());
+	QFile::remove(QDir(jobs()).filePath(id + ".json"));
+	QFile::remove(QDir(status()).filePath(id + ".json"));
+}
+
+int prunePhoneCopies(qint64 maxAgeMs)
+{
+	int n = 0;
+	const QDateTime before = QDateTime::currentDateTime().addMSecs(-maxAgeMs);
+	for (const QFileInfo &fi : QDir(phoneCopies()).entryInfoList({"*.mp4"}, QDir::Files))
+		if (fi.lastModified() < before) {
+			dropPhoneCopy(fi.absoluteFilePath());
+			n++;
+		}
+	return n;
+}
+
+void forgetMissingCopy(const QString &copyId)
+{
+	if (QFileInfo::exists(QDir(phoneCopies()).filePath(copyId + ".mp4")))
+		return;
+	const QString st = readJson(QDir(status()).filePath(copyId + ".json")).value("state").toString();
+	if (st == "done" || st == "failed" || st == "cancelled") {
+		QFile::remove(QDir(jobs()).filePath(copyId + ".json"));
+		QFile::remove(QDir(status()).filePath(copyId + ".json"));
+	}
+}
+
 } // namespace BoothFiles
+
+namespace BoothPin {
+
+namespace {
+QString file()
+{
+	return QDir(BoothFiles::root()).filePath("pin.json");
+}
+
+QByteArray hashOf(const QByteArray &salt, const QString &pin)
+{
+	/* a few thousand rounds: four digits can't be made strong, but the file shows nothing at a glance */
+	QByteArray h = salt + pin.toUtf8();
+	for (int i = 0; i < 5000; i++)
+		h = QCryptographicHash::hash(h + salt, QCryptographicHash::Sha256);
+	return h.toHex();
+}
+} // namespace
+
+bool valid(const QString &pin)
+{
+	static const QRegularExpression four(QStringLiteral("^[0-9]{4}$"));
+	return four.match(pin).hasMatch();
+}
+
+bool isSet()
+{
+	return !BoothFiles::readJson(file()).value("hash").toString().isEmpty();
+}
+
+bool check(const QString &pin)
+{
+	const QJsonObject o = BoothFiles::readJson(file());
+	const QByteArray want = o.value("hash").toString().toLatin1();
+	if (want.isEmpty() || !valid(pin))
+		return false;
+	const QByteArray got = hashOf(QByteArray::fromHex(o.value("salt").toString().toLatin1()), pin);
+	/* the same time whatever matches */
+	int diff = got.size() ^ want.size();
+	for (int i = 0; i < std::min(got.size(), want.size()); i++)
+		diff |= got[i] ^ want[i];
+	return diff == 0;
+}
+
+bool set(const QString &pin)
+{
+	if (!valid(pin))
+		return false;
+	QByteArray salt(16, Qt::Uninitialized);
+	for (char &c : salt)
+		c = char(QRandomGenerator::system()->bounded(256));
+	return BoothFiles::writeJson(file(), QJsonObject{{"salt", QString::fromLatin1(salt.toHex())},
+							 {"hash", QString::fromLatin1(hashOf(salt, pin))},
+							 {"set", QDateTime::currentMSecsSinceEpoch()}});
+}
+
+void clear()
+{
+	QFile::remove(file());
+}
+
+} // namespace BoothPin
 
 /* ---------------- helpers ---------------- */
 

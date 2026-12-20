@@ -636,7 +636,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &rec, 
 	rv->addSpacing(10);
 	auto *split = new QHBoxLayout;
 	split->setSpacing(2);
-	makeButton = Kit::button(tr("Save and make video"), "p", panel);
+	makeButton = Kit::button(tr("Save and extract video"), "p", panel);
 	makeButton->setProperty("splitL", true);
 	auto *more = Kit::button(QString(), "p", panel);
 	more->setProperty("splitR", true);

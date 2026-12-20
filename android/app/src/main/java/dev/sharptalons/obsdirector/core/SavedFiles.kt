@@ -24,6 +24,7 @@ object SavedFiles {
     const val SESSIONS = "Sessions"
     const val LISTS = "Clip lists"
     const val STUDIO = "Clip Studio"
+    const val LOGS = "Logs"
 
     /** Where [sub] is, in words, for the screens: "OBS Director › Videos". */
     fun where(sub: String): String = "OBS Director › $sub"

@@ -162,6 +162,20 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Un
     val loaded by produceState<List<VideoPart>?>(null, v) { value = withContext(Dispatchers.IO) { VideoEdit.partsOf(v) } }
     val original = loaded ?: return Loading(onClose)
     var parts by remember(original) { mutableStateOf(original) }
+    // the real sound of the parts, every 10 ms, along the whole timeline: worked out once per file and kept
+    var peaks by remember { mutableStateOf(FloatArray(0)) }
+    LaunchedEffect(parts) {
+        peaks = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            val out = ArrayList<Float>()
+            parts.forEach { p ->
+                val bins = (p.lengthMs / 10).toInt()
+                val file = java.io.File(p.path)
+                val src = if (p.still || !file.exists()) FloatArray(0) else dev.sharptalons.obsdirector.audio.PeaksCache.peaks(context, file, parts.filter { it.path == p.path && !it.still }.maxOf { it.toMs })
+                for (i in 0 until bins) out += src.getOrElse((p.fromMs / 10).toInt() + i) { 0f }
+            }
+            out.toFloatArray()
+        }
+    }
     var base by remember(v) { mutableStateOf(v.base.ifEmpty { v.original.ifEmpty { v.path } }) }
     var words by remember(v) { mutableStateOf(v.words) }
     var photos by remember(v) { mutableStateOf(v.photos) }
@@ -340,7 +354,7 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Un
                             Text("/ " + shortTime(total) + if (showChange && removedNow.isNotEmpty()) " → " + shortTime(total - removedNow.sumOf { it.second - it.first }) else "",
                                 style = Type.bodyLarge.copy(color = T.muted, fontFeatureSettings = "tnum"))
                         }
-                        Tracks(parts, words, photos, picked, total, t, if (showChange) removedNow else emptyList(), r.envelope, inFile.startMs,
+                        Tracks(parts, words, photos, picked, total, t, if (showChange) removedNow else emptyList(), r.envelope, inFile.startMs, peaks,
                             onSeek = { playing = false; picked = null; seek(it) },
                             onWord = { editing = it }, onMove = { b -> words = words.map { if (it.id == b.id) b else it } },
                             onPhoto = { p -> if (picked == p.id) photoSheet = p else { picked = p.id; group = "Picture"; if (t < p.fromMs || t >= p.toMs) seek(p.fromMs) } },
@@ -593,14 +607,14 @@ private fun ChangeNote(ch: VideoEdit.Change, photosCut: Int) {
 }
 
 /**
- * The tracks under the picture (P1, C1, D4): a ruler, then Video, Photos, Words and Sound, each
+ * The tracks under the picture (P1, C1, D4): a ruler, then Words, Photos, Video and Sound, top to bottom, each
  * with its name on the left. The video's parts (as extracted; filled in from the PC in green;
  * still pictures in grey); photos and words as blocks whose ends can be dragged; parts that left
  * the sound hatched red across every track; and the white line where the picture is.
  */
 @Composable
-private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<PhotoBlock>, picked: String?, total: Long, t: Long, removed: List<Pair<Long, Long>>,
-                   envelope: List<Float>, clipStartMs: Long,
+internal fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<PhotoBlock>, picked: String?, total: Long, t: Long, removed: List<Pair<Long, Long>>,
+                   envelope: List<Float>, clipStartMs: Long, peaks: FloatArray,
                    onSeek: (Long) -> Unit, onWord: (WordBlock) -> Unit, onMove: (WordBlock) -> Unit, onPhoto: (PhotoBlock) -> Unit, onMovePhoto: (PhotoBlock) -> Unit) {
     val density = LocalDensity.current
     val labelW = 56.dp; val gap = 8.dp
@@ -618,19 +632,20 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
                     at += step
                 }
             }
-            Lane("Video", 40.dp, onSeek, w, total) {
-                var at = 0L
-                parts.forEachIndexed { i, p ->
-                    val filled = i > 0 && p.fileMs >= 0 && parts.first().path != p.path
-                    val bg = when { p.still -> Brush.linearGradient(listOf(T.raised, T.raised)); filled -> Brush.linearGradient(listOf(Color(0xFF2F6B4D), Color(0xFF173628)))
-                        else -> Brush.linearGradient(listOf(Color(0xFF1F5A54), Color(0xFF0C1F1D))) }
-                    Box(Modifier.offset(x = x(at)).width(x(p.lengthMs)).fillMaxHeight().padding(horizontal = 1.dp).clip(RoundedCornerShape(8.dp)).background(bg)) {
-                        val chip = when { p.still -> "Still"; filled -> "From the PC"; i == 0 -> "Extracted · " + clipLength(parts.filter { it.path == p.path && !it.still }.sumOf { it.lengthMs }); else -> null }
-                        if (chip != null && x(p.lengthMs) > 60.dp) Text(chip, style = Type.tiny.copy(color = Color.White, fontWeight = FontWeight.SemiBold), maxLines = 1,
-                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 4.dp).clip(RoundedCornerShape(5.dp))
-                                .background(Color(0x8C000000)).padding(horizontal = 5.dp, vertical = 1.dp))
+            Lane("Words", 30.dp, onSeek, w, total) {
+                words.forEach { b ->
+                    val tint = Level.words
+                    Box(Modifier.offset(x = x(b.fromMs)).width(maxOf(24.dp, x(b.toMs - b.fromMs))).fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp)).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Edit") { onWord(b) }
+                        .semantics { contentDescription = "${b.label}: ${b.text}, ${clipLength(b.fromMs)} to ${clipLength(b.toMs)}" }) {
+                        Text(b.label, style = Type.tiny.copy(color = tint.ink, fontWeight = FontWeight.SemiBold), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp))
+                        // its two ends: drag to choose when it shows
+                        Box(Modifier.align(Alignment.CenterStart).width(12.dp).fillMaxHeight()
+                            .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(fromMs = (cur.fromMs + (d * msPerPx).toLong()).coerceIn(0, cur.toMs - 500)); onMove(cur) } })
+                        Box(Modifier.align(Alignment.CenterEnd).width(12.dp).fillMaxHeight()
+                            .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(toMs = (cur.toMs + (d * msPerPx).toLong()).coerceIn(cur.fromMs + 500, total)); onMove(cur) } })
                     }
-                    at += p.lengthMs
                 }
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }
             }
@@ -671,33 +686,41 @@ private fun Tracks(parts: List<VideoPart>, words: List<WordBlock>, photos: List<
                 }
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }
             }
-            Lane("Words", 30.dp, onSeek, w, total) {
-                words.forEach { b ->
-                    val tint = Level.words
-                    Box(Modifier.offset(x = x(b.fromMs)).width(maxOf(24.dp, x(b.toMs - b.fromMs))).fillMaxHeight()
-                        .clip(RoundedCornerShape(8.dp)).background(tint.bg).clickable(role = Role.Button, onClickLabel = "Edit") { onWord(b) }
-                        .semantics { contentDescription = "${b.label}: ${b.text}, ${clipLength(b.fromMs)} to ${clipLength(b.toMs)}" }) {
-                        Text(b.label, style = Type.tiny.copy(color = tint.ink, fontWeight = FontWeight.SemiBold), maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp))
-                        // its two ends: drag to choose when it shows
-                        Box(Modifier.align(Alignment.CenterStart).width(12.dp).fillMaxHeight()
-                            .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(fromMs = (cur.fromMs + (d * msPerPx).toLong()).coerceIn(0, cur.toMs - 500)); onMove(cur) } })
-                        Box(Modifier.align(Alignment.CenterEnd).width(12.dp).fillMaxHeight()
-                            .pointerInput(b) { var cur = b; detectHorizontalDragGestures { _, d -> cur = cur.copy(toMs = (cur.toMs + (d * msPerPx).toLong()).coerceIn(cur.fromMs + 500, total)); onMove(cur) } })
+            Lane("Video", 40.dp, onSeek, w, total) {
+                var at = 0L
+                parts.forEachIndexed { i, p ->
+                    val filled = i > 0 && p.fileMs >= 0 && parts.first().path != p.path
+                    val bg = when { p.still -> Brush.linearGradient(listOf(T.raised, T.raised)); filled -> Brush.linearGradient(listOf(Color(0xFF2F6B4D), Color(0xFF173628)))
+                        else -> Brush.linearGradient(listOf(Color(0xFF1F5A54), Color(0xFF0C1F1D))) }
+                    Box(Modifier.offset(x = x(at)).width(x(p.lengthMs)).fillMaxHeight().padding(horizontal = 1.dp).clip(RoundedCornerShape(8.dp)).background(bg)) {
+                        val chip = when { p.still -> "Still"; filled -> "From the PC"; i == 0 -> "Extracted · " + clipLength(parts.filter { it.path == p.path && !it.still }.sumOf { it.lengthMs }); else -> null }
+                        if (chip != null && x(p.lengthMs) > 60.dp) Text(chip, style = Type.tiny.copy(color = Color.White, fontWeight = FontWeight.SemiBold), maxLines = 1,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(start = 5.dp, bottom = 4.dp).clip(RoundedCornerShape(5.dp))
+                                .background(Color(0x8C000000)).padding(horizontal = 5.dp, vertical = 1.dp))
                     }
+                    at += p.lengthMs
                 }
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }
             }
             Lane("Sound", 40.dp, onSeek, w, total) {
                 val bar = Level.clipSoft.ink
+                val scale = remember(peaks) { dev.sharptalons.obsdirector.audio.PeaksCache.scale(peaks) }
                 Canvas(Modifier.fillMaxSize()) {
-                    val pitch = 5.dp.toPx(); val bw = 2.dp.toPx()
+                    val pitch = 3.dp.toPx(); val bw = 2.dp.toPx()
                     val n = (size.width / pitch).toInt()
                     for (i in 0 until n) {
-                        val ms = clipStartMs + (i.toLong() * total / maxOf(1, n))
-                        val e = envelope.getOrNull((ms / 100).toInt())
-                        val hgt = size.height * 0.7f * (if (e == null) 1f else (0.35f + 0.65f * e.coerceIn(0f, 1f)))
-                        drawRect(bar.copy(alpha = 0.75f), Offset(i * pitch, (size.height - hgt) / 2), androidx.compose.ui.geometry.Size(bw, hgt))
+                        val hgt = if (peaks.isNotEmpty()) {
+                            // the loudest moment under this bar, from the file's own sound
+                            val a = (i.toLong() * total / maxOf(1, n) / 10).toInt(); val b = ((i + 1).toLong() * total / maxOf(1, n) / 10).toInt()
+                            var p = 0f; for (k in a..maxOf(a, b - 1)) p = maxOf(p, peaks.getOrElse(k) { 0f })
+                            size.height * (0.06f + 0.94f * (p / scale).coerceIn(0f, 1f))
+                        } else {
+                            // still working it out: the session's rough loudness
+                            val ms = clipStartMs + (i.toLong() * total / maxOf(1, n))
+                            val e = envelope.getOrNull((ms / 100).toInt())
+                            size.height * 0.7f * (if (e == null) 1f else (0.35f + 0.65f * e.coerceIn(0f, 1f)))
+                        }
+                        drawRect(bar.copy(alpha = if (peaks.isNotEmpty()) 0.9f else 0.35f), Offset(i * pitch, (size.height - hgt) / 2), androidx.compose.ui.geometry.Size(bw, hgt))
                     }
                 }
                 removed.forEach { (a, b) -> Hatch(Modifier.offset(x = x(a)).width(maxOf(2.dp, x(b - a))).fillMaxHeight()) }

@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
@@ -45,7 +46,23 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         if (handle(intent)) return
-        setContent { DirectorTheme { AppShell() } }
+        setContent { DirectorTheme {
+            // in Android's small window (left the app while a video played) only the picture shows
+            val pip by dev.sharptalons.obsdirector.ui.VideoNow.pip.collectAsState()
+            androidx.compose.foundation.layout.Box {
+                AppShell()
+                if (pip) dev.sharptalons.obsdirector.ui.PipVideo()
+            }
+        } }
+
+        // Android 12 on: a playing video goes into the small window by itself when you leave the app
+        if (Build.VERSION.SDK_INT >= 31) lifecycleScope.launch {
+            val v = dev.sharptalons.obsdirector.ui.VideoNow
+            combine(v.item, v.playing, v.rect) { item, playing, rect -> (item != null && playing) to rect }.collect { (on, rect) ->
+                runCatching { setPictureInPictureParams(android.app.PictureInPictureParams.Builder()
+                    .setAspectRatio(android.util.Rational(16, 9)).setAutoEnterEnabled(on).apply { if (rect != null) setSourceRectHint(rect) }.build()) }
+            }
+        }
 
         // keep the screen on while connected, if the setting says so
         lifecycleScope.launch {
@@ -91,8 +108,29 @@ class MainActivity : ComponentActivity() {
         return false
     }
 
+    /**
+     * Leaving the app while a clip's video plays: it carries on in Android's small window (picture
+     * in picture) instead of the floating bubble. A tap on that window brings the app back.
+     */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val v = dev.sharptalons.obsdirector.ui.VideoNow
+        if (Build.VERSION.SDK_INT < 31 && v.item.value != null && v.playing.value && !MainIntents.leavingOnPurpose) {
+            runCatching {
+                enterPictureInPictureMode(android.app.PictureInPictureParams.Builder().setAspectRatio(android.util.Rational(16, 9)).build())
+            }.onFailure { dev.sharptalons.obsdirector.core.AppLog.w("video", "Couldn't open the small video window: ${it.message}") }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        dev.sharptalons.obsdirector.ui.VideoNow.pip.value = isInPictureInPictureMode
+    }
+
     /** Screen off or another app in front: the mix carries on in the service, video always stops. */
     override fun onStop() {
+        // the small video window was closed (or the screen went off): the video stops with it
+        dev.sharptalons.obsdirector.ui.VideoNow.close()
         videoWasOn = Director.video.value
         if (videoWasOn) Director.setVideo(false)
         if (!closing && !isChangingConfigurations && !isFinishing) {

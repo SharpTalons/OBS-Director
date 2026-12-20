@@ -18,11 +18,16 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "booth-lists.hpp"
 #include "cutter-engine.hpp"
+#include "booth-backup.hpp"
 #include "main-window.hpp"
 #include "ui-kit.hpp"
 
 #include <QApplication>
 #include <QDir>
+#include <QFileInfo>
+#include <QLocale>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -53,8 +58,32 @@ int main(int argc, char **argv)
 		return 0;
 	}
 
+	/* a fresh install on a PC that had OBS Director: offer the newest backup before anything new is saved */
+	if (BoothBackup::boothIsEmpty()) {
+		const QStringList found = BoothBackup::list(BoothBackup::defaultFolder());
+		if (!found.isEmpty()) {
+			QMessageBox box;
+			box.setWindowTitle(QObject::tr("OBS Director"));
+			box.setText(QObject::tr("Put back your settings from a backup?"));
+			box.setInformativeText(
+				QObject::tr("This PC has a backup from %1: the settings, allowed phones and browsers, "
+					    "PIN, users and their lists. Restart OBS afterwards so it sees them too.")
+					.arg(QLocale().toString(QFileInfo(found.first()).lastModified(),
+								QLocale::ShortFormat)));
+			QPushButton *yes = box.addButton(QObject::tr("Put them back"), QMessageBox::AcceptRole);
+			box.addButton(QObject::tr("Start fresh"), QMessageBox::RejectRole);
+			Kit::dressBox(&box, "backup", Kit::okBg, Kit::ok, yes);
+			box.exec();
+			QString why;
+			if (box.clickedButton() == yes && !BoothBackup::restore(found.first(), &why))
+				QMessageBox::warning(nullptr, QObject::tr("Couldn't restore"), why);
+		}
+	}
+
 	CutterEngine engine;
 	engine.settings = CutterSettings::load();
+	if (!QFileInfo::exists(CutterSettings::path()))
+		engine.settings.save(); /* asked once: "Start fresh" isn't asked again */
 #ifdef Q_OS_WIN
 	/* shipped beside clip-cutter.exe by the installer */
 	const QString here = QApplication::applicationDirPath();

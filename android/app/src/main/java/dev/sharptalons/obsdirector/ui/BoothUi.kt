@@ -46,6 +46,7 @@ import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.BoothClip
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Overlap
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
@@ -54,7 +55,7 @@ import dev.sharptalons.obsdirector.core.VideoRequest
 
 /*
  * The booth list and the real videos, on the phone: the OBS recording sheet's Booth list
- * section, the clip sheet's Suggest to the booth and Get the real video, and the controller's
+ * section, the clip sheet's Suggest to the booth and Extract video using clip, and the controller's
  * approvals. The list itself lives on the PC (core/Booth.kt).
  */
 
@@ -82,12 +83,6 @@ private fun BoothButton(label: String, icon: ImageVector? = null, strong: Boolea
         if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp))
         Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
     }
-}
-
-/** Now or after the service, then [go]. */
-@Composable
-private fun WhenSheet(title: String, go: (Boolean) -> Unit, onDismiss: () -> Unit) {
-    ChoiceSheet(title, listOf("Make it now", "After the service"), "", onPick = { go(it == "Make it now"); onDismiss() }, onDismiss = onDismiss)
 }
 
 /** The controller's yes or no on someone's request for a video. */
@@ -213,20 +208,23 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             }
             if (c.state == "official") {
                 val again = video?.done == true && video.sig != c.sig
-                val label = when { !controller -> "Ask for the video"; again -> "Make it again"; video?.done == true -> "Make again"; else -> "Make video" }
+                val label = when { !controller -> "Ask for the video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract video" }
                 if (video == null || video.done || video.state == "failed" || video.state == "missing")
                     BoothButton(label, Icons.Outlined.Movie, strong = controller && c.state == "official" && (video == null || again)) { asking = true }
             }
             if (controller && c.state == "official" && !mine) BoothButton("Put aside") { Booth.setState(file, c.id, "hidden", "${c.name} put aside.") }
         }
     }
-    if (asking) WhenSheet(if (controller) "Make the video of ${c.name}" else "Ask for the video of ${c.name}",
-        go = { now -> Booth.requestVideo(file, c.id, now) }, onDismiss = { asking = false })
+    if (asking) ExtractSheet(file, c.n, Clip(c.id, c.fromMs, c.toMs), c.keptMs, Director.status.collectAsState().value.let { it.recActive && it.file == file }, controller,
+        onGo = { now, send ->
+            Booth.requestVideo(file, c.id, now)
+            if (send != null) PhoneVideos.fetchWhenReady(file, c.id, send, c.name, c.keptMs)
+        }, onDismiss = { asking = false })
 }
 
 /**
  * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
- * Clip 4…) and Get the real video. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * Clip 4…) and Extract video using clip. Only for clips inside an OBS recording, on a PC with 0.18 on.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -241,7 +239,6 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
     val controller by Director.canSendClipList.collectAsState()
     val onList = lists[file]?.firstOrNull { it.id == c.id }
     val video = Booth.latestVideos(file, jobs)[c.id]
-    var asking by remember { mutableStateOf(false) }
     val status = when {
         onList == null && controller -> null
         onList == null -> if (c.suggested) "Suggested. Waiting for the PC to hear of it." else null
@@ -257,16 +254,32 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
             Text(status ?: if (controller) "Not on the booth list yet" else "Only on this phone", style = Type.row, modifier = Modifier.weight(1f))
         }
         videoWords(video, onList?.sig)?.let { (t, tint) -> Row { SmallLabel(t, tint) } }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (onList == null && !(c.suggested && !controller))
-                BoothButton(if (controller) "Put on the booth list" else "Suggest to the booth", strong = true) { Booth.suggest(file, r.file, c, fileClip) }
-            if (video == null || video.done || video.state == "failed" || video.state == "missing")
-                BoothButton(if (video?.done == true) "Make the video again" else "Get the real video", Icons.Outlined.Movie) { asking = true }
+        if (onList == null && !(c.suggested && !controller)) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BoothButton(if (controller) "Put on the booth list" else "Suggest to the booth", strong = true) { Booth.suggest(file, r.file, c, fileClip) }
         }
         if (onList?.state == "official" && onList.edited) Text("You changed it after the controller accepted it: the booth has your new times.", style = Type.small)
     }
-    if (asking) WhenSheet("The real video of ${c.shortName()}", go = { now ->
-        // a clip on the official list goes by its number; one that isn't goes as it is on this phone
-        Booth.requestVideo(file, c.id, now, personal = if (onList?.state == "official") null else fileClip)
-    }, onDismiss = { asking = false })
+}
+
+/** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
+internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
+    /** the clip changed since its video was made */
+    val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
+    internal var fileSig: String? = null
+    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, personal = if (official) null else fileClip)
+}
+
+/** The clip's original video, or null when it has none to have (not in an OBS recording, or a PC without booth lists). */
+@Composable
+internal fun rememberClipVideo(r: Recording, c: Clip): ClipVideo? {
+    val available by Booth.available.collectAsState()
+    val lists by Booth.lists.collectAsState()
+    val jobs by Booth.jobs.collectAsState()
+    val controller by Director.canSendClipList.collectAsState()
+    val file = remember(r, c.id) { r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } } }
+    LaunchedEffect(file) { if (file != null) Booth.load(file) }
+    if (!available || file == null) return null
+    val fileClip = r.forObsFile(file).clips.firstOrNull { it.id == c.id } ?: return null
+    val onList = lists[file]?.firstOrNull { it.id == c.id }
+    return ClipVideo(file, fileClip, Booth.latestVideos(file, jobs)[c.id], onList?.state == "official", onList?.n, controller).also { it.fileSig = onList?.sig }
 }

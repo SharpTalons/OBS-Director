@@ -80,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.audio.ClipPlayer
+import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
@@ -156,7 +157,7 @@ fun MiniPlayer() {
             val art by animateFloatAsState(if (full) 0f else 1f, tween(220), label = "art")
             Box(Modifier.size(52.dp).graphicsLayer { alpha = art; scaleX = 0.6f + 0.4f * art; scaleY = 0.6f + 0.4f * art }
                 .clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-                CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 30.dp, height = 22.dp), bars = 7)
+                CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 30.dp, height = 22.dp), bars = 7, r = what.r, c = what.c, aac = what.aac)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(what.title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -255,7 +256,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
         Box(Modifier.align(Alignment.CenterHorizontally).size(232.dp)
             .graphicsLayer { val k = 0.22f + 0.78f * grow.value; scaleX = k; scaleY = k; rotationZ = (1f - grow.value) * -40f; alpha = (grow.value * 2f).coerceAtMost(1f) }
             .clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-            CookieWave(envelope, p.fromMs, p.toMs, at, Modifier.size(width = 156.dp, height = 96.dp))
+            CookieWave(envelope, p.fromMs, p.toMs, at, Modifier.size(width = 156.dp, height = 96.dp), r = what.r, c = what.c, aac = what.aac)
         }
 
         // what's playing: its name (with its note), its first tag, and where the sound comes from
@@ -303,7 +304,7 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
                 if (r != null && c != null) {
-                    add(Triple("Edit", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
+                    add(Triple("Edit audio", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
                     add(Triple("Share", Icons.Outlined.Share) {
                         dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
                     })
@@ -339,15 +340,39 @@ private fun TransportKey(icon: ImageVector, label: String, modifier: Modifier, s
     }
 }
 
-/** The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint. */
+/**
+ * The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint.
+ * With [r] and [c] (a clip) or [aac] (an OBS recording's AAC on this phone), the bars are the real
+ * sound, worked out once and kept ([PeaksCache]); until then, the rough loudness in [envelope].
+ */
 @Composable
-internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier, bars: Int = 30) {
+internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier, bars: Int = 30,
+                        r: Recording? = null, c: Clip? = null, aac: String? = null) {
+    val context = LocalContext.current
     val span = (toMs - fromMs).coerceAtLeast(1)
+    // the real sound: its peaks every 10 ms, and the time the first one is at
+    val real by androidx.compose.runtime.produceState<Pair<FloatArray, Long>?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, toMs) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                when {
+                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, toMs) to fromMs
+                    aac != null -> PeaksCache.peaks(context, Director.aacFile(aac), toMs) to 0L
+                    else -> null
+                }
+            }.getOrNull()?.takeIf { it.first.any { v -> v > 0f } }
+        }
+    }
+    val scale = remember(real) { real?.let { PeaksCache.scale(it.first) } ?: 1f }
     Canvas(modifier.clearAndSetSemantics { }) {
         val bw = size.width / bars
         for (k in 0 until bars) {
             val t = fromMs + span * k / bars
-            val a = (envelope?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
+            val rl = real
+            val a = if (rl != null) {
+                val i0 = ((t - rl.second) / 10).toInt(); val i1 = ((fromMs + span * (k + 1) / bars - rl.second) / 10).toInt()
+                var p = 0f; for (i in i0..maxOf(i0, i1 - 1)) p = maxOf(p, rl.first.getOrElse(i) { 0f })
+                (p / scale).coerceIn(0.08f, 1f)
+            } else (envelope?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
             val h = a * size.height
             val played = t <= atMs
             drawRoundRect(if (played) T.onPrimaryContainer else T.onPrimaryContainer.copy(alpha = 0.35f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),

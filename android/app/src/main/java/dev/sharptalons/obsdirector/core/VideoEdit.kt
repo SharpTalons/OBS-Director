@@ -270,7 +270,7 @@ object VideoEdit {
                 delay(1500)
             }
             val out = PhoneVideos.workFile("piece-$id-${v.quality}.mp4")
-            if (!PhoneVideos.fetchJob(v.key, job, small, out)) return null
+            if (!PhoneVideos.fetchJob(v.key, job, v.quality, out)) return null
             val len = lengthOf(out.path).takeIf { it > 0 } ?: (m.second - m.first)
             parts = insert(parts, VideoPart(out.path, 0, len, m.first))
         }

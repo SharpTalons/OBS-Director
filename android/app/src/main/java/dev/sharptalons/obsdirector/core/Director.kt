@@ -64,6 +64,9 @@ object Director {
     /** Set while OBS is asking someone at the PC to press Allow for this phone. */
     private val approvalState = MutableStateFlow<String?>(null)
     val awaitingApproval: StateFlow<String?> get() = approvalState
+    /** Set when the PC wants the booth's 4-digit PIN from this phone: what to tell the person (0.28) */
+    private val pinAskState = MutableStateFlow<String?>(null)
+    val pinAsk: StateFlow<String?> get() = pinAskState
     private val lostSince = MutableStateFlow(0L)
     val lostAt: StateFlow<Long> get() = lostSince
     private val retries = MutableStateFlow(0)
@@ -96,6 +99,9 @@ object Director {
     private val canControlState = MutableStateFlow(true)
     val canControl: StateFlow<Boolean> get() = canControlState
     /** This device is the PC's chosen controller, so its clip list is the one saved beside the recording. */
+    /** OBS is closed on the PC and the OBS Director PC app is answering: clip lists and videos only */
+    private val obsClosedState = MutableStateFlow(false)
+    val obsClosed: StateFlow<Boolean> get() = obsClosedState
     private val canSendClipListState = MutableStateFlow(false)
     val canSendClipList: StateFlow<Boolean> get() = canSendClipListState
     private val canSendListsState = MutableStateFlow(false)
@@ -449,7 +455,7 @@ object Director {
     // =============================================================== connect
 
     /** Connect to [target]. The first time, OBS asks someone at the PC to press Allow. */
-    fun connect(target: FoundPc) {
+    fun connect(target: FoundPc, pin: String? = null) {
         statusSeenState.value = false
         AppLog.i("link", "Connecting to ${target.name}.")
         disconnect(keepError = false)
@@ -462,14 +468,17 @@ object Director {
         listenState.value = s.autoListen
         Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name) }
 
-        val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, object : Connection.Listener {
+        pinAskState.value = null
+        val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, pin = pin, listener = object : Connection.Listener {
             override fun onWelcome(info: JsonObject) = onWelcomed(info)
             override fun onMessage(msg: JsonObject) = onPluginMessage(msg)
             override fun onLost(reason: String) = onLinkLost()
             override fun onPending(message: String) { approvalState.value = message }
-            override fun onRejected(message: String) {
+            override fun onRejected(message: String, code: String) {
                 AppLog.w("link", "The PC refused this phone: $message")
                 approvalState.value = null
+                // the PC wants the booth's PIN: ask for it, then connect again with it
+                if (code == "pin_needed" || code == "pin_wrong") pinAskState.value = message
                 linkError.value = message
                 linkState.value = LinkState.DISCONNECTED
                 stopAudio()
@@ -482,6 +491,15 @@ object Director {
         conn.start()
     }
 
+    /** Connects again to the same PC with the booth's PIN, as asked. */
+    fun sendPin(pin: String) {
+        val target = pcState.value ?: return
+        AppLog.i("link", "Trying the booth PIN with ${target.name}.")
+        connect(target, pin)
+    }
+
+    fun cancelPin() { pinAskState.value = null }
+
     fun disconnect(keepError: Boolean = false) {
         if (connection != null) AppLog.i("link", "Disconnected from the PC by this phone.")
         connection?.close()
@@ -493,6 +511,7 @@ object Director {
         Booth.onLost()
         linkState.value = LinkState.DISCONNECTED
         approvalState.value = null
+        obsClosedState.value = false
         if (!keepError) linkError.value = null
         alertState.value = emptyList()
         if (::app.isInitialized) MonitorService.stop(app)
@@ -508,6 +527,7 @@ object Director {
         canSendListsState.value = info["canSendLists"]?.jsonPrimitive?.content == "true"
         hasControllerState.value = info["hasController"]?.jsonPrimitive?.content?.let { it == "true" } ?: canSendClipListState.value
         usersState.value = info["users"]?.jsonPrimitive?.content == "true"
+        obsClosedState.value = info["obsClosed"]?.jsonPrimitive?.content == "true"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
         Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
@@ -528,6 +548,11 @@ object Director {
         AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
+        if (obsClosedState.value) {
+            // nothing to hear or record until OBS is open; the clip list and videos still work
+            AppLog.i("link", "OBS is closed on ${pcState.value?.name ?: "the PC"}; the OBS Director PC app is answering.")
+            return
+        }
         startAudio()
         scope.launch {
             loadDeskHistory()
@@ -762,7 +787,11 @@ object Director {
         levelsState.value = Levels()
     }
 
+    /** Set when the clip editor switched listening off: Monitor switches it back on when it shows again. */
+    @Volatile var resumeListening = false
+
     fun setListening(on: Boolean) {
+        resumeListening = false
         AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
         engine?.listening = on
@@ -953,7 +982,7 @@ object Director {
      */
     fun startClip() {
         val s = statusState.value
-        if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null) return
+        if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null || obsClosedState.value) return
         // a note still waiting from the clip before: that clip's end marker goes in now
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)

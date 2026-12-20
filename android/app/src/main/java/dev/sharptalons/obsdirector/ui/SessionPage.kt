@@ -52,6 +52,9 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Videocam
@@ -157,7 +161,7 @@ private data class PageClip(val r: Recording, val c: Clip, val inFile: Clip, val
 
 /** A session with OBS behind it: [o], its clips from every entry on this phone. */
 @Composable
-internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolean, onDetails: () -> Unit, onClose: () -> Unit) {
+internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolean, onDetails: () -> Unit, onClose: () -> Unit, inline: Boolean = false) {
     val context = LocalContext.current
     LaunchedEffect(o.file) { Booth.load(o.file) }
     val lists by Booth.lists.collectAsState()
@@ -188,7 +192,11 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
     var watch by remember { mutableStateOf<Pair<String, Boolean>?>(null) } // key, audio only
     var deleteVideo by remember { mutableStateOf<String?>(null) }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    // inline: drawn in place (screenshots); else a full-screen page of its own
+    val frame: @Composable (@Composable () -> Unit) -> Unit = { content ->
+        if (inline) content() else Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) { content() }
+    }
+    frame {
         Box(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding()) {
             Column(Modifier.fillMaxSize()) {
                 // a listener's page is their own clips (U1): "My clips", under the date and the session's name
@@ -246,28 +254,17 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
     }
 
     extractFor?.let { p ->
-        val busy = status.recActive && status.file == o.file
-        PickSheet("Extract the video of Clip ${p.n}",
-            "Cut from the OBS recording on the PC, full camera quality, " + clipLength(p.inFile.keptMs),
-            listOf(Triple("now", "Make it now", "Ready in about ${maxOf(1, p.inFile.keptMs / 60_000)} min. The PC works harder" + if (busy) " while OBS records." else "."),
-                Triple("after", "After the service", "Starts when OBS stops recording and streaming.")),
-            initial = if (busy) "after" else "now", button = "Extract it",
-            onGo = { w ->
+        ExtractSheet(o.file, p.n, p.c, p.inFile.keptMs, status.recActive && status.file == o.file, controller = true,
+            onGo = { now, send ->
                 val official = booth.firstOrNull { it.id == p.c.id }?.state == "official"
-                Booth.requestVideo(o.file, p.c.id, w == "now", personal = if (official) null else p.inFile)
+                Booth.requestVideo(o.file, p.c.id, now, personal = if (official) null else p.inFile)
+                if (send != null) PhoneVideos.fetchWhenReady(o.file, p.c.id, send, clipTitle(p.r, p.c), p.inFile.keptMs)
             }, onDismiss = { extractFor = null })
     }
     phoneFor?.let { p ->
         val job = videos[p.c.id]
-        if (job == null || !job.done) LaunchedEffect(p) { phoneFor = null } else {
-            val len = p.inFile.keptMs
-            PickSheet("Extracted video to this phone", "Clip ${p.n} · " + p.c.note.ifBlank { clipTitle(p.r, p.c) } + " · " + clipLength(len),
-                listOf(Triple("720", "Phone size · 720p", "About ${mbText(PhoneVideos.estimate(len, true))}. Good for WhatsApp, Status and Reels."),
-                    Triple("full", "Full quality · 1080p", "About ${mbText(PhoneVideos.estimate(len, false))}. For YouTube or editing later.")),
-                initial = "720", button = "Send to this phone", icon = Icons.Outlined.FileDownload,
-                note = "It goes to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
-                onGo = { q -> PhoneVideos.get(o.file, p.c.id, job, q == "720", clipTitle(p.r, p.c), len) }, onDismiss = { phoneFor = null })
-        }
+        if (job == null || !job.done) LaunchedEffect(p) { phoneFor = null }
+        else DownloadSheet(o.file, p.c.id, job, "Clip ${p.n} · " + p.c.note.ifBlank { clipTitle(p.r, p.c) }, clipTitle(p.r, p.c), p.inFile.keptMs) { phoneFor = null }
     }
     videoFor?.let { key ->
         val v = phone[key]
@@ -283,7 +280,7 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
         val v = phone[key]
         val p = clips.firstOrNull { it.c.id == key.substringAfter('|') }
         if (v == null || p == null) LaunchedEffect(key) { watch = null }
-        else VideoPlayer(v, top = "Clip ${p.n} · ${o.baseName}", title = clipTitle(p.r, p.c), audioFirst = audio,
+        else VideoPlayer(v, top = "Clip ${p.n} · ${o.baseName}", title = clipTitle(p.r, p.c), audioFirst = audio, r = p.r, c = p.c,
             onEditVideo = { watch = null; ClipStudioing.open(p.r, p.c) },
             onEditAudio = { watch = null; ClipEditing.open(p.r, p.c) },
             onShare = { ShareOut.open(context, File(v.path), "video/mp4", clipTitle(p.r, p.c)) },
@@ -325,7 +322,9 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                             }
                             // the strip with no clips on it yet
                             Box(Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(8.dp)).background(T.surface2))
-                            Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button) {
+                            if (r.segments.isEmpty()) Text("No sound was saved for this session.", textAlign = TextAlign.Center,
+                                style = Type.body.copy(fontSize = 15.sp, color = T.text2), modifier = Modifier.fillMaxWidth())
+                            else Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button) {
                                 val from = r.segments.minOfOrNull { it.startMs } ?: 0L
                                 val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, length)),
                                     name = recordingTitle(r), number = 1)
@@ -336,7 +335,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                                 Icon(Icons.Outlined.ContentCut, null, tint = T.onPrimary, modifier = Modifier.size(22.dp))
                                 Text("Make a clip from the sound", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
                             }
-                            Text(if (settings.keepDays > 0) "Sound kept until ${keptUntil(r.startedAt, settings.keepDays, short = false)}, then deleted" else "Sound kept until you delete it",
+                            Text(if (settings.keepDays > 0) "Kept until ${keptUntil(r.startedAt, settings.keepDays, short = false)}, then deleted" else "Kept until you delete it",
                                 style = Type.body.copy(fontSize = 14.sp, color = Color(0xFFF2C46B)), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                         }
                     }
@@ -363,7 +362,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
         }
     }
     if (confirm) ConfirmDelete(title = "Delete ${recordingTitle(r)} now?",
-        body = "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy.",
+        body = if (r.segments.isEmpty()) "It has no clips and no sound, so nothing else is lost." else "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy.",
         confirmLabel = "Delete", onConfirm = { ClipStore.removeRecording(r.file); onClose() }, onDone = { confirm = false })
 }
 
@@ -384,16 +383,16 @@ internal fun QuietSessionRow(r: Recording, keepDays: Int, onOpen: () -> Unit) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(recordingTitle(r), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(BoothClock.hms(length) + " · On this phone · no clips yet", style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"),
+            Text(if (r.segments.isEmpty()) "No sound · no clips yet" else BoothClock.hms(length) + " · On this phone · no clips yet", style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (keepDays > 0) "Sound kept until " + keptUntil(r.startedAt, keepDays, short = false) else "Sound kept until you delete it",
+            Text(if (keepDays > 0) "Kept until " + keptUntil(r.startedAt, keepDays, short = false) else "Kept until you delete it",
                 style = Type.body.copy(fontSize = 13.sp, color = Color(0xFFF2C46B)))
         }
         Icon(Icons.Outlined.ChevronRight, null, tint = T.text2, modifier = Modifier.size(24.dp))
     }
 }
 
-internal fun isQuietSession(r: Recording) = r.session && !r.live && r.clips.isEmpty() && r.obs.isEmpty() && r.segments.isNotEmpty()
+internal fun isQuietSession(r: Recording) = r.session && !r.live && r.clips.isEmpty() && r.obs.isEmpty()
 
 private fun keptUntil(startedAt: Long, days: Int, short: Boolean): String {
     if (days <= 0) return "Forever"
@@ -560,33 +559,48 @@ private fun ClipCard(p: PageClip, job: VideoJob?, video: PhoneVideo?, coming: Ph
             }
             Text(clipLength(p.c.keptMs), style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
         }
+        // the video is made and waiting on the PC: say so plainly, beside the button that brings it
+        val ready = job?.done == true && video == null && coming == null
+        val wanted by PhoneVideos.wanted.collectAsState()
+        val comesByItself = video == null && wanted.keys.any { it.endsWith("|" + p.c.id) }
+        if (ready && controller) ReadyLine("Video ready on the PC", "Tap Download to get it on this phone")
+        else if (comesByItself && job?.done != true) ReadyLine("Comes to this phone when it's ready", "You don't need to do anything", waiting = true)
+        // the download button only once there is something to download
+        val showDownload = video != null || coming != null || job?.done == true
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            Tile("Edit", Icons.Outlined.ContentCut, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), place = 0) { ClipEditing.open(p.r, p.c) }
-            Tile("Make video", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
-            // Extract video: its state on the PC, or locked for listeners
+            Tile("Edit audio", Icons.Outlined.ContentCut, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), place = 0) { ClipEditing.open(p.r, p.c) }
+            Tile("Clip to video", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
+            // Extract video: its state on the PC (waiting, working, done, failed), or locked for listeners
             val changed = job?.done == true && p.sig != null && job.sig.isNotEmpty() && job.sig != p.sig
+            val last = if (showDownload) 1 else 3
             when {
-                !controller -> Tile("Extract video", Icons.Outlined.Lock, Tint(T.surfaceHigh, Color(0xFF6C6F77)), Modifier.weight(1f), enabled = false) {}
-                job == null || job.state == "failed" || job.state == "missing" || job.state == "cancelled" ->
-                    Tile(if (job?.state == "failed") "Try again" else "Extract video", Icons.Outlined.Laptop, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), onClick = onExtract)
-                changed -> Tile("Extract again", Icons.Outlined.Laptop, Tints.amber, Modifier.weight(1f), onClick = onExtract)
-                job.done -> Tile("Extracted", Icons.Outlined.Check, Tints.ok, Modifier.weight(1f), onClick = onExtract)
+                !controller -> Tile("Extract video", Icons.Outlined.Lock, Tint(T.surfaceHigh, Color(0xFF6C6F77)), Modifier.weight(1f), enabled = false, place = last) {}
+                job?.state == "failed" || job?.state == "missing" ->
+                    Tile("Try again", Icons.Outlined.ErrorOutline, Tints.rec, Modifier.weight(1f), onClick = onExtract, place = last)
+                job == null || job.state == "cancelled" ->
+                    Tile("Extract video", Icons.Outlined.Laptop, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), onClick = onExtract, place = last)
+                changed -> Tile("Extract again", Icons.Outlined.Laptop, Tints.amber, Modifier.weight(1f), onClick = onExtract, place = last)
+                job.done -> Tile("Extracted", Icons.Outlined.Check, Tints.ok, Modifier.weight(1f), onClick = onExtract, place = last)
                 job.state == "cutting" || job.state == "checking" ->
-                    Tile("${(job.progress * 100).toInt()}% done", Icons.Outlined.Laptop, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), progress = job.progress.toFloat()) {}
-                job.whenToMake == "after" -> Tile("After service", Icons.Outlined.Schedule, Tints.amber, Modifier.weight(1f), onClick = onExtract)
-                else -> Tile("Waiting", Icons.Outlined.Schedule, Tint(T.surfaceHigh, T.text2), Modifier.weight(1f)) {}
+                    Tile("Extracting ${(job.progress * 100).toInt()}%", Icons.Outlined.Laptop, Tints.blue, Modifier.weight(1f), progress = job.progress.toFloat(), place = last) {}
+                job.whenToMake == "after" -> Tile("After service", Icons.Outlined.Schedule, Tints.amber, Modifier.weight(1f), onClick = onExtract, place = last)
+                else -> Tile("Waiting", Icons.Outlined.HourglassTop, Tint(T.surfaceHigh, T.text2), Modifier.weight(1f), place = last) {}
             }
-            // To phone: grey until extracted; how far it has come; then On phone
-            when {
-                !controller && video == null -> Tile("To phone", Icons.Outlined.Lock, Tint(T.surfaceHigh, Color(0xFF6C6F77)), Modifier.weight(1f), enabled = false, place = 3) {}
+            // Download: only once extracted; how far it has come; then On phone
+            if (showDownload) when {
                 video != null -> Tile("On phone", Icons.Outlined.Smartphone, Tints.ok, Modifier.weight(1f), onClick = onVideo, place = 3)
-                coming != null -> Tile(coming.fraction?.let { "${(it * 100).toInt()}%" } ?: coming.words, Icons.Outlined.FileDownload, Tint(T.surfaceHigh, T.text),
+                coming != null -> Tile(coming.fraction?.let { "${(it * 100).toInt()}%" } ?: "Coming", Icons.Outlined.FileDownload, Tints.blue,
                     Modifier.weight(1f), progress = coming.fraction ?: 0f, place = 3) {}
-                job?.done == true -> Tile("To phone", Icons.Outlined.FileDownload, Tints.blue, Modifier.weight(1f), onClick = onPhone, place = 3)
-                else -> Tile("To phone", Icons.Outlined.FileDownload, Tint(T.surfaceHigh, Color(0xFF6C6F77)), Modifier.weight(1f), enabled = false, place = 3) {}
+                !controller -> Tile("Download", Icons.Outlined.Lock, Tint(T.surfaceHigh, Color(0xFF6C6F77)), Modifier.weight(1f), enabled = false, place = 3) {}
+                else -> Tile("Download", Icons.Outlined.FileDownload, Tint(T.primary, T.onPrimary), Modifier.weight(1f), onClick = onPhone, place = 3)
             }
         }
-        if (coming != null && coming.fraction == null) Text(coming.words, style = Type.small, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        if (coming != null) Text(coming.words, style = Type.small.copy(color = T.text2), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        // what went wrong, in words, under the button that tries again
+        if (controller && (job?.state == "failed" || job?.state == "missing")) Text(
+            if (job.state == "missing") "The PC can't find this recording. Check it's still in OBS's recordings folder, then Try again."
+            else "The PC couldn't extract this video" + (job.error.ifBlank { null }?.let { ": $it." } ?: ".") + " Tap Try again.",
+            style = Type.small.copy(color = Tints.rec.ink))
         if (video != null) {
             // the clip's sound changed since its video (D1, D3, D7): one amber line that opens Clip Studio
             val change by produceState<VideoEdit.Change?>(null, video, p.inFile) {
@@ -612,10 +626,123 @@ private fun Tile(label: String, icon: ImageVector, tone: Tint, modifier: Modifie
         Column(Modifier.fillMaxSize().padding(horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
             Icon(icon, null, tint = tone.ink, modifier = Modifier.size(20.dp))
-            Text(label, style = Type.label.copy(fontWeight = FontWeight.SemiBold, color = tone.ink), textAlign = TextAlign.Center,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, style = Type.label.copy(fontWeight = FontWeight.SemiBold, color = tone.ink, lineHeight = 14.sp), textAlign = TextAlign.Center,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (progress != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp).background(T.primary))
+    }
+}
+
+/** A clear line inside a clip card: a video ready on the PC (green), or one that will come by itself (waiting). */
+@Composable
+private fun ReadyLine(title: String, sub: String, waiting: Boolean = false) {
+    val tone = if (waiting) Tint(T.surfaceHigh, T.text) else Tints.ok
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(tone.bg).padding(horizontal = 12.dp, vertical = 10.dp)
+        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(if (waiting) Icons.Outlined.HourglassTop else Icons.Outlined.CheckCircle, null, tint = tone.ink, modifier = Modifier.size(22.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = tone.ink))
+            Text(sub, style = Type.small.copy(color = tone.ink))
+        }
+    }
+}
+
+/** Download to phone: the extracted video from the PC, at 720p, 1080p or as extracted. */
+@Composable
+internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, heading: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
+    ToggleSheet("Download to phone", heading + " · " + clipLength(lengthMs),
+        listOf(qualityToggle(lengthMs)),
+        button = "Download to phone", icon = Icons.Outlined.FileDownload,
+        note = "It goes to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
+        onGo = { picked -> PhoneVideos.get(obsFile, clipId, job, picked.getValue("quality"), title, lengthMs) }, onDismiss = onDismiss)
+}
+
+/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
+internal fun qualityToggle(lengthMs: Long, shownWhen: (Map<String, String>) -> Boolean = { true }) =
+    Toggle("quality", "Quality", listOf("720" to "720p", "1080" to "1080p", "full" to "Original"), "720",
+        hint = { q -> "About ${mbText(PhoneVideos.estimate(lengthMs, q))}. " + when (q) {
+            "720" -> "Good for WhatsApp, Status and Reels."
+            "1080" -> "Sharp, for YouTube and Facebook."
+            else -> "As the PC extracted it, full camera quality. For editing."
+        } }, shownWhen = shownWhen)
+
+/**
+ * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
+ * the controller, whether it comes to this phone by itself once it's ready, and at what quality.
+ * [onGo] gets now or not, and the quality to send it at ("720", "1080", "full"), or null for later.
+ */
+@Composable
+internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean,
+                          onGo: (now: Boolean, send: String?) -> Unit, onDismiss: () -> Unit, sendFirst: String = "later") {
+    val toggles = buildList {
+        add(Toggle("when", "When", listOf("now" to "Now", "after" to "After the service"), if (recording) "after" else "now",
+            hint = { w -> if (w == "now") "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")
+                else "Starts when OBS stops recording and streaming." }))
+        if (controller) {
+            add(Toggle("send", "Send to this phone", listOf("later" to "Later", "ready" to "When it's ready"), sendFirst,
+                hint = { w -> if (w == "later") "It stays on the PC. Tap Download on the clip when you want it." else "It comes by itself. You don't need to do anything." }))
+            add(qualityToggle(lengthMs) { it["send"] == "ready" })
+        }
+    }
+    ToggleSheet(if (controller) "Extract video using clip" + (n?.let { " · Clip $it" } ?: "") else "Ask for the video",
+        (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality, " + clipLength(lengthMs),
+        toggles, button = if (controller) "Extract video using clip" else "Ask for it", icon = Icons.Outlined.Laptop,
+        onGo = { picked -> onGo(picked["when"] == "now", if (picked["send"] == "ready") picked["quality"] else null) }, onDismiss = onDismiss)
+}
+
+/** One row of a [ToggleSheet]: a label, two or three choices side by side, and a line about the one picked. */
+internal class Toggle(val id: String, val label: String, val options: List<Pair<String, String>>, val initial: String,
+                      val hint: (String) -> String? = { null }, val shownWhen: (Map<String, String>) -> Boolean = { true })
+
+/** A sheet of toggle rows and one big button, as a bottom sheet (or in place, for screenshots). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ToggleSheet(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector,
+                         onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit, note: String? = null) {
+    if (PickSheetInline.on) { ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss); return }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+        ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss)
+    }
+}
+
+@Composable
+private fun ToggleBody(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector, note: String?,
+                       onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit) {
+    var picked by remember { mutableStateOf(toggles.associate { it.id to it.initial }) }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
+            Text(title, style = Type.body.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium))
+            Text(body, style = Type.body.copy(color = T.text2))
+        }
+        toggles.filter { it.shownWhen(picked) }.forEach { t ->
+            val now = picked[t.id] ?: t.initial
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(t.label, style = Type.meta.copy(color = T.text2, fontWeight = FontWeight.SemiBold))
+                // the choices side by side in one rounded track; the picked one filled
+                Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(24.dp)).background(T.surfaceHigh).padding(4.dp)
+                    .semantics { contentDescription = t.label },
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    t.options.forEach { (id, label) ->
+                        val on = now == id
+                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(20.dp)).background(if (on) T.primary else Color.Transparent)
+                            .clickable(role = Role.RadioButton) { picked = picked + (t.id to id) }.semantics { selected = on },
+                            contentAlignment = Alignment.Center) {
+                            Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimary else T.text), maxLines = 1)
+                        }
+                    }
+                }
+                t.hint(now)?.let { Text(it, style = Type.meta.copy(color = T.text2)) }
+            }
+        }
+        if (note != null) Text(note, style = Type.meta.copy(color = T.text2))
+        Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(T.primary)
+            .clickable(role = Role.Button) { onGo(picked); onDismiss() },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            Icon(icon, null, tint = T.onPrimary, modifier = Modifier.size(24.dp))
+            Text(button, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
+        }
     }
 }
 
@@ -722,11 +849,23 @@ private fun ChoiceRow(icon: ImageVector, label: String, sub: String, danger: Boo
 /** A sheet that asks one thing (A5, A6): a line about it, the choices as cards with a ring, a note, then one big button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PickSheet(title: String, body: String, options: List<Triple<String, String, String>>, initial: String, button: String,
+internal fun PickSheet(title: String, body: String, options: List<Triple<String, String, String>>, initial: String, button: String,
                       onGo: (String) -> Unit, onDismiss: () -> Unit, icon: ImageVector = Icons.Outlined.Laptop, note: String? = null) {
-    var pick by rememberSaveable { mutableStateOf(initial) }
+    if (PickSheetInline.on) { PickBody(title, body, options, initial, button, onGo, onDismiss, icon, note); return }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
+        PickBody(title, body, options, initial, button, onGo, onDismiss, icon, note)
+    }
+}
+
+/** For screenshots: sheets drawn in place instead of over the screen. */
+internal object PickSheetInline { var on = false }
+
+@Composable
+private fun PickBody(title: String, body: String, options: List<Triple<String, String, String>>, initial: String, button: String,
+                     onGo: (String) -> Unit, onDismiss: () -> Unit, icon: ImageVector, note: String?) {
+    var pick by rememberSaveable { mutableStateOf(initial) }
+    run {
         Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
                 Text(title, style = Type.body.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium))
@@ -758,37 +897,46 @@ private fun PickSheet(title: String, body: String, options: List<Triple<String, 
 }
 
 /**
- * The video player (B3, B4): the picture, a seek bar, back and forward 5 s, and one switch:
- * Video or Audio only. Audio only drops the picture and the sound carries on from the same
- * moment. The button under it is Edit video (Clip Studio) or Edit audio (the clip's sound editor).
+ * Opens a clip's video (B3, B4) in the app's one video player ([VideoNow]), or with [audioFirst]
+ * goes straight to its sound in the sound player. The caller's state is cleared at once: the
+ * player belongs to the app's frame, so it stays while you move about.
  */
 @Composable
-internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: Boolean, onEditVideo: () -> Unit, onEditAudio: () -> Unit,
+internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: Boolean, r: Recording?, c: Clip?, onEditVideo: () -> Unit, onEditAudio: () -> Unit,
                         onShare: () -> Unit, onClose: () -> Unit) {
-    var audioOnly by remember { mutableStateOf(audioFirst) }
-    var ready by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var pos by remember { mutableIntStateOf(0) }
-    var dur by remember { mutableIntStateOf(maxOf(1, v.lengthMs.toInt())) }
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val mp = remember(v.path) { MediaPlayer() }
-    DisposableEffect(v.path) {
-        // the app's own player steps aside, so only this one sounds
-        if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
-        runCatching {
-            mp.setDataSource(v.path)
-            mp.setOnPreparedListener { dur = maxOf(1, it.duration); ready = true; it.start(); playing = true }
-            mp.setOnCompletionListener { playing = false }
-            mp.prepareAsync()
-        }.onFailure { Director.toast("Couldn't play the video.") }
-        onDispose { runCatching { mp.release() } }
+    LaunchedEffect(v.path, audioFirst) {
+        if (audioFirst && r != null && c != null) {
+            VideoNow.close()
+            val key = clipKey(r, c)
+            PlayerUi.openWhenPlaying(key)
+            playClip(r, c, key)
+        } else VideoNow.open(VideoNow.Item(v, top, title, r, c, { VideoNow.close(); onEditVideo() }, { VideoNow.close(); onEditAudio() }, onShare))
+        onClose()
     }
-    LaunchedEffect(playing, ready) { while (playing && ready) { if (dragging == null) pos = runCatching { mp.currentPosition }.getOrDefault(pos); delay(200) } }
-    fun seek(to: Int) { if (ready) { val t = to.coerceIn(0, dur); runCatching { mp.seekTo(t) }; pos = t } }
-    fun toggle() { if (!ready) return; if (playing) { mp.pause(); playing = false } else { if (pos >= dur - 50) seek(0); mp.start(); playing = true } }
+}
 
+/**
+ * The full video player: the picture, a seek bar, back and forward 5 s, Mini (the small player
+ * above the tabs) and one switch: Video or Audio only. Audio only stops the picture and the sound
+ * carries on from the same moment in the sound player. The button under it is Edit video.
+ */
+@Composable
+internal fun FullVideo(i: VideoNow.Item) {
+    val v = i.v; val top = i.top; val title = i.title
+    val ready by VideoNow.ready.collectAsState()
+    val playing by VideoNow.playing.collectAsState()
+    val pos by VideoNow.pos.collectAsState()
+    val dur by VideoNow.dur.collectAsState()
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val audioOnly = false
+    fun seek(to: Int) = VideoNow.seek(to)
+    fun toggle() = VideoNow.toggle()
+    val onClose = { VideoNow.close() }
+    val onShare = i.onShare
+    val onEditVideo = i.onEditVideo
+    val onEditAudio = i.onEditAudio
     val shown = dragging?.let { (it * dur).toLong() } ?: pos.toLong()
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = { VideoNow.full.value = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             // .pbar: close, small line + title, share
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -798,21 +946,13 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                     Text(top, style = Type.meta.copy(fontSize = 12.sp, color = PlayerGrey), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(title, style = Type.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                RoundIcon(Icons.Outlined.PictureInPictureAlt, "Play in the mini player") { VideoNow.full.value = false }
                 RoundIcon(Icons.Outlined.Share, "Share the video", onShare)
             }
             Box(Modifier.weight(1f).fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { toggle() },
                 contentAlignment = Alignment.Center) {
                 if (!audioOnly) Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF0B0C0F))) {
-                    AndroidView(factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            keepScreenOn = true
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(h: SurfaceHolder) { runCatching { mp.setDisplay(h) } }
-                                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
-                                override fun surfaceDestroyed(h: SurfaceHolder) { runCatching { mp.setDisplay(null) } }
-                            })
-                        }
-                    }, modifier = Modifier.fillMaxSize())
+                    VideoSurface(Modifier.fillMaxSize())
                 }
                 else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
                     Box(Modifier.size(200.dp).clip(CircleShape).background(T.primaryContainer), contentAlignment = Alignment.Center) {
@@ -824,10 +964,6 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                         Text("The clip\u2019s sound · " + clipLength(dur.toLong()), style = Type.meta.copy(fontSize = 13.sp, color = T.text2))
                     }
                 }
-            }
-            if (audioOnly) {
-                PlayerWave(pos.toFloat() / dur)
-                Spacer(Modifier.height(14.dp))
             }
             // .seek: a 4 dp line, a 16 dp knob, times under it
             Column(Modifier.padding(horizontal = 20.dp)) {
@@ -852,7 +988,7 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                 listOf(false to "Video", true to "Audio only").forEach { (audio, label) ->
                     val on = audioOnly == audio
                     Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(20.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
-                        .clickable(role = Role.RadioButton) { audioOnly = audio }.semantics { selected = on },
+                        .clickable(role = Role.RadioButton) { if (audio) VideoNow.audioOnly() }.semantics { selected = on },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Icon(if (audio) Icons.Outlined.Headphones else Icons.Filled.Movie, null, tint = if (on) T.onSecondaryContainer else T.text2, modifier = Modifier.size(18.dp))
                         Text(label, style = Type.bodyLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on) T.onSecondaryContainer else T.text2),
@@ -870,23 +1006,6 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
 }
 
 private val PlayerGrey = Color(0xFFB9BCC5)
-
-/** The mock-up's .wv: 3 dp blue bars 7 dp apart, brightest around the playhead and fading to the sides. */
-@Composable
-private fun PlayerWave(at: Float) {
-    val blue = T.primary
-    Canvas(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).clearAndSetSemantics { }) {
-        val bar = 3.dp.toPx(); val step = 7.dp.toPx()
-        val cx = size.width * at.coerceIn(0.15f, 0.85f)
-        var x = 0f
-        while (x < size.width) {
-            val d = kotlin.math.abs(x - cx) / (size.width * 0.6f)
-            val a = when { d < 0.4f -> 1f; d < 0.75f -> 1f - (d - 0.4f) / 0.35f * 0.65f; else -> 0.35f }
-            drawRect(blue.copy(alpha = a), topLeft = Offset(x, 0f), size = Size(bar, size.height))
-            x += step
-        }
-    }
-}
 
 /** The mock-up's .seek line: 4 dp track (#3A3D44), blue fill, 16 dp blue knob; tap or drag to move. */
 @Composable

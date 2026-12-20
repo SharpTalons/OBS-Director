@@ -220,19 +220,6 @@ internal fun shortTime(ms: Long): String {
     return "%d:%02d.%d".format(t / 60_000, t / 1000 % 60, t / 100 % 10)
 }
 
-/** The loudest sample in every 10 ms of [file]'s first [lengthMs], read 10 s at a time. */
-private fun readPeaks(file: File, lengthMs: Long): FloatArray {
-    val out = ArrayList<Float>()
-    var a = 0L
-    while (a < lengthMs) {
-        val b = minOf(lengthMs, a + Waveform.CHUNK_MS)
-        val pcm = PcmCodec.decode(file, a.toDouble(), b.toDouble()) ?: break
-        Waveform.peaks(pcm).forEach { out += it }
-        a = b
-    }
-    return out.toFloatArray()
-}
-
 /** What the loudest bars are scaled to: nearly the loudest of [peaks], so one bang doesn't flatten the rest. */
 private fun barScale(peaks: FloatArray): Float {
     if (peaks.isEmpty()) return 1f
@@ -812,7 +799,7 @@ private fun ToolButton(label: String, icon: ImageVector, on: Boolean, busy: Bool
  * The photos come from the gallery or from the OBS recording itself (the PC takes them); they can
  * be moved, lengthened and shortened on the timeline. Then a shape (9:16, 1:1, 16:9), WhatsApp
  * size for a small file, a file name, and the video is made here and shown here. The real video
- * from the OBS recording is the PC's job: Get the real video on the clip sheet.
+ * from the OBS recording is the PC's job: Extract video on the clip sheet.
  */
 @Composable
 private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
@@ -858,7 +845,9 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
         }
         if (!ok) { soundMissing = true; return@LaunchedEffect }
         sound = f
-        soundPeaks = withContext(Dispatchers.Default) { readPeaks(f, src.keptMs) }
+        // worked out once for this clip as it is cut, then read back each time it's opened
+        val id = "clip:${r.file}|${src.id}|${src.startMs}-${src.endMs}|${src.cleanSkips().hashCode()}"
+        soundPeaks = withContext(Dispatchers.Default) { dev.sharptalons.obsdirector.audio.PeaksCache.peaks(context, f, src.keptMs, id) }
     }
     val len = (trimTo - trimFrom).coerceAtLeast(1)
     val durations = StudioExport.durations(len, photos.map { it.weight })
@@ -920,7 +909,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                 only = old?.only ?: false, volume = old?.volume ?: 0.3f, duck = old?.duck ?: true, fade = old?.fade ?: true)
             musicPeaks = FloatArray(0)
             changed()
-            musicPeaks = withContext(Dispatchers.Default) { readPeaks(f, minOf(got.second, 15 * 60_000L)) }
+            musicPeaks = withContext(Dispatchers.Default) { dev.sharptalons.obsdirector.audio.PeaksCache.peaks(context, f, minOf(got.second, 15 * 60_000L)) }
         }
     }
     DisposableEffect(Unit) { onDispose { running?.cancel(); musicFile?.delete() } }
@@ -1145,7 +1134,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
             }
 
             when (tool) {
-                Tool.CLIP -> StudioSheet("Clip", "Make the video of this clip, or of one on the booth's shared list.", { tool = null }) {
+                Tool.CLIP -> StudioSheet("Clip", "Turn this clip into a video, or one on the booth's shared list.", { tool = null }) {
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.sunken)) {
                         val rows = listOf(Triple("This clip", clipTitle(r, c), c)) + shared.map { (b, clip) ->
                             Triple(b.name, "by ${b.by.ifBlank { "the booth" }} · ${clipLength(b.keptMs)}", clip)

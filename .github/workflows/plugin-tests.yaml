@@ -23,6 +23,6 @@ jobs:
           ./booth-test
           /usr/lib/qt6/libexec/moc clip-cutter/cutter-engine.hpp -o moc_cutter-engine.cpp
           g++ -std=c++17 -fPIC -Wall -Wextra -Isrc -Iclip-cutter $(pkg-config --cflags Qt6Core) \
-            tests/cutter-test.cpp clip-cutter/cutter-engine.cpp clip-cutter/clip-model.cpp moc_cutter-engine.cpp src/booth-lists.cpp \
+            tests/cutter-test.cpp clip-cutter/cutter-engine.cpp clip-cutter/booth-backup.cpp clip-cutter/clip-model.cpp moc_cutter-engine.cpp src/booth-lists.cpp \
             $(pkg-config --libs Qt6Core) -o cutter-test
           ./cutter-test

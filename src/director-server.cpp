@@ -104,6 +104,8 @@ constexpr int kMaxPrompts = 3;              /* Allow/Deny prompts open at once *
 constexpr int kMaxTrusted = 50;             /* approved phones remembered */
 constexpr qint64 kApprovalWaitMs = 120000;  /* how long a phone waits for an answer */
 constexpr qint64 kDeniedWaitMs = 60000;     /* after Deny, before that address may ask again */
+constexpr int kPinTries = 5;                /* wrong PINs from one address before it must wait */
+constexpr qint64 kPinWaitMs = 5 * 60000;    /* and how long */
 constexpr qint64 kUnansweredWaitMs = 30000; /* after no answer */
 constexpr int kMaxProbeRepliesPerSec = 20;
 
@@ -128,8 +130,21 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 	connect(&boothTimer, &QTimer::timeout, this, &DirectorServer::pollBooth);
 	boothTimer.start(2000);
 	connect(this, &DirectorServer::devicesChanged, this, &DirectorServer::writeUsers);
-	/* Clip Cutter picks up an unfinished waiting list as soon as OBS opens */
-	QTimer::singleShot(8000, this, &DirectorServer::startCutter);
+	/* The PC app starts in the taskbar when OBS opens, unless it is set to start only when opened
+	 * (its Settings, "Start OBS Director"); then only if videos are still waiting to be made */
+	QTimer::singleShot(8000, this, [this]() {
+		const QJsonObject s = BoothFiles::readJson(QDir(BoothFiles::root()).filePath("cutter/settings.json"));
+		if (s.value("startWhen").toString() == "manual") {
+			bool waiting = false;
+			for (const QJsonValue &v : booth.jobs()) {
+				const QString st = v.toObject().value("state").toString();
+				waiting |= st.isEmpty() || st == "waiting" || st == "cutting" || st == "checking";
+			}
+			if (!waiting)
+				return;
+		}
+		startCutter();
+	});
 
 	aac = new AacExport(this);
 	connect(aac, &AacExport::progress, this, [this](const QString &file, int pct) {
@@ -173,8 +188,19 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 
 	webServer = new QTcpServer(this);
 	connect(webServer, &QTcpServer::newConnection, this, &DirectorServer::onWebConnection);
-	if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort))
-		obs_log(LOG_WARNING, "could not listen on TCP %d for the browser version", kWebPort);
+	if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort)) {
+		/* The PC app serves the browser version here while OBS is closed, and lets go of the
+		 * port within a few seconds of OBS opening: keep trying until it is free. */
+		obs_log(LOG_INFO, "TCP %d for the browser version is busy (the PC app?); trying again", kWebPort);
+		auto *retryWeb = new QTimer(this);
+		connect(retryWeb, &QTimer::timeout, this, [this, retryWeb]() {
+			if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort))
+				return;
+			obs_log(LOG_INFO, "listening on TCP %d for the browser version", kWebPort);
+			retryWeb->deleteLater();
+		});
+		retryWeb->start(1000);
+	}
 
 	connect(videoServer, &QTcpServer::newConnection, this, &DirectorServer::onVideoConnection);
 	if (!videoServer->listen(QHostAddress::AnyIPv4, kVideoPort))
@@ -244,6 +270,25 @@ void DirectorServer::loadConfig()
 	char *path = obs_module_config_path("config.json");
 	obs_data_t *data = path ? obs_data_create_from_json_file_safe(path, "bak") : nullptr;
 	bfree(path);
+	/* OBS reinstalled, or a backup put back by the PC app: the booth folder keeps a copy of this
+	 * list, used while OBS's own has no devices in it */
+	auto deviceCount = [](obs_data_t *d) {
+		obs_data_array_t *a = d ? obs_data_get_array(d, "devices") : nullptr;
+		const size_t n = a ? obs_data_array_count(a) : 0;
+		obs_data_array_release(a);
+		return n;
+	};
+	if (deviceCount(data) == 0) {
+		const QByteArray mirror = QDir(BoothFiles::root()).filePath("plugin-config.json").toUtf8();
+		obs_data_t *copy = obs_data_create_from_json_file_safe(mirror.constData(), "bak");
+		if (deviceCount(copy) > 0) {
+			obs_data_release(data);
+			data = copy;
+			obs_log(LOG_INFO, "allowed devices taken from the booth folder's copy");
+		} else {
+			obs_data_release(copy);
+		}
+	}
 	if (data) {
 		pcId = QString::fromUtf8(obs_data_get_string(data, "pcId"));
 		controllerId = QString::fromUtf8(obs_data_get_string(data, "controller"));
@@ -319,6 +364,11 @@ void DirectorServer::saveConfig()
 	obs_data_set_array(data, "denied", den);
 	obs_data_array_release(den);
 	obs_data_save_json_safe(data, path, "tmp", "bak");
+	/* a copy in the booth folder, which the PC app backs up and survives reinstalling OBS */
+	if (QDir().mkpath(BoothFiles::root())) {
+		const QByteArray mirror = QDir(BoothFiles::root()).filePath("plugin-config.json").toUtf8();
+		obs_data_save_json_safe(data, mirror.constData(), "tmp", "bak");
+	}
 	obs_data_release(data);
 	bfree(path);
 }
@@ -811,8 +861,10 @@ void DirectorServer::handleMessage(Client &c, const QJsonObject &msg)
 		if (type != "hello" || c.pending)
 			return;
 		if (lockedOut(c.ip))
-			return refuse(c, "locked_out",
-				      tr("OBS said no to this phone a moment ago. Wait a minute, then try again."), 0);
+			return refuse(
+				c, "locked_out",
+				tr("This phone was turned away a moment ago (a Deny in OBS, or too many wrong PINs). Wait a few minutes, then try again."),
+				0);
 		c.device = msg.value("device").toString().trimmed().left(40);
 		if (c.device.isEmpty())
 			c.device = tr("A phone");
@@ -827,8 +879,27 @@ void DirectorServer::handleMessage(Client &c, const QJsonObject &msg)
 			refuse(c, "denied",
 			       tr("The booth said no to this phone. Ask the person at the PC to allow it in OBS Director's Users."),
 			       kDeniedWaitMs);
-		else
+		else if (BoothPin::isSet() && !BoothPin::check(msg.value("pin").toString())) {
+			/* a new phone or browser gives the booth's PIN before OBS asks anyone to press Allow */
+			if (msg.value("pin").toString().isEmpty())
+				return refuse(c, "pin_needed",
+					      tr("Enter the booth's 4-digit PIN to connect to %1.").arg(pcName()), 0);
+			const qint64 now = QDateTime::currentMSecsSinceEpoch();
+			auto &f = pinFails[c.ip];
+			if (now - f.second > kPinWaitMs)
+				f = {0, now};
+			if (++f.first >= kPinTries) {
+				pinFails.remove(c.ip);
+				dock->addFeed(tr("%1 gave a wrong PIN %2 times").arg(c.device).arg(kPinTries));
+				return refuse(c, "locked_out",
+					      tr("Too many wrong PINs. Wait 5 minutes, then try again."), kPinWaitMs);
+			}
+			refuse(c, "pin_wrong", tr("That PIN is wrong. Ask the person at the PC for the booth's PIN."),
+			       0);
+		} else {
+			pinFails.remove(c.ip);
 			askApproval(c);
+		}
 		return;
 	}
 
@@ -1971,6 +2042,9 @@ void DirectorServer::writeUsers()
 					  {"waiting", waiting},
 					  {"denied", den},
 					  {"pc", pcName()},
+					  /* the PC app answers phones under the same id while OBS is closed */
+					  {"pcId", pcId},
+					  {"address", advertisedAddress()},
 					  {"web", webAddress()},
 					  {"at", QDateTime::currentMSecsSinceEpoch()}});
 }
@@ -2118,7 +2192,10 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 	if (!maySendClipList(c))
 		return controllerId.isEmpty() ? "no_controller" : "not_controller";
 	const QString jobId = args.value("job").toString();
-	const bool small = args.value("quality").toString() == "720";
+	/* "720" or "1080": a copy that size, made first; anything else ("original", "full"): as extracted */
+	const QString quality = args.value("quality").toString();
+	const int height = quality == "720" ? 720 : quality == "1080" ? 1080 : 0;
+	const bool small = height > 0;
 	QJsonObject job;
 	for (const QJsonValue &v : booth.jobs())
 		if (v.toObject().value("id").toString() == jobId)
@@ -2130,7 +2207,9 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 		return "not_ready";
 	QString path = made;
 	if (small) {
-		const QString copyId = jobId + "-720";
+		const QString copyId = jobId + "-" + QString::number(height);
+		/* a copy already sent and dropped: made again */
+		BoothFiles::forgetMissingCopy(copyId);
 		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
 		if (!QFileInfo::exists(copy)) {
 			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
@@ -2141,7 +2220,7 @@ QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJs
 					      {"of", jobId},
 					      {"input", made},
 					      {"output", copy},
-					      {"height", 720},
+					      {"height", height},
 					      {"when", "now"},
 					      {"file", job.value("file")},
 					      {"clipId", job.value("clipId")},

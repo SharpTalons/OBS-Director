@@ -35,6 +35,8 @@ class QPushButton;
 class QStackedWidget;
 class QVBoxLayout;
 class SysStats;
+class PcUpdate;
+class BoothLink;
 class UsersPage;
 class ClipEditor;
 namespace Kit {
@@ -74,6 +76,8 @@ private:
 	void refreshTop();
 	void refreshSide();
 	void loadSettings();
+	/* asks, puts a backup back and restarts the app */
+	void restoreBackup(const QString &file);
 	void saveSettings();
 	void retheme();
 
@@ -97,6 +101,11 @@ private:
 	QStackedWidget *pages = nullptr;
 	QFrame *strip = nullptr;
 	QLabel *recPill = nullptr, *line = nullptr, *sideFoot = nullptr;
+	QPushButton *openObs = nullptr;
+	PcUpdate *pcUpdate = nullptr;
+	BoothLink *link = nullptr; /* answers the phones while OBS is closed */
+	QLabel *phonePill = nullptr;
+	QLabel *obsSettingSub = nullptr;
 	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr;
 	QLabel *obsDot = nullptr;
 
@@ -126,8 +135,9 @@ private:
 
 	/* settings */
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
-		    *withWindows = nullptr, *shutdown = nullptr;
-	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr;
+		    *shutdown = nullptr;
+	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr,
+	       *startSub = nullptr, *backupSub = nullptr;
 	QAction *pauseAll = nullptr;
 
 	int badge = -1;

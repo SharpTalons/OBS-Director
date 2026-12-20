@@ -89,6 +89,12 @@ QPixmap roundGlyph(const QString &name, const QColor &bg, const QColor &fg, int 
  * `main` as the blue button (the others outlined) */
 void dressBox(QMessageBox *box, const QString &glyphName, const QColor &bg, const QColor &fg, QPushButton *main);
 
+/* Asks for the booth's new 4-digit PIN, typed twice; empty if cancelled. Shared by the plugin
+ * (Tools, OBS Director) and the PC app (Users), which both keep it in the booth folder. */
+QString askNewPin(QWidget *parent);
+/* how the PIN setting reads: "Off" or "On · …" */
+QString pinState(bool on);
+
 /* label roles: h1 (page title), b (bold 14), b15, b18, sub (12, second colour), sub13, muted,
  * over (the small blue heading over a card, "MAKING NOW"), mono */
 QLabel *label(const QString &text, const char *role, QWidget *parent);

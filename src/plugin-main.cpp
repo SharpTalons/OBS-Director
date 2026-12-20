@@ -25,9 +25,13 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "director-server.hpp"
 #include "video-preview.hpp"
 #include "qr-image.hpp"
+#include "booth-lists.hpp"
 #include "ui-kit.hpp"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
+#include <QProcess>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QPainter>
@@ -123,6 +127,27 @@ static QFrame *toolRow(QVBoxLayout *card, const QString &title, QWidget *under, 
 }
 
 /* Tools > OBS Director: how to connect, this PC's address, and the phones allowed to connect. */
+/* The OBS Director PC app, installed next to the plugin (obs-director\clip-cutter). Started
+ * without --background it opens its window; if it already runs, it brings that window forward. */
+static QString pcAppExe()
+{
+	const char *bin = obs_get_module_binary_path(obs_current_module());
+	if (!bin)
+		return {};
+	const QString exe = QFileInfo(QString::fromUtf8(bin)).absoluteDir().filePath("clip-cutter/clip-cutter.exe");
+	return QFileInfo::exists(exe) ? exe : QString();
+}
+
+static void openPcApp(void * = nullptr)
+{
+	const QString exe = pcAppExe();
+	if (exe.isEmpty() || !QProcess::startDetached(exe, {})) {
+		obs_log(LOG_WARNING, "could not open the OBS Director PC app (%s)", qUtf8Printable(exe));
+		QMessageBox::warning(static_cast<QMainWindow *>(obs_frontend_get_main_window()), text("OBSDirector"),
+				     text("OBSDirector.Tools.NoPcApp"));
+	}
+}
+
 static void showConnectInfo(void *)
 {
 	if (!server)
@@ -169,6 +194,11 @@ static void showConnectInfo(void *)
 		version->setToolTip(QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"));
 		words->addWidget(version);
 		head->addLayout(words, 1);
+		/* the PC app: videos, the waiting list and users, in its own window */
+		auto *pcApp = Kit::button(text("OBSDirector.Tools.OpenPcApp"), "p", page);
+		pcApp->setEnabled(!pcAppExe().isEmpty());
+		QObject::connect(pcApp, &QPushButton::clicked, &dlg, [] { openPcApp(); });
+		head->addWidget(pcApp, 0, Qt::AlignVCenter);
 		root->addLayout(head);
 		auto *intro = Kit::label(text("OBSDirector.Tools.Intro"), "sub13", page);
 		intro->setWordWrap(true);
@@ -239,7 +269,37 @@ static void showConnectInfo(void *)
 			qv->addWidget(close, 0, Qt::AlignRight);
 			q.exec();
 		});
-		toolRow(card, text("OBSDirector.Tools.InBrowser"), web, buttons, true);
+		toolRow(card, text("OBSDirector.Tools.InBrowser"), web, buttons);
+
+		/* the booth's PIN: a new phone or browser gives it before OBS asks to allow it; the PC app
+		 * sets the same one (both keep it in the booth folder) */
+		auto *pinLine = Kit::label(QString(), "sub", nullptr);
+		pinLine->setWordWrap(true);
+		auto *pinButtons = new QHBoxLayout;
+		pinButtons->setSpacing(8);
+		auto *pinOff = Kit::button(text("OBSDirector.Tools.PinOff"), "o", page);
+		auto *pinSet = Kit::button(text("OBSDirector.Tools.SetPin"), "p", page, "lock");
+		pinButtons->addWidget(pinOff);
+		pinButtons->addWidget(pinSet);
+		auto showPin = [pinLine, pinOff, pinSet]() {
+			const bool on = BoothPin::isSet();
+			pinLine->setText(Kit::pinState(on));
+			pinOff->setVisible(on);
+			pinSet->setText(text(on ? "OBSDirector.Tools.ChangePin" : "OBSDirector.Tools.SetPin"));
+		};
+		showPin();
+		QObject::connect(pinSet, &QPushButton::clicked, &dlg, [&dlg, showPin] {
+			const QString pin = Kit::askNewPin(&dlg);
+			if (!pin.isEmpty() && BoothPin::set(pin))
+				obs_log(LOG_INFO, "the booth PIN was set");
+			showPin();
+		});
+		QObject::connect(pinOff, &QPushButton::clicked, &dlg, [showPin] {
+			BoothPin::clear();
+			obs_log(LOG_INFO, "the booth PIN was turned off");
+			showPin();
+		});
+		toolRow(card, text("OBSDirector.Tools.Pin"), pinLine, pinButtons, true);
 	}
 
 	/* the phones and browsers allowed to connect, and who controls the recording */
@@ -409,6 +469,7 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 			obs_log(LOG_WARNING, "could not add the desk dock");
 		server = new DirectorServer(dock);
 		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools"), showConnectInfo, nullptr);
+		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools.OpenPcApp"), openPcApp, nullptr);
 		updates = new UpdateCheck(
 			[](const QString &line) {
 				if (dock)

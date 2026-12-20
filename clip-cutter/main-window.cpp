@@ -9,11 +9,14 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "main-window.hpp"
+#include "booth-backup.hpp"
 #include "editor.hpp"
 #include "notify.hpp"
 #include "sys-stats.hpp"
 #include "ui-kit.hpp"
 #include "users-page.hpp"
+#include "booth-link.hpp"
+#include "pc-tools.hpp"
 
 #include "booth-lists.hpp"
 
@@ -349,8 +352,29 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 		QDir().mkpath(engine->settings.videosDir());
 		QDesktopServices::openUrl(QUrl::fromLocalFile(engine->settings.videosDir()));
 	});
+	/* OBS is closed: open it from here (OBS Director carries on making videos either way) */
+	openObs = Kit::button(tr("Open OBS"), "p", strip, "play");
+	openObs->setVisible(false);
+	connect(openObs, &QPushButton::clicked, this, [this] {
+		if (!ObsLauncher::open())
+			QMessageBox::information(
+				this, tr("OBS Director"),
+				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
+		else
+			openObs->setText(tr("Opening OBS…"));
+	});
+	/* OBS is closed: this app answers the phones and browsers OBS already allowed (clip lists and videos) */
+	phonePill = Kit::pill(tr("Phones and browsers answered here"), "blue", strip);
+	phonePill->setToolTip(tr("OBS is closed. Phones and browsers OBS already allowed can still send clip lists, "
+				 "ask for videos and download them from this app. The browser version opens at the "
+				 "same address as when OBS is open."));
+	phonePill->setVisible(false);
+	link = new BoothLink(engine, this);
+	connect(link, &BoothLink::changed, this, &MainWindow::refreshTop);
 	sh->addWidget(recPill);
+	sh->addWidget(phonePill);
 	sh->addWidget(line, 1);
+	sh->addWidget(openObs);
 	sh->addWidget(folderButton);
 	cv->addWidget(strip);
 
@@ -512,7 +536,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
 	if (!told && QSystemTrayIcon::supportsMessages()) {
 		told = true;
 		tray.showMessage(tr("OBS Director is still on"),
-				 tr("It keeps making videos and answering phones. Right-click this icon to quit."),
+				 tr("It keeps extracting videos and answering phones. Right-click this icon to quit."),
 				 appIcon(), 4000);
 	}
 }
@@ -546,6 +570,23 @@ void MainWindow::refreshTop()
 	recPill->setText(QStringLiteral("● ") + (streaming ? tr("OBS is streaming") : tr("OBS is recording")));
 	recPill->setVisible(live);
 	line->setText(engine->line());
+	const bool obs = engine->obsRunning();
+	if (openObs) {
+		if (obs || !openObs->isVisible())
+			openObs->setText(tr("Open OBS"));
+		openObs->setVisible(!obs && !ObsLauncher::exe().isEmpty());
+	}
+	if (phonePill) {
+		const int n = link ? link->phones() : 0;
+		phonePill->setText(n ? tr("%n device(s) answered here", nullptr, n)
+				     : tr("Phones and browsers answered here"));
+		phonePill->setVisible(link && link->active());
+	}
+	if (obsSettingSub)
+		obsSettingSub->setText(obs ? tr("Open")
+					   : (link && link->active()
+						      ? tr("Closed · clip lists and videos still work from here")
+						      : tr("Closed · videos are still made from here")));
 }
 
 void MainWindow::refreshSide()
@@ -560,8 +601,10 @@ void MainWindow::refreshSide()
 	const CutterSettings &s = engine->settings;
 	QString where = s.outputDir.isEmpty() ? tr("Videos › OBS Director") : QDir::toNativeSeparators(s.outputDir);
 	QStringList foot{tr("Saves to %1").arg(where)};
-	if (s.startWithWindows)
+	if (s.startWhen == "windows")
 		foot << tr("Starts with Windows");
+	else if (s.startWhen == "obs")
+		foot << tr("Starts with OBS");
 	sideFoot->setText(foot.join('\n'));
 }
 
@@ -653,7 +696,8 @@ void MainWindow::refreshServices()
 		for (auto it = makingPills.constBegin(); it != makingPills.constEnd(); ++it)
 			if (it.value()) {
 				const QJsonObject j = jobById(it.key());
-				it.value()->setText(tr("Making %1%").arg(qRound(j.value("progress").toDouble() * 100)));
+				it.value()->setText(
+					tr("Extracting %1%").arg(qRound(j.value("progress").toDouble() * 100)));
 			}
 		return;
 	}
@@ -720,8 +764,8 @@ void MainWindow::refreshServices()
 		}
 		hh->addWidget(Kit::label(sub, "sub13", head), 1);
 		if (isOpen && waitingNoVideo > 0) {
-			auto *all =
-				Kit::button(live ? tr("Make all after the service") : tr("Make all now"), "t", head);
+			auto *all = Kit::button(live ? tr("Extract all after the service") : tr("Extract all now"), "t",
+						head);
 			connect(all, &QPushButton::clicked, this, [this, file, path, clips, latest, live] {
 				for (const QJsonObject &cl : clips) {
 					const QJsonObject j = latest.value(file + "|" + cl.value("id").toString());
@@ -772,13 +816,13 @@ void MainWindow::refreshServices()
 				QPushButton *act = nullptr;
 				if (j.isEmpty() || st == "cancelled") {
 					pl = Kit::pill(tr("No video yet"), "grey", row);
-					act = Kit::button(tr("Make video"), "p", row, "movie");
+					act = Kit::button(tr("Extract video using clip"), "p", row, "movie");
 					connect(act, &QPushButton::clicked, this,
 						[this, file, path, id, live] { makeVideo(file, path, id, !live); });
 				} else if (st == "done") {
 					if (j.value("sig").toString() != BoothLists::signature(cl)) {
 						pl = Kit::pill(tr("Changed since the video"), "grey", row);
-						act = Kit::button(tr("Make it again"), "p", row);
+						act = Kit::button(tr("Extract again"), "p", row);
 						connect(act, &QPushButton::clicked, this, [this, file, path, id, live] {
 							makeVideo(file, path, id, !live);
 						});
@@ -790,7 +834,7 @@ void MainWindow::refreshServices()
 					}
 				} else if (st == "cutting" || st == "checking") {
 					pl = Kit::pill(
-						tr("Making %1%").arg(qRound(j.value("progress").toDouble() * 100)),
+						tr("Extracting %1%").arg(qRound(j.value("progress").toDouble() * 100)),
 						"blue", row);
 					makingPills[jid] = pl;
 				} else if (st == "failed") {
@@ -823,10 +867,10 @@ void MainWindow::refreshServices()
 					QMenu m(this);
 					m.addAction(tr("Edit clip…"), this,
 						    [this, file, path, id] { editClip(file, path, id); });
-					m.addAction(tr("Make the video now"), this,
+					m.addAction(tr("Extract video using clip now"), this,
 						    [this, file, path, id] { makeVideo(file, path, id, true); });
 					if (live)
-						m.addAction(tr("Make it after the service"), this,
+						m.addAction(tr("Extract it after the service"), this,
 							    [this, file, path, id] {
 								    makeVideo(file, path, id, false);
 							    });
@@ -903,7 +947,7 @@ void MainWindow::makeVideo(const QString &file, const QString &path, const QStri
 					  now ? "now" : "after", {}, &out);
 	if (err == "unknown_recording")
 		QMessageBox::warning(this, tr("Recording not found"),
-				     tr("%1 isn't where OBS saved it. Make the video, then use Find recording… in "
+				     tr("%1 isn't where OBS saved it. Extract the video, then use Find recording… in "
 					"its ⋮.")
 					     .arg(file));
 	else if (!err.isEmpty())
@@ -1347,7 +1391,7 @@ QWidget *MainWindow::buildSettings()
 	});
 	lastRow(look);
 
-	QFrame *making = section(tr("Making videos"));
+	QFrame *making = section(tr("Extracting videos"));
 	row(making, tr("Use the graphics card when it can"), gpuSub, toggle(gpu));
 	QLabel *fallbackSub = nullptr;
 	row(making, tr("If the graphics card can't"), fallbackSub, Kit::pill(tr("Automatic"), "ok", nullptr));
@@ -1391,7 +1435,7 @@ QWidget *MainWindow::buildSettings()
 	row(making, tr("Let OBS go first"), lowSub, toggle(lowPriority));
 	lowSub->setText(tr("Videos are made at low priority, so OBS never waits"));
 	QLabel *awakeSub = nullptr;
-	row(making, tr("Keep the PC awake while making videos"), awakeSub, toggle(awake));
+	row(making, tr("Keep the PC awake while extracting videos"), awakeSub, toggle(awake));
 	awakeSub->setText(tr("So a long list finishes"));
 	lastRow(making);
 
@@ -1406,9 +1450,66 @@ QWidget *MainWindow::buildSettings()
 			saveSettings();
 		}
 	});
-	QLabel *winSub = nullptr;
-	row(files, tr("Start with Windows"), winSub, toggle(withWindows));
-	winSub->setText(tr("Opens quietly in the taskbar"));
+	/* when this app starts: with Windows, when OBS starts (the plugin starts it), or only by hand */
+	auto *startButton = Kit::button(tr("Change"), "o", nullptr);
+	row(files, tr("Start OBS Director"), startSub, startButton);
+	connect(startButton, &QPushButton::clicked, this, [this, startButton] {
+		QMenu m(this);
+		const QList<QPair<QString, QString>> choices{{"windows",
+							      tr("When Windows starts · quietly in the taskbar")},
+							     {"obs", tr("When OBS starts · quietly in the taskbar")},
+							     {"manual", tr("Only when I open it")}};
+		for (const auto &[key, label] : choices) {
+			QAction *a = m.addAction(label);
+			a->setCheckable(true);
+			a->setChecked(engine->settings.startWhen == key);
+			a->setData(key);
+		}
+		QAction *a = m.exec(startButton->mapToGlobal(QPoint(0, startButton->height())));
+		if (a) {
+			engine->settings.startWhen = a->data().toString();
+			saveSettings();
+		}
+	});
+	/* a backup a day of the settings, allowed devices, PIN and lists, outside the booth folder */
+	auto *backupButton = Kit::button(tr("Backups"), "o", nullptr, "backup");
+	row(files, tr("Back up settings and devices"), backupSub, backupButton);
+	connect(backupButton, &QPushButton::clicked, this, [this, backupButton] {
+		QMenu m(this);
+		QAction *now = m.addAction(tr("Back up now"));
+		QAction *restore = m.addAction(tr("Restore from a backup…"));
+		m.addSeparator();
+		QAction *folder = m.addAction(tr("Keep backups in another folder…"));
+		QAction *open = m.addAction(tr("Open the backups folder"));
+		QAction *a = m.exec(backupButton->mapToGlobal(QPoint(0, backupButton->height())));
+		CutterSettings &s = engine->settings;
+		if (a == now) {
+			QString why;
+			if (BoothBackup::make(s.backupsDir(), &why).isEmpty()) {
+				QMessageBox::warning(this, tr("Couldn't back up"), why);
+				return;
+			}
+			s.lastBackup = QDateTime::currentMSecsSinceEpoch();
+			saveSettings();
+		} else if (a == restore) {
+			const QString file = QFileDialog::getOpenFileName(this, tr("Restore from a backup"),
+									  s.backupsDir(),
+									  tr("OBS Director backups (*.obsdbackup)"));
+			if (!file.isEmpty())
+				restoreBackup(file);
+		} else if (a == folder) {
+			const QString d =
+				QFileDialog::getExistingDirectory(this, tr("Keep backups in"), s.backupsDir());
+			if (!d.isEmpty()) {
+				s.backupDir = d;
+				s.lastBackup = 0; /* a first one there on the next look */
+				saveSettings();
+			}
+		} else if (a == open) {
+			QDir().mkpath(s.backupsDir());
+			QDesktopServices::openUrl(QUrl::fromLocalFile(s.backupsDir()));
+		}
+	});
 	QLabel *offSub = nullptr;
 	row(files, tr("Shut down the PC when every video is done"), offSub, toggle(shutdown));
 	offSub->setText(tr("With a minute's warning"));
@@ -1420,6 +1521,42 @@ QWidget *MainWindow::buildSettings()
 	sharedSub->setText(QDir::toNativeSeparators(BoothFiles::root()));
 	lastRow(files);
 
+	/* OBS, and updating OBS Director (the plugin and this app) from here */
+	QFrame *obsCard = section(tr("OBS and updates"));
+	auto *obsButton = Kit::button(tr("Open OBS"), "o", nullptr, "play");
+	connect(obsButton, &QPushButton::clicked, this, [this] {
+		if (!ObsLauncher::open())
+			QMessageBox::information(
+				this, tr("OBS Director"),
+				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
+	});
+	row(obsCard, tr("OBS Studio"), obsSettingSub, obsButton);
+	pcUpdate = new PcUpdate(this);
+	QLabel *updateSub = nullptr;
+	auto *updateButton = Kit::button(tr("Check now"), "o", nullptr);
+	row(obsCard, tr("OBS Director plugin and app"), updateSub, updateButton);
+	auto showUpdate = [this, updateSub, updateButton] {
+		updateSub->setText(pcUpdate->status());
+		updateButton->setText(pcUpdate->available() ? tr("Update") : tr("Check now"));
+		updateButton->setProperty("k", pcUpdate->available() ? "p" : "o");
+		updateButton->style()->polish(updateButton);
+		updateButton->setEnabled(!pcUpdate->busy());
+	};
+	showUpdate();
+	connect(pcUpdate, &PcUpdate::changed, this, showUpdate);
+	connect(pcUpdate, &PcUpdate::tell, this,
+		[this](const QString &t) { QMessageBox::information(this, tr("OBS Director"), t); });
+	/* the installer replaces this app too: close it, and OBS starts it again */
+	connect(pcUpdate, &PcUpdate::installing, this, [] { QTimer::singleShot(500, qApp, &QCoreApplication::quit); });
+	connect(updateButton, &QPushButton::clicked, this, [this] {
+		if (pcUpdate->available())
+			pcUpdate->install(engine->obsRunning());
+		else
+			pcUpdate->check();
+	});
+	lastRow(obsCard);
+	QTimer::singleShot(3000, pcUpdate, &PcUpdate::check);
+
 	loadSettings();
 	return page;
 }
@@ -1427,24 +1564,25 @@ QWidget *MainWindow::buildSettings()
 void MainWindow::loadSettings()
 {
 	const CutterSettings &s = engine->settings;
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, withWindows, shutdown})
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
 		t->blockSignals(true);
 	gpu->setChecked(s.useGpu);
 	pauseStreaming->setChecked(s.pauseWhileStreaming);
 	lowPriority->setChecked(s.lowPriority);
 	awake->setChecked(s.keepAwake);
-	withWindows->setChecked(s.startWithWindows);
 	shutdown->setChecked(s.shutdownWhenDone);
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, withWindows, shutdown})
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
 		t->blockSignals(false);
 #ifndef Q_OS_WIN
-	withWindows->setEnabled(false);
 	shutdown->setEnabled(false);
 #endif
+	startSub->setText(s.startWhen == "windows" ? tr("When Windows starts · quietly in the taskbar")
+			  : s.startWhen == "obs"   ? tr("When OBS starts · quietly in the taskbar")
+						   : tr("Only when you open it, or when OBS needs a video made"));
 	const QString enc = engine->usedEncoder();
 	const QString card = gpuName();
 	if (!s.useGpu)
-		gpuSub->setText(tr("Off · the processor makes the videos"));
+		gpuSub->setText(tr("Off · the processor extracts the videos"));
 	else if (enc.isEmpty())
 		gpuSub->setText(card.isEmpty() ? tr("Checked when the first video is made")
 					       : tr("%1 · checked when the first video is made").arg(card));
@@ -1455,12 +1593,48 @@ void MainWindow::loadSettings()
 					     : enc.contains("qsv")   ? tr("Intel graphics")
 								     : tr("An AMD graphics card")));
 	else
-		gpuSub->setText(tr("No graphics card that can make videos was found · the processor does it"));
+		gpuSub->setText(tr("No graphics card that can extract videos was found · the processor does it"));
 	qualitySub->setText(s.exact ? tr("Same as the OBS recording") : tr("Fast copy · may start a little early"));
 	marginSub->setText(s.marginSec <= 0
 				   ? tr("None")
 				   : tr("%1 s before and after each clip").arg(QLocale().toString(s.marginSec)));
 	folderSub->setText(QDir::toNativeSeparators(s.videosDir()));
+	const QString where = QDir::toNativeSeparators(s.backupsDir());
+	backupSub->setText(
+		s.lastBackup <= 0 ? tr("Every day, to %1").arg(where)
+				  : tr("Every day, to %1 · last one %2")
+					    .arg(where, QLocale().toString(QDateTime::fromMSecsSinceEpoch(s.lastBackup),
+									   QLocale::ShortFormat)));
+}
+
+void MainWindow::restoreBackup(const QString &file)
+{
+	auto *box = new QMessageBox(this);
+	box->setAttribute(Qt::WA_DeleteOnClose);
+	box->setWindowTitle(tr("Restore from a backup"));
+	box->setText(tr("Put back the settings in this backup?"));
+	box->setInformativeText(
+		tr("The settings, allowed phones and browsers, PIN, users and their lists, and the videos waiting to be "
+		   "made come back as they were in %1. The videos themselves aren't in a backup. OBS Director restarts "
+		   "to use them; restart OBS too.")
+			.arg(QFileInfo(file).completeBaseName()));
+	QPushButton *go = box->addButton(tr("Restore"), QMessageBox::AcceptRole);
+	box->addButton(tr("Cancel"), QMessageBox::RejectRole);
+	Kit::dressBox(box, "backup", Kit::okBg, Kit::ok, go);
+	connect(box, &QMessageBox::buttonClicked, this, [this, box, go, file](QAbstractButton *b) {
+		if (b != go)
+			return;
+		QString why;
+		if (!BoothBackup::restore(file, &why)) {
+			QMessageBox::warning(this, tr("Couldn't restore"), why);
+			return;
+		}
+		/* start afresh on what came back */
+		QProcess::startDetached(QApplication::applicationFilePath(), {});
+		quitting = true;
+		qApp->quit();
+	});
+	box->open();
 }
 
 void MainWindow::saveSettings()
@@ -1470,7 +1644,7 @@ void MainWindow::saveSettings()
 	s.pauseWhileStreaming = pauseStreaming->isChecked();
 	s.lowPriority = lowPriority->isChecked();
 	s.keepAwake = awake->isChecked();
-	s.startWithWindows = withWindows->isChecked();
+	s.startWithWindows = s.startWhen == "windows";
 	s.shutdownWhenDone = shutdown->isChecked();
 	s.save();
 	applyRunKey(s.startWithWindows);
@@ -1544,7 +1718,7 @@ void MainWindow::updateUse()
 	auto use = [&](const ProcessUse &p, bool making) {
 		QString g = tr("graphics %1").arg(pct(p.gpu));
 		if (making)
-			g += " " + tr("(making a video)");
+			g += " " + tr("(extracting a video)");
 		return tr("processor %1").arg(pct(p.cpu)) + " · " + g + " · " + tr("memory %1").arg(mem(p.memory));
 	};
 	obsDot->setProperty("off", !u.obs.running);

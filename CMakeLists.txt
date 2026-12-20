@@ -120,9 +120,17 @@ target_sources(
     clip-cutter/sys-stats.hpp
     clip-cutter/users-page.cpp
     clip-cutter/users-page.hpp
+    clip-cutter/pc-tools.cpp
+    clip-cutter/pc-tools.hpp
+    clip-cutter/booth-link.cpp
+    clip-cutter/booth-link.hpp
+    clip-cutter/booth-web.cpp
+    clip-cutter/booth-backup.cpp
+    clip-cutter/booth-backup.hpp
     clip-cutter/ui-kit.cpp
     clip-cutter/ui-kit.hpp
     clip-cutter/pc.qrc
+    src/web/web.qrc
     src/booth-lists.cpp
     src/booth-lists.hpp
     src/qr-image.cpp
@@ -132,10 +140,15 @@ target_sources(
 )
 target_include_directories(clip-cutter PRIVATE src clip-cutter)
 target_link_libraries(clip-cutter PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network)
+# the version the Settings page shows and the plugin updates from
+target_compile_definitions(clip-cutter PRIVATE OBSD_VERSION="${PLUGIN_VERSION}")
 if(WIN32)
   # the editor plays the clip's sound through Windows' wave player; the status strip reads the
   # processes and the graphics card's counters
-  target_link_libraries(clip-cutter PRIVATE winmm pdh psapi dwmapi)
+  target_link_libraries(
+    clip-cutter
+    PRIVATE winmm pdh psapi dwmapi winhttp shell32
+  )
   # the .exe's icon (Start menu, taskbar)
   target_sources(clip-cutter PRIVATE clip-cutter/obs-director.rc)
 endif()

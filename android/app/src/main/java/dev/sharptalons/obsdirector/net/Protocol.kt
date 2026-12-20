@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonPrimitive
 object Protocol {
     const val VERSION = 2
     const val CONTROL_PORT = 4466
+    /** the OBS Director PC app, answering for the booth while OBS is closed */
+    const val PC_APP_PORT = 4476
     const val BEACON_PORT = 4467
     const val VIDEO_PORT = 4468
 

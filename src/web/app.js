@@ -553,6 +553,8 @@ const state = {
 	listening: false,
 	video: false,
 	lostAt: 0,
+	/** OBS is closed and the PC app answers (0.28): clip lists and videos only */
+	obsClosed: false,
 };
 
 let ws = null;
@@ -560,6 +562,8 @@ let nextCmd = 1;
 const waiting = new Map();
 let retry = 0;
 let pingTimer = 0;
+/** the booth's PIN, typed when the PC asked for it; sent with the next hello (0.28) */
+let pendingPin = '';
 
 function connect() {
 	state.link = state.link === 'connected' ? 'lost' : state.link === 'lost' ? 'lost' : 'connecting';
@@ -571,7 +575,7 @@ function connect() {
 	ws.binaryType = 'arraybuffer';
 	ws.onopen = () => {
 		retry = 0;
-		send({ type: 'hello', deviceId, device: settings.deviceName.slice(0, 40), proto: 2, client: 'web', page: VERSION });
+		send(Object.assign({ type: 'hello', deviceId, device: settings.deviceName.slice(0, 40), proto: 2, client: 'web', page: VERSION }, pendingPin ? { pin: pendingPin } : {}));
 	};
 	ws.onmessage = (e) => {
 		if (typeof e.data === 'string') {
@@ -640,6 +644,7 @@ function errorWords(code) {
 	case 'still_recording': return 'That recording is still running. Stop it first.';
 	case 'busy': return 'OBS is busy with another one. Try again when it has finished.';
 	case 'aac_unavailable': return "Save as AAC can't run with this version of OBS.";
+	case 'obs_closed': return 'OBS is closed on ' + (state.pc || 'the PC') + '. That works again once OBS is open.';
 	case 'not_controller': return 'Another device controls the recording. At the desk, choose this browser under Tools, OBS Director to use it here.';
 	default: return "OBS couldn't do that just now. Try again in a moment.";
 	}
@@ -662,11 +667,12 @@ function onMessage(m) {
 		state.errorCode = m.code;
 		render();
 		/* Deny and no answer let the browser ask again after a short wait */
-		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy')
+		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy' || m.code === 'obs_closed')
 			setTimeout(() => { if (state.link === 'refused') { state.link = 'connecting'; connect(); render(); } }, m.code === 'denied' ? 61000 : 31000);
 		break;
 	case 'welcome': {
 		const wasLost = state.link === 'lost';
+		pendingPin = '';
 		state.link = 'connected';
 		beginSession();
 		state.pc = m.pc || 'OBS PC';
@@ -679,18 +685,26 @@ function onMessage(m) {
 		/* 0.23: listeners may send their clip list to the booth only if allowed, and once there is a controller */
 		state.canSendLists = m.canSendLists === true;
 		state.hasController = m.hasController !== false;
-		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
+		/* 0.28: OBS is closed and the PC app answers: clip lists and videos, no sound, picture or desk */
+		state.obsClosed = m.obsClosed === true;
+		applog.add('I', 'Connected to ' + state.pc + (state.obsClosed ? ' (OBS is closed; the PC app is answering)' : state.canControl ? '' : ' (another device controls the recording)'));
 		boothWelcome(m);
 		wake.hold();
-		setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
+		if (!state.obsClosed) setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
 		state.error = '';
 		clearInterval(pingTimer);
 		pingTimer = setInterval(() => send({ type: 'ping', t: performance.now() }), 2000);
-		if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. Listening again.' });
-		if (state.stream) audio.begin();
-		else if (settings.autoListen && audio.unlocked) audio.start();
-		if (state.video) video.start();
-		loadDesk();
+		if (state.obsClosed) {
+			if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. OBS is closed on ' + state.pc + ': the OBS Director app there is answering. Listening comes back when OBS opens.' });
+			audio.pause();
+			video.reset();
+		} else {
+			if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. Listening again.' });
+			if (state.stream) audio.begin();
+			else if (settings.autoListen && audio.unlocked) audio.start();
+			if (state.video) video.start();
+			loadDesk();
+		}
 		sentClipLists.clear();
 		scheduleClipLists();
 		if (view.name === 'connect') view.name = 'monitor';
@@ -1606,11 +1620,11 @@ function onBinary(u8) {
  * and ends at your next one, whether or not OBS records, and starting or stopping the recording
  * never ends it. Trim it afterwards to take in more: the sound around it is kept. Each clip is
  * named after the OBS recording ("2026-11-28 19-02-11 clip 2"), or the name OBS would give one. */
-const canClip = () => state.link === 'connected' && !!session;
+const canClip = () => state.link === 'connected' && !!session && !state.obsClosed;
 /** The last clip line, only while the link is up: after a drop it would read as news about the drop. */
 const freshSaved = () => (state.link === 'connected' ? state.lastSaved : '');
 /** Why Start clip is grey, in the words of the thing to fix: the link to the PC, or OBS not answering yet. */
-const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : 'Waiting for OBS');
+const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS');
 let idleName = null; // {name, session}: the name OBS would have given, kept for this session's clips while OBS isn't recording
 function localName() {
 	const d = new Date();
@@ -2013,10 +2027,12 @@ function boothEvent(name, d) {
 		}
 	} else if (name === 'video.jobs') {
 		booth.jobs = Array.isArray(d.jobs) ? d.jobs : booth.jobs;
+		autoDownloadReady();
 	} else if (name === 'video.settings') {
 		if (typeof d.approval === 'boolean') booth.approval = d.approval;
 	} else if (name === 'video.ready') {
 		booth.jobs = booth.jobs.filter((j) => j.id !== d.id).concat([d]);
+		autoDownloadReady();
 		/* the one who asked hears of it, and the controller who looks after the videos */
 		if (d.by === settings.deviceName || state.canSendClipList) {
 			const what = 'Video ready: ' + (d.title || 'Clip ' + d.n);
@@ -2144,24 +2160,83 @@ const boothSet = (file, id, st, done) => boothCall('list.set', { file, id, state
 /** controller: one clip from the first's start to the last's end */
 const boothJoin = (file, ids) => boothCall('list.join', { file, ids }, 'Joined into one clip.', putBoothList);
 /**
- * Asks the PC for the real video of a clip on the booth list ([clipId]), or of this browser's own
+ * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this browser's own
  * clip ([personal], in file times) that isn't on it: now, or after the service.
  */
 function requestVideo(file, clipId, now, personal) {
 	const args = { file, clipId, when: now ? 'now' : 'after' };
 	if (personal) args.clip = boothClipJson(personal);
 	boothCall('video.request', args, null, (d) => toast(d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
-		: now ? 'The PC is making the video.' : 'The PC makes the video after the service.'));
+		: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.'));
 }
 /** Now or after the service: the question before a video. */
-function askWhen(title, go) {
-	view.ask = { title, plain: true, label: 'Make it now', run: () => go(true), alt: { label: 'After the service', run: () => go(false) },
-		body: 'Clip Cutter on the PC cuts it from the OBS recording, at full quality. After the service, it waits until OBS stops recording and streaming.' };
+/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
+function qualityToggle(lenMs, shownWhen) {
+	return { id: 'quality', label: 'Quality', options: [['720', '720p'], ['1080', '1080p'], ['full', 'Original']], initial: '720', shownWhen,
+		hint: (q) => 'About ' + mb(lenMs / 1000 * (q === '720' ? 190000 : q === '1080' ? 500000 : 1000000)) + '. '
+			+ (q === '720' ? 'Good for WhatsApp, Status and Reels.' : q === '1080' ? 'Sharp, for YouTube and Facebook.' : 'As the PC extracted it, full camera quality. For editing.') };
+}
+/**
+ * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
+ * the controller, whether it downloads here by itself once it's ready, and at what quality.
+ * [later] = { file, clipId, name, lenMs }.
+ */
+function askWhen(title, go, later) {
+	const controller = state.canSendClipList, lenMs = (later && later.lenMs) || 0;
+	const busy = state.status && state.status.recActive;
+	const toggles = [{ id: 'when', label: 'When', options: [['now', 'Now'], ['after', 'After the service']], initial: busy ? 'after' : 'now',
+		hint: (w) => (w === 'now' ? (lenMs ? 'Ready in about ' + Math.max(1, Math.round(lenMs / 60000)) + ' min. ' : '') + 'The PC works harder' + (busy ? ' while OBS records.' : '.') : 'Starts when OBS stops recording and streaming.') }];
+	if (controller && later) toggles.push({ id: 'send', label: 'Send to this device', options: [['later', 'Later'], ['ready', 'When it’s ready']], initial: 'later',
+		hint: (w) => (w === 'later' ? 'It stays on the PC. A Download button shows on the clip once it’s ready.' : 'It downloads here by itself. Keep this page open.') },
+	qualityToggle(lenMs, (p) => p.send === 'ready'));
+	view.ask = { title, plain: true, toggles, icon: 'pc', label: controller ? 'Extract video using clip' : 'Ask for it',
+		body: (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC, full camera quality' + (lenMs ? ', ' + clipLength(lenMs) : '') + '.',
+		run: (p) => {
+			go(p.when === 'now');
+			if (p.send === 'ready' && later) { autoDownloads.push({ ...later, quality: p.quality, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); }
+		} };
 	render();
 }
+const autoDownloads = [];
+/** a video asked for "when it's ready" is done: download it once */
+function autoDownloadReady() {
+	for (let i = autoDownloads.length - 1; i >= 0; i--) {
+		const a = autoDownloads[i];
+		const j = booth.jobs.find((x) => x.file === a.file && x.clipId === a.clipId && x.state === 'done' && (x.created || 0) >= a.since - 60000);
+		if (!j) continue;
+		autoDownloads.splice(i, 1);
+		downloadVideo(j, a.quality || '720', a.name);
+	}
+}
+/** the height of a video the PC made, as people say it: 1080p, 720p… */
+const qualityName = (job, q) => (q === '720' || q === true ? '720p' : q === '1080' ? '1080p' : (job && job.height ? job.height + 'p' : 'original'));
 const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
+/**
+ * Where the original video stands, in words: ready on the PC (with Download, for the controller),
+ * extracting, waiting, or why it didn't work. Nothing before it is asked for, so Download never
+ * shows before there is a video.
+ */
+function videoReadyLine(j, controller, name, lenMs) {
+	if (!j || j.state === 'cancelled') return null;
+	const line = (kind, ic, title, sub, action) => h('div.ready-line.' + kind, { role: 'status' }, icon(ic, 20),
+		h('span.grow', h('b', title), h('small', sub)), action || null);
+	if (j.state === 'done') return line('good', 'check', 'Video ready on the PC', controller ? 'Download it to this device when you want it' : 'The controller can download it',
+		controller ? h('button.btn.primary.small-btn', { type: 'button', onclick: () => askDownload(j, name, lenMs) }, icon('down', 16), 'Download') : null);
+	if (j.state === 'failed' || j.state === 'missing') return line('bad', 'alert', 'The video didn’t work',
+		j.state === 'missing' ? 'The PC can’t find this recording. Check it’s in OBS’s recordings folder, then try again.' : j.error || 'Something went wrong on the PC. Try again.');
+	if (j.state === 'cutting' || j.state === 'checking') return line('busy', 'pc', 'Extracting ' + Math.floor((j.progress || 0) * 100) + '%', 'On the PC. You can close this; it carries on.');
+	if (j.state === 'waiting_approval') return line('wait', 'clock', 'Waiting for the controller', 'The video is extracted once they say yes.');
+	return line('wait', 'clock', j.when === 'after' ? 'Extracted after the service' : 'Waiting on the PC', j.when === 'after' ? 'Once OBS stops recording and streaming.' : 'Next in the PC’s list.');
+}
+/** Download: 720p, 1080p or the original, with the same quality toggle as Extract */
+function askDownload(j, name, lenMs) {
+	view.ask = { title: 'Download ' + name, plain: true, toggles: [qualityToggle(lenMs)], icon: 'down', label: 'Download',
+		body: 'A 720p or 1080p copy is made by the PC first, then comes over the Wi-Fi. Original is the video as the PC extracted it.',
+		run: (p) => downloadVideo(j, p.quality, name) };
+	render();
+}
 /** the newest video of each clip of [file] */
 function latestVideos(file) {
 	const out = {};
@@ -2244,9 +2319,9 @@ function boothSection(file) {
 		}
 		if (c.state === 'official' && videoAskable(v)) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
-			const label = !controller ? 'Ask for the video' : again ? 'Make it again' : v && v.state === 'done' ? 'Make again' : 'Make video';
+			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
-				onclick: () => askWhen((controller ? 'Make the video of ' : 'Ask for the video of ') + boothName(c) + '?', (now) => requestVideo(file, c.id, now)) }, icon('cut', 16), label));
+				onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c), lenMs: boothKept(c) }) }, icon('cut', 16), label));
 		}
 		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
 		return h('div.booth-clip',
@@ -2269,7 +2344,7 @@ function boothSection(file) {
 
 /**
  * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
- * Clip 4…) and Get the real video. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * Clip 4…) and Extract video using clip. Only for clips inside an OBS recording, on a PC with 0.18 on.
  */
 function clipBoothRow(r, c) {
 	if (!booth.available) return null;
@@ -2286,16 +2361,16 @@ function clipBoothRow(r, c) {
 			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n + '. The controller decides.'
 				: onList.state === 'dismissed' ? 'The controller didn’t take it for the booth. It stays here.'
 					: onList.joinedInto ? 'Joined into another clip on the booth list' : 'Put aside on the booth list';
-	const vw = videoWords(v, onList && onList.sig);
 	return h('div.booth-row',
 		h('div.row', icon('device', 18), h('span.grow', status)),
-		vw ? h('div.booth-badges', badge(vw)) : null,
 		h('div.booth-actions',
 			!onList && !(c.suggested && !controller)
 				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
-			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen('The real video of ' + shortName(c) + '?',
+			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + shortName(c),
 				/* a clip on the official list goes by its number; one that isn't goes as it is here */
-				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip)) }, icon('cut', 16), v && v.state === 'done' ? 'Make the video again' : 'Get the real video') : null),
+				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c), lenMs: keptMs(fileClip) }) },
+				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract video' : 'Ask for the video') : null),
+		videoReadyLine(v, controller, shortName(c), keptMs(fileClip)),
 		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
 }
 
@@ -2510,13 +2585,18 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
 
 /** Rebuild the screen. Whatever is being typed (text, cursor, focus) carries over. */
 function render() {
+	if (view.resumeListen && !view.edit && view.name === 'monitor' && state.link === 'connected') {
+		view.resumeListen = false;
+		audio.start();
+		toast('Listening back on');
+	}
 	/* lets the stylesheet hide the header on a phone off Monitor while all is well */
 	document.body.dataset.view = view.name;
 	document.body.dataset.link = state.link;
@@ -2680,7 +2760,16 @@ function connectView() {
 	} else if (state.link === 'refused') {
 		headline = 'Not connected';
 		sub = state.error || 'OBS refused the connection.';
-		steps = [step(icon('alert', 16), tint('rec'), state.errorCode === 'denied' ? 'This page asks again in a minute, or reload it after someone at the PC is ready to press Allow.' : 'This page tries again by itself in a moment.')];
+		if (state.errorCode === 'pin_needed' || state.errorCode === 'pin_wrong') {
+			/* the booth's PIN, the first time; then someone at OBS still presses Allow */
+			headline = 'Booth PIN';
+			const field = h('input.pin-field', { type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 4, pattern: '[0-9]{4}', 'aria-label': 'Booth PIN, 4 digits', placeholder: '····' });
+			const go = h('button.btn.primary', { type: 'submit', disabled: true }, 'Connect');
+			field.addEventListener('input', () => { field.value = field.value.replace(/[^0-9]/g, '').slice(0, 4); go.disabled = field.value.length !== 4; });
+			const form = h('form.pin-form', { onsubmit: (e) => { e.preventDefault(); if (field.value.length !== 4) return; pendingPin = field.value; state.link = 'connecting'; state.error = ''; connect(); render(); } }, field, go);
+			setTimeout(() => field.focus(), 0);
+			steps = [h('li.pin-step', form), step(icon('info', 16), tint('blue'), 'Ask the person at the PC for the PIN. Once this browser is allowed, it isn\u2019t asked again.')];
+		} else steps = [step(icon('alert', 16), tint('rec'), state.errorCode === 'denied' ? 'This page asks again in a minute, or reload it after someone at the PC is ready to press Allow.' : 'This page tries again by itself in a moment.')];
 	} else {
 		headline = 'Connecting to OBS';
 		sub = 'Looking for the OBS Director plugin at ' + host + '.';
@@ -2809,7 +2898,10 @@ function obsRow() {
 	/* Without a live link the row can't know what OBS is doing, so it says what it last saw and when,
 	 * instead of a REC that looks live. Before the first status it promises nothing. */
 	let pill, line;
-	if (!known) {
+	if (state.obsClosed && !off) {
+		pill = h('span.pill.off', 'OBS closed');
+		line = h('div.small.obs-file', 'Nothing is recorded until OBS opens');
+	} else if (!known) {
 		pill = h('span.pill.off', 'Waiting');
 		line = h('div.small.obs-file', 'Waiting for OBS to say whether it is recording');
 	} else if (off) {
@@ -2940,7 +3032,7 @@ function statusLine(r, running) {
 		}
 		state.noteFor = null;
 	}
-	const text = freshSaved() || 'Starts at your click. Trim it later to take in more.';
+	const text = freshSaved() || (state.obsClosed ? 'OBS is closed. Clipping comes back when OBS opens.' : 'Starts at your click. Trim it later to take in more.');
 	/* "See all" lives once, on the Latest clips heading just below */
 	return h('div.status-line', h('span.grow', { role: 'status' }, text));
 }
@@ -2979,12 +3071,13 @@ function meterBlock(dim) {
 
 /** Listen, under the recording card: the switch and the level, in sight while you clip. */
 function listenRow() {
-	const sw = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(state.listening), 'aria-label': 'Listen in this browser',
+	const sw = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(state.listening), 'aria-label': 'Listen in this browser', disabled: state.obsClosed && state.link === 'connected',
 		onclick: () => (state.listening ? audio.stop() : audio.start()) });
 	return h('section.section.listen-row', { 'aria-label': 'Listening' },
 		h('div.row', h('span.tint-tile', icon('head', 18)),
 			h('div.grow', h('h2.card-title', 'Listen in this browser'),
 				bind(h('div.small'), () => (state.link !== 'connected' ? 'Paused until the connection is back'
+					: state.obsClosed ? 'Comes back when OBS opens'
 					: state.listening ? meters.label() : 'Off · switch on to hear the mix and see its level'))),
 			sw),
 		state.listening ? meterBlock(false) : null,
@@ -3187,10 +3280,19 @@ function messageInfoSheet(m) {
 	return dlg;
 }
 
+/** OBS is closed and the PC app answers: say what still works, as the phone does. */
+function obsClosedNote() {
+	if (!state.obsClosed || state.link !== 'connected') return null;
+	return h('section.ready-line.busy.obs-closed-note', { role: 'status', 'aria-live': 'polite' },
+		h('div', h('b', 'OBS is closed on ' + (state.pc || 'the PC')),
+			h('small', 'The OBS Director app there is answering: you can send the clip list, ask for videos and download them. Listening and recording come back when OBS opens.')));
+}
+
 function monitorPage() {
 	const col = { style: { display: 'flex', flexDirection: 'column', gap: '16px' } };
 	return [h('h1.sr', 'Monitor'),
 		installCard(),
+		obsClosedNote(),
 		/* Clipping is the job during a service: right under the recording, so turning Listen on
 		 * (meter, volume, network) can never push it off a phone screen. On a wide screen the two
 		 * sit side by side under the recording, which runs the full width: Clip on the left; what you hear,
@@ -3267,6 +3369,13 @@ function installCard() {
 }
 
 /** The log, for sending for diagnosis: the share sheet where there is one, otherwise a download. */
+/** the log as a file in Downloads, to keep or send later */
+function saveLog() {
+	applog.flush();
+	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
+	download(name, new Blob([applog.text()], { type: 'text/plain' }));
+	toast('Saved to Downloads as ' + name + '.');
+}
 async function shareLog() {
 	applog.flush();
 	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
@@ -4278,7 +4387,8 @@ const Trim = {
 /** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
 function openEditor(r, c) {
 	if (player.key && player.key !== 'trim') player.stop();
-	if (state.listening) audio.stop();
+	/* the editor plays the clip, so listening stops; back on Monitor it comes on again */
+	if (state.listening) { audio.stop(); view.resumeListen = true; }
 	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
 	const [a, b] = Trim.centred(c.startMs, c.endMs), from = Math.round(c.startMs - (b - a) / 2);
 	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), cutFrom: null, active: 'start', from, to: from + b - a, head: c.startMs, ask: false };
@@ -5506,6 +5616,10 @@ function studioDialog(r, c, sound) {
 		h('div.st-viewer-stage', v),
 		h('div.st-saved', icon('check', 18), 'Downloaded as ' + m.name + ' · ' + m.about),
 		h('div.row.st-viewer-actions', h('button.btn.primary.big.grow', { type: 'button', onclick: share }, icon('share', 18), 'Share'),
+			/* as the phone's mini player: keep watching in a small window over other tabs and apps */
+			document.pictureInPictureEnabled ? h('button.btn.tonal.big', { type: 'button', 'aria-label': 'Play in a small window',
+				onclick: async () => { try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else { await v.play(); await v.requestPictureInPicture(); } } catch { toast('This browser can’t play it in a small window.'); } } },
+				icon('video', 18), 'Mini player') : null,
 			h('button.btn.tonal.big.grow', { type: 'button', onclick: () => { v.pause(); S.made = null; paint(); } }, icon('edit', 18), 'Keep editing'))];
 	}
 
@@ -5637,7 +5751,7 @@ function studioDialog(r, c, sound) {
 /*
  * A session's own page, as in the app (mock-ups A2–A6, U1–U3): opened by tapping a session row.
  * The Session card (length, clips, how many are extracted, where the clips fall, and the clip
- * list button), then the numbered clips, each with Edit, Make video, Extract video and Download.
+ * list button), then the numbered clips, each with Edit audio, Clip to video, Extract video and Download.
  * Only the controller asks the PC for video; listeners send their clip list to the booth.
  */
 const sentList = (file) => (settings.sentLists || {})[file] || null;
@@ -5658,19 +5772,21 @@ async function submitList(file) {
 	else toast("Couldn't send the clip list. Try again.");
 }
 /** Brings a clip's finished video from the PC as a download: 720p (made on the PC first) or full size. */
-async function downloadVideo(job, small, name) {
-	toast(small ? 'Asking the PC for the 720p copy…' : 'Asking the PC for the video…');
+async function downloadVideo(job, quality, name) {
+	const small = quality === '720' || quality === '1080';
+	toast(small ? 'Asking the PC for the ' + quality + 'p copy…' : 'Asking the PC for the video…');
 	for (let tries = 0; tries < 2400; tries++) {
-		const res = await command('video.fetch', { job: job.id, quality: small ? '720' : 'full' });
+		const res = await command('video.fetch', { job: job.id, quality: small ? quality : 'full' });
 		if (!res.ok) {
 			return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
 				: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't get the video. Try again.");
 		}
 		const d = res.data || {};
 		if (d.state === 'making') { await new Promise((ok) => setTimeout(ok, 1500)); continue; }
-		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: d.name || name + '.mp4' });
+		const called = ((name || (d.name || 'Clip').replace(/\.mp4$/i, '')) + ' · ' + qualityName(job, quality) + '.mp4').replace(/[\\/:*?"<>|]/g, '_');
+		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: called });
 		document.body.append(a); a.click(); a.remove();
-		return toast('Downloading ' + (d.name || 'the video') + '.');
+		return toast('Downloading ' + called + '.');
 	}
 	toast('The phone copy is taking too long. Try again later.');
 }
@@ -6255,26 +6371,24 @@ function sessionPage() {
 		const j = videos[x.c.id];
 		const changed = j && j.state === 'done' && x.on && j.sig && j.sig !== x.on.sig;
 		const official = x.on && x.on.state === 'official';
-		const extract = () => askWhen('Extract the video of ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc));
+		const extract = () => askWhen('Extract video using clip · ' + shortName(x.c), (now) => requestVideo(file, x.c.id, now, official ? null : x.fc), { file, clipId: x.c.id, name: shortName(x.c), lenMs: keptMs(x.fc) });
 		const ex = !controller ? tile('Extract video', 'lock', 'locked', null)
-			: !j || ['failed', 'missing', 'cancelled'].includes(j.state) ? tile(j && j.state === 'failed' ? 'Try again' : 'Extract video', 'pc', '', extract)
+			: j && (j.state === 'failed' || j.state === 'missing') ? tile('Try again', 'alert', 'bad', extract)
+			: !j || j.state === 'cancelled' ? tile('Extract video', 'pc', '', extract)
 				: changed ? tile('Extract again', 'pc', 'warn', extract)
 					: j.state === 'done' ? tile('Extracted', 'check', 'good', extract)
-						: j.state === 'cutting' || j.state === 'checking' ? tile(Math.floor((j.progress || 0) * 100) + '% done', 'pc', '', null, h('i.sp-bar', { style: { width: Math.floor((j.progress || 0) * 100) + '%' } }))
+						: j.state === 'cutting' || j.state === 'checking' ? tile('Extracting ' + Math.floor((j.progress || 0) * 100) + '%', 'pc', 'busy', null, h('i.sp-bar', { style: { width: Math.floor((j.progress || 0) * 100) + '%' } }))
 							: j.when === 'after' ? tile('After service', 'clock', 'warn', extract) : tile('Waiting', 'clock', '', null);
 		const dl = !controller ? tile('Download', 'lock', 'locked', null)
-			: j && j.state === 'done' ? tile('Download', 'down', 'blue', () => {
-				view.ask = { title: 'Download ' + shortName(x.c), plain: true, label: '720p · about ' + mb(keptMs(x.fc) / 1000 * 190000), run: () => downloadVideo(j, true, shortName(x.c)),
-					alt: { label: 'Full size · about ' + mb(keptMs(x.fc) / 1000 * 1000000), run: () => downloadVideo(j, false, shortName(x.c)) },
-					body: 'The 720p copy is made by the PC first, then comes over the Wi-Fi. Full size is the video as the PC extracted it.' };
-				render();
-			}) : tile('Download', 'down', 'locked', null);
+			: j && j.state === 'done' ? tile('Download', 'down', 'blue', () => askDownload(j, shortName(x.c), keptMs(x.fc))) : null;
 		const lit = j && j.state !== 'done' && !['failed', 'missing', 'cancelled'].includes(j.state);
 		return h('article.sp-clip' + (lit ? '.lit' : ''),
 			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
 				h('div.grow', h('b', x.c.note || shortName(x.c)), h('small', hms(x.fc.startMs) + ' – ' + hms(x.fc.endMs) + ' · ' + x.by)),
 				h('span.sp-len', clipLength(keptMs(x.c)))),
-			h('div.sp-tiles', tile('Edit', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Make video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl));
+			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Clip to video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
+			/* a word under the tiles once it's extracted, so "Video ready" is plain to see */
+			controller && j && j.state === 'done' && !changed ? h('div.sp-ready', icon('check', 16), 'Video ready on the PC · tap Download') : null);
 	};
 	/* the session's sound in the head, as the phone's ▶: play it once it is in this browser, else save it */
 	const headSound = (rec) => {
@@ -6355,11 +6469,14 @@ function recordingSheet() {
 				(c.tags && c.tags.length) ? h('div.row-tags.sheet-tags', c.tags.map((t) => h('span.row-tag', tagLabel(t)))) : null,
 				/* one Share, as in the app: the share sheet where the browser has one (Save to Files is there
 				 * on an iPhone), otherwise a download; always the clip as it is now */
-				h('div.sheet-tiles.four',
-					tile('Edit', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
-					tile('Video', 'video', 'purple', () => { close(); openStudio(r, c); }),
-					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share or save',
+				h('div.sheet-tiles.five',
+					tile(c.note ? 'Edit note' : 'Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
+					tile('Edit audio', 'cut', 'teal', () => openEditor(r, c)),
+					tile('Clip to video', 'video', 'purple', () => { close(); openStudio(r, c); }),
+					h('button.sheet-tile', { type: 'button', disabled: !!view.saving, 'aria-label': 'Save the clip to this device',
+						onclick: async () => { view.saving = true; render(); try { const w = await clipWav(r, c); if (w) { download(w.name, w.blob); toast('Saved to Downloads as ' + w.name + '.'); } } finally { view.saving = false; render(); } } },
+						view.saving ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('down', 22), view.saving ? 'Saving…' : 'Save'),
+					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share',
 						onclick: async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } } },
 						view.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22), view.sharing ? 'Preparing…' : 'Share')),
 				/* where it stands with the booth list, and the real video from the PC */
@@ -6446,25 +6563,29 @@ function settingsPage() {
 			['info', 'pc', 'OBS PC', () => state.pc + ' · ' + location.host],
 			['text', 'name', 'This browser in OBS', 'deviceName'],
 		]],
-		['Listening and clips', 'rec', [
+		['Listening', 'teal', [
 			['switch', 'head', 'Start listening when connected', 'autoListen'],
 			['choice', 'mute', 'When you play a clip, lower the mix', 'duckPct', [[80, 'By 80%'], [90, 'By 90%'], [100, 'All the way']]],
+		]],
+		['Clips', 'rec', [
+			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
+			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
+			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
 			['switch', 'bookmark', ['Mark clips in the OBS recording', 'Adds a chapter at each clip, which editors and players show'], 'chapters'],
 			['choice', 'export', 'Export as', 'exportFormat', Exporter.formats.map((f) => [f.id, f.label])],
+		]],
+		['Booth and PC', 'ok', [
 			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */
 			...(state.canSendClipList ? [['choice', 'upload', ['Clip list on the PC', 'Saved beside the recording for the editor'], 'pcClipLists', [[true, 'Automatically'], [false, 'Only when I send it']]]]
 				: [['info', 'upload', 'Clip list on the PC', () => 'Controller only'], ['note', 'device', NOT_CONTROLLER_CLIP_LIST]]),
 			/* the booth list on the PC: the controller's clips go straight on; the others suggest */
 			...(booth.available ? (state.canSendClipList
 				? [['info', 'device', ['Booth list', 'Your clips go straight on it'], () => 'Controller'],
-					['choice', 'cut', ['Videos others ask for', 'Clip Cutter on the PC makes them'], 'videoApproval', [[true, 'Wait for my approval'], [false, 'Made straight away']]]]
+					['choice', 'cut', ['Videos others ask for', 'The OBS Director app on the PC extracts them'], 'videoApproval', [[true, 'Wait for my approval'], [false, 'Extracted straight away']]]]
 				: [['choice', 'device', ['Booth list', 'When your clips are offered to the controller'], 'suggestAuto', [[false, 'Only when I tap'], [true, 'Automatically']]],
-					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Made straight away')]]) : []),
-			['choice', 'replay', ['Clip that saves the last', 'One tap, for a moment already gone by'], 'clipLastSec', [[15, '15 s'], [30, '30 s'], [60, '1 min']]],
-			['choice', 'timer', 'Ask "Still clipping?" after', 'remindMin', [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']]],
-			['switch', 'keyboard', 'Space starts and ends a clip', 'spaceForClip'],
+					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Extracted straight away')]]) : []),
 		]],
-		['Storage in this browser', 'purple', [
+		['Files and storage', 'purple', [
 			['choice', 'calendar', ['Keep clip sound for', 'The mix this browser saved for each service'], 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
 			['info', 'disk', 'Sound saved here', () => deviceSpace.line()],
 			...(deviceSpace.note() ? [['note', 'device', deviceSpace.note()]] : []),
@@ -6473,7 +6594,7 @@ function settingsPage() {
 			...(clipCount() ? [['danger', 'trash', 'Delete all clips', 'Delete', askDeleteAll]] : []),
 			['danger', 'trash', ['Forget this browser', 'Removes clips, sound and settings here; OBS asks to allow it again'], 'Remove', askForget],
 		]],
-		['Recording safety', 'orange', [
+		['Recording and stream', 'orange', [
 			/* stopping the service recording can't be undone: never shorter than a second */
 			['choice', 'timer', 'Hold to stop recording', 'holdMs', [[1000, '1 s'], [2000, '2 s']]],
 			['choice', 'mute', 'Warn if the mix is silent for', 'silenceSeconds', [[0, 'Off'], [10, '10 s'], [20, '20 s'], [30, '30 s']]],
@@ -6489,8 +6610,9 @@ function settingsPage() {
 			...(navigator.vibrate ? [['choice', 'vibrate', 'Vibration (phones only)', 'haptics', [[0, 'Off'], [1, 'Light'], [2, 'Medium'], [3, 'Strong']]]] : []),
 			...(navigator.wakeLock ? [['switch', 'device', 'Keep the screen on while connected', 'keepScreenOn']] : []),
 		]],
-		['Troubleshooting', 'orange', [
+		['Help and troubleshooting', 'orange', [
 			['info', 'log', 'Page log', () => applog.items.length + (applog.items.length === 1 ? ' line · ' : ' lines · ') + applog.kb() + ' KB'],
+			['action', 'install', ['Save the log', 'To this device’s Downloads'], 'Save', () => saveLog()],
 			['action', 'share', 'Share the log', 'Send it', () => shareLog()],
 			['action', 'trash', 'Clear the log', 'Clear', () => { applog.clear(); toast('Log cleared'); render(); }],
 		]],
@@ -6558,10 +6680,26 @@ function askDialog() {
 	const a = view.ask;
 	const dlg = h('dialog.ask', { 'aria-labelledby': 'ask-title', 'aria-describedby': 'ask-body' });
 	const close = () => { view.ask = null; dlg.close(); render(); };
+	/* a question with choices: toggle rows (When, Send, Quality), then one button that takes them all */
+	const picked = {};
+	for (const t of a.toggles || []) picked[t.id] = t.initial;
+	const rows = h('div.toggle-rows');
+	const paint = () => rows.replaceChildren(...(a.toggles || []).filter((t) => !t.shownWhen || t.shownWhen(picked)).map((t) => {
+		const hint = t.hint ? t.hint(picked[t.id]) : null;
+		return h('div.toggle-row', h('div.toggle-label', t.label),
+			h('div.toggle-track', { role: 'radiogroup', 'aria-label': t.label },
+				t.options.map(([id, label]) => h('button.toggle-opt' + (picked[t.id] === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(picked[t.id] === id),
+					onclick: () => { picked[t.id] = id; paint(); } }, label))),
+			hint ? h('div.small', hint) : null);
+	}));
+	paint();
 	dlg.append(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
 		h('h2.card-title#ask-title', a.title),
 		h('p.small#ask-body', a.body),
-		h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
+		a.toggles ? rows : null,
+		a.toggles ? h('button.btn.primary.big.toggle-go', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(picked); render(); } }, a.icon ? icon(a.icon, 20) : null, a.label) : null,
+		a.toggles ? h('button.btn.text.toggle-cancel', { type: 'button', onclick: close }, 'Cancel') : null,
+		a.toggles ? null : h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
 			/* a question with two answers (now, or after the service) isn't a warning: no red */
 			a.alt ? h('button.btn.tonal', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.alt.run(); render(); } }, a.alt.label) : null,
 			h(a.plain ? 'button.btn.primary' : 'button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));

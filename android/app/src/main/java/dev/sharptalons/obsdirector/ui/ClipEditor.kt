@@ -295,13 +295,13 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
 
     // Only one thing plays at a time. Opening the editor takes over this clip if it was playing, from
     // the same moment (the playhead goes there, and it plays on if it was playing); anything else
-    // that was playing stops. The live mix goes off until it's switched on again on Monitor. The
-    // clip that's recording and the saved sound carry on underneath.
+    // that was playing stops. The live mix goes off while the editor is open and comes back on by
+    // itself when Monitor shows again. The clip that's recording and the saved sound carry on underneath.
     LaunchedEffect(Unit) {
         val p = ClipPlayer.playback.value
         val mine = p.playing && p.key == clipKey(r, c)
         if (p.playing && p.key != "trim") ClipPlayer.stop()
-        if (Director.listening.value) Director.setListening(false)
+        if (Director.listening.value) { Director.setListening(false); Director.resumeListening = true }
         if (mine) {
             head = p.posMs.coerceIn(c.startMs, c.endMs)
             if (!p.paused) playFromHead()

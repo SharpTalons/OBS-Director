@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.FastRewind
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -155,7 +156,8 @@ fun SettingsScreen(onConnect: () -> Unit) {
         onPauseOrDispose { }
     }
 
-    // In the order you meet them: connect, listen, clip and play back, keep, run the show, be told, the phone itself.
+    // In the order you meet them: connect and listen, make clips, the booth and the PC, run the show,
+    // be told, keep files, the phone itself, then help when something goes wrong.
     val groups = listOf(
         // the OBS PC itself is the card at the top
         Group("Connection", listOf(
@@ -165,9 +167,13 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
             Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
             Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
+            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
+            // three clear steps, not a slider whose 80% looks empty
+            Row.Choice(Icons.Outlined.VolumeDown, "When you play a clip, lower the mix", duckLabel(s.duckPct), listOf("By 80%", "By 90%", "All the way")) { x, v ->
+                x.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 })
+            },
         )),
-        Group("Clips and playback", listOf(
-            Row.Action(Icons.Outlined.Info, "The three steps: connect, listen, clip", "Show") { Prefs.update { it.copy(walkthroughSeen = false) } },
+        Group("Clips", listOf(
             // "Clip that": how far back the one-tap clip reaches
             Row.Choice(Icons.Outlined.Replay, "Clip that saves the last", if (s.clipLastSec >= 60) "1 min" else "${s.clipLastSec} s", listOf("15 s", "30 s", "1 min")) { x, v ->
                 x.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 })
@@ -176,19 +182,13 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Row.Choice(Icons.Outlined.Timer, "Ask \"Still clipping?\" after", if (s.remindMin == 0) "Never" else "${s.remindMin} min", listOf("Never", "5 min", "10 min", "20 min")) { x, v ->
                 x.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt())
             },
-            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
-            // three clear steps, not a slider whose 80% looks empty
-            Row.Choice(Icons.Outlined.VolumeDown, "When you play a clip, lower the mix", duckLabel(s.duckPct), listOf("By 80%", "By 90%", "All the way")) { x, v ->
-                x.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 })
-            },
-            // once a recording is synced, which clips take its clean sound (D3)
-            Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
-                listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
             // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
             Row.Switch(Icons.Outlined.Bookmark, "Chapter markers in the OBS recording", s.chapters) { x, v -> x.copy(chapters = v) },
             Row.Choice(Icons.Outlined.IosShare, "Export as", formatLabels[s.exportFormat] ?: s.exportFormat, formatLabels.values.toList()) { x, v ->
                 x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
             },
+        )),
+        Group("Booth and PC", listOf(
             // the .edl and .csv beside the recording on the PC: only the controller's list is saved there
             if (canSendClipList) Row.Choice(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", if (s.sidecar) "Automatically" else "Only when I send it",
                 listOf("Automatically", "Only when I send it")) { x, v -> x.copy(sidecar = v == "Automatically") }
@@ -201,21 +201,9 @@ fun SettingsScreen(onConnect: () -> Unit) {
             if (canSendClipList) Row.Action(Icons.Outlined.Movie, "Videos others ask for", if (videoApproval) "Wait for my approval" else "Made straight away") {
                 dev.sharptalons.obsdirector.core.Booth.setApproval(!videoApproval)
             } else Row.Info(Icons.Outlined.Movie, "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away"),
-        )),
-        Group("Files", listOf(
-            // everything saved goes in one OBS Director folder; its page (F1) says what's inside and lets you change it
-            Row.Action(Icons.Outlined.Folder, "Files", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context) + " › OBS Director") { showFiles = true },
-        )),
-        Group("Storage on this phone", listOf(
-            Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
-                x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
-            },
-            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
-                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
-            },
-            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
-            Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
-                if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
+            // once a recording is synced, which clips take its clean sound (D3)
+            Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
+                listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
         )),
         Group("Recording and stream", listOf(
             // stopping the service recording can't be undone: never shorter than a second
@@ -238,21 +226,18 @@ fun SettingsScreen(onConnect: () -> Unit) {
                 x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
             },
         )),
-        Group("Troubleshooting", listOf(
-            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            // the share sheet also offers Save to phone (Download › OBS Director); writing the file takes a moment
-            Row.Action(Icons.Outlined.IosShare, "Share or save the log",
-                if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") {
-                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
+        Group("Files and storage", listOf(
+            // everything saved goes in one OBS Director folder; its page (F1) says what's inside and lets you change it
+            Row.Action(Icons.Outlined.Folder, "Files", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context) + " › OBS Director") { showFiles = true },
+            Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
+                x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
-            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
-            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
-                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
+                backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
             },
-            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
-                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
-            },
+            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
+            Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
+                if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
         )),
         Group("This phone", listOf(
             Row.Switch(Icons.Outlined.LightMode, "Keep the screen on", s.keepScreenOn) { x, v -> x.copy(keepScreenOn = v) },
@@ -267,6 +252,27 @@ fun SettingsScreen(onConnect: () -> Unit) {
             },
             Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
                 x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
+            },
+            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
+            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
+                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
+                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            },
+        )),
+        Group("Help and troubleshooting", listOf(
+            Row.Action(Icons.Outlined.Info, "The three steps: connect, listen, clip", "Show") { Prefs.update { it.copy(walkthroughSeen = false) } },
+            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
+            // saved straight to its own Logs folder, or sent with the share sheet; writing the file takes a moment
+            Row.Action(Icons.Outlined.SaveAlt, "Save the log",
+                if ("logsave" in busy) "Saving…" else "OBS Director › Logs") {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
+            },
+            Row.Action(Icons.Outlined.IosShare, "Share the log",
+                if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
+            },
+            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
+                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
             },
         )),
     )

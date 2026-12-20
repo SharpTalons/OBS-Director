@@ -5,6 +5,25 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-20
+
+### Added
+- **Booth PIN.** Set a 4-digit PIN in Tools › OBS Director or on the PC app's Users page. A new phone or browser must enter it before OBS asks anyone to press Allow, and Allow is still needed after it. Five wrong tries lock that address out for 5 minutes. Phones and browsers already allowed are never asked.
+- **Automatic backups.** Once a day the PC app backs up its settings, the allowed phones and browsers, the PIN, users, clip lists and the videos waiting to be made (not the videos or recordings themselves) to Documents › OBS Director backups, or a folder you choose, and keeps the last 14. Settings › Backups has Back up now and Restore from a backup…. After a reinstall the PC app offers to put the newest backup back, and the plugin gets its allowed devices back too.
+- **The PC app works while OBS is closed.** Phones and browsers OBS already allowed can still send clip lists, ask for videos and download them. The browser version keeps working on the same address. Start clip and Clip that are greyed out until OBS opens, and the status card says OBS is closed.
+- **When the PC app starts** is now a choice in its Settings: when Windows starts, when OBS starts (both quietly in the taskbar), or only when opened.
+- **The plugin can open the PC app**, and the PC app can open OBS and update OBS Director.
+- **Mini video player** on the phone: full screen, a small pill above the tabs, or picture-in-picture when you leave the app. The browser has a Mini player button.
+
+### Changed
+- **One name for each video action everywhere:** Extract video using clip (Extract video on small buttons), Clip to video, and Edit audio. A clip's actions follow the same order on the phone and in the browser.
+- **Extract and Download:** after Extract it now you choose whether to send the video to this device when it's ready or later. Download appears once the video is extracted, in 720p, 1080p or Original, and file names end with the quality.
+- **Only one copy of each video is kept.** The extracted video stays until someone deletes it. Smaller copies made for sending go once sent, or after a day. A phone that already has a clip in the same or a better quality doesn't download it again.
+- **Listening** turns off while you edit a clip and comes back when you return to Monitor.
+- **Clip Studio** layers are ordered Words, Photos, Video, Sound, and the real sound waveform is used everywhere.
+- **Sessions and logs:** empty sessions are kept until their auto-delete day; logs go to OBS Director › Logs with Save the log.
+- **Settings** are regrouped on the phone and in the browser.
+
 ## [0.27.1] - 2026-12-20
 
 ### Fixed

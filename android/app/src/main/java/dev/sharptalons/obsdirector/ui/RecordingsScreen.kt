@@ -484,7 +484,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, @Suppre
         val r = all.firstOrNull { rec -> rec.clips.any { it.id == key.substringAfter('|') } }
         val c = r?.clips?.firstOrNull { it.id == key.substringAfter('|') }
         if (v == null || r == null || c == null) LaunchedEffect(key) { watchVideo = null }
-        else VideoPlayer(v, top = key.substringBefore('|').substringBeforeLast('.'), title = clipTitle(r, c), audioFirst = false,
+        else VideoPlayer(v, top = key.substringBefore('|').substringBeforeLast('.'), title = clipTitle(r, c), audioFirst = false, r = r, c = c,
             onEditVideo = { watchVideo = null; ClipStudioing.open(r, c) }, onEditAudio = { watchVideo = null; ClipEditing.open(r, c) },
             onShare = { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(v.path), "video/mp4", clipTitle(r, c)) },
             onClose = { watchVideo = null })
@@ -875,7 +875,7 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Box(Modifier.size(88.dp).clip(CookieShape(10, 0.05f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
                 CookieWave(Director.liveEnvelope(r.file)?.let { RepairManager.envelopeFor(c, it) } ?: RepairManager.envelopeFor(c, r.envelope),
-                    c.startMs, c.endMs, c.endMs, Modifier.size(width = 56.dp, height = 36.dp))
+                    c.startMs, c.endMs, c.endMs, Modifier.size(width = 56.dp, height = 36.dp), r = r, c = c)
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(c.shortName(), style = Type.display.copy(fontSize = 24.sp, lineHeight = 30.sp), maxLines = 3, overflow = TextOverflow.Ellipsis,

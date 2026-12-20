@@ -22,7 +22,31 @@ object PeaksCache {
      */
     fun peaks(context: Context, file: File, lengthMs: Long, id: String = keyOf(file)): FloatArray {
         if (!file.exists() || lengthMs <= 0) return FloatArray(0)
-        val key = id + "|" + lengthMs
+        return cached(context, id + "|" + lengthMs) { work(file, lengthMs) }
+    }
+
+    /**
+     * The waveform of a clip from [fromMs] to [toMs] of its recording, from the sound the phone
+     * keeps for it (its own copy, the OBS copy once synced, or the session's sound). A clip still
+     * being recorded is worked out afresh each time; any other is kept.
+     */
+    fun forClip(context: Context, r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long): FloatArray {
+        if (toMs <= fromMs) return FloatArray(0)
+        fun compute(): FloatArray {
+            val out = FloatArray(((toMs - fromMs) / Waveform.BIN_MS).toInt())
+            var a = fromMs
+            while (a < toMs) {
+                val got = Waveform.chunk(dev.sharptalons.obsdirector.core.Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a)
+                if (got != null) for (i in got.indices) { val k = ((a - fromMs) / Waveform.BIN_MS).toInt() + i; if (k in out.indices) out[k] = got[i] }
+                a += Waveform.CHUNK_MS
+            }
+            return out
+        }
+        if (r.live) return compute()
+        return cached(context, "clip:${r.file}|${c.id}|$fromMs-$toMs|${c.repairedFile}|${c.ownFile}") { compute() }
+    }
+
+    private fun cached(context: Context, key: String, work: () -> FloatArray): FloatArray {
         synchronized(memory) { memory[key]?.let { return it } }
         val dir = File(context.cacheDir, "peaks").apply { mkdirs() }
         val kept = File(dir, Integer.toHexString(key.hashCode()) + ".bin")
@@ -31,10 +55,10 @@ object PeaksCache {
                 if (inp.readUTF() != key) null else FloatArray(inp.readInt()) { inp.readFloat() }
             }
         }.getOrNull()
-        val out = read ?: work(file, lengthMs).also { p ->
+        val out = read ?: work().also { p ->
             runCatching {
                 DataOutputStream(kept.outputStream().buffered()).use { o -> o.writeUTF(key); o.writeInt(p.size); p.forEach { o.writeFloat(it) } }
-            }.onFailure { AppLog.w("peaks", "Couldn't keep the waveform of ${file.name}: ${it.message}") }
+            }.onFailure { AppLog.w("peaks", "Couldn't keep a waveform: ${it.message}") }
         }
         synchronized(memory) { if (memory.size > 24) memory.clear(); memory[key] = out }
         return out

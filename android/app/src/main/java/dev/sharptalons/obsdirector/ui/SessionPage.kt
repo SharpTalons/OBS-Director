@@ -73,6 +73,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Videocam
@@ -287,7 +288,7 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
         val v = phone[key]
         val p = clips.firstOrNull { it.c.id == key.substringAfter('|') }
         if (v == null || p == null) LaunchedEffect(key) { watch = null }
-        else VideoPlayer(v, top = "Clip ${p.n} · ${o.baseName}", title = clipTitle(p.r, p.c), audioFirst = audio,
+        else VideoPlayer(v, top = "Clip ${p.n} · ${o.baseName}", title = clipTitle(p.r, p.c), audioFirst = audio, r = p.r, c = p.c,
             onEditVideo = { watch = null; ClipStudioing.open(p.r, p.c) },
             onEditAudio = { watch = null; ClipEditing.open(p.r, p.c) },
             onShare = { ShareOut.open(context, File(v.path), "video/mp4", clipTitle(p.r, p.c)) },
@@ -842,37 +843,46 @@ private fun PickBody(title: String, body: String, options: List<Triple<String, S
 }
 
 /**
- * The video player (B3, B4): the picture, a seek bar, back and forward 5 s, and one switch:
- * Video or Audio only. Audio only drops the picture and the sound carries on from the same
- * moment. The button under it is Edit video (Clip Studio) or Edit audio (the clip's sound editor).
+ * Opens a clip's video (B3, B4) in the app's one video player ([VideoNow]), or with [audioFirst]
+ * goes straight to its sound in the sound player. The caller's state is cleared at once: the
+ * player belongs to the app's frame, so it stays while you move about.
  */
 @Composable
-internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: Boolean, onEditVideo: () -> Unit, onEditAudio: () -> Unit,
+internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: Boolean, r: Recording?, c: Clip?, onEditVideo: () -> Unit, onEditAudio: () -> Unit,
                         onShare: () -> Unit, onClose: () -> Unit) {
-    var audioOnly by remember { mutableStateOf(audioFirst) }
-    var ready by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(false) }
-    var pos by remember { mutableIntStateOf(0) }
-    var dur by remember { mutableIntStateOf(maxOf(1, v.lengthMs.toInt())) }
-    var dragging by remember { mutableStateOf<Float?>(null) }
-    val mp = remember(v.path) { MediaPlayer() }
-    DisposableEffect(v.path) {
-        // the app's own player steps aside, so only this one sounds
-        if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
-        runCatching {
-            mp.setDataSource(v.path)
-            mp.setOnPreparedListener { dur = maxOf(1, it.duration); ready = true; it.start(); playing = true }
-            mp.setOnCompletionListener { playing = false }
-            mp.prepareAsync()
-        }.onFailure { Director.toast("Couldn't play the video.") }
-        onDispose { runCatching { mp.release() } }
+    LaunchedEffect(v.path, audioFirst) {
+        if (audioFirst && r != null && c != null) {
+            VideoNow.close()
+            val key = clipKey(r, c)
+            PlayerUi.openWhenPlaying(key)
+            playClip(r, c, key)
+        } else VideoNow.open(VideoNow.Item(v, top, title, r, c, { VideoNow.close(); onEditVideo() }, { VideoNow.close(); onEditAudio() }, onShare))
+        onClose()
     }
-    LaunchedEffect(playing, ready) { while (playing && ready) { if (dragging == null) pos = runCatching { mp.currentPosition }.getOrDefault(pos); delay(200) } }
-    fun seek(to: Int) { if (ready) { val t = to.coerceIn(0, dur); runCatching { mp.seekTo(t) }; pos = t } }
-    fun toggle() { if (!ready) return; if (playing) { mp.pause(); playing = false } else { if (pos >= dur - 50) seek(0); mp.start(); playing = true } }
+}
 
+/**
+ * The full video player: the picture, a seek bar, back and forward 5 s, Mini (the small player
+ * above the tabs) and one switch: Video or Audio only. Audio only stops the picture and the sound
+ * carries on from the same moment in the sound player. The button under it is Edit video.
+ */
+@Composable
+internal fun FullVideo(i: VideoNow.Item) {
+    val v = i.v; val top = i.top; val title = i.title
+    val ready by VideoNow.ready.collectAsState()
+    val playing by VideoNow.playing.collectAsState()
+    val pos by VideoNow.pos.collectAsState()
+    val dur by VideoNow.dur.collectAsState()
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val audioOnly = false
+    fun seek(to: Int) = VideoNow.seek(to)
+    fun toggle() = VideoNow.toggle()
+    val onClose = { VideoNow.close() }
+    val onShare = i.onShare
+    val onEditVideo = i.onEditVideo
+    val onEditAudio = i.onEditAudio
     val shown = dragging?.let { (it * dur).toLong() } ?: pos.toLong()
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = { VideoNow.full.value = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
             // .pbar: close, small line + title, share
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -882,21 +892,13 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                     Text(top, style = Type.meta.copy(fontSize = 12.sp, color = PlayerGrey), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(title, style = Type.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                RoundIcon(Icons.Outlined.PictureInPictureAlt, "Play in the mini player") { VideoNow.full.value = false }
                 RoundIcon(Icons.Outlined.Share, "Share the video", onShare)
             }
             Box(Modifier.weight(1f).fillMaxWidth().clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { toggle() },
                 contentAlignment = Alignment.Center) {
                 if (!audioOnly) Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFF0B0C0F))) {
-                    AndroidView(factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            keepScreenOn = true
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(h: SurfaceHolder) { runCatching { mp.setDisplay(h) } }
-                                override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
-                                override fun surfaceDestroyed(h: SurfaceHolder) { runCatching { mp.setDisplay(null) } }
-                            })
-                        }
-                    }, modifier = Modifier.fillMaxSize())
+                    VideoSurface(Modifier.fillMaxSize())
                 }
                 else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(22.dp)) {
                     Box(Modifier.size(200.dp).clip(CircleShape).background(T.primaryContainer), contentAlignment = Alignment.Center) {
@@ -908,10 +910,6 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                         Text("The clip\u2019s sound · " + clipLength(dur.toLong()), style = Type.meta.copy(fontSize = 13.sp, color = T.text2))
                     }
                 }
-            }
-            if (audioOnly) {
-                PlayerWave(pos.toFloat() / dur)
-                Spacer(Modifier.height(14.dp))
             }
             // .seek: a 4 dp line, a 16 dp knob, times under it
             Column(Modifier.padding(horizontal = 20.dp)) {
@@ -936,7 +934,7 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
                 listOf(false to "Video", true to "Audio only").forEach { (audio, label) ->
                     val on = audioOnly == audio
                     Row(Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(20.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
-                        .clickable(role = Role.RadioButton) { audioOnly = audio }.semantics { selected = on },
+                        .clickable(role = Role.RadioButton) { if (audio) VideoNow.audioOnly() }.semantics { selected = on },
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                         Icon(if (audio) Icons.Outlined.Headphones else Icons.Filled.Movie, null, tint = if (on) T.onSecondaryContainer else T.text2, modifier = Modifier.size(18.dp))
                         Text(label, style = Type.bodyLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (on) T.onSecondaryContainer else T.text2),
@@ -954,23 +952,6 @@ internal fun VideoPlayer(v: PhoneVideo, top: String, title: String, audioFirst: 
 }
 
 private val PlayerGrey = Color(0xFFB9BCC5)
-
-/** The mock-up's .wv: 3 dp blue bars 7 dp apart, brightest around the playhead and fading to the sides. */
-@Composable
-private fun PlayerWave(at: Float) {
-    val blue = T.primary
-    Canvas(Modifier.padding(horizontal = 20.dp).fillMaxWidth().height(64.dp).clip(RoundedCornerShape(6.dp)).clearAndSetSemantics { }) {
-        val bar = 3.dp.toPx(); val step = 7.dp.toPx()
-        val cx = size.width * at.coerceIn(0.15f, 0.85f)
-        var x = 0f
-        while (x < size.width) {
-            val d = kotlin.math.abs(x - cx) / (size.width * 0.6f)
-            val a = when { d < 0.4f -> 1f; d < 0.75f -> 1f - (d - 0.4f) / 0.35f * 0.65f; else -> 0.35f }
-            drawRect(blue.copy(alpha = a), topLeft = Offset(x, 0f), size = Size(bar, size.height))
-            x += step
-        }
-    }
-}
 
 /** The mock-up's .seek line: 4 dp track (#3A3D44), blue fill, 16 dp blue knob; tap or drag to move. */
 @Composable

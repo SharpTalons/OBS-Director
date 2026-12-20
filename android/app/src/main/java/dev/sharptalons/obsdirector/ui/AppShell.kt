@@ -231,7 +231,7 @@ fun AppShell() {
 
         // the player of a clip or an AAC file stays above the tabs on every screen while it plays
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-            Box(Modifier.widthIn(max = 640.dp)) { MiniPlayer() }
+            Box(Modifier.widthIn(max = 640.dp)) { Column { MiniPlayer(); VideoHost() } }
         }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
         ClipEditorHost()

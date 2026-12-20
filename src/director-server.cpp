@@ -173,8 +173,19 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 
 	webServer = new QTcpServer(this);
 	connect(webServer, &QTcpServer::newConnection, this, &DirectorServer::onWebConnection);
-	if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort))
-		obs_log(LOG_WARNING, "could not listen on TCP %d for the browser version", kWebPort);
+	if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort)) {
+		/* The PC app serves the browser version here while OBS is closed, and lets go of the
+		 * port within a few seconds of OBS opening: keep trying until it is free. */
+		obs_log(LOG_INFO, "TCP %d for the browser version is busy (the PC app?); trying again", kWebPort);
+		auto *retryWeb = new QTimer(this);
+		connect(retryWeb, &QTimer::timeout, this, [this, retryWeb]() {
+			if (!webServer->listen(QHostAddress::AnyIPv4, kWebPort))
+				return;
+			obs_log(LOG_INFO, "listening on TCP %d for the browser version", kWebPort);
+			retryWeb->deleteLater();
+		});
+		retryWeb->start(1000);
+	}
 
 	connect(videoServer, &QTcpServer::newConnection, this, &DirectorServer::onVideoConnection);
 	if (!videoServer->listen(QHostAddress::AnyIPv4, kVideoPort))

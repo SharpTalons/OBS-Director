@@ -362,10 +362,11 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 		else
 			openObs->setText(tr("Opening OBS…"));
 	});
-	/* OBS is closed: this app answers the phones OBS already allowed (clip lists and videos) */
-	phonePill = Kit::pill(tr("Phones answered here"), "blue", strip);
-	phonePill->setToolTip(tr("OBS is closed. Phones OBS already allowed can still send clip lists, ask for "
-				 "videos and download them from this app."));
+	/* OBS is closed: this app answers the phones and browsers OBS already allowed (clip lists and videos) */
+	phonePill = Kit::pill(tr("Phones and browsers answered here"), "blue", strip);
+	phonePill->setToolTip(tr("OBS is closed. Phones and browsers OBS already allowed can still send clip lists, "
+				 "ask for videos and download them from this app. The browser version opens at the "
+				 "same address as when OBS is open."));
 	phonePill->setVisible(false);
 	link = new BoothLink(engine, this);
 	connect(link, &BoothLink::changed, this, &MainWindow::refreshTop);
@@ -576,7 +577,8 @@ void MainWindow::refreshTop()
 	}
 	if (phonePill) {
 		const int n = link ? link->phones() : 0;
-		phonePill->setText(n ? tr("%n phone(s) answered here", nullptr, n) : tr("Phones answered here"));
+		phonePill->setText(n ? tr("%n device(s) answered here", nullptr, n)
+				     : tr("Phones and browsers answered here"));
 		phonePill->setVisible(link && link->active());
 	}
 	if (obsSettingSub)

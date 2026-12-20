@@ -553,6 +553,8 @@ const state = {
 	listening: false,
 	video: false,
 	lostAt: 0,
+	/** OBS is closed and the PC app answers (0.28): clip lists and videos only */
+	obsClosed: false,
 };
 
 let ws = null;
@@ -640,6 +642,7 @@ function errorWords(code) {
 	case 'still_recording': return 'That recording is still running. Stop it first.';
 	case 'busy': return 'OBS is busy with another one. Try again when it has finished.';
 	case 'aac_unavailable': return "Save as AAC can't run with this version of OBS.";
+	case 'obs_closed': return 'OBS is closed on ' + (state.pc || 'the PC') + '. That works again once OBS is open.';
 	case 'not_controller': return 'Another device controls the recording. At the desk, choose this browser under Tools, OBS Director to use it here.';
 	default: return "OBS couldn't do that just now. Try again in a moment.";
 	}
@@ -662,7 +665,7 @@ function onMessage(m) {
 		state.errorCode = m.code;
 		render();
 		/* Deny and no answer let the browser ask again after a short wait */
-		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy')
+		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy' || m.code === 'obs_closed')
 			setTimeout(() => { if (state.link === 'refused') { state.link = 'connecting'; connect(); render(); } }, m.code === 'denied' ? 61000 : 31000);
 		break;
 	case 'welcome': {
@@ -679,18 +682,26 @@ function onMessage(m) {
 		/* 0.23: listeners may send their clip list to the booth only if allowed, and once there is a controller */
 		state.canSendLists = m.canSendLists === true;
 		state.hasController = m.hasController !== false;
-		applog.add('I', 'Connected to ' + state.pc + (state.canControl ? '' : ' (another device controls the recording)'));
+		/* 0.28: OBS is closed and the PC app answers: clip lists and videos, no sound, picture or desk */
+		state.obsClosed = m.obsClosed === true;
+		applog.add('I', 'Connected to ' + state.pc + (state.obsClosed ? ' (OBS is closed; the PC app is answering)' : state.canControl ? '' : ' (another device controls the recording)'));
 		boothWelcome(m);
 		wake.hold();
-		setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
+		if (!state.obsClosed) setTimeout(syncPending, 4000); // recordings marked to sync that stopped while this browser was away
 		state.error = '';
 		clearInterval(pingTimer);
 		pingTimer = setInterval(() => send({ type: 'ping', t: performance.now() }), 2000);
-		if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. Listening again.' });
-		if (state.stream) audio.begin();
-		else if (settings.autoListen && audio.unlocked) audio.start();
-		if (state.video) video.start();
-		loadDesk();
+		if (state.obsClosed) {
+			if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. OBS is closed on ' + state.pc + ': the OBS Director app there is answering. Listening comes back when OBS opens.' });
+			audio.pause();
+			video.reset();
+		} else {
+			if (wasLost) chatNote({ kind: 'note', text: 'Reconnected after ' + len(Date.now() - state.lostAt) + '. Listening again.' });
+			if (state.stream) audio.begin();
+			else if (settings.autoListen && audio.unlocked) audio.start();
+			if (state.video) video.start();
+			loadDesk();
+		}
 		sentClipLists.clear();
 		scheduleClipLists();
 		if (view.name === 'connect') view.name = 'monitor';
@@ -2571,7 +2582,7 @@ const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` }
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.streamTab, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.bulkTag, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -3045,12 +3056,13 @@ function meterBlock(dim) {
 
 /** Listen, under the recording card: the switch and the level, in sight while you clip. */
 function listenRow() {
-	const sw = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(state.listening), 'aria-label': 'Listen in this browser',
+	const sw = h('button.switch', { type: 'button', role: 'switch', 'aria-checked': String(state.listening), 'aria-label': 'Listen in this browser', disabled: state.obsClosed && state.link === 'connected',
 		onclick: () => (state.listening ? audio.stop() : audio.start()) });
 	return h('section.section.listen-row', { 'aria-label': 'Listening' },
 		h('div.row', h('span.tint-tile', icon('head', 18)),
 			h('div.grow', h('h2.card-title', 'Listen in this browser'),
 				bind(h('div.small'), () => (state.link !== 'connected' ? 'Paused until the connection is back'
+					: state.obsClosed ? 'Comes back when OBS opens'
 					: state.listening ? meters.label() : 'Off · switch on to hear the mix and see its level'))),
 			sw),
 		state.listening ? meterBlock(false) : null,
@@ -3253,10 +3265,19 @@ function messageInfoSheet(m) {
 	return dlg;
 }
 
+/** OBS is closed and the PC app answers: say what still works, as the phone does. */
+function obsClosedNote() {
+	if (!state.obsClosed || state.link !== 'connected') return null;
+	return h('section.ready-line.busy.obs-closed-note', { role: 'status', 'aria-live': 'polite' },
+		h('div', h('b', 'OBS is closed on ' + (state.pc || 'the PC')),
+			h('small', 'The OBS Director app there is answering: you can send the clip list, ask for videos and download them. Listening and recording come back when OBS opens.')));
+}
+
 function monitorPage() {
 	const col = { style: { display: 'flex', flexDirection: 'column', gap: '16px' } };
 	return [h('h1.sr', 'Monitor'),
 		installCard(),
+		obsClosedNote(),
 		/* Clipping is the job during a service: right under the recording, so turning Listen on
 		 * (meter, volume, network) can never push it off a phone screen. On a wide screen the two
 		 * sit side by side under the recording, which runs the full width: Clip on the left; what you hear,

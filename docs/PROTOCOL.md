@@ -255,10 +255,17 @@ and steps aside the moment OBS opens again:
   error `obs_closed`.
 - **Videos** on TCP 4478: `video.fetch` answers `"port":4478` and `GET /video/<token>` serves the
   file, resuming with `Range`, as the plugin's web port does.
+- **The browser version** on TCP 4470, the plugin's own web port, so an open page or a bookmark
+  keeps working: the same page (`/`, `/app.js`, … from `src/web/web.qrc`), `/ws` with the same
+  messages as TCP 4476 in WebSocket text frames, and `/video/<token>`. `/aac/` and `/frame/` need
+  OBS and answer 404. The same host-name and origin checks apply as with the plugin. The page shows
+  that OBS is closed and leaves listening, the picture and the desk off. The PC app lets go of
+  4470 as soon as it sees OBS open; the plugin, finding 4470 busy when it starts, tries again every
+  second until it has it.
 
 The phone tries OBS's port and the PC app's port in turn when a connection drops or fails, so it
 follows the PC as OBS is closed and opened. Windows Firewall gets TCP 4476 and 4478 with the
-plugin's ports.
+plugin's ports (4470 is already open for the plugin).
 
 ## The browser version (TCP 4470)
 

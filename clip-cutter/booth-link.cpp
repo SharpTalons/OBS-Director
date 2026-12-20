@@ -116,6 +116,16 @@ void BoothLink::start()
 	}
 	connect(control, &QTcpServer::newConnection, this, &BoothLink::onConnection);
 	connect(web, &QTcpServer::newConnection, this, &BoothLink::onHttp);
+	/* the browser version, where browsers already look for it; if something else holds the
+	 * port, phones are still answered */
+	page = new QTcpServer(this);
+	if (page->listen(QHostAddress::AnyIPv4, kPagePort)) {
+		connect(page, &QTcpServer::newConnection, this, &BoothLink::onPage);
+	} else {
+		qWarning("BoothLink: couldn't listen on %d for the browser version", kPagePort);
+		delete page;
+		page = nullptr;
+	}
 	beacon = new QUdpSocket(this);
 	booth.load();
 	on = true;
@@ -132,8 +142,9 @@ void BoothLink::stop()
 	clients.clear();
 	delete control;
 	delete web;
+	delete page; /* at once, so the plugin can take 4470 */
 	delete beacon;
-	control = web = nullptr;
+	control = web = page = nullptr;
 	beacon = nullptr;
 	if (on) {
 		on = false;
@@ -187,8 +198,14 @@ QString BoothLink::recordingPath(const QString &file) const
 
 void BoothLink::send(QTcpSocket *sock, const QJsonObject &msg)
 {
-	if (sock && sock->state() == QAbstractSocket::ConnectedState)
-		sock->write(QJsonDocument(msg).toJson(QJsonDocument::Compact) + "\n");
+	if (!sock || sock->state() != QAbstractSocket::ConnectedState)
+		return;
+	const QByteArray json = QJsonDocument(msg).toJson(QJsonDocument::Compact);
+	const auto it = clients.constFind(sock);
+	if (it != clients.constEnd() && it->ws)
+		wsWrite(sock, 0x1, json); /* a browser: one message per text frame */
+	else
+		sock->write(json + "\n");
 }
 
 void BoothLink::result(Client &c, int id, bool ok, const QJsonObject &data, const QString &error)
@@ -236,22 +253,27 @@ bool BoothLink::maySendLists(const Client &c) const
 
 void BoothLink::onConnection()
 {
-	while (QTcpSocket *sock = control->nextPendingConnection()) {
-		Client c;
-		c.sock = sock;
-		clients.insert(sock, c);
-		connect(sock, &QTcpSocket::readyRead, this, [this, sock] { onRead(sock); });
-		connect(sock, &QTcpSocket::disconnected, this, [this, sock] {
-			clients.remove(sock);
-			sock->deleteLater();
-			emit changed();
-		});
-		/* a hello within 10 seconds, as with the plugin */
-		QTimer::singleShot(10000, sock, [this, sock] {
-			if (clients.contains(sock) && !clients[sock].authed)
-				sock->disconnectFromHost();
-		});
-	}
+	while (QTcpSocket *sock = control->nextPendingConnection())
+		addClient(sock, false);
+}
+
+void BoothLink::addClient(QTcpSocket *sock, bool ws)
+{
+	Client c;
+	c.sock = sock;
+	c.ws = ws;
+	clients.insert(sock, c);
+	connect(sock, &QTcpSocket::readyRead, this, [this, sock] { onRead(sock); });
+	connect(sock, &QTcpSocket::disconnected, this, [this, sock] {
+		clients.remove(sock);
+		sock->deleteLater();
+		emit changed();
+	});
+	/* a hello within 10 seconds, as with the plugin */
+	QTimer::singleShot(10000, sock, [this, sock] {
+		if (clients.contains(sock) && !clients[sock].authed)
+			sock->disconnectFromHost();
+	});
 }
 
 void BoothLink::onRead(QTcpSocket *sock)
@@ -259,6 +281,8 @@ void BoothLink::onRead(QTcpSocket *sock)
 	if (!clients.contains(sock))
 		return;
 	Client &c = clients[sock];
+	if (c.ws)
+		return readWebSocket(sock);
 	c.buffer += sock->readAll();
 	if (c.buffer.size() > 4 * 1024 * 1024) {
 		sock->disconnectFromHost();
@@ -292,11 +316,13 @@ void BoothLink::handle(Client &c, const QJsonObject &msg)
 		if (!known) {
 			/* only OBS can let a new phone in */
 			send(c.sock,
-			     QJsonObject{{"type", "error"},
-					 {"code", "obs_closed"},
-					 {"message",
-					  tr("OBS is closed on %1. Open OBS there to allow this phone the first time.")
-						  .arg(u.value("pc").toString(QHostInfo::localHostName()))}});
+			     QJsonObject{
+				     {"type", "error"},
+				     {"code", "obs_closed"},
+				     {"message",
+				      (c.ws ? tr("OBS is closed on %1. Open OBS there to allow this browser the first time.")
+					    : tr("OBS is closed on %1. Open OBS there to allow this phone the first time."))
+					      .arg(u.value("pc").toString(QHostInfo::localHostName()))}});
 			c.sock->disconnectFromHost();
 			return;
 		}

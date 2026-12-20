@@ -21,10 +21,14 @@ the Free Software Foundation; either version 2 of the License, or
  *    list (list.*), the clip list beside the recording (clips.write), videos (video.request,
  *    video.fetch, video.list, video.decide, video.settings) and their events. Anything that
  *    needs OBS answers error "obs_closed";
- *  - the finished videos on TCP 4478 (GET /video/<token>, resuming with Range).
+ *  - the finished videos on TCP 4478 (GET /video/<token>, resuming with Range);
+ *  - the browser version on TCP 4470, the plugin's own web port, so a page left open (or a
+ *    bookmark) keeps working: the page itself, its control channel at /ws (a WebSocket with the
+ *    same messages) and /video/<token> (booth-web.cpp).
  *
- * It stops as soon as OBS is open again, and never listens on the plugin's ports, so the two
- * never get in each other's way. A phone OBS has never allowed is told to open OBS.
+ * It stops as soon as OBS is open again and lets go of 4470 for the plugin (which keeps trying
+ * until it has it); it never listens on the plugin's other ports. A phone or browser OBS has
+ * never allowed is told to open OBS.
  */
 
 #include "booth-lists.hpp"
@@ -47,14 +51,18 @@ public:
 	static constexpr quint16 kControlPort = 4476;
 	static constexpr quint16 kWebPort = 4478;
 	static constexpr quint16 kBeaconPort = 4467;
+	/* the plugin's port for the browser version, used only while OBS is closed */
+	static constexpr quint16 kPagePort = 4470;
 
 	explicit BoothLink(CutterEngine *engine, QObject *parent = nullptr);
 	~BoothLink() override;
 
 	/* answering phones now (OBS is closed) */
 	bool active() const { return on; }
-	/* phones connected to this app now */
+	/* phones and browsers connected to this app now */
 	int phones() const;
+	/* whether the browser version is served here now (TCP 4470 was free) */
+	bool servingPage() const { return page != nullptr; }
 
 signals:
 	void changed();
@@ -66,6 +74,8 @@ private:
 		QString deviceId;
 		QString device;
 		bool authed = false;
+		bool ws = false; /* a browser, over a WebSocket */
+		QByteArray wsBuf;
 	};
 	struct VideoAsk {
 		QString path;
@@ -77,6 +87,13 @@ private:
 	void stop();
 	void sendBeacon();
 	void onConnection();
+	void addClient(QTcpSocket *sock, bool ws);
+	/* the browser version (booth-web.cpp) */
+	void onPage();
+	void servePage(QTcpSocket *sock, const QByteArray &head, const QByteArray &rest);
+	bool allowedHost(const QByteArray &host) const;
+	void readWebSocket(QTcpSocket *sock);
+	static void wsWrite(QTcpSocket *sock, quint8 opcode, const QByteArray &payload);
 	void onHttp();
 	void onRead(QTcpSocket *sock);
 	void handle(Client &c, const QJsonObject &msg);
@@ -96,6 +113,7 @@ private:
 	BoothLists booth;
 	QTcpServer *control = nullptr;
 	QTcpServer *web = nullptr;
+	QTcpServer *page = nullptr;
 	QUdpSocket *beacon = nullptr;
 	QTimer timer;
 	QTimer statusTimer;

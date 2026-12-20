@@ -3753,13 +3753,6 @@ function tagSheet(tags, uses) {
 	return dlg;
 }
 
-/** A session's name in words, as the mock-up's "Sunday service": its weekday and the part of the day. As in the app. */
-function sessionName(at) {
-	const d = new Date(at), hr = d.getHours();
-	return d.toLocaleDateString(undefined, { weekday: 'long' }) + ' ' + (hr < 12 ? 'morning' : hr < 17 ? 'afternoon' : 'evening');
-}
-/** "20 December": the date line over a session page's name. */
-const sessionDate = (at) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
 
 /**
  * One session in the list, as the mock-up (R1) draws it: a 48 px square (red for today's or a live
@@ -3772,10 +3765,10 @@ function mkSessionRow(o, clipCount, showing, today) {
 	const exception = o.live || v.action === 'stop' || v.action === 'retry';
 	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), clipsText(clipCount)].join(' · ');
 	return h('div.mk-rec' + (player.key === 'aac:' + o.file ? '.playing' : ''),
-		h('button.mk-rec-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + sessionName(o.startedAt) + ', ' + facts },
+		h('button.mk-rec-open', { type: 'button', onclick: open, 'aria-label': 'Open ' + fileBase(o.file) + ', ' + facts },
 			h('span.mk-sq' + (red ? '.red' : ''), { 'aria-hidden': 'true' }, icon('movie', 24)),
 			h('span.mk-rec-text',
-				h('span.mk-name', sessionName(o.startedAt)),
+				h('span.mk-name', fileBase(o.file)),
 				h('span.mk-sub' + (o.live ? '.red' : ''), facts),
 				exception ? h('span.mk-sub', { 'aria-live': 'polite', style: { color: o.live ? 'var(--rec-ink)' : `var(--${v.ink}-ink)` } }, v.line) : null)),
 		clipCount ? h('button.mk-fold', { type: 'button', 'aria-expanded': String(showing), 'aria-label': (showing ? 'Hide' : 'Show') + ' its clips',
@@ -6293,8 +6286,8 @@ function sessionPage() {
 	};
 	dlg.append(
 		h('div.sp-head', h('button.icon-btn', { type: 'button', 'aria-label': 'Back', onclick: leave }, icon('back', 22)),
-			h('div.grow', h('small.sp-day', controller ? sessionDate(o.startedAt) + ' · ' + file.split(/[\\/]/).pop().replace(/^\S+ /, '') : sessionDate(o.startedAt) + ' · ' + sessionName(o.startedAt)),
-				h('h2#session-title', controller ? sessionName(o.startedAt) : 'My clips')),
+			h('div.grow', h('small.sp-day', dayLabel(o.startedAt) + ' · started ' + pad2(new Date(o.startedAt).getHours()) + ':' + pad2(new Date(o.startedAt).getMinutes())),
+				h('h2#session-title', fileBase(file))),
 			headSound(o),
 			h('button.icon-btn', { type: 'button', 'aria-label': 'More about this recording', onclick: () => { view.sheet = { obs: file }; leave(); } }, icon('moreV', 22))),
 		h('div.editor-body',

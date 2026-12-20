@@ -192,8 +192,8 @@ internal fun SessionPage(o: ObsRecording, all: List<Recording>, hasSound: Boolea
         Box(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding()) {
             Column(Modifier.fillMaxSize()) {
                 // a listener's page is their own clips (U1): "My clips", under the date and the session's name
-                PageTop(day = sessionDate(o.startedAt) + " · " + (if (controller) o.file.substringAfterLast('/').substringAfterLast('\\').substringAfter(' ') else sessionName(o.startedAt)),
-                    title = if (controller) sessionName(o.startedAt) else "My clips",
+                PageTop(day = recordingDay(o.startedAt) + " · " + o.file.substringAfterLast('/').substringAfterLast('\\'),
+                    title = o.baseName,
                     onBack = onClose,
                     play = if (hasSound) ({ if (playingKey == "aac:${o.file}") ClipPlayer.stop() else playAac(o.file) }) else null,
                     playing = playingKey == "aac:${o.file}", onMore = onDetails)
@@ -310,7 +310,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
             Column(Modifier.fillMaxSize()) {
                 val playKey = "aac:${r.file}"
                 val playback by ClipPlayer.playback.collectAsState()
-                PageTop(day = sessionWeekday(r.startedAt) + " · this phone only", title = sessionName(r.startedAt),
+                PageTop(day = recordingDay(r.startedAt) + " · on this phone", title = recordingTitle(r),
                     onBack = onClose, play = { if (playback.playing && playback.key == playKey) ClipPlayer.stop() else playAac(r.file) },
                     playing = playback.playing && playback.key == playKey, onMore = { confirm = true })
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -328,7 +328,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
                             Row(Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(20.dp)).background(T.primary).clickable(role = Role.Button) {
                                 val from = r.segments.minOfOrNull { it.startMs } ?: 0L
                                 val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, length)),
-                                    name = sessionName(r.startedAt), number = 1)
+                                    name = recordingTitle(r), number = 1)
                                 ClipStore.addClip(r.file, c)
                                 ClipEditing.open(r.copy(clips = r.clips + c), c)
                                 onClose()
@@ -362,7 +362,7 @@ internal fun QuietSessionPage(r: Recording, onClose: () -> Unit) {
             }
         }
     }
-    if (confirm) ConfirmDelete(title = "Delete ${sessionName(r.startedAt)}?",
+    if (confirm) ConfirmDelete(title = "Delete ${recordingTitle(r)} now?",
         body = "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy.",
         confirmLabel = "Delete", onConfirm = { ClipStore.removeRecording(r.file); onClose() }, onDone = { confirm = false })
 }
@@ -383,7 +383,7 @@ internal fun QuietSessionRow(r: Recording, keepDays: Int, onOpen: () -> Unit) {
             Icon(Icons.Outlined.Mic, null, tint = T.onSecondaryContainer, modifier = Modifier.size(24.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(sessionName(r.startedAt), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(recordingTitle(r), style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(BoothClock.hms(length) + " · On this phone · no clips yet", style = Type.body.copy(fontSize = 13.sp, color = T.text2, fontFeatureSettings = "tnum"),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(if (keepDays > 0) "Sound kept until " + keptUntil(r.startedAt, keepDays, short = false) else "Sound kept until you delete it",

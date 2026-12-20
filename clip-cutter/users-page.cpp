@@ -13,8 +13,11 @@ the Free Software Foundation; either version 2 of the License, or
 #include "ui-kit.hpp"
 
 #include "booth-lists.hpp"
+#include "qr-image.hpp"
 
+#include <QClipboard>
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFileInfo>
@@ -257,6 +260,38 @@ void UsersPage::fillList()
 				     "sub13", page);
 		l->setWordWrap(true);
 		v->addWidget(l);
+	}
+
+	/* the browser link: anyone on the booth's network opens it, or scans its QR code, to connect */
+	const QString web = obsOn ? data.value("web").toString() : QString();
+	if (!web.isEmpty()) {
+		auto *c = Kit::card(page);
+		auto *cv = new QVBoxLayout(c);
+		cv->setContentsMargins(0, 0, 0, 0);
+		cv->setSpacing(0);
+		auto *h = Kit::cardHead(c, true);
+		auto *hh = new QHBoxLayout(h);
+		hh->setContentsMargins(16, 12, 12, 12);
+		hh->setSpacing(10);
+		auto *words = new QVBoxLayout;
+		words->setSpacing(1);
+		words->addWidget(Kit::label(tr("Connect in a browser"), "b15", h));
+		auto *link = Kit::label(web, "link", h);
+		link->setTextInteractionFlags(Qt::TextSelectableByMouse);
+		link->setCursor(Qt::IBeamCursor);
+		words->addWidget(link);
+		hh->addLayout(words, 1);
+		auto *copy = Kit::button(tr("Copy"), "o", h);
+		connect(copy, &QPushButton::clicked, this, [web, copy] {
+			QGuiApplication::clipboard()->setText(web);
+			copy->setText(tr("Copied"));
+		});
+		auto *qr = Kit::button(tr("QR code"), "p", h, "qr");
+		connect(qr, &QPushButton::clicked, this, [this, web] { showQr(web); });
+		hh->addWidget(copy);
+		hh->addWidget(qr);
+		cv->addWidget(h);
+		v->addWidget(c);
 	}
 
 	/* one card per group, with an optional row of column names */
@@ -723,6 +758,38 @@ void UsersPage::fillPerson()
 	}
 	v->addStretch(1);
 	markSeen(id);
+}
+
+/* the browser link as a big QR code, for a phone's camera */
+void UsersPage::showQr(const QString &web)
+{
+	QDialog d(this);
+	d.setWindowTitle(tr("Scan to connect"));
+	auto *v = new QVBoxLayout(&d);
+	v->setContentsMargins(24, 20, 24, 20);
+	v->setSpacing(12);
+	v->addWidget(Kit::label(tr("Scan to connect"), "h1", &d));
+	auto *how = Kit::label(tr("Point a phone's camera at the code, then tap the link it shows. OBS Director "
+				  "opens in the phone's browser and asks the booth to let it in."),
+			       "sub13", &d);
+	how->setWordWrap(true);
+	how->setMaximumWidth(320);
+	v->addWidget(how);
+	auto *code = new QLabel(&d);
+	code->setPixmap(qrPixmap(web, 320, d.devicePixelRatioF()));
+	code->setFixedSize(320, 320);
+	code->setStyleSheet("background:white;border-radius:16px;");
+	code->setAccessibleName(tr("QR code for %1").arg(web));
+	v->addWidget(code, 0, Qt::AlignHCenter);
+	auto *link = Kit::label(web, "link", &d);
+	link->setAlignment(Qt::AlignCenter);
+	link->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	v->addWidget(link);
+	auto *close = Kit::button(tr("Close"), "o", &d);
+	connect(close, &QPushButton::clicked, &d, &QDialog::accept);
+	v->addWidget(close, 0, Qt::AlignRight);
+	Kit::darkTitleBar(&d);
+	d.exec();
 }
 
 void UsersPage::roles()

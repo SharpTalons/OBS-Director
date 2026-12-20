@@ -286,6 +286,9 @@ fun SettingsScreen(onConnect: () -> Unit) {
     Column(Modifier.semantics { paneTitle = "Settings" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // the OBS PC: who this phone is connected to, and the plugin's version there
         if (q.isEmpty()) ConnectionCard(link, pc, onConnect)
+        // the browser version's link on that PC, with its QR code, while connected
+        val webIp = pc?.ip
+        if (q.isEmpty() && link == LinkState.CONNECTED && !webIp.isNullOrBlank()) BrowserLinkCard(webIp)
         SearchPill(query, { query = it.take(40) }, "Search settings", Modifier.padding(top = 4.dp), onStatus = { searchSays = it })
         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp))
         if (shownGroups.isEmpty() && !aboutMatches) Text("No setting matches \"${query.trim()}\". Try another word, such as sound, clips or battery.",
@@ -430,7 +433,7 @@ private fun duckLabel(pct: Int): String = when {
  * whether it's connected with the plugin's version there. Tap it to connect, change or disconnect.
  */
 @Composable
-private fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core.FoundPc?, onConnect: () -> Unit) {
+internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core.FoundPc?, onConnect: () -> Unit) {
     val connected = link == LinkState.CONNECTED
     val plugin = Director.pluginVersion.ifBlank { pc?.plugin ?: "" }
     val settings by Prefs.settings.collectAsState()

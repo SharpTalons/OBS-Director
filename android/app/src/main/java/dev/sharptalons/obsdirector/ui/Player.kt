@@ -1,6 +1,13 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -38,7 +45,7 @@ import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -224,7 +231,7 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
 
 /** What the player sheet holds, apart from the sheet itself. */
 @Composable
-private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
+internal fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
@@ -248,6 +255,9 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             }, onCancel = { noting = false })
             return@Column
         }
+
+        // Mini player (the sheet goes, the sound plays on above the tabs) and Stop playing, at the top as in the video player
+        PlayerTop("Playing the clip's sound", onMini = onDismiss, onStop = { ClipPlayer.stop(); onDismiss() })
 
         // the artwork: a Material You "cookie" with the sound inside, the part played brighter
         // it grows out of the mini player's small cookie, turning as it settles
@@ -300,33 +310,184 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 
-        // Edit, Share, Note and Stop playing: a connected button group, all neutral (red is kept for the recording)
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
-                if (r != null && c != null) {
-                    add(Triple("Edit audio", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
-                    add(Triple("Share", Icons.Outlined.Share) {
-                        dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
-                    })
-                    add(Triple("Note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
-                } else if (what.aac != null) add(Triple("Share", Icons.Outlined.Share) { shareAac(context, what.aac) })
-                add(Triple("Stop playing", Icons.Outlined.Stop) { ClipPlayer.stop(); onDismiss() })
-            }
-            keys.forEachIndexed { i, (label, icon, act) ->
-                val first = i == 0; val last = i == keys.lastIndex
-                val shape = RoundedCornerShape(if (first) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (first) 28.dp else 8.dp)
-                val stop = label == "Stop playing"
-                Row(Modifier.weight(if (stop) 1.5f else 1f).heightIn(min = 56.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    // Share takes a moment to cut the clip: a spinner shows it's on its way
-                    if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)
-                        androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.text, strokeWidth = 2.dp)
-                    else if (!stop) Icon(icon, null, tint = T.text, modifier = Modifier.size(20.dp))
-                    Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text),
-                        modifier = Modifier.padding(start = if (stop) 0.dp else 6.dp), maxLines = 1, softWrap = false)
+        // the clip has its video on this phone: carry on watching it from this very moment
+        val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
+        val video = if (r != null && c != null) videos.values.firstOrNull { it.clipId == c.id } else null
+        if (video != null && r != null && c != null) SheetMainButton("Switch to video", Icons.Outlined.Videocam) {
+            val from = (p.posMs - c.startMs).coerceAtLeast(0).toInt()
+            ClipPlayer.stop(); onDismiss()
+            VideoNow.open(VideoNow.Item(video, video.obsFile.substringBeforeLast('.'), clipTitle(r, c), r, c,
+                { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
+                { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(video.path), "video/mp4", clipTitle(r, c)) }), startMs = from)
+        }
+
+        // what you can do with the clip, the same four in both players: Edit audio, Clip to Clip Studio, Edit note, Share
+        PlayerKeys(buildList {
+            if (r != null && c != null) {
+                add(Triple("Edit audio", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
+                add(Triple("Clip to Clip Studio", Icons.Outlined.Movie) { ClipPlayer.stop(); onDismiss(); ClipStudioing.open(r, c) })
+                add(Triple("Edit note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
+                add(Triple("Share", Icons.Outlined.Share) {
+                    dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
+                })
+            } else if (what.aac != null) add(Triple("Share", Icons.Outlined.Share) { shareAac(context, what.aac) })
+        }, sharing = r != null && c != null && "share:" + clipKey(r, c) in busy)
+    }
+}
+
+/**
+ * The top of both players: Mini player on the left (the sheet goes and it plays on small above the
+ * tabs, as a swipe down does), what's playing in the middle, Stop playing on the right.
+ */
+@Composable
+private fun PlayerTop(what: String, onMini: () -> Unit, onStop: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TopRound(Icons.Outlined.KeyboardArrowDown, "Mini player", onMini)
+        Text(what, style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
+        TopRound(Icons.Outlined.Close, "Stop playing", onStop)
+    }
+}
+
+@Composable
+private fun TopRound(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).background(T.raised).clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
+        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = T.text, modifier = Modifier.size(24.dp))
+    }
+}
+
+/**
+ * What you can do with what's playing, under the main button, the same in the sound player and the
+ * video player: one connected group of tiles, each an icon over its name. [sharing]: Share spins.
+ */
+@Composable
+private fun PlayerKeys(keys: List<Triple<String, ImageVector, () -> Unit>>, sharing: Boolean) {
+    if (keys.isEmpty()) return
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        keys.forEachIndexed { i, (label, icon, act) ->
+            val first = i == 0; val last = i == keys.lastIndex
+            val shape = RoundedCornerShape(if (first) 24.dp else 6.dp, if (last) 24.dp else 6.dp, if (last) 24.dp else 6.dp, if (first) 24.dp else 6.dp)
+            Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 84.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act)
+                .padding(horizontal = 4.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
+                // Share takes a moment to cut the clip: a spinner shows it's on its way
+                if (label == "Share" && sharing)
+                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = T.text, strokeWidth = 2.dp)
+                else Box(Modifier.size(40.dp).clip(CircleShape).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
                 }
+                Text(label, style = Type.meta.copy(fontWeight = FontWeight.SemiBold, color = T.text, lineHeight = 15.sp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
             }
         }
+    }
+}
+
+/**
+ * The video player, built from the sound player's own parts so switching between them is one
+ * player changing its picture: the same sheet, the video where the sound has its artwork, the same
+ * name and lines under it, the same wavy line, the same back 5 s / Play / forward 5 s keys, the same
+ * main button (Switch to audio, where the sound has Switch to video) and the same row of keys.
+ * Closing the sheet keeps it playing in the mini video player, as the sound does.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FullVideoSheet(i: VideoNow.Item) {
+    ModalBottomSheet(onDismissRequest = { VideoNow.full.value = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
+        VideoSheetBody(i)
+    }
+}
+
+/** What the video player sheet holds, apart from the sheet itself. */
+@Composable
+internal fun VideoSheetBody(i: VideoNow.Item) {
+    val ready by VideoNow.ready.collectAsState()
+    val playing by VideoNow.playing.collectAsState()
+    val pos by VideoNow.pos.collectAsState()
+    val dur by VideoNow.dur.collectAsState()
+    val span = dur.toLong().coerceAtLeast(1)
+    var scrub by remember(i.v.path) { mutableStateOf<Long?>(null) }
+    val at = scrub ?: pos.toLong().coerceIn(0, span)
+    var noting by remember(i.v.path) { mutableStateOf(false) }
+    val all by ClipStore.recordings.collectAsState()
+    val r = i.r
+    // the clip as it is now, so a note saved here shows at once
+    val c = r?.let { rec -> all.firstOrNull { it.file == rec.file }?.clips?.firstOrNull { it.id == i.c?.id } } ?: i.c
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (noting && r != null && c != null) {
+            Text("Note and tags", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
+            NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
+                ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
+                Director.toast("Saved")
+                noting = false
+            }, onCancel = { noting = false })
+            return@Column
+        }
+
+        // Mini player (or swipe the sheet down): it plays on small above the tabs; Stop playing ends it
+        PlayerTop("Playing the clip's video", onMini = { VideoNow.full.value = false }, onStop = { VideoNow.close() })
+
+        // the picture, where the sound player has its artwork; a tap plays or pauses
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(28.dp)).background(Color.Black)
+            .clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
+            VideoSurface(Modifier.fillMaxSize())
+            if (!ready) rememberFrame(i.v.path, i.v.savedAt)?.let {
+                androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+            }
+            if (!playing) Box(Modifier.size(64.dp).clip(CircleShape).background(Color(0xCC0A0C10)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
+            }
+        }
+
+        // what's playing: its name, what it is, and its day, as the sound player has them
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(c?.shortName() ?: i.title, style = Type.display.copy(fontSize = 30.sp, lineHeight = 34.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() })
+                Text(listOf("Video", when (i.v.quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" }).joinToString(" · "),
+                    style = Type.row.copy(color = T.text2), maxLines = 1)
+                Text(c?.let { recordingDay(it.createdAt) } ?: i.top, style = Type.meta)
+            }
+            c?.tags?.firstOrNull()?.let { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
+        }
+
+        // where you are: the same wavy line as the sound's
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            WavyProgress(0, span, at, playing = playing && scrub == null, Modifier.fillMaxWidth().height(40.dp),
+                onScrub = { scrub = it }, onSeek = { scrub = null; VideoNow.seek(it.toInt()) }, title = i.title)
+            Row(Modifier.fillMaxWidth()) {
+                Text(playTime(at), style = Type.monoSmall.copy(color = if (scrub != null) T.accent else T.text2), modifier = Modifier.weight(1f))
+                Text(playTime(span), style = Type.monoSmall.copy(color = T.text2))
+            }
+        }
+
+        // back 5 s, a large squircle Play/Pause, forward 5 s: the sound player's keys
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TransportKey(Icons.Outlined.Replay5, "Back 5 seconds", Modifier.weight(1f), RoundedCornerShape(44.dp, 16.dp, 16.dp, 44.dp), T.secondaryContainer, T.onSecondaryContainer) {
+                VideoNow.seek(pos - 5000)
+            }
+            TransportKey(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", Modifier.weight(1.5f),
+                RoundedCornerShape(28.dp), T.primary, T.onPrimary, big = true) { VideoNow.toggle() }
+            TransportKey(Icons.Outlined.Forward5, "Forward 5 seconds", Modifier.weight(1f), RoundedCornerShape(16.dp, 44.dp, 44.dp, 16.dp), T.secondaryContainer, T.onSecondaryContainer) {
+                VideoNow.seek(pos + 5000)
+            }
+        }
+
+        Text(if (playing) "Playing the video on this phone" else "Paused",
+            style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
+
+        // carry on with the sound alone, from this very moment
+        if (r != null && c != null) SheetMainButton("Switch to audio", Icons.Outlined.Headphones) { VideoNow.audioOnly() }
+
+        // the same four as the sound player's: Edit audio, Clip to Clip Studio (the video), Edit note, Share (the video)
+        PlayerKeys(buildList {
+            if (r != null && c != null) add(Triple("Edit audio", Icons.Outlined.ContentCut, i.onEditAudio))
+            add(Triple("Clip to Clip Studio", Icons.Outlined.Movie, i.onEditVideo))
+            if (r != null && c != null) add(Triple("Edit note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
+            add(Triple("Share", Icons.Outlined.Share, i.onShare))
+        }, sharing = false)
     }
 }
 
@@ -347,7 +508,7 @@ private fun TransportKey(icon: ImageVector, label: String, modifier: Modifier, s
  */
 @Composable
 internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier, bars: Int = 30,
-                        r: Recording? = null, c: Clip? = null, aac: String? = null) {
+                        r: Recording? = null, c: Clip? = null, aac: String? = null, color: Color = T.onPrimaryContainer) {
     val context = LocalContext.current
     val span = (toMs - fromMs).coerceAtLeast(1)
     // the real sound: its peaks every 10 ms, and the time the first one is at
@@ -375,7 +536,7 @@ internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: 
             } else (envelope?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
             val h = a * size.height
             val played = t <= atMs
-            drawRoundRect(if (played) T.onPrimaryContainer else T.onPrimaryContainer.copy(alpha = 0.35f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),
+            drawRoundRect(if (played) color else color.copy(alpha = 0.35f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),
                 Size(bw * 0.5f, h), CornerRadius(bw * 0.25f))
         }
     }

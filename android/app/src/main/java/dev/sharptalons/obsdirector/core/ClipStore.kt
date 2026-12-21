@@ -171,9 +171,8 @@ object ClipStore {
             .map { File(sessionsDir, it.name) to it.startMs }.filter { it.first.exists() }
 
     /**
-     * Session audio older than the chosen number of days is deleted; clips and notes stay, and so
-     * does each clip's own copy of its sound ([ClipKeeper]). A recording whose clips don't all have
-     * their own copy yet keeps its session audio until they do.
+     * On the auto-delete day, a session with no clips (and no OBS recording) goes whole, its sound
+     * with it. A session with clips is kept, with its full session sound, until it's deleted by hand.
      */
     fun pruneOldAudio(days: Int) {
         if (days <= 0) return
@@ -181,16 +180,8 @@ object ClipStore {
         val list = state.value
         // a session with no clips and no OBS recording is only its sound: on the auto-delete day it goes whole
         val quiet = list.filter { !it.live && it.session && it.clips.isEmpty() && it.obs.isEmpty() && it.startedAt < cutoff }
+        if (quiet.isEmpty()) return
         quiet.forEach { AppLog.i("store", "Deleting ${it.file}: no clips, no OBS recording, older than $days days."); deleteAudio(it) }
-        var changed = quiet.isNotEmpty()
-        val out = list.filterNot { q -> quiet.any { it.file == q.file } }.map { r ->
-            if (!r.live && r.startedAt < cutoff && r.audioSegments().isNotEmpty() && r.clips.all { ClipKeeper.fileOf(it) != null }) {
-                AppLog.i("store", "Clearing the session audio of ${r.file} (older than $days days); its ${r.clips.size} clips keep their own sound.")
-                deleteAudio(r)
-                changed = true
-                r.copy(audioFile = null, segments = emptyList())
-            } else r
-        }
-        if (changed) save(out)
+        save(list.filterNot { q -> quiet.any { it.file == q.file } })
     }
 }

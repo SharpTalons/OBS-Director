@@ -116,8 +116,13 @@ import kotlin.math.hypot
 object ClipEditing {
     private val state = MutableStateFlow<String?>(null)
     val open: StateFlow<String?> get() = state
-    fun open(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}" }
-    fun close() { state.value = null }
+    private val backTo = MutableStateFlow<String?>(null)
+    /** the clip whose page to show again once the editor closes (opened from that page) */
+    val back: StateFlow<String?> get() = backTo
+    private var returnTo: String? = null
+    fun open(r: Recording, c: Clip, back: Boolean = false) { returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}" }
+    fun close() { state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
+    fun backDone() { backTo.value = null }
 }
 
 /** Shows the clip editor over everything while a clip is open in it. */
@@ -174,7 +179,16 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val duration = Director.liveLengthMs(r.file) ?: r.durationMs.coerceAtLeast(envelope.size * Trim.ENVELOPE_MS)
     // the view: as wide as the clip with 15 s either side (or zoomed), always with the playhead in the middle
     var span by remember { mutableLongStateOf(Trim.centred(c.startMs, c.endMs).let { it.last - it.first }) }
-    val view = (head - span / 2)..(head - span / 2 + span)
+    // kept inside the recording, so zooming out always grows to cover it; near its ends the playhead
+    // then leaves the middle
+    val view = run {
+        val mid = when {
+            duration <= 0 -> head
+            span >= duration -> duration / 2
+            else -> head.coerceIn(span / 2, duration - span / 2)
+        }
+        (mid - span / 2)..(mid - span / 2 + span)
+    }
     // every time counts from the start of the OBS recording that holds the clip
     val off = remember(r.obs, c.startMs) { obsOffset(r, c.startMs) }
     fun lab(ms: Long) = hms(ms + off)
@@ -287,7 +301,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         head = ms.coerceIn(0, if (duration > 0) duration else Long.MAX_VALUE)
         if (sounding) playFromHead() else if (trimPlaying) ClipPlayer.stop()
     }
-    /** Shows [to] ms with the playhead in the middle; near the ends of the recording the view runs past it, which shows no sound. */
+    /** Shows [to] ms with the playhead in the middle; near the ends of the recording the view stops at them. */
     fun zoomTo(to: Long) {
         span = to.coerceIn(4000, maxOf(4000, if (duration > 0) duration else 600_000))
     }
@@ -319,7 +333,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     EditorIcon(Icons.Outlined.Close, "Close the editor") { if (changed) askDiscard = true else close() }
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
-                        Text("Edit clip", style = Type.meta.copy(color = T.text2), maxLines = 1)
+                        Text("Edit audio", style = Type.meta.copy(color = T.text2), maxLines = 1)
                         Text(clipTitle(r, c), style = Type.cardTitle.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium, lineHeight = 22.sp), maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                     if (changed) PrimaryButton("Save", modifier = Modifier.widthIn(min = 88.dp), height = 48.dp) {
@@ -334,41 +348,63 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 }
 
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    // how long the clip is now (what it keeps), and what it was before this edit
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).semantics(mergeDescendants = true) {
-                        contentDescription = "Length ${hms(keptNow)}" + (if (skips.isNotEmpty()) ", with parts cut out" else "") + if (changed) ", was ${hms(c.keptMs)}" else ""
-                    }, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(hms(keptNow), style = Type.mono.copy(fontSize = 28.sp, fontWeight = FontWeight.SemiBold, color = T.text))
-                        Text(if (changed) "kept · was ${hms(c.keptMs)}" else "long", style = Type.support.copy(color = T.text2), modifier = Modifier.padding(bottom = 4.dp))
+                    // where the playhead is, always, even outside the clip: its time in the recording and
+                    // where that is from the clip; beside it, how long the clip is now
+                    val inside = head in start..end
+                    val where = when {
+                        head < start -> "${hms(start - head)} before the clip"
+                        head > end -> "${hms(head - end)} after the clip"
+                        else -> "${hms(keptTo(head).coerceAtMost(keptNow))} of ${hms(keptNow)} into the clip"
+                    }
+                    Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 2.dp), verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "Playhead at ${lab(head)}, $where" }) {
+                            Text("Playhead", style = Type.tiny.copy(color = T.text2))
+                            Text(lab(head), style = Type.mono.copy(fontSize = 30.sp, fontWeight = FontWeight.SemiBold, color = if (inside) T.text else T.tertiary), maxLines = 1)
+                            Text(where, style = Type.meta.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Column(Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = "Clip length ${hms(keptNow)}" + (if (skips.isNotEmpty()) ", with parts cut out" else "") + if (changed) ", was ${hms(c.keptMs)}" else ""
+                        }, horizontalAlignment = Alignment.End) {
+                            Text("Clip", style = Type.tiny.copy(color = T.text2))
+                            Text(hms(keptNow), style = Type.mono.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1)
+                            Text(if (changed) "was ${hms(c.keptMs)}" else "${lab(start)} – ${lab(end)}", style = Type.meta.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = 1)
+                        }
                     }
 
                     // the whole recording, its length marked: a bracket over the clip with a dot on the end being moved,
                     // the playhead, and the part shown below (drag its sides to show more or less, its middle to move along)
-                    Overview(r, envelope, duration, view, start, end, head, active, skips, Modifier.fillMaxWidth().height(86.dp)) { v ->
-                        span = (v.last - v.first).coerceAtLeast(4000)
-                        head = ((v.first + v.last) / 2).coerceAtLeast(0)
-                        if (trimPlaying) ClipPlayer.stop()
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface).padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)) {
+                        Overview(r, envelope, duration, view, start, end, head, active, skips, Modifier.fillMaxWidth().height(84.dp)) { v ->
+                            span = (v.last - v.first).coerceAtLeast(4000)
+                            head = ((v.first + v.last) / 2).coerceAtLeast(0)
+                            if (trimPlaying) ClipPlayer.stop()
+                        }
                     }
 
-                    // the tools, floating under the strip: Undo, Redo, Reset, Cut, then the zoom
+                    // the tools in one bar: Undo, Redo and Reset; Cut out in the middle; the zoom
                     val inClip = head > start && head < end
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Row(Modifier.shadow(6.dp, CircleShape).clip(CircleShape).background(T.raised).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            EditorIcon(Icons.AutoMirrored.Outlined.Undo, "Undo", glyph = 24.dp, enabled = past.isNotEmpty()) { undo() }
-                            EditorIcon(Icons.AutoMirrored.Outlined.Redo, "Redo", glyph = 24.dp, enabled = future.isNotEmpty()) { redo() }
-                            // put both ends back where they were
-                            EditorIcon(Icons.Outlined.Restore, "Reset: put the clip back as it was", glyph = 24.dp, enabled = changed) {
-                                val b = edit(); start = c.startMs; end = c.endMs; skips = c.cleanSkips(); cutFrom = null; noteChange(b)
-                            }
-                            Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 24.dp).background(T.control))
-                            // cut a part out of the middle: Cut out at the playhead, then To here where it ends
-                            EditorIcon(if (cutFrom == null) Icons.Outlined.ContentCut else Icons.Outlined.Check,
-                                if (cutFrom == null) "Cut out a part, starting at the playhead" else "Cut out to here", glyph = 24.dp,
-                                enabled = cutFrom != null || inClip) { cutHere() }
-                            Box(Modifier.padding(horizontal = 4.dp).size(1.dp, 24.dp).background(T.control))
-                            EditorIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${hms(span)}", glyph = 24.dp) { zoom(2.0) }
-                            EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", glyph = 24.dp, enabled = span > 4000) { zoom(0.5) }
+                    Row(Modifier.fillMaxWidth().clip(CircleShape).background(T.surface).padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        EditorIcon(Icons.AutoMirrored.Outlined.Undo, "Undo", glyph = 24.dp, enabled = past.isNotEmpty()) { undo() }
+                        EditorIcon(Icons.AutoMirrored.Outlined.Redo, "Redo", glyph = 24.dp, enabled = future.isNotEmpty()) { redo() }
+                        // put both ends back where they were
+                        EditorIcon(Icons.Outlined.Restore, "Reset: put the clip back as it was", glyph = 24.dp, enabled = changed) {
+                            val b = edit(); start = c.startMs; end = c.endMs; skips = c.cleanSkips(); cutFrom = null; noteChange(b)
                         }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            // cut a part out of the middle: Cut out at the playhead, then To here where it ends
+                            val on = cutFrom != null; val ok = on || inClip
+                            Row(Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (on) Tints.rec.bg else T.secondaryContainer.copy(alpha = if (ok) 1f else 0.4f))
+                                .clickable(enabled = ok, role = Role.Button) { cutHere() }
+                                .semantics(mergeDescendants = true) { contentDescription = if (on) "Cut out to here" else "Cut out a part, starting at the playhead" }
+                                .padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val ink = if (on) Tints.rec.ink else if (ok) T.onSecondaryContainer else T.muted
+                                Icon(if (on) Icons.Outlined.Check else Icons.Outlined.ContentCut, null, tint = ink, modifier = Modifier.size(20.dp))
+                                Text(if (on) "To here" else "Cut out", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1)
+                            }
+                        }
+                        EditorIcon(Icons.Outlined.ZoomOut, "Zoom out. Showing ${hms(span)}", glyph = 24.dp, enabled = duration <= 0 || span < duration) { zoom(2.0) }
+                        EditorIcon(Icons.Outlined.ZoomIn, "Zoom in", glyph = 24.dp, enabled = span > 4000) { zoom(0.5) }
                     }
 
                     // a row that is always there, so the sound never jumps: a cut-out being made, the parts cut
@@ -429,7 +465,8 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
 
                     // Start | End: one pill to choose the end the row under it moves (it doesn't move the playhead)
                     val which = active
-                    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape).background(T.surface).padding(4.dp),
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(T.surface).padding(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(CircleShape).background(T.ground).padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         for ((w, label, at) in listOf(Triple("start", "Start", start), Triple("end", "End", end))) {
                             val on = which == w
@@ -461,19 +498,6 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                         NudgePill("+0.1", "Move the $which a tenth of a second later", Modifier.weight(1f), shape = RoundedCornerShape(6.dp)) { nudge(100) }
                         NudgePill("+1 s", "Move the $which 1 second later", Modifier.weight(1f), shape = RoundedCornerShape(6.dp, 24.dp, 24.dp, 6.dp)) { nudge(1000) }
                     }
-                }
-
-                // where the playhead is in what the clip keeps, with a bar
-                val at = keptTo(head).coerceAtMost(keptNow)
-                Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 4.dp).semantics(mergeDescendants = true) {
-                    contentDescription = "${hms(at)} of ${hms(keptNow)} into the clip"
-                }, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Row(verticalAlignment = Alignment.Bottom) {
-                        Text(hms(at), style = Type.mono.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = T.text))
-                        Text(" / ${hms(keptNow)}", style = Type.mono.copy(fontSize = 15.sp, color = T.text2), modifier = Modifier.padding(bottom = 1.dp))
-                    }
-                    Box(Modifier.padding(top = 8.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(T.control)) {
-                        Box(Modifier.fillMaxWidth(if (keptNow > 0) (at.toFloat() / keptNow).coerceIn(0f, 1f) else 0f).fillMaxHeight().background(T.primary))
                     }
                 }
 
@@ -541,7 +565,6 @@ private fun SoundView(
     val labelH = with(density) { 40.dp.toPx() }
     val measurer = rememberTextMeasurer()
     val labelStyle = Type.small.copy(fontFeatureSettings = "tnum", color = T.text2)
-    val halfStyle = Type.tiny.copy(fontFeatureSettings = "tnum", color = T.text2.copy(alpha = 0.7f))
     val bubbleStyle = Type.mono.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = T.ground)
     val gesture by rememberUpdatedState(onGesture)
     val zoomer by rememberUpdatedState(onZoom)
@@ -577,8 +600,11 @@ private fun SoundView(
                         else -> "head"
                     }
                     val h0 = headNow()
+                    // near an end of the recording the view stops there and the line leaves the middle: then the
+                    // line follows the finger instead of the sound
+                    val atEdge = abs((v0.first + v0.last) / 2 - h0) > span0 / 50
                     /** where the playhead goes when the sound is dragged from x0 to [x]: drag left to go on, right to go back */
-                    fun scrubTo(x: Float) = h0 - ((x - x0) / w * span0).toLong()
+                    fun scrubTo(x: Float) = if (atEdge) msAt(x, v0) else h0 - ((x - x0) / w * span0).toLong()
                     gesture(target, GesturePhase.Down, if (target == "head") h0 else msAt(x0), 0)
                     fun markOf(ms: Long) = Math.floorDiv(ms + marks[1], marks[0].coerceAtLeast(1))
                     var lastMark = markOf(h0)
@@ -674,11 +700,10 @@ private fun SoundView(
             drawLine(if (lit) T.primary else T.waveform, Offset(cx, mid - h / 2 + bw / 2), Offset(cx, mid + h / 2 - bw / 2), bw, StrokeCap.Round)
         }
         // the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
-        val sample = measurer.measure("22:35:30", labelStyle).size.width
-        // labels as close as they fit, and a short one halfway when there's room: zoom in and the times get finer
-        val ruler = Ruler.pick(span, size.width, sample + 16.dp.toPx(), 0f, 6.dp.toPx())
-        val shortW = measurer.measure(":25", halfStyle).size.width
-        val halves = ruler.labelsHalves(size.width * (ruler.major / 2) / span, sample.toFloat(), shortW.toFloat(), 10.dp.toPx())
+        // labels as close as they fit, each with only what changes at that scale ("15s", "4:00",
+        // "35m", "1h"): zoom in and the times get finer
+        val sample = measurer.measure("1:04:30", labelStyle).size.width
+        val ruler = Ruler.pick(span, size.width, sample + 20.dp.toPx(), 0f, 6.dp.toPx())
         val shift = Math.floorMod(off, ruler.minor) // a round time of the OBS recording
         marks[0] = ruler.major; marks[1] = Math.floorMod(off, ruler.major)
         val y0 = size.height - labelH + 2.dp.toPx()
@@ -691,14 +716,9 @@ private fun SoundView(
                 val kind = ruler.kind(clock)
                 val len = when (kind) { 2 -> 10.dp.toPx(); 1 -> 7.dp.toPx(); else -> 4.dp.toPx() }
                 drawLine(if (kind == 2) T.text2 else rulerInk, Offset(x, y0), Offset(x, y0 + len), if (kind == 2) 1.5.dp.toPx() else 1.dp.toPx())
-                if (kind == 1 && halves) {
-                    val m = measurer.measure(Ruler.short(lab(t)), halfStyle)
-                    val lx = x - m.size.width / 2
-                    if (lx >= 6.dp.toPx() && lx + m.size.width <= size.width - 6.dp.toPx()) drawText(m, topLeft = Offset(lx, y0 + 12.dp.toPx()))
-                }
                 if (kind == 2) {
-                    val label = lab(t)
-                    val m = measurer.measure(label, labelStyle)
+                    val label = Ruler.label(t + off, ruler.major)
+                    val m = measurer.measure(label, if (label.contains(':') || label.endsWith("h")) labelStyle.copy(color = T.text) else labelStyle)
                     val lx = x - m.size.width / 2
                     if (lx >= 6.dp.toPx() && lx + m.size.width <= size.width - 6.dp.toPx()) drawText(m, topLeft = Offset(lx, y0 + 12.dp.toPx()))
                 }
@@ -810,7 +830,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
         val top = bracketH
         val (vx, vx2) = shown(w, view)
         // the part shown below: a faint panel, with a short grip on each side to hold
-        drawRoundRect(T.surface, Offset(0f, top), Size(w, stripH), CornerRadius(12.dp.toPx()))
+        drawRoundRect(T.raised, Offset(0f, top), Size(w, stripH), CornerRadius(12.dp.toPx()))
         drawRoundRect(Color.White.copy(alpha = 0.07f), Offset(vx, top), Size(vx2 - vx, stripH), CornerRadius(10.dp.toPx()))
         // the sound of the whole recording: the clip lit, the part shown grey, the rest fainter
         val bars = (w / 4.dp.toPx()).toInt().coerceAtLeast(20)
@@ -840,7 +860,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
         // the ruler: the session's length from 00:00:00, the end marked with its whole length
         // (the sound's ruler below counts from the OBS recording instead)
         val endLabel = measurer.measure(hms(total), labelStyle)
-        val ruler = Ruler.pick(total, w, measurer.measure("00:00:00", labelStyle).size.width + 18.dp.toPx(), w / 5f, 5.dp.toPx())
+        val ruler = Ruler.pick(total, w, measurer.measure("1:04:00", labelStyle).size.width + 18.dp.toPx(), w / 5f, 5.dp.toPx())
         val y0 = top + stripH + 4.dp.toPx()
         var t = 0L
         while (t <= total) {
@@ -849,7 +869,7 @@ private fun Overview(r: Recording, envelope: List<Float>, duration: Long, view: 
             val len = when (kind) { 2 -> 7.dp.toPx(); 1 -> 5.dp.toPx(); else -> 3.dp.toPx() }
             drawLine(if (kind == 2) T.text2 else T.text2.copy(alpha = 0.5f), Offset(x.coerceAtMost(w - 1f), y0), Offset(x.coerceAtMost(w - 1f), y0 + len), 1.dp.toPx())
             if (kind == 2) {
-                val m = measurer.measure(hms(t), labelStyle)
+                val m = measurer.measure(Ruler.label(t, ruler.major), labelStyle)
                 val lx = (x - m.size.width / 2).coerceAtLeast(0f)
                 if (lx + m.size.width < w - endLabel.size.width - 8.dp.toPx()) drawText(m, topLeft = Offset(lx, y0 + 9.dp.toPx()))
             }
@@ -898,11 +918,8 @@ private fun NudgePill(text: String, description: String, modifier: Modifier, ena
     }
 }
 
-/** A length in hours, minutes and seconds, as the editor shows every length: "00:02:09". */
-internal fun hms(ms: Long): String {
-    val x = (ms / 1000).coerceAtLeast(0)
-    return "%02d:%02d:%02d".format(x / 3600, x / 60 % 60, x % 60)
-}
+/** A length or a moment with only what it needs: "0:42", "12:05", "1:04:32". */
+internal fun hms(ms: Long): String = dev.sharptalons.obsdirector.audio.Ruler.clock(ms)
 
 /**
  * What to add to a moment of [r] to count it from the start of the OBS recording that holds [ms], as

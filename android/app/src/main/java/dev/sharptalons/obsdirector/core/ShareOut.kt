@@ -34,7 +34,7 @@ object ShareOut {
         val save = Intent(context, dev.sharptalons.obsdirector.SaveToPhoneActivity::class.java).setAction(Intent.ACTION_SEND)
             .setType(mime).putExtra(Intent.EXTRA_STREAM, uri).putExtra(EXTRA_NAME, file.name)
         val chooser = Intent.createChooser(send, title)
-            .putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(LabeledIntent(save, context.packageName, "Save to phone", R.mipmap.ic_launcher)))
+            .putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(LabeledIntent(save, context.packageName, "Save to phone storage", R.mipmap.ic_launcher)))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }

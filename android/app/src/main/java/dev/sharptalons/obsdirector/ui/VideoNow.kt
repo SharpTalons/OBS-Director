@@ -90,7 +90,8 @@ object VideoNow {
     private var ticker: Job? = null
     private val scope = MainScope()
 
-    fun open(i: Item) {
+    /** [startMs]: start part way in, when it's switched to from the sound player at that moment. */
+    fun open(i: Item, startMs: Int = 0) {
         close()
         if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
         itemState.value = i; full.value = true
@@ -98,7 +99,11 @@ object VideoNow {
         val m = MediaPlayer(); mp = m
         runCatching {
             m.setDataSource(i.v.path)
-            m.setOnPreparedListener { dur.value = maxOf(1, it.duration); ready.value = true; it.start(); playing.value = true; tick() }
+            m.setOnPreparedListener {
+                dur.value = maxOf(1, it.duration); ready.value = true
+                if (startMs > 0) { val t = startMs.coerceIn(0, it.duration); runCatching { it.seekTo(t) }; pos.value = t }
+                it.start(); playing.value = true; tick()
+            }
             m.setOnCompletionListener { playing.value = false; pos.value = dur.value }
             m.prepareAsync()
         }.onFailure { AppLog.w("video", "Couldn't play ${i.v.path}: ${it.message}"); Director.toast("Couldn't play the video."); close() }

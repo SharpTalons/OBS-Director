@@ -154,7 +154,7 @@ private object LowerNames {
 
 @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
 @Composable
-internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Unit) {
+internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, fixNow: Boolean = false, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val inFile = remember(r, c, v.obsFile) { r.forObsFile(v.obsFile).clips.firstOrNull { it.id == c.id } ?: c }
@@ -209,6 +209,14 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, onClose: () -> Un
     val changed = words != v.words || photos != v.photos || parts != original
     val removedNow = change?.removed.orEmpty()
     val showChange = change?.let { !it.none && v.keptAs != sig } == true
+    // opened from the clip's amber line: go straight to updating the video
+    var fixAsked by remember { mutableStateOf(false) }
+    LaunchedEffect(change, showChange) {
+        val ch = change ?: return@LaunchedEffect
+        if (!fixNow || fixAsked || !showChange) return@LaunchedEffect
+        fixAsked = true
+        if (ch.shrank > 0) askRemove = true else if (ch.grew > 0) askGrow = true
+    }
 
     // the preview: the video without words, words drawn over it at the playhead
     val mp = remember(base) { MediaPlayer() }

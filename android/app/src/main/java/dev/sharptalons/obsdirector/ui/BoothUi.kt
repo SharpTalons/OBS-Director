@@ -248,17 +248,20 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
         onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
         else -> "Put aside on the booth list"
     }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surfaceHigh).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.Groups, null, tint = T.text2, modifier = Modifier.size(20.dp))
-            Text(status ?: if (controller) "Not on the booth list yet" else "Only on this phone", style = Type.row, modifier = Modifier.weight(1f))
-        }
-        videoWords(video, onList?.sig)?.let { (t, tint) -> Row { SmallLabel(t, tint) } }
-        if (onList == null && !(c.suggested && !controller)) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BoothButton(if (controller) "Put on the booth list" else "Suggest to the booth", strong = true) { Booth.suggest(file, r.file, c, fileClip) }
-        }
-        if (onList?.state == "official" && onList.edited) Text("You changed it after the controller accepted it: the booth has your new times.", style = Type.small)
-    }
+    // a row of the clip page: Put on the booth list (or Suggest to the booth) while it isn't, else where it stands
+    val canAsk = onList == null && !(c.suggested && !controller)
+    val words = videoWords(video, onList?.sig)
+    val edited = onList?.state == "official" && onList.edited
+    ActionRow(if (canAsk) (if (controller) "Put on the booth list" else "Suggest to the booth") else status ?: "Only on this phone",
+        Icons.Outlined.Groups, tone = if (onList?.state == "official") Tints.ok else null,
+        sub = when {
+            edited -> "You changed it after the controller accepted it: the booth has your new times."
+            // the video was made from the clip's own times: the list is only the booth's record for the editors
+            canAsk && video?.done == true -> if (controller) "Not needed for the video. Adds it to the list the editors get." else "Not needed for the video. Asks the controller to add it."
+            canAsk -> if (controller) "Not on the booth list yet" else "Only on this phone"
+            else -> null
+        }, trailing = if (video?.done == true) null else words?.first, chevron = canAsk,
+        onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
 }
 
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */

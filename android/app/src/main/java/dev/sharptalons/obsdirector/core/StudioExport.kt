@@ -62,10 +62,11 @@ object StudioExport {
     enum class Shape(val label: String, val hint: String, private val full: Size, private val small: Size) {
         TALL("9:16", "Upright, for Status, Reels, Stories and Shorts.", Size(1080, 1920, 8_000_000), Size(720, 1280, 1_500_000)),
         SQUARE("1:1", "Square, for feeds.", Size(1080, 1080, 6_000_000), Size(720, 720, 1_100_000)),
-        WIDE("16:9", "Wide, for YouTube and screens.", Size(1920, 1080, 8_000_000), Size(1280, 720, 1_500_000));
+        WIDE("16:9", "Wide, for YouTube and screens.", Size(1920, 1080, 8_000_000), Size(1280, 720, 1_500_000)),
+        CLASSIC("4:3", "Classic, for slides and older screens.", Size(1440, 1080, 7_000_000), Size(960, 720, 1_300_000));
         /** the size and bit rate: full quality, or small enough to send on WhatsApp */
         fun size(whatsApp: Boolean): Size = if (whatsApp) small else full
-        val wide: Boolean get() = this == WIDE
+        val wide: Boolean get() = this == WIDE || this == CLASSIC
         /** width over height */
         val ratio: Float get() = full.w.toFloat() / full.h
     }
@@ -93,6 +94,9 @@ object StudioExport {
         val fade: Boolean = true,
     )
 
+    /** words on the video from [fromMs] to [toMs] (ms into the video) */
+    data class Words(val text: String, val fromMs: Long, val toMs: Long)
+
     data class Options(
         val photos: List<Uri>,
         /** how long each photo shows; they add up to the sound's length */
@@ -107,6 +111,10 @@ object StudioExport {
         val music: Music? = null,
         /** how much louder or quieter the song is in every 10 ms of the video, for [Music.duck]; empty: no change */
         val duck: FloatArray = FloatArray(0),
+        /** words over the video, each for its own time */
+        val words: List<Words> = emptyList(),
+        /** the thumbnail: shown for the first moment, so players and chats show it as the cover */
+        val cover: Uri? = null,
     )
 
     /** about how big the video will be, in bytes */
@@ -227,6 +235,12 @@ object StudioExport {
                 overlays += NextPhoto(context, o.photos[i + 1], size.w, size.h, o.fill, clock, lenUs, crossUs)
             }
             if (i == 0 && o.title.isNotBlank()) overlays += titleOverlay(o.title.trim(), o.shape, size)
+            // the words whose time falls in this photo's, each showing only for its own time
+            val startMs = o.durationsMs.take(i).sum()
+            for (wd in o.words) if (wd.text.isNotBlank() && wd.toMs > startMs && wd.fromMs < startMs + ms)
+                overlays += TimedWords(wordsText(wd.text.trim(), o.shape, size), clock, (wd.fromMs - startMs) * 1000, (wd.toMs - startMs) * 1000)
+            // the thumbnail, for the first tenth of a second of the video
+            if (i == 0 && o.cover != null) overlays += Still(context, o.cover, size.w, size.h, o.fill, clock, 100_000L)
             if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
             EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setImageDurationMs(ms).build())
                 .setFrameRate(30)
@@ -352,7 +366,7 @@ object StudioExport {
         }
 
         private fun frame(): Bitmap {
-            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val out = androidx.core.graphics.createBitmap(w, h)
             val canvas = Canvas(out)
             canvas.drawColor(Color.BLACK)
             val photo = runCatching {
@@ -374,6 +388,57 @@ object StudioExport {
             super.release()
             bitmap = null
         }
+    }
+
+    /** words that show between [fromUs] and [toUs] of this photo's own time */
+    private class TimedWords(private val text: SpannableString, private val clock: LocalClock, private val fromUs: Long, private val toUs: Long) : TextOverlay() {
+        private val on = StaticOverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.72f).build()
+        private val off = StaticOverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.72f).setAlphaScale(0f).build()
+        override fun getText(presentationTimeUs: Long): SpannableString = text
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings {
+            val local = clock.at(presentationTimeUs)
+            return if (local in fromUs until toUs) on else off
+        }
+    }
+
+    /** a picture laid over the first [forUs] of a photo: the thumbnail */
+    private class Still(private val context: Context, private val uri: Uri, private val w: Int, private val h: Int,
+                        private val fill: Boolean, private val clock: LocalClock, private val forUs: Long) : BitmapOverlay() {
+        private var bitmap: Bitmap? = null
+        override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap ?: frameOf(context, uri, w, h, fill).also { bitmap = it }
+        override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings =
+            StaticOverlaySettings.Builder().setAlphaScale(if (clock.at(presentationTimeUs) < forUs) 1f else 0f).build()
+        override fun release() { super.release(); bitmap = null }
+    }
+
+    /** [uri] drawn the size of the video, filled or fitted, on black */
+    private fun frameOf(context: Context, uri: Uri, w: Int, h: Int, fill: Boolean): Bitmap {
+        val out = androidx.core.graphics.createBitmap(w, h)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.BLACK)
+        val photo = runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+                val s = maxOf(w.toFloat() / info.size.width, h.toFloat() / info.size.height)
+                if (s < 1f) d.setTargetSize((info.size.width * s).toInt().coerceAtLeast(1), (info.size.height * s).toInt().coerceAtLeast(1))
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        }.getOrNull() ?: return out
+        val s = if (fill) maxOf(w.toFloat() / photo.width, h.toFloat() / photo.height) else minOf(w.toFloat() / photo.width, h.toFloat() / photo.height)
+        val dw = photo.width * s; val dh = photo.height * s
+        canvas.drawBitmap(photo, null, RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+        photo.recycle()
+        return out
+    }
+
+    /** words in white on a dark band, as the title */
+    private fun wordsText(words: String, shape: Shape, size: Size): SpannableString {
+        val text = SpannableString(" $words ")
+        val px = ((if (shape.wide) 56 else 64) * minOf(size.w, size.h) / 1080f).toInt()
+        text.setSpan(AbsoluteSizeSpan(px), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(ForegroundColorSpan(Color.WHITE), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(BackgroundColorSpan(Color.argb(150, 0, 0, 0)), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text.setSpan(StyleSpan(android.graphics.Typeface.BOLD), 0, text.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return text
     }
 
     /** the title in white on a dark band, near the bottom of the frame */

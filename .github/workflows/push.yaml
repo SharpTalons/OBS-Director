@@ -1,30 +1,65 @@
 name: Push
 run-name: ${{ github.ref_name }} push run 🚀
-# Every push to main builds the Windows plugin installer and the signed Android
-# app, then publishes them as release v<version> (the version in buildspec.json), marked
-# latest. Pushing main again without a version bump refreshes that release's files. The
-# app's in-app update check reads releases/latest, so only app releases are ever "latest".
+# Every merge to main releases, on its own. If the version in buildspec.json was already
+# released, the first job picks the next one from CHANGELOG.md's [Unreleased] section
+# (.github/scripts/next-version.sh), commits that to main and starts this workflow again on
+# it. Otherwise it builds the Windows plugin installer and the signed Android app and
+# publishes them as release v<version>, marked latest. The app's in-app update check reads
+# releases/latest, so only app releases are ever "latest".
 on:
   push:
     branches:
       - master
       - main
       - 'release/**'
+  workflow_dispatch:
 permissions:
   contents: write
+  actions: write
 concurrency:
   group: '${{ github.workflow }} @ ${{ github.ref }}'
   cancel-in-progress: false
 jobs:
+  version:
+    name: Next Version 🔢
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.next.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Released already? Then the next version 🔢
+        id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ver="$(jq -r .version buildspec.json)"
+          main=$([[ "${GITHUB_REF_NAME}" == main || "${GITHUB_REF_NAME}" == master ]] && echo yes || echo no)
+          if [[ "${main}" == no ]] || ! gh release view "v${ver}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
+            echo "v${ver} isn't released yet (or this isn't main): build it."
+            echo "build=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          next="$(.github/scripts/next-version.sh .)"
+          echo "v${ver} is already released: this merge becomes ${next}."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release ${next}" -m "Set by the Push workflow after the merge of ${GITHUB_SHA::7}."
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          # a push made with this workflow's own token starts no workflow, so start it on the new commit
+          gh workflow run push.yaml --ref "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}"
+          echo "build=false" >> "$GITHUB_OUTPUT"
+
   check-format:
     name: Check Formatting 🔍
-    if: github.ref_name == 'master' || github.ref_name == 'main'
+    needs: version
+    if: needs.version.outputs.build == 'true' && (github.ref_name == 'master' || github.ref_name == 'main')
     uses: ./.github/workflows/check-format.yaml
     permissions:
       contents: read
 
   build-project:
     name: Build Project 🧱
+    needs: version
+    if: needs.version.outputs.build == 'true'
     uses: ./.github/workflows/build-project.yaml
     secrets:
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -38,12 +73,16 @@ jobs:
 
   plugin-tests:
     name: Plugin Tests 🧪
+    needs: version
+    if: needs.version.outputs.build == 'true'
     uses: ./.github/workflows/plugin-tests.yaml
     permissions:
       contents: read
 
   android:
     name: Android App 🤖
+    needs: version
+    if: needs.version.outputs.build == 'true'
     uses: ./.github/workflows/android.yaml
     with:
       publish: ${{ github.ref_name == 'main' || github.ref_name == 'master' }}
@@ -53,9 +92,9 @@ jobs:
 
   publish-release:
     name: Publish Release 🛫
-    if: github.ref_name == 'main' || github.ref_name == 'master'
+    if: needs.version.outputs.build == 'true' && (github.ref_name == 'main' || github.ref_name == 'master')
     runs-on: ubuntu-24.04
-    needs: [check-format, build-project, plugin-tests, android]
+    needs: [version, check-format, build-project, plugin-tests, android]
     defaults:
       run:
         shell: bash
@@ -135,7 +174,7 @@ jobs:
           # A pre-release (0.2.0-beta1) is never "latest", so the update check doesn't offer it.
           if [[ "${VER}" == *-* ]]; then latest=(--prerelease --latest=false); else latest=(--latest); fi
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
-            # Same version pushed again without a bump: refresh the files on that release,
+            # The same version built again (a rerun): refresh the files on that release,
             # and remove files this build no longer makes, so the release holds only current ones.
             gh release upload "${tag}" release/* --clobber --repo "${GITHUB_REPOSITORY}"
             gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name' | while read -r name; do

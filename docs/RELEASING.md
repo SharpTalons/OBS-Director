@@ -18,7 +18,12 @@ One version for the whole project, following [Semantic Versioning](https://semve
 
 ## To release
 
-Change `"version"` in `buildspec.json`, add its section to `CHANGELOG.md`, and merge to `main`. The push to `main` builds everything and publishes `v<version>`, marked latest; the app on everyone's phone then offers it. Pushing `main` again without a bump replaces that release's files. A pre-release is never offered by the update check.
+Merge to `main`. Every merge releases, on its own: list the change under `## [Unreleased]` in `CHANGELOG.md` as you go, and nothing else is needed.
+
+- If the version in `buildspec.json` is already released, the Push workflow's first job ([`next-version.sh`](../.github/scripts/next-version.sh)) picks the next one: the next MINOR when `[Unreleased]` lists anything under Added, Changed, Removed or Deprecated, otherwise the next PATCH. It writes that into `buildspec.json`, turns `[Unreleased]` into the new version's dated section (or one that says "Small updates and fixes." when nothing was listed), commits it to `main` as "Release <version>" and starts the workflow again on that commit.
+- If it isn't released yet (you set it by hand, for example for a MAJOR or a pre-release), that version is built and published as it is.
+
+Each release builds everything and publishes `v<version>`, marked latest; the app on everyone's phone then offers it. A pre-release is never offered by the update check. `main` must accept pushes from GitHub Actions, so a branch rule that blocks them also stops the automatic releases.
 
 ## Android signing
 

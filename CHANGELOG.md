@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-21
+
 ### Added
 - **Clip Studio is rebuilt** on the phone and in the browser. Seven categories along the bottom: Canvas (9:16, 1:1, 16:9 and the new 4:3), Trim (trim the ends, or cut out a middle part), Picture and video, Sound, Words, Thumbnail and Export. Five layers, top to bottom: Words, Photos or videos, Video, the clip's own sound, Music. Tap a layer's name to add a layer above or below it, or to delete it. Words are boxes on the timeline: add them at the playhead, drag their ends, edit or delete them. Undo and Redo sit at the top. Zoom the timeline with the buttons, or pinch it. Drag a chosen photo in the frame to choose its crop. Play works as soon as there is sound, with no photos needed. Choose a thumbnail, and pick full size or WhatsApp size when you export.
 - **Switch between the video and audio players** from the same moment, both ways, on the phone and in the browser.

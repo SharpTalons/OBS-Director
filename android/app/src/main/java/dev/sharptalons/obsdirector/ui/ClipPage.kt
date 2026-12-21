@@ -5,6 +5,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +25,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
@@ -58,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -123,7 +129,7 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
     val scope = rememberCoroutineScope()
     val key = clipKey(r, c)
     val sharing = "share:$key" in busy
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (mode == "note") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("Note and tags", style = Type.cardTitle.copy(fontSize = 22.sp), modifier = Modifier.semantics { heading() })
@@ -158,63 +164,59 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
         }
         val soundChanged = change?.takeIf { !it.none && onPhone != null && inFile != null && onPhone.keptAs != VideoEdit.sigOf(inFile) }
 
-        ClipHead(r, c, onPhone, onPlayVideo)
-        if (c.tags.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            c.tags.forEach { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
+        // the clip itself: its picture (the video, or its sound), name, times, tags, and the two players
+        ClipHero(r, c, onPhone, soundChanged, playing = playing, loadingAudio = loading == key, onPlay = onPlay, onPlayVideo = onPlayVideo,
+            onFix = { ClipStudioing.fix(r, c) })
+
+        RowGroup { SyncRepairRow(r, c) }
+
+        RowGroup {
+            ActionRow(if (c.note.isBlank()) "Add a note" else "Edit note", Icons.Outlined.Edit, sub = if (c.tags.isEmpty()) "Its note and tags" else "${c.tags.size} tag" + (if (c.tags.size == 1) "" else "s")) { mode = "note" }
+            // the editor is a page of its own over this sheet; Save or Cancel there comes back here
+            ActionRow("Edit audio", Icons.Outlined.ContentCut, sub = "Trim it, or cut a part out") { ClipEditing.open(r, c, back = true) }
+            // the video and its sound when it has a video, else the sound
+            ActionRow("Clip to Clip Studio", Icons.Outlined.Movie,
+                sub = if (onPhone != null) "The video and its sound" else "The sound, to add pictures, words and music") { ClipStudioing.open(r, c) }
         }
 
-        // the video, when there is one: where it stands, and the amber line that brings it in line with the sound
-        if (onPhone != null) VideoStateCard(onPhone, soundChanged, onOpen = { onPlayVideo(onPhone) }, onFix = { ClipStudioing.fix(r, c) })
+        RowGroup {
+            // Extract video using clip: its state on the PC. Once a video exists it comes back only as "again",
+            // when the sound changed or the video failed.
+            val failed = job?.state == "failed" || job?.state == "missing"
+            val hasVideo = onPhone != null || job?.done == true
+            val again = soundChanged != null || pv?.changed == true
+            if (pv != null) when {
+                failed -> ActionRow("Extract video again", Icons.Outlined.ErrorOutline, tone = Tints.rec,
+                    sub = if (job?.state == "missing") "The PC can't find this recording. Check it's in OBS's recordings folder."
+                    else job?.error?.ifBlank { null } ?: "The video didn't work on the PC") { extracting = true }
+                job != null && (job.state == "cutting" || job.state == "checking") ->
+                    ActionRow("Extracting the video · ${(job.progress * 100).toInt()}%", Icons.Outlined.Laptop, tone = Tints.blue, progress = job.progress.toFloat())
+                job != null && !job.done && job.state != "cancelled" -> ActionRow(
+                    if (job.whenToMake == "after") "Extracts after the service" else "Waiting on the PC", if (job.whenToMake == "after") Icons.Outlined.Schedule else Icons.Outlined.HourglassTop,
+                    tone = Tints.amber, sub = "Extract video using clip") { extracting = true }
+                hasVideo && again -> ActionRow("Extract video again", Icons.Outlined.Laptop, tone = Tints.amber, sub = "The sound changed since the video was made") { extracting = true }
+                hasVideo -> {}
+                else -> ActionRow(if (pv.controller) "Extract video using clip" else "Ask the booth for the video", Icons.Outlined.Laptop,
+                    sub = "The PC cuts it from the OBS recording") { extracting = true }
+            }
 
-        // the two players: the video first and big when there is one, the sound smaller
-        if (onPhone != null) SheetMainButton("Play video", Icons.Outlined.PlayArrow) { onPlayVideo(onPhone) }
-        ActionRow(when { loading == key -> "Loading…"; playing -> "Playing audio…"; else -> "Play audio" }, Icons.Outlined.Headphones,
-            tone = if (onPhone == null) Tint(T.primaryContainer, T.onPrimaryContainer) else null, compact = true, working = loading == key, onClick = onPlay)
-
-        SyncRepairRow(r, c)
-
-        ActionRow(if (c.note.isBlank()) "Add a note" else "Edit note", Icons.Outlined.Edit) { mode = "note" }
-        // the editor is a page of its own over this sheet; Save or Cancel there comes back here
-        ActionRow("Edit audio", Icons.Outlined.ContentCut) { ClipEditing.open(r, c, back = true) }
-        // the video and its sound when it has a video, else the sound
-        ActionRow("Clip to Clip Studio", Icons.Outlined.Movie,
-            sub = if (onPhone != null) "The video and its sound" else "The sound, to add pictures, words and music") { ClipStudioing.open(r, c) }
-
-        // Extract video using clip: its state on the PC. Once a video exists it comes back only as "again",
-        // when the sound changed or the video failed.
-        val failed = job?.state == "failed" || job?.state == "missing"
-        val hasVideo = onPhone != null || job?.done == true
-        val again = soundChanged != null || pv?.changed == true
-        if (pv != null) when {
-            failed -> ActionRow("Extract video again", Icons.Outlined.ErrorOutline, tone = Tints.rec,
-                sub = if (job?.state == "missing") "The PC can't find this recording. Check it's in OBS's recordings folder."
-                else job?.error?.ifBlank { null } ?: "The video didn't work on the PC") { extracting = true }
-            job != null && (job.state == "cutting" || job.state == "checking") ->
-                ActionRow("Extracting the video · ${(job.progress * 100).toInt()}%", Icons.Outlined.Laptop, tone = Tints.blue, progress = job.progress.toFloat())
-            job != null && !job.done && job.state != "cancelled" -> ActionRow(
-                if (job.whenToMake == "after") "Extracts after the service" else "Waiting on the PC", if (job.whenToMake == "after") Icons.Outlined.Schedule else Icons.Outlined.HourglassTop,
-                tone = Tints.amber, sub = "Extract video using clip") { extracting = true }
-            hasVideo && again -> ActionRow("Extract video again", Icons.Outlined.Laptop, tone = Tints.amber, sub = "The sound changed since the video was made") { extracting = true }
-            hasVideo -> {}
-            else -> ActionRow(if (pv.controller) "Extract video using clip" else "Ask the booth for the video", Icons.Outlined.Laptop,
-                sub = "The PC cuts it from the OBS recording") { extracting = true }
+            // Download extracted video to this phone: once the PC has it, until the phone has it
+            when {
+                arriving != null -> ActionRow("Downloading to this phone", Icons.Outlined.FileDownload, tone = Tints.blue, sub = arriving.words, progress = arriving.fraction ?: 0f)
+                onPhone == null && job?.done == true && pv.controller -> ActionRow("Download extracted video to this phone", Icons.Outlined.FileDownload,
+                    tone = Tints.ok, sub = "Ready on the PC") { downloading = true }
+                onPhone == null && pv != null && job != null && !job.done && wanted.containsKey("${pv.file}|${c.id}") ->
+                    ActionRow("Comes to this phone when it's ready", Icons.Outlined.Smartphone, sub = "You don't need to do anything")
+            }
         }
 
-        // Download extracted video to this phone: once the PC has it, until the phone has it
-        when {
-            arriving != null -> ActionRow("Downloading to this phone", Icons.Outlined.FileDownload, tone = Tints.blue, sub = arriving.words, progress = arriving.fraction ?: 0f)
-            onPhone == null && job?.done == true && pv.controller -> ActionRow("Download extracted video to this phone", Icons.Outlined.FileDownload,
-                tone = Tints.ok, sub = "Ready on the PC") { downloading = true }
-            onPhone == null && pv != null && job != null && !job.done && wanted.containsKey("${pv.file}|${c.id}") ->
-                ActionRow("Comes to this phone when it's ready", Icons.Outlined.Smartphone, sub = "You don't need to do anything")
+        RowGroup {
+            ActionRow(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, working = sharing,
+                sub = "Or save it to this phone's storage") { if (onPhone != null) shareAsk = true else onShare() }
+            // the booth list: on it, suggested, or not yet
+            ClipBoothRow(r, c)
         }
-
-        ActionRow(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, working = sharing,
-            sub = "Or save it to this phone's storage") { if (onPhone != null) shareAsk = true else onShare() }
-
-        // the booth list: on it, suggested, or not yet
-        ClipBoothRow(r, c)
-        DangerLink("Delete clip", onDelete)
+        RowGroup { ActionRow("Delete clip", Icons.Outlined.DeleteOutline, danger = true, chevron = false, onClick = onDelete) }
 
         if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
             onGo = { now, send -> pv.request(now); if (send != null) PhoneVideos.fetchWhenReady(pv.file, c.id, send, clipTitle(r, c), pv.fileClip.keptMs) },
@@ -231,66 +233,116 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
     }
 }
 
-/** The clip's name, note, times and star, beside its picture: the video's frame when it has one, else its sound. */
+/**
+ * The top of the clip page: one card with the clip's picture across its width (the video's frame
+ * with a play button, or the clip's own sound as a waveform), its name, times, star and tags, and
+ * the players: Play video and Play audio side by side when it has a video, else Play audio. When
+ * the sound changed since the video was made, the amber line with Update closes the card.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ClipHead(r: Recording, c: Clip, video: PhoneVideo?, onPlayVideo: (PhoneVideo) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+private fun ClipHero(r: Recording, c: Clip, video: PhoneVideo?, changed: VideoEdit.Change?, playing: Boolean, loadingAudio: Boolean,
+                     onPlay: () -> Unit, onPlayVideo: (PhoneVideo) -> Unit, onFix: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(T.surfaceHigh)) {
+        // the picture
         if (video != null) {
             val frame = rememberFrame(video.path, video.savedAt)
-            Box(Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(14.dp)).background(T.raised)
-                .clickable(role = Role.Button) { onPlayVideo(video) }.semantics { contentDescription = "Play the video" }, contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
+                .clickable(role = Role.Button, onClickLabel = "Play video") { onPlayVideo(video) }.semantics { contentDescription = "The video. Play it." },
+                contentAlignment = Alignment.Center) {
                 if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xB30A0C10)), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color(0x99000000))))
+                Box(Modifier.size(64.dp).clip(CircleShape).background(Color(0xCC0A0C10)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
                 }
-                if (video.lengthMs > 0) Text(clipLength(video.lengthMs), style = Type.tiny.copy(fontSize = 10.sp, color = Color.White, fontWeight = FontWeight.Bold),
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xA6000000)).padding(horizontal = 4.dp))
+                HeroBadge(listOfNotNull("Video on this phone", when (video.quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" },
+                    if (video.additions.isNotEmpty()) "edited" else null).joinToString(" · "), Icons.Outlined.Smartphone, Modifier.align(Alignment.TopStart).padding(12.dp))
+                Text(listOfNotNull(if (video.lengthMs > 0) clipLength(video.lengthMs) else null, mbText(video.bytes)).joinToString(" · "),
+                    style = Type.meta.copy(color = Color.White, fontWeight = FontWeight.Medium),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 8.dp, vertical = 3.dp))
             }
-        } else Box(Modifier.size(88.dp).clip(CookieShape(10, 0.05f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+        } else Box(Modifier.fillMaxWidth().height(112.dp).background(Level.clipSoft.bg), contentAlignment = Alignment.Center) {
             CookieWave(Director.liveEnvelope(r.file)?.let { RepairManager.envelopeFor(c, it) } ?: RepairManager.envelopeFor(c, r.envelope),
-                c.startMs, c.endMs, c.endMs, Modifier.size(width = 56.dp, height = 36.dp), r = r, c = c)
+                c.startMs, c.endMs, c.endMs, Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 20.dp), bars = 56, r = r, c = c, color = Level.clipSoft.ink)
+            HeroBadge("Sound only", Icons.Outlined.Headphones, Modifier.align(Alignment.TopStart).padding(12.dp))
+            Text(clipLength(c.endMs - c.startMs), style = Type.meta.copy(color = Level.clipSoft.ink, fontWeight = FontWeight.Medium),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp))
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(c.shortName(), style = Type.display.copy(fontSize = 24.sp, lineHeight = 30.sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics { heading() })
-            if (c.name.isNotBlank()) Text(c.name, style = Type.meta.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(clipMeta(r, c) + " · " + recordingDay(c.createdAt) + if (video != null) " · has a video" else "", style = Type.meta)
+        // the name, times, star and tags
+        Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f).padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(c.shortName(), style = Type.display.copy(fontSize = 22.sp, lineHeight = 28.sp), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() })
+                    if (c.name.isNotBlank()) Text(c.name, style = Type.meta.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(clipMeta(r, c) + " · " + recordingDay(c.createdAt), style = Type.meta)
+                }
+                Box(Modifier.size(48.dp).clip(CircleShape)
+                    .toggleable(value = c.favourite, role = Role.Checkbox) { on -> ClipStore.updateClip(r.file, c.copy(favourite = on)) }
+                    .semantics { contentDescription = "Star" }, contentAlignment = Alignment.Center) {
+                    Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(26.dp))
+                }
+            }
+            if (c.tags.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                c.tags.forEach { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
+            }
         }
-        Box(Modifier.size(48.dp).clip(CircleShape).background(if (c.favourite) Tints.amber.bg else T.raised)
-            .toggleable(value = c.favourite, role = Role.Checkbox) { on -> ClipStore.updateClip(r.file, c.copy(favourite = on)) }
-            .semantics { contentDescription = "Star" }, contentAlignment = Alignment.Center) {
-            Icon(if (c.favourite) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (c.favourite) Tints.amber.ink else T.text2, modifier = Modifier.size(24.dp))
+        // the players
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (video != null) {
+                PlayPill("Play video", Icons.Outlined.PlayArrow, main = true, modifier = Modifier.weight(1f)) { onPlayVideo(video) }
+                PlayPill(if (loadingAudio) "Loading…" else if (playing) "Playing…" else "Play audio", Icons.Outlined.Headphones, working = loadingAudio,
+                    modifier = Modifier.weight(1f), onClick = onPlay)
+            } else PlayPill(if (loadingAudio) "Loading…" else if (playing) "Playing audio…" else "Play audio", Icons.Outlined.PlayArrow, main = true,
+                working = loadingAudio, modifier = Modifier.weight(1f), onClick = onPlay)
+        }
+        // the sound changed since the video was made
+        if (video != null && changed != null) Row(Modifier.fillMaxWidth().background(Tints.amber.bg)
+            .clickable(role = Role.Button, onClickLabel = "Update the video", onClick = onFix).heightIn(min = 64.dp).padding(horizontal = 18.dp, vertical = 12.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(Icons.Outlined.WarningAmber, null, tint = Tints.amber.ink, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f)) {
+                Text("The video no longer matches the sound", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
+                Text(listOfNotNull(if (changed.shrank > 0) clipLength(changed.shrank) + " was cut from the sound" else null,
+                    if (changed.grew > 0) clipLength(changed.grew) + " was added to the sound" else null).joinToString(" · ").ifBlank { "The sound was edited" },
+                    style = Type.meta.copy(color = Tints.amber.ink.copy(alpha = 0.85f)))
+            }
+            Text("Update", style = Type.meta.copy(fontWeight = FontWeight.Bold, color = Tints.amber.bg),
+                modifier = Modifier.clip(RoundedCornerShape(16.dp)).background(Tints.amber.ink).padding(horizontal = 14.dp, vertical = 8.dp))
         }
     }
 }
 
-/** Where the video stands: on this phone, edited or not; and the amber line when the sound changed since. */
+/** A small label over the clip's picture: what it is. */
 @Composable
-private fun VideoStateCard(v: PhoneVideo, ch: VideoEdit.Change?, onOpen: () -> Unit, onFix: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surfaceHigh), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(Icons.Outlined.Smartphone, null, tint = Tints.ok.ink, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Extracted video on this phone", style = Type.row)
-                Text(listOfNotNull(if (v.quality == "720") "720p" else if (v.quality == "1080") "1080p" else "Original",
-                    if (v.additions.isNotEmpty()) "edited in Clip Studio" else null, mbText(v.bytes)).joinToString(" · "),
-                    style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (ch != null) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp)).background(Tints.amber.bg)
-            .clickable(role = Role.Button, onClickLabel = "Update the video", onClick = onFix).heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.WarningAmber, null, tint = Tints.amber.ink, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f)) {
-                Text("The video no longer matches the sound", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
-                Text(listOfNotNull(if (ch.shrank > 0) clipLength(ch.shrank) + " was cut from the sound" else null,
-                    if (ch.grew > 0) clipLength(ch.grew) + " was added to the sound" else null).joinToString(" · ") + ". Tap to update the video.",
-                    style = Type.meta.copy(color = Tints.amber.ink))
-            }
-            Text("Update ›", style = Type.meta.copy(fontWeight = FontWeight.Bold, color = Color(0xFFFFD98F)))
-        }
+private fun HeroBadge(text: String, icon: ImageVector, modifier: Modifier) {
+    Row(modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xB3101216)).padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(14.dp))
+        Text(text, style = Type.tiny.copy(color = Color.White, fontWeight = FontWeight.Medium), maxLines = 1)
     }
+}
+
+/** A player button on the clip's card: the main one filled, the other tonal. */
+@Composable
+private fun PlayPill(label: String, icon: ImageVector, modifier: Modifier = Modifier, main: Boolean = false, working: Boolean = false, onClick: () -> Unit) {
+    val bg = if (main) T.primary else T.secondaryContainer
+    val ink = if (main) T.onPrimary else T.onSecondaryContainer
+    Row(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(bg).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+        if (working) CircularProgressIndicator(Modifier.size(20.dp), color = ink, strokeWidth = 2.5.dp)
+        else Icon(icon, null, tint = ink, modifier = Modifier.size(22.dp))
+        Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+/**
+ * Rows that belong together, as one rounded block with a thin gap between them. Draws nothing when
+ * none of its rows shows.
+ */
+@Composable
+internal fun RowGroup(content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) { content() }
 }
 
 /**
@@ -328,7 +380,7 @@ private fun SyncRepairRow(r: Recording, c: Clip) {
         }
         repairing -> ActionRow("Repairing the sound…", Icons.Outlined.Restore, tone = Tints.blue, working = true, sub = "From the OBS recording")
         sync == null || sync.state == Sync.NONE -> ActionRow("Sync its audio to repair", Icons.Outlined.Sync, tone = Tints.amber,
-            sub = "$dropText. Brings the OBS recording's sound to this phone and repairs the clip" + if (connected) "" else " once you connect") { want() }
+            sub = "$dropText. Repairs it from the OBS recording's sound" + if (connected) "" else " once you connect") { want() }
         sync.state == Sync.WANTED -> ActionRow("Waiting to sync", Icons.Outlined.HourglassTop, tone = Tints.amber, working = connected,
             sub = if (connected) "Asking the PC for the recording's sound" else "Starts when this phone connects to the PC")
         sync.state == Sync.WAITING_PC -> ActionRow("Waiting for the PC", Icons.Outlined.HourglassTop, tone = Tints.amber, working = true,
@@ -354,30 +406,35 @@ private fun SyncRepairRow(r: Recording, c: Clip) {
 }
 
 /**
- * One action on the clip page: a full-width row with its icon, its whole name, a line under it when
- * it helps, and its state: a spinner while it works, a bar when it knows how far, a word on the right.
+ * One action on the clip page: a full-width row in a [RowGroup], its icon in a round tile, its whole
+ * name and a line under it when it helps, and its state on the right: a spinner while it works, a
+ * bar when it knows how far, a word in a chip, or an arrow when it opens something.
  */
 @Composable
 internal fun ActionRow(label: String, icon: ImageVector, tone: Tint? = null, sub: String? = null, working: Boolean = false, progress: Float? = null,
-                       trailing: String? = null, compact: Boolean = false, onClick: (() -> Unit)? = null) {
-    val bg = tone?.bg ?: T.secondaryContainer
-    val ink = tone?.ink ?: T.onSecondaryContainer
-    Column(Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 60.dp).clip(RoundedCornerShape(18.dp)).background(bg)
+                       trailing: String? = null, compact: Boolean = false, danger: Boolean = false, chevron: Boolean = true, onClick: (() -> Unit)? = null) {
+    val tile = if (danger) Tints.rec else tone ?: Tint(T.surfaceHighest, T.text)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(T.surfaceHigh)
         .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
         .semantics { if (progress != null) stateDescription = "${(progress * 100).toInt()}%" }) {
-        Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 52.dp else 60.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = if (compact) 56.dp else 68.dp).padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (working) CircularProgressIndicator(Modifier.size(22.dp), color = ink, strokeWidth = 2.5.dp)
-            else Icon(icon, null, tint = ink, modifier = Modifier.size(22.dp))
-            Column(Modifier.weight(1f)) {
-                Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (sub != null) Text(sub, style = Type.meta.copy(color = ink.copy(alpha = 0.8f)), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.size(40.dp).clip(CircleShape).background(tile.bg), contentAlignment = Alignment.Center) {
+                if (working) CircularProgressIndicator(Modifier.size(20.dp), color = tile.ink, strokeWidth = 2.5.dp)
+                else Icon(icon, null, tint = tile.ink, modifier = Modifier.size(20.dp))
             }
-            if (trailing != null) Text(trailing, style = Type.meta.copy(fontWeight = FontWeight.Bold, color = ink),
-                modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(ink.copy(alpha = 0.14f)).padding(horizontal = 10.dp, vertical = 6.dp))
+            Column(Modifier.weight(1f)) {
+                Text(label, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (danger) Tints.rec.ink else T.text),
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (sub != null) Text(sub, style = Type.meta.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            val chip = tone ?: Tint(T.secondaryContainer, T.onSecondaryContainer)
+            if (trailing != null) Text(trailing, style = Type.meta.copy(fontWeight = FontWeight.Bold, color = chip.ink),
+                modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(chip.bg).padding(horizontal = 12.dp, vertical = 6.dp))
+            else if (onClick != null && chevron) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.muted, modifier = Modifier.size(22.dp))
         }
         if (progress != null) LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(3.dp),
-            color = ink, trackColor = Color.Transparent)
+            color = tile.ink, trackColor = Color.Transparent)
     }
 }
 
@@ -395,8 +452,10 @@ internal fun ShareWhatBody(name: String, onVideo: () -> Unit, onAudio: () -> Uni
     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Share or save $name", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
         Text("Then pick an app, or Save to phone storage.", style = Type.meta.copy(color = T.text2))
-        ActionRow("Video", Icons.Outlined.Movie, sub = "The extracted video as it is on this phone", onClick = onVideo)
-        ActionRow("Audio only", Icons.Outlined.Headphones, sub = "The sound with your latest edits", onClick = onAudio)
+        RowGroup {
+            ActionRow("Video", Icons.Outlined.Movie, tone = Level.video, sub = "The extracted video as it is on this phone", onClick = onVideo)
+            ActionRow("Audio only", Icons.Outlined.Headphones, tone = Level.clipSoft, sub = "The sound with your latest edits", onClick = onAudio)
+        }
     }
 }
 

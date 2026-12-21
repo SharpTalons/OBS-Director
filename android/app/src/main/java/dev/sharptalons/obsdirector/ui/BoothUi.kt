@@ -256,9 +256,11 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
         Icons.Outlined.Groups, tone = if (onList?.state == "official") Tints.ok else null,
         sub = when {
             edited -> "You changed it after the controller accepted it: the booth has your new times."
+            // the video was made from the clip's own times: the list is only the booth's record for the editors
+            canAsk && video?.done == true -> if (controller) "Not needed for the video. Adds it to the list the editors get." else "Not needed for the video. Asks the controller to add it."
             canAsk -> if (controller) "Not on the booth list yet" else "Only on this phone"
             else -> null
-        }, trailing = words?.first, chevron = canAsk,
+        }, trailing = if (video?.done == true) null else words?.first, chevron = canAsk,
         onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
 }
 

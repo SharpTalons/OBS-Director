@@ -2365,12 +2365,14 @@ function clipBoothRow(r, c) {
 			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n
 				: onList.state === 'dismissed' ? 'The controller didn’t take it for the booth'
 					: onList.joinedInto ? 'Joined into another clip on the booth list' : 'Put aside on the booth list';
-	const sub = canAsk ? status : onList && onList.state === 'official' && onList.edited ? 'You changed it after the controller accepted it: the booth has your new times.'
+	/* the video was made from the clip's own times: the list is only the booth's record for the editors */
+	const made = v && v.state === 'done';
+	const sub = canAsk && made ? (controller ? 'Not needed for the video. Adds it to the list the editors get.' : 'Not needed for the video. Asks the controller to add it.')
+		: canAsk ? status : onList && onList.state === 'official' && onList.edited ? 'You changed it after the controller accepted it: the booth has your new times.'
 		: onList && onList.state === 'suggested' ? 'The controller decides' : null;
 	/* one row, as the phone's: the step to take, or where it stands; Extract and Download are rows of their own */
 	return actRow(canAsk ? (controller ? 'Put on the booth list' : 'Suggest to the booth') : status, 'device', {
 		tone: onList && onList.state === 'official' ? 'ok' : 'plain', sub,
-		trailing: v && v.state === 'done' ? 'Video ready' : null,
 		onclick: canAsk ? () => boothSuggest(file, c, fileClip) : null });
 }
 
@@ -4269,6 +4271,44 @@ async function shareAacFile(file) {
 }
 
 /**
+ * The top of both players: Mini player on the left (the sheet goes and it plays on small, as a
+ * swipe down does), what's playing in the middle, Stop playing on the right.
+ */
+function playerTop(what, onMini, onStop) {
+	return h('div.player-top',
+		h('button.player-top-btn', { type: 'button', 'data-key': 'player-mini', 'aria-label': 'Mini player', title: 'Mini player', onclick: onMini }, icon('chevDown', 24)),
+		h('span.player-top-what', what),
+		h('button.player-top-btn', { type: 'button', 'aria-label': 'Stop playing', title: 'Stop playing', onclick: onStop }, icon('close', 22)));
+}
+/** What you can do with what's playing, the same in both players: tiles, each an icon over its name. */
+function playerTiles(tiles) {
+	return tiles.length ? h('div.player-tiles', tiles.map(([label, ic, onclick, busy]) =>
+		h('button.player-tile', { type: 'button', onclick, disabled: !!busy }, h('span.player-tile-ic', icon(ic, 22)), h('span', busy ? 'Preparing…' : label)))) : null;
+}
+/** A sheet dragged down by its top (or the picture) goes small: [onDown] then, else it springs back. */
+function dragDown(dlg, onDown) {
+	let y0 = null, dy = 0, id = null;
+	dlg.addEventListener('pointerdown', (e) => {
+		if (e.button !== 0 || !e.target.closest('.player-top, .watch-frame, .player-art, .player-heading')) return;
+		y0 = e.clientY; dy = 0; id = e.pointerId;
+	});
+	dlg.addEventListener('pointermove', (e) => {
+		if (y0 === null || e.pointerId !== id) return;
+		dy = Math.max(0, e.clientY - y0);
+		if (dy > 8) { if (!dlg.hasPointerCapture(id)) dlg.setPointerCapture(id); dlg.style.transition = 'none'; dlg.style.transform = 'translateY(' + dy + 'px)'; }
+	});
+	const end = (e) => {
+		if (y0 === null || e.pointerId !== id) return;
+		const went = dy > 110; y0 = null;
+		dlg.style.transition = ''; dlg.style.transform = '';
+		if (went) { e.preventDefault(); onDown(); }
+		/* a drag isn't a tap: the click it ends in does nothing */
+		if (dy > 8) dlg.addEventListener('click', (c) => { c.stopPropagation(); c.preventDefault(); }, { capture: true, once: true });
+	};
+	dlg.addEventListener('pointerup', end); dlg.addEventListener('pointercancel', end);
+}
+
+/**
  * The full player, built round the sound, the same as the app's. What's playing; the sound, tall
  * enough to grab anywhere (click or drag to move, with the time over the playhead while you drag;
  * arrow keys move 5 s); where you are in large figures with the time left; back and forward 5 s
@@ -4342,24 +4382,28 @@ function playerSheet(key) {
 
 	const round = (ic, label, onclick) => h('button.player-round', { type: 'button', 'aria-label': label, onclick }, icon(ic, 28));
 	const pill = (ic, label, kind, onclick) => h('button.player-pill' + (kind ? '.' + kind : ''), { type: 'button', onclick }, ic ? icon(ic, 20) : null, label);
-	const actions = [];
+	let main = null;
+	const tiles = [];
 	if (what.r && what.c) {
 		const { r, c } = what;
 		/* the clip has a video on the PC: carry on watching it from this moment */
 		const x = state.canSendClipList ? clipVideoInfo(r, c) : null;
-		if (x && x.v && x.v.state === 'done') actions.push(pill('video', 'Switch to video', 'primary', () => {
-			const kept = timeToKept(c, player.posMs()); close(); watchVideo(r, c, x.v, x.file, kept);
-		}));
-		actions.push(pill('cut', 'Edit', '', () => { view.fullPlayer = false; openEditor(r, c); }));
-		actions.push(pill('share', 'Share', '', () => shareClipAudio(r, c)));
-	} else if (what.aac) actions.push(pill('share', 'Share', '', () => shareAacFile(what.aac)));
-	/* playing a clip ends neutrally: the red square and the word Stop belong to the recording */
-	/* close (×) keeps it playing in the bar below; this one stops it and closes */
-	actions.push(pill(null, 'Stop and close', '', () => { player.stop(); close(); }));
+		const video = x && x.v && x.v.state === 'done' ? x : null;
+		if (video) main = pill('video', 'Switch to video', 'primary', () => {
+			const kept = timeToKept(c, player.posMs()); close(); watchVideo(r, c, video.v, video.file, kept);
+		});
+		/* the same four as the video player's: Edit audio, Clip to Clip Studio, Edit note, Share */
+		tiles.push(['Edit audio', 'cut', () => { view.fullPlayer = false; openEditor(r, c); }]);
+		tiles.push(['Clip to Clip Studio', 'film', () => { player.stop(); close(); if (video) openVideoStudio(r, c, video.v, video.file); else openStudio(r, c); }]);
+		tiles.push(['Edit note', 'edit', () => { close(); view.sheet = { clip: clipKey(r, c) }; view.sheetMode = 'note'; render(); }]);
+		tiles.push(['Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing]);
+	} else if (what.aac) tiles.push(['Share', 'share', () => shareAacFile(what.aac)]);
+	dragDown(dlg, close);
 
 	dlg.append(h('div.sheet-body',
-		h('div.sheet-head', h('div.grow', h('h2.card-title#player-title', { tabindex: '-1', autofocus: true }, what.title), what.sub ? h('div.small', what.sub) : null),
-			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close the player', onclick: close }, icon('close', 22))),
+		/* Mini player (×'s old job: it plays on in the bar below) and Stop playing */
+		playerTop("Playing the clip's sound", close, () => { player.stop(); close(); }),
+		h('div.player-heading', h('h2.card-title#player-title', { tabindex: '-1', autofocus: true }, what.title), what.sub ? h('div.small', what.sub) : null),
 		h('div.player-sound', seek, h('div.player-times', big, left)),
 		h('div.player-transport',
 			round('back5', 'Back 5 seconds', () => player.seek(Math.max(player.fromMs, player.posMs() - 5000))),
@@ -4367,7 +4411,8 @@ function playerSheet(key) {
 			round('fwd5', 'Forward 5 seconds', () => player.seek(Math.min(player.toMs, player.posMs() + 5000)))),
 		h('div.mix-line', { role: 'status' }, icon(player.paused ? 'volUp' : 'volDown', 20),
 			h('span', player.paused ? 'Paused' : 'The live mix is lowered ' + settings.duckPct + '% while this plays')),
-		h('div.player-pills', actions)));
+		main ? h('div.player-pills', main) : null,
+		playerTiles(tiles)));
 	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
@@ -4437,16 +4482,27 @@ function openEditor(r, c) {
  * - Cut out (the scissors): a part of the middle to leave out, from the playhead to where it's moved
  *   next (To here). Cut-outs show hatched grey, are skipped when it plays, and each has Bring back.
  *   Its row is always there, so nothing jumps when cutting starts.
- * - Where the playhead is in what the clip keeps (00:00:08 / 00:00:48), then the play controls:
+ * - The play controls:
  *   Start, Back 5 s, Play, On 5 s and 3 s before the end. Keys: arrows 1 s (Shift 5 s), Space plays,
  *   Home to the start, End to 3 s before the end.
  *
  * Nothing changes until Save or Share. Close or Escape with changes asks first.
  */
-/** A length in hours, minutes and seconds, as the editor shows every length: "00:02:09". */
+/** A length or a time, only as long as it needs to be: "0:42", "12:09", "1:04:32". */
 function hms(ms) {
-	const x = Math.max(0, Math.floor(ms / 1000));
-	return [Math.floor(x / 3600), Math.floor(x / 60) % 60, x % 60].map((n) => String(n).padStart(2, '0')).join(':');
+	const x = Math.max(0, Math.floor(ms / 1000)), hh = Math.floor(x / 3600), m = Math.floor(x / 60) % 60, s = x % 60;
+	const two = (n) => String(n).padStart(2, '0');
+	return hh > 0 ? hh + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
+}
+/**
+ * A ruler's label at [t] ms, as short as its step [major] allows: seconds on a ruler of seconds
+ * ("15s", with the clock on whole minutes), minutes on one of minutes ("20m", "1h05"), hours on one of hours.
+ */
+function rulerLabel(t, major) {
+	const x = Math.max(0, Math.floor(t / 1000)), hh = Math.floor(x / 3600), m = Math.floor(x / 60) % 60, s = x % 60;
+	if (major < 60000) return s === 0 ? hms(t) : s + 's';
+	if (major < 3600000) return x === 0 ? '0:00' : m === 0 ? hh + 'h' : hh > 0 ? hh + 'h' + String(m).padStart(2, '0') : m + 'm';
+	return x === 0 ? '0:00' : hh + 'h';
 }
 
 function editorPage() {
@@ -4467,8 +4523,10 @@ function editorPage() {
 	const keptTo = (ms) => (ms <= t.start ? 0 : keptMs({ startMs: t.start, endMs: Math.min(t.end, ms) }, t.skips));
 	/** the moment [ms] before the end of what the clip keeps, cut-outs left out */
 	const beforeEnd = (ms) => keptToTime({ startMs: t.start, endMs: t.end, skips: t.skips }, Math.max(0, keptNow() - ms));
-	/** the view follows the playhead: it's always the line in the middle */
-	const follow = () => { const sp = t.to - t.from; t.from = Math.round(t.head - sp / 2); t.to = t.from + sp; };
+	/** the middle of a view [sp] wide round the playhead, kept inside the recording (the whole of it once it fits) */
+	const midFor = (sp) => (dur <= 0 ? t.head : sp >= dur ? dur / 2 : Math.max(sp / 2, Math.min(dur - sp / 2, t.head)));
+	/** the view follows the playhead: the line in the middle, except near the recording's ends, where the line moves instead */
+	const follow = () => { const sp = t.to - t.from; t.from = Math.round(midFor(sp) - sp / 2); t.to = t.from + sp; };
 	const TIMES = 40, GRAB = 22, PILL_W = 12, PILL_H = 60; // only the pill (and a finger's edge round it) grabs an end
 	let dragging = null; // 'start', 'end' or 'head' while a pointer moves it
 	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
@@ -4563,7 +4621,7 @@ function editorPage() {
 	/** shows [span] ms with the playhead in the middle */
 	const zoomTo = (span) => {
 		const sp = Math.round(Math.max(4000, Math.min(Math.max(4000, dur > 0 ? dur : 600000), span)));
-		t.from = Math.round(t.head - sp / 2); t.to = t.from + sp;
+		t.from = Math.round(midFor(sp) - sp / 2); t.to = t.from + sp;
 	};
 	const zoom = (factor) => { zoomTo((t.to - t.from) * factor); render(); };
 
@@ -4579,21 +4637,25 @@ function editorPage() {
 	} }, 'Save');
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
-		h('div.grow', h('div.small.editor-kind', 'Edit clip'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
+		h('div.grow', h('div.small.editor-kind', 'Edit audio'), h('h2.card-title.editor-name#editor-title', { tabindex: '-1', autofocus: true }, clipName(c, r))),
 		save);
 	/* the tools, floating under the whole recording: Undo, Redo, Reset, then the zoom */
 	const reset = h('button.editor-icon', { type: 'button', 'aria-label': 'Reset: put both ends and any cut-outs back', title: 'Reset', onclick: () => { const b = [t.start, t.end, copySkips()]; t.start = c.startMs; t.end = c.endMs; t.skips = cleanSkips(c); t.cutFrom = null; noteChange(b); render(); } }, icon('restore', 22));
 	const cutting = t.cutFrom != null;
-	const cutBtn = h('button.editor-icon' + (cutting ? '.on' : ''), { type: 'button', 'data-key': 'cut', 'aria-pressed': String(cutting), disabled: !cutting && (t.head <= t.start || t.head >= t.end),
+	const cutBtn = h('button.cut-pill' + (cutting ? '.on' : ''), { type: 'button', 'data-key': 'cut', 'aria-pressed': String(cutting), disabled: !cutting && (t.head <= t.start || t.head >= t.end),
 		'aria-label': cutting ? 'To here: end the part to leave out at the playhead' : 'Cut out: leave out a part of the middle, starting at the playhead',
-		title: cutting ? 'To here' : 'Cut out', onclick: cutHere }, icon(cutting ? 'check' : 'cut', 22));
-	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
-	const tools = h('div.editor-tools', h('div.tool-float',
-		h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
-		h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
-		reset, cutBtn, h('span.tool-sep', { 'aria-hidden': 'true' }),
-		h('button.editor-icon', { type: 'button', 'data-key': 'zoom-out', 'aria-label': 'Zoom out. Showing ' + hms(t.to - t.from), onclick: () => zoom(2) }, icon('zoomOut', 22)),
-		zoomIn));
+		onclick: cutHere }, icon(cutting ? 'check' : 'cut', 20), h('span', cutting ? 'To here' : 'Cut out'));
+	const zoomIn = h('button.editor-icon', { type: 'button', 'aria-label': 'Zoom in', title: 'Zoom in', disabled: t.to - t.from <= 4000, onclick: () => zoom(0.5) }, icon('zoomIn', 22));
+	/* one bar across the page: Undo, Redo, Reset on the left, Cut out in the middle, the zoom on the right */
+	const tools = h('div.editor-tools', h('div.tool-bar',
+		h('div.tool-group',
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Undo', title: 'Undo (Ctrl+Z)', disabled: !t.past.length, onclick: undo }, icon('undo', 22)),
+			h('button.editor-icon', { type: 'button', 'aria-label': 'Redo', title: 'Redo (Ctrl+Shift+Z)', disabled: !t.future.length, onclick: redo }, icon('redo', 22)),
+			reset),
+		cutBtn,
+		h('div.tool-group',
+			h('button.editor-icon', { type: 'button', 'data-key': 'zoom-out', 'aria-label': 'Zoom out. Showing ' + hms(t.to - t.from), title: 'Zoom out', disabled: dur > 0 && t.to - t.from >= dur, onclick: () => zoom(2) }, icon('zoomOut', 22)),
+			zoomIn)));
 
 	/* while cutting: where it began, with To here and Cancel; otherwise each cut-out, with Bring back,
 	 * or a word on the scissors. The row is always there, so the sound doesn't jump when cutting starts. */
@@ -4608,9 +4670,12 @@ function editorPage() {
 				h('button.cut-chip', { type: 'button', 'aria-label': 'Bring back the ' + hms(k[1] - k[0]) + ' cut out at ' + lab(k[0]), onclick: () => bringBack(k) },
 					h('span', lab(k[0]) + ' · ' + hms(k[1] - k[0]) + ' cut'), h('span.cut-back', 'Bring back'))))
 			: h('div.cut-row', cutHint);
-	/* how long the clip is now (what it keeps), and what it was before this edit */
-	const lenT = h('span.ed-len'), lenLabel = h('span.ed-was');
-	const lenLine = h('div.ed-lenline', { role: 'status' }, lenT, lenLabel);
+	/* where the playhead is, always, even outside the clip: its time in the recording and where that
+	 * is from the clip; beside it, how long the clip is now and what it was (or where it runs) */
+	const headT = h('b.ed-head'), whereT = h('span.ed-where'), lenT = h('b.ed-len'), lenLabel = h('span.ed-was');
+	const lenLine = h('div.ed-header',
+		h('div.ed-hcol', h('small', 'Playhead'), headT, whereT),
+		h('div.ed-hcol.end', h('small', 'Clip'), lenT, lenLabel));
 
 	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
 	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
@@ -4660,13 +4725,13 @@ function editorPage() {
 		 * sound's ruler below counts from the OBS recording instead) */
 		g.font = '11px ' + font; g.textBaseline = 'top';
 		const endLabel = hms(T), endW = g.measureText(endLabel).width;
-		const rl = ruler(T, W, g.measureText('00:00:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
+		const rl = ruler(T, W, g.measureText('1:04:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
 		const ink = tokenColour('--text-2');
 		for (let at = 0; at <= T; at += rl.minor) {
 			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
 			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
 			if (kind === 2) {
-				const label = hms(at), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
+				const label = rulerLabel(at, rl.major), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
 				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
 			}
 		}
@@ -4706,7 +4771,7 @@ function editorPage() {
 		const sp = t.to - t.from, T = total(), f = Math.max(0, Math.min(Math.max(0, T - sp), t.from + d * sp / 4));
 		t.from = Math.round(f); t.to = t.from + sp; placeHead(Math.round(f + sp / 2)); render();
 	});
-	const overviewRow = overview;
+	const overviewRow = h('div.ed-over-card', overview);
 
 	/* the sound: as tall as the screen allows */
 	const canvas = h('canvas.editor-canvas', { 'aria-hidden': 'true' });
@@ -4753,12 +4818,9 @@ function editorPage() {
 		/* the ruler: a mark at every small step, a longer one halfway, and the longest with its clock time
 		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
 		g.font = '12px ' + getComputedStyle(document.body).fontFamily; g.textBaseline = 'top';
-		/* labels as close as they fit, and a short one halfway (":25") where there's room: zoom in and the times get finer */
-		const fullW = g.measureText('22:35:30').width;
-		const rl = ruler(sp, W, fullW + 16, 0, 6);
-		g.font = '11px ' + getComputedStyle(document.body).fontFamily;
-		const halves = rl.major >= 2000 && rl.major / rl.minor % 2 === 0 && W * rl.major / 2 / sp >= fullW / 2 + g.measureText(':25').width / 2 + 10;
-		g.font = '12px ' + getComputedStyle(document.body).fontFamily;
+		/* labels as close as they fit, each only as long as the step needs ("15s", "20m", "1h"): zoom in and the times get finer */
+		const fullW = g.measureText('1:04:30').width;
+		const rl = ruler(sp, W, fullW + 20, 0, 6);
 		const mod = (a, b) => ((a % b) + b) % b;
 		marks.major = rl.major; marks.shift = mod(off, rl.major);
 		const shift = mod(off, rl.minor), clockShift = mod(off, rl.major);
@@ -4770,17 +4832,13 @@ function editorPage() {
 			g.globalAlpha = kind === 2 ? 1 : 0.55;
 			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), y0, kind === 2 ? 1.5 : 1, kind === 2 ? 10 : kind === 1 ? 7 : 4);
 			g.globalAlpha = 1;
-			if (kind === 1 && halves) {
-				const full = lab(at), short = /^\d\d:\d\d:00$/.test(full) ? full : ':' + full.slice(-2);
-				g.font = '11px ' + getComputedStyle(document.body).fontFamily; g.globalAlpha = 0.7;
-				const sw = g.measureText(short).width;
-				if (mx - sw / 2 >= 6 && mx + sw / 2 <= W - 6) g.fillText(short, mx - sw / 2, y0 + 12);
-				g.globalAlpha = 1; g.font = '12px ' + getComputedStyle(document.body).fontFamily;
-			}
 			if (kind !== 2) continue;
-			const label = lab(at);
+			/* a label with the clock in it (a whole minute or hour) stands out; the rest are quieter */
+			const label = rulerLabel(at + off, rl.major), strong = label.includes(':') || label.endsWith('h');
 			const lw = g.measureText(label).width, lx = mx - lw / 2;
+			g.fillStyle = strong ? tokenColour('--text') : ink;
 			if (lx >= 6 && lx + lw <= W - 6) g.fillText(label, lx, y0 + 12);
+			g.fillStyle = ink;
 		}
 		/* the playhead: a thin line with round ends, the full height of the sound */
 		if (t.head >= t.from && t.head <= t.to) {
@@ -4837,15 +4895,12 @@ function editorPage() {
 		pill('+1 s', 'Move the ' + which + ' 1 second later', 1000, '.last'));
 	const endCard = h('div.end-card', endSwitch, endRow);
 
-	/* where the playhead is in what the clip keeps, with a bar */
-	const atT = h('b'), ofT = h('span'), barFill = h('i');
-	const counter = h('div.ed-counter', { 'aria-hidden': 'true' }, h('div.ed-count', atT, ofT), h('div.ed-bar', barFill));
 
 	const paint = () => {
 		follow();
 		const ch = changed(), kept = keptNow();
 		lenT.textContent = hms(kept);
-		lenLabel.textContent = ch ? 'kept · was ' + hms(keptMs(c)) : 'long';
+		lenLabel.textContent = ch ? 'was ' + hms(keptMs(c)) : lab(t.start) + ' – ' + lab(t.end);
 		save.disabled = !ch; reset.disabled = !ch;
 		segS.time.textContent = lab(t.start); segE.time.textContent = lab(t.end);
 		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
@@ -4854,8 +4909,10 @@ function editorPage() {
 		cutHint.textContent = inClip ? 'Tap the scissors to cut a part out of the middle.' : 'Move the playhead into the clip to cut a part out.';
 		if (cutting) cutRow.querySelector('.grow').textContent = 'From ' + lab(t.cutFrom) + ' · ' + hms(Math.abs(t.head - t.cutFrom));
 		const at = keptTo(t.head);
-		atT.textContent = hms(at); ofT.textContent = ' / ' + hms(kept);
-		barFill.style.width = (kept ? Math.min(100, at / kept * 100) : 0) + '%';
+		const outside = t.head < t.start || t.head > t.end;
+		headT.textContent = lab(t.head); headT.classList.toggle('out', outside);
+		whereT.textContent = t.head < t.start ? hms(t.start - t.head) + ' before the clip' : t.head > t.end ? hms(t.head - t.end) + ' after the clip'
+			: hms(Math.min(at, kept)) + ' of ' + hms(kept) + ' into the clip';
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + lab(t.start) + ' to ' + lab(t.end) + ', ' + hms(kept) +
 			'. Playhead at ' + lab(t.head) + ', ' + hms(at) + ' into the clip. Arrow keys move the playhead; use the buttons below to move the ends.');
 		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) +
@@ -4892,6 +4949,8 @@ function editorPage() {
 		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
 		else target = 'head';
 		gesture = { target, x0, s0: t.start, e0: t.end, moved: false, rect, sp, from: t.from };
+		/* near an end of the recording the view can't move: there the line follows the finger instead */
+		gesture.atEdge = Math.abs((t.from + t.to) / 2 - t.head) > sp / 50;
 		if (target === 'start' || target === 'end') { t.active = target; dragging = target; if (sounding) player.stop(); }
 		if (target === 'head') { gesture.h0 = t.head; dragging = 'head'; }
 		paint(); e.preventDefault();
@@ -4913,7 +4972,7 @@ function editorPage() {
 		else if (gesture.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
 		else if (gesture.target === 'head') {
 			/* the sound follows the finger: drag it left to go on, right to go back */
-			const to = Math.round(gesture.h0 - (x - gesture.x0) / gesture.rect.width * gesture.sp);
+			const to = gesture.atEdge ? msAt(x) : Math.round(gesture.h0 - (x - gesture.x0) / gesture.rect.width * gesture.sp);
 			t.head = Math.max(0, dur > 0 ? Math.min(dur, to) : to);
 			/* past a labelled mark of the ruler: a light tick */
 			const m = Math.floor((t.head + marks.shift) / marks.major);
@@ -4984,7 +5043,7 @@ function editorPage() {
 
 	dlg.append(h('div.editor-col', top,
 		h('div.editor-body', lenLine, overviewRow, tools, cutRow, sound, endCard),
-		h('div.ed-bottom', counter, transport, keys)));
+		h('div.ed-bottom', transport, keys)));
 
 	let ask = null;
 	if (t.ask) {
@@ -6223,11 +6282,16 @@ function timeToKept(c, ms) {
  * between them is one player changing its picture. The same head (the clip's name, ×), the video
  * where the sound has its picture, the same seek strip (the clip's sound, played part blue), the
  * time in large figures with the time left, back 5 s / Play / forward 5 s, the status line, and
- * the pills: Switch to audio (where the sound has Switch to video), Edit, Share, Stop and close.
+ * Switch to audio (where the sound has Switch to video) and the same tiles: Edit audio, Clip to
+ * Clip Studio, Edit note, Share. Mini player (or a swipe down, or Escape) keeps it playing in a bar
+ * above the tabs; Stop playing ends it.
  * [atKeptMs] starts it part way in (when it was switched to from the sound player).
  */
+/** The video playing now, full or small: { leave } ends it. */
+let watching = null;
 async function watchVideo(r, c, j, file, atKeptMs) {
-	if (document.querySelector('dialog.watch')) return;
+	if (document.querySelector('dialog.watch[open]')) return;
+	if (watching) watching.leave();
 	const res = await command('video.fetch', { job: j.id, quality: 'full' });
 	if (!res.ok || !res.data || res.data.state !== 'ready') {
 		return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
@@ -6238,9 +6302,50 @@ async function watchVideo(r, c, j, file, atKeptMs) {
 	const v = h('video.watch-video', { src: '/video/' + encodeURIComponent(res.data.token), playsinline: true, autoplay: true, preload: 'auto' });
 	if (atKeptMs) v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(v.duration || 0, atKeptMs / 1000); }, { once: true });
 	const dlg = h('dialog.sheet.player-sheet.watch', { 'aria-labelledby': 'watch-title' });
-	const leave = () => { v.pause(); dlg.close(); dlg.remove(); render(); };
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); leave(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) leave(); });
+	let mini = null;
+	const leave = () => {
+		v.pause(); v.removeAttribute('src'); v.load();
+		if (mini) { mini.remove(); mini = null; }
+		dlg.close(); dlg.remove(); if (watching && watching.dlg === dlg) watching = null; render();
+	};
+	/* Mini player: the picture moves to a bar above the tabs and plays on; a tap on it brings the player back */
+	const minimize = () => {
+		if (mini) return;
+		const fill = h('div.mini-fill'), line = h('div.mini-sub');
+		const playIc = h('button.mini-play', { type: 'button', onclick: (e) => { e.stopPropagation(); toggle(); } });
+		const shot = h('div.vmini-pic');
+		mini = h('div.mini-player.vmini', { role: 'region', 'aria-label': 'Mini video player' },
+			h('div.mini-progress', { 'aria-hidden': 'true' }, fill),
+			h('div.mini-row', shot,
+				h('button.mini-open', { type: 'button', 'aria-label': 'Open the video player: ' + name, onclick: restore }, h('span.mini-title', name), line),
+				playIc,
+				h('button.mini-stop', { type: 'button', 'aria-label': 'Stop playing', onclick: leave }, icon('close', 20))));
+		shot.append(v);
+		dlg.close();
+		document.body.append(mini);
+		let was = null;
+		const tick = () => {
+			if (!mini || !mini.isConnected) return;
+			/* a clip's sound started somewhere else: the video gives way */
+			if (player.key && !player.paused) return leave();
+			const sp = total(), now = Math.min(sp, v.currentTime * 1000);
+			fill.style.transform = 'scaleX(' + now / sp + ')';
+			const t = (v.paused ? 'Paused' : 'Video') + ' · ' + playTime(now) + ' / ' + playTime(sp);
+			if (line.textContent !== t) line.textContent = t;
+			if (was !== v.paused) { was = v.paused; playIc.replaceChildren(icon(v.paused ? 'play' : 'pause', 20)); playIc.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); }
+			requestAnimationFrame(tick);
+		};
+		tick();
+	};
+	const restore = () => {
+		if (!mini) return;
+		frame.prepend(v); mini.remove(); mini = null;
+		dlg.showModal();
+	};
+	watching = { leave, dlg };
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); minimize(); });
+	dlg.addEventListener('click', (e) => { if (e.target === dlg) minimize(); });
+	dragDown(dlg, minimize);
 	const toAudio = () => {
 		const at = keptToTime(c, Math.round(v.currentTime * 1000));
 		leave();
@@ -6321,21 +6426,23 @@ async function watchVideo(r, c, j, file, atKeptMs) {
 	const round = (ic, label, onclick) => h('button.player-round', { type: 'button', 'aria-label': label, onclick }, icon(ic, 28));
 	const pill = (ic, label, kind, onclick) => h('button.player-pill' + (kind ? '.' + kind : ''), { type: 'button', onclick }, ic ? icon(ic, 20) : null, label);
 	dlg.append(h('div.sheet-body',
-		h('div.sheet-head', h('div.grow', h('h2.card-title#watch-title', { tabindex: '-1', autofocus: true }, clipName(c, r)),
-			h('div.small', ['Video', j.height ? j.height + 'p' : null, clockAt(r, c.startMs), dayLabel(r.startedAt)].filter(Boolean).join(' · '))),
-			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close the player', onclick: leave }, icon('close', 22))),
+		playerTop("Playing the clip's video", minimize, leave),
 		frame,
+		h('div.player-heading', h('h2.card-title#watch-title', { tabindex: '-1', autofocus: true }, clipName(c, r)),
+			h('div.small', ['Video', j.height ? j.height + 'p' : null, clockAt(r, c.startMs), dayLabel(r.startedAt)].filter(Boolean).join(' · '))),
 		h('div.player-sound', seek, h('div.player-times', big, left)),
 		h('div.player-transport',
 			round('back5', 'Back 5 seconds', () => seekTo(v.currentTime * 1000 - 5000)),
 			playBtn,
 			round('fwd5', 'Forward 5 seconds', () => seekTo(v.currentTime * 1000 + 5000))),
 		h('div.mix-line', { role: 'status' }, statusIcon, status),
-		h('div.player-pills',
-			pill('music', 'Switch to audio', 'primary', toAudio),
-			pill('cut', 'Edit', '', () => { leave(); openVideoStudio(r, c, j, file); }),
-			pill('share', 'Share', '', () => askDownload(j, name, lenMs)),
-			pill(null, 'Stop and close', '', leave))));
+		h('div.player-pills', pill('music', 'Switch to audio', 'primary', toAudio)),
+		/* the same four as the sound player's: Edit audio, Clip to Clip Studio (the video), Edit note, Share (the video) */
+		playerTiles([
+			['Edit audio', 'cut', () => { leave(); openEditor(r, c); }],
+			['Clip to Clip Studio', 'film', () => { leave(); openVideoStudio(r, c, j, file); }],
+			['Edit note', 'edit', () => { leave(); view.sheet = { clip: key }; view.sheetMode = 'note'; render(); }],
+			['Share', 'share', () => askDownload(j, name, lenMs)]])));
 	document.body.append(dlg);
 	dlg.showModal();
 	whileShown(dlg, draw);

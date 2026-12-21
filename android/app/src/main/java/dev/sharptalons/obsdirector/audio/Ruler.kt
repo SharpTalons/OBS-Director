@@ -23,6 +23,26 @@ data class Ruler(val major: Long, val minor: Long) {
 
 
     companion object {
+        /** A moment as a clock shows only what it needs: "0:42", "12:05", "1:04:32". */
+        fun clock(ms: Long): String {
+            val x = (ms / 1000).coerceAtLeast(0); val h = x / 3600; val m = x / 60 % 60; val s = x % 60
+            return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+        }
+
+        /**
+         * A ruler label for the moment [t] when labels fall every [major] ms, with only the part that
+         * changes at that scale: seconds ("15s") between whole minutes, which get the clock ("4:00",
+         * "1:04:00"); minutes ("35m", "1h05") between whole hours, which get "1h"; hours ("2h").
+         */
+        fun label(t: Long, major: Long): String {
+            val x = (t / 1000).coerceAtLeast(0); val h = x / 3600; val m = x / 60 % 60; val s = x % 60
+            return when {
+                major < 60_000L -> if (s == 0L) clock(t) else "${s}s"
+                major < 3_600_000L -> when { x == 0L -> "0:00"; m == 0L -> "${h}h"; h > 0 -> "${h}h%02d".format(m); else -> "${m}m" }
+                else -> if (x == 0L) "0:00" else "${h}h"
+            }
+        }
+
         /** A halfway label, short: ":25" for a time between whole minutes, "23:46" on one. [clock] is "HH:MM:SS". */
         fun short(clock: String): String = if (clock.endsWith(":00") && clock.count { it == ':' } == 2) clock else ":" + clock.takeLast(2)
 

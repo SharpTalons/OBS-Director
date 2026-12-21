@@ -827,7 +827,7 @@ private fun TrimTool(keptMs: Long, peaks: FloatArray, from: Long, to: Long, onCh
         }
     }
     Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text("00:00:00", style = Type.tiny); Text("The whole clip · ${hms(keptMs)}", style = Type.tiny); Text(hms(keptMs), style = Type.tiny)
+        Text("0:00", style = Type.tiny); Text("The whole clip · ${hms(keptMs)}", style = Type.tiny); Text(hms(keptMs), style = Type.tiny)
     }
     Spacer(Modifier.height(12.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

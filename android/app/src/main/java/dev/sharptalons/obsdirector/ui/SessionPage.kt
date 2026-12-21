@@ -399,7 +399,7 @@ private fun keptUntil(startedAt: Long, days: Int, short: Boolean): String {
     return SimpleDateFormat(if (short) "d MMM" else "d MMMM", Locale.getDefault()).format(Date(startedAt + days * 86_400_000L))
 }
 
-private fun mbText(bytes: Long): String = when {
+internal fun mbText(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
     bytes >= 1_000_000 -> "${bytes / 1_000_000} MB"
     else -> "${maxOf(1, bytes / 1000)} kB"
@@ -569,7 +569,7 @@ private fun ClipCard(p: PageClip, job: VideoJob?, video: PhoneVideo?, coming: Ph
         val showDownload = video != null || coming != null || job?.done == true
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Tile("Edit audio", Icons.Outlined.ContentCut, Tint(T.surfaceHigh, T.text), Modifier.weight(1f), place = 0) { ClipEditing.open(p.r, p.c) }
-            Tile("Clip to video", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
+            Tile("Clip to Clip Studio", Icons.Outlined.Image, Tint(T.surfaceHigh, T.text), Modifier.weight(1f)) { ClipStudioing.open(p.r, p.c) }
             // Extract video: its state on the PC (waiting, working, done, failed), or locked for listeners
             val changed = job?.done == true && p.sig != null && job.sig.isNotEmpty() && job.sig != p.sig
             val last = if (showDownload) 1 else 3

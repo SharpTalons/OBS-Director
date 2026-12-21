@@ -5,6 +5,20 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Clip Studio is rebuilt** on the phone and in the browser. Seven categories along the bottom: Canvas (9:16, 1:1, 16:9 and the new 4:3), Trim (trim the ends, or cut out a middle part), Picture and video, Sound, Words, Thumbnail and Export. Five layers, top to bottom: Words, Photos or videos, Video, the clip's own sound, Music. Tap a layer's name to add a layer above or below it, or to delete it. Words are boxes on the timeline: add them at the playhead, drag their ends, edit or delete them. Undo and Redo sit at the top. Zoom the timeline with the buttons, or pinch it. Drag a chosen photo in the frame to choose its crop. Play works as soon as there is sound, with no photos needed. Choose a thumbnail, and pick full size or WhatsApp size when you export.
+- **Switch between the video and audio players** from the same moment, both ways, on the phone and in the browser.
+
+### Changed
+- **A clip's page** has full-width rows in one order: Play video, Play audio, Sync its audio to repair (phone), Edit note, Edit audio, Clip to Clip Studio, Extract video using clip, Download extracted video to this phone, Share, Delete clip. Save or Cancel in Edit audio comes back to it. It shows the video when there is one, and an amber line with Update when the video no longer matches the sound. Share asks Save video or Audio only. Extract video again shows only when the sound changed or the video failed.
+- **Edit note:** no microphone. Chosen tags sit in a row that starts with +, and the box for a new tag shows only after + is pressed.
+- **"Clip to video" is now "Clip to Clip Studio"**, and "Save to phone" is now "Save to phone storage".
+- **Sessions with clips are kept**, with all their sound, until you delete them. Only sessions without clips have an auto-delete day.
+- **Recordings stay in date order**, newest first, on the phone, in the browser and in the PC app. Clips outside an OBS recording sit at their own time, with no group at the end.
+
+### Fixed
+- **Browser: closing a file picker without choosing a file** no longer closes Clip Studio or the dialog it was opened from.
+
 ## [0.28.0] - 2026-12-20
 
 ### Added

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Replay5
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -224,7 +225,7 @@ private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss
 
 /** What the player sheet holds, apart from the sheet itself. */
 @Composable
-private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
+internal fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
@@ -300,6 +301,17 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
             style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 
+        // the clip has its video on this phone: carry on watching it from this very moment
+        val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
+        val video = if (r != null && c != null) videos.values.firstOrNull { it.clipId == c.id } else null
+        if (video != null && r != null && c != null) SheetMainButton("Switch to video", Icons.Outlined.Videocam) {
+            val from = (p.posMs - c.startMs).coerceAtLeast(0).toInt()
+            ClipPlayer.stop(); onDismiss()
+            VideoNow.open(VideoNow.Item(video, video.obsFile.substringBeforeLast('.'), clipTitle(r, c), r, c,
+                { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
+                { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(video.path), "video/mp4", clipTitle(r, c)) }), startMs = from)
+        }
+
         // Edit, Share, Note and Stop playing: a connected button group, all neutral (red is kept for the recording)
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             val keys = buildList<Triple<String, ImageVector, () -> Unit>> {
@@ -316,14 +328,15 @@ private fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDis
                 val first = i == 0; val last = i == keys.lastIndex
                 val shape = RoundedCornerShape(if (first) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (last) 28.dp else 8.dp, if (first) 28.dp else 8.dp)
                 val stop = label == "Stop playing"
-                Row(Modifier.weight(if (stop) 1.5f else 1f).heightIn(min = 56.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act),
+                Row(Modifier.weight(if (stop) 1.4f else if (label == "Edit audio") 1.25f else 1f).heightIn(min = 56.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
                     // Share takes a moment to cut the clip: a spinner shows it's on its way
                     if (label == "Share" && r != null && c != null && "share:" + clipKey(r, c) in busy)
                         androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp), color = T.text, strokeWidth = 2.dp)
-                    else if (!stop) Icon(icon, null, tint = T.text, modifier = Modifier.size(20.dp))
+                    // the full names need the room, so a row of four keys is words only
+                    else if (!stop && keys.size < 4) Icon(icon, null, tint = T.text, modifier = Modifier.size(20.dp))
                     Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text),
-                        modifier = Modifier.padding(start = if (stop) 0.dp else 6.dp), maxLines = 1, softWrap = false)
+                        modifier = Modifier.padding(start = if (stop || keys.size >= 4) 0.dp else 6.dp), maxLines = 1, softWrap = false)
                 }
             }
         }

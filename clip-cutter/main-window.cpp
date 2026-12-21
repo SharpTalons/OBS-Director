@@ -678,7 +678,21 @@ void MainWindow::refreshServices()
 	const QHash<QString, QJsonObject> latest = latestJobs();
 	QDir dir(BoothFiles::lists());
 	QStringList names = dir.entryList({"*.json"}, QDir::Files, QDir::Name);
-	std::reverse(names.begin(), names.end()); /* newest service first */
+	/* newest service first, by when its OBS recording began (the name when the recording isn't
+	 * here), so a service never drops out of date order */
+	QHash<QString, qint64> began;
+	for (const QString &n : names) {
+		const QFileInfo rec(BoothFiles::readJson(dir.filePath(n)).value("path").toString());
+		const QDateTime at = rec.exists() ? (rec.birthTime().isValid() ? rec.birthTime() : rec.lastModified())
+						  : QDateTime();
+		began[n] = at.isValid() ? at.toMSecsSinceEpoch() : 0;
+	}
+	std::stable_sort(names.begin(), names.end(), [&began](const QString &a, const QString &b) {
+		const qint64 x = began.value(a), y = began.value(b);
+		if (x && y && x != y)
+			return x > y;
+		return a > b;
+	});
 	if (!names.isEmpty() && !open.contains(names.first()))
 		open[names.first()] = true; /* the newest one starts unfolded */
 

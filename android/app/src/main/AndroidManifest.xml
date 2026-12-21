@@ -61,7 +61,7 @@
             android:name=".SaveToPhoneActivity"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:label="Save to phone"
+            android:label="Save to phone storage"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 

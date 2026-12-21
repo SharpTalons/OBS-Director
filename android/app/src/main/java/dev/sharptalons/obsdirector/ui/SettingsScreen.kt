@@ -229,7 +229,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
         Group("Files and storage", listOf(
             // everything saved goes in one OBS Director folder; its page (F1) says what's inside and lets you change it
             Row.Action(Icons.Outlined.Folder, "Files", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context) + " › OBS Director") { showFiles = true },
-            Row.Choice(Icons.Outlined.CalendarMonth, "Keep it for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
+            Row.Choice(Icons.Outlined.CalendarMonth, "Keep sessions without clips for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
                 x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
             },
             Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {

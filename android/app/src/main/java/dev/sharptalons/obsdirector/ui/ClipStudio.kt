@@ -2,6 +2,19 @@
 
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
+import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
@@ -171,9 +184,17 @@ import kotlin.math.roundToInt
 object ClipStudioing {
     private val state = MutableStateFlow<String?>(null)
     val open: StateFlow<String?> get() = state
-    fun open(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}" }
+    /** the category Clip Studio opens on (any of them); Picture and video when not said */
+    var startAt: StudioCat? = null
+    /** draw it in place rather than in a window of its own (for previews) */
+    internal var inPlace = false
+    /** photos to start with, taken once when Clip Studio opens */
+    internal var startPhotos: List<Uri> = emptyList()
+    fun open(r: Recording, c: Clip, start: StudioCat? = null) { startAt = start; state.value = "${r.file}|${c.id}" }
     /** the photo video, even when the clip has a video on the phone */
     fun openPhotos(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}|photos" }
+    /** the video, straight to bringing it in line with the clip's changed sound */
+    fun fix(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}|fix" }
     fun close() { state.value = null }
 }
 
@@ -190,15 +211,32 @@ fun ClipStudioHost() {
     val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
     val v = if (bits.getOrNull(2) == "photos") null else r.obsFiles().firstNotNullOfOrNull { f -> videos["$f|${c.id}"] }
     if (v != null) androidx.compose.runtime.key(key, v.savedAt) {
-        VideoStudio(r, c, v, onClose = { ClipStudioing.close() })
+        VideoStudio(r, c, v, fixNow = bits.getOrNull(2) == "fix", onClose = { ClipStudioing.close() })
     } else androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
 }
 
 /** One photo in Clip Studio and its share of the video's time (dragging its edges changes it). */
-private data class StudioPhoto(val uri: Uri, val weight: Float = 1f)
+private data class StudioPhoto(val uri: Uri, val weight: Float = 1f, val fx: Float = 0f, val fy: Float = 0f)
+
+/** Words on the video: what they say, from and to (ms into the video), and the words layer they're on. */
+private data class WordsItem(val id: Long, val text: String, val fromMs: Long, val toMs: Long, val layer: Long)
+
+/** The kinds of layer in Clip Studio; a new project has one of each, top to bottom in this order. */
+internal enum class LayerKind(val label: String) { WORDS("Words"), PHOTOS("Photos or videos"), VIDEO("Video"), VIDEO_SOUND("The video's own sound"), MUSIC("Music") }
+private data class Layer(val id: Long, val kind: LayerKind)
+
+/** Clip Studio's categories, along the bottom; each shows its own tools and add button. */
+enum class StudioCat(val label: String) { CANVAS("Canvas"), TRIM("Trim"), PICTURE("Picture and video"), SOUND("Sound"), WORDS("Words"), THUMBNAIL("Thumbnail"), EXPORT("Export") }
+
+/** Everything that can be undone, as it stood at one moment. */
+private data class StudioSnap(
+    val photos: List<StudioPhoto>, val words: List<WordsItem>, val layers: List<Layer>, val shape: StudioExport.Shape, val fill: Boolean,
+    val zoom: Boolean, val between: StudioExport.Between, val music: StudioExport.Music?, val trimFrom: Long, val trimTo: Long,
+    val cuts: List<Pair<Long, Long>>, val thumb: Uri?,
+)
 
 /** The sheets of Clip Studio's tools, one open at a time. */
-private enum class Tool { CLIP, MUSIC, BETWEEN, TITLE, TRIM, EXPORT }
+private enum class Tool { CLIP, MUSIC, BETWEEN, TITLE, TRIM, CUT, EXPORT, LAYER }
 
 /** A video just made: where it is, and what it is. */
 private data class Made(val file: File, val uri: Uri?, val name: String, val about: String)
@@ -228,6 +266,24 @@ private fun barScale(peaks: FloatArray): Float {
 }
 
 /** A photo read no bigger than [longest] px, for the preview and the timeline. */
+/** [uri] cut to [ratio] (width over height) round the part chosen by dragging ([fx], [fy] from -1 to 1), as a file in [dir] */
+private fun precrop(context: android.content.Context, uri: Uri, ratio: Float, fx: Float, fy: Float, dir: File): Uri? = runCatching {
+    val b = decodeSmall(context, uri, 2160f) ?: return null
+    val (w, h) = if (b.width.toFloat() / b.height > ratio) (b.height * ratio).toInt() to b.height else b.width to (b.width / ratio).toInt()
+    val x = ((b.width - w) * (fx + 1f) / 2f).toInt().coerceIn(0, b.width - w)
+    val y = ((b.height - h) * (fy + 1f) / 2f).toInt().coerceIn(0, b.height - h)
+    val out = File(dir, "crop-${uri.hashCode()}-${(fx * 100).toInt()}-${(fy * 100).toInt()}.jpg")
+    out.outputStream().use { Bitmap.createBitmap(b, x, y, w, h).compress(Bitmap.CompressFormat.JPEG, 92, it) }
+    Uri.fromFile(out)
+}.getOrNull()
+
+/** a black picture, for a video with words but no photos */
+private fun blackFrame(context: android.content.Context, dir: File): Uri {
+    val out = File(dir, "black.png")
+    if (!out.exists()) out.outputStream().use { androidx.core.graphics.createBitmap(64, 64).apply { eraseColor(android.graphics.Color.BLACK) }.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    return Uri.fromFile(out)
+}
+
 private fun decodeSmall(context: android.content.Context, uri: Uri, longest: Float = 720f): Bitmap? = runCatching {
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
         val s = longest / maxOf(info.size.width, info.size.height)
@@ -333,17 +389,33 @@ private fun TrackLabel(text: String, modifier: Modifier = Modifier) {
  */
 @Composable
 private fun StudioPreview(photos: List<StudioPhoto>, durations: List<Long>, t: Long, shape: StudioExport.Shape, fill: Boolean, zoom: Boolean,
-                          between: StudioExport.Between, title: String, bitmaps: Map<Uri, Bitmap>, modifier: Modifier = Modifier) {
+                          between: StudioExport.Between, words: List<WordsItem>, bitmaps: Map<Uri, Bitmap>, modifier: Modifier = Modifier,
+                          onCrop: ((Float, Float) -> Unit)? = null) {
     BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
         val ratio = shape.ratio
         val boxW = minOf(maxWidth, maxHeight * ratio)
         val boxH = boxW / ratio
-        Box(Modifier.size(boxW, boxH).clip(RoundedCornerShape(6.dp)).background(Color.Black)) {
+        val density = LocalDensity.current
+        Box(Modifier.size(boxW, boxH).clip(RoundedCornerShape(6.dp)).background(Color.Black)
+            // a cropped photo: drag it in the frame to choose which part shows
+            .then(if (onCrop != null) Modifier.pointerInput(Unit) {
+                detectDragGestures { change, d -> change.consume(); onCrop(-d.x / size.width * 2f, -d.y / size.height * 2f) }
+            } else Modifier)) {
+            /** the words showing at [t], as the export draws them */
+            @Composable fun wordsNow() {
+                val w = words.lastOrNull { t >= it.fromMs && t < it.toMs && it.text.isNotBlank() } ?: return
+                val px = (if (shape.wide) 56f else 64f) / 1080f * minOf(boxW.value, boxH.value)
+                Text(" ${w.text.trim()} ", maxLines = 2, textAlign = TextAlign.Center,
+                    style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Bold, fontSize = with(density) { px.dp.toSp() }, color = Color.White,
+                        background = Color.Black.copy(alpha = 0.59f)),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = boxH * 0.14f - (px * 0.6f).dp, start = 8.dp, end = 8.dp))
+            }
             if (photos.isEmpty()) {
-                Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                if (words.isEmpty()) Column(Modifier.fillMaxSize().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.muted)
-                    Text("Add photos to see the video here", style = Type.meta, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+                    Text("Play the sound now, or add photos and words", style = Type.meta, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
                 }
+                wordsNow()
                 return@Box
             }
             var acc = 0L; var i = photos.lastIndex
@@ -354,14 +426,16 @@ private fun StudioPreview(photos: List<StudioPhoto>, durations: List<Long>, t: L
             val scale = if (zoom) 1f + 0.08f * local / len else 1f
             val scaleType = if (fill) ContentScale.Crop else ContentScale.Fit
             bitmaps[photos[i].uri]?.let {
-                Image(it.asImageBitmap(), null, contentScale = scaleType, modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = scale; scaleY = scale })
+                Image(it.asImageBitmap(), null, contentScale = scaleType, alignment = androidx.compose.ui.BiasAlignment(photos[i].fx, photos[i].fy),
+                    modifier = Modifier.fillMaxSize().then(if (scale != 1f) Modifier.graphicsLayer { scaleX = scale; scaleY = scale } else Modifier))
             }
             if (between == StudioExport.Between.DISSOLVE && i < last) {
                 val next = durations.getOrElse(i + 1) { len }
                 val cross = minOf(700L, len / 3, next / 3).coerceAtLeast(1)
                 val a = ((local - (len - cross)).toFloat() / cross).coerceIn(0f, 1f)
                 if (a > 0f) bitmaps[photos[i + 1].uri]?.let {
-                    Image(it.asImageBitmap(), null, contentScale = scaleType, alpha = a, modifier = Modifier.fillMaxSize())
+                    Image(it.asImageBitmap(), null, contentScale = scaleType, alpha = a, alignment = androidx.compose.ui.BiasAlignment(photos[i + 1].fx, photos[i + 1].fy),
+                        modifier = Modifier.fillMaxSize())
                 }
             }
             val edge = minOf(400L, len / 4).coerceAtLeast(1)
@@ -370,13 +444,7 @@ private fun StudioPreview(photos: List<StudioPhoto>, durations: List<Long>, t: L
             if (between == StudioExport.Between.FADE || i == last) k = minOf(k, (len - local).toFloat() / edge)
             k = k.coerceIn(0f, 1f)
             if (k < 1f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - k)))
-            if (i == 0 && title.isNotBlank()) {
-                val px = (if (shape.wide) 56f else 64f) / 1080f * minOf(boxW.value, boxH.value)
-                Text(" ${title.trim()} ", maxLines = 2, textAlign = TextAlign.Center,
-                    style = TextStyle(fontFamily = Sans, fontWeight = FontWeight.Bold, fontSize = with(LocalDensity.current) { px.dp.toSp() }, color = Color.White,
-                        background = Color.Black.copy(alpha = 0.59f)),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = boxH * 0.14f - (px * 0.6f).dp, start = 8.dp, end = 8.dp))
-            }
+            wordsNow()
         }
     }
 }
@@ -395,8 +463,21 @@ private fun Timeline(
     music: StudioExport.Music?, musicPeaks: FloatArray, duck: FloatArray,
     onSeek: (Long) -> Unit, onScrub: () -> Unit, onSelect: (Int?) -> Unit, onResize: (Int, Long) -> Unit, onMove: (Int, Int) -> Unit,
     onAddPhotos: () -> Unit, onMusic: () -> Unit,
+    layers: List<Layer> = emptyList(), words: List<WordsItem> = emptyList(), selectedWords: Long? = null, selectedLayer: Long? = null,
+    onSelectWords: (Long?) -> Unit = {}, onWordsEdge: (Long, Boolean, Long) -> Unit = { _, _, _ -> }, onLayer: (Long) -> Unit = {},
+    onZoom: (Float) -> Unit = {}, soundLabel: String = "Clip sound",
 ) {
     val density = LocalDensity.current
+    // each layer's place, top to bottom: words 30 dp, photos 58, the video 30, sounds 46
+    fun laneH(k: LayerKind) = when (k) { LayerKind.WORDS, LayerKind.VIDEO -> 30.dp; LayerKind.PHOTOS -> 58.dp; else -> 46.dp }
+    val tops = HashMap<Long, androidx.compose.ui.unit.Dp>()
+    var yAt = 26.dp
+    for (l in layers) { tops[l.id] = yAt; yAt += laneH(l.kind) + 6.dp }
+    val totalH = yAt + 2.dp
+    val photosLayer = layers.firstOrNull { it.kind == LayerKind.PHOTOS }
+    val soundLayer = layers.firstOrNull { it.kind == LayerKind.VIDEO_SOUND }
+    val musicLayer = layers.firstOrNull { it.kind == LayerKind.MUSIC }
+    val edge by rememberUpdatedState(onWordsEdge)
     val tNow by rememberUpdatedState(t)
     val lenNow by rememberUpdatedState(len)
     val scale by rememberUpdatedState(pxPerMs)
@@ -423,7 +504,7 @@ private fun Timeline(
         return idx
     }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().height(206.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().height(totalH)
         .pointerInput(Unit) {
             detectTapGestures { select(null) }
         }
@@ -445,11 +526,12 @@ private fun Timeline(
         val centre = widthPx / 2
         fun x(ms: Long): Float = centre + (ms - t) * pxPerMs
         val rulerH = with(density) { 22.dp.toPx() }
-        val photoTop = with(density) { 26.dp.toPx() }
+        val photoTop = with(density) { (photosLayer?.let { tops[it.id] } ?: (-400).dp).toPx() }
         val photoH = with(density) { 58.dp.toPx() }
-        val soundTop = with(density) { 92.dp.toPx() }
+        val soundTop = with(density) { (soundLayer?.let { tops[it.id] } ?: (-400).dp).toPx() }
         val trackH = with(density) { 46.dp.toPx() }
-        val musicTop = with(density) { 146.dp.toPx() }
+        val musicTopDp = musicLayer?.let { tops[it.id] } ?: (-400).dp
+        val musicTop = with(density) { musicTopDp.toPx() }
         val radius = with(density) { 8.dp.toPx() }
         val labelStyle = Type.tiny.copy(color = T.muted, fontFeatureSettings = "tnum")
 
@@ -472,8 +554,15 @@ private fun Timeline(
             }
             val bar = 3.dp.toPx(); val gap = 1.5.dp.toPx()
             val a = x(0).coerceAtLeast(0f); val b = x(len).coerceAtMost(size.width)
+            // the video's layer: a clip with no video has none to show
+            layers.filter { it.kind == LayerKind.VIDEO }.forEach { l ->
+                val vt = tops[l.id]!!.toPx()
+                val left = x(0).coerceAtLeast(0f); val right = x(len).coerceAtMost(size.width)
+                if (right > left) drawRoundRect(T.outlineVariant, Offset(left, vt), Size(right - left, 30.dp.toPx()), CornerRadius(radius),
+                    style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))))
+            }
             // the clip's sound
-            if (b > a) {
+            if (soundLayer != null && b > a) {
                 drawRoundRect(T.primaryContainer.copy(alpha = if (soundOn) 0.35f else 0.15f), Offset(x(0), soundTop), Size(len * pxPerMs, trackH), CornerRadius(radius))
                 var px = a + bar
                 while (px < b - bar) {
@@ -488,7 +577,7 @@ private fun Timeline(
                 }
             }
             // the song
-            if (music != null && b > a) {
+            if (musicLayer == null) { /* no music layer */ } else if (music != null && b > a) {
                 val songEnd = (music.lengthMs - music.startMs).coerceAtMost(len)
                 val e = x(songEnd).coerceAtMost(size.width)
                 drawRoundRect(T.tertiaryContainer.copy(alpha = 0.5f), Offset(x(0), musicTop), Size(songEnd * pxPerMs, trackH), CornerRadius(radius))
@@ -514,7 +603,7 @@ private fun Timeline(
 
         // the song's row: open the music sheet
         val musicLeft = with(density) { x(0).coerceAtLeast(8.dp.toPx()).toDp() }
-        Row(Modifier.offset(x = if (music == null) musicLeft else 0.dp, y = 146.dp).height(46.dp)
+        if (musicLayer != null) Row(Modifier.offset(x = if (music == null) musicLeft else 0.dp, y = musicTopDp).height(46.dp)
             .then(if (music == null) Modifier.width(maxWidth - musicLeft - 12.dp) else Modifier.fillMaxWidth())
             .clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onMusic)
             .semantics { contentDescription = if (music == null) "Add music" else "Music: ${music.name}. Change the music." }
@@ -525,8 +614,43 @@ private fun Timeline(
             }
         }
 
+        // the words: each piece as long as it shows; tap one to select it, then drag its ends
+        layers.filter { it.kind == LayerKind.WORDS }.forEach { l ->
+            val wt = tops[l.id]!!
+            words.filter { it.layer == l.id }.forEach { w ->
+                val left = x(w.fromMs); val wpx = (w.toMs - w.fromMs) * pxPerMs
+                if (left > widthPx || left + wpx < 0) return@forEach
+                val on = selectedWords == w.id
+                Box(Modifier.offset { IntOffset(left.roundToInt(), wt.roundToPx()) }.size(with(density) { wpx.coerceAtLeast(4f).toDp() }, 30.dp).zIndex(if (on) 2f else 1f)
+                    .clip(RoundedCornerShape(8.dp)).background(if (on) T.primary else T.secondaryContainer)
+                    .pointerInput(w.id) { detectTapGestures { onSelectWords(if (on) null else w.id) } }
+                    .semantics { contentDescription = "Words: ${w.text}, ${shortTime(w.fromMs)} to ${shortTime(w.toMs)}"; this.selected = on },
+                    contentAlignment = Alignment.CenterStart) {
+                    Text(w.text.ifBlank { "Words" }, style = Type.tiny.copy(color = if (on) T.onPrimary else T.onSecondaryContainer, fontWeight = FontWeight.SemiBold),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp))
+                }
+                if (on) listOf(true to w.fromMs, false to w.toMs).forEach { (start, at) ->
+                    Box(Modifier.offset { IntOffset((x(at) - 16.dp.toPx()).roundToInt(), wt.roundToPx()) }.size(32.dp, 30.dp).zIndex(5f)
+                        .pointerInput(w.id, start) {
+                            var carry = 0f
+                            detectHorizontalDragGestures(onDragStart = { carry = 0f }) { change, dx ->
+                                change.consume(); carry += dx / scale
+                                val step = carry.toLong(); if (step != 0L) { edge(w.id, start, step); carry -= step }
+                            }
+                        }.semantics { contentDescription = if (start) "Start of the words. Drag to change when they show." else "End of the words. Drag to change how long they show." },
+                        contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(10.dp, 30.dp).clip(RoundedCornerShape(4.dp)).background(T.onPrimaryContainer))
+                    }
+                }
+            }
+        }
+        // the video's layer, when the clip has no video
+        layers.filter { it.kind == LayerKind.VIDEO }.forEach { l ->
+            Text("No video in this clip", style = Type.tiny.copy(color = T.muted), maxLines = 1,
+                modifier = Modifier.offset(x = with(density) { x(0).coerceAtLeast(0f).toDp() } + 10.dp, y = tops[l.id]!! + 7.dp))
+        }
         // the photos
-        photos.forEachIndexed { i, p ->
+        if (photosLayer != null) photos.forEachIndexed { i, p ->
             val start = starts.getOrElse(i) { 0L }; val d = durations.getOrElse(i) { 0L }
             val lifted = lift == i
             val left = x(start) + if (lifted) liftDx else 0f
@@ -613,15 +737,30 @@ private fun Timeline(
         }
         // add photos at the end
         val endX = x(len) + with(density) { 4.dp.toPx() }
-        if (endX < widthPx) Box(Modifier.offset { IntOffset(endX.roundToInt(), photoTop.roundToInt()) }.size(46.dp, 58.dp)
+        if (photosLayer != null && endX < widthPx) Box(Modifier.offset { IntOffset(endX.roundToInt(), photoTop.roundToInt()) }.size(46.dp, 58.dp)
             .clip(RoundedCornerShape(8.dp)).background(T.surfaceHigh).clickable(role = Role.Button, onClick = onAddPhotos)
             .semantics { contentDescription = "Add photos" }, contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.primary, modifier = Modifier.size(22.dp))
         }
         // the track names
-        TrackLabel("Photos", Modifier.offset(y = 47.dp).zIndex(6f))
-        TrackLabel(if (soundOn) "Clip sound" else "Clip sound · off", Modifier.offset(y = 106.dp).zIndex(6f))
-        if (music != null) TrackLabel("Music", Modifier.offset(y = 160.dp).zIndex(6f))
+        // each layer's name; tap it to choose the layer (to delete it, or add one above or below it)
+        layers.forEach { l ->
+            val name = when (l.kind) { LayerKind.VIDEO_SOUND -> if (soundOn) soundLabel else "$soundLabel · off"; else -> l.kind.label }
+            if (l.kind == LayerKind.MUSIC && music == null) return@forEach
+            val on = selectedLayer == l.id
+            Text(name, style = Type.tiny.copy(color = if (on) T.onPrimary else T.text2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1,
+                modifier = Modifier.offset(y = tops[l.id]!! + laneH(l.kind) / 2 - 9.dp).zIndex(6f).padding(start = 8.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(if (on) T.primary else T.ground.copy(alpha = 0.85f))
+                    .clickable(role = Role.Button, onClickLabel = "Choose the ${l.kind.label} layer") { onLayer(l.id) }
+                    .padding(horizontal = 6.dp, vertical = 2.dp))
+        }
+        // the ruler: pinch it to zoom the timeline, drag it to move
+        Box(Modifier.fillMaxWidth().height(24.dp).zIndex(8f).pointerInput(Unit) {
+            detectTransformGestures { _, pan, zoomBy, _ ->
+                if (zoomBy != 1f) onZoom(zoomBy)
+                if (pan.x != 0f) seek((tNow - pan.x / scale).toLong().coerceIn(0, lenNow))
+            }
+        }.semantics { contentDescription = "Time ruler. Pinch to zoom the timeline." })
         // the line: the moment the preview shows
         Canvas(Modifier.fillMaxSize().zIndex(7f)) {
             drawLine(Color.White, Offset(centre, 0f), Offset(centre, size.height), 2.dp.toPx())
@@ -780,15 +919,15 @@ private fun Viewer(made: Made, ratio: Float, onShare: () -> Unit, onEdit: () -> 
 
 /** A tool on the bar along the bottom. */
 @Composable
-private fun ToolButton(label: String, icon: ImageVector, on: Boolean, busy: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ToolButton(label: String, icon: ImageVector, on: Boolean, modifier: Modifier = Modifier, busy: Boolean = false, lines: Int = 1, onClick: () -> Unit) {
     Column(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onClick).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(44.dp, 32.dp).clip(CircleShape).background(if (on) T.secondaryContainer else Color.Transparent), contentAlignment = Alignment.Center) {
             if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = T.primary, strokeWidth = 2.dp)
             else Icon(icon, null, tint = if (on) T.onSecondaryContainer else T.text2, modifier = Modifier.size(20.dp))
         }
-        Text(label, style = Type.tiny.copy(color = if (on) T.text else T.text2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
-            maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+        Text(label, style = Type.tiny.copy(color = if (on) T.text else T.text2, fontWeight = if (on && lines == 1) FontWeight.SemiBold else FontWeight.Normal),
+            maxLines = lines, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 3.dp))
     }
 }
 
@@ -806,14 +945,28 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val photos = remember { mutableStateListOf<StudioPhoto>() }
+    val photos = remember { mutableStateListOf<StudioPhoto>().apply { addAll(ClipStudioing.startPhotos.map { StudioPhoto(it) }); ClipStudioing.startPhotos = emptyList() } }
     val bitmaps = remember { mutableStateMapOf<Uri, Bitmap>() }
     var shape by remember { mutableStateOf(StudioExport.Shape.TALL) }
     var whatsApp by remember { mutableStateOf(false) }
     var fill by remember { mutableStateOf(true) }
     var zoom by remember { mutableStateOf(true) }
     var between by remember { mutableStateOf(StudioExport.Between.DISSOLVE) }
-    var title by remember { mutableStateOf(c.note.trim()) }
+    var title by remember { mutableStateOf("") }
+    // the layers, top to bottom, and the words on them (the clip's note to start with, for 4 s)
+    val layers = remember { mutableStateListOf(Layer(1L, LayerKind.WORDS), Layer(2L, LayerKind.PHOTOS), Layer(3L, LayerKind.VIDEO), Layer(4L, LayerKind.VIDEO_SOUND), Layer(5L, LayerKind.MUSIC)) }
+    val words = remember { mutableStateListOf<WordsItem>().apply { if (c.note.isNotBlank()) add(WordsItem(100L, c.note.trim(), 0L, minOf(4000L, c.keptMs), 1L)) } }
+    var nextId by remember { mutableLongStateOf(200L) }
+    var cat by remember { mutableStateOf(ClipStudioing.startAt ?: StudioCat.PICTURE) }
+    var selectedWords by remember { mutableStateOf<Long?>(null) }
+    var selectedLayer by remember { mutableStateOf<Long?>(null) }
+    var editingWords by remember { mutableStateOf<Long?>(null) }
+    var thumb by remember { mutableStateOf<Uri?>(null) }
+    // parts cut out of the middle here, in ms of what the clip keeps
+    var cuts by remember { mutableStateOf(listOf<Pair<Long, Long>>()) }
+    var cutFrom by remember { mutableLongStateOf(0L) }
+    var cutTo by remember { mutableLongStateOf(0L) }
+    var addAbove by remember { mutableStateOf(true) }
     var source by remember { mutableStateOf(c) }
     var fetching by remember { mutableStateOf(false) }
     var tool by remember { mutableStateOf<Tool?>(null) }
@@ -833,21 +986,26 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     var soundMissing by remember { mutableStateOf(false) }
     var trimFrom by remember { mutableLongStateOf(0L) }
     var trimTo by remember { mutableLongStateOf(c.keptMs) }
-    LaunchedEffect(source) {
+    var loadedFor by remember { mutableStateOf<Clip?>(null) }
+    val keptNow = source.keptMs - cuts.sumOf { it.second - it.first }
+    LaunchedEffect(source, cuts) {
         sound = null; soundPeaks = FloatArray(0); soundMissing = false
-        trimFrom = 0; trimTo = source.keptMs; t = 0
+        // a new clip starts whole; a part cut out keeps the time frame, only shorter
+        if (loadedFor !== source) { trimFrom = 0; trimTo = keptNow; t = 0; loadedFor = source }
+        else { trimTo = trimTo.coerceAtMost(keptNow); trimFrom = trimFrom.coerceAtMost((trimTo - 1000).coerceAtLeast(0)) }
         val src = source
         val pieces = Director.clipAudio(r, src, src.startMs, src.endMs)
         val dir = File(context.cacheDir, "studio").apply { mkdirs() }
-        val f = File(dir, "sound.m4a")
+        val f = File(dir, "sound-${cuts.hashCode()}.m4a")
+        val skips = src.cleanSkips().map { it.fromMs to it.toMs } + cuts.map { (a, b) -> StudioExport.keptToTime(src, a) to StudioExport.keptToTime(src, b) }
         val ok = pieces.isNotEmpty() && withContext(Dispatchers.IO) {
-            ClipAudio.cut(pieces, src.startMs, src.endMs, f, src.cleanSkips().map { it.fromMs to it.toMs }, spareMs = 0)
+            ClipAudio.cut(pieces, src.startMs, src.endMs, f, skips.sortedBy { it.first }, spareMs = 0)
         }
         if (!ok) { soundMissing = true; return@LaunchedEffect }
         sound = f
         // worked out once for this clip as it is cut, then read back each time it's opened
-        val id = "clip:${r.file}|${src.id}|${src.startMs}-${src.endMs}|${src.cleanSkips().hashCode()}"
-        soundPeaks = withContext(Dispatchers.Default) { dev.sharptalons.obsdirector.audio.PeaksCache.peaks(context, f, src.keptMs, id) }
+        val id = "clip:${r.file}|${src.id}|${src.startMs}-${src.endMs}|${src.cleanSkips().hashCode()}|${cuts.hashCode()}"
+        soundPeaks = withContext(Dispatchers.Default) { dev.sharptalons.obsdirector.audio.PeaksCache.peaks(context, f, keptNow, id) }
     }
     val len = (trimTo - trimFrom).coerceAtLeast(1)
     val durations = StudioExport.durations(len, photos.map { it.weight })
@@ -869,6 +1027,59 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     }
 
     fun changed() { made = null }
+
+    // undo and redo: everything is kept as it stood after each change (a drag counts once)
+    val history = remember { mutableStateListOf<StudioSnap>() }
+    var at by remember { mutableIntStateOf(-1) }
+    fun snapNow() = StudioSnap(photos.toList(), words.toList(), layers.toList(), shape, fill, zoom, between, music, trimFrom, trimTo, cuts, thumb)
+    LaunchedEffect(Unit) {
+        snapshotFlow { snapNow() }.collectLatest { s ->
+            delay(350)
+            if (history.getOrNull(at) == s) return@collectLatest
+            while (history.size > at + 1) history.removeAt(history.lastIndex)
+            history.add(s); if (history.size > 80) history.removeAt(0)
+            at = history.lastIndex
+        }
+    }
+    fun restore(s: StudioSnap) {
+        photos.clear(); photos.addAll(s.photos); words.clear(); words.addAll(s.words); layers.clear(); layers.addAll(s.layers)
+        shape = s.shape; fill = s.fill; zoom = s.zoom; between = s.between; music = s.music
+        cuts = s.cuts; trimFrom = s.trimFrom; trimTo = s.trimTo; thumb = s.thumb
+        selected = null; selectedWords = null; selectedLayer = null; changed()
+    }
+    fun undo() { if (at > 0) { at--; restore(history[at]) } }
+    fun redo() { if (at < history.lastIndex) { at++; restore(history[at]) } }
+    /** a [kind] layer, new, just above or below the chosen one (the top or the bottom with none chosen) */
+    fun addLayer(kind: LayerKind, above: Boolean) {
+        val i = layers.indexOfFirst { it.id == selectedLayer }
+        val l = Layer(nextId++, kind)
+        val at2 = if (i < 0) (if (above) 0 else layers.size) else if (above) i else i + 1
+        layers.add(at2, l); selectedLayer = l.id; changed()
+    }
+    fun deleteLayer(id: Long) {
+        val l = layers.firstOrNull { it.id == id } ?: return
+        when (l.kind) {
+            LayerKind.WORDS -> words.removeAll { it.layer == id }
+            LayerKind.PHOTOS -> { photos.clear(); selected = null; thumb = null }
+            LayerKind.MUSIC -> { music = null; musicFile?.delete(); musicFile = null; musicPeaks = FloatArray(0) }
+            else -> return
+        }
+        layers.removeAll { it.id == id }; selectedLayer = null; changed()
+    }
+    /** new words at the playhead, 4 s long, on the chosen words layer (or the first one) */
+    fun addWords() {
+        val layer = layers.firstOrNull { it.id == selectedLayer && it.kind == LayerKind.WORDS } ?: layers.firstOrNull { it.kind == LayerKind.WORDS }
+            ?: Layer(nextId++, LayerKind.WORDS).also { layers.add(0, it) }
+        val from = t.coerceIn(0, (len - 500).coerceAtLeast(0))
+        val w = WordsItem(nextId++, "", from, minOf(len, from + 4000), layer.id)
+        words.add(w); selectedWords = w.id; editingWords = w.id; tool = Tool.TITLE; changed()
+    }
+    fun wordsEdge(id: Long, start: Boolean, d: Long) {
+        val i = words.indexOfFirst { it.id == id }; if (i < 0) return
+        val w = words[i]
+        words[i] = if (start) w.copy(fromMs = (w.fromMs + d).coerceIn(0, w.toMs - 300)) else w.copy(toMs = (w.toMs + d).coerceIn(w.fromMs + 300, len))
+        changed()
+    }
     fun addPhotos(uris: List<Uri>) {
         photos.addAll(uris.filter { u -> photos.none { it.uri == u } }.take(20 - photos.size).map { StudioPhoto(it) })
         changed()
@@ -995,17 +1206,23 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
 
     fun suggestedName(): String {
         val day = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(r.startedAt))
-        return StudioExport.fileName("${title.ifBlank { clipName }} $day")
+        return StudioExport.fileName("${words.firstOrNull { it.text.isNotBlank() }?.text ?: clipName} $day")
     }
 
     fun export() {
         val f = sound ?: run { Director.toast("This clip's sound isn't saved on this phone."); return }
-        if (photos.isEmpty()) { Director.toast("Add at least one photo first."); return }
         playing = false
         progress = 0
         val dir = File(context.cacheDir, "studio").apply { mkdirs() }
         val out = File(dir, "video.mp4").apply { delete() }
-        val options = StudioExport.Options(photos.map { it.uri }, durations, shape, whatsApp, fill, zoom, between, title, music, duck)
+        val ratio = shape.ratio
+        // a photo dragged in the frame is cut to that part first; with no photos, the words go on black
+        val uris = if (photos.isEmpty()) listOf(blackFrame(context, dir)) else photos.map { p ->
+            if (fill && (p.fx != 0f || p.fy != 0f)) precrop(context, p.uri, ratio, p.fx, p.fy, dir) ?: p.uri else p.uri
+        }
+        val times = if (photos.isEmpty()) listOf(len) else durations
+        val options = StudioExport.Options(uris, times, shape, whatsApp, fill, zoom, between, "", music, duck,
+            words = words.map { StudioExport.Words(it.text, it.fromMs, it.toMs) }, cover = thumb)
         val wanted = fileName.ifBlank { suggestedName() }
         val about = listOfNotNull(shape.label, if (whatsApp) "WhatsApp size" else null)
         running = StudioExport.start(context, options, f, trimFrom, len, out, progress = { progress = it }) { err ->
@@ -1023,8 +1240,12 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
         }
     }
 
-    Dialog(onDismissRequest = { if (progress == null) onClose() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
+    // over everything, in a window of its own (in place, where there's no window to open, as in previews)
+    val frame: @Composable (@Composable () -> Unit) -> Unit = if (ClipStudioing.inPlace) { body -> body() } else { body ->
+        Dialog(onDismissRequest = { if (progress == null) onClose() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) { body() }
+    }
+    frame {
         BackHandler(enabled = tool != null && progress == null) { tool = null }
         BackHandler(enabled = made != null && tool == null) { made = null }
         Box(Modifier.fillMaxSize().background(T.ground)) {
@@ -1044,40 +1265,30 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                         }
                         if (shared.isNotEmpty()) Icon(Icons.Outlined.ExpandMore, null, tint = T.text2, modifier = Modifier.padding(start = 2.dp).size(20.dp))
                     }
-                    PrimaryButton("Export", Icons.Outlined.FileDownload, enabled = photos.isNotEmpty() && sound != null) {
-                        playing = false; if (fileName.isBlank()) fileName = suggestedName(); tool = Tool.EXPORT
+                    // undo and redo, for everything done here
+                    listOf(Triple(Icons.AutoMirrored.Outlined.Undo, "Undo", at > 0), Triple(Icons.AutoMirrored.Outlined.Redo, "Redo", at < history.lastIndex)).forEach { (ic, label, ok) ->
+                        Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = ok, role = Role.Button) { if (label == "Undo") undo() else redo() }
+                            .semantics { contentDescription = label }, contentAlignment = Alignment.Center) { Icon(ic, null, tint = if (ok) T.text else T.outlineVariant) }
+                    }
+                    PrimaryButton("Export", Icons.Outlined.FileDownload, enabled = sound != null) {
+                        playing = false; if (fileName.isBlank()) fileName = suggestedName(); cat = StudioCat.EXPORT; tool = Tool.EXPORT
                     }
                 }
                 // the preview
                 Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black)) {
-                    StudioPreview(photos, durations, t, shape, fill, zoom, between, title, bitmaps, Modifier.fillMaxSize())
-                    if (!playing && photos.isNotEmpty()) Box(Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(T.ground.copy(alpha = 0.72f))
+                    val cropping = selected?.takeIf { it in photos.indices && fill && !playing }
+                    StudioPreview(photos, durations, t, shape, fill, zoom, between, words, bitmaps, Modifier.fillMaxSize(),
+                        onCrop = cropping?.let { i -> { dx, dy -> photos[i] = photos[i].copy(fx = (photos[i].fx + dx).coerceIn(-1f, 1f), fy = (photos[i].fy + dy).coerceIn(-1f, 1f)); changed() } })
+                    if (!playing && sound != null && cropping == null) Box(Modifier.align(Alignment.Center).size(56.dp).clip(CircleShape).background(T.ground.copy(alpha = 0.72f))
                         .clickable(role = Role.Button) { playing = true }.semantics { contentDescription = "Play the preview" }, contentAlignment = Alignment.Center) {
                         Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(28.dp))
                     }
                     if (playing) Box(Modifier.fillMaxSize().clickable(onClickLabel = "Pause the preview", role = Role.Button) { playing = false })
                 }
-                // the shape, and WhatsApp size
-                Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Segments(StudioExport.Shape.entries.map { it.label }, shape.label, "Shape", Modifier.width(200.dp), height = 40) { l ->
-                        shape = StudioExport.Shape.entries.first { it.label == l }; changed()
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Row(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp))
-                        .background(if (whatsApp) Tints.ok.bg else Color.Transparent)
-                        .then(if (whatsApp) Modifier else Modifier.border(1.dp, T.outlineVariant, RoundedCornerShape(20.dp)))
-                        .toggleable(whatsApp, role = Role.Switch) { whatsApp = it; changed() }
-                        .semantics { contentDescription = "WhatsApp size: a small file that sends quickly" }
-                        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.ChatBubbleOutline, null, tint = if (whatsApp) Tints.ok.ink else T.text, modifier = Modifier.size(16.dp))
-                        Text("WhatsApp size", style = Type.meta.copy(color = if (whatsApp) Tints.ok.ink else T.text, fontWeight = if (whatsApp) FontWeight.SemiBold else FontWeight.Normal),
-                            modifier = Modifier.padding(start = 6.dp))
-                    }
-                }
                 // play, the time, zoom the timeline
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(44.dp).clip(CircleShape).background(T.surfaceHighest)
-                        .clickable(role = Role.Button, enabled = photos.isNotEmpty()) { playing = !playing }
+                        .clickable(role = Role.Button, enabled = sound != null) { playing = !playing }
                         .semantics { contentDescription = if (playing) "Pause" else "Play" }, contentAlignment = Alignment.Center) {
                         Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.text)
                     }
@@ -1096,40 +1307,100 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                     music, musicPeaks, duck,
                     onSeek = { t = it }, onScrub = { playing = false }, onSelect = { selected = it },
                     onResize = { i, d -> resize(i, d) }, onMove = { a, b -> move(a, b) },
-                    onAddPhotos = { addFromGallery() }, onMusic = { tool = Tool.MUSIC })
-                // what can be done with the selected photo, or a hint
+                    onAddPhotos = { addFromGallery() }, onMusic = { tool = Tool.MUSIC },
+                    layers = layers, words = words, selectedWords = selectedWords, selectedLayer = selectedLayer,
+                    onSelectWords = { selectedWords = it; if (it != null) { selected = null; selectedLayer = null } },
+                    onWordsEdge = { id, start, d -> wordsEdge(id, start, d) },
+                    onLayer = { selectedLayer = if (selectedLayer == it) null else it; selected = null; selectedWords = null },
+                    onZoom = { z -> pxPerSec = (pxPerSec * z).coerceIn(with(density) { 1.dp.toPx() }, with(density) { 120.dp.toPx() }) })
+                // what can be done with what's chosen, else the category's own tools and its add button
                 val sel = selected?.takeIf { it in photos.indices }
-                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (sel != null) {
-                        Text("Photo ${sel + 1} · ${"%.1f".format(durations.getOrElse(sel) { 0L } / 1000.0)} s", style = Type.body.copy(fontWeight = FontWeight.Medium),
-                            modifier = Modifier.padding(start = 4.dp).weight(1f), maxLines = 1)
-                        listOf(Triple(Icons.Outlined.ChevronLeft, "Move photo ${sel + 1} earlier", sel > 0), Triple(Icons.Outlined.ChevronRight, "Move photo ${sel + 1} later", sel < photos.lastIndex))
-                            .forEachIndexed { k, (icon, label, ok) ->
-                                Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, enabled = ok) { move(sel, if (k == 0) sel - 1 else sel + 1) }
-                                    .semantics { contentDescription = label }, contentAlignment = Alignment.Center) { Icon(icon, null, tint = if (ok) T.text else T.outlineVariant) }
-                            }
-                        Box(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(T.secondaryContainer)
-                            .clickable(role = Role.Button) { swapping = sel; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-                            .padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
-                            Text("Swap", style = Type.body.copy(color = T.onSecondaryContainer, fontWeight = FontWeight.Medium))
-                        }
-                        Box(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp))
-                            .clickable(role = Role.Button) { photos.removeAt(sel); selected = null; changed() }
-                            .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                            Text("Remove", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium))
-                        }
-                    } else Text(if (photos.isEmpty()) "Add photos from your gallery, or pictures the PC takes from the recording."
-                        else "Tap a photo to change its length · hold and drag to move it", style = Type.meta, modifier = Modifier.padding(start = 4.dp))
+                val selW = words.firstOrNull { it.id == selectedWords }
+                val selL = layers.firstOrNull { it.id == selectedLayer }
+                @Composable fun Chip(label: String, icon: ImageVector?, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+                    Row(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp))
+                        .background(if (main) T.primary else if (on) T.secondaryContainer else T.surfaceHigh)
+                        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (icon != null) Icon(icon, null, tint = if (main) T.onPrimary else if (enabled) T.text else T.outlineVariant, modifier = Modifier.size(18.dp))
+                        Text(label, style = Type.body.copy(color = if (main) T.onPrimary else if (enabled) T.text else T.outlineVariant, fontWeight = FontWeight.Medium), maxLines = 1)
+                    }
                 }
-                // the tools
-                Row(Modifier.fillMaxWidth().background(T.ground).padding(horizontal = 4.dp, vertical = 6.dp), horizontalArrangement = Arrangement.SpaceAround) {
-                    ToolButton("Photos", Icons.Outlined.Image, false, modifier = Modifier.weight(1f)) { addFromGallery() }
-                    ToolButton("From video", Icons.Outlined.VideoLibrary, false, busy = fetching, modifier = Modifier.weight(1f)) { if (!fetching) fromRecording() }
-                    ToolButton("Music", Icons.Outlined.MusicNote, tool == Tool.MUSIC || music != null, busy = loadingMusic, modifier = Modifier.weight(1f)) { tool = Tool.MUSIC }
-                    ToolButton("Between", Icons.Outlined.Theaters, tool == Tool.BETWEEN, modifier = Modifier.weight(1f)) { tool = Tool.BETWEEN }
-                    ToolButton("Title", Icons.Outlined.TextFields, tool == Tool.TITLE, modifier = Modifier.weight(1f)) { tool = Tool.TITLE }
-                    ToolButton("Trim", Icons.Outlined.ContentCut, tool == Tool.TRIM || trimFrom > 0 || trimTo < source.keptMs, modifier = Modifier.weight(1f)) { playing = false; tool = Tool.TRIM }
+                Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    when {
+                        sel != null -> {
+                            Text("Photo ${sel + 1} · ${"%.1f".format(durations.getOrElse(sel) { 0L } / 1000.0)} s", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
+                            Chip("Earlier", Icons.Outlined.ChevronLeft, enabled = sel > 0) { move(sel, sel - 1) }
+                            Chip("Later", Icons.Outlined.ChevronRight, enabled = sel < photos.lastIndex) { move(sel, sel + 1) }
+                            Chip("Swap", Icons.Outlined.Image) { swapping = sel; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+                            Chip("Delete", Icons.Outlined.Delete) { photos.removeAt(sel); selected = null; changed() }
+                            if (fill) Text("Drag it in the frame to choose the crop", style = Type.meta, maxLines = 1)
+                        }
+                        selW != null -> {
+                            Text("Words · ${shortTime(selW.fromMs)}–${shortTime(selW.toMs)}", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
+                            Chip("Edit", Icons.Outlined.Edit) { editingWords = selW.id; tool = Tool.TITLE }
+                            Chip("Delete", Icons.Outlined.Delete) { words.removeAll { it.id == selW.id }; selectedWords = null; changed() }
+                            Text("Drag its ends to change when it shows", style = Type.meta, maxLines = 1)
+                        }
+                        selL != null -> {
+                            Text("${selL.kind.label} layer", style = Type.body.copy(fontWeight = FontWeight.Medium), maxLines = 1)
+                            Chip("Add layer", Icons.Outlined.Add) { tool = Tool.LAYER }
+                            val canGo = selL.kind == LayerKind.WORDS || selL.kind == LayerKind.PHOTOS || selL.kind == LayerKind.MUSIC
+                            Chip("Delete layer", Icons.Outlined.Delete, enabled = canGo) { deleteLayer(selL.id) }
+                            if (!canGo) Text("This layer is the clip itself", style = Type.meta, maxLines = 1)
+                        }
+                        else -> when (cat) {
+                            StudioCat.CANVAS -> {
+                                StudioExport.Shape.entries.forEach { sh -> Chip(sh.label, null, on = shape == sh) { shape = sh; changed() } }
+                                Chip(if (fill) "Fill" else "Fit", Icons.Outlined.Theaters) { tool = Tool.BETWEEN }
+                            }
+                            StudioCat.TRIM -> {
+                                Chip("Trim the ends", Icons.Outlined.ContentCut, main = true) { playing = false; tool = Tool.TRIM }
+                                Chip("Cut out a middle part", Icons.Outlined.ContentCut) { playing = false; cutFrom = (t + trimFrom).coerceAtMost(keptNow); cutTo = (cutFrom + 5000).coerceAtMost(keptNow); tool = Tool.CUT }
+                                if (cuts.isNotEmpty()) Chip("Bring back ${cuts.size} cut", Icons.Outlined.Restore) { cuts = emptyList(); changed() }
+                            }
+                            StudioCat.PICTURE -> {
+                                Chip("Add photos", Icons.Outlined.Add, main = true) { addFromGallery() }
+                                Chip("From the recording", Icons.Outlined.VideoLibrary, enabled = !fetching) { fromRecording() }
+                            }
+                            StudioCat.SOUND -> {
+                                Chip(if (music == null) "Add music" else "Music: ${music?.name}", if (music == null) Icons.Outlined.Add else Icons.Outlined.MusicNote, main = music == null) { tool = Tool.MUSIC }
+                            }
+                            StudioCat.WORDS -> {
+                                Chip("Add words", Icons.Outlined.Add, main = true) { addWords() }
+                                Text(if (words.isEmpty()) "Words show over the video at the playhead" else "${words.size} on the video · tap one to change it", style = Type.meta, maxLines = 1)
+                            }
+                            StudioCat.THUMBNAIL -> {
+                                Chip("First picture", null, on = thumb == null) { thumb = null; changed() }
+                                photos.forEachIndexed { i, p ->
+                                    val on = thumb == p.uri
+                                    Box(Modifier.size(56.dp, 40.dp).clip(RoundedCornerShape(8.dp)).background(T.raised)
+                                        .then(if (on) Modifier.border(2.5.dp, T.primary, RoundedCornerShape(8.dp)) else Modifier)
+                                        .clickable(role = Role.RadioButton) { thumb = p.uri; changed() }.semantics { contentDescription = "Photo ${i + 1} as the thumbnail"; this.selected = on }) {
+                                        bitmaps[p.uri]?.let { Image(it.asImageBitmap(), null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+                                    }
+                                }
+                                if (photos.isEmpty()) Text("Add photos to choose one as the thumbnail", style = Type.meta, maxLines = 1)
+                            }
+                            StudioCat.EXPORT -> {
+                                Chip("Export", Icons.Outlined.FileDownload, main = true, enabled = sound != null) { playing = false; if (fileName.isBlank()) fileName = suggestedName(); tool = Tool.EXPORT }
+                                Text("File name, resolution, WhatsApp or full size", style = Type.meta, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                // the categories: start in any of them
+                Row(Modifier.fillMaxWidth().background(T.ground).padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    StudioCat.entries.forEach { k ->
+                        val icon = when (k) {
+                            StudioCat.CANVAS -> Icons.Outlined.AspectRatio; StudioCat.TRIM -> Icons.Outlined.ContentCut; StudioCat.PICTURE -> Icons.Outlined.Image
+                            StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.TextFields; StudioCat.THUMBNAIL -> Icons.Outlined.Wallpaper
+                            StudioCat.EXPORT -> Icons.Outlined.FileDownload
+                        }
+                        ToolButton(k.label, icon, cat == k, lines = 2, modifier = Modifier.weight(1f)) { cat = k; selected = null; selectedWords = null; selectedLayer = null }
+                    }
                 }
             }
 
@@ -1143,7 +1414,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                             val on = source === clip
                             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
                                 .selectable(on, role = Role.RadioButton) {
-                                    if (!on) { source = clip; title = clip.note.trim(); fileName = ""; changed() }
+                                    if (!on) { source = clip; cuts = emptyList(); fileName = ""; changed() }
                                     tool = null
                                 }.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(on, null, colors = RadioButtonDefaults.colors(selectedColor = T.primary, unselectedColor = T.text2))
@@ -1221,24 +1492,63 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                         style = Type.meta, modifier = Modifier.padding(top = 6.dp))
                     SwitchRow("Slow zoom", zoom, "Each photo pushes in a little as it shows") { zoom = it; changed() }
                 }
-                Tool.TITLE -> StudioSheet("Title", "Shown on the first photo.", { tool = null }) {
-                    PillField(title, { title = it.take(80); changed() }, "Title on the first photo")
-                    Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
-                        if (title.isNotEmpty()) Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { title = ""; changed() }
-                            .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                            Text("No title", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium))
+                Tool.TITLE -> {
+                    val w = words.firstOrNull { it.id == editingWords }
+                    if (w == null) LaunchedEffect(Unit) { tool = null }
+                    else StudioSheet("Words", "Shown from ${shortTime(w.fromMs)} to ${shortTime(w.toMs)}. Drag their ends on the timeline to change that.", {
+                        if (w.text.isBlank()) words.removeAll { it.id == w.id }; tool = null
+                    }) {
+                        PillField(w.text, { v -> val i = words.indexOfFirst { it.id == w.id }; if (i >= 0) { words[i] = words[i].copy(text = v.take(80)); changed() } }, "What the words say")
+                        Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                            Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) {
+                                words.removeAll { it.id == w.id }; selectedWords = null; changed(); tool = null
+                            }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                Text("Delete", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium))
+                            }
+                            Spacer(Modifier.weight(1f))
+                            PrimaryButton("Done", Icons.Outlined.TaskAlt) { if (w.text.isBlank()) words.removeAll { it.id == w.id }; tool = null }
                         }
-                        Spacer(Modifier.weight(1f))
-                        PrimaryButton("Done", Icons.Outlined.TaskAlt) { tool = null }
+                    }
+                }
+                Tool.CUT -> StudioSheet("Cut out a middle part", "Choose the part to take out; the sound either side joins up.", { tool = null }) {
+                    TrimTool(keptNow, soundPeaks, cutFrom, cutTo,
+                        onChange = { a2, b2 -> cutFrom = a2; cutTo = b2 },
+                        onReset = { cutFrom = 0; cutTo = 0 },
+                        onDone = { tool = null })
+                    PrimaryButton("Cut this part out", Icons.Outlined.ContentCut, Modifier.fillMaxWidth().padding(top = 12.dp), enabled = cutTo - cutFrom >= 300, height = 52.dp) {
+                        // in ms of the whole clip, past the parts already cut out
+                        fun orig(ms: Long): Long { var m = ms; for ((x0, x1) in cuts.sortedBy { it.first }) if (m >= x0) m += x1 - x0; return m }
+                        cuts = (cuts + (orig(cutFrom) to orig(cutTo))).sortedBy { it.first }
+                        changed(); tool = null
+                    }
+                }
+                Tool.LAYER -> StudioSheet("Add layer", if (selectedLayer != null) "Above or below the chosen layer." else "At the top or the bottom.", { tool = null }) {
+                    Segments(listOf("Above", "Below"), if (addAbove) "Above" else "Below", "Where") { addAbove = it == "Above" }
+                    Spacer(Modifier.height(12.dp))
+                    listOf(LayerKind.WORDS, LayerKind.PHOTOS, LayerKind.MUSIC).forEach { k ->
+                        val have = layers.any { it.kind == k }
+                        val ok = k == LayerKind.WORDS || !have
+                        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = ok, role = Role.Button) { addLayer(k, addAbove); tool = null }.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Icon(when (k) { LayerKind.WORDS -> Icons.Outlined.TextFields; LayerKind.PHOTOS -> Icons.Outlined.Image; else -> Icons.Outlined.MusicNote }, null,
+                                tint = if (ok) T.primary else T.outlineVariant)
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(k.label, style = Type.bodyLarge.copy(color = if (ok) T.text else T.muted))
+                                Text(if (ok) when (k) { LayerKind.WORDS -> "More words, over or under the others"; LayerKind.PHOTOS -> "Photos, back again"; else -> "A song, back again" }
+                                    else "Already there", style = Type.meta)
+                            }
+                        }
                     }
                 }
                 Tool.TRIM -> StudioSheet("Time frame", null, { tool = null }) {
-                    TrimTool(source.keptMs, soundPeaks, trimFrom, trimTo,
+                    TrimTool(keptNow, soundPeaks, trimFrom, trimTo,
                         onChange = { a, b -> trimFrom = a; trimTo = b; changed() },
-                        onReset = { trimFrom = 0; trimTo = source.keptMs; changed() },
+                        onReset = { trimFrom = 0; trimTo = keptNow; changed() },
                         onDone = { tool = null })
                 }
                 Tool.EXPORT -> StudioSheet("Export", listOfNotNull(clipLength(len), "${photos.size} photo${if (photos.size == 1) "" else "s"}",
+                    "${words.size} words".takeIf { words.isNotEmpty() },
                     between.label.lowercase().takeIf { photos.size > 1 }, music?.let { if (it.only) "music only" else "music under the clip" }).joinToString(" · "),
                     { if (progress == null) tool = null }) {
                     val p = progress
@@ -1298,7 +1608,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
                             }
                             LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = T.primary, trackColor = T.raised)
                         }
-                    } else PrimaryButton("Export video", Icons.Outlined.FileDownload, Modifier.fillMaxWidth(), enabled = photos.isNotEmpty() && sound != null, height = 56.dp) { export() }
+                    } else PrimaryButton("Export video", Icons.Outlined.FileDownload, Modifier.fillMaxWidth(), enabled = sound != null, height = 56.dp) { export() }
                 }
                 null -> {}
             }

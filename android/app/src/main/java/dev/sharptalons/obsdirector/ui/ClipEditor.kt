@@ -116,8 +116,13 @@ import kotlin.math.hypot
 object ClipEditing {
     private val state = MutableStateFlow<String?>(null)
     val open: StateFlow<String?> get() = state
-    fun open(r: Recording, c: Clip) { state.value = "${r.file}|${c.id}" }
-    fun close() { state.value = null }
+    private val backTo = MutableStateFlow<String?>(null)
+    /** the clip whose page to show again once the editor closes (opened from that page) */
+    val back: StateFlow<String?> get() = backTo
+    private var returnTo: String? = null
+    fun open(r: Recording, c: Clip, back: Boolean = false) { returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}" }
+    fun close() { state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
+    fun backDone() { backTo.value = null }
 }
 
 /** Shows the clip editor over everything while a clip is open in it. */

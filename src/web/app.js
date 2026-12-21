@@ -119,6 +119,8 @@ function icon(name, size = 20) {
 		vibrate: '<rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 8v8M20 8v8"/>',
 		more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 		moreV: '<circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/>',
+		aspect: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12V9h3M17 12v3h-3"/>',
+		cover: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15l4-4 4 4 2-2 6 6"/><circle cx="15" cy="9" r="1.5"/>',
 		zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6M11 8v6"/>',
 		zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6"/>',
 		first: '<path d="M6 5v14M18 6l-7 6 7 6"/>',
@@ -945,17 +947,18 @@ const idb = {
 		tx.objectStore('audio').openCursor().onsuccess = (e) => {
 			const c = e.target.result;
 			if (!c) return;
-			/* older sound goes, except what a clip is made of (10 s either side), so a clip always plays */
+			/* older sound goes only from sessions with no clips: a session with clips keeps its whole
+			 * sound until it's deleted by hand */
 			if (c.value.at < cutoff && !neededByClip(c.value)) c.delete();
 			c.continue();
 		};
 	},
 };
 
-/** Whether a piece of saved sound is part of a clip, with 10 s either side. */
+/** Whether a piece of saved sound belongs to a session with clips: those keep all their sound. */
 function neededByClip(seg) {
 	const r = recordings.find((x) => x.file === seg.file);
-	return !!r && r.clips.some((c) => seg.startMs < c.endMs + 10000 && seg.startMs + (seg.durMs || 30000) > c.startMs - 10000);
+	return !!r && r.clips.length > 0;
 }
 
 /* =============================================================== listening */
@@ -2366,11 +2369,8 @@ function clipBoothRow(r, c) {
 		h('div.booth-actions',
 			!onList && !(c.suggested && !controller)
 				? h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the booth list' : 'Suggest to the booth') : null,
-			videoAskable(v) ? h('button.btn.tonal.small-btn', { type: 'button', onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + shortName(c),
-				/* a clip on the official list goes by its number; one that isn't goes as it is here */
-				(now) => requestVideo(file, c.id, now, onList && onList.state === 'official' ? null : fileClip), { file, clipId: c.id, name: shortName(c), lenMs: keptMs(fileClip) }) },
-				icon('pc', 16), v && v.state === 'done' ? 'Extract again' : controller ? 'Extract video' : 'Ask for the video') : null),
-		videoReadyLine(v, controller, shortName(c), keptMs(fileClip)),
+			/* Extract and Download are rows of their own above; here the booth list alone */
+			v && v.state === 'done' ? badge(['Video ready', 'good']) : null),
 		onList && onList.state === 'official' && onList.edited ? h('div.small', 'You changed it after the controller accepted it: the booth has your new times.') : null);
 }
 
@@ -3274,7 +3274,7 @@ function messageInfoSheet(m) {
 		h('div.info-head', { role: 'heading', 'aria-level': '3' }, icon(m.state === 'sending' ? 'check' : 'ticks', 16),
 			m.state === 'sending' ? 'Sent, not at the desk yet' : 'Delivered to the desk'),
 		m.state === 'sending' ? null : line(state.pc || 'OBS PC', m.at)));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -3842,7 +3842,7 @@ function bulkTagSheet() {
 			fresh.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
 			return h('div.new-tag-row', fresh, h('button.btn.tonal', { type: 'button', onclick: go }, 'Add to all'));
 		})()));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -3856,7 +3856,7 @@ function tagSheet(tags, uses) {
 		h('div.row', h('h2.card-title.grow#tags-title', 'Tags'), h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 22))),
 		h('div.pill-row', tags.map((t) => tagPill(t, view.tag === t, () => { view.tag = view.tag === t ? null : t; view.tagSheet = false; dlg.close(); render(); },
 			{ text: tagLabel(t) + ' · ' + uses.get(t) })))));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -3977,23 +3977,34 @@ function recordingsPage() {
 		view.closedClips = view.closedClips || new Set();
 		const shownObs = filtering ? obs.filter((o) => clips.some((x) => x[2] === o.file)) : obs;
 		const todayLabel = dayLabel(Date.now());
-		for (const [day, list] of byDay(shownObs, (o) => o.startedAt)) {
+		/* one list in date order, newest at the top: each OBS recording with its clips, and the clips
+		 * no OBS recording holds (made while OBS wasn't recording) in their own place by time, not
+		 * dropped into a group at the end */
+		const loose = clips.filter((x) => !x[2]);
+		const entries = shownObs.map((o) => ({ at: o.startedAt, o }))
+			.concat(loose.map((x) => ({ at: x[1].createdAt || x[0].startedAt, x })))
+			.sort((a, b) => b.at - a.at);
+		for (const [day, list] of byDay(entries, (e) => e.at)) {
 			/* R1: the day in blue, then each session as its own rounded group with its clips under it */
 			out.push(h('div.mk-day', { role: 'heading', 'aria-level': '2' }, day));
-			for (const o of list) {
+			let run = [];
+			const flush = () => { if (run.length) out.push(h('section.mk-group.mk-loose', run)); run = []; };
+			for (const e of list) {
+				if (e.x) {
+					const [r, c] = e.x;
+					if (!run.length) run.push(h('div.mk-loose-head', icon('clock', 16), 'Not in an OBS recording'));
+					run.push(selectingOr(r, c, null, playingKey));
+					continue;
+				}
+				flush();
+				const o = e.o;
 				const its = clips.filter((x) => x[2] === o.file).sort((a, b) => (a[1].createdAt || 0) - (b[1].createdAt || 0));
 				const showing = !view.closedClips.has(o.file);
 				const rows = [mkSessionRow(o, its.length, showing, day === todayLabel)];
 				if (showing) for (const [r, c] of its) rows.push(selectingOr(r, c, o.file, playingKey));
 				out.push(h('section.mk-group', rows));
 			}
-		}
-		/* clips no OBS recording holds: made while OBS wasn't recording, or not connected */
-		const loose = clips.filter((x) => !x[2]);
-		if (loose.length) {
-			out.push(h('div.day-head', { role: 'heading', 'aria-level': '2' }, h('div.day-name', 'Not in an OBS recording'),
-				h('div.day-sub', clipsText(loose.length))));
-			out.push(h('section.rec-card', loose.map(([r, c]) => clipRow(r, c, null, playingKey, false, null))));
+			flush();
 		}
 	}
 
@@ -4334,6 +4345,11 @@ function playerSheet(key) {
 	const actions = [];
 	if (what.r && what.c) {
 		const { r, c } = what;
+		/* the clip has a video on the PC: carry on watching it from this moment */
+		const x = state.canSendClipList ? clipVideoInfo(r, c) : null;
+		if (x && x.v && x.v.state === 'done') actions.push(pill('video', 'Switch to video', 'primary', () => {
+			const kept = timeToKept(c, player.posMs()); close(); watchVideo(r, c, x.v, x.file, kept);
+		}));
 		actions.push(pill('cut', 'Edit', '', () => { view.fullPlayer = false; openEditor(r, c); }));
 		actions.push(pill('share', 'Share', '', () => shareClipAudio(r, c)));
 	} else if (what.aac) actions.push(pill('share', 'Share', '', () => shareAacFile(what.aac)));
@@ -4352,7 +4368,7 @@ function playerSheet(key) {
 		h('div.mix-line', { role: 'status' }, icon(player.paused ? 'volUp' : 'volDown', 20),
 			h('span', player.paused ? 'Paused' : 'The live mix is lowered ' + settings.duckPct + '% while this plays')),
 		h('div.player-pills', actions)));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -4385,6 +4401,10 @@ const Trim = {
 };
 
 /** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
+/** Save or Cancel in Edit audio: back to the clip's page it was opened from. */
+function backToClip() {
+	if (view.editBack) { view.sheet = { clip: view.editBack }; view.sheetMode = 'clip'; view.editBack = null; }
+}
 function openEditor(r, c) {
 	if (player.key && player.key !== 'trim') player.stop();
 	/* the editor plays the clip, so listening stops; back on Monitor it comes on again */
@@ -4505,7 +4525,7 @@ function editorPage() {
 	Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
 
 	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
-	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; dlg.close(); render(); };
+	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; backToClip(); dlg.close(); render(); };
 	const askOrLeave = () => { if (changed()) { t.ask = true; render(); } else leave(); };
 	/** the first or the last 3 s of what the clip keeps, as it will sound (cut-outs left out) */
 	const hear = (edge) => {
@@ -4555,7 +4575,7 @@ function editorPage() {
 		r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
 	};
 	const save = h('button.btn.primary.editor-save', { type: 'button', onclick: () => {
-		player.stop(); doSave(); view.edit = null; toast('Clip saved · ' + hms(keptNow())); render();
+		player.stop(); doSave(); view.edit = null; backToClip(); toast('Clip saved · ' + hms(keptNow())); render();
 	} }, 'Save');
 	const top = h('div.editor-top',
 		h('button.editor-icon', { type: 'button', 'aria-label': 'Close the editor', onclick: askOrLeave }, icon('close', 24)),
@@ -4977,7 +4997,7 @@ function editorPage() {
 		ask.addEventListener('cancel', (e) => { e.preventDefault(); t.ask = false; render(); });
 		dlg.append(ask);
 	}
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (!t.ask) askOrLeave(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!t.ask) askOrLeave(); });
 	setTimeout(() => {
 		openModal(dlg);
 		/* the question goes over the editor, so it opens after it */
@@ -5002,7 +5022,18 @@ const Studio = {
 		tall: { label: '9:16', hint: 'Status, Stories, Reels and Shorts', full: [1080, 1920, 8e6], small: [720, 1280, 1.5e6] },
 		square: { label: '1:1', hint: 'A post in a feed or a group chat', full: [1080, 1080, 6e6], small: [720, 720, 1.1e6] },
 		wide: { label: '16:9', hint: 'YouTube, a TV or a computer screen', full: [1920, 1080, 8e6], small: [1280, 720, 1.5e6] },
+		classic: { label: '4:3', hint: 'An older TV or a projector screen', full: [1440, 1080, 7e6], small: [960, 720, 1.3e6] },
 	},
+	/* the layers, top to bottom as a new project has them; the same for a clip's sound and for its video */
+	layers: {
+		words: { label: 'Words', h: 34 },
+		photos: { label: 'Photos or videos', h: 60 },
+		video: { label: 'Video', h: 28 },
+		vsound: { label: 'Clip sound', h: 44 },
+		music: { label: 'Music', h: 44 },
+	},
+	/* the categories along the bottom; each shows its own tools and add button */
+	cats: [['canvas', 'Canvas', 'aspect'], ['trim', 'Trim', 'cut'], ['picture', 'Picture and video', 'photo'], ['sound', 'Sound', 'music'], ['words', 'Words', 'text'], ['thumbnail', 'Thumbnail', 'cover'], ['export', 'Export', 'export']],
 	MIN_PHOTO_MS: 500,
 	DUCKED: 0.3,
 	size(shape, wa) { const s = this.shapes[shape][wa ? 'small' : 'full']; return { w: s[0], h: s[1], bitrate: s[2] }; },
@@ -5110,27 +5141,62 @@ function shortTime(ms) {
 }
 
 /** Opens Clip Studio for a clip saved in this browser. */
-async function openStudio(r, c) {
+async function openStudio(r, c, cat) {
 	if (document.querySelector('dialog.studio')) return;
 	const sound = await clipSound(r, c);
 	if (!sound) return toast('No audio saved in this browser for this clip. Listen in this browser while it is recorded to keep it.');
 	if (sound.ms < 1000) return toast('This clip is too short to make a video.');
 	player.stop();
-	studioDialog(r, c, sound).showModal();
+	studioDialog(r, c, sound, cat).showModal();
 }
 
-function studioDialog(r, c, sound) {
+function studioDialog(r, c, sound, cat) {
 	const ac = new (window.AudioContext || window.webkitAudioContext)();
-	const soundBuf = ac.createBuffer(2, sound.L.length || 1, sound.rate);
-	soundBuf.copyToChannel(sound.L, 0); soundBuf.copyToChannel(sound.R, 1);
-	const allPeaks = peaksOf(sound.L, sound.R, sound.rate);
+	/* the clip's sound as the video uses it: the parts cut out here left out ([cur]); the clip itself stays as it is */
+	let cur = sound, soundBuf = null, allPeaks = null;
 	const d = new Date(r.startedAt || Date.now());
+	const note = (c.note || '').trim();
 	const S = {
 		photos: [], sel: -1, shape: 'tall', wa: false, fill: true, zoom: true, between: 'dissolve',
-		title: (c.note || '').trim(), music: null, from: 0, to: sound.ms, t: 0, playing: false, pps: 0,
-		name: Studio.fileName(((c.note || '').trim() || clipName(c, r)) + ' ' + d.getDate() + ' ' + d.toLocaleString('en-GB', { month: 'short' })),
+		music: null, from: 0, to: sound.ms, t: 0, playing: false, pps: 0,
+		name: Studio.fileName((note || clipName(c, r)) + ' ' + d.getDate() + ' ' + d.toLocaleString('en-GB', { month: 'short' })),
 		sheet: null, exporting: null, made: null, fetching: false,
+		/* five layers to start with, top to bottom; the note as words for the first 4 seconds */
+		layers: ['words', 'photos', 'video', 'vsound', 'music'].map((kind, i) => ({ id: i + 1, kind })), nextId: 100,
+		words: note ? [{ id: 50, text: note, from: 0, to: Math.min(4000, sound.ms), layer: 1 }] : [],
+		selW: null, selL: null, cat: cat || 'picture', thumb: null, cuts: [], layerAbove: true,
 	};
+	/* [cur], [soundBuf] and [allPeaks] from the clip's sound with S.cuts (moments of the whole clip's sound) left out */
+	function rebuildSound() {
+		const cuts = S.cuts.slice().sort((a, b) => a[0] - b[0]);
+		if (!cuts.length) cur = sound;
+		else {
+			const keep = [];
+			let at = 0;
+			for (const [a, b] of cuts) { if (a > at) keep.push([at, a]); at = Math.max(at, b); }
+			if (at < sound.ms) keep.push([at, sound.ms]);
+			const idx = (ms) => Math.round((ms / 1000) * sound.rate);
+			const n = keep.reduce((t, [a, b]) => t + idx(b) - idx(a), 0);
+			const L = new Float32Array(Math.max(1, n)), R = new Float32Array(Math.max(1, n));
+			let o = 0;
+			for (const [a, b] of keep) { L.set(sound.L.subarray(idx(a), idx(b)), o); R.set(sound.R.subarray(idx(a), idx(b)), o); o += idx(b) - idx(a); }
+			cur = { rate: sound.rate, L, R, ms: keep.reduce((t, [a, b]) => t + b - a, 0) };
+		}
+		soundBuf = ac.createBuffer(2, cur.L.length || 1, cur.rate);
+		soundBuf.copyToChannel(cur.L, 0); soundBuf.copyToChannel(cur.R, 1);
+		allPeaks = peaksOf(cur.L, cur.R, cur.rate);
+	}
+	/* a moment of the sound as it is now, on the whole clip's sound */
+	const toWhole = (ms) => { for (const [a, b] of S.cuts.slice().sort((x, y) => x[0] - y[0])) if (ms >= a) ms += b - a; return ms; };
+	rebuildSound();
+	const layerOf = (kind) => S.layers.find((l) => l.kind === kind);
+	/* a layer of [kind], where it goes when there's none: photos under the words, music at the bottom */
+	function ensureLayer(kind) {
+		if (layerOf(kind)) return;
+		const l = { id: S.nextId++, kind };
+		if (kind === 'music') S.layers.push(l);
+		else { const at = S.layers.findIndex((x) => x.kind !== 'words'); S.layers.splice(at < 0 ? S.layers.length : at, 0, l); }
+	}
 	const len = () => S.to - S.from;
 	const durs = () => Studio.durations(len(), S.photos.map((p) => p.weight));
 	const peaks = () => allPeaks.subarray(Math.floor(S.from / 10), Math.ceil(S.to / 10));
@@ -5138,8 +5204,42 @@ function studioDialog(r, c, sound) {
 	const reDuck = () => { duck = Studio.duckCurve(peaks()); };
 
 	const dlg = h('dialog.studio', { 'aria-label': 'Clip Studio' });
-	const close = () => { stopPlay(); ac.close().catch(() => {}); for (const p of S.photos) if (p.own) URL.revokeObjectURL(p.url); if (S.made) URL.revokeObjectURL(S.made.url); dlg.close(); dlg.remove(); };
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (S.exporting) return; if (S.sheet) { S.sheet = null; paint(); } else close(); });
+	/* photos taken out stay openable until Clip Studio closes, so undo can bring them back */
+	const owned = new Set();
+	const close = () => { stopPlay(); clearTimeout(recordTimer); ac.close().catch(() => {}); for (const u of owned) URL.revokeObjectURL(u); if (S.made) URL.revokeObjectURL(S.made.url); dlg.close(); dlg.remove(); };
+	/* Esc; a file picker closed without a choice sends 'cancel' too, from its own input: that one isn't for here */
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (S.exporting) return; if (S.sheet) { S.sheet = null; paint(); } else close(); });
+
+	/* ---------- undo and redo: everything done here, kept a moment after each change */
+	const snapOf = () => ({
+		photos: S.photos.map((p) => Object.assign({}, p)), words: S.words.map((w) => Object.assign({}, w)), layers: S.layers.map((l) => Object.assign({}, l)),
+		shape: S.shape, wa: S.wa, fill: S.fill, zoom: S.zoom, between: S.between, music: S.music ? Object.assign({}, S.music) : null,
+		from: S.from, to: S.to, cuts: S.cuts.map((x) => x.slice()), thumb: S.thumb,
+	});
+	const keyOf = (x) => JSON.stringify(Object.assign({}, x, { photos: x.photos.map((p) => [p.url, p.weight, p.fx, p.fy]), music: x.music ? [x.music.name, x.music.only, x.music.volume, x.music.duck, x.music.fade, x.music.startMs] : null }));
+	let history = [snapOf()], at = 0, recordTimer = 0;
+	function record() {
+		clearTimeout(recordTimer);
+		recordTimer = setTimeout(() => {
+			if (!dlg.isConnected || S.exporting) return;
+			const now = snapOf();
+			if (keyOf(now) === keyOf(history[at])) return;
+			history = history.slice(Math.max(0, at - 99), at + 1).concat([now]); at = history.length - 1;
+			paintHead();
+		}, 350);
+	}
+	function restore(x) {
+		stopPlay(); clearTimeout(recordTimer);
+		const cutsChanged = JSON.stringify(x.cuts) !== JSON.stringify(S.cuts);
+		Object.assign(S, { photos: x.photos.map((p) => Object.assign({}, p)), words: x.words.map((w) => Object.assign({}, w)), layers: x.layers.map((l) => Object.assign({}, l)),
+			shape: x.shape, wa: x.wa, fill: x.fill, zoom: x.zoom, between: x.between, music: x.music ? Object.assign({}, x.music) : null,
+			from: x.from, to: x.to, cuts: x.cuts.map((y) => y.slice()), thumb: x.thumb, sel: -1, selW: null, selL: null });
+		if (cutsChanged) { rebuildSound(); reDuck(); }
+		S.t = Math.min(S.t, len());
+		paint();
+	}
+	const undo = () => { if (at > 0) { at--; restore(history[at]); } };
+	const redo = () => { if (at < history.length - 1) { at++; restore(history[at]); } };
 
 	/* ---------- photos */
 	const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
@@ -5155,9 +5255,10 @@ function studioDialog(r, c, sound) {
 		const got = [];
 		for (const f of imgs) {
 			const url = URL.createObjectURL(f), img = await loadImage(url);
-			if (img) got.push({ url, img, own: true, weight: each, name: f.name }); else URL.revokeObjectURL(url);
+			if (img) { owned.add(url); got.push({ url, img, own: true, weight: each, name: f.name, fx: 0, fy: 0 }); } else URL.revokeObjectURL(url);
 		}
 		if (got.length < imgs.length) toast('Some of those couldn’t be opened as pictures.');
+		if (got.length) ensureLayer('photos');
 		S.photos.splice(at, 0, ...got);
 		if (S.sel < 0 && got.length) S.sel = at;
 		paint();
@@ -5166,14 +5267,14 @@ function studioDialog(r, c, sound) {
 		if (!f || !S.photos[i]) return;
 		const url = URL.createObjectURL(f), img = await loadImage(url);
 		if (!img) { URL.revokeObjectURL(url); return toast('That couldn’t be opened as a picture.'); }
-		if (S.photos[i].own) URL.revokeObjectURL(S.photos[i].url);
-		Object.assign(S.photos[i], { url, img, own: true, name: f.name });
+		owned.add(url);
+		S.photos[i] = Object.assign({}, S.photos[i], { url, img, own: true, name: f.name, fx: 0, fy: 0 });
 		paint();
 	}
 	function removePhoto(i) {
 		const p = S.photos.splice(i, 1)[0];
-		if (p && p.own) URL.revokeObjectURL(p.url);
-		S.sel = S.photos.length ? Math.min(i, S.photos.length - 1) : -1;
+		if (p && S.thumb === p.url) S.thumb = null;
+		S.sel = -1;
 		paint();
 	}
 	/** [i] gets [dMs] more, [i]+1 as much less; each keeps half a second at least */
@@ -5182,7 +5283,7 @@ function studioDialog(r, c, sound) {
 		const a = base[i] + dMs, b = base[i + 1] - dMs;
 		if (a < Studio.MIN_PHOTO_MS || b < Studio.MIN_PHOTO_MS) return;
 		const next = base.slice(); next[i] = a; next[i + 1] = b;
-		S.photos.forEach((p, k) => { p.weight = next[k]; });
+		S.photos = S.photos.map((p, k) => Object.assign({}, p, { weight: next[k] }));
 		paintLane();
 	}
 	function move(from, to) {
@@ -5209,13 +5310,14 @@ function studioDialog(r, c, sound) {
 			if (!res.ok) { error = res.error; continue; }
 			for (const f of (res.data && res.data.frames) || []) {
 				const img = await loadImage('/frame/' + encodeURIComponent(f.token));
-				if (img) got.push({ url: img.src, img, own: false, weight: 1, name: 'From the recording' });
+				if (img) got.push({ url: img.src, img, own: false, weight: 1, name: 'From the recording', fx: 0, fy: 0 });
 			}
 		}
 		S.fetching = false;
 		if (got.length) {
 			const each = S.photos.length ? S.photos.reduce((a, p) => a + p.weight, 0) / S.photos.length : 1;
 			for (const p of got) p.weight = each;
+			ensureLayer('photos');
 			S.photos.push(...got);
 			if (S.sel < 0) S.sel = 0;
 		} else if (!error) error = 'no_frames';
@@ -5234,32 +5336,43 @@ function studioDialog(r, c, sound) {
 			const buffer = await ac.decodeAudioData(await f.arrayBuffer());
 			const ch0 = buffer.getChannelData(0), ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : ch0;
 			S.music = Object.assign({ only: false, volume: 0.3, duck: true, fade: true, startMs: 0 }, S.music || {}, { name: f.name, buffer, lengthMs: buffer.duration * 1000, peaks: peaksOf(ch0, ch1, buffer.sampleRate), startMs: 0 });
+			ensureLayer('music');
 		} catch { toast('This browser couldn’t open that song. Try an MP3 or M4A file.'); }
 		S.loadingMusic = false;
 		paint();
 	});
 
 	/* ---------- the picture */
-	function drawFrame(g, W, H, t) {
+	/* [cover]: the thumbnail chosen, as the video's first moment (what players show before it plays) */
+	function drawFrame(g, W, H, t, cover) {
 		g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+		const thumb = cover && S.thumb ? S.photos.find((p) => p.url === S.thumb) : null;
+		if (thumb) drawPhoto(g, W, H, thumb, 1, 1);
+		else drawPhotos(g, W, H, t);
+		drawWords(g, W, H, t);
+	}
+	/* one photo, filling or fitting the picture, at the crop chosen by dragging it in the frame */
+	function drawPhoto(g, W, H, p, scale, alpha) {
+		const img = p && p.img;
+		if (!img) return;
+		const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+		const k = (S.fill ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih)) * scale;
+		g.globalAlpha = alpha;
+		g.drawImage(img, ((W - iw * k) * (1 + (p.fx || 0))) / 2, ((H - ih * k) * (1 + (p.fy || 0))) / 2, iw * k, ih * k);
+		g.globalAlpha = 1;
+	}
+	function drawPhotos(g, W, H, t) {
 		if (!S.photos.length) return;
 		const ds = durs(), last = S.photos.length - 1;
 		let acc = 0, i = last;
 		for (let k = 0; k < ds.length; k++) { if (t < acc + ds[k]) { i = k; break; } if (k < last) acc += ds[k]; }
 		const dur = Math.max(1, ds[i]), local = Math.max(0, Math.min(dur, t - acc));
-		const put = (img, scale, alpha) => {
-			if (!img) return;
-			const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-			const k = (S.fill ? Math.max(W / iw, H / ih) : Math.min(W / iw, H / ih)) * scale;
-			g.globalAlpha = alpha;
-			g.drawImage(img, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k);
-			g.globalAlpha = 1;
-		};
-		put(S.photos[i].img, S.zoom ? 1 + (0.08 * local) / dur : 1, 1);
+		const put = (img, scale, alpha, p) => drawPhoto(g, W, H, p, scale, alpha);
+		put(S.photos[i].img, S.zoom ? 1 + (0.08 * local) / dur : 1, 1, S.photos[i]);
 		if (S.between === 'dissolve' && i < last) {
 			const cross = Math.max(1, Math.min(700, dur / 3, ds[i + 1] / 3));
 			const a = Math.max(0, Math.min(1, (local - (dur - cross)) / cross));
-			if (a > 0) put(S.photos[i + 1].img, 1, a);
+			if (a > 0) put(S.photos[i + 1].img, 1, a, S.photos[i + 1]);
 		}
 		const edge = Math.max(1, Math.min(400, dur / 4));
 		let k = 1;
@@ -5267,11 +5380,15 @@ function studioDialog(r, c, sound) {
 		if (S.between === 'fade' || i === last) k = Math.min(k, (dur - local) / edge);
 		k = Math.max(0, Math.min(1, k));
 		if (k < 1) { g.fillStyle = 'rgba(0,0,0,' + (1 - k) + ')'; g.fillRect(0, 0, W, H); }
-		if (i === 0 && S.title.trim()) {
-			const px = ((S.shape === 'wide' ? 56 : 64) / 1080) * Math.min(W, H);
+	}
+	/* the words showing at [t]: the last one added wins where two meet */
+	function drawWords(g, W, H, t) {
+		const w = S.words.slice().reverse().find((x) => t >= x.from && t < x.to && x.text.trim());
+		if (w) {
+			const px = ((S.shape === 'wide' || S.shape === 'classic' ? 56 : 64) / 1080) * Math.min(W, H);
 			g.font = '700 ' + px + 'px "Roboto Flex", system-ui, sans-serif';
 			g.textAlign = 'center'; g.textBaseline = 'middle';
-			const words = S.title.trim().split(/\s+/), lines = [];
+			const words = w.text.trim().split(/\s+/), lines = [];
 			let line = '';
 			for (const w of words) { const tryL = line ? line + ' ' + w : w; if (g.measureText(tryL).width > W - px * 1.5 && line) { lines.push(line); line = w; } else line = tryL; }
 			lines.push(line);
@@ -5331,24 +5448,34 @@ function studioDialog(r, c, sound) {
 	const prevBox = h('div.st-frame', prev);
 	const playBtn = h('button.st-play', { type: 'button', onclick: toggle });
 	const timeLine = h('span.st-time');
-	const stage = h('div.st-stage', prevBox, h('div.st-transport', playBtn, timeLine));
+	const zoomBy = (k) => { S.autoFit = false; S.pps = Math.max(2, Math.min(400, (S.pps || 20) * k)); paintLane(); frame(); };
+	const stage = h('div.st-stage', prevBox, h('div.st-transport', playBtn, timeLine,
+		h('button.st-icon', { type: 'button', 'aria-label': 'Zoom the timeline out', onclick: () => zoomBy(1 / 1.6) }, icon('zoomOut', 22)),
+		h('button.st-icon', { type: 'button', 'aria-label': 'Zoom the timeline in', onclick: () => zoomBy(1.6) }, icon('zoomIn', 22))));
 	const header = h('div.st-head');
 	const side = h('div.st-side');
 	const tools = h('div.st-tools');
-	const hint = h('div.st-hint');
 	const sheetHost = h('div.st-sheet-host');
 
-	/* the timeline: ruler, photos, clip sound, song; all slide under the line in the middle */
+	/* the timeline: a ruler (pinch it, or the lanes, to zoom), then the layers top to bottom; all slide under the line in the middle */
 	const ruler = h('canvas.st-ruler', { 'aria-hidden': 'true' });
 	const lane = h('div.st-lane');
 	const photoRow = h('div.st-photos', lane);
 	const waves = h('canvas.st-waves', { 'aria-hidden': 'true' });
-	const labels = h('div.st-labels', h('span', 'Photos'), h('span', 'Clip sound'), h('span.st-music-label', 'Music'));
-	const addMusicTile = h('button.st-add-music', { type: 'button', onclick: () => openSheet('music') }, icon('music', 16), 'Add music');
+	const labels = h('div.st-labels');
+	const addMusicTile = h('button.st-add-music', { type: 'button', onclick: () => { ensureLayer('music'); songPicker.click(); } }, icon('music', 16), 'Add music');
 	const tl = h('div.st-timeline', { tabindex: '0', role: 'slider', 'aria-label': 'Where the preview is in the video', 'aria-valuemin': '0' },
 		ruler, photoRow, waves, addMusicTile, labels, h('div.st-playhead', { 'aria-hidden': 'true' }));
+	const RULER = 28, GAP = 6;
+	/* each layer's top on the timeline, and the timeline's height */
+	function laneTops() {
+		const tops = {};
+		let y = RULER;
+		for (const l of S.layers) { tops[l.id] = y; y += Studio.layers[l.kind].h + GAP; }
+		return { tops, height: y + 2 };
+	}
 	const tlButtons = h('div.st-tl-buttons');
-	const bottom = h('div.st-bottom', tlButtons, tl, hint, tools);
+	const bottom = h('div.st-bottom', tl, tlButtons, tools);
 	const viewer = h('div.st-viewer');
 	const body = h('div.st-body', header, stage, side, bottom);
 	dlg.append(body, viewer, sheetHost, picker, songPicker);
@@ -5374,7 +5501,7 @@ function studioDialog(r, c, sound) {
 		}
 	}
 	function paintWaves() {
-		const dpr = devicePixelRatio || 1, W = tl.clientWidth, H = 96;
+		const dpr = devicePixelRatio || 1, W = tl.clientWidth, { tops, height: H } = laneTops();
 		if (!W) return;
 		waves.width = W * dpr; waves.height = H * dpr;
 		const g = waves.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
@@ -5391,17 +5518,40 @@ function studioDialog(r, c, sound) {
 			}
 		};
 		const peakAt = (arr, t, span) => { let m = 0; const a = Math.max(0, Math.floor(t / 10)), b = Math.min(arr.length, Math.max(a + 1, Math.ceil((t + span) / 10))); for (let i = a; i < b; i++) if (arr[i] > m) m = arr[i]; return Math.sqrt(m); };
-		row(2, 44, only ? 'rgba(68,71,78,.35)' : 'rgba(0,71,135,.35)', only ? tokenColour('--waveform') : tokenColour('--blue'), (t, span) => peakAt(p, t, span));
-		if (S.music) {
+		const vs = layerOf('vsound'), ml = layerOf('music');
+		if (vs) row(tops[vs.id], 44, only ? 'rgba(68,71,78,.35)' : 'rgba(0,71,135,.35)', only ? tokenColour('--waveform') : tokenColour('--blue'), (t, span) => peakAt(p, t, span));
+		if (S.music && ml) {
 			const m = S.music;
-			row(50, 44, 'rgba(87,62,95,.45)', tokenColour('--tertiary'), (t, span) => peakAt(m.peaks, m.startMs + t, span) * Math.min(1, Studio.musicGain(m, duck, t, len()) / Math.max(0.05, m.volume)));
+			row(tops[ml.id], 44, 'rgba(87,62,95,.45)', tokenColour('--tertiary'), (t, span) => peakAt(m.peaks, m.startMs + t, span) * Math.min(1, Studio.musicGain(m, duck, t, len()) / Math.max(0.05, m.volume)));
 		}
 	}
 	/* the photos are elements: they can be chosen, have edges to drag and be moved */
 	function paintLane() {
 		fitPps();
-		const ds = durs();
+		const ds = durs(), { tops, height } = laneTops(), pl = layerOf('photos');
+		tl.style.height = height + 'px'; waves.style.height = height + 'px';
 		lane.replaceChildren();
+		photoRow.hidden = !pl;
+		if (pl) photoRow.style.top = tops[pl.id] + 'px';
+		/* the lane labels: tap one to choose its layer */
+		labels.replaceChildren(...S.layers.map((l) => h('button.st-label' + (S.selL === l.id ? '.on' : ''), { type: 'button', style: { top: tops[l.id] + 4 + 'px' }, 'aria-pressed': String(S.selL === l.id),
+			onclick: () => { stopPlay(); Object.assign(S, { selL: S.selL === l.id ? null : l.id, sel: -1, selW: null }); paint(); } }, Studio.layers[l.kind].label)));
+		/* the words, each a box from when it shows to when it goes, with ends to drag when chosen */
+		const words = h('div.st-wlane');
+		for (const l of S.layers) {
+			if (l.kind === 'words') for (const w of S.words.filter((x) => x.layer === l.id)) {
+				const on = w.id === S.selW, x0 = (w.from / 1000) * S.pps, wd = Math.max(8, ((w.to - w.from) / 1000) * S.pps);
+				const el = h('div.st-word' + (on ? '.on' : ''), { style: { left: x0 + 'px', width: wd + 'px', top: tops[l.id] - RULER + 'px' }, role: 'button', tabindex: '0', 'data-w': w.id,
+					'aria-label': 'Words: ' + (w.text.trim() || 'empty') + ', ' + shortTime(w.from) + ' to ' + shortTime(w.to) + (on ? ', chosen' : '') }, h('span', w.text.trim() || 'Words'));
+				if (on) el.append(h('span.st-grip.l', { 'data-wgrip': 'from', 'aria-hidden': 'true' }), h('span.st-grip.r', { 'data-wgrip': 'to', 'aria-hidden': 'true' }));
+				words.append(el);
+			}
+			if (l.kind === 'video') words.append(h('div.st-novideo', { style: { top: tops[l.id] - RULER + 'px', width: (len() / 1000) * S.pps + 'px' } }, 'No video in this clip'));
+		}
+		words.style.top = RULER + 'px';
+		const oldWords = tl.querySelector('.st-wlane');
+		if (oldWords) oldWords.replaceWith(words); else tl.insertBefore(words, waves);
+		if (!pl) { slide(); return; }
 		let x = 0;
 		ds.forEach((ms, i) => {
 			const w = (ms / 1000) * S.pps, p = S.photos[i], on = i === S.sel;
@@ -5419,8 +5569,12 @@ function studioDialog(r, c, sound) {
 		slide();
 	}
 	function slide() {
-		lane.style.transform = 'translateX(' + (center() - (S.t / 1000) * S.pps) + 'px)';
-		addMusicTile.hidden = !!S.music;
+		const tx = 'translateX(' + (center() - (S.t / 1000) * S.pps) + 'px)';
+		lane.style.transform = tx;
+		const wl = tl.querySelector('.st-wlane'); if (wl) wl.style.transform = tx;
+		const ml = layerOf('music');
+		addMusicTile.hidden = !!S.music || !ml;
+		if (ml) addMusicTile.style.top = laneTops().tops[ml.id] + 'px';
 		addMusicTile.style.left = Math.max(8, center() - (S.t / 1000) * S.pps) + 'px';
 		tl.setAttribute('aria-valuemax', String(Math.round(len() / 1000)));
 		tl.setAttribute('aria-valuenow', String(Math.round(S.t / 1000)));
@@ -5434,12 +5588,13 @@ function studioDialog(r, c, sound) {
 		if (prev.width !== W * dpr || prev.height !== H * dpr) { prev.width = W * dpr; prev.height = H * dpr; prev.style.width = W + 'px'; prev.style.height = H + 'px'; }
 		const g = prev.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		drawFrame(g, W, H, S.t);
-		if (!S.photos.length) {
+		if (!S.photos.length && !S.words.length) {
 			g.fillStyle = tokenColour('--muted'); g.font = '14px "Roboto Flex", system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-			g.fillText('Add photos to see the video here', W / 2, H / 2);
+			g.fillText('Play the sound now, or add photos and words', W / 2, H / 2);
 		}
 		timeLine.replaceChildren(h('b', shortTime(S.t)), ' / ' + shortTime(len()));
 		slide(); paintRuler(); paintWaves();
+		record();
 	}
 	function paintPlay() {
 		playBtn.replaceChildren(icon(S.playing ? 'pause' : 'play', 22));
@@ -5465,13 +5620,67 @@ function studioDialog(r, c, sound) {
 			h('p.small', 'Drag its blue edges on the timeline to change how long it shows. Drag the photo to move it.'));
 	}
 	const betweenSection = () => section('Between photos', seg('Between photos', [['dissolve', 'Dissolve'], ['fade', 'Fade'], ['cut', 'Cut']], S.between, (v) => { S.between = v; paint(); }));
-	const lookSection = () => section('Photos', seg('How photos fill the picture', [[true, 'Fill'], [false, 'Fit']], S.fill, (v) => { S.fill = v; paint(); }),
+	const lookSection = () => section('Fill the picture', seg('How photos fill the picture', [[true, 'Fill'], [false, 'Fit']], S.fill, (v) => { S.fill = v; paint(); }),
 		switchRow('Slow zoom', null, S.zoom, (v) => { S.zoom = v; frame(); }));
-	const titleSection = () => {
-		const input = h('input.st-input', { type: 'text', value: S.title, maxlength: 60, placeholder: 'No title', 'aria-label': 'Title on the first photo' });
-		input.addEventListener('input', () => { S.title = input.value; frame(); });
-		return section('Title on the first photo', input);
-	};
+	/* the words chosen on the timeline: what they say and when they show */
+	function wordsSection() {
+		const w = S.words.find((x) => x.id === S.selW);
+		if (!w) return section('Words', h('p.small', S.words.length ? S.words.length + ' on the video. Tap one on the timeline to change it.' : 'Words show over the video. Add them at the playhead.'),
+			h('div.row', h('button.btn.tonal.small-btn', { type: 'button', onclick: addWords }, icon('plus', 16), 'Add words')));
+		const input = h('textarea.st-input.st-words-in', { rows: 2, maxlength: 120, placeholder: 'What the words say', 'aria-label': 'What the words say' }, w.text);
+		input.addEventListener('input', () => { w.text = input.value; S.words = S.words.slice(); paintLane(); frame(); });
+		return section('Words · ' + shortTime(w.from) + '–' + shortTime(w.to), input,
+			h('p.small', 'Drag its ends on the timeline to change when it shows.'),
+			h('div.row', h('button.btn.text.small-btn.danger-text', { type: 'button', onclick: () => deleteWords(w.id) }, icon('trash', 16), 'Delete')));
+	}
+	/* new words at the playhead, 4 seconds long, on the chosen words layer (or the first one) */
+	function addWords() {
+		stopPlay();
+		let l = S.layers.find((x) => x.id === S.selL && x.kind === 'words') || layerOf('words');
+		if (!l) { l = { id: S.nextId++, kind: 'words' }; S.layers.unshift(l); }
+		const from = Math.max(0, Math.min(S.t, len() - 500));
+		const w = { id: S.nextId++, text: '', from, to: Math.min(len(), from + 4000), layer: l.id };
+		S.words = S.words.concat([w]);
+		Object.assign(S, { selW: w.id, sel: -1, selL: null, cat: 'words' });
+		openSheet('words');
+	}
+	function deleteWords(id) { S.words = S.words.filter((x) => x.id !== id); S.selW = null; S.sheet = null; paint(); }
+	const canvasSection = () => section('Canvas', seg('Shape', Object.entries(Studio.shapes).map(([k, v]) => [k, v.label]), S.shape, (v) => { S.shape = v; paint(); }),
+		h('small.st-hint-line', Studio.shapes[S.shape].hint));
+	function thumbSection() {
+		const pick = (url) => { S.thumb = url; paint(); };
+		return section('Thumbnail', h('p.small', 'The picture players and chats show before the video plays.'),
+			h('div.st-thumbs', { role: 'radiogroup', 'aria-label': 'Thumbnail' },
+				h('button.st-thumb-pick.first' + (S.thumb ? '' : '.on'), { type: 'button', role: 'radio', 'aria-checked': String(!S.thumb), onclick: () => pick(null) }, 'First picture'),
+				S.photos.map((p, i) => h('button.st-thumb-pick' + (S.thumb === p.url ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(S.thumb === p.url), 'aria-label': 'Photo ' + (i + 1) + ' as the thumbnail', style: { backgroundImage: 'url("' + p.url + '")' }, onclick: () => pick(p.url) }))),
+			S.photos.length ? null : h('p.small', 'Add photos to choose one as the thumbnail.'));
+	}
+	/* a layer above or below the one chosen: words, or the photos or music when there are none */
+	function layerSheet() {
+		const close = () => { S.sheet = null; paint(); };
+		const add = (kind) => {
+			const i = S.layers.findIndex((l) => l.id === S.selL), l = { id: S.nextId++, kind };
+			S.layers.splice(i < 0 ? (S.layerAbove ? 0 : S.layers.length) : S.layerAbove ? i : i + 1, 0, l);
+			S.selL = l.id; close();
+		};
+		const opt = (kind, ic, sub, ok) => h('button.st-card.st-layer-opt', { type: 'button', disabled: !ok, onclick: () => add(kind) }, h('span.st-art', icon(ic, 20)), h('span.grow', h('b', Studio.layers[kind].label), h('small', ok ? sub : 'Already there')));
+		return sheet('Add layer', S.selL ? 'Above or below the chosen layer.' : 'At the top or the bottom.', [
+			seg('Where', [[true, 'Above'], [false, 'Below']], S.layerAbove, (v) => { S.layerAbove = v; paintSheet(); }),
+			opt('words', 'text', 'More words, over or under the others', true),
+			opt('photos', 'photo', 'Photos, back again', !layerOf('photos')),
+			opt('music', 'music', 'A song, back again', !layerOf('music')),
+		], close);
+	}
+	function deleteLayer(id) {
+		const l = S.layers.find((x) => x.id === id);
+		if (!l || !['words', 'photos', 'music'].includes(l.kind)) return;
+		stopPlay();
+		if (l.kind === 'words') S.words = S.words.filter((w) => w.layer !== id);
+		if (l.kind === 'photos') { S.photos = []; S.sel = -1; S.thumb = null; }
+		if (l.kind === 'music') S.music = null;
+		S.layers = S.layers.filter((x) => x.id !== id); S.selL = null;
+		paint();
+	}
 	function musicSection() {
 		const m = S.music;
 		if (!m) return section('Music', h('button.st-card.st-song-add', { type: 'button', disabled: !!S.loadingMusic, onclick: () => songPicker.click() },
@@ -5496,25 +5705,30 @@ function studioDialog(r, c, sound) {
 				h('button.btn.text.small-btn', { type: 'button', onclick: () => songPicker.click() }, 'Change song'),
 				h('button.btn.text.small-btn.danger-text', { type: 'button', onclick: () => { stopPlay(); S.music = null; paint(); } }, 'Remove')));
 	}
-	const frameSection = () => section('Time frame', h('div.st-card.st-frame-card', h('span.grow', h('b', hms(S.from) + ' – ' + hms(S.to)), h('small', (S.from > 0 || S.to < sound.ms ? 'Part of the clip · ' : 'The whole clip · ') + hms(len()))),
+	const frameSection = () => section('Time frame', h('div.st-card.st-frame-card', h('span.grow', h('b', hms(S.from) + ' – ' + hms(S.to)), h('small', (S.from > 0 || S.to < cur.ms ? 'Part of the clip · ' : 'The whole clip · ') + hms(len()))),
 		h('button.btn.text.small-btn', { type: 'button', onclick: () => openSheet('trim') }, 'Change')));
 
-	/* ---------- the time frame: which part of the clip the video is made of */
-	function trimSheet() {
+	/* ---------- the time frame (which part of the clip the video is made of), and a part cut out of the middle */
+	function trimSheet(cutting) {
 		const was = [S.from, S.to];
+		/* the part to cut out: 5 seconds from the playhead, to start with */
+		const r0 = cutting ? (() => { const a0 = Math.min(cur.ms - 600, S.from + S.t); return [Math.max(0, a0), Math.min(cur.ms, a0 + 5000)]; })() : null;
+		const R = cutting ? { a: r0[0], b: r0[1] } : null;
+		const getA = () => (cutting ? R.a : S.from), getB = () => (cutting ? R.b : S.to), least = cutting ? 500 : 1000;
+		const setA = (v) => { if (cutting) R.a = v; else S.from = v; }, setB = (v) => { if (cutting) R.b = v; else S.to = v; };
 		const bar = h('div.st-trim-bar');
-		const sel = h('div.st-trim-sel', h('span.st-trim-end.l', { role: 'slider', tabindex: '0', 'aria-label': 'Start' }), h('span.st-trim-end.r', { role: 'slider', tabindex: '0', 'aria-label': 'End' }));
+		const sel = h('div.st-trim-sel' + (cutting ? '.cut' : ''), h('span.st-trim-end.l', { role: 'slider', tabindex: '0', 'aria-label': 'Start' }), h('span.st-trim-end.r', { role: 'slider', tabindex: '0', 'aria-label': 'End' }));
 		const cv = h('canvas.st-trim-wave', { 'aria-hidden': 'true' });
 		bar.append(cv, sel);
 		const cards = h('div.st-trim-cards');
-		const nudge = (which, d) => { if (which === 'from') S.from = Math.max(0, Math.min(S.to - 1000, S.from + d)); else S.to = Math.min(sound.ms, Math.max(S.from + 1000, S.to + d)); upd(); };
+		const nudge = (which, d) => { if (which === 'from') setA(Math.max(0, Math.min(getB() - least, getA() + d))); else setB(Math.min(cur.ms, Math.max(getA() + least, getB() + d))); upd(); };
 		const card = (label, value, which) => h('div.st-trim-card', h('small', label), h('b', hms(value)),
 			which ? h('div.st-nudge', h('button', { type: 'button', 'aria-label': label + ' 1 second earlier', onclick: () => nudge(which, -1000) }, '−1 s'), h('button', { type: 'button', 'aria-label': label + ' 1 second later', onclick: () => nudge(which, 1000) }, '+1 s')) : null);
 		const upd = () => {
-			S.t = Math.min(S.t, len());
+			if (!cutting) S.t = Math.min(S.t, len());
 			const W = bar.clientWidth || 300;
-			sel.style.left = (S.from / sound.ms) * 100 + '%'; sel.style.width = ((S.to - S.from) / sound.ms) * 100 + '%';
-			cards.replaceChildren(card('Start', S.from, 'from'), card('Length', len(), null), card('End', S.to, 'to'));
+			sel.style.left = (getA() / cur.ms) * 100 + '%'; sel.style.width = ((getB() - getA()) / cur.ms) * 100 + '%';
+			cards.replaceChildren(card('Start', getA(), 'from'), card(cutting ? 'Cut out' : 'Length', getB() - getA(), null), card('End', getB(), 'to'));
 			const dpr = devicePixelRatio || 1; cv.width = W * dpr; cv.height = 56 * dpr;
 			const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.fillStyle = tokenColour('--waveform');
 			for (let x = 0; x < W; x += 3) { let m = 0; const a = Math.floor((x / W) * allPeaks.length), b = Math.floor(((x + 3) / W) * allPeaks.length); for (let i = a; i < b; i++) if (allPeaks[i] > m) m = allPeaks[i]; const bh = Math.max(1.5, Math.sqrt(m) * 48); g.fillRect(x, 28 - bh / 2, 2, bh); }
@@ -5522,7 +5736,7 @@ function studioDialog(r, c, sound) {
 		const drag = (which) => (e) => {
 			e.preventDefault(); e.stopPropagation(); e.target.setPointerCapture(e.pointerId);
 			const box = bar.getBoundingClientRect();
-			const mv = (ev) => { const ms = Math.round(Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)) * sound.ms / 100) * 100; if (which === 'from') S.from = Math.max(0, Math.min(S.to - 1000, ms)); else S.to = Math.min(sound.ms, Math.max(S.from + 1000, ms)); upd(); };
+			const mv = (ev) => { const ms = Math.round(Math.max(0, Math.min(1, (ev.clientX - box.left) / box.width)) * cur.ms / 100) * 100; if (which === 'from') setA(Math.max(0, Math.min(getB() - least, ms))); else setB(Math.min(cur.ms, Math.max(getA() + least, ms))); upd(); };
 			e.target.addEventListener('pointermove', mv);
 			e.target.addEventListener('pointerup', () => e.target.removeEventListener('pointermove', mv), { once: true });
 		};
@@ -5531,9 +5745,25 @@ function studioDialog(r, c, sound) {
 		for (const [cls, which] of [['.l', 'from'], ['.r', 'to']]) sel.querySelector(cls).addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); nudge(which, (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5000 : 1000)); } });
 		setTimeout(upd, 0);
 		const done = () => { S.sheet = null; if (was[0] !== S.from || was[1] !== S.to) { S.t = Math.min(S.t, len()); reDuck(); S.pps = 0; } paint(); };
-		return sheet('Time frame', 'The part of the clip the video is made of. The clip itself stays as it is.', [
+		if (cutting) {
+			const cutOut = () => {
+				const gone = R.b - R.a;
+				S.cuts = S.cuts.concat([[toWhole(R.a), toWhole(R.a) + gone]]);
+				/* the time frame keeps its place in what is left */
+				const shift = (v) => (v >= R.b ? v - gone : v > R.a ? R.a : v);
+				S.from = shift(S.from); S.to = Math.max(S.from + 1000, shift(S.to));
+				rebuildSound(); S.to = Math.min(S.to, cur.ms); S.from = Math.min(S.from, Math.max(0, S.to - 1000));
+				S.t = Math.min(S.t, len()); reDuck(); S.pps = 0; S.sheet = null; paint();
+				toast('Cut out ' + hms(gone) + '. Undo brings it back.');
+			};
+			return sheet('Cut out a middle part', 'Drag the ends round the part to leave out of the video. The clip itself stays as it is.', [
+				bar, cards,
+				h('div.row', h('span.grow'), h('button.btn.text', { type: 'button', onclick: () => { S.sheet = null; paint(); } }, 'Cancel'), h('button.btn.primary', { type: 'button', onclick: cutOut }, icon('cut', 18), 'Cut this part out')),
+			], () => { S.sheet = null; paint(); });
+		}
+		return sheet('Trim the ends', 'The part of the clip the video is made of. The clip itself stays as it is.', [
 			bar, cards,
-			h('div.row', h('button.btn.text', { type: 'button', onclick: () => { S.from = 0; S.to = sound.ms; upd(); } }, 'The whole clip'), h('span.grow'), h('button.btn.primary', { type: 'button', onclick: done }, 'Done')),
+			h('div.row', h('button.btn.text', { type: 'button', onclick: () => { S.from = 0; S.to = cur.ms; upd(); } }, 'The whole clip'), h('span.grow'), h('button.btn.primary', { type: 'button', onclick: done }, 'Done')),
 		], done);
 	}
 
@@ -5548,12 +5778,12 @@ function studioDialog(r, c, sound) {
 		const kids = [
 			h('div.st-card.st-frame-card', h('span.grow', h('small', 'Time frame'), h('b', hms(S.from) + ' – ' + hms(S.to) + ' · ' + hms(len()))), h('button.btn.text.small-btn', { type: 'button', disabled: !!ex, onclick: () => openSheet('trim') }, 'Change')),
 			h('div.st-field', h('small', 'File name'), h('div.st-name', nameIn, clear, h('span.st-ext', '.' + recorderType().ext))),
-			h('div.st-field', h('small', 'Shape'), seg('Shape', Object.entries(Studio.shapes).map(([k, v]) => [k, v.label]), S.shape, (v) => { if (!ex) { S.shape = v; paint(); } }), h('small.st-hint-line', Studio.shapes[S.shape].hint)),
-			switchRow('WhatsApp size', 'Same shape, a smaller file: about ' + est(true) + ' instead of ' + est(false), S.wa, (v) => { S.wa = v; paint(); }),
+			h('div.st-field', h('small', 'Resolution'), seg('Resolution', [[false, 'Full size · ' + Math.min(Studio.size(S.shape, false).w, Studio.size(S.shape, false).h) + 'p'], [true, 'WhatsApp · ' + Math.min(Studio.size(S.shape, true).w, Studio.size(S.shape, true).h) + 'p']], S.wa, (v) => { if (!ex) { S.wa = v; paint(); } }),
+				h('small.st-hint-line', Studio.shapes[S.shape].label + ' · about ' + est(S.wa) + (S.wa ? ', a small file for chats' : ''))),
 		];
 		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')),
 			h('button.btn.outline', { type: 'button', onclick: () => ex.stop() }, 'Stop')));
-		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', disabled: !S.photos.length, onclick: makeVideo }, icon('export', 18), S.photos.length ? 'Export video' : 'Add a photo first'));
+		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', onclick: makeVideo }, icon('export', 18), 'Export video'));
 		return sheet('Export', null, kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
 	function recorderType() {
@@ -5567,7 +5797,7 @@ function studioDialog(r, c, sound) {
 		ac.resume();
 		const sz = Studio.size(S.shape, S.wa), kind = recorderType();
 		const cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
-		drawFrame(g, sz.w, sz.h, 0);
+		drawFrame(g, sz.w, sz.h, 0, true);
 		const dest = ac.createMediaStreamDestination();
 		const stream = new MediaStream([...cv.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
 		let rec;
@@ -5583,7 +5813,7 @@ function studioDialog(r, c, sound) {
 			const name = Studio.fileName(S.name) + '.' + (/webm/.test(type) ? 'webm' : 'mp4');
 			download(name, blob);
 			if (S.made) URL.revokeObjectURL(S.made.url);
-			S.made = { url: URL.createObjectURL(blob), blob, name, about: Studio.shapes[S.shape].label + (S.wa ? ' · WhatsApp size' : '') + ' · ' + Studio.sizeLabel(blob.size) };
+			S.made = { url: URL.createObjectURL(blob), blob, name, about: Studio.shapes[S.shape].label + (S.wa ? ' · WhatsApp' : '') + ' · ' + Studio.sizeLabel(blob.size) };
 			S.sheet = null;
 			paint();
 		};
@@ -5593,7 +5823,7 @@ function studioDialog(r, c, sound) {
 		/* a timer, not frames: it keeps drawing while the window is behind another */
 		timer = setInterval(() => {
 			const t = Math.min(len(), nowT());
-			drawFrame(g, sz.w, sz.h, t);
+			drawFrame(g, sz.w, sz.h, t, t < 100);
 			const pct = Math.floor((t / len()) * 100);
 			if (S.exporting && pct !== S.exporting.pct) { S.exporting.pct = pct; paintSheet(); }
 			if (t >= len() && rec.state === 'recording') { clearInterval(timer); setTimeout(() => { try { rec.stop(); } catch { /* stopped */ } }, 150); }
@@ -5634,39 +5864,66 @@ function studioDialog(r, c, sound) {
 	function paintSheet() {
 		const close = () => { S.sheet = null; paint(); };
 		const tool = { photo: () => sheet('Photo', null, [photoSection()], close), between: () => sheet('Between photos', null, [betweenSection(), lookSection()], close),
-			title: () => sheet('Title', null, [titleSection()], close), music: () => sheet('Music', null, [musicSection()], close),
-			trim: trimSheet, export: exportSheet }[S.sheet];
+			words: () => sheet('Words', null, [wordsSection()], close), music: () => sheet('Music', null, [musicSection()], close),
+			trim: () => trimSheet(false), cut: () => trimSheet(true), layer: layerSheet, export: exportSheet }[S.sheet];
 		sheetHost.replaceChildren(tool ? tool() : '');
 	}
 
+	/* the categories along the bottom, and above the timeline what is chosen or the category's own tools */
 	function paintTools() {
-		const btn = (label, ic, onclick, busy) => h('button.st-tool', { type: 'button', onclick, disabled: !!busy }, busy ? h('span.spinner', { 'aria-hidden': 'true' }) : icon(ic, 22), h('span', label));
-		tools.replaceChildren(
-			btn('Photos', 'photo', () => { swapAt = -1; picker.click(); }),
-			btn('From video', 'film', fromRecording, S.fetching),
-			btn('Music', 'music', () => openSheet('music'), S.loadingMusic),
-			btn('Between', 'between', () => openSheet('between')),
-			btn('Title', 'text', () => openSheet('title')),
-			btn('Trim', 'cut', () => openSheet('trim')));
-		tlButtons.replaceChildren(
-			h('button.btn.tonal.small-btn', { type: 'button', onclick: () => { swapAt = -1; picker.click(); } }, icon('photo', 18), 'Add photos'),
-			h('button.btn.tonal.small-btn', { type: 'button', disabled: S.fetching, onclick: fromRecording }, S.fetching ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('film', 18), S.fetching ? 'Taking pictures…' : 'From the recording'),
-			h('button.btn.tonal.small-btn', { type: 'button', onclick: () => openSheet('music') }, icon('music', 18), S.music ? 'Music' : 'Add music'));
+		tools.replaceChildren(...Studio.cats.map(([k, label, ic]) => h('button.st-tool' + (S.cat === k ? '.on' : ''), { type: 'button', 'aria-pressed': String(S.cat === k),
+			onclick: () => { Object.assign(S, { cat: k, sel: -1, selW: null, selL: null }); paint(); } }, h('span.st-tool-ic', icon(ic, 20)), h('span', label))));
+		const chip = (label, ic, onclick, o = {}) => h('button.st-chip' + (o.main ? '.main' : '') + (o.on ? '.on' : ''), { type: 'button', disabled: !!o.off, 'aria-pressed': o.on == null ? null : String(!!o.on), onclick },
+			o.busy ? h('span.spinner', { 'aria-hidden': 'true' }) : ic ? icon(ic, 16) : null, label);
+		const what = (t) => h('b.st-what', t), tip = (t) => h('span.st-tip', t);
+		const i = S.sel, w = S.words.find((x) => x.id === S.selW), l = S.layers.find((x) => x.id === S.selL);
+		let kids;
+		if (i >= 0 && S.photos[i]) kids = [what('Photo ' + (i + 1) + ' · ' + (durs()[i] / 1000).toFixed(1) + ' s'),
+			chip('Earlier', 'back', () => move(i, i - 1), { off: i === 0 }), chip('Later', 'chev', () => move(i, i + 1), { off: i === S.photos.length - 1 }),
+			chip('Swap', 'photo', () => { swapAt = i; picker.multiple = false; picker.click(); picker.multiple = true; }), chip('Delete', 'trash', () => removePhoto(i)),
+			S.fill ? tip('Drag it in the frame to choose the crop') : null];
+		else if (w) kids = [what('Words · ' + shortTime(w.from) + '–' + shortTime(w.to)), chip('Edit', 'edit', () => openSheet('words')), chip('Delete', 'trash', () => deleteWords(w.id)), tip('Drag its ends to change when it shows')];
+		else if (l) {
+			const canGo = ['words', 'photos', 'music'].includes(l.kind);
+			kids = [what(Studio.layers[l.kind].label + ' layer'), chip('Add layer', 'plus', () => openSheet('layer')), chip('Delete layer', 'trash', () => deleteLayer(l.id), { off: !canGo }), canGo ? null : tip('This layer is the clip itself')];
+		} else kids = {
+			canvas: () => [...Object.entries(Studio.shapes).map(([k, v]) => chip(v.label, null, () => { S.shape = k; paint(); }, { on: S.shape === k })), chip(S.fill ? 'Fill' : 'Fit', 'aspect', () => openSheet('between'))],
+			trim: () => [chip('Trim the ends', 'cut', () => openSheet('trim'), { main: true }), chip('Cut out a middle part', 'cut', () => openSheet('cut')),
+				S.cuts.length ? chip('Bring back ' + S.cuts.length + ' cut', 'restore', () => { stopPlay(); const back = S.cuts.reduce((t, [a, b]) => t + b - a, 0); S.cuts = []; rebuildSound(); S.to = Math.min(cur.ms, S.to + back); reDuck(); S.pps = 0; paint(); }) : null],
+			picture: () => [chip('Add photos', 'plus', () => { swapAt = -1; picker.click(); }, { main: true }), chip(S.fetching ? 'Taking pictures…' : 'From the recording', 'film', fromRecording, { off: S.fetching, busy: S.fetching })],
+			sound: () => [chip(S.music ? 'Music: ' + S.music.name : 'Add music', S.music ? 'music' : 'plus', () => { if (S.music) openSheet('music'); else { ensureLayer('music'); songPicker.click(); } }, { main: !S.music, busy: S.loadingMusic })],
+			words: () => [chip('Add words', 'plus', addWords, { main: true }), tip(S.words.length ? S.words.length + ' on the video · tap one to change it' : 'Words show over the video at the playhead')],
+			thumbnail: () => [chip('First picture', null, () => { S.thumb = null; paint(); }, { on: !S.thumb }),
+				...S.photos.map((p, k) => h('button.st-thumb-pick' + (S.thumb === p.url ? '.on' : ''), { type: 'button', 'aria-pressed': String(S.thumb === p.url), 'aria-label': 'Photo ' + (k + 1) + ' as the thumbnail', style: { backgroundImage: 'url("' + p.url + '")' }, onclick: () => { S.thumb = p.url; paint(); } })),
+				S.photos.length ? null : tip('Add photos to choose one as the thumbnail')],
+			export: () => [chip('Export', 'export', () => openSheet('export'), { main: true }), tip('File name, resolution, WhatsApp or full size')],
+		}[S.cat]();
+		tlButtons.replaceChildren(...kids.filter(Boolean));
+	}
+	function paintHead() {
+		const ic = (label, name, ok, fn) => h('button.st-icon', { type: 'button', 'aria-label': label, disabled: !ok, onclick: fn }, icon(name, 22));
+		header.replaceChildren(
+			h('button.st-icon', { type: 'button', 'aria-label': 'Close Clip Studio', onclick: () => dlg.dispatchEvent(new Event('cancel')) }, icon('close', 22)),
+			h('div.st-title', h('small', 'Clip Studio'), h('b', clipName(c, r))),
+			ic('Undo', 'undo', at > 0, undo), ic('Redo', 'redo', at < history.length - 1, redo),
+			h('button.btn.primary.st-export', { type: 'button', onclick: () => { Object.assign(S, { cat: 'export' }); openSheet('export'); } }, icon('export', 18), 'Export'));
+	}
+	/* the side panel (a wide screen): the chosen thing's or the category's settings */
+	function sideSections() {
+		const w = S.words.find((x) => x.id === S.selW);
+		if (S.sel >= 0 && S.photos[S.sel]) return [photoSection(), lookSection()];
+		if (w) return [wordsSection()];
+		return {
+			canvas: () => [canvasSection(), lookSection(), betweenSection()], trim: () => [frameSection()], picture: () => [photoSection(), lookSection(), betweenSection()],
+			sound: () => [musicSection()], words: () => [wordsSection()], thumbnail: () => [thumbSection()],
+			export: () => [section('Export', h('p.small', 'Choose the file name and the resolution: full size, or WhatsApp for a small file.'), h('button.btn.primary', { type: 'button', onclick: () => openSheet('export') }, icon('export', 18), 'Export'))],
+		}[S.cat]();
 	}
 	function paint() {
 		if (S.made) { body.hidden = true; viewer.hidden = false; viewer.replaceChildren(...viewerPage()); sheetHost.replaceChildren(); return; }
 		body.hidden = false; viewer.hidden = true;
-		header.replaceChildren(
-			h('button.st-icon', { type: 'button', 'aria-label': 'Close Clip Studio', onclick: () => dlg.dispatchEvent(new Event('cancel')) }, icon('close', 22)),
-			h('div.st-title', h('small', 'Clip Studio'), h('b', clipName(c, r))),
-			h('div.st-head-shape', seg('Shape', Object.entries(Studio.shapes).map(([k, v]) => [k, v.label]), S.shape, (v) => { S.shape = v; paint(); }),
-				h('button.st-wa' + (S.wa ? '.on' : ''), { type: 'button', 'aria-pressed': String(S.wa), onclick: () => { S.wa = !S.wa; paint(); } }, icon('chat', 16), 'WhatsApp size')),
-			h('button.btn.primary.st-export', { type: 'button', onclick: () => openSheet('export') }, icon('export', 18), 'Export'));
-		side.replaceChildren(photoSection(), frameSection(), betweenSection(), lookSection(), titleSection(), musicSection());
-		/* on a phone the chosen photo's Swap and Remove are here (the side panel isn't there) */
-		hint.replaceChildren(h('span.grow', !S.photos.length ? 'Add photos: each shows for part of the clip.' : S.sel >= 0 ? 'Drag its blue edges to change how long it shows, or hold it to move it.' : 'Tap a photo to choose it.'),
-			S.sel >= 0 && S.photos[S.sel] ? h('button.btn.text.small-btn', { type: 'button', onclick: () => { swapAt = S.sel; picker.multiple = false; picker.click(); picker.multiple = true; } }, 'Swap') : null,
-			S.sel >= 0 && S.photos[S.sel] ? h('button.btn.text.small-btn', { type: 'button', onclick: () => removePhoto(S.sel) }, 'Remove') : null);
+		paintHead();
+		side.replaceChildren(...sideSections());
 		paintTools(); paintPlay(); paintLane(); paintSheet();
 		requestAnimationFrame(frame);
 	}
@@ -5674,8 +5931,32 @@ function studioDialog(r, c, sound) {
 	/* ---------- the timeline's gestures: drag to move through, choose, resize and move photos */
 	tl.addEventListener('pointerdown', (e) => {
 		if (e.button !== 0 || e.target.closest('button')) return;
-		const grip = e.target.closest('.st-grip'), ph = e.target.closest('.st-photo');
+		const wgrip = e.target.closest('[data-wgrip]'), wbox = e.target.closest('.st-word');
+		const grip = wgrip ? null : e.target.closest('.st-grip'), ph = e.target.closest('.st-photo');
 		const x0 = e.clientX, t0 = S.t;
+		/* the words: drag an end of the chosen one to change when it shows; tap one to choose it */
+		if (wgrip || wbox) {
+			const w = S.words.find((x) => x.id === Number(wbox.dataset.w)), base = w ? [w.from, w.to] : null;
+			let moved = false;
+			tl.setPointerCapture(e.pointerId);
+			const mv2 = (ev) => {
+				const dx = ev.clientX - x0;
+				if (!moved && Math.abs(dx) > 6) { moved = true; stopPlay(); }
+				if (!moved || !w) return;
+				const d = Math.round(((dx / S.pps) * 1000) / 100) * 100;
+				if (wgrip && wgrip.dataset.wgrip === 'from') w.from = Math.max(0, Math.min(base[1] - 300, base[0] + d));
+				else if (wgrip) w.to = Math.min(len(), Math.max(base[0] + 300, base[1] + d));
+				else seek(t0 - (dx / S.pps) * 1000);
+				if (wgrip) { paintLane(); frame(); }
+			};
+			const up2 = () => {
+				tl.removeEventListener('pointermove', mv2); tl.removeEventListener('pointerup', up2); tl.removeEventListener('pointercancel', up2);
+				if (!moved && w) { Object.assign(S, { selW: S.selW === w.id ? null : w.id, sel: -1, selL: null, cat: 'words' }); }
+				if (wgrip || !moved) { S.words = S.words.slice(); paint(); }
+			};
+			tl.addEventListener('pointermove', mv2); tl.addEventListener('pointerup', up2); tl.addEventListener('pointercancel', up2);
+			return;
+		}
 		let mode = grip ? 'grip' : 'wait', timer = 0;
 		const base = durs(), i = ph ? Number(ph.dataset.i) : -1;
 		tl.setPointerCapture(e.pointerId);
@@ -5690,7 +5971,7 @@ function studioDialog(r, c, sound) {
 		const up = (ev) => {
 			clearTimeout(timer);
 			tl.removeEventListener('pointermove', mv); tl.removeEventListener('pointerup', up); tl.removeEventListener('pointercancel', up);
-			if (mode === 'wait' && ph) { S.sel = S.sel === i ? -1 : i; paint(); } else if (mode === 'move') {
+			if (mode === 'wait' && ph) { Object.assign(S, { sel: S.sel === i ? -1 : i, selW: null, selL: null, cat: 'picture' }); paint(); } else if (mode === 'move') {
 				const x = (ev.clientX - tl.getBoundingClientRect().left - center()) / S.pps * 1000 + S.t;
 				let acc = 0, to = base.length - 1;
 				for (let k = 0; k < base.length; k++) { if (x < acc + base[k]) { to = k; break; } acc += base[k]; }
@@ -5720,6 +6001,7 @@ function studioDialog(r, c, sound) {
 		const tg = e.target;
 		const typing = tg && (/^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName) && tg.type !== 'range' && tg.type !== 'checkbox');
 		if (e.key === ' ' && !typing && !S.made && !S.exporting && (!tg || tg.tagName !== 'BUTTON')) { e.preventDefault(); toggle(); }
+		if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z' || e.key === 'y') && !typing && !S.made && !S.exporting) { e.preventDefault(); if (e.key === 'y' || e.shiftKey) redo(); else undo(); }
 		if (e.key !== 'Escape') e.stopPropagation();
 	});
 	/* photos dragged in from the computer */
@@ -5737,6 +6019,20 @@ function studioDialog(r, c, sound) {
 		}
 		addFiles(files, at);
 	});
+	/* the chosen photo, filling the picture: drag it in the frame to choose which part shows */
+	prev.addEventListener('pointerdown', (e) => {
+		const i = S.sel;
+		if (e.button !== 0 || i < 0 || !S.photos[i] || !S.fill || S.playing) return;
+		e.preventDefault(); prev.setPointerCapture(e.pointerId);
+		let lx = e.clientX, ly = e.clientY;
+		const mv = (ev) => {
+			const p = S.photos[i];
+			S.photos[i] = Object.assign({}, p, { fx: Math.max(-1, Math.min(1, (p.fx || 0) - ((ev.clientX - lx) / prev.clientWidth) * 2)), fy: Math.max(-1, Math.min(1, (p.fy || 0) - ((ev.clientY - ly) / prev.clientHeight) * 2)) });
+			lx = ev.clientX; ly = ev.clientY; frame();
+		};
+		const up = () => { prev.removeEventListener('pointermove', mv); prev.removeEventListener('pointerup', up); prev.removeEventListener('pointercancel', up); };
+		prev.addEventListener('pointermove', mv); prev.addEventListener('pointerup', up); prev.addEventListener('pointercancel', up);
+	});
 	const ro = new ResizeObserver(() => { if (dlg.isConnected) { paintLane(); frame(); } });
 	ro.observe(tl); ro.observe(prevBox);
 	dlg.addEventListener('close', () => ro.disconnect());
@@ -5751,7 +6047,7 @@ function studioDialog(r, c, sound) {
 /*
  * A session's own page, as in the app (mock-ups A2–A6, U1–U3): opened by tapping a session row.
  * The Session card (length, clips, how many are extracted, where the clips fall, and the clip
- * list button), then the numbered clips, each with Edit audio, Clip to video, Extract video and Download.
+ * list button), then the numbered clips, each with Edit audio, Clip to Clip Studio, Extract video and Download.
  * Only the controller asks the PC for video; listeners send their clip list to the booth.
  */
 const sentList = (file) => (settings.sentLists || {})[file] || null;
@@ -5911,6 +6207,50 @@ async function openVideoStudio(r, c, j, file) {
 	videoStudioDialog(r, c, j, file, '/video/' + encodeURIComponent(res.data.token), saved).showModal();
 }
 
+/** A moment of the recording, counted along what a clip keeps (cut-outs left out): the opposite of keptToTime. */
+function timeToKept(c, ms) {
+	let kept = 0, t = c.startMs;
+	for (const [a, b] of cleanSkips(c)) {
+		if (ms < a) break;
+		kept += Math.max(0, a - t); t = Math.max(t, b);
+		if (ms < b) return kept;
+	}
+	return Math.max(0, kept + Math.max(0, ms - t));
+}
+
+/**
+ * Play video: the clip's extracted video from the PC, in a page of its own, with Switch to audio,
+ * which carries on in the sound player from the same moment. [atKeptMs] starts it part way in
+ * (when it was switched to from the sound player).
+ */
+async function watchVideo(r, c, j, file, atKeptMs) {
+	if (document.querySelector('dialog.watch')) return;
+	const res = await command('video.fetch', { job: j.id, quality: 'full' });
+	if (!res.ok || !res.data || res.data.state !== 'ready') {
+		return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
+			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
+	}
+	player.stop();
+	const key = clipKey(r, c);
+	const v = h('video.watch-video', { src: '/video/' + encodeURIComponent(res.data.token), controls: true, playsinline: true, autoplay: true, preload: 'auto' });
+	if (atKeptMs) v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(v.duration || 0, atKeptMs / 1000); }, { once: true });
+	const dlg = h('dialog.editor.watch', { 'aria-labelledby': 'watch-title' });
+	const leave = () => { v.pause(); dlg.close(); dlg.remove(); render(); };
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); leave(); });
+	const toAudio = () => {
+		const at = keptToTime(c, Math.round(v.currentTime * 1000));
+		leave();
+		player.play(key, r.file, c.startMs, c.endMs, at, c.skips);
+		view.fullPlayer = true; render();
+	};
+	dlg.append(h('div.sp-head', h('button.icon-btn', { type: 'button', 'aria-label': 'Back', onclick: leave }, icon('back', 22)),
+		h('div.grow', h('small.sp-day', 'Extracted video'), h('h2#watch-title', clipName(c, r)))),
+	h('div.watch-stage', v),
+	h('div.row.watch-actions', h('button.btn.tonal.big.grow', { type: 'button', onclick: toAudio }, icon('music', 20), 'Switch to audio')));
+	document.body.append(dlg);
+	dlg.showModal();
+}
+
 function videoStudioDialog(r, c, j, file, src, saved) {
 	const loadImage = (url) => new Promise((ok) => { const img = new Image(); img.onload = () => ok(img); img.onerror = () => ok(null); img.src = url; });
 	const P = { words: [], photos: [] };
@@ -5934,7 +6274,7 @@ function videoStudioDialog(r, c, j, file, src, saved) {
 		dlg.close(); dlg.remove();
 	};
 	const tryClose = () => { if (changed()) { S.sheet = 'leave'; paint(); } else close(); };
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); if (S.sheet) { S.sheet = null; paint(); } else tryClose(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (S.sheet) { S.sheet = null; paint(); } else tryClose(); });
 
 	/* the picture */
 	const cv = h('canvas.st-canvas.vs-canvas', { width: 1280, height: 720, 'aria-label': 'The video, with what you added. Click to play or pause' });
@@ -6345,7 +6685,7 @@ function sessionPage() {
 	const extracted = items.filter((x) => videos[x.c.id] && videos[x.c.id].state === 'done').length;
 	const dlg = h('dialog.editor.session-page', { 'aria-labelledby': 'session-title' });
 	const leave = () => { view.session = null; dlg.close(); render(); };
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); leave(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); leave(); });
 	const total = Math.max(1, o.durationMs || 0, ...items.map((x) => x.fc.endMs));
 	const stat = (value, label) => h('div.sp-stat', h('b', value), h('span', label));
 	const strip = items.length ? h('div.sp-strip', { role: 'img', 'aria-label': 'Where the ' + items.length + ' clips fall in the recording' },
@@ -6386,7 +6726,7 @@ function sessionPage() {
 			h('div.sp-clip-head', h('span.sp-num', String(x.n)),
 				h('div.grow', h('b', x.c.note || shortName(x.c)), h('small', hms(x.fc.startMs) + ' – ' + hms(x.fc.endMs) + ' · ' + x.by)),
 				h('span.sp-len', clipLength(keptMs(x.c)))),
-			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Clip to video', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
+			h('div.sp-tiles' + (dl ? '' : '.three'), tile('Edit audio', 'cut', '', () => { leave(); openEditor(x.r, x.c); }), tile('Clip to Clip Studio', 'photo', '', () => { leave(); if (controller && j && j.state === 'done') openVideoStudio(x.r, x.c, j, file); else openStudio(x.r, x.c); }), ex, dl),
 			/* a word under the tiles once it's extracted, so "Video ready" is plain to see */
 			controller && j && j.state === 'done' && !changed ? h('div.sp-ready', icon('check', 16), 'Video ready on the PC · tap Download') : null);
 	};
@@ -6423,6 +6763,96 @@ function overlays() {
 	return [view.session && !view.edit ? sessionPage() : null, view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
 }
 
+/** The clip's video on the PC, if it has one: its OBS file, its newest job, its place on the booth list. */
+function clipVideoInfo(r, c) {
+	if (!booth.available) return null;
+	const full = withOpen(r);
+	const file = obsFiles(full).find((f) => forObsFile(full, f).clips.some((x) => x.id === c.id));
+	if (!file) return null;
+	boothLoad(file);
+	const fileClip = forObsFile(full, file).clips.find((x) => x.id === c.id);
+	const onList = (booth.lists[file] || []).find((b) => b.id === c.id);
+	const v = latestVideos(file)[c.id];
+	/* the sound was changed after the video was made: the booth list holds the clip's new times */
+	const changed = !!(v && v.state === 'done' && onList && v.sig && onList.sig && v.sig !== onList.sig);
+	return { file, fileClip, onList, v, changed, controller: state.canSendClipList };
+}
+
+/**
+ * One full-width row of the clip page, as the phone's: an icon, the full name, a line under it,
+ * and a tone (plain, main, ok, warn, bad, busy). [progress] (0–1) draws a bar along its foot.
+ */
+function actRow(label, ic, opts) {
+	const o = opts || {};
+	return h('button.act-row' + (o.tone ? '.' + o.tone : '') + (o.compact ? '.compact' : ''), { type: 'button', disabled: !o.onclick, onclick: o.onclick || undefined },
+		o.working ? h('span.spinner', { 'aria-hidden': 'true' }) : icon(ic, 22),
+		h('span.grow', h('b', label), o.sub ? h('small', o.sub) : null),
+		o.trailing || null,
+		o.progress != null ? h('i.act-bar', { style: { width: Math.floor(o.progress * 100) + '%' } }) : null);
+}
+
+/**
+ * The clip page, one row per action with its full name, the same order as the phone: Play video
+ * (with a video), Play audio, Edit note, Edit audio, Clip to Clip Studio, Extract video using clip,
+ * Download extracted video to this device, Share, the booth list, and Delete clip at the foot.
+ */
+function clipPageRows(r, c, key, close) {
+	const x = clipVideoInfo(r, c);
+	const v = x && x.v, controller = x && x.controller;
+	const hasVideo = !!(v && v.state === 'done');
+	const name = shortName(c);
+	const lenMs = x ? keptMs(x.fileClip) : keptMs(c);
+	const extract = x ? () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + name,
+		(now) => requestVideo(x.file, c.id, now, x.onList && x.onList.state === 'official' ? null : x.fileClip), { file: x.file, clipId: c.id, name, lenMs }) : null;
+	const playAudio = () => { player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips); close(); };
+	const playVideo = () => { close(); watchVideo(r, c, v, x.file); };
+	const rows = [];
+	/* a clip with a video looks like it: its card with where it is, and the amber line once the sound changed */
+	if (hasVideo) rows.push(h('div.vid-card',
+		h('div.vid-card-top', h('button.vid-thumb', { type: 'button', 'aria-label': 'Play video', onclick: controller ? playVideo : undefined, disabled: !controller },
+			icon('play', 22), h('span.vid-len', clipLength(lenMs))),
+		h('span.grow', h('b', 'Extracted video on the PC'), h('small', (v.height ? v.height + 'p · ' : '') + 'Video and sound together'))),
+		x.changed ? h('button.vid-warn', { type: 'button', onclick: controller ? extract : undefined, disabled: !controller }, icon('alert', 20),
+			h('span.grow', h('b', 'The video no longer matches the sound'), h('small', 'The sound was edited after the video was made. Tap to update the video.')),
+			controller ? h('span.vid-warn-go', 'Update ›') : null) : null));
+	if (hasVideo && controller) rows.push(h('button.btn.primary.big.act-main', { type: 'button', onclick: playVideo }, icon('play', 20), 'Play video'));
+	rows.push(actRow(player.key === key ? 'Playing…' : 'Play audio', 'play', { tone: hasVideo && controller ? '' : 'main', compact: hasVideo && controller, onclick: playAudio }));
+	rows.push(actRow(c.note ? 'Edit note' : 'Add a note', 'edit', { onclick: () => { view.sheetMode = 'note'; render(); } }));
+	rows.push(actRow('Edit audio', 'cut', { onclick: () => { view.editBack = key; close(); openEditor(r, c); } }));
+	rows.push(actRow('Clip to Clip Studio', 'film', { sub: hasVideo && controller ? 'The video and its sound' : 'The sound, to add pictures, words and music',
+		onclick: () => { close(); if (hasVideo && controller) openVideoStudio(r, c, v, x.file); else openStudio(r, c); } }));
+	/* Extract video using clip: hidden once a video is there, unless the sound changed or it failed */
+	if (x) {
+		const pct = v ? Math.floor((v.progress || 0) * 100) : 0;
+		if (v && (v.state === 'failed' || v.state === 'missing')) rows.push(actRow('Extract video again', 'alert', { tone: 'bad', sub: v.state === 'missing' ? 'The PC can’t find this recording' : 'The last try didn’t work', onclick: extract }));
+		else if (v && (v.state === 'cutting' || v.state === 'checking')) rows.push(actRow('Extracting the video · ' + pct + '%', 'pc', { tone: 'busy', sub: 'On the PC. You can close this; it carries on.', progress: v.progress || 0 }));
+		else if (v && v.state === 'waiting_approval') rows.push(actRow('Waiting for the controller', 'clock', { sub: 'The video is extracted once they say yes' }));
+		else if (v && !hasVideo) rows.push(actRow(v.when === 'after' ? 'Extracted after the service' : 'Waiting on the PC', 'clock', { sub: v.when === 'after' ? 'Once OBS stops recording and streaming' : 'Next in the PC’s list' }));
+		else if (hasVideo && x.changed && controller) rows.push(actRow('Extract video again', 'pc', { tone: 'warn', sub: 'The sound changed since the video was made', onclick: extract }));
+		else if (!hasVideo) rows.push(actRow(controller ? 'Extract video using clip' : 'Ask for the video', 'pc', { sub: controller ? 'The PC cuts it from the OBS recording' : 'The controller approves it', onclick: extract }));
+		if (hasVideo) rows.push(controller ? actRow('Download extracted video to this device', 'down', { tone: 'ok', sub: 'Ready on the PC', onclick: () => askDownload(v, name, lenMs) })
+			: actRow('Download extracted video to this device', 'lock', { sub: 'Only the controller can get video from the PC' }));
+	}
+	/* Share: with a video, the video as it is or the sound with its latest edits; else the sound */
+	const shareAudio = async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } };
+	rows.push(actRow(view.sharing ? 'Preparing…' : 'Share', 'share', { working: !!view.sharing, sub: 'Or save it to this device',
+		onclick: view.sharing ? null : hasVideo && controller ? () => { view.sheetMode = 'share'; render(); } : shareAudio }));
+	if (view.sheetMode === 'share') return [h('p.small', 'Share or save ' + name + '. Then pick an app, or save it to this device.'),
+		actRow('Video', 'video', { sub: 'The extracted video as it is', onclick: () => { view.sheetMode = 'clip'; askDownload(v, name, lenMs); } }),
+		actRow('Audio only', 'music', { sub: 'The sound with your latest edits', onclick: () => { view.sheetMode = 'clip'; shareAudio(); } }),
+		h('div.row.end', h('button.btn.text', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'))];
+	return [
+		h('div.row.clip-page-head', (c.tags && c.tags.length) ? h('div.row-tags.sheet-tags.grow', c.tags.map((t) => h('span.row-tag', tagLabel(t)))) : h('span.grow'),
+			/* the star: one tap, so the best clips are easy to find again */
+			h('button.star-btn' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': c.fav ? 'Starred. Remove the star' : 'Star this clip',
+				onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
+		h('div.act-rows', rows),
+		/* where it stands with the booth list */
+		clipBoothRow(r, c),
+		/* Delete is there, but quieter: red text at the foot, still asking first */
+		h('div.row.centre', h('button.btn.text.danger-text', { type: 'button', onclick: () => { view.sheetMode = 'delete'; render(); } }, 'Delete clip'))];
+}
+
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
 function recordingSheet() {
 	const dlg = h('dialog.sheet', { 'aria-labelledby': 'sheet-title' });
@@ -6434,7 +6864,7 @@ function recordingSheet() {
 		const c = r && r.clips.find((x) => clipKey(r, x) === key);
 		if (!c) { view.sheet = null; return null; }
 		const mode = view.sheetMode || 'clip';
-		title = mode === 'note' ? 'Note and tags' : mode === 'delete' ? 'Delete ' + shortName(c) + '?' : clipName(c, r);
+		title = mode === 'note' ? 'Note and tags' : mode === 'share' ? 'Share or save' : mode === 'delete' ? 'Delete ' + shortName(c) + '?' : clipName(c, r);
 		/* one time of day (when it began), then the day: never two clock times side by side */
 		sub = clipLength(keptMs(c)) + (cleanSkips(c).length ? ' · ' + cleanSkips(c).length + ' cut out' : '') + ' · ' + clockAt(r, c.startMs) + ' · ' + dayLabel(r.startedAt) + (c.recovered ? ' · saved after the page closed' : '');
 		/* the secondary actions are one neutral set; Play above is the one coloured action */
@@ -6444,45 +6874,37 @@ function recordingSheet() {
 			/* tags are chosen here and kept when it's saved; the built-in few, any used before, and new ones typed */
 			const choices = tagChoices(c.tags || []);
 			const picked = new Set((c.tags || []).map((t) => choices.find((x) => x.toLowerCase() === t.toLowerCase()) || t));
-			const tagRow = h('div.pill-row');
-			const paint = () => tagRow.replaceChildren(...choices.map((t) => tagPill(t, picked.has(t), () => { if (picked.has(t)) picked.delete(t); else picked.add(t); paint(); })));
-			paint();
+			/* the chosen tags move up into a row of their own, started by +; the rest wait below.
+			 * The text box for a new tag shows only once + is pressed. */
+			const chosenRow = h('div.pill-row.tag-chosen'), restRow = h('div.pill-row'), restHead = h('div.small.tag-head', 'More tags');
 			const fresh = h('input', { type: 'text', maxlength: 24, 'aria-label': 'New tag', placeholder: 'New tag, such as Baptism' });
+			const freshRow = h('div.row.tag-fresh', { hidden: true }, fresh, h('button.btn.tonal', { type: 'button', onclick: () => addFresh() }, 'Add'));
+			const plus = h('button.tag-plus', { type: 'button', 'aria-label': 'New tag', 'aria-expanded': 'false', onclick: () => {
+				freshRow.hidden = !freshRow.hidden; plus.setAttribute('aria-expanded', String(!freshRow.hidden)); plus.classList.toggle('on', !freshRow.hidden);
+				if (!freshRow.hidden) fresh.focus();
+			} }, icon('plus', 20));
+			const toggle = (t) => { if (picked.has(t)) picked.delete(t); else picked.add(t); paint(); };
+			const paint = () => {
+				chosenRow.replaceChildren(plus, ...[...picked].map((t) => tagPill(t, true, () => toggle(t))),
+					...(picked.size || !freshRow.hidden ? [] : [h('span.small', 'Tap a tag below, or + for a new one')]));
+				const rest = choices.filter((t) => !picked.has(t));
+				restRow.replaceChildren(...rest.map((t) => tagPill(t, false, () => toggle(t))));
+				restHead.hidden = restRow.hidden = !rest.length;
+			};
+			paint();
 			const addFresh = () => {
 				const t = fresh.value.trim().slice(0, 24);
 				if (t && ![...picked].some((x) => x.toLowerCase() === t.toLowerCase())) { if (!choices.includes(t)) choices.push(t); picked.add(t); }
-				fresh.value = ''; paint();
+				fresh.value = ''; freshRow.hidden = true; plus.classList.remove('on'); plus.setAttribute('aria-expanded', 'false'); paint();
 			};
 			fresh.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFresh(); } });
 			const save = () => { addFresh(); const v = input.value.trim(); c.note = v; c.tags = [...picked]; view.sheetMode = 'clip'; saveRecordings(); toast('Saved'); render(); };
 			input.addEventListener('keydown', (e) => { if (e.key === 'Enter') save(); });
 			setTimeout(() => input.focus(), 0);
-			body = [input, h('div.small', 'Tags'), tagRow, h('div.row', fresh, h('button.btn.outline', { type: 'button', onclick: addFresh }, 'Add')),
+			body = [input, h('div.small.tag-head', 'Chosen'), chosenRow, freshRow, restHead, restRow,
 				h('div.row', h('button.btn.outline.grow', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'), h('button.btn.primary.grow', { type: 'button', onclick: save }, 'Save'))];
 		} else {
-			body = [
-				h('div.row', h('button.btn.primary.big.grow', { type: 'button', onclick: () => { player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips); close(); } }, icon('play', 18), player.key === key ? 'Playing…' : 'Play clip'),
-					/* the star: one tap, so the best clips are easy to find again */
-					h('button.star-btn' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': c.fav ? 'Starred. Remove the star' : 'Star this clip',
-						onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24))),
-				/* the note is already in the title; the tags show as the rows show them */
-				(c.tags && c.tags.length) ? h('div.row-tags.sheet-tags', c.tags.map((t) => h('span.row-tag', tagLabel(t)))) : null,
-				/* one Share, as in the app: the share sheet where the browser has one (Save to Files is there
-				 * on an iPhone), otherwise a download; always the clip as it is now */
-				h('div.sheet-tiles.five',
-					tile(c.note ? 'Edit note' : 'Note', 'edit', 'amber', () => { view.sheetMode = 'note'; render(); }),
-					tile('Edit audio', 'cut', 'teal', () => openEditor(r, c)),
-					tile('Clip to video', 'video', 'purple', () => { close(); openStudio(r, c); }),
-					h('button.sheet-tile', { type: 'button', disabled: !!view.saving, 'aria-label': 'Save the clip to this device',
-						onclick: async () => { view.saving = true; render(); try { const w = await clipWav(r, c); if (w) { download(w.name, w.blob); toast('Saved to Downloads as ' + w.name + '.'); } } finally { view.saving = false; render(); } } },
-						view.saving ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('down', 22), view.saving ? 'Saving…' : 'Save'),
-					h('button.sheet-tile', { type: 'button', disabled: !!view.sharing, 'aria-label': view.sharing ? 'Preparing the clip…' : 'Share',
-						onclick: async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } } },
-						view.sharing ? h('span.spinner', { 'aria-hidden': 'true' }) : icon('share', 22), view.sharing ? 'Preparing…' : 'Share')),
-				/* where it stands with the booth list, and the real video from the PC */
-				clipBoothRow(r, c),
-				/* Delete is there, but quieter than Play: a text button at the end, still asking first */
-				h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: () => { view.sheetMode = 'delete'; render(); } }, icon('trash', 18), 'Delete clip'))];
+			body = clipPageRows(r, c, key, close);
 			/* deleting asks first, then Undo still follows */
 			if (mode === 'delete') body = [h('p.small', 'The clip, its note and its tags go from this browser. The OBS recording on the PC isn’t touched.'),
 				h('div.row.end',
@@ -6549,7 +6971,7 @@ function recordingSheet() {
 		h('div.sheet-head', h('div.grow', h('h2.card-title#sheet-title', title), h('div.small', sub)),
 			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 22))),
 		body));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
@@ -6586,7 +7008,7 @@ function settingsPage() {
 					['info', 'cut', 'Videos you ask for', () => (booth.approval ? 'The controller approves them' : 'Extracted straight away')]]) : []),
 		]],
 		['Files and storage', 'purple', [
-			['choice', 'calendar', ['Keep clip sound for', 'The mix this browser saved for each service'], 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
+			['choice', 'calendar', ['Keep sessions without clips for', 'Sessions with clips stay, with their sound, until you delete them'], 'keepDays', [[7, '7 days'], [30, '30 days'], [0, 'Forever']]],
 			['info', 'disk', 'Sound saved here', () => deviceSpace.line()],
 			...(deviceSpace.note() ? [['note', 'device', deviceSpace.note()]] : []),
 			['action', 'install', 'Back up clips and notes', 'Save a file', () => backupAll()],
@@ -6703,7 +7125,7 @@ function askDialog() {
 			/* a question with two answers (now, or after the service) isn't a warning: no red */
 			a.alt ? h('button.btn.tonal', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.alt.run(); render(); } }, a.alt.label) : null,
 			h(a.plain ? 'button.btn.primary' : 'button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }
@@ -6754,7 +7176,7 @@ function walkthroughDialog() {
 			h('span.grow'),
 			i > 0 ? h('button.btn.outline', { type: 'button', onclick: () => go(i - 1) }, 'Back') : null,
 			h('button.btn.primary', { type: 'button', 'data-key': 'walk-next', onclick: () => (i < WALK.length - 1 ? go(i + 1) : done()) }, i < WALK.length - 1 ? 'Next' : 'Start'))));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); done(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); done(); });
 	setTimeout(() => { if (!dlg.open) openModal(dlg); }, 0);
 	return dlg;
 }
@@ -6787,7 +7209,7 @@ function helpDialog() {
 		groups.map(([label, items]) => [h('h3.help-group', label),
 			items.map(([id, q, a]) => h('details.help-answer', { open: id === want, id: 'help-' + id }, h('summary', q), h('p.small', a)))]),
 		h('button.btn.outline', { type: 'button', onclick: () => { view.help = false; dlg.close(); view.walk = 0; render(); } }, 'Show the three steps again')));
-	dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 	setTimeout(() => { openModal(dlg); }, 0);
 	return dlg;
 }

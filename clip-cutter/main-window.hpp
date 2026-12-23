@@ -84,7 +84,11 @@ private:
 	QJsonObject jobById(const QString &id) const;
 	QHash<QString, QJsonObject> latestJobs() const;
 	void makeVideo(const QString &file, const QString &path, const QString &clipId, bool now);
-	void editClip(const QString &file, const QString &path, const QString &clipId);
+	/* opens the editor over the whole window; [from] is the page it goes back to */
+	void editClip(const QString &file, const QString &path, const QString &clipId, int from = Services);
+	/* back from the editor: to the page it came from (Services after Save and extract video), at
+	 * the same place, with the clip it showed last in view */
+	void backFromEditor(const QString &file, const QString &clipId, bool extracting);
 	void findRecording(const QJsonObject &job);
 	void openFile(const QString &path);
 	void videoReady(const QJsonObject &job);
@@ -132,6 +136,8 @@ private:
 	/* editor */
 	QWidget *editorPage = nullptr;
 	QPointer<ClipEditor> editor;
+	QWidget *sideBar = nullptr, *sysBar = nullptr; /* put away while the editor shows */
+	int editorFrom = Services, editorScroll = 0;
 
 	/* settings */
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,

@@ -136,11 +136,16 @@ float Outline::quietLevel() const
 {
 	if (peaks.isEmpty())
 		return 0.02f;
+	if (quietFor == peaks.size() && quietFrom == startMs)
+		return quietKept;
 	QVector<float> sorted = peaks;
 	const int k = int(sorted.size() * 0.15);
 	std::nth_element(sorted.begin(), sorted.begin() + k, sorted.end());
 	/* the room's hum plus a little; never so high that soft speech reads as a pause */
-	return std::clamp(sorted[k] * 2.f + 0.01f, 0.015f, 0.12f);
+	quietKept = std::clamp(sorted[k] * 2.f + 0.01f, 0.015f, 0.12f);
+	quietFor = peaks.size();
+	quietFrom = startMs;
+	return quietKept;
 }
 
 qint64 Outline::snap(qint64 ms, qint64 reach) const

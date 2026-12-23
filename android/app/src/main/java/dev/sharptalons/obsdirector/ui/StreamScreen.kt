@@ -2,167 +2,194 @@ package dev.sharptalons.obsdirector.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PowerSettingsNew
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.HealthIn
+import dev.sharptalons.obsdirector.core.LinkState
+import dev.sharptalons.obsdirector.core.Look
+import dev.sharptalons.obsdirector.core.PhoneStorage
 import dev.sharptalons.obsdirector.core.Prefs
+import dev.sharptalons.obsdirector.core.bytesText
+import dev.sharptalons.obsdirector.core.congestionWord
+import dev.sharptalons.obsdirector.core.streamVerdict
+import dev.sharptalons.obsdirector.core.wifiLook
 import dev.sharptalons.obsdirector.update.Updates
 
-/** Stream and PC details, opened from the Stream chip on Monitor. */
+/**
+ * Stream and PC, one page: a verdict first (fine, or the worst thing and what to do), then the stream, the OBS PC and
+ * this phone in one scroll. Opened from Monitor's facts (scrolled to [focus]: "stream", "pc" or "phone"); Back goes
+ * where it came from.
+ */
 @Composable
-fun StreamScreen() {
+fun StreamScreen(focus: String?, onBack: () -> Unit) {
     val status by Director.status.collectAsState()
     val health by Director.health.collectAsState()
     val settings by Prefs.settings.collectAsState()
     val latency by Director.latencyMs.collectAsState()
+    val link by Director.link.collectAsState()
+    val alerts by Director.alerts.collectAsState()
     val pc by Director.pc.collectAsState()
-    var tab by rememberSaveable { mutableStateOf("Stream") }
-    @Suppress("UNUSED_VARIABLE") val tick = rememberTicker(1000)
+    val canControl by Director.canControl.collectAsState()
+    rememberTicker(1000)
+    val context = LocalContext.current
+    val space = remember { mutableStateOf(PhoneStorage.read(context)) }
+    LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(30_000); space.value = PhoneStorage.read(context) } }
+    val app = Updates.CURRENT_VERSION.substringBefore('-')
+    val drops = Director.dropoutsLastMinute()
+    val v = streamVerdict(HealthIn(link == LinkState.CONNECTED, link == LinkState.LOST, status.streamActive, status.streamDurationMs, status.dropped, status.totalFrames,
+        Director.droppedLastMinute(status), settings.dropsPerMinute, status.congestion, status.cpu, status.renderLag, status.encodeLag,
+        Director.diskHoursLeft(status), settings.diskHours, latency, drops, Director.pluginVersion, app, space.value.freeBytes.takeIf { space.value.totalBytes > 0 } ?: Long.MAX_VALUE))
+    val quiet = link != LinkState.CONNECTED
+    fun ink(row: String) = if (quiet) T.muted else lookInk(v.lookOf(row))
+    val groups = remember { mapOf("stream" to BringIntoViewRequester(), "pc" to BringIntoViewRequester(), "phone" to BringIntoViewRequester()) }
+    LaunchedEffect(focus) { focus?.let { groups[it]?.bringIntoView() } }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        ScreenTitle("Stream and PC")
-        // tabs: 48 dp tall, the selected one on a neutral fill, not a coloured one
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(T.surface).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("Stream", "Computer", "Network").forEach { t ->
-                val on = t == tab
-                Text(t, style = Type.row.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2),
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(50)).background(if (on) T.secondaryContainer else Color.Transparent)
-                        .clickable(role = Role.Tab) { tab = t }.semantics { selected = on }.padding(top = 14.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    Column(Modifier.semantics { paneTitle = "Stream and PC" }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RoundIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", T.text, onBack)
+            Text("Stream and PC", style = Type.title.copy(fontWeight = FontWeight.Normal), modifier = Modifier.padding(start = 4.dp).semantics { heading() })
+        }
+        // the verdict: worst first, from today's limits only
+        val tint = when { v.quiet && v.look != Look.FINE -> Tints.neutral; v.look == Look.RED -> Tints.rec; v.look == Look.AMBER -> Tints.amber; v.quiet -> Tints.neutral; else -> Tints.ok }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(tint.bg).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+            .padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(when { v.problems.isNotEmpty() -> Icons.Outlined.WarningAmber; v.quiet -> Icons.Outlined.Info; else -> Icons.Outlined.CheckCircle }, null, tint = tint.ink, modifier = Modifier.size(24.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(v.title, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = tint.ink))
+                    Text(v.line, style = Type.body.copy(color = tint.ink))
+                    if (v.problems.size > 1) Text("And ${v.problems.size - 1} more below", style = Type.small.copy(color = tint.ink))
+                }
             }
+            // Tell the desk, where today offers it: on a warning that is a live alert with words for the desk
+            val alert = v.problems.firstOrNull()?.alertId?.let { id -> alerts.firstOrNull { it.id == id && it.deskText != null } }
+            if (alert != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { TextKey("Tell the desk", tint.ink) { Director.deskAboutAlert(alert) } }
         }
 
-        when (tab) {
-            "Stream" -> {
-                val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
-                StatGrid(listOf(
-                    Stat("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", null),
-                    Stat("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", null),
-                    Stat("Dropped frames", "${status.dropped} · ${"%.1f".format(pct)}%", if (pct < 0.05) null else Tints.amber),
-                    Stat("Congestion", when { status.congestion < 0.1 -> "Low"; status.congestion < 0.5 -> "Some"; else -> "High" },
-                        if (status.congestion < 0.1) null else if (status.congestion < 0.5) Tints.amber else Tints.rec),
-                ))
-                // ending the stream is rare and serious, but not the recording: a smaller outlined hold, not a red slab
-                if (status.streamActive && Director.canControl.collectAsState().value) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, neutral = true) { Director.streamStop() }
-                    }
-                }
-                Section {
-                    Text("Dropped frames, last 30 minutes", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                    Text(if (health.isEmpty()) "The first bar comes after a full minute of streaming. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute)."
-                        else "One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute).", style = Type.small)
-                    val bars = health.takeLast(30)
-                    Canvas(Modifier.fillMaxWidth().height(72.dp).semantics {
-                        contentDescription = if (bars.isEmpty()) "No stream data yet" else "Dropped frames per minute, most recent ${bars.lastOrNull() ?: 0}, highest ${bars.maxOrNull() ?: 0}"
-                    }) {
-                        val n = 30
-                        val gap = 3f
-                        val w = (size.width - gap * (n - 1)) / n
-                        val top = (bars.maxOrNull() ?: 0).coerceAtLeast(settings.dropsPerMinute).toFloat().coerceAtLeast(1f)
-                        // an empty chart is still a chart: its zero line, so it doesn't read as broken
-                        drawRect(T.chartEmpty, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
-                        bars.forEachIndexed { i, d ->
-                            val x = (n - bars.size + i) * (w + gap)
-                            val h = (size.height * d / top).coerceAtLeast(4f)
-                            val c = when { d >= settings.dropsPerMinute -> T.warning; d > 0 -> Tints.ok.ink; else -> T.chartEmpty }
-                            drawRoundRect(c, Offset(x, size.height - h), Size(w, h), androidx.compose.ui.geometry.CornerRadius(w / 2.5f))
-                        }
-                    }
-                    Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
+        // ---------------- the stream
+        Column(Modifier.bringIntoViewRequester(groups.getValue("stream")), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        GroupHead("Stream")
+        val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
+        Rows(listOf(
+            Triple("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", ink("")),
+            Triple("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", ink("")),
+            Triple("Dropped frames", if (status.streamActive) "${status.dropped} · ${"%.1f".format(pct)}%" else "–", ink("dropped")),
+            Triple("Congestion", if (status.streamActive) congestionWord(status.congestion) else "–", ink("congestion")),
+        ))
+        // the chart takes no room until there is stream data
+        if (health.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Dropped each minute", style = Type.body.copy(color = T.text2))
+            val bars = health.takeLast(30)
+            Canvas(Modifier.fillMaxWidth().height(64.dp).semantics {
+                contentDescription = "Dropped frames per minute, last 30 minutes: most recent ${bars.lastOrNull() ?: 0}, highest ${bars.maxOrNull() ?: 0}"
+            }) {
+                val n = 30; val gap = 3f
+                val w = (size.width - gap * (n - 1)) / n
+                val top = (bars.maxOrNull() ?: 0).coerceAtLeast(settings.dropsPerMinute).toFloat().coerceAtLeast(1f)
+                drawRect(T.chartEmpty, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+                bars.forEachIndexed { i, d ->
+                    val x = (n - bars.size + i) * (w + gap)
+                    val h = (size.height * d / top).coerceAtLeast(4f)
+                    val c = when { d >= settings.dropsPerMinute -> T.warning; d > 0 -> T.primary; else -> T.chartEmpty }
+                    drawRoundRect(c, Offset(x, size.height - h), Size(w, h), androidx.compose.ui.geometry.CornerRadius(w / 2.5f))
                 }
             }
-            "Computer" -> {
-                val hours = Director.diskHoursLeft(status)
-                StatList(listOf(
-                    Stat("Processor", "%.0f%%".format(status.cpu), if (status.cpu < 70) null else Tints.amber),
-                    Stat("Frame rate", "%.2f".format(status.fps), null),
-                    Stat("Render lag", "${status.renderLag} frames", if (status.renderLag == 0L) null else Tints.amber),
-                    Stat("Encoder lag", "${status.encodeLag} frames", if (status.encodeLag == 0L) null else Tints.amber),
-                    Stat("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", if (hours != null && hours < settings.diskHours) Tints.amber else null),
-                    Stat("Scene", status.scene.ifBlank { "–" }, null),
-                ))
-                Text("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.", style = Type.small)
-            }
-            else -> {
-                val drops = Director.dropoutsLastMinute()
-                val match = Director.pluginVersion.isNotBlank() && Director.pluginVersion == Updates.CURRENT_VERSION.substringBefore('-')
-                StatList(listOf(
-                    Stat("Phone Wi-Fi", when { drops == 0 && latency < 150 -> "Good"; drops <= 3 -> "Weak"; else -> "Poor" }, if (drops == 0 && latency < 150) null else if (drops <= 3) Tints.amber else Tints.rec),
-                    Stat("Delay to the PC", "$latency ms", if (latency >= 150) Tints.amber else null),
-                    Stat("Audio dropouts, last minute", "$drops", if (drops == 0) null else Tints.amber),
-                    Stat("PC address", pc?.ip ?: "–", null),
-                    Stat("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "",
-                        if (match) null else Tints.amber),
-                ))
-                Text("This is the link between this phone and the OBS PC, not the stream's internet connection.", style = Type.small)
-            }
+            Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
         }
-    }
-}
+        // ending the stream is rare and serious: a hold, never a tap
+        if (status.streamActive && canControl && !quiet) HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
+        if (health.isNotEmpty()) Explain("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute, set in Settings › Alerts).")
+        }
 
-/** A figure; [tint] is set only when the value needs a look (amber) or action (rec), and colours the value alone. */
-private data class Stat(val label: String, val value: String, val tint: Tint? = null)
+        // ---------------- the OBS PC
+        Column(Modifier.bringIntoViewRequester(groups.getValue("pc")), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        GroupHead("OBS PC")
+        val hours = Director.diskHoursLeft(status)
+        Rows(listOf(
+            Triple("Processor", "%.0f%%".format(status.cpu), ink("cpu")),
+            Triple("Frame rate", "%.2f".format(status.fps), ink("")),
+            Triple("Render lag", "${status.renderLag} frames", ink("render")),
+            Triple("Encoder lag", "${status.encodeLag} frames", ink("encoder")),
+            Triple("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", ink("disk")),
+            Triple("Scene", status.scene.ifBlank { "–" }, ink("")),
+        ))
+        Explain("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.")
+        }
 
-@Composable
-private fun StatGrid(stats: List<Stat>) {
-    // one neutral strip of figures, divided by a hairline of the ground; an odd last figure takes the whole row
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.ground), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        stats.chunked(2).forEach { row ->
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                row.forEach { s ->
-                    Column(Modifier.weight(1f).fillMaxHeight().background(T.surface).padding(horizontal = 18.dp, vertical = 16.dp)) {
-                        Text(s.label, style = Type.label.copy(fontSize = 13.sp, color = T.text2))
-                        Text(s.value, style = Type.figure.copy(fontSize = 26.sp, fontWeight = FontWeight.SemiBold, color = s.tint?.ink ?: T.text),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                    }
-                }
-            }
+        // ---------------- this phone
+        Column(Modifier.bringIntoViewRequester(groups.getValue("phone")), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        GroupHead("This phone")
+        val match = Director.pluginVersion.isNotBlank() && Director.pluginVersion == app
+        Rows(listOf(
+            Triple("Wi-Fi", when (wifiLook(drops, latency)) { Look.FINE -> "Good"; Look.AMBER -> "Weak"; else -> "Poor" }, ink("wifi")),
+            Triple("Delay to the PC", "$latency ms", ink("wifi")),
+            Triple("Audio dropouts, last minute", "$drops", ink("dropouts")),
+            Triple("Space left on this phone", if (space.value.totalBytes > 0) bytesText(space.value.freeBytes) else "–", lookInk(v.lookOf("space"))),
+            Triple("PC address", pc?.ip ?: "–", ink("")),
+            Triple("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "", ink("versions")),
+        ))
+        Explain("This is the link between this phone and the OBS PC, not the stream's internet connection.")
         }
     }
 }
 
 @Composable
-private fun StatList(stats: List<Stat>) {
-    // Material You's list: one rounded group, split by 2 dp gaps
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        stats.forEach { s ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).background(T.surface).padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(s.label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
-                Text(s.value, style = Type.figure.copy(color = s.tint?.ink ?: T.text, fontWeight = FontWeight.SemiBold))
+private fun GroupHead(text: String) {
+    Text(text, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.padding(start = 4.dp, top = 10.dp).semantics { heading() })
+}
+
+@Composable
+private fun Explain(text: String) = Text(text, style = Type.small, modifier = Modifier.padding(horizontal = 4.dp))
+
+/** A group's figures: one rounded block, rows split by 2 dp of the ground; a value takes the colour of the problem it caused. */
+@Composable
+private fun Rows(rows: List<Triple<String, String, androidx.compose.ui.graphics.Color>>) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        rows.forEach { (label, value, ink) ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).background(T.surface).semantics(mergeDescendants = true) { }.padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
+                Text(value, style = Type.figure.copy(color = ink, fontWeight = FontWeight.SemiBold), textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 200.dp))
             }
         }
     }

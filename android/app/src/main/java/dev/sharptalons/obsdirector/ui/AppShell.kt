@@ -42,14 +42,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.Power
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.outlined.Wifi
@@ -89,6 +87,13 @@ import kotlinx.coroutines.delay
 fun AppShell() {
     var screen by rememberSaveable { mutableStateOf(MainIntents.startScreen ?: "monitor") }
     var openFile by rememberSaveable { mutableStateOf("") }
+    // Stream and PC: where it was opened from (Back goes there) and the group to show
+    var streamFrom by rememberSaveable { mutableStateOf("monitor") }
+    var streamFocus by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Recordings with that session open: the one way in from Monitor, so the new list can take it over. */
+    fun openSession(file: String) { openFile = file; screen = "recording" }
+    /** Recordings showing only clips that have a video on this phone. */
+    fun openHasVideo() { Prefs.update { it.copy(recordingsView = "videos") }; screen = "recordings" }
     LaunchedEffect(MainIntents.startScreen) { MainIntents.startScreen?.let { screen = it; MainIntents.startScreen = null } }
     val link by Director.link.collectAsState()
     val pc by Director.pc.collectAsState()
@@ -113,7 +118,6 @@ fun AppShell() {
     // the PC wants the booth's PIN from this phone, the first time
     val pinAsk by Director.pinAsk.collectAsState()
     pinAsk?.let { PinDialog(it) }
-    val disconnectedMonitor = screen == "monitor" && link == LinkState.DISCONNECTED
     // The update prompt waits while the connect pop-up is up.
     val pendingUpdate = UpdateController.update
     if (UpdateController.updatePrompt && pendingUpdate != null && !connectOpen) UpdateDialog(pendingUpdate)
@@ -136,7 +140,7 @@ fun AppShell() {
     // header's menu and the notification. Before Android 12, Back would close the screen, so there
     // it sends the app to the background instead, as Android 12 does by itself.
     androidx.activity.compose.BackHandler(enabled = screen != "monitor") {
-        screen = "monitor"
+        screen = if (screen == "stream") streamFrom else "monitor"
     }
     val activity = androidx.activity.compose.LocalActivity.current as? dev.sharptalons.obsdirector.MainActivity
     val listeningNow by Director.listening.collectAsState()
@@ -202,29 +206,23 @@ fun AppShell() {
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
             // the content keeps a phone's reading width
             // a phone's reading width; Recordings may use more on a tablet
-            val content = Modifier.fillMaxHeight().widthIn(max = if (wide && (screen == "recordings" || screen == "recording")) 840.dp else 640.dp).fillMaxWidth()
+            val content = Modifier.fillMaxHeight().widthIn(max = if (wide && (screen == "recordings" || screen == "recording")) 840.dp else if (wide && screen == "config") 1040.dp else 640.dp).fillMaxWidth()
             when (screen) {
                 // one screen for recordings and their clips; "recording" opens one of them
                 "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null)
                 "desk" -> DeskScreen(content)
+                // Settings keeps a scroll place for each of its pages
+                "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openHasVideo() else screen = it })
                 else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
                     when {
-                        screen == "stream" -> {
-                            RoundIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to Monitor", T.text) { screen = "monitor" }
-                            StreamScreen()
-                        }
-                        screen == "config" -> SettingsScreen(onConnect = { connectOpen = true })
-                        disconnectedMonitor -> NotConnected { connectOpen = true }
-                        else -> MonitorScreen(onOpenRecording = { openFile = it; screen = "recording" }, onOpenStream = { screen = "stream" })
+                        screen == "stream" -> StreamScreen(streamFocus) { screen = streamFrom }
+                        else -> MonitorScreen(onOpenRecording = { if (it.isEmpty()) screen = "recordings" else openSession(it) },
+                            onOpenStream = { streamFrom = "monitor"; streamFocus = it; screen = "stream" }, onConnect = { connectOpen = true })
                     }
-                    // room under Monitor for its floating Clip button
-                    Spacer(Modifier.height(if (screen == "monitor" && !disconnectedMonitor) 96.dp else 24.dp))
+                    Spacer(Modifier.height(24.dp))
                 }
             }
-
-            // Monitor's floating Clip button, above the tabs, only once the one in its Clip card has scrolled out of view
-            if (screen == "monitor" && !disconnectedMonitor && !clipButtonInView.value) ClipFab(Modifier.align(Alignment.BottomEnd).padding(16.dp))
 
             androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp)) { data ->
                 androidx.compose.material3.Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))
@@ -236,6 +234,8 @@ fun AppShell() {
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.widthIn(max = 640.dp)) { Column { MiniPlayer(); VideoHost() } }
         }
+        // Monitor's clip dock, pinned above the tabs in every state, under the mini player; it rides above the keyboard
+        if (screen == "monitor") Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ClipDock(Modifier.widthIn(max = 640.dp)) }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
         ClipEditorHost()
         ClipStudioHost()
@@ -268,42 +268,6 @@ private fun DestIcon(d: Dest) {
             d.badge != null -> androidx.compose.material3.Badge(containerColor = d.badgeColor, contentColor = T.onBadge, modifier = Modifier.clearAndSetSemantics { }) { Text(d.badge) }
         }
     }) { Icon(d.icon, null) }
-}
-
-/** Monitor while no PC is connected: reconnect to the last PC in one tap, or pick another. */
-@Composable
-private fun NotConnected(onConnect: () -> Unit) {
-    val settings by Prefs.settings.collectAsState()
-    val error by Director.error.collectAsState()
-    ScreenTitle("Not connected", sub = "Connect this phone to the OBS PC to listen, watch and mark clips")
-    Section {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            LeadIcon(Icons.Outlined.Cast)
-            Column(Modifier.weight(1f)) {
-                val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-                Text(if (settings.lastIp.isNotBlank()) name else "No PC yet", style = Type.lead.copy(fontWeight = FontWeight.Medium),
-                    modifier = Modifier.semantics { heading() })
-                Text(if (settings.lastIp.isNotBlank()) "The last PC this phone used" else "Find the OBS PC on this Wi-Fi", style = Type.support)
-            }
-        }
-        if (settings.lastIp.isNotBlank()) {
-            val name = settings.lastPcName.ifBlank { "PC at ${settings.lastIp}" }
-            PrimaryButton("Connect again", Icons.Outlined.Power, Modifier.fillMaxWidth()) {
-                Director.connect(dev.sharptalons.obsdirector.core.FoundPc(name, settings.lastIp, settings.lastPort, lastSeen = 0))
-            }
-            OutlineButton("Choose another PC", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
-        } else {
-            PrimaryButton("Find PCs", Icons.Outlined.Cast, Modifier.fillMaxWidth()) { onConnect() }
-        }
-        error?.let { Text(it, style = Type.small.copy(color = T.negative)) }
-    }
-    GroupLabel("How it works", Modifier.padding(top = 4.dp))
-    Section {
-        HowStep("1", "Open OBS on the PC", "The OBS Director plugin has to be installed there.")
-        HowStep("2", "Use the same Wi-Fi", "This phone and the PC need to be on the same network.")
-        HowStep("3", "Allow this phone", "The first time, OBS asks whether to let this phone in. Click Allow on the PC.")
-        HowStep("4", "Listen and mark clips", "Turn on Listen to hear the mix. Tap Clip at a good moment, and End when it's over.")
-    }
 }
 
 @Composable

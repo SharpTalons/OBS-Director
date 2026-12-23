@@ -1,50 +1,41 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
-import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.FileUpload
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.FolderOff
-import androidx.compose.material.icons.outlined.BatteryAlert
-import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Vibration
-import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.outlined.Bookmark
-import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.FastForward
-import androidx.compose.material.icons.outlined.FastRewind
+import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.IosShare
-import androidx.compose.material.icons.outlined.SaveAlt
-import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PhoneAndroid
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.PowerSettingsNew
-import androidx.compose.material.icons.outlined.Schedule
-import androidx.compose.material.icons.outlined.ShowChart
-import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.outlined.Timer
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Replay
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,88 +44,111 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.material.icons.outlined.Wifi
-import androidx.compose.material.icons.outlined.WifiOff
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
-import androidx.compose.material3.Icon
-import androidx.compose.ui.semantics.paneTitle
-import androidx.compose.ui.semantics.semantics
-import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.material.icons.outlined.Groups
-import androidx.compose.material.icons.outlined.Movie
 import dev.sharptalons.obsdirector.core.Director
-import kotlinx.coroutines.launch
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
-import dev.sharptalons.obsdirector.core.Settings
+import dev.sharptalons.obsdirector.core.SettingWords
+import dev.sharptalons.obsdirector.core.searchSettings
+import dev.sharptalons.obsdirector.update.UpdateController
 import dev.sharptalons.obsdirector.update.Updates
+import kotlinx.coroutines.launch
+import androidx.core.net.toUri
 
-/** One row in a group: a switch, a choice that opens a sheet, an action, or a plain value. */
-private sealed class Row(val icon: ImageVector, val label: String) {
-    class Switch(icon: ImageVector, label: String, val on: Boolean, val set: (Settings, Boolean) -> Settings) : Row(icon, label)
-    class Choice(icon: ImageVector, label: String, val value: String, val options: List<String>, val pick: (Settings, String) -> Settings) : Row(icon, label)
-    class Action(icon: ImageVector, label: String, val value: String, val onClick: () -> Unit) : Row(icon, label)
-    class Info(icon: ImageVector, label: String, val value: String) : Row(icon, label)
+/** One setting, as its page and the search both show it. */
+private sealed class Item(val id: String, val label: String, val value: String, val words: String) {
+    /** a switch that flips in place */
+    class Toggle(id: String, label: String, val sub: String?, val on: Boolean, val set: (Boolean) -> Unit, words: String = "") : Item(id, label, sub ?: "", words)
+    /** 2 to 4 short options, chosen right there as a connected button group */
+    class Choice(id: String, label: String, val sub: String?, val options: List<String>, val current: String, val pick: (String) -> Unit, words: String = "") : Item(id, label, current, words)
+    /** a longer list: today's sheet */
+    class Sheet(id: String, label: String, value: String, val options: List<String>, val pick: (String) -> Unit, words: String = "") : Item(id, label, value, words)
+    /** opens something, or does it */
+    class Action(id: String, label: String, value: String, val red: Boolean = false, val chevron: Boolean = true, val run: () -> Unit, words: String = "") : Item(id, label, value, words)
+    class Info(id: String, label: String, value: String, words: String = "") : Item(id, label, value, words)
+    /** a piece of its own (the update row, a warning with its fix) */
+    class Custom(id: String, label: String, words: String = "", val draw: @Composable () -> Unit) : Item(id, label, "", words)
 }
 
-private class Group(val title: String, val rows: List<Row>)
+private class Page(val id: String, val title: String, val icon: ImageVector, val summary: String, val warn: Boolean, val items: List<Item>)
 
 private val formatLabels = mapOf("Resolve EDL" to "DaVinci Resolve", "CSV" to "Spreadsheet", "Text" to "Plain list")
 
-private fun secs(v: String) = v.removeSuffix(" s").toFloat()
+/** The page each page's Back goes to ("" is the first page). */
+private fun parentOf(page: String) = if (page == "storage") "files" else ""
 
 /**
- * Settings: one list in coloured groups. Switches flip in place; a choice opens a short sheet
- * from the bottom. Everything is saved on this phone as soon as it changes.
+ * Settings: the PC, the browser link, search, then eight rows that each open their own page (back, title, its settings).
+ * A value stands under its name, never cut. Two to four short options are chosen right there as a connected button
+ * group; longer lists open today's sheet; switches flip in place. Search lists matching settings from every page and
+ * changes them there. Everything is saved on this phone as soon as it changes, under today's keys.
  */
 @Composable
-fun SettingsScreen(onConnect: () -> Unit) {
+fun SettingsScreen(modifier: Modifier, onConnect: () -> Unit, onGo: (String) -> Unit) {
+    var page by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    // each page keeps its own scroll place, so Back comes to the same spot
+    val firstScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+    val pageScroll = rememberSaveable(page, saver = ScrollState.Saver) { ScrollState(0) }
+    androidx.activity.compose.BackHandler(enabled = page.isNotEmpty()) { page = parentOf(page) }
+    val pages = settingsPages(onConnect) { page = it }
+    BoxWithConstraints(modifier) {
+        val wide = maxWidth >= 720.dp
+        if (wide) Row(Modifier.fillMaxSize()) {
+            // list left, the page right
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(firstScroll).padding(16.dp)) { FirstPage(pages, query, { query = it }, onConnect, chosen = page.ifEmpty { "listening" }) { page = it } }
+            Column(Modifier.weight(1.3f).fillMaxHeight().verticalScroll(pageScroll).padding(16.dp)) {
+                PageBody(pages, page.ifEmpty { "listening" }, onGo, back = if (page == "storage") ({ page = "files" }) else null)
+            }
+        } else if (page.isEmpty()) Column(Modifier.fillMaxSize().verticalScroll(firstScroll).padding(16.dp)) { FirstPage(pages, query, { query = it }, onConnect, null) { page = it } }
+        else Column(Modifier.fillMaxSize().verticalScroll(pageScroll).padding(16.dp)) { PageBody(pages, page, onGo, back = { page = parentOf(page) }) }
+    }
+}
+
+/** Every page and its settings, built from what is stored now. */
+@Composable
+private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<Page> {
     val s by Prefs.settings.collectAsState()
-    val link by Director.link.collectAsState()
     val canSendClipList by Director.canSendClipList.collectAsState()
     val videoApproval by dev.sharptalons.obsdirector.core.Booth.approval.collectAsState()
-    val pc by Director.pc.collectAsState()
     val output by Director.router.outputName.collectAsState()
-    var sheet by rememberSaveable { mutableStateOf<String?>(null) }
-    var renaming by rememberSaveable { mutableStateOf(false) }
-    var choosingOutput by rememberSaveable { mutableStateOf(false) }
-    var confirmClear by rememberSaveable { mutableStateOf(false) }
-    var showFiles by rememberSaveable { mutableStateOf(false) }
     val outputs by Director.router.available.collectAsState()
     val recordings by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
+    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    var help by rememberSaveable { mutableStateOf(false) }
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
     val playThrough = when {
         s.outputPref == "auto" -> "Automatic · $output"
         chosen != null -> chosen.label
         else -> "Not connected · $output for now"
     }
-    var help by rememberSaveable { mutableStateOf(false) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
     // one file with every clip, its note and its sound, to keep somewhere safe or move to another phone
-    // Files: the folder the person picks once; saved videos, clips and lists go in OBS Director there
-    val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) { dev.sharptalons.obsdirector.core.SavedFiles.choose(context, uri); dev.sharptalons.obsdirector.core.Director.toast("Saved files now go to " + dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context)) }
-    }
     val backupTo = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
             val n = dev.sharptalons.obsdirector.core.Backup.write(context, uri)
@@ -147,7 +161,7 @@ fun SettingsScreen(onConnect: () -> Unit) {
             Director.toast(when { n < 0 -> "That file couldn't be restored."; n == 0 -> "Nothing new: this phone has those clips already."; n == 1 -> "Restored 1 clip."; else -> "Restored $n clips." })
         }
     }
-    // checked again each time Settings comes back to the front, after the person visits Android's page
+    // checked again each time Settings comes back to the front, after the person visits Android's page, so the row says the new state
     var canBubble by remember { mutableStateOf(dev.sharptalons.obsdirector.service.BubbleService.canShow(context)) }
     var batteryOk by remember { mutableStateOf(dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
@@ -155,215 +169,155 @@ fun SettingsScreen(onConnect: () -> Unit) {
         batteryOk = dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)
         onPauseOrDispose { }
     }
+    fun set(change: (dev.sharptalons.obsdirector.core.Settings) -> dev.sharptalons.obsdirector.core.Settings) = Prefs.update(change)
+    fun openBattery() = dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    fun openOverlay() = dev.sharptalons.obsdirector.MainIntents.openElsewhere(context,
+        android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:" + context.packageName).toUri()))
+    val folder = dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context).let { if (it.endsWith("OBS Director")) it else "$it › OBS Director" }
+    val plugin = Director.pluginVersion
+    val app = Updates.CURRENT_VERSION.substringBefore('-')
+    val update = UpdateController.update
+    val clipThat = if (s.clipLastSec >= 60) "1 min" else "${s.clipLastSec} s"
+    val vibration = listOf("Off", "Light", "Medium", "Strong")
 
-    // In the order you meet them: connect and listen, make clips, the booth and the PC, run the show,
-    // be told, keep files, the phone itself, then help when something goes wrong.
-    val groups = listOf(
-        // the OBS PC itself is the card at the top
-        Group("Connection", listOf(
-            Row.Action(Icons.Outlined.PhoneAndroid, "This phone in OBS", s.deviceName) { renaming = true },
+    val pages = listOf(
+        Page("listening", "Listening", Icons.Outlined.Headphones, if (s.autoListen) playThrough else "$playThrough · starts when you switch it on", false, listOf(
+            Item.Sheet("output", "Play through", playThrough, listOf("Automatic (what the phone uses)") + outputs.map { it.label }, { v ->
+                set { it.copy(outputPref = outputs.firstOrNull { o -> o.label == v }?.key ?: "auto") }
+            }, words = "output speaker headphones bluetooth sound"),
+            Item.Toggle("autoListen", "Start listening when connected", null, s.autoListen, { v -> set { it.copy(autoListen = v) } }, "sound mix"),
+            Item.Action("test", "Play a test sound", "Play", run = { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) }, words = "sound speaker"),
+            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it; three clear steps
+            Item.Choice("duck", "When you play a clip, lower the mix", null, listOf("By 80%", "By 90%", "All the way"), duckLabel(s.duckPct), { v ->
+                set { it.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 }) }
+            }, "sound duck volume"),
         )),
-        Group("Listening", listOf(
-            Row.Action(Icons.Outlined.Headphones, "Play through", playThrough) { choosingOutput = true },
-            Row.Switch(Icons.Outlined.PlayArrow, "Start listening when connected", s.autoListen) { x, v -> x.copy(autoListen = v) },
-            Row.Action(Icons.AutoMirrored.Outlined.VolumeUp, "Play a test sound", "Play") { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) },
-            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
-            // three clear steps, not a slider whose 80% looks empty
-            Row.Choice(Icons.Outlined.VolumeDown, "When you play a clip, lower the mix", duckLabel(s.duckPct), listOf("By 80%", "By 90%", "All the way")) { x, v ->
-                x.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 })
-            },
-        )),
-        Group("Clips", listOf(
-            // "Clip that": how far back the one-tap clip reaches
-            Row.Choice(Icons.Outlined.Replay, "Clip that saves the last", if (s.clipLastSec >= 60) "1 min" else "${s.clipLastSec} s", listOf("15 s", "30 s", "1 min")) { x, v ->
-                x.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 })
-            },
+        Page("clips", "Clips", Icons.Outlined.ContentCut, "Clip that saves $clipThat · " + (if (s.remindMin == 0) "never asks" else "asks after ${s.remindMin} min"), false, listOf(
+            Item.Choice("clipLast", "Clip that saves the last", "One tap, for a moment already gone by", listOf("15 s", "30 s", "1 min"), clipThat, { v ->
+                set { it.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 }) }
+            }, "clip that last seconds"),
             // a clip left running by mistake asks after this long, and again each time after
-            Row.Choice(Icons.Outlined.Timer, "Ask \"Still clipping?\" after", if (s.remindMin == 0) "Never" else "${s.remindMin} min", listOf("Never", "5 min", "10 min", "20 min")) { x, v ->
-                x.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt())
-            },
+            Item.Choice("remind", "Ask \"Still clipping?\" after", null, listOf("Never", "5 min", "10 min", "20 min"), if (s.remindMin == 0) "Never" else "${s.remindMin} min", { v ->
+                set { it.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt()) }
+            }, "reminder running"),
+            Item.Choice("export", "Export as", "The clip list's file, for your editor", formatLabels.values.toList(), formatLabels[s.exportFormat] ?: s.exportFormat, { v ->
+                set { it.copy(exportFormat = formatLabels.entries.first { e -> e.value == v }.key) }
+            }, "edl csv text resolve spreadsheet"),
             // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
-            Row.Switch(Icons.Outlined.Bookmark, "Chapter markers in the OBS recording", s.chapters) { x, v -> x.copy(chapters = v) },
-            Row.Choice(Icons.Outlined.IosShare, "Export as", formatLabels[s.exportFormat] ?: s.exportFormat, formatLabels.values.toList()) { x, v ->
-                x.copy(exportFormat = formatLabels.entries.first { it.value == v }.key)
-            },
+            Item.Toggle("chapters", "Chapter markers in the OBS recording", "A chapter where each clip starts and ends, in MP4 recordings", s.chapters, { v -> set { it.copy(chapters = v) } }, "marker"),
         )),
-        Group("Booth and PC", listOf(
+        Page("booth", "Booth and PC", Icons.Outlined.DesktopWindows,
+            if (canSendClipList) (if (s.sidecar) "Clip list sent automatically" else "Clip list only when you send it") else (if (s.suggestAuto) "Clips suggested to the booth automatically" else "Clips suggested when you tap"), false, listOfNotNull(
             // the .edl and .csv beside the recording on the PC: only the controller's list is saved there
-            if (canSendClipList) Row.Choice(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", if (s.sidecar) "Automatically" else "Only when I send it",
-                listOf("Automatically", "Only when I send it")) { x, v -> x.copy(sidecar = v == "Automatically") }
-            else Row.Info(Icons.AutoMirrored.Outlined.List, "Clip list on the PC", "Controller only"),
-            // the booth list on the PC (0.18 on): others suggest, the controller decides
-            if (canSendClipList) Row.Info(Icons.Outlined.Groups, "Booth list", "Your clips go straight on it")
-            else Row.Choice(Icons.Outlined.Groups, "Suggest my clips to the booth", if (s.suggestAuto) "Automatically" else "Only when I tap",
-                listOf("Only when I tap", "Automatically")) { x, v -> x.copy(suggestAuto = v == "Automatically") },
+            if (canSendClipList) Item.Choice("sidecar", "Clip list on the PC", null, listOf("Automatically", "Only when I send it"), if (s.sidecar) "Automatically" else "Only when I send it", { v ->
+                set { it.copy(sidecar = v == "Automatically") }
+            }, "edl csv") else Item.Info("sidecar", "Clip list on the PC", "Controller only"),
+            // the booth list on the PC: others suggest, the controller decides
+            if (canSendClipList) Item.Info("boothList", "Booth list", "Your clips go straight on it")
+            else Item.Choice("suggest", "Suggest my clips to the booth", null, listOf("Only when I tap", "Automatically"), if (s.suggestAuto) "Automatically" else "Only when I tap", { v ->
+                set { it.copy(suggestAuto = v == "Automatically") }
+            }),
             // the real videos Clip Cutter makes on the PC
-            if (canSendClipList) Row.Action(Icons.Outlined.Movie, "Videos others ask for", if (videoApproval) "Wait for my approval" else "Made straight away") {
-                dev.sharptalons.obsdirector.core.Booth.setApproval(!videoApproval)
-            } else Row.Info(Icons.Outlined.Movie, "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away"),
-            // once a recording is synced, which clips take its clean sound (D3)
-            Row.Choice(Icons.Outlined.Sync, "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
-                listOf("Only choppy clips", "Every clip in a synced recording")) { x, v -> x.copy(repairEveryClip = v.startsWith("Every")) },
+            if (canSendClipList) Item.Choice("approval", "Videos others ask for", null, listOf("Wait for my approval", "Made straight away"),
+                if (videoApproval) "Wait for my approval" else "Made straight away", { v -> dev.sharptalons.obsdirector.core.Booth.setApproval(v.startsWith("Wait")) }, "video extract")
+            else Item.Info("approval", "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away", "video extract"),
+            // once a recording is synced, which clips take its clean sound
+            Item.Sheet("repair", "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
+                listOf("Only choppy clips", "Every clip in a synced recording"), { v -> set { it.copy(repairEveryClip = v.startsWith("Every")) } }, "sound repair sync aac"),
         )),
-        Group("Recording and stream", listOf(
+        Page("rec", "Recording and stream", Icons.Outlined.FiberManualRecord, "Hold Stop for ${holdWords(s.holdMs.coerceAtLeast(1000))}" + if (s.syncDefault) " · sound saved to this phone" else "", false, listOf(
             // stopping the service recording can't be undone: never shorter than a second
-            Row.Choice(Icons.Outlined.Timer, "Hold to stop recording", "${s.holdMs.coerceAtLeast(1000) / 1000} s", listOf("1 s", "2 s")) { x, v ->
-                x.copy(holdMs = (secs(v) * 1000).toInt())
-            },
+            Item.Choice("hold", "Hold to stop recording", null, listOf("1 s", "2 s"), "${s.holdMs.coerceAtLeast(1000) / 1000} s", { v ->
+                set { it.copy(holdMs = v.removeSuffix(" s").toInt() * 1000) }
+            }, "stop"),
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
-            Row.Switch(Icons.Outlined.Sync, "Save sound to this phone", s.syncDefault) { x, v -> x.copy(syncDefault = v) },
+            Item.Toggle("syncDefault", "Save sound to this phone", "Every recording, as soon as OBS stops it", s.syncDefault, { v -> set { it.copy(syncDefault = v) } }, "aac sync"),
         )),
-        Group("Alerts", listOf(
-            Row.Choice(Icons.Outlined.VolumeOff, "Warn if the mix is silent for", if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", listOf("Off", "10 s", "20 s", "30 s")) { x, v ->
-                x.copy(silenceSeconds = if (v == "Off") 0 else secs(v).toInt())
-            },
-            Row.Switch(Icons.Outlined.Stop, "Warn if someone else stops the recording", s.alertRecStop) { x, v -> x.copy(alertRecStop = v) },
-            Row.Choice(Icons.Outlined.Storage, "Warn if disk space drops below", "${s.diskHours} h", listOf("1 h", "2 h", "4 h")) { x, v -> x.copy(diskHours = v.removeSuffix(" h").toInt()) },
-            Row.Choice(Icons.Outlined.ShowChart, "Warn if dropped frames pass", "${s.dropsPerMinute} a minute", listOf("50 a minute", "100 a minute", "500 a minute")) { x, v ->
-                x.copy(dropsPerMinute = v.substringBefore(' ').toInt())
-            },
-            Row.Choice(Icons.Outlined.BatteryAlert, "Warn if the battery drops below", if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", listOf("Off", "20%", "15%", "10%")) { x, v ->
-                x.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt())
-            },
+        Page("alerts", "Alerts", Icons.Outlined.NotificationsNone,
+            listOf(if (s.silenceSeconds == 0) "Silence off" else "Silence ${s.silenceSeconds} s", "disk ${s.diskHours} h", "${s.dropsPerMinute} frames a minute",
+                if (s.batteryWarn == 0) "battery off" else "battery ${s.batteryWarn}%").joinToString(" · "), false, listOf(
+            Item.Choice("silence", "Warn if the mix is silent for", null, listOf("Off", "10 s", "20 s", "30 s"), if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", { v ->
+                set { it.copy(silenceSeconds = if (v == "Off") 0 else v.removeSuffix(" s").toInt()) }
+            }, "sound quiet mic"),
+            Item.Toggle("recStop", "Warn if someone else stops the recording", null, s.alertRecStop, { v -> set { it.copy(alertRecStop = v) } }),
+            Item.Choice("disk", "Warn if disk space drops below", null, listOf("1 h", "2 h", "4 h"), "${s.diskHours} h", { v -> set { it.copy(diskHours = v.removeSuffix(" h").toInt()) } }, "pc"),
+            Item.Choice("drops", "Warn if dropped frames pass", null, listOf("50 a minute", "100 a minute", "500 a minute"), "${s.dropsPerMinute} a minute", { v ->
+                set { it.copy(dropsPerMinute = v.substringBefore(' ').toInt()) }
+            }, "stream"),
+            Item.Choice("battery", "Warn if the battery drops below", null, listOf("Off", "20%", "15%", "10%"), if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", { v ->
+                set { it.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt()) }
+            }, "phone"),
         )),
-        Group("Files and storage", listOf(
-            // everything saved goes in one OBS Director folder; its page (F1) says what's inside and lets you change it
-            Row.Action(Icons.Outlined.Folder, "Files", dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context) + " › OBS Director") { showFiles = true },
-            Row.Choice(Icons.Outlined.CalendarMonth, "Keep sessions without clips for", when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, listOf("7 days", "30 days", "Forever")) { x, v ->
-                x.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 })
-            },
-            Row.Action(Icons.Outlined.FileUpload, "Back up clips and notes", "Save a file") {
+        Page("files", "Files and storage", Icons.Outlined.Storage, folder, false, listOf(
+            // everything saved goes in one OBS Director folder; its page says what's inside and lets you change it
+            Item.Action("files", "Files", "$folder · what is kept and how much room it takes", run = { open("storage") }, words = "folder storage space gallery"),
+            Item.Choice("keepDays", "Keep sessions without clips for", null, listOf("7 days", "30 days", "Forever"), when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, { v ->
+                set { it.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 }) }
+            }, "delete sound"),
+            Item.Action("backup", "Back up clips and notes", "Save a file", run = {
                 backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
-            },
-            Row.Action(Icons.Outlined.FileDownload, "Restore from a backup", "Choose a file") { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) },
-            Row.Action(Icons.Outlined.DeleteSweep, "Delete all recordings and clips",
-                if (recordings.isEmpty()) "None stored" else "${recordings.size} stored") { if (recordings.isNotEmpty()) confirmClear = true },
+            }),
+            Item.Action("restore", "Restore from a backup", "Choose a file", run = { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) }),
+            Item.Action("clearAll", "Delete all recordings and clips", if (recordings.isEmpty()) "None stored" else "${recordings.size} stored", red = true, chevron = false,
+                run = { if (recordings.isNotEmpty()) confirmClear = true }),
         )),
-        Group("This phone", listOf(
-            Row.Switch(Icons.Outlined.LightMode, "Keep the screen on", s.keepScreenOn) { x, v -> x.copy(keepScreenOn = v) },
-            Row.Switch(Icons.Outlined.PictureInPictureAlt, "Floating bubble when you leave", s.bubble) { x, v -> x.copy(bubble = v) },
-        ) + (if (s.bubble && !canBubble) listOf(
-            Row.Action(Icons.Outlined.PictureInPictureAlt, "Allow the bubble over other apps", "Allow") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + context.packageName)))
-            },
-        ) else emptyList()) + listOf(
-            Row.Choice(Icons.Outlined.Vibration, "Vibration", listOf("Off", "Light", "Medium", "Strong")[s.haptics.coerceIn(0, 3)], listOf("Off", "Light", "Medium", "Strong")) { x, v ->
-                x.copy(haptics = listOf("Off", "Light", "Medium", "Strong").indexOf(v).coerceAtLeast(0))
-            },
-            Row.Choice(Icons.Outlined.TouchApp, "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%")) { x, v ->
-                x.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt())
-            },
+        Page("phone", "This phone", Icons.Outlined.PhoneAndroid,
+            when { !batteryOk -> "Android may close the app in the background"; s.bubble && !canBubble -> "The bubble isn't allowed over other apps"; else -> s.deviceName },
+            !batteryOk || (s.bubble && !canBubble), listOfNotNull(
             // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
-            Row.Action(Icons.Outlined.BatteryAlert, "Battery use in the background",
-                if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change") {
-                dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-            },
+            if (!batteryOk) Item.Custom("batteryWarn", "Android may close the app", "battery") {
+                FixCard("Android may close the app", "Battery use is optimised, so listening can stop while the screen is off.", "Let it run") { openBattery() }
+            } else null,
+            if (s.bubble && !canBubble) Item.Custom("bubbleWarn", "Allow the bubble over other apps", "bubble") {
+                FixCard("The bubble isn't allowed", "Android has to let OBS Director show over other apps.", "Allow") { openOverlay() }
+            } else null,
+            Item.Action("name", "This phone in OBS", s.deviceName, run = { renaming = true }, words = "name device"),
+            Item.Toggle("keepScreenOn", "Keep the screen on", null, s.keepScreenOn, { v -> set { it.copy(keepScreenOn = v) } }, "display"),
+            Item.Toggle("bubble", "Floating bubble when you leave", "Shows over other apps while you listen", s.bubble, { v -> set { it.copy(bubble = v) } }),
+            Item.Choice("haptics", "Vibration", null, vibration, vibration[s.haptics.coerceIn(0, 3)], { v ->
+                set { it.copy(haptics = vibration.indexOf(v).coerceAtLeast(0)) }
+                // feel the new strength straight away
+                Director.vibrate(FeedbackTokens.PREVIEW)
+            }, "haptic buzz"),
+            Item.Sheet("touchSound", "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%"), { v ->
+                set { it.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt()) }
+                dev.sharptalons.obsdirector.core.Feedback.playTap(Prefs.settings.value.touchSound)
+            }, "tap click"),
+            Item.Action("batteryUse", "Battery use in the background", if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change", run = { openBattery() }),
         )),
-        Group("Help and troubleshooting", listOf(
-            Row.Action(Icons.Outlined.Info, "The three steps: connect, listen, clip", "Show") { Prefs.update { it.copy(walkthroughSeen = false) } },
-            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            // saved straight to its own Logs folder, or sent with the share sheet; writing the file takes a moment
-            Row.Action(Icons.Outlined.SaveAlt, "Save the log",
-                if ("logsave" in busy) "Saving…" else "OBS Director › Logs") {
-                dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
-            },
-            Row.Action(Icons.Outlined.IosShare, "Share the log",
-                if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB") {
-                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
-            },
-            Row.Action(Icons.Outlined.DeleteSweep, "Clear the log", "Clear") {
-                dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.")
-            },
-        )),
-    )
-
-    var query by rememberSaveable { mutableStateOf("") }
-    var searchSays by remember { mutableStateOf("") }
-    val q = query.trim().lowercase()
-    // search: a setting shows if its name, its value or its group's name has what was typed
-    val shownGroups = if (q.isEmpty()) groups else groups.mapNotNull { g ->
-        val rows = if (g.title.lowercase().contains(q)) g.rows else g.rows.filter { r ->
-            r.label.lowercase().contains(q) || when (r) { is Row.Choice -> r.value.lowercase().contains(q); is Row.Action -> r.value.lowercase().contains(q); else -> false }
-        }
-        if (rows.isEmpty()) null else Group(g.title, rows)
-    }
-    val aboutMatches = q.isEmpty() || listOf("about", "version", "update", "help", "how", "back", "privacy", Updates.CURRENT_VERSION).any { it.contains(q) || q.contains(it) }
-
-    Column(Modifier.semantics { paneTitle = "Settings" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // the OBS PC: who this phone is connected to, and the plugin's version there
-        if (q.isEmpty()) ConnectionCard(link, pc, onConnect)
-        // the browser version's link on that PC, with its QR code, while connected
-        val webIp = pc?.ip
-        if (q.isEmpty() && link == LinkState.CONNECTED && !webIp.isNullOrBlank()) BrowserLinkCard(webIp)
-        SearchPill(query, { query = it.take(40) }, "Search settings", Modifier.padding(top = 4.dp), onStatus = { searchSays = it })
-        if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp))
-        if (shownGroups.isEmpty() && !aboutMatches) Text("No setting matches \"${query.trim()}\". Try another word, such as sound, clips or battery.",
-            style = Type.body.copy(color = T.text2), modifier = Modifier.padding(16.dp))
-        shownGroups.forEach { g ->
-            GroupLabel(g.title, Modifier.padding(top = 8.dp))
-            Section(padding = 0.dp, gap = 0.dp) {
-                g.rows.forEachIndexed { i, r ->
-                    val divider = i > 0
-                    when (r) {
-                        is Row.Switch -> SettingItem(r.icon, r.label, divider, checked = r.on, onClick = { Prefs.update { x -> r.set(x, !r.on) } })
-                        is Row.Choice -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = { sheet = r.label })
-                        is Row.Action -> SettingItem(r.icon, r.label, divider, value = r.value, onClick = r.onClick)
-                        is Row.Info -> SettingItem(r.icon, r.label, divider, value = r.value)
-                    }
-                }
-            }
-        }
-        if (aboutMatches) GroupLabel("About", Modifier.padding(top = 8.dp))
-        if (aboutMatches) Section {
-            Column {
-                Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                val plugin = Director.pluginVersion
-                val app = Updates.CURRENT_VERSION.substringBefore('-')
-                Text(
-                    when {
+        Page("help", "Help and about", Icons.AutoMirrored.Outlined.HelpOutline,
+            when {
+                update != null -> "Update to ${update.version} is ready"
+                plugin.isNotBlank() && plugin != app -> "The plugin on the PC is $plugin: versions differ"
+                else -> "Version ${Updates.CURRENT_VERSION}"
+            }, update != null || (plugin.isNotBlank() && plugin != app), listOf(
+            Item.Custom("version", "${Updates.NAME} ${Updates.CURRENT_VERSION}", "version plugin about") {
+                Column(Modifier.padding(vertical = 8.dp)) {
+                    Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                    Text(when {
                         plugin.isBlank() -> "Released together with the OBS plugin, same version number"
                         plugin == app -> "Same version as the plugin"
                         else -> "The plugin on the PC is $plugin. Install both from the same release so they match."
-                    },
-                    style = Type.support.copy(color = if (plugin.isNotBlank() && plugin != app) T.warning else T.muted),
-                )
-            }
-            UpdateRow()
-            Column {
-                Text("Back on Monitor", style = Type.body)
-                Text("While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left.",
-                    style = Type.support)
-            }
-            OutlineButton("How OBS Director works", Icons.AutoMirrored.Outlined.HelpOutline, Modifier.fillMaxWidth()) { help = true }
-            Text("Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates.", style = Type.small)
-        }
-    }
-
-    val open = groups.flatMap { it.rows }.filterIsInstance<Row.Choice>().firstOrNull { it.label == sheet }
-    if (open != null) {
-        ChoiceSheet(open.label, open.options, open.value, onPick = { v ->
-            Prefs.update { x -> open.pick(x, v) }
-            // feel the new strength straight away
-            if (open.label == "Vibration") Director.vibrate(FeedbackTokens.PREVIEW)
-            if (open.label == "Touch sound") dev.sharptalons.obsdirector.core.Feedback.playTap(Prefs.settings.value.touchSound)
-            sheet = null
-        }, onDismiss = { sheet = null })
-    }
+                    }, style = Type.support.copy(color = if (plugin.isNotBlank() && plugin != app) T.warning else T.text2))
+                }
+            },
+            Item.Custom("update", "Check for updates", "update release new version") { UpdateRow() },
+            Item.Action("walk", "The three steps: connect, listen, clip", "Show", run = { Prefs.update { it.copy(walkthroughSeen = false) } }, words = "guide help"),
+            Item.Action("how", "How OBS Director works", "Open", run = { help = true }, words = "help guide"),
+            Item.Info("back", "Back on Monitor", "While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left."),
+            Item.Info("privacy", "Privacy", "Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates."),
+            // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
+            Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else "OBS Director › Logs", run = {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
+            }, words = "troubleshooting"),
+            Item.Action("logShare", "Share the log", if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB", run = {
+                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
+            }, words = "troubleshooting"),
+            Item.Action("logClear", "Clear the log", "Clear", red = true, chevron = false, run = { dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.") }, words = "troubleshooting"),
+        )),
+    )
     if (renaming) RenameDialog(s.deviceName) { renaming = false }
-    if (choosingOutput) {
-        // "Automatic" first, then every output connected now, by name.
-        val labels = listOf("Automatic (what the phone uses)") + outputs.map { it.label }
-        val current = if (chosen == null) labels[0] else chosen.label
-        ChoiceSheet("Play through", labels, current, onPick = { v ->
-            val key = outputs.firstOrNull { it.label == v }?.key ?: "auto"
-            Prefs.update { it.copy(outputPref = key) }
-            choosingOutput = false
-        }, onDismiss = { choosingOutput = false })
-    }
     if (help) HelpDialog { help = false }
-    if (showFiles) FilesPage(onChange = { pickFolder.launch(null) },
-        onStandard = if (s.filesTree.isNotEmpty()) ({ dev.sharptalons.obsdirector.core.SavedFiles.forget() }) else null,
-        onClose = { showFiles = false })
     if (confirmClear) ConfirmDelete(
         title = "Delete all recordings and clips?",
         body = "Removes every recording, clip, note and saved audio from this phone. The recordings on the PC aren't touched. " +
@@ -371,6 +325,180 @@ fun SettingsScreen(onConnect: () -> Unit) {
         onConfirm = { val n = dev.sharptalons.obsdirector.core.ClipStore.clearAll(); Director.toast(if (n == 1) "1 recording deleted" else "$n recordings deleted") },
         onDone = { confirmClear = false },
     )
+    return pages
+}
+
+/** The first page: the PC, the browser link, search, and the eight rows (or, while searching, what was found). */
+@Composable
+private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Unit, onConnect: () -> Unit, chosen: String?, open: (String) -> Unit) {
+    val link by Director.link.collectAsState()
+    val pc by Director.pc.collectAsState()
+    var searchSays by remember { mutableStateOf("") }
+    Column(Modifier.semantics { paneTitle = "Settings" }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (query.isBlank()) {
+            ConnectionCard(link, pc, onConnect)
+            val ip = pc?.ip
+            if (link == LinkState.CONNECTED && !ip.isNullOrBlank()) BrowserLine(ip)
+        }
+        SearchPill(query, { onQuery(it.take(40)) }, "Search settings", onStatus = { searchSays = it })
+        if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp))
+        if (query.isNotBlank()) SearchResults(pages, query)
+        else Column {
+            pages.forEachIndexed { i, p ->
+                if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 56.dp).height(1.dp).background(T.rule))
+                Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(16.dp)).background(if (chosen == p.id) T.surface else Color.Transparent)
+                    .clickable(role = Role.Button) { open(p.id) }.semantics(mergeDescendants = true) { }.padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Icon(p.icon, null, tint = T.text2, modifier = Modifier.size(24.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(p.title, style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium))
+                        Text(p.summary, style = Type.support.copy(color = if (p.warn) T.warning else T.text2))
+                    }
+                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2)
+                }
+            }
+        }
+    }
+}
+
+/** What a search found, under each page's name, each changeable right there; the words found are lit. */
+@Composable
+private fun SearchResults(pages: List<Page>, query: String) {
+    val all = pages.flatMap { p -> p.items.map { SettingWords(p.id + "/" + it.id, p.title, it.label, it.value, it.words) } }
+    val hits = searchSettings(all, query)
+    if (hits.isEmpty()) {
+        Text("No setting matches \"${query.trim()}\". Try another word, such as sound, clips or battery.", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(16.dp))
+        return
+    }
+    hits.groupBy { it.s.page }.forEach { (title, found) ->
+        Text(title, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.padding(start = 4.dp, top = 12.dp).semantics { heading() })
+        found.forEach { h ->
+            val item = pages.first { it.title == title }.items.first { it.id == h.s.id.substringAfter('/') }
+            ItemView(item, lit = h.inLabel)
+        }
+    }
+    Text(if (hits.size == 1) "1 setting found" else "${hits.size} settings found", style = Type.body.copy(color = T.text2), textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 16.dp))
+}
+
+/** One page: back, title, its settings with hairlines. */
+@Composable
+private fun PageBody(pages: List<Page>, id: String, onGo: (String) -> Unit, back: (() -> Unit)?) {
+    if (id == "storage") { FilesPage(onBack = back ?: {}, onOpen = onGo); return }
+    val p = pages.firstOrNull { it.id == id } ?: return
+    Column(Modifier.semantics { paneTitle = p.title }) {
+        PageHead(p.title, back)
+        p.items.forEachIndexed { i, item ->
+            if (i > 0 && item !is Item.Custom && p.items[i - 1] !is Item.Custom) Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
+            ItemView(item, emptyList())
+        }
+    }
+}
+
+/** A page's head: back and the title. */
+@Composable
+internal fun PageHead(title: String, back: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (back != null) RoundIcon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", T.text, back)
+        Text(title, style = Type.title.copy(fontWeight = FontWeight.Normal), modifier = Modifier.padding(start = 4.dp).semantics { heading() })
+    }
+}
+
+private fun lit(text: String, ranges: List<IntRange>): AnnotatedString = buildAnnotatedString {
+    append(text)
+    ranges.forEach { r -> if (r.last < text.length) addStyle(SpanStyle(color = T.primary), r.first, r.last + 1) }
+}
+
+@Composable
+private fun ItemView(item: Item, lit: List<IntRange>) {
+    val name = lit(item.label, lit)
+    var sheet by remember { mutableStateOf(false) }
+    when (item) {
+        is Item.Toggle -> Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).toggleable(item.on, role = Role.Switch, onValueChange = item.set).padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                item.sub?.let { Text(it, style = Type.support.copy(color = T.text2)) }
+            }
+            androidx.compose.material3.Switch(item.on, null, colors = switchColors(), thumbContent = { SwitchCheck(item.on) })
+        }
+        is Item.Choice -> Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column {
+                Text(name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                item.sub?.let { Text(it, style = Type.support.copy(color = T.text2)) }
+            }
+            ButtonGroup(item.label, item.options, item.current, item.pick)
+        }
+        is Item.Sheet -> ValueRow(name, item.value, chevron = true, red = false) { sheet = true }
+        is Item.Action -> ValueRow(name, item.value, item.chevron, item.red, item.run)
+        is Item.Info -> ValueRow(name, item.value, chevron = false, red = false, null)
+        is Item.Custom -> item.draw()
+    }
+    if (sheet && item is Item.Sheet) ChoiceSheet(item.label, item.options, item.value.let { v -> item.options.firstOrNull { it == v } ?: if (item.id == "output" && v.startsWith("Automatic")) item.options[0] else v },
+        onPick = { item.pick(it); sheet = false }, onDismiss = { sheet = false })
+}
+
+@Composable
+private fun ValueRow(name: AnnotatedString, value: String, chevron: Boolean, red: Boolean, onClick: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .semantics(mergeDescendants = true) { }.padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = if (red) T.negative else T.text))
+            if (value.isNotBlank()) Text(value, style = Type.support.copy(color = T.text2))
+        }
+        if (chevron && onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2)
+    }
+}
+
+/** A connected button group: the options side by side, the chosen one filled; long words wrap rather than being cut. */
+@Composable
+private fun ButtonGroup(label: String, options: List<String>, current: String, onPick: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).selectableGroup().semantics { contentDescription = label },
+        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        options.forEachIndexed { i, o ->
+            val on = o == current
+            val shape = RoundedCornerShape(topStart = if (i == 0) 24.dp else 8.dp, bottomStart = if (i == 0) 24.dp else 8.dp,
+                topEnd = if (i == options.lastIndex) 24.dp else 8.dp, bottomEnd = if (i == options.lastIndex) 24.dp else 8.dp)
+            Text(o, style = Type.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2), textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(shape).background(if (on) T.secondaryContainer else T.surface2)
+                    .selectable(on, role = Role.RadioButton) { if (!on) onPick(o) }.semantics { selected = on }.padding(horizontal = 4.dp, vertical = 12.dp).wrapContentHeight())
+        }
+    }
+}
+
+/** Something to fix, in amber, with the one key that fixes it (an Android page; the row says the new state on return). */
+@Composable
+private fun FixCard(title: String, body: String, action: String, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(24.dp)).background(Tints.amber.bg).padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
+        Text(body, style = Type.body.copy(color = T.text))
+        Text(action, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onBadge),
+            modifier = Modifier.padding(top = 6.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.warning)
+                .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 22.dp).wrapContentHeight())
+    }
+}
+
+/** Under the PC: the browser link, with Copy and the QR code, while connected. */
+@Composable
+private fun BrowserLine(ip: String) {
+    val link = webLink(ip)
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(link) { mutableStateOf(false) }
+    var showQr by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "Also in a browser: $link" }) {
+            Text("Also in a browser", style = Type.body.copy(color = T.text2))
+            Text(link.removePrefix("http://"), style = Type.body.copy(fontWeight = FontWeight.SemiBold))
+        }
+        Text(if (copied) "Copied" else "Copy", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
+                .clickable(role = Role.Button, onClickLabel = "Copy the browser link") { clipboard.setText(AnnotatedString(link)); copied = true }.padding(horizontal = 16.dp).wrapContentHeight())
+        Text("QR code", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
+                .clickable(role = Role.Button) { showQr = true }.padding(horizontal = 16.dp).wrapContentHeight())
+    }
+    if (showQr) QrDialog(link) { showQr = false }
 }
 
 @Composable
@@ -405,7 +533,7 @@ fun ConfirmDelete(title: String, body: String, confirmLabel: String = "Delete", 
     )
 }
 
-/** A short guide to the whole app, from About in Settings. */
+/** A short guide to the whole app, from Help and about. */
 @Composable
 private fun HelpDialog(onDone: () -> Unit) {
     AlertDialog(
@@ -416,7 +544,7 @@ private fun HelpDialog(onDone: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 HowStep("1", "Connect", "Open OBS with the plugin on the PC, on the same Wi-Fi. Tap the connect icon at the top and choose the PC. The first time, click Allow on the PC.")
                 HowStep("2", "Listen", "Turn on Listen on Monitor to hear the OBS mix. Choose where it plays in Settings, under Listening.")
-                HowStep("3", "Mark clips", "Tap Clip when something good happens and End when it's over. The clip starts a little before your tap, so you won't miss the start.")
+                HowStep("3", "Mark clips", "Tap Start clip when something good happens and End when it's over. Clip that saves the moment just gone by.")
                 HowStep("4", "Use the clips", "Recordings lists each recording with its clips. Play, adjust, add a note, share, or export the list for your editor.")
                 HowStep("5", "Talk to the desk", "The Desk tab is a group chat with the OBS dock and other phones. Alerts, like a full disk, show up there too.")
                 HowStep("6", "Stage mode", "The masks icon at the top shows a big, dim timer and Clip button for use beside a stage.")
@@ -426,7 +554,6 @@ private fun HelpDialog(onDone: () -> Unit) {
     )
 }
 
-/** A setting with a 50–100% slider under its name: the value shows as you drag, and saves on release. */
 /** The dip while a clip plays, as Settings names it: 80%, 90% or silent (a value saved between them goes to the nearest). */
 private fun duckLabel(pct: Int): String = when {
     pct >= 95 -> "All the way"
@@ -435,8 +562,8 @@ private fun duckLabel(pct: Int): String = when {
 }
 
 /**
- * The OBS PC as a card at the top of Settings (Material You): a "cookie" badge, the PC's name, and
- * whether it's connected with the plugin's version there. Tap it to connect, change or disconnect.
+ * The OBS PC as a card at the top of Settings: a "cookie" badge, the PC's name, and whether it's connected with the
+ * plugin's version there. Tap it to connect, change or disconnect.
  */
 @Composable
 internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.core.FoundPc?, onConnect: () -> Unit) {
@@ -452,17 +579,17 @@ internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.cor
     }
     val bg = if (connected) T.primaryContainer else T.surface
     val ink = if (connected) T.onPrimaryContainer else T.text
-    androidx.compose.foundation.layout.Row(
+    Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(bg).clickable(role = Role.Button, onClickLabel = if (connected) "Change or disconnect" else "Connect", onClick = onConnect)
             .semantics(mergeDescendants = true) { contentDescription = "OBS PC: $name. $line" }.padding(16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Box(Modifier.size(56.dp).clip(CookieShape(8, 0.07f)).background(if (connected) T.primary else T.raised), contentAlignment = Alignment.Center) {
-            Icon(if (connected) Icons.Outlined.Wifi else Icons.Outlined.WifiOff, null, tint = if (connected) T.onPrimary else T.text2, modifier = Modifier.size(26.dp))
+            Icon(Icons.Outlined.DesktopWindows, null, tint = if (connected) T.onPrimary else T.text2, modifier = Modifier.size(26.dp))
         }
         Column(Modifier.weight(1f)) {
-            Text(name, style = Type.body.copy(fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = ink), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(line, style = Type.meta.copy(color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
+            Text(name, style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink))
+            Text(line, style = Type.body.copy(color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
         }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink)
     }

@@ -25,7 +25,8 @@ import kotlin.math.abs
  * Times are the project's: 0 is the start of the first part.
  *
  * Main thread only (as ExoPlayer is). [release] may be called any number of times. A part whose file is missing, or a player
- * error, does not crash: [ready] is false and play does nothing. The song's loudness and the clip's are [gains], read about 20 times
+ * error, does not crash: [ready] is false, and play then keeps the time by the clock ([silent]) so the pictures, the words and
+ * the song still play. The song's loudness and the clip's are [gains], read about 20 times
  * a second while it plays; a volume above 1 (the export allows 150%) plays at 1 in the preview.
  */
 class StudioPlayer(context: Context) {
@@ -42,6 +43,9 @@ class StudioPlayer(context: Context) {
         private set
     /** It played to the end of the last part; [play] then starts again from 0. */
     var ended: Boolean by mutableStateOf(false)
+        private set
+    /** Playing without the parts' sound (a file is missing or can't be read): the time comes from the clock. */
+    var silent: Boolean by mutableStateOf(false)
         private set
     /** The length of the parts together. */
     var lengthMs: Long by mutableLongStateOf(0L)
@@ -62,6 +66,9 @@ class StudioPlayer(context: Context) {
     private var songSeekedAt = 0L
     /** where the playhead is while nothing is loaded */
     private var resting = 0L
+    /** while [silent]: the clock's time when it started, and the playhead then */
+    private var clockAt = 0L
+    private var clockFrom = 0L
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
@@ -74,7 +81,9 @@ class StudioPlayer(context: Context) {
 
         override fun onPlayerError(error: PlaybackException) {
             AppLog.w("studio", "The Clip Studio preview can't play: ${error.errorCodeName}")
-            ready = false; playing = false
+            val at = position()
+            ready = false; playing = false; silent = false
+            resting = at
             handler.removeCallbacks(tick)
             main?.pause(); song?.pause()
         }
@@ -84,6 +93,12 @@ class StudioPlayer(context: Context) {
         override fun run() {
             if (released) return
             val at = position()
+            if (silent && at >= lengthMs) {
+                // the clock reached the end: as the player's own end
+                ended = true; playing = false; silent = false
+                song?.pause()
+                return
+            }
             applyGains(at)
             syncSong(at)
             handler.postDelayed(this, TICK_MS)
@@ -108,6 +123,8 @@ class StudioPlayer(context: Context) {
         mainThread()
         val p = main ?: return
         val keep = position()
+        val wasSilent = silent
+        silent = false
         pieces = list.filter { it.toMs > it.fromMs }
         starts = LongArray(pieces.size).also { var s = 0L; pieces.forEachIndexed { i, x -> it[i] = s; s += x.lengthMs } }
         lengthMs = pieces.sumOf { it.lengthMs }
@@ -115,8 +132,10 @@ class StudioPlayer(context: Context) {
         ended = false
         if (pieces.isEmpty() || pieces.any { !it.file.exists() }) {
             p.stop(); p.clearMediaItems()
+            val again = playing && wasSilent
             ready = false; playing = false
             handler.removeCallbacks(tick)
+            if (again) play()
             return
         }
         val wasPlaying = playing
@@ -154,11 +173,11 @@ class StudioPlayer(context: Context) {
     fun play() {
         mainThread()
         val p = main ?: return
-        if (!ready) return
+        if (!ready && lengthMs <= 0) return
         if (ended) seek(0)
         if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
         applyGains(position())
-        p.play()
+        if (ready) p.play() else { silent = true; clockFrom = resting; clockAt = android.os.SystemClock.elapsedRealtime() }
         song?.playWhenReady = true
         playing = true
         handler.removeCallbacks(tick)
@@ -168,6 +187,8 @@ class StudioPlayer(context: Context) {
     fun pause() {
         mainThread()
         if (released) return
+        if (silent) resting = position()
+        silent = false
         main?.pause(); song?.pause()
         playing = false
         handler.removeCallbacks(tick)
@@ -180,6 +201,7 @@ class StudioPlayer(context: Context) {
         val to = ms.coerceIn(0, lengthMs)
         resting = to
         ended = false
+        if (silent) { clockFrom = to; clockAt = android.os.SystemClock.elapsedRealtime() }
         if (ready && pieces.isNotEmpty()) {
             val i = (starts.indexOfLast { it <= to }).coerceAtLeast(0).coerceAtMost(pieces.lastIndex)
             p.seekTo(i, (to - starts[i]).coerceAtMost(pieces[i].lengthMs))
@@ -191,6 +213,7 @@ class StudioPlayer(context: Context) {
     /** The playhead, as a project time. */
     fun position(): Long {
         val p = main
+        if (silent) return (clockFrom + android.os.SystemClock.elapsedRealtime() - clockAt).coerceIn(0, lengthMs)
         if (released || p == null || !ready || pieces.isEmpty()) return resting
         if (ended) return lengthMs
         val i = p.currentMediaItemIndex.coerceIn(0, pieces.lastIndex)
@@ -201,6 +224,12 @@ class StudioPlayer(context: Context) {
     fun setSurface(surface: Surface?) {
         mainThread()
         main?.setVideoSurface(surface)
+    }
+
+    /** Lets go of [surface] if it is the one the picture goes to (a surface going away mustn't take a newer one with it). */
+    fun clearSurface(surface: Surface) {
+        mainThread()
+        main?.clearVideoSurface(surface)
     }
 
     /** Lets go of both players. Safe to call again. */
@@ -226,7 +255,7 @@ class StudioPlayer(context: Context) {
         val want = songStartMs + at
         val duration = s.duration
         if (duration != C.TIME_UNSET && want >= duration) { s.pause(); return }
-        val going = main?.isPlaying == true
+        val going = main?.isPlaying == true || silent
         if (s.playWhenReady != going) s.playWhenReady = going
         // not again straight after a seek that is still on its way
         if (going && abs(s.currentPosition - want) > MAX_DRIFT_MS && System.currentTimeMillis() - songSeekedAt > 300) {

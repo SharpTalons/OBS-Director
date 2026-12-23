@@ -1,0 +1,306 @@
+package dev.sharptalons.obsdirector.ui
+
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import dev.sharptalons.obsdirector.core.Cuts
+import dev.sharptalons.obsdirector.core.Feedback
+import dev.sharptalons.obsdirector.core.PhotoBlock
+import dev.sharptalons.obsdirector.core.StudioEditor
+import dev.sharptalons.obsdirector.core.StudioExport
+import dev.sharptalons.obsdirector.core.StudioProject
+import dev.sharptalons.obsdirector.core.VideoEdit
+import dev.sharptalons.obsdirector.core.WordBlock
+import kotlin.math.abs
+import kotlin.math.hypot
+
+/** The frame's width over height: the shape chosen, else the video's own (a sound project is tall). */
+internal fun frameRatio(p: StudioProject, videoAspect: Float?): Float =
+    p.shape?.ratio ?: if (p.kind == StudioProject.VIDEO) (videoAspect ?: (16f / 9f)) else StudioExport.Shape.TALL.ratio
+
+/**
+ * The picture at the playhead, as the finished video will be: the photos of a sound project (slow zoom, dissolves, the crop) or
+ * the video (photos over it), then the words, drawn by the same function as the export. Tap words or a photo over the video to
+ * choose it, anywhere else to play or pause. Chosen words: drag to place (they snap to the middle lines, a thin guide shows), pinch
+ * to size. A chosen corner photo: drag it to a corner, pinch for small, medium or large. A chosen photo of a sound project that
+ * fills the frame: drag to choose its crop. Every gesture is one undo step; the gesture handler is keyed once and reads what is
+ * chosen now, so the photo chosen last is the one that moves.
+ */
+@Composable
+internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, modifier: Modifier, full: Boolean = false) {
+    val p = ed.project
+    val video = p.kind == StudioProject.VIDEO
+    val t = ui.t
+    val total = Cuts.total(p.parts)
+    val ratio = frameRatio(p, side.videoAspect)
+    var guides by remember { mutableStateOf(false to false) }
+    BoxWithConstraints(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
+        val fw = minOf(maxWidth, maxHeight * ratio)
+        val fh = fw / ratio
+        val showing = p.words.filter { t >= it.fromMs && t < it.toMs && it.text.isNotBlank() }
+        val pNow by rememberUpdatedState(p)
+        val showingNow by rememberUpdatedState(showing)
+        val chosenNow by rememberUpdatedState(ui.chosen)
+        val tNow by rememberUpdatedState(t)
+        Box(Modifier.size(fw, fh).clipToBounds().background(Color.Black)
+            .semantics { contentDescription = "The picture at ${shortTime(t)}" }
+            .pointerInput(Unit) {
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val w = size.width; val h = size.height
+                    val q = pNow
+                    val chosen = chosenNow
+                    val hitWord = VideoEdit.wordRects(w, h, showingNow).lastOrNull { (_, r) ->
+                        val pad = 8.dp.toPx(); down.position.x in r.left - pad..r.right + pad && down.position.y in r.top - pad..r.bottom + pad
+                    }?.first
+                    val photo = if (q.kind == StudioProject.VIDEO) photoAt(q.photos, tNow, w, h, showingNow, down.position) else null
+                    val shot = (chosen as? Pick.Shot)?.index?.takeIf { q.fill && it in q.shots.indices && shotAt(q, tNow) == it }
+                    // 1: words, 2: a corner photo, 3: a photo's crop, 0: a tap
+                    val what = when {
+                        hitWord != null -> 1
+                        photo != null && chosen == Pick.Photo(photo.id) && photo.look == "corner" -> 2
+                        photo != null -> 0
+                        shot != null -> 3
+                        else -> 0
+                    }
+                    var moving = false
+                    var spread = 0f; var scale0 = 1f; var pinch = 1f
+                    var lastGuides = false to false
+                    // where the words were when the finger came down, as a share of the frame
+                    val rect0 = hitWord?.let { wb -> VideoEdit.wordRects(w, h, listOf(wb)).firstOrNull()?.second }
+                    var consumedByChild = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) { consumedByChild = event.changes.any { it.isConsumed } && !moving; break }
+                        val c = event.changes.firstOrNull { it.id == down.id } ?: pressed.first()
+                        val moved = c.position - down.position
+                        if (!moving && (moved.getDistance() > slop || pressed.size > 1) && what != 0) {
+                            moving = true; ui.pause(); ed.begin()
+                            if (hitWord != null) { ui.choose(Pick.Words(hitWord.id)); scale0 = hitWord.scale }
+                        }
+                        if (!moving) continue
+                        when (what) {
+                            1 -> {
+                                val wb = hitWord!!; val r = rect0 ?: break
+                                var scale = scale0
+                                if (pressed.size >= 2) {
+                                    val d = hypot(pressed[0].position.x - pressed[1].position.x, pressed[0].position.y - pressed[1].position.y)
+                                    if (spread <= 0f) { spread = d; scale0 = ed.project.words.firstOrNull { it.id == wb.id }?.scale ?: wb.scale }
+                                    else scale = (scale0 * d / spread).coerceIn(0.5f, 2f)
+                                }
+                                var cx = r.centerX() + moved.x; var cy = r.centerY() + moved.y
+                                // the middle lines pull it in, with a guide
+                                val near = 8.dp.toPx()
+                                val gx = abs(cx - w / 2f) <= near; val gy = abs(cy - h / 2f) <= near
+                                if (gx) cx = w / 2f
+                                if (gy) cy = h / 2f
+                                if ((gx || gy) && (gx to gy) != lastGuides) Feedback.mark()
+                                lastGuides = gx to gy; guides = lastGuides
+                                val x = (cx / w).coerceIn(0f, 1f); val y = (cy / h).coerceIn(0f, 1f)
+                                ed.drag { copy(words = words.map { if (it.id == wb.id) it.copy(x = x, y = y, scale = if (pressed.size >= 2) scale else it.scale) else it }) }
+                            }
+                            2 -> {
+                                val ph = photo!!
+                                val now = ed.project.photos.firstOrNull { it.id == ph.id } ?: break
+                                val sizes = listOf("s", "m", "l")
+                                var i = sizes.indexOf(now.size).coerceAtLeast(0)
+                                if (pressed.size >= 2) {
+                                    val d = hypot(pressed[0].position.x - pressed[1].position.x, pressed[0].position.y - pressed[1].position.y)
+                                    if (spread <= 0f) spread = d else { pinch = d / spread; if (pinch > 1.25f && i < 2) { i++; spread = d } else if (pinch < 0.8f && i > 0) { i--; spread = d } }
+                                }
+                                val at = if (pressed.size >= 2) Offset((pressed[0].position.x + pressed[1].position.x) / 2, (pressed[0].position.y + pressed[1].position.y) / 2) else c.position
+                                val corner = (if (at.y < h / 2f) "t" else "b") + (if (at.x < w / 2f) "l" else "r")
+                                if (corner != now.corner || sizes[i] != now.size) ed.drag { copy(photos = photos.map { if (it.id == ph.id) it.copy(corner = corner, size = sizes[i]) else it }) }
+                            }
+                            3 -> {
+                                val i = shot!!
+                                val dx = c.position.x - c.previousPosition.x; val dy = c.position.y - c.previousPosition.y
+                                ed.drag { copy(shots = shots.mapIndexed { k, s -> if (k == i) s.copy(fx = (s.fx - dx / w * 2f).coerceIn(-1f, 1f), fy = (s.fy - dy / h * 2f).coerceIn(-1f, 1f)) else s }) }
+                            }
+                        }
+                        event.changes.forEach { it.consume() }
+                    }
+                    guides = false to false
+                    if (moving) ed.commit()
+                    else if (!consumedByChild) when {
+                        hitWord != null -> ui.choose(Pick.Words(hitWord.id))
+                        photo != null -> ui.choose(Pick.Photo(photo.id))
+                        else -> if (ui.playing) ui.pause() else ui.player?.play()
+                    }
+                }
+            }) {
+            if (video) VideoLayer(ui, side, p, t, fw.value, fh.value, full)
+            else Shots(p, t, total, bitmaps)
+            // the words, as the finished video draws them
+            Canvas(Modifier.fillMaxSize()) {
+                drawIntoCanvas { cv ->
+                    if (video) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), p.photos.filter { t >= it.fromMs && t < it.toMs }, t,
+                        lowerShowing = showing.any { it.kind == "lower" })
+                    VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), showing)
+                }
+            }
+            if (!full) Marks(p, ui.chosen, showing, guides)
+            if (!video && p.shots.isEmpty() && p.words.isEmpty() && !full) Column(Modifier.align(Alignment.Center).padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.muted)
+                Text("Play the sound now, or add photos and words", style = Type.meta, textAlign = TextAlign.Center)
+                PrimaryButton("Add photos", Icons.Outlined.Add) { side.onAddPhotos() }
+            }
+        }
+    }
+}
+
+/** The shot of a sound project showing at [t]. */
+private fun shotAt(p: StudioProject, t: Long): Int {
+    val lengths = StudioExport.durations(Cuts.total(p.parts), p.shots.map { it.weight })
+    var at = 0L
+    for ((k, d) in lengths.withIndex()) { if (t < at + d) return k; at += d }
+    return p.shots.lastIndex
+}
+
+/** The photo over the video under [pos] at [t]: a corner or beside one, as drawn. */
+private fun photoAt(photos: List<PhotoBlock>, t: Long, w: Int, h: Int, words: List<WordBlock>, pos: Offset): PhotoBlock? =
+    photos.filter { t >= it.fromMs && t < it.toMs && it.look != "full" }.lastOrNull { ph ->
+        val r = if (ph.look == "beside") android.graphics.RectF(w * 0.52f, h * 0.08f, w * 0.96f, h * 0.92f)
+        else { val b = VideoEdit.photoBitmap(ph.path); VideoEdit.cornerRect(ph, w, h, b?.width ?: 4, b?.height ?: 3, words.any { it.kind == "lower" }) }
+        r.contains(pos.x, pos.y)
+    }
+
+/** The photos of a sound project at [t]: zooming slowly, the next dissolving in, fades at the ends, cropped where it was dragged. */
+@Composable
+private fun Shots(p: StudioProject, t: Long, total: Long, bitmaps: Map<String, ImageBitmap>) {
+    if (p.shots.isEmpty()) return
+    val lengths = StudioExport.durations(total, p.shots.map { it.weight })
+    val i = shotAt(p, t)
+    val acc = lengths.take(i).sum()
+    val len = lengths.getOrElse(i) { 1L }.coerceAtLeast(1)
+    val local = (t - acc).coerceIn(0, len)
+    val last = p.shots.lastIndex
+    val scale = if (p.zoom) 1f + 0.08f * local / len else 1f
+    val fit = if (p.fill) ContentScale.Crop else ContentScale.Fit
+    val s = p.shots[i]
+    bitmaps[s.path]?.let {
+        Image(it, null, contentScale = fit, alignment = BiasAlignment(s.fx, s.fy),
+            modifier = Modifier.fillMaxSize().then(if (scale != 1f) Modifier.graphicsLayer { scaleX = scale; scaleY = scale } else Modifier))
+    }
+    if (p.between == StudioExport.Between.DISSOLVE && i < last) {
+        val next = lengths.getOrElse(i + 1) { len }
+        val cross = minOf(700L, len / 3, next / 3).coerceAtLeast(1)
+        val a = ((local - (len - cross)).toFloat() / cross).coerceIn(0f, 1f)
+        val n = p.shots[i + 1]
+        if (a > 0f) bitmaps[n.path]?.let { Image(it, null, contentScale = fit, alpha = a, alignment = BiasAlignment(n.fx, n.fy), modifier = Modifier.fillMaxSize()) }
+    }
+    val edge = minOf(400L, len / 4).coerceAtLeast(1)
+    var k = 1f
+    if (p.between == StudioExport.Between.FADE || i == 0) k = minOf(k, local.toFloat() / edge)
+    if (p.between == StudioExport.Between.FADE || i == last) k = minOf(k, (len - local).toFloat() / edge)
+    k = k.coerceIn(0f, 1f)
+    if (k < 1f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 1f - k)))
+}
+
+/** The video itself, played by the studio's player onto a surface; fitted or cropped to the frame, moved aside for a photo beside the speaker. */
+@Composable
+private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long, fw: Float, fh: Float, full: Boolean) {
+    // the full screen has its own surface; the one under it lets go meanwhile
+    if (ui.fullScreen && !full) return
+    val va = side.videoAspect ?: (16f / 9f)
+    val (vw, vh) = when {
+        p.shape == null -> fw to fh
+        p.fill -> maxOf(fw, fh * va).let { it to it / va }
+        else -> minOf(fw, fh * va).let { it to it / va }
+    }
+    val shift = fw * 0.25f * VideoEdit.besideAmount(p.photos, t)
+    val player = ui.player
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AndroidView(factory = { ctx ->
+            SurfaceView(ctx).apply {
+                holder.addCallback(object : SurfaceHolder.Callback {
+                    override fun surfaceCreated(h: SurfaceHolder) { player?.setSurface(h.surface) }
+                    override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
+                    override fun surfaceDestroyed(h: SurfaceHolder) { player?.clearSurface(h.surface) }
+                })
+            }
+        }, modifier = Modifier.requiredSize(vw.dp, vh.dp).offset(x = (-shift).dp))
+    }
+}
+
+/** What is chosen, marked on the picture: a white outline round chosen words, the middle lines while they snap, the corners a chosen photo can go to. */
+@Composable
+private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, guides: Pair<Boolean, Boolean>) {
+    val line = T.primary
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width; val h = size.height
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))
+        if (guides.first) drawLine(Color.White.copy(alpha = 0.8f), Offset(w / 2, 0f), Offset(w / 2, h), 1.dp.toPx(), pathEffect = dash)
+        if (guides.second) drawLine(Color.White.copy(alpha = 0.8f), Offset(0f, h / 2), Offset(w, h / 2), 1.dp.toPx(), pathEffect = dash)
+        when (chosen) {
+            is Pick.Words -> {
+                val wb = showing.firstOrNull { it.id == chosen.id } ?: return@Canvas
+                val r = VideoEdit.wordRects(w.toInt(), h.toInt(), listOf(wb)).firstOrNull()?.second ?: return@Canvas
+                val o = 5.dp.toPx()
+                drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(10.dp.toPx()), style = Stroke(2.5.dp.toPx()))
+            }
+            is Pick.Photo -> {
+                val ph = p.photos.firstOrNull { it.id == chosen.id && it.look == "corner" } ?: return@Canvas
+                val bw = 26.dp.toPx(); val bh = 20.dp.toPx()
+                listOf("tl", "tr", "bl", "br").filter { it != ph.corner }.forEach { k ->
+                    val x = if (k[1] == 'l') w * 0.05f else w * 0.95f - bw
+                    val y = if (k[0] == 't') h * 0.07f else h * 0.70f - bh
+                    drawRoundRect(line.copy(alpha = 0.7f), Offset(x, y), Size(bw, bh), CornerRadius(5.dp.toPx()), style = Stroke(2.dp.toPx(), pathEffect = dash))
+                }
+                val bmp = VideoEdit.photoBitmap(ph.path)
+                val r = VideoEdit.cornerRect(ph, w.toInt(), h.toInt(), bmp?.width ?: 4, bmp?.height ?: 3, showing.any { it.kind == "lower" })
+                val o = 4.dp.toPx()
+                drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(8.dp.toPx()), style = Stroke(2.5.dp.toPx()))
+            }
+            else -> {}
+        }
+    }
+}

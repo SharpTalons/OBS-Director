@@ -90,7 +90,7 @@ fun EditorIconButton(icon: ImageVector, name: String, enabled: Boolean = true, o
 }
 
 /**
- * The top bar: Close, [title] (one line) over [small] (one line), the ⋮ menu if [menu] is given (its items are
+ * The top bar: Close, [small] (one line) over [title] (one line), the ⋮ menu if [menu] is given (its items are
  * [EditorMenuItem]s), and one filled button [action] (Export, Save). At least 56 dp tall.
  */
 @Composable
@@ -101,8 +101,9 @@ fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String,
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = "Close" },
             contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Close, null, tint = T.text) }
         Column(Modifier.weight(1f).padding(horizontal = 4.dp).semantics(mergeDescendants = true) { heading() }) {
-            Text(title, style = Type.body.copy(fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // as both designs have it: the small line over the title
             if (small.isNotBlank()) Text(small, style = Type.small.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = Type.body.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (menu != null) {
             var open by remember { mutableStateOf(false) }
@@ -209,17 +210,18 @@ private fun KeyBody(label: String, icon: ImageVector, main: Boolean, on: Boolean
         !enabled -> T.muted.copy(alpha = 0.45f)
         negative -> T.negative
         on -> T.onSecondaryContainer
-        main -> T.onPrimaryContainer
+        main -> T.onPrimary
         else -> T.text
     }
-    val fill = when { on -> T.secondaryContainer; main -> T.primaryContainer; else -> Color.Transparent }
+    // the main key is filled like the top bar's button, as the designs have it
+    val fill = when { on -> T.secondaryContainer; main && enabled -> T.primary; main -> T.raised; else -> Color.Transparent }
     Column(modifier.height(56.dp).clip(RoundedCornerShape(16.dp)).background(fill)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) { if (on) selected = true }.padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
-        Text(label, style = Type.tiny.copy(color = ink, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth())
+        // as wide as the label needs (up to the key's own limit), so a row shows as many keys as fit
+        Text(label, style = Type.tiny.copy(color = ink, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
     }
 }
 

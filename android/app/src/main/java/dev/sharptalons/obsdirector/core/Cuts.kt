@@ -99,11 +99,12 @@ object Cuts {
      * Moves the start of part [i] to [toFileMs] of its file (earlier brings back what was cut, later cuts
      * more). Held between the end of the part before it on the same file and 0.3 s short of its own end,
      * never before the recording's start, and never leaving the project under [MIN_TOTAL]. [fileLen]
-     * is how much the file has (0: not known).
+     * is how much the file has (0: not known); [fileStart] the first time it has (a clip's sound cut from
+     * the recording starts later than the recording does).
      */
-    fun trimStart(parts: List<VideoPart>, i: Int, toFileMs: Long, fileLen: Long): List<VideoPart> {
+    fun trimStart(parts: List<VideoPart>, i: Int, toFileMs: Long, fileLen: Long, fileStart: Long = 0): List<VideoPart> {
         val p = parts.getOrNull(i) ?: return parts
-        var lo = 0L
+        var lo = fileStart.coerceAtLeast(0)
         for ((j, q) in parts.withIndex()) if (j != i && q.path == p.path && q.toMs <= p.fromMs) lo = maxOf(lo, q.toMs)
         if (p.fileMs >= 0) lo = maxOf(lo, p.fromMs - p.fileMs)
         lo = minOf(lo, p.fromMs)

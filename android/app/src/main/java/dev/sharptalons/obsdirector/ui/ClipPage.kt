@@ -175,8 +175,11 @@ internal fun ClipSheetBody(r: Recording, c: Clip, playing: Boolean, onPlay: () -
             // the editor is a page of its own over this sheet; Save or Cancel there comes back here
             ActionRow("Edit audio", Icons.Outlined.ContentCut, sub = "Trim it, or cut a part out") { ClipEditing.open(r, c, back = true) }
             // the video and its sound when it has a video, else the sound
+            // a project with changes not yet saved or exported carries on where it was left
+            val unsaved by dev.sharptalons.obsdirector.core.StudioProjects.dirtyKeys.collectAsState()
+            val carryOn = (if (onPhone != null) onPhone.key else "${r.file}|${c.id}") in unsaved
             ActionRow("Clip to Clip Studio", Icons.Outlined.Movie,
-                sub = if (onPhone != null) "The video and its sound" else "The sound, to add pictures, words and music") { ClipStudioing.open(r, c) }
+                sub = if (carryOn) "Carry on where you left off" else if (onPhone != null) "The video and its sound" else "The sound, to add pictures, words and music") { ClipStudioing.open(r, c) }
         }
 
         RowGroup {

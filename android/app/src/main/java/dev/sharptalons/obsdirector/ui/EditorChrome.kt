@@ -199,12 +199,24 @@ fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on
         if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp))
 }
 
+/**
+ * A [ToolKey] with short text in place of the icon ([glyph]: "−1", "+0.1", a time) over its [label], for keys a number says
+ * better than a drawing (Edit audio's nudges). [name] is what TalkBack says instead of the two lines ("Move the start 1 second earlier").
+ */
+@Composable
+fun RowScope.ToolKey(label: String, glyph: String, name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+    val fit = LocalToolFit.current
+    KeyBody(label, null, main, on, false, enabled, onClick,
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).semantics { contentDescription = name }, glyph)
+}
+
 /** The key that lets go of what is chosen (a chevron down): the first key of the row while something is chosen. */
 @Composable
 fun RowScope.ToolDone(onClick: () -> Unit) = ToolKey("Done", Icons.Outlined.ExpandMore, onClick = onClick)
 
 @Composable
-private fun KeyBody(label: String, icon: ImageVector, main: Boolean, on: Boolean, negative: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun KeyBody(label: String, icon: ImageVector?, main: Boolean, on: Boolean, negative: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier,
+                    glyph: String = "") {
     val ink: Color = when {
         !enabled -> T.muted.copy(alpha = 0.45f)
         negative -> T.negative
@@ -217,7 +229,10 @@ private fun KeyBody(label: String, icon: ImageVector, main: Boolean, on: Boolean
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) { if (on) selected = true }.padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
+        if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
+        // a long glyph (a time with hours) a little smaller, so it fits the 60 dp of six keys at 360 dp
+        else Text(glyph, style = Type.body.copy(color = ink, fontSize = if (glyph.length > 5) 14.sp else 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
+            fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
         Text(label, style = Type.tiny.copy(color = ink, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth())
     }

@@ -1218,21 +1218,25 @@ const player = {
 	paused: false,
 	pausedAt: 0,
 	got: null,
-	/** [skips]: parts cut out of the middle, jumped over */
-	async play(key, file, fromMs, toMs, atMs = fromMs, skips = []) {
+	/** [skips]: parts cut out of the middle, jumped over; [startPaused]: ready at [atMs], not yet playing */
+	async play(key, file, fromMs, toMs, atMs = fromMs, skips = [], startPaused = false) {
 		this.stop();
 		audio.unlock();
 		const got = await savedAudio(file, fromMs, toMs);
 		if (!got) return toast('No audio saved in this browser for that part. Listen in this browser to keep it.');
+		/* one thing plays at a time: a video gives way */
+		if (watching) watching.leave(true);
 		this.got = got;
 		this.key = key;
 		this.fromMs = fromMs;
 		this.toMs = toMs;
 		this.parts = keptParts(fromMs, toMs, skips);
-		this.startAt(Math.max(fromMs, Math.min(toMs, atMs)));
-		audio.duck(true);
+		if (startPaused) { this.paused = true; this.pausedAt = Math.max(fromMs, Math.min(toMs, atMs)); } else {
+			this.startAt(Math.max(fromMs, Math.min(toMs, atMs)));
+			audio.duck(true);
+		}
 		/* the bars and times update in place (see tick); this only notices the end */
-		this.timer = setInterval(() => { if (!this.paused && (!audio.ctx || audio.ctx.currentTime >= this.endAt)) this.stop(); }, 250);
+		this.timer = setInterval(() => { if (!this.paused && (!audio.ctx || audio.ctx.currentTime >= this.endAt)) this.finish(); }, 250);
 		render();
 	},
 	/** Schedules the decoded pieces from [ms] on, each kept part straight after the one before. */
@@ -1272,13 +1276,14 @@ const player = {
 		audio.unlock();
 		const rec = await idb.aacGet(file);
 		if (!rec) return toast('That AAC file isn’t saved in this browser.');
+		if (watching) watching.leave(true);
 		const url = URL.createObjectURL(rec.blob);
 		const el = new Audio(url);
 		this.el = el; this.url = url;
 		this.key = 'aac:' + file;
 		this.fromMs = 0; this.toMs = 1;
 		el.addEventListener('loadedmetadata', () => { this.toMs = el.duration * 1000 || 1; render(); });
-		el.addEventListener('ended', () => this.stop());
+		el.addEventListener('ended', () => this.finish());
 		try { await el.play(); } catch { this.stop(); return toast('This browser couldn’t play the AAC file.'); }
 		audio.duck(true);
 		render();
@@ -1297,6 +1302,7 @@ const player = {
 	seek(ms) {
 		if (!this.key) return;
 		ms = Math.max(this.fromMs, Math.min(this.toMs, ms));
+		if (ms < this.toMs) this.ended = false;
 		if (this.paused) this.pausedAt = ms;
 		else if (this.el) this.el.currentTime = ms / 1000;
 		else if (this.got) this.startAt(ms);
@@ -1312,13 +1318,27 @@ const player = {
 	},
 	resume() {
 		if (!this.key || !this.paused) return;
+		/* Play again, from the start */
+		if (this.ended) { this.ended = false; this.pausedAt = this.fromMs; }
 		this.paused = false;
 		if (this.el) { this.el.currentTime = this.pausedAt / 1000; this.el.play().catch(() => {}); } else this.startAt(this.pausedAt);
 		audio.duck(true);
 		render();
 	},
 	toggle() { if (this.paused) this.resume(); else this.pause(); },
+	/**
+	 * The end. With the player's page open it stays there, paused (Play again, the next clip offered,
+	 * never started by itself); the mini player alone goes, as before. The mix is back at full level either way.
+	 */
+	finish() {
+		if (!view.fullPlayer) return this.stop();
+		this.ended = true;
+		this.pause();
+		this.pausedAt = this.toMs;
+		render();
+	},
 	stop() {
+		this.ended = false;
 		if (this.el) { try { this.el.pause(); } catch { /* fine */ } URL.revokeObjectURL(this.url); this.el = null; this.url = null; }
 		this.stopSources();
 		this.got = null;
@@ -2862,7 +2882,7 @@ function appView() {
 }
 
 /** What is playing now (a clip or an AAC file), if anything: the player shows on every page while it does. */
-const nowPlaying = () => (player.key && player.key.includes(':') ? player.key : null);
+const nowPlaying = () => (watching ? watching.key : player.key && player.key.includes(':') ? player.key : null);
 
 /** Undo (on Recordings) and the player, floating at the bottom of every page but Desk. */
 function bottomDock() {
@@ -4072,34 +4092,6 @@ function whileShown(el, step) {
 	requestAnimationFrame(loop);
 }
 
-/**
- * The bar above the tabs while a clip or an AAC file plays: a thin progress line along its top,
- * what's playing, "Live mix lowered 80% · 0:12 / 0:45", Play/Pause and ×. Clicking the bar opens
- * the full player. The same as the app's.
- */
-function miniPlayer(key) {
-	const what = playingNow(key);
-	const span = () => Math.max(1, player.toMs - player.fromMs);
-	const done = () => Math.min(span(), Math.max(0, player.posMs() - player.fromMs));
-	const fill = h('div.mini-fill');
-	const line = h('div.mini-sub');
-	const paint = () => {
-		fill.style.transform = 'scaleX(' + done() / span() + ')';
-		const t = (player.paused ? 'Paused' : 'Live mix lowered ' + settings.duckPct + '%') + ' · ' + playTime(done()) + ' / ' + playTime(span());
-		if (line.textContent !== t) line.textContent = t;
-	};
-	paint();
-	const bar = h('div.mini-player',
-		h('div.mini-progress', { 'aria-hidden': 'true' }, fill),
-		h('div.mini-row',
-			h('button.mini-open', { type: 'button', 'aria-label': 'Open the player: ' + what.title, onclick: () => { view.fullPlayer = true; render(); } },
-				h('span.mini-title', what.title), line),
-			h('button.mini-play', { type: 'button', 'data-key': 'mini-play', 'aria-label': player.paused ? 'Play' : 'Pause', onclick: () => player.toggle() }, icon(player.paused ? 'play' : 'pause', 20)),
-			h('button.mini-stop', { type: 'button', 'aria-label': 'Stop playing', onclick: () => player.stop() }, icon('close', 20))));
-	whileShown(bar, paint);
-	return bar;
-}
-
 /* ---------- the sound's picture ----------
  * Loudness per 100 ms of the saved audio between two times, for the player's and the editor's
  * pictures and the editor's pauses. Decoded once per stretch and kept for a few. */
@@ -4279,26 +4271,451 @@ async function shareAacFile(file) {
 	toast('Sharing isn’t available here, so the file was downloaded.');
 }
 
+/* ---------- the players ----------
+ * One player, two pictures, the same as the app's: a clip's sound (through `player`) and its video
+ * from the PC (one <video>, kept through every rebuild) share one page and one mini player, and
+ * only the picture changes when you switch. Every time on them is counted along what the clip
+ * keeps, its cut-outs left out, so the two meet at the same moment. */
+
+/** The video playing now, full or small: {r, c, j, file, key, v, leave}. */
+let watching = null;
 /**
- * The top of both players: Mini player on the left (the sheet goes and it plays on small, as a
- * swipe down does), what's playing in the middle, Stop playing on the right.
+ * The page while it's open ([dlg], the [sig] it was built for, [paint] each frame), [hold] while the
+ * next thing is on its way (so the page doesn't close in between), [note] the note sheet opened
+ * over it, [back] the moment to come back to after Edit audio or Clip Studio.
  */
-function playerTop(what, onMini, onStop) {
-	return h('div.player-top',
-		h('button.player-top-btn', { type: 'button', 'data-key': 'player-mini', 'aria-label': 'Mini player', title: 'Mini player', onclick: onMini }, icon('chevDown', 24)),
-		h('span.player-top-what', what),
-		h('button.player-top-btn', { type: 'button', 'aria-label': 'Stop playing', title: 'Stop playing', onclick: onStop }, icon('close', 22)));
+const pl = { dlg: null, sig: '', paint: null, hold: 0, note: null, back: null, backTimer: 0, park: null, fsLeftAt: 0, asked: false };
+
+const PL_ICONS = {
+	prev: '<path d="M6 5v14"/><path fill="currentColor" d="M19 5.5v13L9 12z"/>',
+	next: '<path d="M18 5v14"/><path fill="currentColor" d="M5 5.5v13L15 12z"/>',
+	full: '<path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/>',
+	fullOff: '<path d="M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5"/>',
+};
+const plIcon = (name, size = 24) => h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex' }, html: `<svg width="${size}" height="${size}" viewBox="0 0 24 24">${PL_ICONS[name]}</svg>` });
+
+/** The sound's picture: a scalloped round with bars of sound in it, on a deep blue field. Decoration only. */
+const PL_COOKIE = (() => {
+	let d = '';
+	for (let i = 0; i <= 120; i++) { const a = i / 120 * Math.PI * 2, rr = 44 + 3 * Math.cos(a * 10); d += (i ? 'L' : 'M') + (50 + rr * Math.cos(a)).toFixed(2) + ' ' + (50 + rr * Math.sin(a)).toFixed(2); }
+	return d + 'Z';
+})();
+function plArt(c) {
+	let seed = 0; for (const ch of String(c ? c.id : 'aac')) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+	let bars = '';
+	for (let k = 0; k < 17; k++) {
+		const a = 0.25 + 0.75 * Math.abs(Math.sin(k * 0.83 + (seed % 7))) * (0.55 + 0.45 * Math.abs(Math.cos(k * 0.37 + (seed % 5)))), hh = (a * 30).toFixed(1);
+		bars += `<path d="M${(30 + k * 2.5).toFixed(1)} ${(50 - hh / 2).toFixed(1)}v${hh}"/>`;
+	}
+	return h('span.pl-art', { 'aria-hidden': 'true', html: `<svg viewBox="0 0 100 100"><path class="pl-cookie" d="${PL_COOKIE}"/><g class="pl-art-bars">${bars}</g></svg>` });
 }
-/** What you can do with what's playing, the same in both players: tiles, each an icon over its name. */
-function playerTiles(tiles) {
-	return tiles.length ? h('div.player-tiles', tiles.map(([label, ic, onclick, busy]) =>
-		h('button.player-tile', { type: 'button', onclick, disabled: !!busy }, h('span.player-tile-ic', icon(ic, 22)), h('span', busy ? 'Preparing…' : label)))) : null;
+
+/** What plays now as one shape, sound or video, or null. at/len/seek are in ms along what the clip keeps. */
+function plMedia() {
+	if (watching) {
+		const { v, r, c } = watching;
+		const len = () => (v.duration && isFinite(v.duration) ? v.duration * 1000 : keptMs(c)) || 1;
+		return { kind: 'video', key: watching.key, r, c, aac: null, len,
+			at: () => Math.min(len(), v.currentTime * 1000), paused: () => v.paused, ended: () => v.ended || (v.paused && v.currentTime * 1000 >= len() - 50),
+			seek: (ms) => { v.currentTime = Math.max(0, Math.min(len(), ms)) / 1000; },
+			toggle: () => { if (v.paused) { if (v.currentTime * 1000 >= len() - 50) v.currentTime = 0; v.play().catch(() => {}); } else v.pause(); } };
+	}
+	const key = nowPlaying();
+	if (!key) return null;
+	const what = playingNow(key), c = what.c;
+	const len = () => Math.max(1, c ? keptMs(c) : player.toMs - player.fromMs);
+	return { kind: 'sound', key, r: what.r, c, aac: what.aac, len,
+		at: () => { const p = Math.max(player.fromMs, Math.min(player.toMs, player.posMs())); return Math.min(len(), c ? timeToKept(c, p) : p - player.fromMs); },
+		paused: () => player.paused, ended: () => !!player.ended,
+		seek: (ms) => { ms = Math.max(0, Math.min(len(), ms)); player.seek(c ? (ms >= len() ? c.endMs : keptToTime(c, ms)) : player.fromMs + ms); },
+		toggle: () => player.toggle() };
 }
-/** A sheet dragged down by its top (or the picture) goes small: [onDown] then, else it springs back. */
+/** The clips before and after [c] in its session, in the list's order (by time). */
+function plNeighbours(r, c) {
+	if (!r || !c) return [null, null];
+	const list = r.clips.slice().sort((a, b) => a.startMs - b.startMs), i = list.findIndex((x) => x.id === c.id);
+	return i < 0 ? [null, null] : [list[i - 1] || null, list[i + 1] || null];
+}
+/** Clip [c]'s video when this browser can play it (made, and this is the controller), else null. */
+function plVideo(r, c) {
+	const x = r && c && state.canSendClipList ? clipVideoInfo(r, c) : null;
+	return x && x.v && x.v.state === 'done' ? { j: x.v, file: x.file } : null;
+}
+/** Plays [c] in the page from [atKept]: its video when [asVideo] and there is one here, otherwise its sound. */
+function plOpen(r, c, asVideo, atKept = 0, paused = false) {
+	const vid = asVideo ? plVideo(r, c) : null;
+	pl.hold = Date.now(); view.fullPlayer = true;
+	if (vid) return watchVideo(r, c, vid.j, vid.file, atKept, paused);
+	return player.play(clipKey(r, c), r.file, c.startMs, c.endMs, keptToTime(c, atKept), c.skips, paused);
+}
+const plStop = () => { view.fullPlayer = false; if (watching) watching.leave(); else player.stop(); render(); };
+const plSmall = () => { view.fullPlayer = false; render(); };
+
+/**
+ * The clip's sound as the seek bar, the same in the page and in full screen: the played part blue,
+ * a white line with a round top; tap or drag anywhere, the time over the line while dragging, one
+ * seek when it's let go. No sound known yet: a plain bar in the same room.
+ */
+function plSeekBar(m, label) {
+	let scrub = null;
+	const canvas = h('canvas.pl-seek-canvas', { 'aria-hidden': 'true' });
+	const el = h('div.pl-seek', { role: 'slider', tabindex: '0', 'aria-label': 'Position in ' + label, 'aria-valuemin': '0' }, canvas);
+	const PAD = 8, LIFT = 28; // the canvas reaches LIFT px above the bar, for the time while dragging
+	const paint = () => {
+		const len = m.len(), now = scrub !== null ? scrub : m.at();
+		el.setAttribute('aria-valuemax', String(Math.round(len / 1000)));
+		el.setAttribute('aria-valuenow', String(Math.round(now / 1000)));
+		el.setAttribute('aria-valuetext', playTime(now) + ' of ' + playTime(len));
+		const p = canvasPen(canvas);
+		if (!p) return;
+		const { g, w: W, h: H } = p, inner = W - PAD * 2, top = LIFT + 4, foot = H - 2, mid = (top + foot) / 2;
+		const px = PAD + Math.min(1, now / len) * inner;
+		const w = m.r && m.c ? waveFor(m.r.file, m.c.startMs, m.c.endMs) : null;
+		if (!w || !w.env) {
+			const bh = 6, y = mid - bh / 2;
+			g.fillStyle = tokenColour('--waveform'); roundRect(g, PAD, y, inner, bh, bh / 2);
+			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, PAD, y, Math.max(bh, px - PAD), bh, bh / 2);
+		} else {
+			const bars = Math.max(24, Math.floor(inner / 6)), bw = inner / bars, room = foot - top;
+			for (let k = 0; k < bars; k++) {
+				const t = len * (k + 0.5) / bars;
+				const a = Math.max(0.08, Math.min(1, (loudAt(w, m.c ? keptToTime(m.c, t) : t) || 0.04) * 1.6));
+				const x = PAD + k * bw, bh = a * room;
+				g.fillStyle = tokenColour(x + bw / 2 <= px ? '--blue-ink' : '--waveform');
+				roundRect(g, x + bw * 0.25, mid - bh / 2, Math.max(1.5, bw * 0.4), bh, 1);
+			}
+		}
+		g.fillStyle = tokenColour('--text');
+		g.fillRect(px - 1.5, top - 2, 3, foot - top + 2);
+		g.beginPath(); g.arc(px, top - 2, 7, 0, Math.PI * 2); g.fill();
+		if (scrub !== null) timeBubble(g, W, px, 0, playTime(now));
+	};
+	el.addEventListener('pointerdown', (e) => {
+		if (e.button !== 0) return;
+		const rect = el.getBoundingClientRect();
+		const msAt = (x) => Math.round(Math.max(0, Math.min(1, (x - rect.left - PAD) / (rect.width - PAD * 2))) * m.len());
+		scrub = msAt(e.clientX);
+		el.setPointerCapture(e.pointerId);
+		const move = (ev) => { scrub = msAt(ev.clientX); paint(); };
+		const up = (ev) => {
+			el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+			const to = scrub; scrub = null;
+			if (ev.type === 'pointerup') m.seek(to);
+			paint();
+		};
+		el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+		paint(); e.preventDefault(); e.stopPropagation();
+	});
+	return { el, paint, scrubbing: () => scrub !== null, now: () => (scrub !== null ? scrub : m.at()) };
+}
+
+/** Previous clip · back 5 s · Play/Pause · forward 5 s · next clip, with [paint] keeping them true. */
+function plKeys(m, big) {
+	const [prev, next] = plNeighbours(m.r, m.c);
+	const asVideo = m.kind === 'video';
+	const round = (ic, label, onclick, cls = '') => h('button.pl-key' + cls, { type: 'button', 'aria-label': label, title: label, onclick }, ic);
+	/* more than 3 s in, back to the start first; dimmed only when there is nowhere to go */
+	const prevBtn = round(plIcon('prev', 26), 'Previous clip', () => { if (m.at() > 3000 || !prev) m.seek(0); else plOpen(m.r, prev, asVideo); }, '.pl-skip');
+	const nextBtn = round(plIcon('next', 26), 'Next clip', () => { if (next) plOpen(m.r, next, asVideo); }, '.pl-skip');
+	nextBtn.disabled = !next;
+	const play = h('button.pl-play', { type: 'button', 'data-key': big ? 'pl-play' : 'pl-fs-play', onclick: () => m.toggle() });
+	let was = '';
+	const paint = () => {
+		const s = m.ended() ? 'again' : m.paused() ? 'play' : 'pause';
+		if (s !== was) {
+			was = s;
+			play.replaceChildren(icon(s === 'again' ? 'replay' : s, big ? 34 : 30));
+			play.setAttribute('aria-label', s === 'again' ? 'Play again' : s === 'play' ? 'Play' : 'Pause');
+		}
+		prevBtn.disabled = !prev && m.at() <= 3000;
+	};
+	paint();
+	const row = h('div.pl-keys', prevBtn,
+		round(icon('back5', 28), 'Back 5 seconds', () => m.seek(m.at() - 5000), '.pl-five'),
+		play,
+		round(icon('fwd5', 28), 'Forward 5 seconds', () => m.seek(m.at() + 5000), '.pl-five'),
+		nextBtn);
+	return { el: row, paint, next };
+}
+
+/** The editors' bottom row, in the player: icon over label, each key at least 64 wide. */
+const plTool = (label, ic, onclick, busy) => h('button.pl-tool', { type: 'button', onclick, disabled: !!busy, 'aria-busy': busy ? 'true' : null },
+	busy ? h('span.spinner') : icon(ic, 24), h('span.pl-tool-label', label));
+
+/** Remembers the moment, so closing Edit audio or Clip Studio opened from here brings the page back to it. */
+function plRemember(m, run) {
+	clearInterval(pl.backTimer);
+	const b = pl.back = { kind: m.kind, file: m.r.file, id: m.c.id, kept: m.at(), j: watching ? watching.j : null, vfile: watching ? watching.file : null, seen: false, armed: false };
+	/* armed once it has opened (or failed to: then the page comes straight back) */
+	Promise.resolve().then(run).finally(() => { b.armed = true; });
+	pl.backTimer = setInterval(() => {
+		if (pl.back !== b) return clearInterval(pl.backTimer);
+		if (view.edit || document.querySelector('dialog.studio, dialog.vstudio')) { b.seen = true; return; }
+		if (!b.armed) return;
+		pl.back = null; clearInterval(pl.backTimer);
+		/* something else started meanwhile: leave it be */
+		if (nowPlaying()) return;
+		const r = recordings.find((x) => x.file === b.file), c = r && r.clips.find((x) => x.id === b.id);
+		if (!c) return;
+		/* paused at the same moment, with the clip's new sound if it was saved */
+		const kept = Math.max(0, Math.min(b.kept, keptMs(c) - 1));
+		pl.hold = Date.now(); view.fullPlayer = true;
+		if (b.kind === 'video' && b.j) watchVideo(r, c, b.j, b.vfile, kept, true);
+		else player.play(clipKey(r, c), r.file, c.startMs, c.endMs, keptToTime(c, kept), c.skips, true);
+	}, 250);
+}
+
+/** The page's insides for what plays now. Returns the nodes and the paint run every frame. */
+function plBody(m) {
+	const { r, c } = m;
+	const title = c ? clipName(c, r) : playingNow(m.key).title;
+	const vid = c ? (m.kind === 'video' ? { j: watching.j, file: watching.file } : plVideo(r, c)) : null;
+	const v = m.kind === 'video' ? watching.v : null;
+
+	/* the top: Mini player, Sound | Video (or what plays), Stop playing */
+	const toVideo = () => { if (m.kind !== 'video' && vid) { const at = m.at(); plOpen(r, c, true, at, m.paused()); } };
+	const toSound = () => { if (m.kind === 'video') plOpen(r, c, false, m.at(), m.paused()); };
+	const seg = (label, ic, on, onclick) => h('button.pl-seg' + (on ? '.on' : ''), { type: 'button', 'aria-pressed': String(on), onclick }, icon(ic, 20), label);
+	const middle = m.aac ? h('span.pl-top-what', title)
+		: vid ? h('div.pl-switch', { role: 'group', 'aria-label': 'Sound or video' }, seg('Sound', 'head', m.kind === 'sound', toSound), seg('Video', 'video', m.kind === 'video', toVideo))
+			: h('span.pl-top-what', 'Sound');
+	const top = h('div.pl-top',
+		h('button.pl-top-btn', { type: 'button', 'data-key': 'player-mini', 'aria-label': 'Mini player', title: 'Mini player', onclick: plSmall }, icon('chevDown', 26)),
+		middle,
+		h('button.pl-top-btn', { type: 'button', 'data-key': 'player-stop', 'aria-label': 'Stop playing', title: 'Stop playing', onclick: plStop }, icon('close', 24)));
+
+	/* the picture: the same box for both */
+	const keys = plKeys(m, true);
+	const seek = plSeekBar(m, title);
+	const nextCard = keys.next ? h('button.pl-next', { type: 'button', hidden: true, onclick: (e) => { e.stopPropagation(); plOpen(r, keys.next, m.kind === 'video'); } },
+		h('span.pl-next-art', plArt(keys.next)), h('span.pl-next-text', h('small', 'Next in this session'), h('b', clipName(keys.next, r))), icon('play', 26)) : null;
+	let pic, fs = null;
+	if (v) {
+		const paused = h('span.pl-paused', { 'aria-hidden': 'true' }, icon('play', 30));
+		const fullBtn = h('button.pl-full', { type: 'button', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); plFull(pic, v); } }, plIcon('full', 24));
+		fs = plFullControls(m, title, () => plFullOff());
+		pic = h('div.pl-pic.video', { onclick: (e) => { if (fsOn()) fs.tap(e); else m.toggle(); } }, v, paused, fullBtn, nextCard, fs.el);
+	} else pic = h('div.pl-pic.sound', plArt(c), nextCard);
+
+	const tag = c && (c.tags || [])[0];
+	const sub = m.aac ? 'OBS sound · saved in this browser' : !r ? '' : m.kind === 'video'
+		? ['Video', watching.j.height ? watching.j.height + 'p' : null, dayLabel(r.startedAt)].filter(Boolean).join(' · ') : 'Live sound · ' + dayLabel(r.startedAt);
+	const heading = h('div.pl-heading',
+		h('h2.pl-title#pl-title', { tabindex: '-1' }, title),
+		h('div.pl-subrow', h('span.pl-sub', sub), tag ? h('span.row-tag.pl-tag', tagLabel(tag)) : null));
+	const pos = h('b.pl-pos'), length = h('span.pl-len');
+	const statusIc = h('span.pl-status-ic'), statusText = h('span');
+	const status = h('div.pl-status', { role: 'status' }, statusIc, statusText);
+
+	/* the bottom row: the four, with their names and rules as on the clip page */
+	const tools = [];
+	if (r && c) {
+		tools.push(plTool('Edit note', 'edit', () => plNote(m.key)));
+		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; if (watching) watching.leave(true); openEditor(r, c); })));
+		tools.push(plTool('Clip to Clip Studio', 'film', () => plRemember(m, () => {
+			const w = watching;
+			view.fullPlayer = false;
+			if (w) { w.leave(true); render(); return openVideoStudio(r, c, w.j, w.file); }
+			player.stop(); render();
+			return vid ? openVideoStudio(r, c, vid.j, vid.file) : openStudio(r, c);
+		})));
+		tools.push(m.kind === 'video' ? plTool('Share', 'share', () => askDownload(watching.j, shortName(c), keptMs(c)))
+			: plTool('Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing));
+	} else if (m.aac) tools.push(plTool('Share', 'share', () => shareAacFile(m.aac)));
+
+	let st = '';
+	const paint = () => {
+		if (v && !fsOn() && v.parentNode !== pic) pic.prepend(v);
+		seek.paint(); keys.paint(); if (fs) fs.paint();
+		const now = seek.now(), ended = m.ended(), paused = m.paused();
+		pos.textContent = playTime(now); pos.classList.toggle('scrubbing', seek.scrubbing());
+		length.textContent = playTime(m.len());
+		pic.classList.toggle('paused', paused && !ended);
+		if (nextCard) nextCard.hidden = !ended;
+		const s = (ended ? 'end' : paused ? 'paused' : 'on') + m.kind;
+		if (s !== st) {
+			st = s;
+			const words = m.kind === 'video'
+				? { onvideo: ['video', 'Playing the video from the PC'], pausedvideo: ['pause', 'Paused'], endvideo: ['check', 'Finished'] }
+				: { onsound: ['volDown', 'Live mix lowered ' + settings.duckPct + '% while this plays'], pausedsound: ['volUp', 'Paused · the live mix is back at full level'], endsound: ['volUp', 'Finished · the live mix is back at full level'] };
+			statusIc.replaceChildren(icon(words[s][0], 20)); statusText.textContent = words[s][1];
+		}
+	};
+	const nodes = [top,
+		h('div.pl-main',
+			h('div.pl-pic-wrap', pic),
+			h('div.pl-side',
+				heading,
+				h('div.pl-sound', seek.el, h('div.pl-times', pos, length)),
+				keys.el,
+				status,
+				tools.length ? h('div.pl-tools', { role: 'toolbar', 'aria-label': 'What to do with it' }, tools) : null))];
+	return { nodes, paint, scrubbing: seek.scrubbing };
+}
+
+/* ---------- full screen (the video) ---------- */
+const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+const fsOn = () => !!(pl.dlg && fsEl() && pl.dlg.contains(fsEl()));
+/** The picture alone on black, turned to landscape when the video is wider than tall. An iPhone can only do that with the video itself. */
+async function plFull(box, v) {
+	if (box.requestFullscreen) {
+		try { await box.requestFullscreen({ navigationUI: 'hide' }); } catch { return; }
+	} else if (box.webkitRequestFullscreen) box.webkitRequestFullscreen();
+	else if (v.webkitEnterFullscreen) { try { v.webkitEnterFullscreen(); } catch { /* not ready yet */ } return; } else return;
+	pl.fsShown = performance.now();
+	if (v.videoWidth >= v.videoHeight && screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {});
+}
+function plFullOff() {
+	if (!fsEl()) return;
+	if (document.exitFullscreen) document.exitFullscreen().catch(() => {}); else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+}
+const plFsChange = () => {
+	if (fsEl()) return;
+	pl.fsLeftAt = performance.now();
+	if (screen.orientation && screen.orientation.unlock) try { screen.orientation.unlock(); } catch { /* not locked */ }
+};
+document.addEventListener('fullscreenchange', plFsChange);
+document.addEventListener('webkitfullscreenchange', plFsChange);
+/** Over the picture in full screen: ⌄ and the name, the keys in the middle, the seek bar along the foot. They hide after 3 s of playing; a tap brings them back. */
+function plFullControls(m, title, onOff) {
+	const keys = plKeys(m, false), seek = plSeekBar(m, title);
+	const pos = h('span.pl-fs-time'), length = h('span.pl-fs-time');
+	const el = h('div.pl-fs',
+		h('div.pl-fs-top', h('button.pl-top-btn', { type: 'button', 'aria-label': 'Leave full screen', title: 'Leave full screen', onclick: (e) => { e.stopPropagation(); onOff(); } }, icon('chevDown', 26)), h('span.pl-fs-title', title)),
+		h('div.pl-fs-mid', keys.el),
+		h('div.pl-fs-foot', pos, seek.el, length, h('button.pl-top-btn', { type: 'button', 'aria-label': 'Leave full screen', title: 'Leave full screen', onclick: (e) => { e.stopPropagation(); onOff(); } }, plIcon('fullOff', 24))));
+	/* a press on a key counts as being looked at */
+	el.addEventListener('pointerdown', () => { pl.fsShown = performance.now(); });
+	el.addEventListener('click', (e) => { if (e.target.closest('button, .pl-seek')) e.stopPropagation(); });
+	const paint = () => {
+		if (!fsOn()) return;
+		const hide = !m.paused() && performance.now() - (pl.fsShown || 0) > 3000 && !seek.scrubbing();
+		el.classList.toggle('hide', hide);
+		keys.paint(); seek.paint();
+		pos.textContent = playTime(seek.now()); length.textContent = playTime(m.len());
+	};
+	/* a tap on the picture: hidden controls come back, shown ones go */
+	const tap = () => { if (el.classList.contains('hide')) pl.fsShown = performance.now(); else pl.fsShown = -1e9; };
+	return { el, paint, tap };
+}
+
+/** Edit note, over the page (the clip page's note sheet), back to the page when it's saved or closed. */
+function plNote(key) {
+	if (pl.note) return;
+	const keep = view.sheet;
+	view.sheet = { clip: key }; view.sheetMode = 'note';
+	const d = recordingSheet();
+	/* while it's open: no sheet for the Recordings page to show, and a mode that only this page knows */
+	view.sheet = keep; view.sheetMode = 'pl-note';
+	if (!d) { view.sheetMode = 'clip'; return; }
+	d.classList.add('pl-note');
+	pl.note = d;
+	document.body.append(d);
+	/* the sheet's own focus comes before it opens: the note box gets the keyboard once it's open */
+	setTimeout(() => { const i = d.querySelector('input'); if (i && d.open) i.focus(); }, 0);
+}
+
+/** Opens, rebuilds or closes the page to match what plays: run with every render. */
+function plSync() {
+	if (pl.note && view.sheetMode !== 'pl-note') {
+		const d = pl.note; pl.note = null; d.close(); d.remove();
+		setTimeout(() => { const b = pl.dlg && Array.from(pl.dlg.querySelectorAll('.pl-tool')).find((x) => x.textContent === 'Edit note'); if (b) b.focus({ preventScroll: true }); }, 0);
+	}
+	const m = view.fullPlayer && !view.edit ? plMedia() : null;
+	if (!m) {
+		/* the next clip or the other picture is on its way: the page waits for it */
+		if (view.fullPlayer && !view.edit && Date.now() - pl.hold < 4000) return;
+		return plClose();
+	}
+	pl.hold = 0;
+	const [prev, next] = plNeighbours(m.r, m.c);
+	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct].join('|');
+	if (!pl.dlg) {
+		const dlg = pl.dlg = h('dialog.pl-page.pl-in', { 'aria-labelledby': 'pl-title' });
+		dlg.addEventListener('animationend', () => dlg.classList.remove('pl-in'), { once: true });
+		dlg.addEventListener('cancel', (e) => {
+			e.preventDefault();
+			/* Escape that just left full screen stays on the page */
+			if (fsOn() || performance.now() - pl.fsLeftAt < 400) return plFullOff();
+			plSmall();
+		});
+		dlg.addEventListener('keydown', plKeydown);
+		dragDown(dlg, plSmall);
+		document.body.append(dlg);
+		pl.sig = '';
+		whileShown(dlg, () => {
+			if (pl.paint) pl.paint();
+			/* nothing plays any more (and nothing is coming): the page goes */
+			if (!plMedia() && Date.now() - pl.hold > 4000 && !pl.asked) { pl.asked = true; setTimeout(() => { pl.asked = false; render(); }, 0); }
+		});
+	}
+	if (sig !== pl.sig && !(pl.scrubbing && pl.scrubbing())) {
+		const a = document.activeElement, focusKey = a && pl.dlg.contains(a) ? (a.dataset.key || a.getAttribute('aria-label') || a.textContent) : null;
+		pl.sig = sig;
+		const b = plBody(m);
+		pl.dlg.replaceChildren(...b.nodes);
+		pl.paint = b.paint; pl.scrubbing = b.scrubbing;
+		b.paint();
+		if (focusKey) {
+			const el = Array.from(pl.dlg.querySelectorAll('button, [tabindex]')).find((x) => (x.dataset.key || x.getAttribute('aria-label') || x.textContent) === focusKey);
+			if (el && !el.disabled) el.focus({ preventScroll: true });
+		}
+	}
+	if (!pl.dlg.open) {
+		pl.dlg.showModal();
+		const t = pl.dlg.querySelector('#pl-title');
+		if (t) t.focus({ preventScroll: true });
+	}
+	setTimeout(plRaise, 0);
+}
+/** The page goes; a video playing on moves to the mini player (which takes it from the parking place). */
+function plClose() {
+	const d = pl.dlg;
+	if (!d) return;
+	if (fsOn()) plFullOff();
+	if (pl.note) { pl.note.close(); pl.note.remove(); pl.note = null; if (view.sheetMode === 'pl-note') view.sheetMode = 'clip'; }
+	if (watching && d.contains(watching.v)) {
+		if (!pl.park) { pl.park = h('div', { hidden: true }); document.body.append(pl.park); }
+		pl.park.append(watching.v);
+	}
+	pl.dlg = null; pl.paint = null; pl.scrubbing = null; pl.sig = '';
+	d.close(); d.remove();
+}
+/**
+ * The pages under the player (a session, a clip's sheet) are rebuilt and shown again with every
+ * render, which puts them on top: the page goes back over them, and its note sheet over it.
+ * Questions and help stay above.
+ */
+function plRaise() {
+	const d = pl.dlg;
+	if (!d || !d.open || fsOn()) return;
+	if (!Array.from(document.querySelectorAll('#view dialog[open]')).some((x) => !x.matches('.ask, .help, .walk'))) return;
+	const f = document.activeElement;
+	d.close(); d.showModal();
+	if (pl.note && pl.note.open) { pl.note.close(); pl.note.showModal(); }
+	if (f && f.isConnected && f !== document.body) f.focus({ preventScroll: true });
+}
+/** Keys on the page: ← → 5 s, Space plays and pauses, Home/End on the seek bar; Escape is the dialog's own (Mini player). */
+function plKeydown(e) {
+	const m = plMedia();
+	if (!m || e.altKey || e.ctrlKey || e.metaKey || (e.target.closest && e.target.closest('input, textarea, select'))) return;
+	const onSeek = e.target.classList && e.target.classList.contains('pl-seek');
+	if (e.key === 'Escape' && fsOn()) { e.preventDefault(); plFullOff(); return; }
+	const d = { ArrowLeft: -5000, ArrowRight: 5000 }[e.key] || (onSeek ? { ArrowDown: -5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key] : 0);
+	if (d) m.seek(m.at() + d);
+	else if (onSeek && e.key === 'Home') m.seek(0);
+	else if (onSeek && e.key === 'End') m.seek(m.len());
+	else if (e.key === ' ' && !e.target.closest('button')) m.toggle();
+	else return;
+	if (fsOn()) pl.fsShown = performance.now();
+	e.preventDefault();
+}
+
+/** A page dragged down by its top or its picture goes small: [onDown] then, else it springs back. */
 function dragDown(dlg, onDown) {
 	let y0 = null, dy = 0, id = null;
 	dlg.addEventListener('pointerdown', (e) => {
-		if (e.button !== 0 || !e.target.closest('.player-top, .watch-frame, .player-art, .player-heading')) return;
+		if (e.button !== 0 || fsOn() || !e.target.closest('.pl-top, .pl-pic') || e.target.closest('.pl-seek')) return;
 		y0 = e.clientY; dy = 0; id = e.pointerId;
 	});
 	dlg.addEventListener('pointermove', (e) => {
@@ -4318,114 +4735,65 @@ function dragDown(dlg, onDown) {
 }
 
 /**
- * The full player, built round the sound, the same as the app's. What's playing; the sound, tall
- * enough to grab anywhere (click or drag to move, with the time over the playhead while you drag;
- * arrow keys move 5 s); where you are in large figures with the time left; back and forward 5 s
- * round a large Play/Pause; how the live mix is set; then Edit and Share (Share for an AAC file)
- * and Stop.
+ * The mini player, one for both, above the tabs: the artwork or the moving picture, the name on
+ * one line, "0:41 / 1:40 · Sound", Play/Pause and Stop playing, a thin progress line along its
+ * foot. A tap opens the page. The same as the app's.
  */
-function playerSheet(key) {
-	const what = playingNow(key);
-	const dlg = h('dialog.sheet.player-sheet', { 'aria-labelledby': 'player-title' });
-	const close = () => { view.fullPlayer = false; dlg.close(); render(); };
-	const span = () => Math.max(1, player.toMs - player.fromMs);
-	let scrub = null;
-	const at = () => (scrub !== null ? scrub : Math.max(player.fromMs, Math.min(player.toMs, player.posMs())));
-	const w = what.r ? waveFor(what.r.file, player.fromMs, player.toMs) : null;
-
-	const canvas = h('canvas.seek-canvas', { 'aria-hidden': 'true' });
-	const seek = h('div.seek-wave', { role: 'slider', tabindex: '0', 'aria-label': 'Position in ' + what.title, 'aria-valuemin': '0' }, canvas);
-	const big = h('span.player-time'), left = h('span.player-left');
-	const draw = () => {
-		const p = canvasPen(canvas);
-		const now = at(), sp = span();
-		big.textContent = playTime(now - player.fromMs); big.classList.toggle('scrubbing', scrub !== null);
-		left.textContent = playTime(player.toMs - now) + ' left';
-		seek.setAttribute('aria-valuemax', String(Math.round(sp / 1000)));
-		seek.setAttribute('aria-valuenow', String(Math.round((now - player.fromMs) / 1000)));
-		seek.setAttribute('aria-valuetext', playTime(now - player.fromMs) + ' of ' + playTime(sp));
-		if (!p) return;
-		const { g, w: W, h: H } = p, pad = 12, inner = W - pad * 2;
-		const px = pad + (now - player.fromMs) / sp * inner, top = 22, foot = H - 10, mid = (top + foot) / 2;
-		if (!w || !w.env) {
-			const bh = 8, y = mid - bh / 2;
-			g.fillStyle = tokenColour('--control'); roundRect(g, pad, y, inner, bh, bh / 2);
-			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, pad, y, Math.max(bh, px - pad), bh, bh / 2);
-		} else {
-			const bars = Math.max(20, Math.floor(inner / 5)), bw = inner / bars, room = foot - top - 6;
-			for (let k = 0; k < bars; k++) {
-				const t = player.fromMs + sp * k / bars;
-				const a = Math.max(0.06, Math.min(1, (loudAt(w, t) || 0.05) * 1.6));
-				const x = pad + k * bw, bh = a * room;
-				g.fillStyle = tokenColour(x + bw / 2 <= px ? '--blue-ink' : '--line-strong');
-				roundRect(g, x + bw * 0.2, mid - bh / 2, bw * 0.6, bh, bw * 0.3);
-			}
-		}
-		/* the playhead: one line through the sound, a grip on it only while it's being dragged */
-		g.fillStyle = tokenColour('--text');
-		/* through the waveform's height, or just across the bar when there's no waveform */
-		if (w && w.env) g.fillRect(px - 1, top, 2, foot - top - 4); else g.fillRect(px - 1, mid - 12, 2, 24);
-		if (scrub !== null) { g.beginPath(); g.arc(px, mid, 7, 0, Math.PI * 2); g.fill(); }
-		if (scrub !== null) timeBubble(g, W, px, 1, playTime(now - player.fromMs));
+function miniPlayer(key) {
+	const m = plMedia();
+	if (!m) return null;
+	const title = m.c ? clipName(m.c, m.r) : playingNow(key).title;
+	const pic = h('span.pl-mini-pic' + (m.kind === 'video' ? '.video' : ''), m.kind === 'video' ? null : plArt(m.c));
+	/* the page has the picture while it's open */
+	if (m.kind === 'video' && !view.fullPlayer) pic.append(watching.v);
+	const fill = h('div.mini-fill'), line = h('span.mini-sub');
+	const play = h('button.mini-play', { type: 'button', 'data-key': 'mini-play', onclick: () => m.toggle() });
+	let was = '';
+	const paint = () => {
+		const len = m.len(), at = m.at(), s = m.ended() ? 'again' : m.paused() ? 'play' : 'pause';
+		fill.style.transform = 'scaleX(' + Math.min(1, at / len) + ')';
+		const t = playTime(at) + ' / ' + playTime(len) + ' · ' + (s === 'again' ? 'Finished' : s === 'play' ? 'Paused' : m.kind === 'video' ? 'Video' : 'Sound');
+		if (line.textContent !== t) line.textContent = t;
+		if (s !== was) { was = s; play.replaceChildren(icon(s === 'again' ? 'replay' : s, 22)); play.setAttribute('aria-label', s === 'again' ? 'Play again' : s === 'play' ? 'Play' : 'Pause'); }
 	};
-	seek.addEventListener('pointerdown', (e) => {
-		if (e.button !== 0) return;
-		const rect = seek.getBoundingClientRect(), pad = 12;
-		const msAt = (x) => Math.round(player.fromMs + Math.max(0, Math.min(1, (x - rect.left - pad) / (rect.width - pad * 2))) * span());
-		scrub = msAt(e.clientX);
-		seek.setPointerCapture(e.pointerId);
-		const move = (ev) => { scrub = msAt(ev.clientX); draw(); };
-		const up = () => {
-			seek.removeEventListener('pointermove', move); seek.removeEventListener('pointerup', up); seek.removeEventListener('pointercancel', up);
-			const to = scrub; scrub = null; player.seek(to);
-		};
-		seek.addEventListener('pointermove', move); seek.addEventListener('pointerup', up); seek.addEventListener('pointercancel', up);
-		draw(); e.preventDefault();
-	});
-	seek.addEventListener('keydown', (e) => {
-		const d = { ArrowLeft: -5000, ArrowDown: -5000, ArrowRight: 5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key];
-		if (e.key === 'Home') player.seek(player.fromMs); else if (e.key === 'End') player.seek(player.toMs - 1000); else if (d) player.seek(player.posMs() + d); else return;
-		e.preventDefault();
-	});
-	whileShown(dlg, draw);
+	paint();
+	const bar = h('div.mini-player.pl-mini', { role: 'region', 'aria-label': 'Mini player' },
+		h('div.mini-row',
+			h('button.mini-open', { type: 'button', 'aria-label': 'Open the player: ' + title, onclick: () => { view.fullPlayer = true; render(); } },
+				pic, h('span.pl-mini-text', h('span.mini-title', title), line)),
+			play,
+			h('button.mini-stop', { type: 'button', 'aria-label': 'Stop playing', onclick: () => { if (watching) watching.leave(); else player.stop(); } }, icon('close', 22))),
+		h('div.mini-progress', { 'aria-hidden': 'true' }, fill));
+	whileShown(bar, paint);
+	return bar;
+}
 
-	const round = (ic, label, onclick) => h('button.player-round', { type: 'button', 'aria-label': label, onclick }, icon(ic, 28));
-	const pill = (ic, label, kind, onclick) => h('button.player-pill' + (kind ? '.' + kind : ''), { type: 'button', onclick }, ic ? icon(ic, 20) : null, label);
-	let main = null;
-	const tiles = [];
-	if (what.r && what.c) {
-		const { r, c } = what;
-		/* the clip has a video on the PC: carry on watching it from this moment */
-		const x = state.canSendClipList ? clipVideoInfo(r, c) : null;
-		const video = x && x.v && x.v.state === 'done' ? x : null;
-		if (video) main = pill('video', 'Switch to video', 'primary', () => {
-			const kept = timeToKept(c, player.posMs()); close(); watchVideo(r, c, video.v, video.file, kept);
-		});
-		/* the same four as the video player's: Edit audio, Clip to Clip Studio, Edit note, Share */
-		tiles.push(['Edit audio', 'cut', () => { view.fullPlayer = false; openEditor(r, c); }]);
-		tiles.push(['Clip to Clip Studio', 'film', () => { player.stop(); close(); if (video) openVideoStudio(r, c, video.v, video.file); else openStudio(r, c); }]);
-		tiles.push(['Edit note', 'edit', () => { close(); view.sheet = { clip: clipKey(r, c) }; view.sheetMode = 'note'; render(); }]);
-		tiles.push(['Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing]);
-	} else if (what.aac) tiles.push(['Share', 'share', () => shareAacFile(what.aac)]);
-	dragDown(dlg, close);
-
-	dlg.append(h('div.sheet-body',
-		/* Mini player (×'s old job: it plays on in the bar below) and Stop playing */
-		playerTop("Playing the clip's sound", close, () => { player.stop(); close(); }),
-		h('div.player-heading', h('h2.card-title#player-title', { tabindex: '-1', autofocus: true }, what.title), what.sub ? h('div.small', what.sub) : null),
-		h('div.player-sound', seek, h('div.player-times', big, left)),
-		h('div.player-transport',
-			round('back5', 'Back 5 seconds', () => player.seek(Math.max(player.fromMs, player.posMs() - 5000))),
-			h('button.player-play', { type: 'button', 'data-key': 'player-play', 'aria-label': player.paused ? 'Play' : 'Pause', onclick: () => player.toggle() }, icon(player.paused ? 'play' : 'pause', 34)),
-			round('fwd5', 'Forward 5 seconds', () => player.seek(Math.min(player.toMs, player.posMs() + 5000)))),
-		h('div.mix-line', { role: 'status' }, icon(player.paused ? 'volUp' : 'volDown', 20),
-			h('span', player.paused ? 'Paused' : 'The live mix is lowered ' + settings.duckPct + '% while this plays')),
-		main ? h('div.player-pills', main) : null,
-		playerTiles(tiles)));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-	setTimeout(() => { openModal(dlg); }, 0);
-	return dlg;
+/**
+ * Play video: the clip's extracted video from the PC, in the same page as the sound (see plBody).
+ * [atKeptMs] starts it part way in, [paused] leaves it paused there (switching from a paused sound,
+ * or coming back from an editor). The page stays while it's fetched.
+ */
+async function watchVideo(r, c, j, file, atKeptMs, paused) {
+	pl.hold = Date.now();
+	const res = await command('video.fetch', { job: j.id, quality: 'full' });
+	if (!res.ok || !res.data || res.data.state !== 'ready') {
+		pl.hold = 0; render();
+		return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
+			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
+	}
+	const v = h('video.pl-video', { src: '/video/' + encodeURIComponent(res.data.token), playsinline: true, preload: 'auto', autoplay: !paused });
+	const w = { r, c, j, file, key: clipKey(r, c), v };
+	w.leave = (quiet) => {
+		v.pause(); v.removeAttribute('src'); v.load(); v.remove();
+		if (watching === w) watching = null;
+		if (!quiet) render();
+	};
+	if (atKeptMs) v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(v.duration || 0, atKeptMs / 1000); }, { once: true });
+	if (watching) watching.leave(true);
+	watching = w;
+	view.fullPlayer = true;
+	player.stop();
+	render();
 }
 
 /* ---------- trim ----------
@@ -6817,177 +7185,6 @@ function timeToKept(c, ms) {
 	return Math.max(0, kept + Math.max(0, ms - t));
 }
 
-/**
- * Play video: the clip's extracted video from the PC, in the sound player's own sheet, so switching
- * between them is one player changing its picture. The same head (the clip's name, ×), the video
- * where the sound has its picture, the same seek strip (the clip's sound, played part blue), the
- * time in large figures with the time left, back 5 s / Play / forward 5 s, the status line, and
- * Switch to audio (where the sound has Switch to video) and the same tiles: Edit audio, Clip to
- * Clip Studio, Edit note, Share. Mini player (or a swipe down, or Escape) keeps it playing in a bar
- * above the tabs; Stop playing ends it.
- * [atKeptMs] starts it part way in (when it was switched to from the sound player).
- */
-/** The video playing now, full or small: { leave } ends it. */
-let watching = null;
-async function watchVideo(r, c, j, file, atKeptMs) {
-	if (document.querySelector('dialog.watch[open]')) return;
-	if (watching) watching.leave();
-	const res = await command('video.fetch', { job: j.id, quality: 'full' });
-	if (!res.ok || !res.data || res.data.state !== 'ready') {
-		return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
-			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
-	}
-	player.stop();
-	const key = clipKey(r, c), name = shortName(c), lenMs = keptMs(c);
-	const v = h('video.watch-video', { src: '/video/' + encodeURIComponent(res.data.token), playsinline: true, autoplay: true, preload: 'auto' });
-	if (atKeptMs) v.addEventListener('loadedmetadata', () => { v.currentTime = Math.min(v.duration || 0, atKeptMs / 1000); }, { once: true });
-	const dlg = h('dialog.sheet.player-sheet.watch', { 'aria-labelledby': 'watch-title' });
-	let mini = null;
-	const leave = () => {
-		v.pause(); v.removeAttribute('src'); v.load();
-		if (mini) { mini.remove(); mini = null; }
-		dlg.close(); dlg.remove(); if (watching && watching.dlg === dlg) watching = null; render();
-	};
-	/* Mini player: the picture moves to a bar above the tabs and plays on; a tap on it brings the player back */
-	const minimize = () => {
-		if (mini) return;
-		const fill = h('div.mini-fill'), line = h('div.mini-sub');
-		const playIc = h('button.mini-play', { type: 'button', onclick: (e) => { e.stopPropagation(); toggle(); } });
-		const shot = h('div.vmini-pic');
-		mini = h('div.mini-player.vmini', { role: 'region', 'aria-label': 'Mini video player' },
-			h('div.mini-progress', { 'aria-hidden': 'true' }, fill),
-			h('div.mini-row', shot,
-				h('button.mini-open', { type: 'button', 'aria-label': 'Open the video player: ' + name, onclick: restore }, h('span.mini-title', name), line),
-				playIc,
-				h('button.mini-stop', { type: 'button', 'aria-label': 'Stop playing', onclick: leave }, icon('close', 20))));
-		shot.append(v);
-		dlg.close();
-		document.body.append(mini);
-		let was = null;
-		const tick = () => {
-			if (!mini || !mini.isConnected) return;
-			/* a clip's sound started somewhere else: the video gives way */
-			if (player.key && !player.paused) return leave();
-			const sp = total(), now = Math.min(sp, v.currentTime * 1000);
-			fill.style.transform = 'scaleX(' + now / sp + ')';
-			const t = (v.paused ? 'Paused' : 'Video') + ' · ' + playTime(now) + ' / ' + playTime(sp);
-			if (line.textContent !== t) line.textContent = t;
-			if (was !== v.paused) { was = v.paused; playIc.replaceChildren(icon(v.paused ? 'play' : 'pause', 20)); playIc.setAttribute('aria-label', v.paused ? 'Play' : 'Pause'); }
-			requestAnimationFrame(tick);
-		};
-		tick();
-	};
-	const restore = () => {
-		if (!mini) return;
-		frame.prepend(v); mini.remove(); mini = null;
-		dlg.showModal();
-	};
-	watching = { leave, dlg };
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); minimize(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) minimize(); });
-	dragDown(dlg, minimize);
-	const toAudio = () => {
-		const at = keptToTime(c, Math.round(v.currentTime * 1000));
-		leave();
-		player.play(key, r.file, c.startMs, c.endMs, at, c.skips);
-		view.fullPlayer = true; render();
-	};
-	const total = () => (v.duration && isFinite(v.duration) ? v.duration * 1000 : lenMs) || 1;
-	const seekTo = (ms) => { v.currentTime = Math.max(0, Math.min(total(), ms)) / 1000; };
-	const toggle = () => { if (v.paused) { if (v.currentTime * 1000 >= total() - 50) v.currentTime = 0; v.play().catch(() => {}); } else v.pause(); };
-
-	/* the seek strip, drawn as the sound player's: the clip's sound, the part played blue */
-	let scrub = null;
-	const canvas = h('canvas.seek-canvas', { 'aria-hidden': 'true' });
-	const seek = h('div.seek-wave', { role: 'slider', tabindex: '0', 'aria-label': 'Position in ' + name, 'aria-valuemin': '0' }, canvas);
-	const big = h('span.player-time'), left = h('span.player-left');
-	const playBtn = h('button.player-play', { type: 'button', 'aria-label': 'Pause', onclick: toggle }, icon('pause', 34));
-	const status = h('span', '');
-	const statusIcon = h('span.mix-icon');
-	const frame = h('button.watch-frame', { type: 'button', 'aria-label': 'Play or pause the video', onclick: toggle }, v,
-		h('span.hero-play.watch-paused', { 'aria-hidden': 'true' }, icon('play', 30)));
-	let wasPaused = null;
-	const draw = () => {
-		const sp = total(), now = scrub !== null ? scrub : Math.min(sp, v.currentTime * 1000);
-		big.textContent = playTime(now); big.classList.toggle('scrubbing', scrub !== null);
-		left.textContent = playTime(sp - now) + ' left';
-		seek.setAttribute('aria-valuemax', String(Math.round(sp / 1000)));
-		seek.setAttribute('aria-valuenow', String(Math.round(now / 1000)));
-		seek.setAttribute('aria-valuetext', playTime(now) + ' of ' + playTime(sp));
-		if (wasPaused !== v.paused) {
-			wasPaused = v.paused;
-			playBtn.replaceChildren(icon(v.paused ? 'play' : 'pause', 34)); playBtn.setAttribute('aria-label', v.paused ? 'Play' : 'Pause');
-			frame.classList.toggle('paused', v.paused);
-			statusIcon.replaceChildren(icon(v.paused ? 'pause' : 'video', 20));
-			status.textContent = v.paused ? 'Paused' : 'Playing the video from the PC';
-		}
-		const p = canvasPen(canvas);
-		if (!p) return;
-		const w = waveFor(r.file, c.startMs, c.endMs);
-		const { g, w: W, h: H } = p, pad = 12, inner = W - pad * 2;
-		const px = pad + now / sp * inner, top = 22, foot = H - 10, mid = (top + foot) / 2;
-		if (!w || !w.env) {
-			const bh = 8, y = mid - bh / 2;
-			g.fillStyle = tokenColour('--control'); roundRect(g, pad, y, inner, bh, bh / 2);
-			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, pad, y, Math.max(bh, px - pad), bh, bh / 2);
-		} else {
-			const bars = Math.max(20, Math.floor(inner / 5)), bw = inner / bars, room = foot - top - 6;
-			for (let k = 0; k < bars; k++) {
-				const a = Math.max(0.06, Math.min(1, (loudAt(w, keptToTime(c, sp * k / bars)) || 0.05) * 1.6));
-				const x = pad + k * bw, bh = a * room;
-				g.fillStyle = tokenColour(x + bw / 2 <= px ? '--blue-ink' : '--line-strong');
-				roundRect(g, x + bw * 0.2, mid - bh / 2, bw * 0.6, bh, bw * 0.3);
-			}
-		}
-		g.fillStyle = tokenColour('--text');
-		if (w && w.env) g.fillRect(px - 1, top, 2, foot - top - 4); else g.fillRect(px - 1, mid - 12, 2, 24);
-		if (scrub !== null) { g.beginPath(); g.arc(px, mid, 7, 0, Math.PI * 2); g.fill(); timeBubble(g, W, px, 1, playTime(now)); }
-	};
-	seek.addEventListener('pointerdown', (e) => {
-		if (e.button !== 0) return;
-		const rect = seek.getBoundingClientRect(), pad = 12;
-		const msAt = (x) => Math.round(Math.max(0, Math.min(1, (x - rect.left - pad) / (rect.width - pad * 2))) * total());
-		scrub = msAt(e.clientX);
-		seek.setPointerCapture(e.pointerId);
-		const move = (ev) => { scrub = msAt(ev.clientX); };
-		const up = () => {
-			seek.removeEventListener('pointermove', move); seek.removeEventListener('pointerup', up); seek.removeEventListener('pointercancel', up);
-			const to = scrub; scrub = null; seekTo(to);
-		};
-		seek.addEventListener('pointermove', move); seek.addEventListener('pointerup', up); seek.addEventListener('pointercancel', up);
-		e.preventDefault();
-	});
-	seek.addEventListener('keydown', (e) => {
-		const d = { ArrowLeft: -5000, ArrowDown: -5000, ArrowRight: 5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key];
-		if (e.key === 'Home') seekTo(0); else if (e.key === 'End') seekTo(total() - 1000); else if (d) seekTo(v.currentTime * 1000 + d); else return;
-		e.preventDefault();
-	});
-
-	const round = (ic, label, onclick) => h('button.player-round', { type: 'button', 'aria-label': label, onclick }, icon(ic, 28));
-	const pill = (ic, label, kind, onclick) => h('button.player-pill' + (kind ? '.' + kind : ''), { type: 'button', onclick }, ic ? icon(ic, 20) : null, label);
-	dlg.append(h('div.sheet-body',
-		playerTop("Playing the clip's video", minimize, leave),
-		frame,
-		h('div.player-heading', h('h2.card-title#watch-title', { tabindex: '-1', autofocus: true }, clipName(c, r)),
-			h('div.small', ['Video', j.height ? j.height + 'p' : null, clockAt(r, c.startMs), dayLabel(r.startedAt)].filter(Boolean).join(' · '))),
-		h('div.player-sound', seek, h('div.player-times', big, left)),
-		h('div.player-transport',
-			round('back5', 'Back 5 seconds', () => seekTo(v.currentTime * 1000 - 5000)),
-			playBtn,
-			round('fwd5', 'Forward 5 seconds', () => seekTo(v.currentTime * 1000 + 5000))),
-		h('div.mix-line', { role: 'status' }, statusIcon, status),
-		h('div.player-pills', pill('music', 'Switch to audio', 'primary', toAudio)),
-		/* the same four as the sound player's: Edit audio, Clip to Clip Studio (the video), Edit note, Share (the video) */
-		playerTiles([
-			['Edit audio', 'cut', () => { leave(); openEditor(r, c); }],
-			['Clip to Clip Studio', 'film', () => { leave(); openVideoStudio(r, c, j, file); }],
-			['Edit note', 'edit', () => { leave(); view.sheet = { clip: key }; view.sheetMode = 'note'; render(); }],
-			['Share', 'share', () => askDownload(j, name, lenMs)]])));
-	document.body.append(dlg);
-	dlg.showModal();
-	whileShown(dlg, draw);
-}
-
 function sessionPage() {
 	const file = view.session;
 	const o = obsRecordings().find((x) => x.file === file);
@@ -7077,8 +7274,8 @@ function sessionPage() {
 /** The player and the clip editor, over every page while they're open. */
 function overlays() {
 	const key = nowPlaying();
-	if (!key) view.fullPlayer = false;
-	return [view.session && !view.edit ? sessionPage() : null, view.edit ? editorPage() : null, view.fullPlayer && key && !view.edit ? playerSheet(key) : null, view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
+	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
+	return [view.session && !view.edit ? sessionPage() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
 }
 
 /** The clip's video on the PC, if it has one: its OBS file, its newest job, its place on the booth list. */

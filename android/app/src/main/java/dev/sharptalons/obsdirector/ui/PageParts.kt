@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,7 +32,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,11 +115,25 @@ internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Un
     BoxWithConstraints(modifier.fillMaxWidth().background(T.surface)) {
         Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-            ToolKey("Edit note", Icons.Outlined.Edit, onClick = onNote)
-            ToolKey("Edit audio", Icons.Outlined.ContentCut, onClick = onAudio)
-            ToolKey("Clip to Clip Studio", Icons.Outlined.Movie, onClick = onStudio)
-            ToolKey(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, enabled = !sharing, onClick = onShare)
+            val keys = listOf(Triple("Edit note", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),
+                Triple("Clip to Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
+            keys.forEach { (label, icon, act) ->
+                // with large text the key grows to hold its whole label; else the editors' 56 dp key
+                if (bigText()) BigKey(label, icon, enabled = !(sharing && act === onShare), onClick = act)
+                else ToolKey(label, icon, enabled = !(sharing && act === onShare), onClick = act)
+            }
         }
+    }
+}
+
+/** A bar key for large text: the icon over its whole label (up to two lines), as tall as they need. */
+@Composable
+private fun BigKey(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
+    Column(Modifier.widthIn(min = 64.dp, max = 140.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { }.padding(horizontal = 4.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(24.dp))
+        Text(label, style = Type.label.copy(color = if (enabled) T.text else T.muted), textAlign = TextAlign.Center, maxLines = 2)
     }
 }
 

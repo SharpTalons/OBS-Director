@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,13 +46,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -253,11 +253,14 @@ private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, onTap: () -> 
 /** A tag under the clip's name, or "+ Tag" (outlined); both open Edit note. */
 @Composable
 private fun TagChip(label: String, on: Boolean, onClick: () -> Unit) {
-    Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (on) T.onTertiaryContainer else T.text),
-        modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Edit note", onClick = onClick)
-            .padding(vertical = 6.dp).clip(RoundedCornerShape(12.dp))
+    // 44 dp to touch; the chip drawn in it with its words in the middle
+    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Edit note", onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(12.dp))
             .then(if (on) Modifier.background(T.tertiaryContainer) else Modifier.border(1.dp, T.outline, RoundedCornerShape(12.dp)))
-            .padding(horizontal = 12.dp, vertical = 5.dp))
+            .padding(horizontal = 12.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+            Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = if (on) T.onTertiaryContainer else T.text))
+        }
+    }
 }
 
 /** A player button on the clip's page: the main one filled, the other tonal. */
@@ -383,7 +386,7 @@ internal fun ActionRow(label: String, icon: ImageVector, tone: Tint? = null, sub
 /** Share or save a clip that has a video: the video as it is, or the sound only, with its latest edits. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ShareWhat(name: String, onVideo: () -> Unit, onAudio: () -> Unit, onDismiss: () -> Unit) {
+internal fun ShareWhat(name: String, onVideo: () -> Unit, onAudio: () -> Unit, onDismiss: () -> Unit) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         ShareWhatBody(name, onVideo, onAudio)
     }

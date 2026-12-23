@@ -9,18 +9,20 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "update-check.hpp"
-#include "ui-kit.hpp"
+#include "desk-dock.hpp"
 
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <plugin-support.h>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
 #include <QMessageBox>
 #include <QNetworkReply>
 #include <QPushButton>
@@ -190,22 +192,26 @@ void UpdateCheck::fetch(bool manual)
 	busy = true;
 	setStatus(text("OBSDirector.Update.Checking"));
 #ifdef _WIN32
-	/* off the main thread; the answer comes back to it (and is dropped if the plugin has gone) */
+	/* Off the main thread. The answer goes back through the application, which outlives this
+	 * object; the QPointer is only moved along here and looked at on the main thread, so an UpdateCheck
+	 * deleted meanwhile (the plugin unloaded) is skipped. Nothing is sent once OBS is closing. */
 	const QString path = QStringLiteral("/repos/%1/releases/latest").arg(QLatin1String(kRepo));
-	QPointer<UpdateCheck> self(this);
-	std::thread([self, manual, path]() {
+	QPointer<UpdateCheck> guard(this);
+	std::thread([self = std::move(guard), manual, path]() mutable {
 		QByteArray body;
 		QString error;
 		const int code =
 			winHttpsGet(L"api.github.com", reinterpret_cast<const wchar_t *>(path.utf16()), body, error);
-		if (self)
-			QMetaObject::invokeMethod(
-				self.data(),
-				[self, manual, code, body, error]() {
-					if (self)
-						self->handleReply(manual, code, body, error);
-				},
-				Qt::QueuedConnection);
+		QCoreApplication *app = QCoreApplication::instance();
+		if (!app || QCoreApplication::closingDown())
+			return;
+		QMetaObject::invokeMethod(
+			app,
+			[target = std::move(self), manual, code, reply = std::move(body), why = std::move(error)]() {
+				if (target)
+					target->handleReply(manual, code, reply, why);
+			},
+			Qt::QueuedConnection);
 	}).detach();
 #else
 	QNetworkRequest req(
@@ -243,7 +249,6 @@ void UpdateCheck::handleReply(bool manual, int code, const QByteArray &body, con
 	latest = tag.startsWith(QLatin1Char('v')) ? tag.mid(1) : tag;
 	page = o.value("html_url")
 		       .toString(QStringLiteral("https://github.com/%1/releases/latest").arg(QLatin1String(kRepo)));
-	notes = o.value("body").toString().trimmed();
 	installer = page;
 	/* the Windows installer on the release, if it is there */
 	for (const auto &a : o.value("assets").toArray()) {
@@ -263,8 +268,18 @@ void UpdateCheck::handleReply(bool manual, int code, const QByteArray &body, con
 		offer(manual);
 }
 
+void UpdateCheck::stop()
+{
+	stopped = true;
+	held = false;
+	if (box)
+		box->close();
+}
+
 void UpdateCheck::obsIdle()
 {
+	if (stopped)
+		return;
 	if (held && !obs_frontend_streaming_active() && !obs_frontend_recording_active()) {
 		held = false;
 		offer(false);
@@ -273,6 +288,8 @@ void UpdateCheck::obsIdle()
 
 void UpdateCheck::offer(bool manual)
 {
+	if (stopped)
+		return;
 	/* never in the middle of a stream or recording: a note now, the question afterwards */
 	if (!manual && (obs_frontend_streaming_active() || obs_frontend_recording_active())) {
 		if (!held && note)
@@ -280,20 +297,36 @@ void UpdateCheck::offer(bool manual)
 		held = true;
 		return;
 	}
+	if (stopped)
+		return;
+	/* one box at a time: Check now again brings the open one forward */
+	if (box) {
+		box->show();
+		box->raise();
+		box->activateWindow();
+		return;
+	}
 	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
-	auto *box = new QMessageBox(main);
+	box = new QMessageBox(main);
 	box->setWindowTitle(text("OBSDirector"));
 	box->setTextFormat(Qt::PlainText);
-	box->setText(text("OBSDirector.Update.Title").arg(latest, QString::fromUtf8(PLUGIN_VERSION)));
-	box->setInformativeText(text("OBSDirector.Update.How"));
-	if (!notes.isEmpty())
-		box->setDetailedText(notes.left(4000));
+	box->setText(text("OBSDirector.Update.Title").arg(latest));
+	/* what to do, and the release's own page for what is new in it */
+	box->setInformativeText(
+		QStringLiteral("%1<br><a href=\"%2\">%3</a>")
+			.arg(text("OBSDirector.Update.How").arg(QString::fromUtf8(PLUGIN_VERSION)).toHtmlEscaped(),
+			     page.toHtmlEscaped(), text("OBSDirector.Update.WhatsNew").toHtmlEscaped()));
+	if (auto *info = box->findChild<QLabel *>(QStringLiteral("qt_msgbox_informativelabel"))) {
+		info->setTextFormat(Qt::RichText);
+		info->setOpenExternalLinks(true);
+	}
 	QPushButton *download = box->addButton(text("OBSDirector.Update.Download"), QMessageBox::AcceptRole);
 	QPushButton *skip = box->addButton(text("OBSDirector.Update.Skip"), QMessageBox::DestructiveRole);
-	box->addButton(text("OBSDirector.Update.Later"), QMessageBox::RejectRole);
+	QPushButton *later = box->addButton(text("OBSDirector.Update.Later"), QMessageBox::RejectRole);
 	skip->setProperty("k", "crumb"); /* the quiet choice, out of the way */
-	Kit::dressBox(box, QStringLiteral("down"), Kit::okBg, Kit::ok, download);
+	ObsLook::dressBox(box, QStringLiteral("down"), true, download);
 	box->setDefaultButton(download);
+	box->setEscapeButton(later);
 	box->setAttribute(Qt::WA_DeleteOnClose);
 	box->setWindowModality(Qt::NonModal);
 	const QString version = latest, url = installer;

@@ -26,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPushButton>
 
 class QApplication;
+class QPainter;
 class QBoxLayout;
 class QLayout;
 
@@ -48,6 +49,8 @@ inline QColor waitBg{0x3a, 0x2f, 0x17}, okBg{0x17, 0x36, 0x28}, redBg{0x4a, 0x1a
 	toastEdge{0x34, 0x37, 0x3d}, edGround{0x11, 0x13, 0x18}, edDialog{0x16, 0x18, 0x1c}, edPanel{0x1a, 0x1c, 0x20},
 	kept{0xd5, 0xe3, 0xff}, wave{0x5c, 0x5f, 0x66}, skipBar{0x7a, 0x52, 0x54}, edBand{0x3c, 0x47, 0x58, 140},
 	personBg{0x3a, 0x2f, 0x55}, cardEdge{0x34, 0x37, 0x3c};
+/* the PC editor: the clip's band on the sound, the picture's black and words over it (both looks) */
+inline QColor edClip{0x12, 0x2b, 0x4c}, edPicture{0x00, 0x00, 0x00}, onPicture{0xc4, 0xc6, 0xd0};
 /* one colour for each level: session (blue), clip (lavender), video (teal) */
 inline QColor lvSession{0x00, 0x31, 0x5f}, lvSessionInk{0xa6, 0xc8, 0xff}, lvClip{0x4f, 0x37, 0x8b},
 	lvClipInk{0xea, 0xdd, 0xff}, lvVideoTop{0x1f, 0x5a, 0x54}, lvVideoEnd{0x0c, 0x1f, 0x1d},
@@ -148,6 +151,53 @@ protected:
 private:
 	QString glyphName;
 	int count = 0;
+};
+
+/* the ring round whatever has the keyboard, drawn by the parts that paint themselves */
+void focusRing(QPainter &p, const QRectF &r, qreal radius);
+
+/* an editor's tool: icon over its name, and the key that does the same in a small key cap
+ * ("Cut out [X]"); [main] fills it blue (the tool being used) */
+class ToolKey : public QAbstractButton {
+	Q_OBJECT
+
+public:
+	ToolKey(const QString &glyphName, const QString &label, const QString &key = {}, QWidget *parent = nullptr);
+	void setMain(bool on);
+	bool isMain() const { return main; }
+	void setGlyph(const QString &name);
+	void setKey(const QString &key);
+	QSize sizeHint() const override;
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void enterEvent(QEnterEvent *) override { update(); }
+	void leaveEvent(QEvent *) override { update(); }
+
+private:
+	QString glyphName, key;
+	bool main = false;
+};
+
+/* a round icon key ([name] is what a screen reader and the tip say); [filled] is the one blue Play */
+class RoundKey : public QAbstractButton {
+	Q_OBJECT
+
+public:
+	RoundKey(const QString &glyphName, const QString &name, int size = 40, bool filled = false,
+		 QWidget *parent = nullptr);
+	void setGlyph(const QString &name);
+	void setBadge(const QString &badge);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void enterEvent(QEnterEvent *) override { update(); }
+	void leaveEvent(QEvent *) override { update(); }
+
+private:
+	QString glyphName, badge;
+	int diameter;
+	bool filled;
 };
 
 /* a thin progress bar (4 px, blue on grey) */

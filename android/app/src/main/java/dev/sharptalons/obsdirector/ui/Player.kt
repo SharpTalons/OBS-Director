@@ -1,16 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Movie
-import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.Canvas
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,84 +9,138 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.automirrored.outlined.Notes
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.material.icons.outlined.Forward5
-import androidx.compose.material.icons.outlined.Pause
-import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Replay5
-import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.automirrored.outlined.VolumeDown
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Forward5
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Replay5
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.PhoneVideo
+import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.RepairManager
+import dev.sharptalons.obsdirector.core.VideoEdit
+import dev.sharptalons.obsdirector.core.VideoPart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** "4:05", or "1:02:09" past an hour. */
 internal fun playTime(ms: Long): String {
@@ -117,389 +162,887 @@ internal fun playingOf(all: List<Recording>, key: String): Playing {
     else Playing("Playing", "", null, null, null)
 }
 
-/** Asks for the full player to open as soon as the sound for a key starts (Play clip on a clip's sheet). */
+/**
+ * The players' times, worked out without Android. A clip's sound is counted along what it keeps ("kept" times: its cut-outs left
+ * out, as the seek bar shows it); a clip's video is in its own times, made of [VideoPart]s each standing for a stretch of the OBS
+ * recording (or for none: extra time at the ends, still pictures). Switching between them goes through the OBS recording's time,
+ * so the moment is the same even when parts were cut out of the sound or out of the video.
+ */
+internal object PlayerTimes {
+    /** How far into [fromMs]..[toMs] moment [ms] is, cut-outs not counted. */
+    fun kept(ms: Long, fromMs: Long, toMs: Long, skips: List<Pair<Long, Long>>): Long {
+        var kept = 0L; var t = fromMs
+        val at = ms.coerceIn(fromMs, toMs)
+        for ((a, b) in skips.sortedBy { it.first }) {
+            if (at < a) break
+            kept += (a - t).coerceAtLeast(0); t = maxOf(t, b)
+            if (at < b) return kept
+        }
+        return kept + (at - t).coerceAtLeast(0)
+    }
+
+    /** The moment [keptMs] into [fromMs]..[toMs] (cut-outs not counted): the opposite of [kept]. */
+    fun moment(keptMs: Long, fromMs: Long, toMs: Long, skips: List<Pair<Long, Long>>): Long {
+        var t = fromMs; var left = keptMs.coerceAtLeast(0)
+        for ((a, b) in skips.sortedBy { it.first }) {
+            if (b <= t) continue
+            if (t + left < a) return t + left
+            left -= (a - t).coerceAtLeast(0); t = maxOf(t, b)
+        }
+        return (t + left).coerceIn(fromMs, toMs)
+    }
+
+    /** How long [fromMs]..[toMs] is without its cut-outs. */
+    fun length(fromMs: Long, toMs: Long, skips: List<Pair<Long, Long>>): Long = kept(toMs, fromMs, toMs, skips)
+
+    private fun same(a: String, b: String) = a.substringBeforeLast('.') == b.substringBeforeLast('.')
+
+    /**
+     * Where moment [ms] of clip [c] (the entry's own time) is in its video: through the OBS recording's time and the video's [parts].
+     * A moment the video hasn't got (cut out of it in Clip Studio) gives the next moment it has; with no way to map it, the moment
+     * counted along what the clip keeps (the video holds the kept parts only).
+     */
+    fun videoAt(ms: Long, r: Recording?, c: Clip, obsFile: String, parts: List<VideoPart>?, lengthMs: Long): Long {
+        val fallback = kept(ms, c.startMs, c.endMs, c.cleanSkips().map { it.fromMs to it.toMs }).coerceIn(0, lengthMs.coerceAtLeast(0))
+        val ps = parts?.takeIf { p -> p.any { it.fileMs >= 0 } } ?: return fallback
+        val f = r?.toObsFile(ms)?.takeIf { same(it.first, obsFile) }?.second ?: return fallback
+        var at = 0L
+        for (p in ps) {
+            if (p.fileMs >= 0 && f >= p.fileMs && f < p.fileMs + p.lengthMs) return at + (f - p.fileMs)
+            at += p.lengthMs
+        }
+        // not in the video: the next moment it has, else the end of the last moment it has
+        at = 0L
+        for (p in ps) { if (p.fileMs > f) return at; at += p.lengthMs }
+        at = 0L; var end = 0L
+        for (p in ps) { at += p.lengthMs; if (p.fileMs >= 0) end = at }
+        return (end - 1).coerceAtLeast(0)
+    }
+
+    /**
+     * The moment of clip [c] (the entry's own time) at time [videoMs] of its video: the opposite of [videoAt]. Extra time at the
+     * ends and still pictures give the nearest moment the video stands for; it is kept inside the clip and off its cut-outs.
+     */
+    fun soundAt(videoMs: Long, r: Recording?, c: Clip, obsFile: String, parts: List<VideoPart>?): Long {
+        val skips = c.cleanSkips().map { it.fromMs to it.toMs }
+        fun inClip(ms: Long) = dev.sharptalons.obsdirector.audio.ClipPlaylist.pastSkips(ms.coerceIn(c.startMs, (c.endMs - 100).coerceAtLeast(c.startMs)), skips)
+            .coerceAtMost((c.endMs - 100).coerceAtLeast(c.startMs))
+        val ps = parts?.takeIf { p -> p.any { it.fileMs >= 0 } }
+        if (ps == null || r == null) return inClip(moment(videoMs, c.startMs, c.endMs, skips))
+        val f = fileAt(ps, videoMs) ?: return inClip(moment(videoMs, c.startMs, c.endMs, skips))
+        val s = r.fromObsFile(obsFile, f) ?: r.obsSpans().firstOrNull { same(it.file, obsFile) }?.let { sp -> sp.fromMs + f - sp.fileStartMs }
+        return inClip(s ?: moment(videoMs, c.startMs, c.endMs, skips))
+    }
+
+    /** The OBS recording's time at [t] of a video made of [parts]; a part standing for no moment gives the nearest one. */
+    private fun fileAt(parts: List<VideoPart>, t: Long): Long? {
+        var at = 0L
+        var before: Long? = null
+        for ((i, p) in parts.withIndex()) {
+            val last = i == parts.lastIndex
+            if (t < at + p.lengthMs || last) {
+                if (p.fileMs >= 0) return p.fileMs + (t - at).coerceIn(0, p.lengthMs - 1)
+                // extra time or a still: the moment just after it, else the one just before
+                var a2 = at + p.lengthMs
+                for (q in parts.drop(i + 1)) { if (q.fileMs >= 0) return q.fileMs; a2 += q.lengthMs }
+                return before
+            }
+            if (p.fileMs >= 0) before = p.fileMs + p.lengthMs - 1
+            at += p.lengthMs
+        }
+        return before
+    }
+
+    /** The clips before and after [id] in [clips] (a session's, in list order: by when they start); null at the ends. */
+    fun neighbours(clips: List<Clip>, id: String): Pair<Clip?, Clip?> {
+        val list = clips.sortedBy { it.startMs }
+        val i = list.indexOfFirst { it.id == id }
+        if (i < 0) return null to null
+        return list.getOrNull(i - 1) to list.getOrNull(i + 1)
+    }
+
+    /** Previous clip: more than 3 s in, it goes back to the start of this one first. */
+    fun previousRestarts(keptPosMs: Long): Boolean = keptPosMs > RESTART_MS
+
+    const val RESTART_MS = 3000L
+}
+
+/** The full player page is up (else only the mini player shows), and who asked for it to open. */
 object PlayerUi {
-    internal val wanted = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    internal val wanted = MutableStateFlow<String?>(null)
+    /** the page is showing (true) or only the mini player (false); for the sound and the video alike */
+    internal val page = MutableStateFlow(false)
+    internal val fullScreen = MutableStateFlow(false)
+    /** Asks for the page to open as soon as the sound for [key] starts (Play clip on a clip's sheet). */
     fun openWhenPlaying(key: String) { wanted.value = key }
 }
 
 /**
- * The player above the tabs while a clip or an AAC file plays: a floating pill with a small cookie
- * artwork, what's playing over Material You's wavy progress line, a cookie Play/Pause and Stop.
- * It rises in from the tabs when a clip starts and sinks away when the sound ends. Tapping it
- * opens the full player, whose artwork grows out of the pill's. It belongs to the app's frame, so
- * it stays on every tab until the sound ends.
+ * What the player's keys and gestures do. The page only ever calls these, so the screenshots and checks can count and stand in
+ * for them; the app never changes them.
+ */
+internal object PlayerDo {
+    var seekSound: (Long) -> Unit = { ClipPlayer.seek(it) }
+    var seekVideo: (Int) -> Unit = { VideoNow.seek(it) }
+    /** plays clip [c] of [r] from moment [atMs] (waiting there when paused) */
+    var startSound: (Recording, Clip, Long, Boolean) -> Unit = { r, c, at, paused -> startClipSound(r, c, at, paused) }
+    var openVideo: (VideoNow.Item, Int, Boolean) -> Unit = { i, at, paused -> VideoNow.open(i, at, paused) }
+    /** the parts of a video, worked out off the main thread (it may read the file's length) */
+    var partsOf: suspend (PhoneVideo) -> List<VideoPart>? = { v -> withContext(Dispatchers.IO) { runCatching { VideoEdit.partsOf(v) }.getOrNull() } }
+}
+
+private val playerScope = MainScope()
+
+/** Loads clip [c]'s sound and plays it from [at] (or waits there, [paused]); as [Director.playClip], with the same ticket rules. */
+private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
+    val key = clipKey(r, c)
+    val ticket = ClipPlayer.reserve(key)
+    playerScope.launch {
+        val pieces = withContext(Dispatchers.IO) { Director.clipAudio(r, c, c.startMs, c.endMs) }
+        if (!ClipPlayer.isCurrent(ticket)) return@launch
+        when {
+            pieces.isEmpty() -> { ClipPlayer.cancel(ticket); Director.toast("No audio saved for this part.") }
+            !ClipPlayer.play(key, pieces, c.startMs, c.endMs, at, ticket, c.cleanSkips().map { it.fromMs to it.toMs }, paused) -> {
+                ClipPlayer.cancel(ticket); Director.toast("Couldn't play this audio.")
+            }
+        }
+    }
+}
+
+/** The app's video item for clip [c]: Clip to Clip Studio, Edit audio and Share as everywhere else. */
+internal fun videoItem(context: android.content.Context, r: Recording, c: Clip, v: PhoneVideo) = VideoNow.Item(v, v.obsFile.substringBeforeLast('.'), clipTitle(r, c), r, c,
+    { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
+    { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(v.path), "video/mp4", clipTitle(r, c)) })
+
+/**
+ * Coming back: Edit audio or Clip to Clip Studio opened from the player brings the page back once it closes, at the same moment,
+ * paused, with the clip's sound as it is now (saved or not). It watches the editors from outside: their open state going to
+ * something and back to nothing. Opening them anywhere else is unchanged.
+ */
+internal object PlayerReturn {
+    private var job: Job? = null
+
+    /** [atMs]: the moment (the entry's own time) for the sound; [video], [videoMs]: the video and where it was, when it was the video. */
+    fun arm(context: android.content.Context, r: Recording, c: Clip, studio: Boolean, atMs: Long, video: PhoneVideo?, videoMs: Int) {
+        job?.cancel()
+        val app = context.applicationContext
+        job = playerScope.launch {
+            val open = if (studio) ClipStudioing.open else ClipEditing.open
+            open.first { it != null }
+            open.first { it == null }
+            val rr = ClipStore.recordings.value.firstOrNull { it.file == r.file } ?: return@launch
+            val cc = rr.clips.firstOrNull { it.id == c.id } ?: return@launch
+            val v = video?.let { PhoneVideos.videos.value.values.firstOrNull { x -> x.clipId == cc.id } }
+            PlayerUi.page.value = true
+            if (v != null && video != null) {
+                // Clip Studio may have saved a new video: the same moment of the recording in it
+                val same = v.path == video.path && v.savedAt == video.savedAt && v.parts == video.parts
+                val at = if (same) videoMs.toLong() else {
+                    val moment = PlayerTimes.soundAt(videoMs.toLong(), r, c, video.obsFile, PlayerDo.partsOf(video))
+                    PlayerTimes.videoAt(moment, rr, cc, v.obsFile, PlayerDo.partsOf(v), v.lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+                }
+                PlayerDo.openVideo(videoItem(app, rr, cc, v), at.toInt(), true)
+            }
+            else {
+                // the sound, or the video's moment in it when the video is gone
+                val moment = if (video != null) PlayerTimes.soundAt(videoMs.toLong(), r, c, video.obsFile, PlayerDo.partsOf(video)) else atMs
+                val skips = cc.cleanSkips().map { it.fromMs to it.toMs }
+                PlayerDo.startSound(rr, cc, dev.sharptalons.obsdirector.audio.ClipPlaylist.pastSkips(moment.coerceIn(cc.startMs, (cc.endMs - 100).coerceAtLeast(cc.startMs)), skips), true)
+            }
+        }
+    }
+}
+
+/**
+ * The mini player above the tabs while a clip or an AAC file plays, and the full player page. The pill rises in from the tabs when
+ * a clip starts and sinks away when the sound ends; a tap opens the page, which slides up over everything. It belongs to the app's
+ * frame, so it stays on every tab until the sound ends.
  */
 @Composable
 fun MiniPlayer() {
     val p by ClipPlayer.playback.collectAsState()
-    var full by rememberSaveable { mutableStateOf(false) }
+    val page by PlayerUi.page.collectAsState()
     val on = p.playing && p.key.contains(':')
-    if (!on && full) LaunchedEffect(Unit) { full = false }
-    // Play clip on a clip's sheet: the full player opens once its sound starts
+    // Play clip on a clip's sheet: the page opens once its sound starts
     val wanted by PlayerUi.wanted.collectAsState()
     val loading by ClipPlayer.loading.collectAsState()
     LaunchedEffect(wanted, loading, on, p.key) {
         val w = wanted ?: return@LaunchedEffect
-        if (on && p.key == w) { full = true; PlayerUi.wanted.value = null } else if (loading != w) PlayerUi.wanted.value = null
+        if (on && p.key == w) { PlayerUi.page.value = true; PlayerUi.wanted.value = null } else if (loading != w) PlayerUi.wanted.value = null
     }
     // the last thing that played, so the pill can sink away showing it
     var shown by remember { mutableStateOf(p) }
     if (on) shown = p
     val all by ClipStore.recordings.collectAsState()
-    val duck = Prefs.settings.collectAsState().value.duckPct
-    AnimatedVisibility(on, enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 380f)) { it } + fadeIn() + scaleIn(initialScale = 0.92f),
+    val video by VideoNow.item.collectAsState()
+    AnimatedVisibility(on && !page && video == null, enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 380f)) { it } + fadeIn() + scaleIn(initialScale = 0.92f),
         exit = slideOutVertically { it } + fadeOut()) {
         val q = shown
         val what = playingOf(all, q.key)
-        val span = (q.toMs - q.fromMs).coerceAtLeast(1)
-        val done = (q.posMs - q.fromMs).coerceIn(0, span)
-        val pill = RoundedCornerShape(36.dp)
-        Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 72.dp).shadow(10.dp, pill, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(pill).background(T.surfaceHigh)
-            .clickable(role = Role.Button, onClickLabel = "Open the player") { full = true }
-            .padding(start = 10.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // the artwork; it hides while the full player is open, which grows its own out of this spot
-            val art by animateFloatAsState(if (full) 0f else 1f, tween(220), label = "art")
-            Box(Modifier.size(52.dp).graphicsLayer { alpha = art; scaleX = 0.6f + 0.4f * art; scaleY = 0.6f + 0.4f * art }
-                .clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-                CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 30.dp, height = 22.dp), bars = 7, r = what.r, c = what.c, aac = what.aac)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(what.title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MiniWave(done / span.toFloat(), playing = !q.paused, Modifier.weight(1f).height(12.dp))
-                    Text(if (q.paused) "Paused" else "${playTime(done)} / ${playTime(span)}",
-                        style = Type.mono.copy(fontSize = 12.sp, color = T.text2), maxLines = 1)
+        val span = PlayerTimes.length(q.fromMs, q.toMs, q.skips).coerceAtLeast(1)
+        val done = PlayerTimes.kept(q.posMs, q.fromMs, q.toMs, q.skips).coerceIn(0, span)
+        MiniBar(what.c?.shortName() ?: what.title, "${playTime(done)} / ${playTime(span)} · Sound", !q.paused, done / span.toFloat(),
+            onOpen = { PlayerUi.page.value = true }, onToggle = { ClipPlayer.toggle() }, onStop = { ClipPlayer.stop() }) {
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Level.session.bg), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                    CookieWave(null, q.fromMs, q.toMs, q.posMs, Modifier.size(width = 26.dp, height = 18.dp), bars = 7, r = what.r, c = what.c, aac = what.aac)
                 }
             }
-            Box(Modifier.size(52.dp).clip(CookieShape(8, 0.06f)).background(T.primary).clickable(role = Role.Button) { ClipPlayer.toggle() }
-                .semantics { contentDescription = if (q.paused) "Play" else "Pause" }, contentAlignment = Alignment.Center) {
-                Icon(if (q.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, null, tint = T.onPrimary, modifier = Modifier.size(26.dp))
+        }
+    }
+    PlayerPageHost()
+}
+
+/**
+ * The one mini player, for the sound and the video alike (72 dp, 24 dp corners): the artwork or the moving picture, the name on
+ * one line, "0:41 / 1:40 · Sound", Play/Pause, Stop playing, and a thin progress line along its foot. A tap opens the page.
+ */
+@Composable
+internal fun MiniBar(title: String, time: String, playing: Boolean, fraction: Float, onOpen: () -> Unit, onToggle: () -> Unit, onStop: () -> Unit,
+                     art: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    Box(Modifier.padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 72.dp).shadow(10.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+        .clip(shape).background(T.surfaceHigh)
+        .clickable(role = Role.Button, onClickLabel = "Open the player", onClick = onOpen)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 9.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            art()
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(time, style = Type.mono.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { ClipPlayer.stop() }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggle)
+                .semantics { contentDescription = if (playing) "Pause" else "Play" }, contentAlignment = Alignment.Center) {
+                Icon(if (playing) Icons.Outlined.Pause else Icons.Filled.PlayArrow, null, tint = T.text, modifier = Modifier.size(30.dp))
+            }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onStop)
                 .semantics { contentDescription = "Stop playing" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Close, null, tint = T.text2)
             }
         }
+        // where it is: decoration only, the page has the seek bar
+        Canvas(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).clearAndSetSemantics { }) {
+            drawRect(T.primary, size = Size(size.width * fraction.coerceIn(0f, 1f), size.height))
+        }
     }
-    if (full && on) PlayerSheet(p, playingOf(all, p.key), duck, onDismiss = { full = false })
 }
 
-/** The mini player's progress: the part played a small moving wave, the rest a flat line. Not a control: the pill opens the player. */
+/** Everything the page shows, for the sound and the video alike. Times are what the seek bar shows (see [PlayerTimes]). */
+internal class PageModel(
+    val key: String, val video: Boolean, val r: Recording?, val c: Clip?, val aac: String?, val v: PhoneVideo?, val item: VideoNow.Item?,
+    /** the clip has its video on this phone: the Sound | Video switch shows */
+    val hasVideo: Boolean,
+    val title: String, val line: String, val tag: String?,
+    val posMs: Long, val lenMs: Long, val playing: Boolean, val ended: Boolean, val loading: Boolean,
+    val prev: Clip?, val next: Clip?, val status: String,
+    /** loudness 0..1 at a time of the seek bar; null: not known */
+    val loudness: ((Long) -> Float)?,
+    /** the moment (entry time) for a time of the seek bar, for the sound's player */
+    val momentOf: (Long) -> Long,
+)
+
+/** The page, over everything: shown while it's wanted and something plays (or is loading), never in Android's small window. */
 @Composable
-private fun MiniWave(fraction: Float, playing: Boolean, modifier: Modifier) {
-    val drift = androidx.compose.animation.core.rememberInfiniteTransition(label = "miniwave")
-        .animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "phase")
-    Canvas(modifier.clearAndSetSemantics { }) {
-        val phase = if (playing) drift.value else 0f
-        wavyLine(fraction * size.width, phase, stroke = 3.dp.toPx(), amp = 2.dp.toPx(), wl = 12.dp.toPx(), gap = 4.dp.toPx())
-    }
-}
-
-/** Material You's wavy line: a wave in the primary colour up to [px], then a flat track. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.wavyLine(px: Float, phase: Float, stroke: Float, amp: Float, wl: Float, gap: Float) {
-    val mid = size.height / 2
-    val round = androidx.compose.ui.graphics.StrokeCap.Round
-    if (px - gap > stroke / 2) {
-        val path = androidx.compose.ui.graphics.Path()
-        var x = stroke / 2
-        path.moveTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat())
-        while (x < px - gap) { x += 2f; path.lineTo(x, mid + amp * kotlin.math.sin((x / wl - phase) * 2 * Math.PI).toFloat()) }
-        drawPath(path, T.primary, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = round))
-    }
-    if (px + gap < size.width - stroke / 2)
-        drawLine(T.secondaryContainer, Offset(px + gap, mid), Offset(size.width - stroke / 2, mid), stroke, round)
-}
-
-
-/**
- * The full player, built round the sound. From the top: what's playing; the sound itself, tall
- * enough to grab anywhere (tap or drag to move, with the time under your finger while you drag);
- * where you are in large figures, with the time left beside it; back and forward 5 s round a large
- * Play/Pause; how the live mix is set; then, in one row of pills, Edit and Share for a clip (Share
- * for an AAC file) and Stop, in red.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlayerSheet(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        PlayerSheetBody(p, what, duck, onDismiss)
-    }
-}
-
-/** What the player sheet holds, apart from the sheet itself. */
-@Composable
-internal fun PlayerSheetBody(p: ClipPlayer.State, what: Playing, duck: Int, onDismiss: () -> Unit) {
+private fun PlayerPageHost() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
-    val span = (p.toMs - p.fromMs).coerceAtLeast(1)
-    var scrub by remember(p.key) { mutableStateOf<Long?>(null) }
-    val at = scrub ?: p.posMs.coerceIn(p.fromMs, p.toMs)
-    val envelope = what.r?.let { r -> what.c?.let { c -> RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope) } }
-    var noting by remember(p.key) { mutableStateOf(false) }
+    val p by ClipPlayer.playback.collectAsState()
+    val item by VideoNow.item.collectAsState()
+    val page by PlayerUi.page.collectAsState()
+    val pip by VideoNow.pip.collectAsState()
+    val loading by ClipPlayer.loading.collectAsState()
+    val soundOn = p.playing && p.key.contains(':')
+    // nothing plays or is on its way: the page is done
+    LaunchedEffect(soundOn, item, loading) { if (!soundOn && item == null && loading == null) { PlayerUi.page.value = false; PlayerUi.fullScreen.value = false } }
+    val show = page && !pip && (soundOn || item != null || loading != null)
+    // the sound stays at its end while the page shows it; in the mini player it ends as before
+    val holdKey = if (show && item == null && soundOn) p.key else null
+    DisposableEffect(holdKey) {
+        ClipPlayer.holdAtEnd = holdKey
+        onDispose { if (ClipPlayer.holdAtEnd == holdKey) ClipPlayer.holdAtEnd = null }
+    }
+    val model = pageModel(p, item, soundOn, loading)
+    var last by remember { mutableStateOf<PageModel?>(null) }
+    if (show && model != null) last = model
+    val vis = remember { MutableTransitionState(false) }
+    vis.targetState = show && last != null
+    val m = last ?: return
+    if (!vis.currentState && !vis.targetState) return
+    Dialog(onDismissRequest = { toMini() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
+        AnimatedVisibility(vis, enter = slideInVertically(tween(320)) { it }, exit = slideOutVertically(tween(240)) { it }) {
+            val full by PlayerUi.fullScreen.collectAsState()
+            if (full && m.video && m.item != null) FullScreenVideo(m) else PlayerPage(m, context)
+        }
+    }
+}
+
+/** The page goes small; a sound that already finished goes with it, as it would have in the mini player. */
+private fun toMini() {
+    PlayerUi.fullScreen.value = false
+    PlayerUi.page.value = false
+    val p = ClipPlayer.playback.value
+    if (p.playing && p.ended && VideoNow.item.value == null) ClipPlayer.stop()
+}
+
+@Composable
+private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolean, loading: String?): PageModel? {
     val all by ClipStore.recordings.collectAsState()
-    // the clip as it is now, so a note saved here shows at once
-    val clipNow = what.r?.let { r -> all.firstOrNull { it.file == r.file }?.clips?.firstOrNull { it.id == what.c?.id } } ?: what.c
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        val r = what.r; val c = clipNow
-        if (noting && r != null && c != null) {
-            // the clip's note and tags, written here without leaving the player
-            Text("Note and tags", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
-            NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
-                ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
-                Director.toast("Saved")
-                noting = false
-            }, onCancel = { noting = false })
-            return@Column
-        }
-
-        // Mini player (the sheet goes, the sound plays on above the tabs) and Stop playing, at the top as in the video player
-        PlayerTop("Playing the clip's sound", onMini = onDismiss, onStop = { ClipPlayer.stop(); onDismiss() })
-
-        // the artwork: a Material You "cookie" with the sound inside, the part played brighter
-        // it grows out of the mini player's small cookie, turning as it settles
-        val grow = remember(p.key) { androidx.compose.animation.core.Animatable(0f) }
-        LaunchedEffect(p.key) { grow.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 260f)) }
-        Box(Modifier.align(Alignment.CenterHorizontally).size(232.dp)
-            .graphicsLayer { val k = 0.22f + 0.78f * grow.value; scaleX = k; scaleY = k; rotationZ = (1f - grow.value) * -40f; alpha = (grow.value * 2f).coerceAtMost(1f) }
-            .clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-            CookieWave(envelope, p.fromMs, p.toMs, at, Modifier.size(width = 156.dp, height = 96.dp), r = what.r, c = what.c, aac = what.aac)
-        }
-
-        // what's playing: its name (with its note), its first tag, and where the sound comes from
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(c?.shortName() ?: what.title, style = Type.display.copy(fontSize = 30.sp, lineHeight = 34.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() })
-                // the title already holds the note, so this line says only where the sound comes from
-                val line = listOfNotNull(if (c != null && c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else if (c != null) "Live sound" else null)
-                    .joinToString(" · ").ifBlank { what.sub }
-                if (line.isNotEmpty()) Text(line, style = Type.row.copy(color = T.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (c != null && what.sub.isNotEmpty()) Text(what.sub, style = Type.meta)
-            }
-            c?.tags?.firstOrNull()?.let { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
-        }
-
-        // where you are: Material You's wavy progress line; tap or drag it to move
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WavyProgress(p.fromMs, p.toMs, at, playing = !p.paused && scrub == null, Modifier.fillMaxWidth().height(40.dp),
-                onScrub = { scrub = it }, onSeek = { scrub = null; ClipPlayer.seek(it) }, title = what.title)
-            Row(Modifier.fillMaxWidth()) {
-                Text(playTime(at - p.fromMs), style = Type.monoSmall.copy(color = if (scrub != null) T.accent else T.text2), modifier = Modifier.weight(1f))
-                Text(playTime(span), style = Type.monoSmall.copy(color = T.text2))
-            }
-        }
-
-        // back 5 s, a large squircle Play/Pause, forward 5 s: one connected group
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TransportKey(Icons.Outlined.Replay5, "Back 5 seconds", Modifier.weight(1f), RoundedCornerShape(44.dp, 16.dp, 16.dp, 44.dp), T.secondaryContainer, T.onSecondaryContainer) {
-                ClipPlayer.seek(maxOf(p.fromMs, p.posMs - 5000))
-            }
-            TransportKey(if (p.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause, if (p.paused) "Play" else "Pause", Modifier.weight(1.5f),
-                RoundedCornerShape(28.dp), T.primary, T.onPrimary, big = true) { ClipPlayer.toggle() }
-            TransportKey(Icons.Outlined.Forward5, "Forward 5 seconds", Modifier.weight(1f), RoundedCornerShape(16.dp, 44.dp, 44.dp, 16.dp), T.secondaryContainer, T.onSecondaryContainer) {
-                ClipPlayer.seek(minOf(p.toMs, p.posMs + 5000))
-            }
-        }
-
-        // how the live mix is set, as a quiet line
-        Text(if (p.paused) "Paused · the live mix is back at full level" else "Live mix lowered $duck% while this plays",
-            style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
-
-        // the clip has its video on this phone: carry on watching it from this very moment
-        val videos by dev.sharptalons.obsdirector.core.PhoneVideos.videos.collectAsState()
-        val video = if (r != null && c != null) videos.values.firstOrNull { it.clipId == c.id } else null
-        if (video != null && r != null && c != null) SheetMainButton("Switch to video", Icons.Outlined.Videocam) {
-            val from = (p.posMs - c.startMs).coerceAtLeast(0).toInt()
-            ClipPlayer.stop(); onDismiss()
-            VideoNow.open(VideoNow.Item(video, video.obsFile.substringBeforeLast('.'), clipTitle(r, c), r, c,
-                { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
-                { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(video.path), "video/mp4", clipTitle(r, c)) }), startMs = from)
-        }
-
-        // what you can do with the clip, the same four in both players: Edit audio, Clip to Clip Studio, Edit note, Share
-        PlayerKeys(buildList {
-            if (r != null && c != null) {
-                add(Triple("Edit audio", Icons.Outlined.ContentCut) { onDismiss(); ClipEditing.open(r, c) })
-                add(Triple("Clip to Clip Studio", Icons.Outlined.Movie) { ClipPlayer.stop(); onDismiss(); ClipStudioing.open(r, c) })
-                add(Triple("Edit note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
-                add(Triple("Share", Icons.Outlined.Share) {
-                    dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) }
-                })
-            } else if (what.aac != null) add(Triple("Share", Icons.Outlined.Share) { shareAac(context, what.aac) })
-        }, sharing = r != null && c != null && "share:" + clipKey(r, c) in busy)
+    val videos by PhoneVideos.videos.collectAsState()
+    val duck = Prefs.settings.collectAsState().value.duckPct
+    val vPos by VideoNow.pos.collectAsState()
+    val vDur by VideoNow.dur.collectAsState()
+    val vPlaying by VideoNow.playing.collectAsState()
+    val vEnded by VideoNow.ended.collectAsState()
+    val vParts by VideoNow.parts.collectAsState()
+    if (item != null) {
+        val r = item.r?.let { rec -> all.firstOrNull { it.file == rec.file } } ?: item.r
+        val c = r?.clips?.firstOrNull { it.id == item.c?.id } ?: item.c
+        val (prev, next) = if (r != null && c != null) PlayerTimes.neighbours(r.clips, c.id) else null to null
+        val loud = soundOf(r, c, null, c?.startMs ?: 0, c?.endMs ?: 0)
+        val parts = vParts
+        return PageModel(clipKey0(r, c, item.v.path), true, r, c, null, item.v, item, r != null && c != null,
+            c?.shortName() ?: item.title, listOf("Video", PhoneVideos.qualityLabel(item.v.quality), c?.let { recordingDay(it.createdAt) } ?: item.top).joinToString(" · "),
+            c?.tags?.firstOrNull()?.let { tagLabel(it) },
+            vPos.toLong(), vDur.toLong().coerceAtLeast(1), vPlaying, vEnded, false, prev, next,
+            when { vEnded -> "Finished · the end of the video"; vPlaying -> "Playing the video on this phone"; else -> "Paused" },
+            loud?.let { f -> { t: Long -> if (r != null && c != null) f(PlayerTimes.soundAt(t, r, c, item.v.obsFile, parts)) else 0f } },
+            { t -> if (r != null && c != null) PlayerTimes.soundAt(t, r, c, item.v.obsFile, parts) else t })
     }
+    val key = if (soundOn) p.key else loading ?: return null
+    val what = playingOf(all, key)
+    val r = what.r; val c = what.c
+    val isLoading = !soundOn
+    val from = if (soundOn) p.fromMs else c?.startMs ?: 0
+    val to = if (soundOn) p.toMs else c?.endMs ?: 0
+    val skips = if (soundOn) p.skips else c?.cleanSkips()?.map { it.fromMs to it.toMs } ?: emptyList()
+    val (prev, next) = if (r != null && c != null) PlayerTimes.neighbours(r.clips, c.id) else null to null
+    val loud = soundOf(r, c, what.aac, from, to)
+    return PageModel(key, false, r, c, what.aac, null, null, c != null && videos.values.any { it.clipId == c.id },
+        c?.shortName() ?: what.title.substringBeforeLast('.'),
+        listOfNotNull(if (c == null) "AAC file" else if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else "Live sound",
+            c?.let { recordingDay(it.createdAt) } ?: "on this phone").joinToString(" · "),
+        c?.tags?.firstOrNull()?.let { tagLabel(it) },
+        PlayerTimes.kept(if (p.key == key) p.posMs else from, from, to, skips), PlayerTimes.length(from, to, skips).coerceAtLeast(1), soundOn && !p.paused, soundOn && p.ended, isLoading,
+        prev, next,
+        when { isLoading -> "Loading…"; p.ended -> "Finished · the live mix is back at full level"; p.paused -> "Paused · the live mix is back at full level"
+            else -> "Live mix lowered $duck% while this plays" },
+        loud?.let { f -> { t: Long -> f(PlayerTimes.moment(t, from, to, skips)) } },
+        { t -> PlayerTimes.moment(t, from, to, skips) })
 }
+
+private fun clipKey0(r: Recording?, c: Clip?, path: String) = if (r != null && c != null) clipKey(r, c) else "video:$path"
 
 /**
- * The top of both players: Mini player on the left (the sheet goes and it plays on small above the
- * tabs, as a swipe down does), what's playing in the middle, Stop playing on the right.
+ * The clip's real sound as loudness 0..1 at a moment (the entry's own time): its peaks every 10 ms, worked out once and kept
+ * ([PeaksCache]); until then the rough loudness the phone kept while it recorded; null when neither is known.
  */
 @Composable
-private fun PlayerTop(what: String, onMini: () -> Unit, onStop: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TopRound(Icons.Outlined.KeyboardArrowDown, "Mini player", onMini)
-        Text(what, style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
-        TopRound(Icons.Outlined.Close, "Stop playing", onStop)
-    }
-}
-
-@Composable
-private fun TopRound(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(CircleShape).background(T.raised).clickable(role = Role.Button, onClickLabel = label, onClick = onClick)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = T.text, modifier = Modifier.size(24.dp))
-    }
-}
-
-/**
- * What you can do with what's playing, under the main button, the same in the sound player and the
- * video player: one connected group of tiles, each an icon over its name. [sharing]: Share spins.
- */
-@Composable
-private fun PlayerKeys(keys: List<Triple<String, ImageVector, () -> Unit>>, sharing: Boolean) {
-    if (keys.isEmpty()) return
-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        keys.forEachIndexed { i, (label, icon, act) ->
-            val first = i == 0; val last = i == keys.lastIndex
-            val shape = RoundedCornerShape(if (first) 24.dp else 6.dp, if (last) 24.dp else 6.dp, if (last) 24.dp else 6.dp, if (first) 24.dp else 6.dp)
-            Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 84.dp).clip(shape).background(T.raised).clickable(role = Role.Button, onClick = act)
-                .padding(horizontal = 4.dp, vertical = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-                // Share takes a moment to cut the clip: a spinner shows it's on its way
-                if (label == "Share" && sharing)
-                    androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp), color = T.text, strokeWidth = 2.dp)
-                else Box(Modifier.size(40.dp).clip(CircleShape).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
-                    Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
+private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: Long): ((Long) -> Float)? {
+    val context = LocalContext.current
+    val real by androidx.compose.runtime.produceState<Pair<FloatArray, Long>?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, toMs) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                when {
+                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, toMs) to fromMs
+                    aac != null -> PeaksCache.peaks(context, Director.aacFile(aac), toMs) to 0L
+                    else -> null
                 }
-                Text(label, style = Type.meta.copy(fontWeight = FontWeight.SemiBold, color = T.text, lineHeight = 15.sp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
+            }.getOrNull()?.takeIf { it.first.any { v -> v > 0f } }
+        }
+    }
+    val envelope = remember(r, c) { r?.let { rec -> c?.let { RepairManager.envelopeFor(it, Director.liveEnvelope(rec.file) ?: rec.envelope) } }?.takeIf { it.isNotEmpty() } }
+    val rl = real
+    return remember(rl, envelope) {
+        when {
+            rl != null -> { val scale = PeaksCache.scale(rl.first); { ms: Long -> (rl.first.getOrElse(((ms - rl.second) / 10).toInt()) { 0f } / scale).coerceIn(0f, 1f) } }
+            envelope != null -> { ms: Long -> envelope.getOrElse((ms / Trim.ENVELOPE_MS).toInt()) { 0f }.coerceIn(0f, 1f) }
+            else -> null
+        }
+    }
+}
+
+/**
+ * The player page. Sound and video share it; only the picture changes. From the top: Mini player, the Sound | Video switch and
+ * Stop playing; the picture (the cookie artwork with the sound inside, or the video), which gives up height first; the name with
+ * one line and the first tag; the clip's real sound as the seek bar; previous clip, back 5 s, Play/Pause, forward 5 s, next clip;
+ * one status line; then the editors' tool row: Edit note, Edit audio, Clip to Clip Studio, Share. Wide: the picture left.
+ */
+@Composable
+internal fun PlayerPage(m: PageModel, context: android.content.Context) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    var noting by remember(m.key) { mutableStateOf(false) }
+    var drag by remember { mutableFloatStateOf(0f) }
+    val dragState = rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) }
+    // swipe down on the picture or the top: the page goes small
+    val swipe = Modifier.draggable(dragState, Orientation.Vertical, onDragStopped = { v ->
+        if (drag > with(density) { 120.dp.toPx() } || v > 1800f) toMini()
+        drag = 0f
+    })
+    BoxWithConstraints(Modifier.fillMaxSize().testTag("player-page").graphicsLayer { translationY = drag }.background(T.ground)) {
+        val wide = maxWidth >= 600.dp && maxWidth > maxHeight
+        val compact = maxHeight < 700.dp
+        val top = @Composable { PageTop(m, context, swipe) }
+        val picture = @Composable { Picture(m, context, swipe) }
+        val rest = @Composable { PageControls(m, context, compact, onNote = { noting = true }, scope = scope) }
+        if (wide) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Box(Modifier.weight(1f).fillMaxHeight()) { picture() }
+            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { top(); rest() }
+        } else FitColumn(maxHeight, Modifier.windowInsetsPadding(WindowInsets.systemBars), top, picture, rest)
+        if (noting) NoteOver(m) { noting = false }
+    }
+}
+
+/**
+ * Top, picture and the rest, one under the other in [height]: the picture takes what the others leave, but never less than 120 dp;
+ * when even that doesn't fit (very large text) the whole column scrolls, so every control can still be reached.
+ */
+@Composable
+private fun FitColumn(height: Dp, modifier: Modifier, top: @Composable () -> Unit, picture: @Composable () -> Unit, rest: @Composable () -> Unit) {
+    val scroll = rememberScrollState()
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val h = constraints.maxHeight.takeIf { it != Constraints.Infinity } ?: with(LocalDensity.current) { height.roundToPx() }
+        Layout(contents = listOf(top, picture, rest), modifier = Modifier.fillMaxWidth().verticalScroll(scroll)) { (t, p, r), c ->
+            val w = c.maxWidth
+            val loose = Constraints(maxWidth = w)
+            val tp = t.map { it.measure(loose) }
+            val rp = r.map { it.measure(loose) }
+            val th = tp.sumOf { it.height }; val rh = rp.sumOf { it.height }
+            val ph = maxOf(120.dp.roundToPx(), h - th - rh)
+            val pp = p.map { it.measure(Constraints.fixed(w, ph)) }
+            layout(w, th + ph + rh) {
+                var y = 0
+                tp.forEach { it.place(0, y); y += it.height }
+                pp.forEach { it.place(0, y) }; y += ph
+                rp.forEach { it.place(0, y); y += it.height }
+            }
+        }
+    }
+}
+
+/** ⌄ Mini player, the Sound | Video switch (or what plays, when there's nothing to switch to), ✕ Stop playing. 60 dp. */
+@Composable
+private fun PageTop(m: PageModel, context: android.content.Context, modifier: Modifier) {
+    val scope = rememberCoroutineScope()
+    Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).then(modifier).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        TopKey(Icons.Outlined.KeyboardArrowDown, "Mini player") { toMini() }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            when {
+                m.hasVideo -> SoundVideoSwitch(m.video) { video -> scope.launch { switchTo(m, video, context) } }
+                m.aac != null -> Text(playingOf(emptyList(), m.key).title, style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                else -> Text("Sound", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = T.text2), maxLines = 1)
+            }
+        }
+        TopKey(Icons.Outlined.Close, "Stop playing") { if (m.video) VideoNow.close() else ClipPlayer.stop(); PlayerUi.page.value = false }
+    }
+}
+
+@Composable
+private fun TopKey(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = T.text, modifier = Modifier.size(28.dp))
+    }
+}
+
+/** Sound | Video: which picture the page shows. Switching carries on from the same moment. */
+@Composable
+private fun SoundVideoSwitch(video: Boolean, onPick: (Boolean) -> Unit) {
+    // very large text: the words alone, so both still fit
+    val icons = LocalDensity.current.fontScale < 1.5f
+    Row(Modifier.clip(RoundedCornerShape(26.dp)).background(T.surfaceHigh).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        listOf(false to "Sound", true to "Video").forEach { (isVideo, label) ->
+            val on = video == isVideo
+            Row(Modifier.weight(1f, fill = false).heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
+                .clickable(role = Role.Tab) { if (!on) onPick(isVideo) }.semantics { selected = on }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (icons) Icon(if (isVideo) Icons.Outlined.Videocam else Icons.Outlined.Headphones, null, tint = if (on) T.onSecondaryContainer else T.text2, modifier = Modifier.size(20.dp))
+                Text(label, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.onSecondaryContainer else T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
 /**
- * The video player, built from the sound player's own parts so switching between them is one
- * player changing its picture: the same sheet, the video where the sound has its artwork, the same
- * name and lines under it, the same wavy line, the same back 5 s / Play / forward 5 s keys, the same
- * main button (Switch to audio, where the sound has Switch to video) and the same row of keys.
- * Closing the sheet keeps it playing in the mini video player, as the sound does.
+ * Sound to video or back, from the same moment: through the OBS recording's time, so cut-out parts of the sound and parts taken out
+ * of the video don't move it. The new one starts playing if the old one was, else waits paused.
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun FullVideoSheet(i: VideoNow.Item) {
-    ModalBottomSheet(onDismissRequest = { VideoNow.full.value = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        VideoSheetBody(i)
+internal suspend fun switchTo(m: PageModel, video: Boolean, context: android.content.Context) {
+    val r = m.r ?: return
+    val c = m.c ?: return
+    if (video == m.video) return
+    if (video) {
+        val v = PhoneVideos.videos.value.values.firstOrNull { it.clipId == c.id } ?: return
+        val parts = PlayerDo.partsOf(v)
+        val p = ClipPlayer.playback.value
+        val moment = if (p.playing && p.key == clipKey(r, c)) p.posMs else m.momentOf(m.posMs)
+        val at = PlayerTimes.videoAt(moment, r, c, v.obsFile, parts, v.lengthMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        val paused = !m.playing
+        ClipPlayer.stop()
+        PlayerDo.openVideo(videoItem(context, r, c, v), at.toInt(), paused)
+    } else {
+        val v = m.v ?: return
+        val parts = VideoNow.parts.value ?: PlayerDo.partsOf(v)
+        val at = PlayerTimes.soundAt(m.posMs, r, c, v.obsFile, parts)
+        val paused = !m.playing
+        VideoNow.close()
+        PlayerDo.startSound(r, c, at, paused)
     }
 }
 
-/** What the video player sheet holds, apart from the sheet itself. */
+/**
+ * The picture (28 dp corners, 16 dp margins), the same box for both: the cookie artwork with the sound inside on a deep blue
+ * field, or the video whole on black (a tap plays or pauses, Full screen at the bottom right). At the end, a card over its foot
+ * offers the next clip of the session.
+ */
 @Composable
-internal fun VideoSheetBody(i: VideoNow.Item) {
-    val ready by VideoNow.ready.collectAsState()
-    val playing by VideoNow.playing.collectAsState()
-    val pos by VideoNow.pos.collectAsState()
-    val dur by VideoNow.dur.collectAsState()
-    val span = dur.toLong().coerceAtLeast(1)
-    var scrub by remember(i.v.path) { mutableStateOf<Long?>(null) }
-    val at = scrub ?: pos.toLong().coerceIn(0, span)
-    var noting by remember(i.v.path) { mutableStateOf(false) }
+private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier) {
+    val shape = RoundedCornerShape(28.dp)
+    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).clip(shape).background(if (m.video) Color.Black else Level.session.bg).then(modifier)) {
+        if (m.video && m.item != null) {
+            val ready by VideoNow.ready.collectAsState()
+            val size by VideoNow.size.collectAsState()
+            Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = if (m.playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
+                Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = size.second * 1.2f > size.first)) {
+                    VideoSurface(Modifier.fillMaxSize())
+                    if (!ready) rememberFrame(m.item.v.path, m.item.v.savedAt)?.let {
+                        androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+                    }
+                }
+            }
+            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000))
+                .clickable(role = Role.Button) { PlayerUi.fullScreen.value = true }.semantics { contentDescription = "Full screen" }, contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Fullscreen, null, tint = Color.White, modifier = Modifier.size(28.dp))
+            }
+        } else BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val side = minOf(maxWidth, maxHeight) * 0.62f
+            Box(Modifier.size(side).clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+                val p = ClipPlayer.playback.collectAsState().value
+                CookieWave(null, m.c?.startMs ?: p.fromMs, m.c?.endMs ?: p.toMs, if (m.loading) 0 else p.posMs, Modifier.size(width = side * 0.66f, height = side * 0.4f),
+                    bars = 24, r = m.r, c = m.c, aac = m.aac, color = Color.White)
+            }
+        }
+        val next = m.next
+        val r = m.r
+        if (m.ended && next != null && r != null) NextCard(next, r, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { playOther(m, next, context) }
+    }
+}
+
+/** "Next in this session – <name>": a tap plays it. The player never starts it by itself (it would lower the live mix unasked). */
+@Composable
+private fun NextCard(next: Clip, r: Recording, modifier: Modifier, onPlay: () -> Unit) {
+    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(22.dp)).background(T.raised)
+        .clickable(role = Role.Button, onClickLabel = "Play it", onClick = onPlay).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+            CookieWave(null, next.startMs, next.endMs, next.endMs, Modifier.size(width = 24.dp, height = 14.dp), bars = 6, r = r, c = next, color = Color.White)
+        }
+        Column(Modifier.weight(1f)) {
+            Text("Next in this session", style = Type.meta.copy(color = T.text2), maxLines = 1)
+            Text(clipTitle(r, next), style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Filled.PlayArrow, null, tint = T.text, modifier = Modifier.size(32.dp))
+    }
+}
+
+/** Plays another clip of the session, staying in sound or video (a clip without video on this phone plays its sound). */
+private fun playOther(m: PageModel, other: Clip, context: android.content.Context) {
+    val r = m.r ?: return
+    val rr = ClipStore.recordings.value.firstOrNull { it.file == r.file } ?: r
+    val v = if (m.video) PhoneVideos.videos.value.values.firstOrNull { it.clipId == other.id } else null
+    if (v != null) { ClipPlayer.stop(); PlayerDo.openVideo(videoItem(context, rr, other, v), 0, false) }
+    else { VideoNow.close(); PlayerDo.startSound(rr, other, other.startMs, false) }
+}
+
+/** Everything under the picture: name, seek bar and times, keys, status line, tool row. */
+@Composable
+private fun PageControls(m: PageModel, context: android.content.Context, compact: Boolean, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
+    var scrub by remember(m.key, m.video) { mutableStateOf<Long?>(null) }
+    val at = scrub ?: m.posMs.coerceIn(0, m.lenMs)
+    Column(Modifier.fillMaxWidth()) {
+        // the name, one line under it, the first tag at the right
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(m.title, style = Type.display.copy(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.Medium), maxLines = if (compact) 1 else 2,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                Text(m.line, style = Type.row.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            m.tag?.let { Box(Modifier.padding(bottom = 2.dp)) { SmallLabel(it, Tint(T.tertiaryContainer, T.onTertiaryContainer)) } }
+        }
+        // the clip's real sound is the seek bar
+        SoundSeekBar(m.lenMs, at, m.loudness, if (compact) 56.dp else 72.dp, m.title,
+            onScrub = { scrub = it }, onSeek = { scrub = null; seekTo(m, it) },
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
+            Text(playTime(at), style = Type.monoSmall.copy(fontWeight = FontWeight.Bold, color = if (scrub != null) T.accent else T.text), modifier = Modifier.weight(1f))
+            Text(playTime(m.lenMs), style = Type.monoSmall.copy(color = T.text2))
+        }
+        Keys(m, context, Modifier.padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp), big = true)
+        // one status line
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (compact) 4.dp else 10.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (m.playing && !m.video) Icons.AutoMirrored.Outlined.VolumeDown else Icons.AutoMirrored.Outlined.VolumeUp, null, tint = T.text2, modifier = Modifier.size(20.dp))
+            Text(m.status, style = Type.body.copy(color = T.text2), textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
+        PageTools(m, context, onNote, scope)
+    }
+}
+
+/** Moves to time [t] of the seek bar: one seek, when the finger lifts. */
+private fun seekTo(m: PageModel, t: Long) {
+    if (m.video) PlayerDo.seekVideo(t.toInt()) else PlayerDo.seekSound(m.momentOf(t))
+}
+
+/** Previous clip, back 5 s, Play/Pause (exactly centred), forward 5 s, next clip. Previous/next are dimmed at the ends. */
+@Composable
+private fun Keys(m: PageModel, context: android.content.Context, modifier: Modifier, big: Boolean, onDark: Boolean = false) {
+    val ink = if (onDark) Color.White else T.text
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            RoundKey(Icons.Outlined.SkipPrevious, "Previous clip", enabled = m.prev != null, fill = null, ink = ink) {
+                val prev = m.prev
+                if (prev == null) return@RoundKey
+                if (PlayerTimes.previousRestarts(m.posMs)) seekTo(m, 0) else playOther(m, prev, context)
+            }
+            RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs - 5000).coerceAtLeast(0)) }
+        }
+        val playLabel = when { m.ended -> "Play again"; m.playing -> "Pause"; else -> "Play" }
+        Box(Modifier.padding(horizontal = 6.dp).size(width = if (big) 104.dp else 96.dp, height = if (big) 76.dp else 68.dp).clip(RoundedCornerShape(30.dp)).background(T.primary)
+            .clickable(enabled = !m.loading, role = Role.Button) { if (m.video) VideoNow.toggle() else ClipPlayer.toggle() }
+            .semantics { contentDescription = playLabel }, contentAlignment = Alignment.Center) {
+            Icon(when { m.ended -> Icons.Outlined.Replay; m.playing -> Icons.Outlined.Pause; else -> Icons.Filled.PlayArrow }, null, tint = T.onPrimary, modifier = Modifier.size(38.dp))
+        }
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            RoundKey(Icons.Outlined.Forward5, "Forward 5 seconds", fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs + 5000).coerceAtMost(m.lenMs)) }
+            RoundKey(Icons.Outlined.SkipNext, "Next clip", enabled = m.next != null, fill = null, ink = ink) { m.next?.let { playOther(m, it, context) } }
+        }
+    }
+}
+
+@Composable
+private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, fill: Color?, ink: Color, onClick: () -> Unit) {
+    Box(Modifier.size(56.dp).clip(CircleShape).then(if (fill != null) Modifier.background(fill) else Modifier)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label; if (!enabled) disabled() },
+        contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = if (enabled) ink else ink.copy(alpha = 0.3f), modifier = Modifier.size(30.dp))
+    }
+}
+
+/**
+ * The clip's real sound as the seek bar: bars of its loudness, the part played in the primary colour, a white line with a round top
+ * where it is. Tap or drag anywhere to move: the time shows over the line while the finger is down, and it seeks once, on release.
+ * No sound known yet: a plain bar of the same height. Its gesture is keyed on nothing and reads the newest values, so a recomposition
+ * in the middle of a drag never restarts it.
+ */
+@Composable
+internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?, height: Dp, title: String, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit,
+                          modifier: Modifier = Modifier, light: Boolean = false) {
+    val len by rememberUpdatedState(lenMs.coerceAtLeast(1))
+    val scrubber by rememberUpdatedState(onScrub)
+    val seeker by rememberUpdatedState(onSeek)
+    var dragging by remember { mutableStateOf(false) }
+    BoxWithConstraints(modifier.fillMaxWidth().height(height)) {
+        val n = with(LocalDensity.current) { (maxWidth.toPx() / 5.dp.toPx()).toInt().coerceIn(8, 400) }
+        val bars = remember(loudness, n, lenMs) { loudness?.let { f -> FloatArray(n) { k -> barLoudness(f, lenMs * k / n, lenMs * (k + 1) / n) } } }
+        val played = T.primary
+        val rest = if (light) Color.White.copy(alpha = 0.4f) else T.waveform
+        Canvas(Modifier.fillMaxSize()
+            .semantics {
+                contentDescription = "Position in $title"
+                stateDescription = "${playTime(atMs)} of ${playTime(lenMs)}"
+                progressBarRangeInfo = ProgressBarRangeInfo(atMs.toFloat(), 0f..lenMs.coerceAtLeast(1).toFloat())
+                setProgress { v -> seeker(v.toLong().coerceIn(0, len)); true }
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    fun msAt(x: Float) = (x.coerceIn(0f, size.width.toFloat()) / size.width * len).toLong()
+                    var last = msAt(down.position.x)
+                    dragging = true; scrubber(last); down.consume()
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!ch.pressed) break
+                        last = msAt(ch.position.x); scrubber(last); ch.consume()
+                    }
+                    dragging = false
+                    seeker(last)
+                }
+            }) {
+            val px = (atMs / len.toFloat() * size.width).coerceIn(0f, size.width)
+            val mid = size.height / 2
+            val b = bars
+            if (b == null) {
+                val h = 10.dp.toPx()
+                drawRoundRect(rest, Offset(0f, mid - h / 2), Size(size.width, h), CornerRadius(h / 2))
+                drawRoundRect(played, Offset(0f, mid - h / 2), Size(px, h), CornerRadius(h / 2))
+            } else {
+                val bw = size.width / b.size
+                val w = (bw * 0.6f).coerceAtLeast(1f)
+                val top = 10.dp.toPx()
+                for (k in b.indices) {
+                    val h = (b[k].coerceIn(0.06f, 1f) * (size.height - top)).coerceAtLeast(w)
+                    val x = k * bw + (bw - w) / 2
+                    drawRoundRect(if (x + w / 2 <= px) played else rest, Offset(x, mid + top / 2 - h / 2), Size(w, h), CornerRadius(w / 2))
+                }
+            }
+            val lw = 3.dp.toPx()
+            drawRect(Color.White, Offset(px - lw / 2, 6.dp.toPx()), Size(lw, size.height - 6.dp.toPx()))
+            drawCircle(Color.White, 7.dp.toPx(), Offset(px, 7.dp.toPx()))
+        }
+        // the time over the line while the finger is down
+        if (dragging) {
+            val frac = atMs / len.toFloat()
+            Text(playTime(atMs), style = Type.monoSmall.copy(fontWeight = FontWeight.Bold, color = T.onPrimary),
+                modifier = Modifier.align(Alignment.TopStart)
+                    .offset { IntOffset(((maxWidth.toPx() * frac) - 28.dp.toPx()).toInt().coerceIn(0, (maxWidth.toPx() - 56.dp.toPx()).toInt().coerceAtLeast(0)), -30.dp.roundToPx()) }
+                    .width(56.dp).clip(RoundedCornerShape(10.dp)).background(T.primary).padding(vertical = 3.dp), textAlign = TextAlign.Center)
+        }
+    }
+}
+
+/** The loudest of a few moments across [from]..[to] of the seek bar. */
+private fun barLoudness(f: (Long) -> Float, from: Long, to: Long): Float {
+    var p = 0f
+    val steps = 8
+    for (i in 0 until steps) p = maxOf(p, runCatching { f(from + (to - from) * i / steps) }.getOrDefault(0f))
+    return p
+}
+
+/** The editors' tool row: Edit note, Edit audio, Clip to Clip Studio, Share (an AAC file: Share only). */
+@Composable
+private fun PageTools(m: PageModel, context: android.content.Context, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
+    val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
+    val r = m.r; val c = m.c
+    Box(Modifier.fillMaxWidth().background(T.surface).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 4.dp)) {
+        ToolRow(fit = true) {
+            if (r != null && c != null) {
+                ToolKey("Edit note", Icons.Outlined.Edit, onClick = onNote)
+                ToolKey("Edit audio", Icons.Outlined.ContentCut) { openEditor(m, r, c, studio = false, context) }
+                ToolKey("Clip to Clip Studio", Icons.Outlined.Movie) { openEditor(m, r, c, studio = true, context) }
+                val sharing = "share:" + clipKey(r, c) in busy
+                if (m.video && m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
+                else if (sharing) BusyKey("Share")
+                else ToolKey("Share", Icons.Outlined.Share) { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) } }
+            } else {
+                if (m.item != null) ToolKey("Clip to Clip Studio", Icons.Outlined.Movie) { PlayerUi.page.value = false; m.item.onEditVideo() }
+                if (m.aac != null) ToolKey("Share", Icons.Outlined.Share) { shareAac(context, m.aac) }
+                else if (m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
+            }
+        }
+    }
+}
+
+/** Share while the clip is being cut to share: the same key with a spinner in place of its icon. */
+@Composable
+private fun RowScope.BusyKey(label: String) {
+    Column(Modifier.weight(1f).widthIn(min = 44.dp).height(56.dp).semantics(mergeDescendants = true) { contentDescription = label; stateDescription = "Busy"; role = Role.Button; disabled() },
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        androidx.compose.material3.CircularProgressIndicator(Modifier.size(22.dp), color = T.text, strokeWidth = 2.dp)
+        Text(label, style = Type.tiny.copy(color = T.text, fontWeight = FontWeight.Medium), maxLines = 1)
+    }
+}
+
+/** Edit audio or Clip to Clip Studio from the player: what plays stops, and the page comes back when the editor closes. */
+private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, context: android.content.Context) {
+    val p = ClipPlayer.playback.value
+    val moment = if (!m.video && p.playing && p.key == clipKey(r, c)) p.posMs else if (m.video) c.startMs else m.momentOf(m.posMs)
+    PlayerReturn.arm(context, r, c, studio, moment, if (m.video) m.v else null, if (m.video) m.posMs.toInt() else 0)
+    PlayerUi.fullScreen.value = false
+    PlayerUi.page.value = false
+    if (m.video) VideoNow.close() else ClipPlayer.stop()
+    if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c)
+}
+
+/** Edit note: the clip's note and tags over the player, lifted above the keyboard, back to the player on Save or Cancel. */
+@Composable
+private fun NoteOver(m: PageModel, onDone: () -> Unit) {
+    val r = m.r; val c0 = m.c
+    if (r == null || c0 == null) { LaunchedEffect(Unit) { onDone() }; return }
     val all by ClipStore.recordings.collectAsState()
-    val r = i.r
-    // the clip as it is now, so a note saved here shows at once
-    val c = r?.let { rec -> all.firstOrNull { it.file == rec.file }?.clips?.firstOrNull { it.id == i.c?.id } } ?: i.c
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (noting && r != null && c != null) {
+    val c = all.firstOrNull { it.file == r.file }?.clips?.firstOrNull { it.id == c0.id } ?: c0
+    androidx.activity.compose.BackHandler(onBack = onDone)
+    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(role = Role.Button, onClickLabel = "Cancel", onClick = onDone)
+        .imePadding(), contentAlignment = Alignment.BottomCenter) {
+        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(T.surface)
+            .clickable(enabled = false) {}.verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Note and tags", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
             NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
                 ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
                 Director.toast("Saved")
-                noting = false
-            }, onCancel = { noting = false })
-            return@Column
+                onDone()
+            }, onCancel = onDone)
         }
-
-        // Mini player (or swipe the sheet down): it plays on small above the tabs; Stop playing ends it
-        PlayerTop("Playing the clip's video", onMini = { VideoNow.full.value = false }, onStop = { VideoNow.close() })
-
-        // the picture, where the sound player has its artwork; a tap plays or pauses
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(28.dp)).background(Color.Black)
-            .clickable(role = Role.Button, onClickLabel = if (playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
-            VideoSurface(Modifier.fillMaxSize())
-            if (!ready) rememberFrame(i.v.path, i.v.savedAt)?.let {
-                androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-            }
-            if (!playing) Box(Modifier.size(64.dp).clip(CircleShape).background(Color(0xCC0A0C10)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
-            }
-        }
-
-        // what's playing: its name, what it is, and its day, as the sound player has them
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(c?.shortName() ?: i.title, style = Type.display.copy(fontSize = 30.sp, lineHeight = 34.sp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() })
-                Text(listOf("Video", when (i.v.quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" }).joinToString(" · "),
-                    style = Type.row.copy(color = T.text2), maxLines = 1)
-                Text(c?.let { recordingDay(it.createdAt) } ?: i.top, style = Type.meta)
-            }
-            c?.tags?.firstOrNull()?.let { SmallLabel(tagLabel(it), Tint(T.tertiaryContainer, T.onTertiaryContainer)) }
-        }
-
-        // where you are: the same wavy line as the sound's
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WavyProgress(0, span, at, playing = playing && scrub == null, Modifier.fillMaxWidth().height(40.dp),
-                onScrub = { scrub = it }, onSeek = { scrub = null; VideoNow.seek(it.toInt()) }, title = i.title)
-            Row(Modifier.fillMaxWidth()) {
-                Text(playTime(at), style = Type.monoSmall.copy(color = if (scrub != null) T.accent else T.text2), modifier = Modifier.weight(1f))
-                Text(playTime(span), style = Type.monoSmall.copy(color = T.text2))
-            }
-        }
-
-        // back 5 s, a large squircle Play/Pause, forward 5 s: the sound player's keys
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TransportKey(Icons.Outlined.Replay5, "Back 5 seconds", Modifier.weight(1f), RoundedCornerShape(44.dp, 16.dp, 16.dp, 44.dp), T.secondaryContainer, T.onSecondaryContainer) {
-                VideoNow.seek(pos - 5000)
-            }
-            TransportKey(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", Modifier.weight(1.5f),
-                RoundedCornerShape(28.dp), T.primary, T.onPrimary, big = true) { VideoNow.toggle() }
-            TransportKey(Icons.Outlined.Forward5, "Forward 5 seconds", Modifier.weight(1f), RoundedCornerShape(16.dp, 44.dp, 44.dp, 16.dp), T.secondaryContainer, T.onSecondaryContainer) {
-                VideoNow.seek(pos + 5000)
-            }
-        }
-
-        Text(if (playing) "Playing the video on this phone" else "Paused",
-            style = Type.meta.copy(color = T.text2), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
-
-        // carry on with the sound alone, from this very moment
-        if (r != null && c != null) SheetMainButton("Switch to audio", Icons.Outlined.Headphones) { VideoNow.audioOnly() }
-
-        // the same four as the sound player's: Edit audio, Clip to Clip Studio (the video), Edit note, Share (the video)
-        PlayerKeys(buildList {
-            if (r != null && c != null) add(Triple("Edit audio", Icons.Outlined.ContentCut, i.onEditAudio))
-            add(Triple("Clip to Clip Studio", Icons.Outlined.Movie, i.onEditVideo))
-            if (r != null && c != null) add(Triple("Edit note", Icons.AutoMirrored.Outlined.Notes) { noting = true })
-            add(Triple("Share", Icons.Outlined.Share, i.onShare))
-        }, sharing = false)
     }
 }
 
-/** One key of the player's transport group: an icon on a shaped, tinted key. */
+/**
+ * Full screen video: the picture whole on black, turned to landscape (a video taller than wide stays upright), the system bars
+ * hidden. The controls lie over it and hide after 3 s of playing; a tap brings them back. ⌄, Back and Exit full screen return to
+ * the page, and the screen's turn is put back as it was.
+ */
 @Composable
-private fun TransportKey(icon: ImageVector, label: String, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape, bg: Color, ink: Color,
-                         big: Boolean = false, onClick: () -> Unit) {
-    Box(modifier.height(88.dp).clip(shape).background(bg).clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+private fun FullScreenVideo(m: PageModel) {
+    val context = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val view = LocalView.current
+    val size by VideoNow.size.collectAsState()
+    val upright = size.second > size.first
+    DisposableEffect(upright) {
+        val before = activity?.requestedOrientation
+        if (!upright) activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (before != null) activity.requestedOrientation = before
+        }
+    }
+    androidx.activity.compose.BackHandler { PlayerUi.fullScreen.value = false }
+    var controls by remember { mutableStateOf(true) }
+    var touched by remember { mutableIntStateOf(0) }
+    LaunchedEffect(controls, m.playing, touched) { if (controls && m.playing) { delay(3000); controls = false } }
+    var scrub by remember { mutableStateOf<Long?>(null) }
+    val at = scrub ?: m.posMs.coerceIn(0, m.lenMs)
+    Box(Modifier.fillMaxSize().testTag("player-page").background(Color.Black)
+        .clickable(role = Role.Button, onClickLabel = if (controls) "Hide the controls" else "Show the controls") { controls = !controls; touched++ },
         contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = ink, modifier = Modifier.size(if (big) 38.dp else 30.dp))
+        Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = true)) { VideoSurface(Modifier.fillMaxSize()) }
+        AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(Color(0x66000000)).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Row(Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { PlayerUi.fullScreen.value = false }
+                        .semantics { contentDescription = "Back to the player" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                    Text(m.title, style = Type.lead.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(Modifier.align(Alignment.Center).widthIn(max = 520.dp).pointerInput(Unit) { awaitEachGesture { awaitFirstDown(); touched++ } }) {
+                    Keys(m, context, Modifier, big = true, onDark = true)
+                }
+                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(playTime(at), style = Type.monoSmall.copy(color = Color.White, fontWeight = FontWeight.Bold))
+                    SoundSeekBar(m.lenMs, at, m.loudness, 48.dp, m.title, onScrub = { scrub = it; touched++ }, onSeek = { scrub = null; seekTo(m, it) },
+                        modifier = Modifier.weight(1f), light = true)
+                    Text(playTime(m.lenMs), style = Type.monoSmall.copy(color = Color.White))
+                    Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { PlayerUi.fullScreen.value = false }
+                        .semantics { contentDescription = "Exit full screen" }, contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.FullscreenExit, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                    }
+                }
+            }
+        }
     }
 }
+
+/** For old callers: the page for a video, as it shows over everything. */
+@Composable
+internal fun FullVideoSheet(i: VideoNow.Item) { LaunchedEffect(i) { PlayerUi.page.value = true } }
 
 /**
  * The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint.
@@ -513,7 +1056,7 @@ internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: 
     val span = (toMs - fromMs).coerceAtLeast(1)
     // the real sound: its peaks every 10 ms, and the time the first one is at
     val real by androidx.compose.runtime.produceState<Pair<FloatArray, Long>?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, toMs) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        value = withContext(Dispatchers.Default) {
             runCatching {
                 when {
                     r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, toMs) to fromMs
@@ -523,6 +1066,7 @@ internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: 
             }.getOrNull()?.takeIf { it.first.any { v -> v > 0f } }
         }
     }
+    val env = envelope ?: remember(r, c) { r?.let { rec -> c?.let { RepairManager.envelopeFor(it, Director.liveEnvelope(rec.file) ?: rec.envelope) } }?.takeIf { it.isNotEmpty() } }
     val scale = remember(real) { real?.let { PeaksCache.scale(it.first) } ?: 1f }
     Canvas(modifier.clearAndSetSemantics { }) {
         val bw = size.width / bars
@@ -533,52 +1077,11 @@ internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: 
                 val i0 = ((t - rl.second) / 10).toInt(); val i1 = ((fromMs + span * (k + 1) / bars - rl.second) / 10).toInt()
                 var p = 0f; for (i in i0..maxOf(i0, i1 - 1)) p = maxOf(p, rl.first.getOrElse(i) { 0f })
                 (p / scale).coerceIn(0.08f, 1f)
-            } else (envelope?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
+            } else (env?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
             val h = a * size.height
             val played = t <= atMs
-            drawRoundRect(if (played) color else color.copy(alpha = 0.35f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),
+            drawRoundRect(if (played) color else color.copy(alpha = 0.45f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),
                 Size(bw * 0.5f, h), CornerRadius(bw * 0.25f))
         }
     }
 }
-
-/**
- * Material You's wavy progress indicator, as a seek bar: the part played is a moving wave in the
- * primary colour, the rest a flat line, with a bar for the playhead. Tap or drag to move.
- */
-@Composable
-private fun WavyProgress(fromMs: Long, toMs: Long, atMs: Long, playing: Boolean, modifier: Modifier,
-                         onScrub: (Long) -> Unit, onSeek: (Long) -> Unit, title: String) {
-    val span = (toMs - fromMs).coerceAtLeast(1)
-    val scrubber by rememberUpdatedState(onScrub)
-    val seeker by rememberUpdatedState(onSeek)
-    // the wave drifts while it plays, and holds still when paused
-    val drift = androidx.compose.animation.core.rememberInfiniteTransition(label = "wave")
-        .animateFloat(0f, 1f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1200, easing = androidx.compose.animation.core.LinearEasing)), label = "phase")
-    val phase = if (playing) drift.value else 0f
-    Canvas(
-        modifier.semantics { contentDescription = "Position in $title"; stateDescription = "${playTime(atMs - fromMs)} of ${playTime(span)}" }
-            .pointerInput(fromMs, toMs) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val w = size.width.toFloat()
-                    fun msAt(x: Float) = fromMs + (x.coerceIn(0f, w) / w * span).toLong()
-                    var last = msAt(down.position.x)
-                    scrubber(last); down.consume()
-                    while (true) {
-                        val ev = awaitPointerEvent()
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        if (!ch.pressed) break
-                        last = msAt(ch.position.x); scrubber(last); ch.consume()
-                    }
-                    seeker(last)
-                }
-            },
-    ) {
-        val mid = size.height / 2
-        val px = ((atMs - fromMs) / span.toFloat() * size.width).coerceIn(0f, size.width)
-        wavyLine(px, phase, stroke = 5.dp.toPx(), amp = 3.dp.toPx(), wl = 20.dp.toPx(), gap = 8.dp.toPx())
-        drawRoundRect(T.primary, Offset(px - 2.dp.toPx(), mid - 14.dp.toPx()), Size(4.dp.toPx(), 28.dp.toPx()), CornerRadius(2.dp.toPx()))
-    }
-}
-

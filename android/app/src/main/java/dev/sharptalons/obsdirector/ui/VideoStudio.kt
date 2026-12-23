@@ -79,6 +79,7 @@ import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Cuts
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.LinkState
+import dev.sharptalons.obsdirector.core.AppLog
 import dev.sharptalons.obsdirector.core.PhoneVideo
 import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.PhotoBlock
@@ -190,39 +191,46 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         scope.launch { keepPhoto(context, uri)?.let { path -> ed.edit { copy(photos = photos.map { if (it.id == id) it.copy(path = path) else it }) } } }
     }
 
-    /** Makes the video of [proj] and puts it in place of the one on the phone; the project carries on from what was saved. */
+    /**
+     * Makes the video of [proj] and puts it in place of the one on the phone; the project carries on from what was saved. A failure
+     * on the way says so and leaves the phone's video, its Gallery copy and the project (with its changes, not saved) as they were.
+     */
     fun save(proj: StudioProject, keptAs: String = v.keptAs, done: String) {
         ui.pause()
         progress = 0
+        fun fail(why: String?) { progress = null; running = null; Director.toast("Couldn't save the video" + (why?.let { " ($it)" } ?: "") + ". Your changes are kept.") }
         scope.launch {
             // the plain video, kept out of sight the first time it changes
-            val orig = v.original.ifEmpty {
-                val f = PhoneVideos.workFile("original-" + File(v.path).name)
-                withContext(Dispatchers.IO) { File(v.path).copyTo(f, overwrite = true) }
-                f.path
-            }
+            val orig = try {
+                v.original.ifEmpty {
+                    val f = PhoneVideos.workFile("original-" + File(v.path).name)
+                    withContext(Dispatchers.IO) { copyWhole(File(v.path), f) }
+                    f.path
+                }
+            } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; AppLog.w("studio", "Couldn't keep the plain video: ${e.message}"); fail(null); return@launch }
             val fixed = proj.parts.map { if (it.path == v.path) it.copy(path = orig) else it }
             val out = PhoneVideos.workFile("saving-" + File(v.path).name).apply { delete() }
-            running = VideoEdit.renderProject(context, proj.copy(parts = fixed), ui.duck, out, progress = { progress = it }) { err ->
+            running = runCatching { VideoEdit.renderProject(context, proj.copy(parts = fixed), ui.duck, out, progress = { progress = it }) { err ->
                 running = null
-                if (err != null) { progress = null; Director.toast("Couldn't save the video ($err)."); return@renderProject }
+                if (err != null) { fail(err); return@renderProject }
                 scope.launch {
-                    val len = VideoEdit.lengthOf(out.path)
-                    withContext(Dispatchers.IO) { out.copyTo(File(v.path), overwrite = true); out.delete() }
-                    SavedFiles.delete(context, v.savedUri)
-                    val uri = SavedFiles.save(context, File(v.path), SavedFiles.VIDEOS, v.name.ifBlank { File(v.path).name }, "video/mp4")
+                    val len = withContext(Dispatchers.IO) { VideoEdit.lengthOf(out.path) }
+                    val placed = putInPlace(v, out) { old, src -> SavedFiles.replace(context, old, src, SavedFiles.VIDEOS, v.name.ifBlank { File(v.path).name }, "video/mp4") }
+                    withContext(Dispatchers.IO) { out.delete() }
+                    val uri = placed.getOrElse { AppLog.w("studio", "Couldn't put the saved video in place: ${it.message}"); fail(null); return@launch }
                     val origParts = withContext(Dispatchers.IO) { VideoEdit.partsOf(v.copy(parts = emptyList(), original = orig)) }
+                    val bytes = withContext(Dispatchers.IO) { File(v.path).length() }
                     // the project first, so the studio opening on the saved video finds it as it is now (on the kept plain video, nothing unsaved)
                     ed.edit { copy(parts = fixed, words = proj.words, photos = proj.photos) }
                     ed.markClean()
                     ed.setPlayhead(ui.t)
                     StudioProjects.save(ed.project)
-                    PhoneVideos.put(savedVideo(v, inFile, orig, fixed, origParts, proj, keptAs, len, File(v.path).length(), uri?.toString() ?: "", System.currentTimeMillis()))
+                    PhoneVideos.put(savedVideo(v, inFile, orig, fixed, origParts, proj, keptAs, len, bytes, uri.toString(), System.currentTimeMillis()))
                     progress = null
                     Director.toast(done)
                     onClose()
                 }
-            }
+            } }.getOrElse { AppLog.w("studio", "Couldn't start saving the video: ${it.message}"); fail(null); null }
         }
     }
 
@@ -334,6 +342,35 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         }, onDismiss = { askGrow = false })
     }
 }
+
+/** Copies [src] to [dst] whole or not at all: written beside it, then renamed over it (no half file at [dst] if it fails). */
+internal fun copyWhole(src: File, dst: File) {
+    val beside = File(dst.parentFile, ".part-" + dst.name)
+    try {
+        src.copyTo(beside, overwrite = true)
+        if (!beside.renameTo(dst)) { dst.delete(); check(beside.renameTo(dst)) { "couldn't rename into ${dst.name}" } }
+    } finally { beside.delete() }
+}
+
+/**
+ * Puts the video just made, [made], in place of [v]'s file on the phone and of its Gallery copy, losing nothing on the way: it is
+ * written beside the phone's video, [gallery] saves it in place of the copy at the address given (the old copy goes only once the
+ * new one is there: [SavedFiles.replace]), and only then is it renamed over the phone's video. The new copy's address; a failure
+ * (nothing changed: the phone's video and the Gallery copy are the old ones, no half file is left) otherwise. Off the main thread.
+ */
+internal suspend fun putInPlace(v: PhoneVideo, made: File, gallery: (old: String, src: File) -> android.net.Uri?): Result<android.net.Uri> =
+    withContext(Dispatchers.IO) {
+        val target = File(v.path)
+        val beside = File(target.parentFile, ".part-" + target.name)
+        try {
+            runCatching {
+                made.copyTo(beside, overwrite = true)
+                val uri = gallery(v.savedUri, beside) ?: error("the Gallery copy couldn't be saved")
+                if (!beside.renameTo(target)) { target.delete(); check(beside.renameTo(target)) { "couldn't rename into ${target.name}" } }
+                uri
+            }
+        } finally { beside.delete() }
+    }
 
 /**
  * What the phone keeps of video [v] once [proj] was made into it: [fixed] is the project's parts on the kept plain video [orig],

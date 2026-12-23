@@ -166,7 +166,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     // photos it was opened with, once, into the project
     LaunchedEffect(key) {
         val start = ClipStudioing.startPhotos; ClipStudioing.startPhotos = emptyList()
-        if (start.isNotEmpty()) { val got = start.mapNotNull { StudioProjects.keepPhoto(context, it) }; if (got.isNotEmpty()) ed.edit { copy(shots = shots + got.map { Shot(it) }) } }
+        if (start.isNotEmpty()) { val got = start.take(photoRoom(ed.project.shots.size)).mapNotNull { StudioProjects.keepPhoto(context, it) }; if (got.isNotEmpty()) ed.edit { copy(shots = withPhotos(shots, got)) } }
     }
 
     // the clip's sound, cut once from the recording with 10 s either side, so parts can be trimmed back out
@@ -191,9 +191,15 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch {
-            val room = 20 - ed.project.shots.size
+            val room = photoRoom(ed.project.shots.size)
+            if (room == 0) { Director.toast("That's $MAX_PHOTOS photos already."); return@launch }
             val got = uris.take(room).mapNotNull { StudioProjects.keepPhoto(context, it) }
-            if (got.isNotEmpty()) { ed.edit { copy(shots = shots + got.map { Shot(it) }) }; ui.tab = StudioCat.PICTURE }
+            // counted again as they go in: photos added meanwhile (a second pick) take their room first
+            if (got.isNotEmpty()) {
+                val fits = photoRoom(ed.project.shots.size)
+                ed.edit { copy(shots = withPhotos(shots, got)) }; ui.tab = StudioCat.PICTURE
+                if (got.size > fits) Director.toast("${got.size - fits} didn't fit: $MAX_PHOTOS photos at most.")
+            }
         }
     }
     var swapping by remember { mutableStateOf<Int?>(null) }
@@ -203,14 +209,15 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
         scope.launch { StudioProjects.keepPhoto(context, uri)?.let { path -> ed.edit { copy(shots = shots.mapIndexed { k, s -> if (k == i) s.copy(path = path, fx = 0f, fy = 0f) else s }) } } }
     }
     fun addPhotos() {
-        if (ed.project.shots.size >= 20) { Director.toast("That's 20 photos already."); return }
+        if (photoRoom(ed.project.shots.size) == 0) { Director.toast("That's $MAX_PHOTOS photos already."); return }
         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     /** about eight pictures from the OBS recording, spread over the video */
     fun fromRecording() {
         if (link != LinkState.CONNECTED) { Director.toast("Connect to the PC to take pictures from the recording."); return }
-        val room = 20 - ed.project.shots.size
-        if (room <= 0) { Director.toast("That's 20 photos already."); return }
+        if (fetching) return
+        val room = photoRoom(ed.project.shots.size)
+        if (room <= 0) { Director.toast("That's $MAX_PHOTOS photos already."); return }
         val parts = ed.project.parts
         val total = Cuts.total(parts)
         val n = minOf(8, room)
@@ -218,24 +225,30 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
         if (wanted.isEmpty()) { Director.toast("This clip isn't in an OBS recording."); return }
         fetching = true
         scope.launch {
-            val dir = File(context.cacheDir, "studio/frames")
-            var error: String? = null
-            for ((file, times) in wanted.groupBy({ it.first }, { it.second })) {
-                val (got, err) = Director.fetchFrames(file, times, 1920, dir)
-                if (err != null) error = err
-                val kept = withContext(Dispatchers.IO) {
-                    val media = StudioProjects.mediaFolder()
-                    got.mapNotNull { f -> media?.let { m -> runCatching { File(m, "frame-${ClipStore.newId()}.jpg").also { f.copyTo(it, overwrite = true); f.delete() }.path }.getOrNull() } }
+            // fetching ends however this ends: done, failed or left (cancelled)
+            try {
+                val dir = File(context.cacheDir, "studio/frames")
+                var error: String? = null
+                for ((file, times) in wanted.groupBy({ it.first }, { it.second })) {
+                    val (got, err) = Director.fetchFrames(file, times, 1920, dir)
+                    if (err != null) error = err
+                    val kept = withContext(Dispatchers.IO) {
+                        val media = StudioProjects.mediaFolder()
+                        got.mapNotNull { f -> media?.let { m -> runCatching { File(m, "frame-${ClipStore.newId()}.jpg").also { f.copyTo(it, overwrite = true); f.delete() }.path }.getOrNull() } }
+                    }
+                    if (kept.isNotEmpty()) ed.edit { copy(shots = withPhotos(shots, kept)) }
                 }
-                if (kept.isNotEmpty()) ed.edit { copy(shots = shots + kept.map { Shot(it) }) }
-            }
-            fetching = false
-            if (error != null) Director.toast(when (error) {
-                "not_connected" -> "Connect to the PC to take pictures from the recording."
-                "unknown_recording" -> "The PC can't find this recording. It may have been moved."
-                "unknown_command" -> "Update OBS Director on the PC to take pictures from the recording."
-                else -> "The PC couldn't take pictures from the recording."
-            })
+                fetching = false
+                if (error != null) Director.toast(when (error) {
+                    "not_connected" -> "Connect to the PC to take pictures from the recording."
+                    "unknown_recording" -> "The PC can't find this recording. It may have been moved."
+                    "unknown_command" -> "Update OBS Director on the PC to take pictures from the recording."
+                    else -> "The PC couldn't take pictures from the recording."
+                })
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                Director.toast("The PC couldn't take pictures from the recording.")
+            } finally { fetching = false }
         }
     }
 
@@ -297,6 +310,15 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
             style = Type.meta)
     }
 }
+
+/** The most photos a sound project has. */
+internal const val MAX_PHOTOS = 20
+
+/** How many more photos fit with [have] already: never below 0. */
+internal fun photoRoom(have: Int): Int = (MAX_PHOTOS - have).coerceAtLeast(0)
+
+/** [shots] with [more] after them, as many as fit (counted when they go in, so two quick picks never pass [MAX_PHOTOS]). */
+internal fun withPhotos(shots: List<Shot>, more: List<String>): List<Shot> = shots + more.take(photoRoom(shots.size)).map { Shot(it) }
 
 /** "Choir, second verse 21 Dec": the first words, or the clip's name, and the day. */
 private fun suggestedName(r: Recording, p: StudioProject, clipName: String): String {

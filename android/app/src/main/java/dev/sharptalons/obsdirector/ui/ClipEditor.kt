@@ -36,7 +36,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -77,6 +79,7 @@ import dev.sharptalons.obsdirector.core.RepairManager
 import dev.sharptalons.obsdirector.core.Skip
 import dev.sharptalons.obsdirector.core.StudioExport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -155,9 +158,14 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     // every change to the ends and cut-outs, to step back and forward through (Reset is one too)
     val past = remember { mutableStateListOf<Edit>() }
     val future = remember { mutableStateListOf<Edit>() }
-    val playback by ClipPlayer.playback.collectAsState()
-    val envelope = RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
-    val duration = Director.liveLengthMs(r.file) ?: r.durationMs.coerceAtLeast(envelope.size * Trim.ENVELOPE_MS)
+    // the session still being recorded grows: its loudness and length are looked at again each second, not on every frame
+    var liveTick by remember { mutableIntStateOf(0) }
+    val live = Director.liveLengthMs(r.file) != null
+    LaunchedEffect(r.file, live) { while (live) { delay(1000); liveTick++ } }
+    val envelope = remember(r.envelope, c.audioSource, c.repairedFile, c.repairedFromMs, liveTick) {
+        RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
+    }
+    val duration = remember(r.durationMs, envelope.size, liveTick) { Director.liveLengthMs(r.file) ?: r.durationMs.coerceAtLeast(envelope.size * Trim.ENVELOPE_MS) }
     // the view: as wide as the clip with 15 s either side (or zoomed), always with the playhead in the middle
     var span by remember { mutableLongStateOf(Trim.centred(c.startMs, c.endMs).let { it.last - it.first }) }
     // kept inside the recording, so zooming out always grows to cover it; near its ends the playhead
@@ -173,8 +181,10 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     // every time counts from the start of the OBS recording that holds the clip
     val off = remember(r.obs, c.startMs) { obsOffset(r, c.startMs) }
     fun lab(ms: Long) = hms(ms + off)
-    val trimPlaying = playback.playing && playback.key == "trim"
-    val sounding = trimPlaying && !playback.paused
+    // what the player is doing, read where it is needed: the editor changes when it starts, pauses or stops, not on every tick
+    val playback = ClipPlayer.playback.collectAsState()
+    val trimPlaying by remember { derivedStateOf { playback.value.let { it.playing && it.key == "trim" } } }
+    val sounding by remember { derivedStateOf { trimPlaying && !playback.value.paused } }
     var scrubbing by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf<String?>(null) } // an end or the playhead, while a finger moves it
     var dragFrom by remember { mutableStateOf(Edit(c.startMs, c.endMs, emptyList())) } // the clip when a handle was grabbed, for Undo
@@ -191,27 +201,34 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val durationNow by rememberUpdatedState(duration)
     // the sound's peaks read from the audio, 10 s at a time, for what's on screen (the clip first)
     val chunks = remember { mutableStateMapOf<Long, FloatArray>() }
-    val tried = remember { HashSet<Long>() }
+    // when each chunk that gave nothing was last tried: its sound may not be saved yet, so it is tried again, now and then
+    val tried = remember { HashMap<Long, Long>() }
     val loudest = remember(envelope.size / 600) { Waveform.scale(envelope) }
     LaunchedEffect(view.first / Waveform.CHUNK_MS, view.last / Waveform.CHUNK_MS) {
         if (view.last - view.first > 10 * 60_000L) return@LaunchedEffect // zoomed far out: the stored loudness is plenty
-        val savedUntil = Director.savedUntilMs(r.file)
-        val first = view.first.coerceAtLeast(0) / Waveform.CHUNK_MS
-        val last = (if (duration > 0) minOf(view.last, duration) else view.last).coerceAtLeast(0) / Waveform.CHUNK_MS
-        val mid = (start + end) / 2
-        for (k in (first..last).sortedBy { abs(it * Waveform.CHUNK_MS + Waveform.CHUNK_MS / 2 - mid) }) {
-            val a = k * Waveform.CHUNK_MS
-            if (k in tried || (savedUntil != null && a + Waveform.CHUNK_MS > savedUntil)) continue
-            val got = withContext(Dispatchers.IO) { Waveform.chunk(Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a) }
-            tried += k
-            if (got != null) chunks[k] = got
+        while (true) {
+            val savedUntil = Director.savedUntilMs(r.file)
+            val first = view.first.coerceAtLeast(0) / Waveform.CHUNK_MS
+            val last = (if (duration > 0) minOf(view.last, duration) else view.last).coerceAtLeast(0) / Waveform.CHUNK_MS
+            val mid = (start + end) / 2
+            var missing = false
+            for (k in (first..last).sortedBy { abs(it * Waveform.CHUNK_MS + Waveform.CHUNK_MS / 2 - mid) }) {
+                if (k in chunks) continue
+                val a = k * Waveform.CHUNK_MS
+                if (savedUntil != null && a + Waveform.CHUNK_MS > savedUntil) { missing = true; continue }
+                if (!chunkDue(tried[k], System.currentTimeMillis())) { missing = true; continue }
+                val got = withContext(Dispatchers.IO) { Waveform.chunk(Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a) }
+                tried[k] = System.currentTimeMillis()
+                if (got != null) chunks[k] = got else missing = true
+            }
+            if (!missing) break
+            delay(CHUNK_RETRY_MS)
         }
     }
 
     // the playhead follows the sound while it plays; the sound scrolls under it
-    LaunchedEffect(playback.posMs, trimPlaying) {
-        if (!trimPlaying || scrubbing) return@LaunchedEffect
-        head = playback.posMs
+    LaunchedEffect(Unit) {
+        ClipPlayer.playback.collect { pb -> if (pb.playing && pb.key == "trim" && !scrubbing) head = pb.posMs }
     }
 
     fun close() { if (trimPlaying) ClipPlayer.stop(); onClose() }
@@ -527,6 +544,12 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
 }
 
 internal enum class GesturePhase { Down, Move, Up, Cancel }
+
+/** How long a chunk of the sound that gave nothing (not saved yet, or unreadable) waits before it is read again. */
+internal const val CHUNK_RETRY_MS = 15_000L
+
+/** A chunk last tried at [lastTry] (null: never) may be read again at [now]. */
+internal fun chunkDue(lastTry: Long?, now: Long): Boolean = lastTry == null || now - lastTry >= CHUNK_RETRY_MS
 
 /** The clip at one moment of editing, for Undo and Redo. */
 internal data class Edit(val start: Long, val end: Long, val skips: List<Skip>)

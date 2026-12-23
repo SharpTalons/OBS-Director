@@ -111,7 +111,7 @@ object ClipPlayer {
         val p = player()
         if (list.isEmpty() || p == null || list.any { !it.file.exists() }) { state.value = State(); return false }
         items = list
-        val at = ClipPlaylist.pastSkips(atMs.coerceIn(fromMs, toMs), skips)
+        val at = ClipPlaylist.pastSkips(atMs.coerceAtMost(toMs).coerceAtLeast(fromMs), skips)
         val (i, off) = ClipPlaylist.place(list, at)
         p.setMediaItems(list.map { x ->
             MediaItem.Builder().setUri(Uri.fromFile(x.file)).setClippingConfiguration(
@@ -128,7 +128,8 @@ object ClipPlayer {
     fun seek(ms: Long) {
         val s = state.value
         if (!s.playing) return
-        val to = ClipPlaylist.pastSkips(ms.coerceIn(s.fromMs, s.toMs), s.skips)
+        // held within the stretch, even one turned round (it then stays at its start)
+        val to = ClipPlaylist.pastSkips(ms.coerceAtMost(s.toMs).coerceAtLeast(s.fromMs), s.skips)
         if (to >= s.toMs && s.toMs > s.fromMs) { state.value = s.copy(posMs = s.toMs); reachedEnd(); return }
         val p = exo
         if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off); if (!s.paused) p.playWhenReady = true }

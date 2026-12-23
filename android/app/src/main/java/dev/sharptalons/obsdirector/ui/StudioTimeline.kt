@@ -351,6 +351,7 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
                     (ui.chosen as? Pick.Part)?.let { pick ->
                         val b = model.blocks(StudioLayerKind.VIDEO_SOUND).firstOrNull { it.pick == pick } ?: return@let
                         val rows = lanes.filter { it.first == StudioLayerKind.VIDEO_SOUND || (video && it.first == StudioLayerKind.VIDEO) }
+                        if (rows.isEmpty()) return@let
                         val a = rows.minOf { it.second }; val z = rows.maxOf { it.second + it.third }
                         Chosen(model.x(b.from), model.x(b.to), a, z - a, start = true, end = true)
                     }
@@ -529,13 +530,12 @@ private fun Lane(kind: StudioLayerKind, m: TModel, side: StudioSide, peaks: Floa
                         drawRoundRect(if (part.still) T.raised else Level.video.bg, Offset(a, 0f), Size(z - a, size.height), r)
                         if (list.isNotEmpty()) clipRect(maxOf(a, 0f), 0f, minOf(z, size.width), size.height) {
                             val tile = size.height * 16f / 9f
-                            var x = a
+                            // from the first tile in view, laid from the block's start so they stay in place as it scrolls
+                            var x = firstInView(a, 0f, tile)
                             while (x < z && x < size.width) {
-                                if (x + tile > 0) {
-                                    val at = part.fromMs + ((x - a) / m.px).toLong()
-                                    val f = list.minByOrNull { abs(it.first - at) }!!.second
-                                    drawImage(f, dstOffset = IntOffset(x.roundToInt(), 0), dstSize = androidx.compose.ui.unit.IntSize(tile.roundToInt(), size.height.roundToInt()))
-                                }
+                                val at = part.fromMs + ((x - a) / m.px).toLong()
+                                val f = nearestFrame(list, at) ?: break
+                                drawImage(f, dstOffset = IntOffset(x.roundToInt(), 0), dstSize = androidx.compose.ui.unit.IntSize(tile.roundToInt(), size.height.roundToInt()))
                                 x += tile
                             }
                         }
@@ -603,11 +603,25 @@ private fun Lane(kind: StudioLayerKind, m: TModel, side: StudioSide, peaks: Floa
     }
 }
 
+/** Where the first of the tiles [tile] wide laid from [a] on that reaches past [left] starts (tiles before it are out of view). */
+internal fun firstInView(a: Float, left: Float, tile: Float): Float =
+    if (tile <= 0f || a >= left) a else a + kotlin.math.floor((left - a) / tile) * tile
+
+/** The picture of [list] (in rising time) nearest [at], found by halving; null when there is none. */
+internal fun <T> nearestFrame(list: List<Pair<Long, T>>, at: Long): T? {
+    if (list.isEmpty()) return null
+    var lo = 0; var hi = list.lastIndex
+    while (lo < hi) { val mid = (lo + hi) ushr 1; if (list[mid].first < at) lo = mid + 1 else hi = mid }
+    // lo is the first at or after [at]; the one before may be nearer
+    return if (lo > 0 && at - list[lo - 1].first <= list[lo].first - at) list[lo - 1].second else list[lo].second
+}
+
 /** The loudness as bars, 3 dp apart, from [list] (one per 10 ms from [offsetMs]) for the time [fromMs] on, between x [a] and [z]. */
 private fun DrawScope.bars(list: FloatArray, fromMs: Long, a: Float, z: Float, px: Float, ink: Color, h: Float, offsetMs: Long = 0) {
     val pitch = 3.dp.toPx(); val bw = 2.dp.toPx()
     val scale = dev.sharptalons.obsdirector.audio.PeaksCache.scale(list).coerceAtLeast(0.02f)
-    var x = maxOf(a + 3.dp.toPx(), 0f)
+    // the first bar in view, on the block's own pitch, so the bars stay in place as it scrolls
+    var x = firstInView(a + 3.dp.toPx(), 0f, pitch)
     val end = minOf(z - 3.dp.toPx(), size.width)
     while (x < end) {
         val t0 = fromMs - offsetMs + ((x - a) / px).toLong(); val t1 = t0 + (pitch / px).toLong()

@@ -543,9 +543,20 @@ object VideoEdit {
     fun besideAmount(photos: List<PhotoBlock>, t: Long): Float =
         photos.filter { it.look == "beside" }.maxOfOrNull { showing(it, t) } ?: 0f
 
-    /** The app's copies of the photos, read once each, no bigger than needed. */
-    private val photoCache = android.util.LruCache<String, Bitmap>(8)
+    /** The app's copies of the photos, read once each, no bigger than needed; as many as an eighth of the app's memory holds. */
+    private val photoCache = object : android.util.LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt().coerceAtLeast(16 * 1024)) {
+        override fun sizeOf(key: String, value: Bitmap) = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
+    /** The photo at [path] if it was read already, else null at once (the preview draws it once [loadPhotos] has it): never reads a file. */
+    fun photoIfLoaded(path: String): Bitmap? = photoCache.get(path)
+
+    /** Reads the photos at [paths] that aren't read yet, in that order (the first are kept if they don't all fit). Off the main thread. */
+    suspend fun loadPhotos(paths: List<String>): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        paths.distinct().count { photoCache.get(it) == null && photoBitmap(it) != null }
+    }
+
+    /** The photo at [path], read now if it hasn't been (call off the main thread: the export does). */
     fun photoBitmap(path: String): Bitmap? {
         photoCache.get(path)?.let { return it }
         val b = runCatching {
@@ -574,14 +585,14 @@ object VideoEdit {
         return RectF(left, top, left + fw, top + bh)
     }
 
-    /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview. */
-    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean) {
+    /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview, with [photo] = [photoIfLoaded]. */
+    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean, photo: (String) -> Bitmap? = ::photoBitmap) {
         val u = minOf(w, h) / 1080f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         for (p in photos) {
             val a = showing(p, t)
             if (a <= 0f) continue
-            val bmp = photoBitmap(p.path) ?: continue
+            val bmp = photo(p.path) ?: continue
             val grow = if (p.zoom) 1f + 0.08f * ((t - p.fromMs).toFloat() / (p.toMs - p.fromMs).coerceAtLeast(1)).coerceIn(0f, 1f) else 1f
             val box = when (p.look) {
                 "full" -> RectF(0f, 0f, w.toFloat(), h.toFloat())

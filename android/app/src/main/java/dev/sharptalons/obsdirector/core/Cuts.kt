@@ -119,7 +119,8 @@ object Cuts {
     /** Moves the end of part [i] to [toFileMs] of its file, held the same way as [trimStart] (by the next part on the file, and by [fileLen]). */
     fun trimEnd(parts: List<VideoPart>, i: Int, toFileMs: Long, fileLen: Long): List<VideoPart> {
         val p = parts.getOrNull(i) ?: return parts
-        var hi = if (fileLen > 0) fileLen else Long.MAX_VALUE / 4
+        // a file of unknown length ([fileLen] 0: its source is missing) gives nothing more: the end can come in, not go out
+        var hi = if (fileLen > 0) fileLen else p.toMs
         for ((j, q) in parts.withIndex()) if (j != i && q.path == p.path && q.fromMs >= p.toMs) hi = minOf(hi, q.fromMs)
         hi = maxOf(hi, p.toMs)
         val lo = minOf(maxOf(p.fromMs + MIN_PART, p.toMs - (total(parts) - MIN_TOTAL).coerceAtLeast(0)), p.toMs)

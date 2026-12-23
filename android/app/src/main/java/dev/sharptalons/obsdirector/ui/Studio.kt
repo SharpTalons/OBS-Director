@@ -323,15 +323,30 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     // the preview: the parts played gaplessly, the song with them
     val player = remember { runCatching { StudioPlayer(context) }.onFailure { dev.sharptalons.obsdirector.core.AppLog.w("studio", "No preview player: ${it.message}") }.getOrNull() }
     DisposableEffect(player) { ui.player = player; onDispose { ui.player = null; player?.release() } }
-    LaunchedEffect(p.parts, side.sources) {
-        player?.setParts(p.parts.map { part ->
+    // the parts the player has now: while a finger trims (or a slider moves) they stay, and the picture shows the moment by a
+    // seek; the new parts are built once, when the gesture ends
+    val loaded = remember { arrayOfNulls<List<VideoPart>>(1) }
+    val dragging = ed.dragging
+    LaunchedEffect(p.parts, side.sources, dragging) {
+        val pl = player ?: return@LaunchedEffect
+        val had = loaded[0]
+        if (dragging && had != null) {
+            if (had != p.parts && !pl.playing) Cuts.carry(ui.t, p.parts, had)?.let { pl.seek(it) }
+            return@LaunchedEffect
+        }
+        // playing on: from the moment it was at, found in the new parts
+        val at = if (pl.playing && had != null && had != p.parts) Cuts.carry(pl.position(), had, p.parts) ?: ui.t else ui.t
+        val built = pl.setParts(p.parts.map { part ->
             val s = side.sources[part.path]
             // a part nobody can hear: a file that isn't there, so the preview keeps time silently
             if (s == null) StudioPlayer.Piece(File("/nonexistent/${part.path.hashCode()}"), part.fromMs, part.toMs)
             else StudioPlayer.Piece(s.file, part.fromMs - s.fromMs, part.toMs - s.fromMs)
         })
-        if (ui.t > total) ui.t = total
-        player?.seek(ui.t)
+        loaded[0] = p.parts
+        // nothing new and playing on: left alone (a seek would be heard)
+        if (!built && pl.playing) return@LaunchedEffect
+        ui.t = at.coerceIn(0, Cuts.total(p.parts))
+        pl.seek(ui.t)
     }
     val music = p.music
     LaunchedEffect(music?.uri, music?.startMs) { player?.setSong(music?.let { File(StudioExport.uriOf(it.uri).path ?: "") }, music?.startMs ?: 0) }
@@ -374,7 +389,11 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val playing = player?.playing == true
     LaunchedEffect(playing) {
         if (!playing) { ed.setPlayhead(ui.t); return@LaunchedEffect }
-        while (true) { withFrameMillis { }; player?.let { ui.t = it.position() } }
+        while (true) {
+            withFrameMillis { }
+            // the player's time is of the parts it has; while a gesture changes them, the same moment in the project's
+            player?.let { pl -> val at = pl.position(); val had = loaded[0]; val q = pNow.parts; ui.t = if (had == null || had == q) at else Cuts.carry(at, had, q) ?: at }
+        }
     }
 
     // the pictures, small: the photos (and the video's along its lane)
@@ -854,7 +873,7 @@ private fun StudioFullScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, b
             Text(editorClock(ui.t), style = Type.mono.copy(fontSize = 13.sp), modifier = Modifier.padding(horizontal = 8.dp))
             Slider(ui.t.toFloat().coerceIn(0f, total.toFloat()), { ui.seek(it.toLong()) }, valueRange = 0f..total.toFloat().coerceAtLeast(1f),
                 colors = SliderDefaults.colors(thumbColor = T.primary, activeTrackColor = T.primary, inactiveTrackColor = T.raised),
-                modifier = Modifier.weight(1f).semantics { contentDescription = "Where in the video" })
+                modifier = Modifier.weight(1f).semantics { contentDescription = if (ed.project.kind == StudioProject.VIDEO) "Where in the video" else "Where in the clip" })
             Text(editorLength(total), style = Type.mono.copy(fontSize = 13.sp, color = T.muted), modifier = Modifier.padding(start = 8.dp))
         }
     }
@@ -933,7 +952,8 @@ internal fun Viewer(made: Made, ratio: Float, onShare: () -> Unit, onEdit: () ->
                 .clickable(role = Role.Button) { view?.let { if (pos >= duration - 100) it.seekTo(0); it.start(); playing = true } }
                 .semantics { contentDescription = "Play" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp))
-            } else Box(Modifier.fillMaxSize().clickable(onClickLabel = "Pause", role = Role.Button) { view?.pause(); playing = false })
+            } else Box(Modifier.fillMaxSize().clickable(onClickLabel = "Pause", role = Role.Button) { view?.pause(); playing = false }
+                .semantics { contentDescription = "Pause" })
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(editorLength(pos), style = Type.monoSmall.copy(color = T.muted))

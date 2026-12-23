@@ -64,6 +64,26 @@ object SavedFiles {
         return runCatching { saveToMedia(context, src, sub, name, mime) }.getOrNull()
     }
 
+    /**
+     * Puts [src] in OBS Director › [sub] in place of the file saved at [old] (empty: there was none), as [name]. The new one is
+     * saved first under a passing name, so a failure leaves the old one as it was; only then the old one goes and the new one
+     * takes the name (one file, no "(1)"). The new one's address, or null (the old one kept) if it couldn't be saved.
+     */
+    fun replace(context: Context, old: String, src: File, sub: String, name: String, mime: String): Uri? {
+        if (old.isEmpty()) return save(context, src, sub, name, mime)
+        val dot = name.lastIndexOf('.')
+        val passing = if (dot > 0) name.substring(0, dot) + " (saving)" + name.substring(dot) else "$name (saving)"
+        val uri = save(context, src, sub, passing, mime) ?: return null
+        delete(context, old)
+        return rename(context, uri, name)
+    }
+
+    /** Gives the file saved at [uri] the name [name]; its address after (the same unless the folder says otherwise). */
+    private fun rename(context: Context, uri: Uri, name: String): Uri = runCatching {
+        if (DocumentsContract.isDocumentUri(context, uri)) DocumentsContract.renameDocument(context.contentResolver, uri, name) ?: uri
+        else { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null); uri }
+    }.getOrElse { AppLog.w("files", "Couldn't rename a saved file: ${it.message}"); uri }
+
     /** Deletes a file saved with [save]. */
     fun delete(context: Context, uri: String) {
         if (uri.isEmpty()) return

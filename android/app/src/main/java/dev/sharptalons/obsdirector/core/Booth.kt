@@ -135,7 +135,7 @@ object Booth {
                 // the controller hears of each new one, also with the app in the background
                 if (Director.canSendClipList.value) requestsState.value.filter { it.rid !in before }.forEach { q ->
                     Notifier.video(Director.appContext(), "${q.by.ifBlank { "Someone" }} asks for a video",
-                        "${q.clip.name}. Approve it in Recordings.")
+                        "${q.clip.name}. Approve it in Recordings.", open = q.file + "|" + q.clip.id)
                 }
             }
             "video.jobs" -> jobsState.value = parseJobs(d["jobs"] ?: return true)
@@ -148,7 +148,7 @@ object Booth {
                 if (mine || Director.canSendClipList.value) {
                     val what = "Video ready: " + job.title.ifBlank { "Clip ${job.n}" }
                     Director.toast("$what · on ${Director.pc.value?.name ?: "the PC"}")
-                    Notifier.video(Director.appContext(), what, "Saved on ${Director.pc.value?.name ?: "the PC"} in Videos › OBS Director.")
+                    Notifier.video(Director.appContext(), what, "Saved on ${Director.pc.value?.name ?: "the PC"} in Videos › OBS Director.", open = job.file + "|" + job.clipId)
                 }
             }
             else -> return false

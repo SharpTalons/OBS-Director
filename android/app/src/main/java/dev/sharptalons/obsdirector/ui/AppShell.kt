@@ -89,7 +89,10 @@ import kotlinx.coroutines.delay
 fun AppShell() {
     var screen by rememberSaveable { mutableStateOf(MainIntents.startScreen ?: "monitor") }
     var openFile by rememberSaveable { mutableStateOf("") }
-    LaunchedEffect(MainIntents.startScreen) { MainIntents.startScreen?.let { screen = it; MainIntents.startScreen = null } }
+    LaunchedEffect(MainIntents.startScreen) {
+        // a link gets a fresh mark each time, so the same session asked for twice is gone to twice
+        MainIntents.startScreen?.let { MainIntents.startOpen?.let { f -> openFile = f + "#" + System.nanoTime(); MainIntents.startOpen = null }; screen = it; MainIntents.startScreen = null }
+    }
     val link by Director.link.collectAsState()
     val pc by Director.pc.collectAsState()
     val alerts by Director.alerts.collectAsState()
@@ -205,7 +208,7 @@ fun AppShell() {
             val content = Modifier.fillMaxHeight().widthIn(max = if (wide && (screen == "recordings" || screen == "recording")) 840.dp else 640.dp).fillMaxWidth()
             when (screen) {
                 // one screen for recordings and their clips; "recording" opens one of them
-                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null)
+                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null, onMonitor = { screen = "monitor" })
                 "desk" -> DeskScreen(content)
                 else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
@@ -216,7 +219,7 @@ fun AppShell() {
                         }
                         screen == "config" -> SettingsScreen(onConnect = { connectOpen = true })
                         disconnectedMonitor -> NotConnected { connectOpen = true }
-                        else -> MonitorScreen(onOpenRecording = { openFile = it; screen = "recording" }, onOpenStream = { screen = "stream" })
+                        else -> MonitorScreen(onOpenRecording = { openFile = it + "#" + System.nanoTime(); screen = "recording" }, onOpenStream = { screen = "stream" })
                     }
                     // room under Monitor for its floating Clip button
                     Spacer(Modifier.height(if (screen == "monitor" && !disconnectedMonitor) 96.dp else 24.dp))

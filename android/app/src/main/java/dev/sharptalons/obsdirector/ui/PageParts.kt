@@ -1,0 +1,252 @@
+package dev.sharptalons.obsdirector.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.PhoneVideo
+import dev.sharptalons.obsdirector.core.PhoneVideos
+import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.RepairManager
+import dev.sharptalons.obsdirector.core.VideoEdit
+import dev.sharptalons.obsdirector.core.VideoJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/*
+ * Pieces the clip info page and the session pages share (pictures 7 and 8 of the 0.30 review): the dark page's top
+ * line, the same bottom tool bar as the editors, the clip's real sound as a picture, and the video card.
+ */
+
+/** Large text (the phone's font size well above normal): lines may wrap instead of ending in "…". */
+@Composable
+internal fun bigText(): Boolean = LocalDensity.current.fontScale > 1.3f
+
+/** The deep blue the sound is drawn on (the session card, a clip's picture without video). */
+internal val SoundGround = Level.session.bg
+
+/** A page's top: Back, [title] (one line; more with large text) over an optional [sub], then [end] (star, ⋮). At least 64 dp. */
+@Composable
+internal fun PageHead(title: String, sub: String?, onBack: () -> Unit, end: @Composable () -> Unit = {}) {
+    val big = bigText()
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onBack).semantics { contentDescription = "Back" },
+            contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, null, tint = T.text) }
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
+            Text(title, style = if (sub == null) Type.bodyLarge.copy(color = T.text2) else Type.body.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
+                maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+            if (sub != null) Text(sub, style = Type.meta.copy(color = T.text2), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+        }
+        end()
+    }
+}
+
+/** The star of a clip, a 48 dp toggle. */
+@Composable
+internal fun StarToggle(on: Boolean, onChange: (Boolean) -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape).toggleable(value = on, role = Role.Checkbox, onValueChange = onChange)
+        .semantics { contentDescription = "Star" }, contentAlignment = Alignment.Center) {
+        Icon(if (on) Icons.Outlined.Star else Icons.Outlined.StarBorder, null, tint = if (on) Tints.amber.ink else T.text2, modifier = Modifier.size(26.dp))
+    }
+}
+
+/**
+ * The bar pinned along the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Clip to Clip Studio,
+ * Share. The keys spread over the width and scroll sideways only when large text makes them too wide.
+ */
+@Composable
+internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Unit, onStudio: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier.fillMaxWidth().background(T.surface)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+            ToolKey("Edit note", Icons.Outlined.Edit, onClick = onNote)
+            ToolKey("Edit audio", Icons.Outlined.ContentCut, onClick = onAudio)
+            ToolKey("Clip to Clip Studio", Icons.Outlined.Movie, onClick = onStudio)
+            ToolKey(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, enabled = !sharing, onClick = onShare)
+        }
+    }
+}
+
+/**
+ * A clip's real sound, one value 0..1 per step, for its picture: the peaks read from its audio when they can be, else the
+ * loudness the phone kept while recording. Null when neither is known (then a flat line is drawn, never made-up bars).
+ */
+@Composable
+internal fun rememberClipPeaks(r: Recording, c: Clip): FloatArray? {
+    val context = LocalContext.current
+    val peaks by produceState<FloatArray?>(null, r.file, c.id, c.startMs, c.endMs, c.repairedFile) {
+        value = withContext(Dispatchers.Default) {
+            runCatching { PeaksCache.forClip(context, r, c, c.startMs, c.endMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } }
+                ?: run {
+                    val env = RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
+                    val a = (c.startMs / 100).toInt().coerceAtLeast(0); val b = (c.endMs / 100).toInt().coerceAtMost(env.size)
+                    if (b > a) env.subList(a, b).toFloatArray().takeIf { p -> p.any { it > 0f } } else null
+                }
+        }
+    }
+    return peaks
+}
+
+/**
+ * Sound as bars (3 dp wide, 2 dp apart), each as loud as the loudest moment it covers, scaled to the loudest of all; a quiet
+ * flat line when [values] is null. [lit] (shares of the width) are drawn full; with any lit, the rest is dimmed.
+ */
+@Composable
+internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T.primary, lit: List<ClosedFloatingPointRange<Float>> = emptyList()) {
+    Canvas(modifier.clearAndSetSemantics { }) {
+        val mid = size.height / 2
+        if (values == null || values.isEmpty()) {
+            drawLine(color.copy(alpha = 0.35f), Offset(0f, mid), Offset(size.width, mid), strokeWidth = 2.dp.toPx())
+            return@Canvas
+        }
+        val step = 5.dp.toPx(); val bw = 3.dp.toPx()
+        val n = (size.width / step).toInt().coerceAtLeast(1)
+        val b = bucketPeaks(values, n)
+        val top = (b.maxOrNull() ?: 0f).takeIf { it > 0f } ?: 1f
+        for (k in 0 until n) {
+            val share = (k + 0.5f) / n
+            val on = lit.isEmpty() || lit.any { share in it }
+            val h = (b[k] / top).coerceIn(0.06f, 1f) * size.height
+            drawRoundRect(if (on) color else color.copy(alpha = 0.5f), Offset(k * step + (step - bw) / 2, mid - h / 2), Size(bw, h), CornerRadius(bw / 2))
+        }
+    }
+}
+
+/** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
+internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
+                        job: VideoJob?, outdated: Boolean, wanted: Boolean) = VideoFacts(
+    canExtract = canExtract, controller = controller, onPhone = onPhone != null, quality = onPhone?.quality.orEmpty(), bytes = onPhone?.bytes ?: 0,
+    edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
+    soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
+    job = job?.state, progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted)
+
+/** A state's colour: its words, bar and button. */
+internal fun toneInk(t: VideoTone): Color = when (t) {
+    VideoTone.OK -> T.positive; VideoTone.AMBER -> T.warning; VideoTone.RED -> T.negative; VideoTone.BLUE -> T.primary; VideoTone.PLAIN -> T.text
+}
+
+/** A page's one button in a row or card: bright, tonal, amber or red; [name] is its whole name for TalkBack. */
+@Composable
+internal fun PagePill(label: String, name: String = label, tone: VideoTone = VideoTone.PLAIN, bright: Boolean = false, icon: ImageVector? = null,
+                      enabled: Boolean = true, onClick: () -> Unit) {
+    val (bg, ink) = when {
+        !enabled -> T.raised to T.muted
+        tone == VideoTone.AMBER -> T.warning to Tints.amber.bg
+        tone == VideoTone.RED -> T.errorContainer to T.onErrorContainer
+        bright -> T.primary to T.onPrimary
+        else -> T.secondaryContainer to T.onSecondaryContainer
+    }
+    Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(bg)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = name }
+        .padding(horizontal = 18.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(20.dp))
+        Text(label, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = ink))
+    }
+}
+
+/**
+ * The video card: the only place on the clip's page that speaks of its video. Its title, one line, at most one button (and
+ * "Extract video again" as a text button when that is offered too), and the two-part bar: extracted, then on this phone.
+ */
+@Composable
+internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () -> Unit) {
+    val ink = toneInk(card.tone)
+    val big = bigText()
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface).padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp)
+        .semantics { liveRegion = LiveRegionMode.Polite }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val text: @Composable (Modifier) -> Unit = { m ->
+            Column(m.semantics(mergeDescendants = true) { }) {
+                Text(card.title, style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (card.tone == VideoTone.AMBER || card.tone == VideoTone.RED) ink else T.text))
+                Text(card.line, style = Type.body.copy(color = T.text2))
+            }
+        }
+        val end: @Composable () -> Unit = {
+            if (card.button != null) PagePill(card.button, card.buttonName ?: card.button, card.tone,
+                bright = card.act == VideoAct.EXTRACT || card.act == VideoAct.DOWNLOAD, onClick = onButton)
+            else if (card.percent != null) Text(card.percent, style = Type.lead.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
+        }
+        if (big) { text(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { end() } }
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { text(Modifier.weight(1f)); end() }
+        // the two-part bar: how far the video is extracted on the PC, and how far it is on this phone
+        if (card.step != VideoStep.COMING) Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp).semantics(mergeDescendants = true) {
+            stateDescription = "${card.extractedLabel} ${(card.extracted * 100).toInt()}%, ${card.phoneLabel} ${(card.toPhone * 100).toInt()}%"
+        }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BarPart(card.extracted, card.extractedLabel, if (card.step == VideoStep.EXTRACTING || card.step == VideoStep.WAITING) T.primary
+                else if (card.tone == VideoTone.AMBER || card.tone == VideoTone.RED) ink else T.positive, Modifier.weight(1f))
+            BarPart(card.toPhone, card.phoneLabel, if (card.step == VideoStep.DOWNLOADING) T.primary else if (card.tone == VideoTone.AMBER) ink else T.positive, Modifier.weight(1f))
+        }
+        if (card.again) Text("Extract video again", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+            modifier = Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClick = onAgain)
+                .padding(horizontal = 4.dp, vertical = 12.dp))
+    }
+}
+
+@Composable
+private fun BarPart(fraction: Float, label: String, color: Color, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(T.raised)) {
+            if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).height(5.dp).clip(RoundedCornerShape(3.dp)).background(color))
+        }
+        Text(label, style = Type.meta.copy(color = if (fraction >= 1f) color else T.text2))
+    }
+}
+
+/** A spinner the size of an icon, for a row that is working. */
+@Composable
+internal fun RowSpinner(color: Color) = CircularProgressIndicator(Modifier.size(22.dp), color = color, strokeWidth = 2.5.dp)

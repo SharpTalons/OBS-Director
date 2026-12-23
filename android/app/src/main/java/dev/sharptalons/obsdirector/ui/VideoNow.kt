@@ -75,36 +75,48 @@ object VideoNow {
 
     private val itemState = MutableStateFlow<Item?>(null)
     val item: StateFlow<Item?> get() = itemState
-    /** true: the full player; false: the mini video player above the tabs */
-    val full = MutableStateFlow(true)
+    /** true: the player page; false: the mini player above the tabs (the same flag as the sound's page) */
+    val full: MutableStateFlow<Boolean> get() = PlayerUi.page
     /** Android's small window (picture in picture) is showing it */
     val pip = MutableStateFlow(false)
     /** Where the picture is on the screen, so Android's small window grows out of it */
     val rect = MutableStateFlow<android.graphics.Rect?>(null)
     val ready = MutableStateFlow(false)
     val playing = MutableStateFlow(false)
+    /** it played to its end and waits there; Play starts it again */
+    val ended = MutableStateFlow(false)
     val pos = MutableStateFlow(0)
     val dur = MutableStateFlow(1)
+    /** the picture's width and height, to show it whole */
+    val size = MutableStateFlow(16 to 9)
+    /** how the video is put together ([VideoEdit.partsOf]), to find the same moment in the clip's sound; null until known */
+    val parts = MutableStateFlow<List<dev.sharptalons.obsdirector.core.VideoPart>?>(null)
 
     private var mp: MediaPlayer? = null
     private var ticker: Job? = null
     private val scope = MainScope()
 
-    /** [startMs]: start part way in, when it's switched to from the sound player at that moment. */
-    fun open(i: Item, startMs: Int = 0) {
+    /** [startMs]: start part way in (switched to from the sound at that moment); [paused]: wait there. */
+    fun open(i: Item, startMs: Int = 0, paused: Boolean = false) {
         close()
         if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
-        itemState.value = i; full.value = true
-        ready.value = false; playing.value = false; pos.value = 0; dur.value = maxOf(1, i.v.lengthMs.toInt())
+        itemState.value = i; PlayerUi.page.value = true
+        ready.value = false; playing.value = false; ended.value = false; pos.value = startMs.coerceAtLeast(0); dur.value = maxOf(1, i.v.lengthMs.toInt())
+        scope.launch { val ps = PlayerDo.partsOf(i.v); if (itemState.value === i) parts.value = ps }
         val m = MediaPlayer(); mp = m
         runCatching {
             m.setDataSource(i.v.path)
+            m.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) size.value = w to h }
             m.setOnPreparedListener {
                 dur.value = maxOf(1, it.duration); ready.value = true
-                if (startMs > 0) { val t = startMs.coerceIn(0, it.duration); runCatching { it.seekTo(t) }; pos.value = t }
-                it.start(); playing.value = true; tick()
+                // a seek asked for while it was loading (or where it was switched to) is kept
+                val t = pos.value.coerceIn(0, it.duration)
+                if (t > 0) runCatching { it.seekTo(t) }
+                pos.value = t
+                if (!paused) { it.start(); playing.value = true }
+                tick()
             }
-            m.setOnCompletionListener { playing.value = false; pos.value = dur.value }
+            m.setOnCompletionListener { playing.value = false; pos.value = dur.value; ended.value = true }
             m.prepareAsync()
         }.onFailure { AppLog.w("video", "Couldn't play ${i.v.path}: ${it.message}"); Director.toast("Couldn't play the video."); close() }
     }
@@ -118,33 +130,40 @@ object VideoNow {
         val m = mp ?: return
         if (!ready.value) return
         if (playing.value) { m.pause(); playing.value = false }
-        else { if (pos.value >= dur.value - 50) seek(0); if (ClipPlayer.playback.value.playing) ClipPlayer.stop(); m.start(); playing.value = true }
+        else { if (ended.value || pos.value >= dur.value - 50) seek(0); if (ClipPlayer.playback.value.playing) ClipPlayer.stop(); m.start(); playing.value = true; ended.value = false }
     }
 
-    fun seek(to: Int) { val m = mp ?: return; if (!ready.value) return; val t = to.coerceIn(0, dur.value); runCatching { m.seekTo(t) }; pos.value = t }
+    /** Moves to [to]; before it has loaded, it starts there once it has. */
+    fun seek(to: Int) {
+        if (itemState.value == null) return
+        val t = to.coerceIn(0, dur.value)
+        val m = mp
+        if (m != null && ready.value) runCatching { m.seekTo(t) }
+        pos.value = t
+        if (t < dur.value) ended.value = false
+    }
 
     fun close() {
         ticker?.cancel(); ticker = null
         mp?.let { runCatching { it.release() } }; mp = null
-        itemState.value = null; ready.value = false; playing.value = false; pip.value = false
+        itemState.value = null; ready.value = false; playing.value = false; ended.value = false; pip.value = false; parts.value = null
     }
 
     /** Pauses, for when something else starts to play. */
     fun pause() { if (playing.value) toggle() }
 
     /**
-     * Audio only: the picture stops and the clip's sound carries on from the same moment in the
-     * app's own sound player (which can go small above the tabs like any clip).
+     * Audio only: the picture stops and the clip's sound carries on from the same moment (cut-out parts of the sound and parts taken
+     * out of the video included) in the app's own sound player, on the same page.
      */
     fun audioOnly() {
         val i = item.value ?: return
         val r = i.r; val c = i.c
-        val at = pos.value.toLong()
+        if (r == null || c == null) { close(); return }
+        val at = PlayerTimes.soundAt(pos.value.toLong(), r, c, i.v.obsFile, parts.value)
+        val paused = !playing.value
         close()
-        if (r == null || c == null) return
-        val key = clipKey(r, c)
-        PlayerUi.openWhenPlaying(key)
-        playClip(r, c, key, at = (c.startMs + at).coerceIn(c.startMs, c.endMs - 100))
+        PlayerDo.startSound(r, c, at, paused)
     }
 
     internal fun attach(h: SurfaceHolder?) { runCatching { mp?.setDisplay(h) } }
@@ -179,9 +198,8 @@ fun VideoHost() {
     val pip by VideoNow.pip.collectAsState()
     val sound by ClipPlayer.playback.collectAsState()
     LaunchedEffect(sound.playing) { if (sound.playing) VideoNow.pause() }
-    val it = i
-    if (it != null && full && !pip) FullVideo(it)
-    MiniVideo(if (it != null && !full && !pip) it else null)
+    // the page itself is the sound's and the video's alike: MiniPlayer draws it
+    MiniVideo(i.takeIf { it != null && !full && !pip })
 }
 
 /** Android's small window while you're in another app: only the picture. */
@@ -190,10 +208,7 @@ fun PipVideo() {
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) { VideoSurface(Modifier.fillMaxSize()) }
 }
 
-/**
- * The mini video player (D): the same 72 dp pill as the sound's, with the moving picture where the
- * sound has its artwork, the title and the time, Play/Pause and Close. A tap opens the full player.
- */
+/** The mini player for the video: the same pill as the sound's, with the moving picture where the sound has its artwork. */
 @Composable
 private fun MiniVideo(item: VideoNow.Item?) {
     var last by remember { androidx.compose.runtime.mutableStateOf(item) }
@@ -203,27 +218,15 @@ private fun MiniVideo(item: VideoNow.Item?) {
     val dur by VideoNow.dur.collectAsState()
     AnimatedVisibility(item != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
         val i = last ?: return@AnimatedVisibility
-        val pill = RoundedCornerShape(36.dp)
-        Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().heightIn(min = 72.dp).shadow(10.dp, pill, ambientColor = Color.Black, spotColor = Color.Black)
-            .clip(pill).background(T.surfaceHigh)
-            .clickable(role = Role.Button, onClickLabel = "Open the video player") { VideoNow.full.value = true }
-            .padding(start = 10.dp, end = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val all by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
+        val c = i.r?.let { r -> all.firstOrNull { it.file == r.file }?.clips?.firstOrNull { it.id == i.c?.id } } ?: i.c
+        MiniBar(c?.shortName() ?: i.title, "${playTime(pos.toLong())} / ${playTime(dur.toLong())} · Video", playing, pos / dur.coerceAtLeast(1).toFloat(),
+            onOpen = { VideoNow.full.value = true }, onToggle = { VideoNow.toggle() }, onStop = { VideoNow.close() }) {
             Box(Modifier.width(92.dp).height(52.dp).clip(RoundedCornerShape(14.dp)).background(Color.Black)) {
                 if (item != null) VideoSurface(Modifier.fillMaxSize())
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(i.title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (playing) "${playTime(pos.toLong())} / ${playTime(dur.toLong())}" else "Paused · " + playTime(pos.toLong()),
-                    style = Type.mono.copy(fontSize = 12.sp, color = T.text2), maxLines = 1)
-            }
-            Box(Modifier.size(52.dp).clip(CookieShape(8, 0.06f)).background(T.primary).clickable(role = Role.Button) { VideoNow.toggle() }
-                .semantics { contentDescription = if (playing) "Pause" else "Play" }, contentAlignment = Alignment.Center) {
-                Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(26.dp))
-            }
-            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { VideoNow.close() }
-                .semantics { contentDescription = "Close the video" }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Close, null, tint = T.text2)
+                if (!VideoNow.ready.collectAsState().value) rememberFrame(i.v.path, i.v.savedAt)?.let {
+                    androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                }
             }
         }
     }

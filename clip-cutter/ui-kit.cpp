@@ -104,6 +104,26 @@ const QHash<QString, const char *> &glyphPaths()
 		 "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"},
 		{"lock",
 		 "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"},
+		{"minus", "M19 13H5v-2h14v2z"},
+		{"chevL", "M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"},
+		{"undo",
+		 "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"},
+		{"redo",
+		 "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"},
+		{"replay",
+		 "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"},
+		{"onward",
+		 "M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2z"},
+		{"first", "M18.41 16.59 13.82 12l4.59-4.59L17 6l-6 6 6 6zM6 6h2v12H6z"},
+		{"last", "M5.59 7.41 10.18 12l-4.59 4.59L7 18l6-6-6-6zM16 6h2v12h-2z"},
+		{"frameBack", "M6 6h2v12H6zm3.5 6 8.5 6V6z"},
+		{"frameOn", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"},
+		{"zoomIn",
+		 "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zm2.5-4h-2v2H9v-2H7V9h2V7h1v2h2v1z"},
+		{"zoomOut",
+		 "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7z"},
+		{"fit",
+		 "M3 5v4h2V5h4V3H5c-1.1 0-2 .9-2 2zm2 10H3v4c0 1.1.9 2 2 2h4v-2H5v-4zm14 4h-4v2h4c1.1 0 2-.9 2-2v-4h-2v4zm0-16h-4v2h4v4h2V5c0-1.1-.9-2-2-2z"},
 		{"bell",
 		 "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"},
 	};
@@ -357,6 +377,9 @@ QList<Swatch> &swatches()
 		{"lvVideoEnd", &lvVideoEnd, {0x0c, 0x1f, 0x1d}, {0xa4, 0xdd, 0xd4}},
 		{"cardEdge", &cardEdge, {0x34, 0x37, 0x3c}, {0xe3, 0xe3, 0xe3}},
 		{"lvVideoInk", &lvVideoInk, {0x9c, 0xf2, 0xe8}, {0x00, 0x53, 0x4c}},
+		{"edClip", &edClip, {0x12, 0x2b, 0x4c}, {0xd6, 0xe6, 0xfa}},
+		{"edPicture", &edPicture, {0x00, 0x00, 0x00}, {0x00, 0x00, 0x00}},
+		{"onPicture", &onPicture, {0xc4, 0xc6, 0xd0}, {0xc4, 0xc6, 0xd0}},
 	};
 	return all;
 }
@@ -897,6 +920,154 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.setPen(on ? onBt : Kit::text);
 		p.drawText(c, Qt::AlignCenter, n);
 	}
+}
+
+/* ---- the editors' keys ---- */
+
+void focusRing(QPainter &p, const QRectF &r, qreal radius)
+{
+	p.save();
+	p.setBrush(Qt::NoBrush);
+	p.setPen(QPen(text, 2));
+	p.drawRoundedRect(r.adjusted(1, 1, -1, -1), radius, radius);
+	p.restore();
+}
+
+ToolKey::ToolKey(const QString &glyphOf, const QString &label, const QString &keyCap, QWidget *parent)
+	: QAbstractButton(parent),
+	  glyphName(glyphOf),
+	  key(keyCap)
+{
+	setText(label);
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::TabFocus); /* a click doesn't take the keys from the editor */
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void ToolKey::setMain(bool on)
+{
+	main = on;
+	update();
+}
+
+void ToolKey::setGlyph(const QString &name)
+{
+	glyphName = name;
+	update();
+}
+
+void ToolKey::setKey(const QString &k)
+{
+	key = k;
+	updateGeometry();
+	update();
+}
+
+QSize ToolKey::sizeHint() const
+{
+	QFont f = font();
+	f.setPixelSize(13);
+	f.setWeight(QFont::Medium); /* as it is drawn */
+	const QFontMetrics fm(f);
+	const int capW = key.isEmpty() ? 0 : fm.horizontalAdvance(key) + 10;
+	return {std::max(64, fm.horizontalAdvance(text()) + capW + 28), 56};
+}
+
+void ToolKey::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+	const bool on = isEnabled();
+	if (main || isDown() || (on && underMouse())) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(main ? (isDown() || underMouse() ? blueHover : blue) : wash(isDown() ? 24 : 14));
+		p.drawRoundedRect(r, 14, 14);
+	}
+	const QColor fg = !on ? muted : main ? onBlue : Kit::text;
+	p.drawPixmap(QPointF((width() - 22) / 2.0, 6), glyph(glyphName, fg, 22, devicePixelRatioF()));
+	QFont f = font();
+	f.setPixelSize(13);
+	f.setWeight(QFont::Medium);
+	p.setFont(f);
+	const QFontMetrics fm(f);
+	const int capW = key.isEmpty() ? 0 : fm.horizontalAdvance(key) + 10;
+	const int tw = std::min(fm.horizontalAdvance(text()), width() - capW - 8);
+	const qreal x = (width() - tw - capW) / 2.0;
+	p.setPen(fg);
+	p.drawText(QRectF(x, 32, tw + 2, 18), Qt::AlignLeft | Qt::AlignVCenter,
+		   fm.elidedText(text(), Qt::ElideRight, tw + 2)); /* + 2: the advance is rounded down */
+	if (!key.isEmpty()) {
+		/* the key that does the same, in a small key cap */
+		const QRectF cap(x + tw + 4, 33, capW - 4, 16);
+		QColor edge = fg;
+		edge.setAlpha(140);
+		p.setPen(QPen(edge, 1));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(cap.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+		QFont kf = f;
+		kf.setPixelSize(11);
+		p.setFont(kf);
+		p.drawText(cap, Qt::AlignCenter, key);
+	}
+	if (hasFocus())
+		focusRing(p, QRectF(rect()), 15);
+}
+
+RoundKey::RoundKey(const QString &glyphOf, const QString &name, int size, bool isFilled, QWidget *parent)
+	: QAbstractButton(parent),
+	  glyphName(glyphOf),
+	  diameter(size),
+	  filled(isFilled)
+{
+	setText(name);
+	setAccessibleName(name);
+	setToolTip(name);
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::TabFocus);
+	setFixedSize(size, size);
+}
+
+void RoundKey::setGlyph(const QString &name)
+{
+	glyphName = name;
+	update();
+}
+
+void RoundKey::setBadge(const QString &b)
+{
+	badge = b;
+	update();
+}
+
+void RoundKey::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+	const bool on = isEnabled();
+	if (filled || isDown() || (on && underMouse())) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(filled ? (!on                        ? control
+				     : isDown() || underMouse() ? blueHover
+								: blue)
+				  : wash(isDown() ? 24 : 14));
+		p.drawEllipse(r);
+	}
+	const QColor fg = !on ? muted : filled ? onBlue : Kit::text;
+	const int g = filled ? diameter / 2 : std::min(24, diameter - 16);
+	p.drawPixmap(QPointF((width() - g) / 2.0, (height() - g) / 2.0), glyph(glyphName, fg, g, devicePixelRatioF()));
+	if (!badge.isEmpty()) {
+		/* "5" inside the round arrow of Back 5 s and On 5 s */
+		QFont f = font();
+		f.setPixelSize(std::max(8, g * 3 / 8));
+		f.setWeight(QFont::Bold);
+		p.setFont(f);
+		p.setPen(fg);
+		p.drawText(QRectF((width() - g) / 2.0, (height() - g) / 2.0 + g * 0.12, g, g), Qt::AlignCenter, badge);
+	}
+	if (hasFocus())
+		focusRing(p, QRectF(rect()), height() / 2.0);
 }
 
 /* ---- progress ---- */

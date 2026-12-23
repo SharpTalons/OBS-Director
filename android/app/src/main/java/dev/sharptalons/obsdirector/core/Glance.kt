@@ -30,7 +30,11 @@ private const val GB = 1L shl 30
 private const val PHONE_LOW = 1L shl 30
 private const val PHONE_VERY_LOW = 300L shl 20
 
-fun hoursText(h: Double): String = if (h >= 10) "%.0f h".format(h) else "%.1f h".format(h)
+/** "1.5 h", "41 h"; past 100 h the bitrate estimate means little, so "100+ h". */
+fun hoursText(h: Double): String = when { h > 100 -> "100+ h"; h >= 10 -> "%.0f h".format(h); else -> "%.1f h".format(h) }
+
+/** Whether the phone's Wi-Fi can be judged: sound has run on this connection (the delay is measured, not 0) and it isn't lost. */
+fun wifiKnown(latencyMs: Int, lost: Boolean): Boolean = !lost && latencyMs > 0
 
 fun bytesText(bytes: Long): String = when {
     bytes >= 10 * GB -> "%.0f GB".format(bytes / GB.toDouble())
@@ -121,12 +125,11 @@ fun streamVerdict(h: HealthIn): Verdict {
     if (h.encodeLag > 0) p += Problem(Look.AMBER, "The encoder can't keep up", "${h.encodeLag} frames. Lower the output size or use the hardware encoder.", "pc", "encoder")
     if (h.diskHoursLeft != null && h.diskHoursLeft < h.diskHoursAlert) p += Problem(Look.AMBER, "The PC's disk is nearly full",
         "About ${hoursText(h.diskHoursLeft)} of recording left. Free some space on the PC.", "pc", "disk", "disk")
-    when (wifiLook(h.dropouts, h.latencyMs)) {
+    if (wifiKnown(h.latencyMs, h.lost) || h.dropouts > 0) when (wifiLook(h.dropouts, h.latencyMs)) {
         Look.RED -> p += Problem(Look.RED, "This phone's Wi-Fi is poor", "The sound keeps breaking up. Move closer to the router.", "phone", "wifi")
         Look.AMBER -> p += Problem(Look.AMBER, "This phone's Wi-Fi is weak", "Move closer to the router.", "phone", "wifi")
         else -> {}
     }
-    if (h.dropouts > 0 && wifiLook(h.dropouts, h.latencyMs) == Look.FINE) p += Problem(Look.AMBER, "Sound dropped out", "${h.dropouts} in the last minute.", "phone", "dropouts")
     if (h.plugin.isNotBlank() && h.plugin != h.app) p += Problem(Look.AMBER, "The plugin and the app differ",
         "The plugin is ${h.plugin}, this app ${h.app}. Install both from the same release.", "phone", "versions")
     if (h.phoneFreeBytes < PHONE_LOW) p += Problem(if (h.phoneFreeBytes < PHONE_VERY_LOW) Look.RED else Look.AMBER, "This phone is running out of space",
@@ -175,6 +178,12 @@ fun dockLine(d: DockIn): DockLine = when {
     else -> DockLine("${d.nextName} starts at your tap", null)
 }
 
+/** How long after Start clip an End from the same key is ignored: Start and End share the place, so a shaky double tap would save a 1 s clip. */
+const val END_GUARD_MS = 700L
+
+/** Whether a tap on End at [now] comes too soon after the same key started the clip at [startTapAt] (0: not started by a tap). */
+fun endTooSoon(startTapAt: Long, now: Long): Boolean = startTapAt > 0 && now >= startTapAt && now - startTapAt < END_GUARD_MS
+
 /** Stage mode's line under the meter. */
 fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingLength: String?, saved: String?, clipsSoFar: Int, lastLength: String?): String = when {
     running && stillMin > 0 -> "Still clipping? $stillMin min so far"
@@ -185,6 +194,14 @@ fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingL
 }
 
 // ----------------------------------------------------------------------------------- sound strip
+
+/** The loudness values (one per [stepMs]) covering [fromMs]..[toMs], clamped to the [size] there are; empty when none. */
+fun envelopeRange(fromMs: Long, toMs: Long, size: Int, stepMs: Long = 100): IntRange {
+    if (size <= 0) return IntRange.EMPTY
+    val a = (fromMs.coerceAtLeast(0) / stepMs).toInt().coerceIn(0, size)
+    val b = (toMs.coerceAtLeast(0) / stepMs).toInt().coerceIn(0, size - 1)
+    return if (b < a) IntRange.EMPTY else a..b
+}
 
 /** A lit clip on Monitor's sound strip: its share of the strip's width (0 = oldest edge, 1 = now). */
 data class StripMark(val id: String, val number: Int, val from: Float, val to: Float, val running: Boolean)
@@ -253,9 +270,9 @@ fun storageByKind(s: StoreSizes, keepDays: Int): List<StoreKind> {
     )
 }
 
+/** A size on the Files page, in the units the rest of the app uses ([bytesText]); small ones in KB, nothing as "Empty". */
 fun sizeWords(bytes: Long): String = when {
-    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
-    bytes >= 1_000_000 -> "${bytes / 1_000_000} MB"
-    bytes > 0 -> "${maxOf(1, bytes / 1000)} KB"
+    bytes >= 1L shl 20 -> bytesText(bytes)
+    bytes > 0 -> "${maxOf(1, bytes shr 10)} KB"
     else -> "Empty"
 }

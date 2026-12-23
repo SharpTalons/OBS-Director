@@ -90,11 +90,14 @@ fun AppShell() {
     // Stream and PC: where it was opened from (Back goes there) and the group to show
     var streamFrom by rememberSaveable { mutableStateOf("monitor") }
     var streamFocus by rememberSaveable { mutableStateOf<String?>(null) }
-    /** Recordings with that session open: the one way in from Monitor, so the new list can take it over. */
-    fun openSession(file: String) { openFile = file; screen = "recording" }
+    /** Recordings with that session (or "file|clip") open: the one way in from Monitor. A fresh mark makes each ask new. */
+    fun openSession(file: String) { openFile = file + "#" + System.nanoTime(); screen = "recording" }
     /** Recordings showing only clips that have a video on this phone. */
-    fun openHasVideo() { Prefs.update { it.copy(recordingsView = "videos") }; screen = "recordings" }
-    LaunchedEffect(MainIntents.startScreen) { MainIntents.startScreen?.let { screen = it; MainIntents.startScreen = null } }
+    fun openHasVideo() { RecordingsAsk.hasVideo = true; screen = "recordings" }
+    LaunchedEffect(MainIntents.startScreen) {
+        // a link gets a fresh mark each time, so the same session asked for twice is gone to twice
+        MainIntents.startScreen?.let { MainIntents.startOpen?.let { f -> openFile = f + "#" + System.nanoTime(); MainIntents.startOpen = null }; screen = it; MainIntents.startScreen = null }
+    }
     val link by Director.link.collectAsState()
     val pc by Director.pc.collectAsState()
     val alerts by Director.alerts.collectAsState()
@@ -102,7 +105,6 @@ fun AppShell() {
     val lostAt by Director.lostAt.collectAsState()
     val retry by Director.retry.collectAsState()
     val reconnected by Director.reconnectedAfterMs.collectAsState()
-    val recordings by ClipStore.recordings.collectAsState()
     val latency by Director.latencyMs.collectAsState()
     val awaiting by Director.awaitingApproval.collectAsState()
 
@@ -207,9 +209,11 @@ fun AppShell() {
             // the content keeps a phone's reading width
             // a phone's reading width; Recordings may use more on a tablet
             val content = Modifier.fillMaxHeight().widthIn(max = if (wide && (screen == "recordings" || screen == "recording")) 840.dp else if (wide && screen == "config") 1040.dp else 640.dp).fillMaxWidth()
-            when (screen) {
+            // a clip opened from Monitor: its Clip info in Monitor's place, Back comes back
+            if (screen == "monitor" && monitorClip.value != null) MonitorClipInfo(content) { openSession(it) }
+            else when (screen) {
                 // one screen for recordings and their clips; "recording" opens one of them
-                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null)
+                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null, onMonitor = { screen = "monitor" })
                 "desk" -> DeskScreen(content)
                 // Settings keeps a scroll place for each of its pages
                 "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openHasVideo() else screen = it })
@@ -234,8 +238,11 @@ fun AppShell() {
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.widthIn(max = 640.dp)) { Column { MiniPlayer(); VideoHost() } }
         }
-        // Monitor's clip dock, pinned above the tabs in every state, under the mini player; it rides above the keyboard
-        if (screen == "monitor") Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ClipDock(Modifier.widthIn(max = 640.dp)) }
+        // Monitor's clip dock, pinned above the tabs in every state, under the mini player
+        // (it goes away with the tabs while the keyboard is up, and while a clip's Clip info shows)
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        val typing = WindowInsets.isImeVisible
+        if (screen == "monitor" && !typing && monitorClip.value == null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ClipDock(Modifier.widthIn(max = 640.dp)) }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
         ClipEditorHost()
         ClipStudioHost()

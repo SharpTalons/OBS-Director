@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
@@ -22,7 +23,10 @@ import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -79,6 +83,12 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
     val total = Cuts.total(p.parts)
     val ratio = frameRatio(p, side.videoAspect)
     var guides by remember { mutableStateOf(false to false) }
+    // the photos over the video now and in the next seconds, read ahead off the main thread; drawn once they are in
+    var photosIn by remember { mutableIntStateOf(0) }
+    if (video) {
+        val near = p.photos.filter { it.toMs > t - 1000 && it.fromMs < t + 8000 }.sortedBy { abs(it.fromMs - t) }.map { it.path }.distinct()
+        LaunchedEffect(near) { if (VideoEdit.loadPhotos(near) > 0) photosIn++ }
+    }
     BoxWithConstraints(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         val fw = minOf(maxWidth, maxHeight * ratio)
         val fh = fw / ratio
@@ -126,6 +136,8 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                             if (hitWord != null) { ui.choose(Pick.Words(hitWord.id)); scale0 = hitWord.scale }
                         }
                         if (!moving) continue
+                        // a finger lifted: the next pinch of this gesture measures from its own spread
+                        if (pressed.size < 2) spread = 0f
                         when (what) {
                             1 -> {
                                 val wb = hitWord!!; val r = rect0 ?: break
@@ -181,8 +193,8 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
             // the words, as the finished video draws them
             Canvas(Modifier.fillMaxSize()) {
                 drawIntoCanvas { cv ->
-                    if (video) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), p.photos.filter { t >= it.fromMs && t < it.toMs }, t,
-                        lowerShowing = showing.any { it.kind == "lower" })
+                    if (video && photosIn >= 0) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), p.photos.filter { t >= it.fromMs && t < it.toMs }, t,
+                        lowerShowing = showing.any { it.kind == "lower" }, photo = VideoEdit::photoIfLoaded)
                     VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), showing)
                 }
             }
@@ -209,7 +221,7 @@ private fun shotAt(p: StudioProject, t: Long): Int {
 private fun photoAt(photos: List<PhotoBlock>, t: Long, w: Int, h: Int, words: List<WordBlock>, pos: Offset): PhotoBlock? =
     photos.filter { t >= it.fromMs && t < it.toMs && it.look != "full" }.lastOrNull { ph ->
         val r = if (ph.look == "beside") android.graphics.RectF(w * 0.52f, h * 0.08f, w * 0.96f, h * 0.92f)
-        else { val b = VideoEdit.photoBitmap(ph.path); VideoEdit.cornerRect(ph, w, h, b?.width ?: 4, b?.height ?: 3, words.any { it.kind == "lower" }) }
+        else { val b = VideoEdit.photoIfLoaded(ph.path); VideoEdit.cornerRect(ph, w, h, b?.width ?: 4, b?.height ?: 3, words.any { it.kind == "lower" }) }
         r.contains(pos.x, pos.y)
     }
 
@@ -257,14 +269,24 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
         else -> minOf(fw, fh * va).let { it to it / va }
     }
     val shift = fw * 0.25f * VideoEdit.besideAmount(p.photos, t)
+    // this view's own surface while it exists; it goes to whichever player is there now, whichever of the two comes first
+    var surface by remember { mutableStateOf<Surface?>(null) }
     val player = ui.player
+    DisposableEffect(player, surface) {
+        val s = surface
+        if (player != null && s != null) player.setSurface(s)
+        // only its own: a surface going away never takes the full screen's (or a newer one) with it
+        onDispose { if (player != null && s != null) player.clearSurface(s) }
+    }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         AndroidView(factory = { ctx ->
             SurfaceView(ctx).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {
-                    override fun surfaceCreated(h: SurfaceHolder) { player?.setSurface(h.surface) }
+                    // the player read now, not when the view was made (it may come later, or be replaced)
+                    override fun surfaceCreated(h: SurfaceHolder) { surface = h.surface; ui.player?.setSurface(h.surface) }
                     override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
-                    override fun surfaceDestroyed(h: SurfaceHolder) { player?.clearSurface(h.surface) }
+                    // let go before this returns: the surface is gone after it
+                    override fun surfaceDestroyed(h: SurfaceHolder) { ui.player?.clearSurface(h.surface); surface = null }
                 })
             }
         }, modifier = Modifier.requiredSize(vw.dp, vh.dp).offset(x = (-shift).dp))
@@ -295,7 +317,7 @@ private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, gui
                     val y = if (k[0] == 't') h * 0.07f else h * 0.70f - bh
                     drawRoundRect(line.copy(alpha = 0.7f), Offset(x, y), Size(bw, bh), CornerRadius(5.dp.toPx()), style = Stroke(2.dp.toPx(), pathEffect = dash))
                 }
-                val bmp = VideoEdit.photoBitmap(ph.path)
+                val bmp = VideoEdit.photoIfLoaded(ph.path)
                 val r = VideoEdit.cornerRect(ph, w.toInt(), h.toInt(), bmp?.width ?: 4, bmp?.height ?: 3, showing.any { it.kind == "lower" })
                 val o = 4.dp.toPx()
                 drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(8.dp.toPx()), style = Stroke(2.5.dp.toPx()))

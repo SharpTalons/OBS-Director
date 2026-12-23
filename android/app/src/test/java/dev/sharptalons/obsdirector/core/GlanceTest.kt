@@ -165,7 +165,37 @@ class GlanceTest {
         assertEquals("Full session sound, deleted after 30 days", k[1].line)
         assertEquals("Full session sound, kept until you delete it", storageByKind(StoreSizes(0, 1, 0, 0, 0), 0)[1].line)
         assertTrue(storageByKind(StoreSizes(0, 0, 0, 0, 0), 30).all { it.share == 0f })
-        assertEquals("4.2 GB", sizeWords(4_200_000_000)); assertEquals("210 MB", sizeWords(210_000_000)); assertEquals("12 KB", sizeWords(12_000)); assertEquals("Empty", sizeWords(0))
+        // one way of counting on the Files page, the same as the free space under its bar (and the rest of the app)
+        assertEquals(bytesText(4_200_000_000), sizeWords(4_200_000_000)); assertEquals("3.9 GB", sizeWords(4_200_000_000))
+        assertEquals("200 MB", sizeWords(210_000_000)); assertEquals("11 KB", sizeWords(12_000)); assertEquals("Empty", sizeWords(0))
         assertFalse(bytesText(18 * gb).contains("."))
+    }
+
+    @Test fun endIsIgnoredJustAfterTheSameKeyStarted() {
+        assertTrue(endTooSoon(10_000, 10_000)); assertTrue(endTooSoon(10_000, 10_699))
+        assertFalse(endTooSoon(10_000, 10_700)); assertFalse(endTooSoon(0, 5)); assertFalse(endTooSoon(10_000, 9_000))
+    }
+
+    @Test fun wifiIsNotJudgedBeforeItIsMeasured() {
+        assertFalse(wifiKnown(0, false)); assertFalse(wifiKnown(24, true)); assertTrue(wifiKnown(24, false))
+        // no sound has run on this connection yet: no Wi-Fi verdict at all, rather than "fine"
+        assertTrue(health(latency = 0).problems.none { it.group == "phone" && it.row == "wifi" })
+        // dropouts are the Wi-Fi's problem, and the dropouts row takes its colour (no separate unreachable "Sound dropped out")
+        val v = health(dropouts = 1)
+        assertEquals(listOf("wifi"), v.problems.map { it.row })
+        assertEquals("This phone's Wi-Fi is weak", v.title)
+    }
+
+    @Test fun hugeDiskHoursSayHundredPlus() {
+        assertEquals("100+ h", hoursText(2559.0)); assertEquals("100 h", hoursText(100.0)); assertEquals("41 h", hoursText(41.2)); assertEquals("1.5 h", hoursText(1.5))
+        assertEquals("100+ h", facts(disk = 2559.0)[2].value)
+    }
+
+    @Test fun envelopeRangeReadsOnlyThePartShown() {
+        assertEquals(1200..7200, envelopeRange(120_000, 720_000, 7201))
+        assertEquals(0..50, envelopeRange(-5_000, 5_000, 7201))
+        assertEquals(10..19, envelopeRange(1_000, 9_999_999, 20))
+        assertTrue(envelopeRange(0, 1000, 0).isEmpty())
+        assertTrue(envelopeRange(5000, 1000, 100).isEmpty())
     }
 }

@@ -103,11 +103,18 @@ object VideoNow {
         itemState.value = i; PlayerUi.page.value = true
         ready.value = false; playing.value = false; ended.value = false; pos.value = startMs.coerceAtLeast(0); dur.value = maxOf(1, i.v.lengthMs.toInt())
         scope.launch { val ps = PlayerDo.partsOf(i.v); if (itemState.value === i) parts.value = ps }
+        load(i, paused)
+    }
+
+    /** A MediaPlayer on [i] from [pos]; its callbacks do nothing once another has taken its place. */
+    private fun load(i: Item, paused: Boolean) {
         val m = MediaPlayer(); mp = m
         runCatching {
+            holder?.takeIf { it.surface?.isValid == true }?.let { m.setDisplay(it) }
             m.setDataSource(i.v.path)
-            m.setOnVideoSizeChangedListener { _, w, h -> if (w > 0 && h > 0) size.value = w to h }
+            m.setOnVideoSizeChangedListener { _, w, h -> if (mp === m && w > 0 && h > 0) size.value = w to h }
             m.setOnPreparedListener {
+                if (mp !== m) return@setOnPreparedListener
                 dur.value = maxOf(1, it.duration); ready.value = true
                 // a seek asked for while it was loading (or where it was switched to) is kept
                 val t = pos.value.coerceIn(0, it.duration)
@@ -116,9 +123,24 @@ object VideoNow {
                 if (!paused) { it.start(); playing.value = true }
                 tick()
             }
-            m.setOnCompletionListener { playing.value = false; pos.value = dur.value; ended.value = true }
+            // handled here, so MediaPlayer doesn't go on to call it finished
+            m.setOnErrorListener { _, what, extra -> failed(m, "error $what/$extra"); true }
+            m.setOnCompletionListener { if (mp === m) { playing.value = false; pos.value = dur.value; ended.value = true } }
             m.prepareAsync()
-        }.onFailure { AppLog.w("video", "Couldn't play ${i.v.path}: ${it.message}"); Director.toast("Couldn't play the video."); close() }
+        }.onFailure { failed(m, it.message ?: "can't open") }
+    }
+
+    /**
+     * [m] couldn't play (a damaged or missing file): it says so and lets go of the player, but the video stays open where it was,
+     * so Play tries again and Sound carries on from the same moment.
+     */
+    private fun failed(m: MediaPlayer, why: String) {
+        if (mp !== m) return
+        AppLog.w("video", "Couldn't play ${itemState.value?.v?.path}: $why")
+        Director.toast("Couldn't play the video.")
+        ticker?.cancel(); ticker = null
+        runCatching { m.release() }; mp = null
+        ready.value = false; playing.value = false; ended.value = false
     }
 
     private fun tick() {
@@ -127,7 +149,14 @@ object VideoNow {
     }
 
     fun toggle() {
-        val m = mp ?: return
+        val m = mp ?: run {
+            // it failed before: try again from where it was
+            val i = itemState.value ?: return
+            if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
+            if (pos.value >= dur.value - 50) pos.value = 0
+            load(i, paused = false)
+            return
+        }
         if (!ready.value) return
         if (playing.value) { m.pause(); playing.value = false }
         else { if (ended.value || pos.value >= dur.value - 50) seek(0); if (ClipPlayer.playback.value.playing) ClipPlayer.stop(); m.start(); playing.value = true; ended.value = false }
@@ -166,7 +195,11 @@ object VideoNow {
         PlayerDo.startSound(r, c, at, paused)
     }
 
-    internal fun attach(h: SurfaceHolder?) { runCatching { mp?.setDisplay(h) } }
+    /** the picture's surface now: a player made later (trying again) draws there too */
+    private var holder: SurfaceHolder? = null
+    internal fun attach(h: SurfaceHolder?) { holder = h; runCatching { mp?.setDisplay(h) } }
+    /** [h] is going: let go of it unless a newer one already took its place */
+    internal fun detach(h: SurfaceHolder) { if (holder === h) { holder = null; runCatching { mp?.setDisplay(null) } } }
 }
 
 /** The picture of [VideoNow], drawn wherever this is placed; the last one placed gets it. */
@@ -178,7 +211,7 @@ internal fun VideoSurface(modifier: Modifier) {
             holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(h: SurfaceHolder) { VideoNow.attach(h) }
                 override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
-                override fun surfaceDestroyed(h: SurfaceHolder) {}
+                override fun surfaceDestroyed(h: SurfaceHolder) { VideoNow.detach(h) }
             })
         }
     }, modifier = modifier.onGloballyPositioned { lc ->
@@ -231,7 +264,3 @@ private fun MiniVideo(item: VideoNow.Item?) {
         }
     }
 }
-
-/** For screenshots: the mini video pill as it shows above the tabs. */
-@Composable
-internal fun MiniVideoPreview(item: VideoNow.Item) = MiniVideo(item)

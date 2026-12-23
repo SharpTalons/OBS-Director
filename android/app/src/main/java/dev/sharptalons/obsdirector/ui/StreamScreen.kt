@@ -53,6 +53,8 @@ import dev.sharptalons.obsdirector.core.bytesText
 import dev.sharptalons.obsdirector.core.congestionWord
 import dev.sharptalons.obsdirector.core.streamVerdict
 import dev.sharptalons.obsdirector.core.wifiLook
+import dev.sharptalons.obsdirector.core.wifiKnown
+import dev.sharptalons.obsdirector.core.hoursText
 import dev.sharptalons.obsdirector.update.Updates
 
 /**
@@ -130,7 +132,7 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
                 bars.forEachIndexed { i, d ->
                     val x = (n - bars.size + i) * (w + gap)
                     val h = (size.height * d / top).coerceAtLeast(4f)
-                    val c = when { d >= settings.dropsPerMinute -> T.warning; d > 0 -> T.primary; else -> T.chartEmpty }
+                    val c = when { d > settings.dropsPerMinute -> T.warning; d > 0 -> T.primary; else -> T.chartEmpty }
                     drawRoundRect(c, Offset(x, size.height - h), Size(w, h), androidx.compose.ui.geometry.CornerRadius(w / 2.5f))
                 }
             }
@@ -150,7 +152,7 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
             Triple("Frame rate", "%.2f".format(status.fps), ink("")),
             Triple("Render lag", "${status.renderLag} frames", ink("render")),
             Triple("Encoder lag", "${status.encodeLag} frames", ink("encoder")),
-            Triple("Disk left for recording", hours?.let { "%.1f h".format(it) } ?: "–", ink("disk")),
+            Triple("Disk left for recording", hours?.let { hoursText(it) } ?: "–", ink("disk")),
             Triple("Scene", status.scene.ifBlank { "–" }, ink("")),
         ))
         Explain("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.")
@@ -159,11 +161,13 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
         // ---------------- this phone
         Column(Modifier.bringIntoViewRequester(groups.getValue("phone")), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         GroupHead("This phone")
+        val wifi = wifiKnown(latency, link != LinkState.CONNECTED) || (drops > 0 && link == LinkState.CONNECTED)
         val match = Director.pluginVersion.isNotBlank() && Director.pluginVersion == app
         Rows(listOf(
-            Triple("Wi-Fi", when (wifiLook(drops, latency)) { Look.FINE -> "Good"; Look.AMBER -> "Weak"; else -> "Poor" }, ink("wifi")),
-            Triple("Delay to the PC", "$latency ms", ink("wifi")),
-            Triple("Audio dropouts, last minute", "$drops", ink("dropouts")),
+            // nothing measured yet on this connection, or lost: no figure rather than a made-up "Good · 0 ms"
+            Triple("Wi-Fi", if (!wifi) "–" else when (wifiLook(drops, latency)) { Look.FINE -> "Good"; Look.AMBER -> "Weak"; else -> "Poor" }, ink("wifi")),
+            Triple("Delay to the PC", if (!wifi) "–" else "$latency ms", ink("wifi")),
+            Triple("Audio dropouts, last minute", if (link == LinkState.LOST) "–" else "$drops", ink("wifi")),
             Triple("Space left on this phone", if (space.value.totalBytes > 0) bytesText(space.value.freeBytes) else "–", lookInk(v.lookOf("space"))),
             Triple("PC address", pc?.ip ?: "–", ink("")),
             Triple("Plugin and app", Director.pluginVersion.ifBlank { "–" } + if (match) " · match" else if (Director.pluginVersion.isNotBlank()) " · different" else "", ink("versions")),

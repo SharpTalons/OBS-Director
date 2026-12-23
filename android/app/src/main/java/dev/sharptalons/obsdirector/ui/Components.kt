@@ -47,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,6 +178,7 @@ fun OutlineButton(text: String, icon: ImageVector? = null, modifier: Modifier = 
 fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier = Modifier, enabled: Boolean = true, neutral: Boolean = false, onDone: () -> Unit) {
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val done by androidx.compose.runtime.rememberUpdatedState(onDone)
     Box(
         modifier
             .heightIn(min = 48.dp)
@@ -188,26 +190,31 @@ fun HoldButton(text: String, icon: ImageVector?, holdMs: Int, modifier: Modifier
             .semantics {
                 contentDescription = text
                 role = Role.Button
-                if (enabled) onClick(text) { onDone(); true }
+                if (enabled) onClick(text) { done(); true }
             }
             .pointerInput(enabled, holdMs) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     awaitFirstDown()
+                    var held = false
                     val job = scope.launch {
                         progress.snapTo(0f)
                         progress.animateTo(1f, tween(holdMs, easing = LinearEasing))
+                        held = true
                         dev.sharptalons.obsdirector.core.Feedback.tap()
-                        onDone()
+                        done()
                         progress.snapTo(0f)
                     }
-                    val up = waitForUpOrCancellation()
-                    if (progress.value < 1f) {
-                        job.cancel()
+                    // the hold ends with the finger: also when this gesture is torn down mid-hold (the key turned off as
+                    // the connection dropped), so the action can never fire after the finger has gone
+                    try {
+                        val up = waitForUpOrCancellation()
                         // a tap, not a hold: say why nothing happened, instead of looking broken
-                        if (up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(text, holdMs))
+                        if (!held && up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(text, holdMs))
+                    } finally {
+                        if (!held) job.cancel()
+                        scope.launch { progress.animateTo(0f, tween(150)) }
                     }
-                    scope.launch { progress.animateTo(0f, tween(150)) }
                 }
             }
             .padding(horizontal = 18.dp),
@@ -270,32 +277,38 @@ fun HoldIconButton(icon: ImageVector, label: String, holdMs: Int, fill: Color, e
                    tint: Color = T.text, base: Color = T.raised, onDone: () -> Unit) {
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val done by androidx.compose.runtime.rememberUpdatedState(onDone)
     Box(
         Modifier.size(size).clip(CircleShape).background(if (enabled) base else T.raised)
             .drawBehind { if (progress.value > 0f) drawArc(fill, -90f, 360f * progress.value, useCenter = true) }
             .semantics {
                 contentDescription = label
                 role = Role.Button
-                if (enabled) onClick(label) { onDone(); true }
+                if (enabled) onClick(label) { done(); true }
             }
             .pointerInput(enabled, holdMs) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
                     awaitFirstDown()
+                    var held = false
                     val job = scope.launch {
                         progress.snapTo(0f)
                         progress.animateTo(1f, tween(holdMs, easing = LinearEasing))
+                        held = true
                         dev.sharptalons.obsdirector.core.Feedback.tap()
-                        onDone()
+                        done()
                         progress.snapTo(0f)
                     }
-                    val up = waitForUpOrCancellation()
-                    if (progress.value < 1f) {
-                        job.cancel()
+                    // the hold ends with the finger: also when this gesture is torn down mid-hold (the key turned off as
+                    // the connection dropped), so the action can never fire after the finger has gone
+                    try {
+                        val up = waitForUpOrCancellation()
                         // a tap, not a hold: say why nothing happened, instead of looking broken
-                        if (up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(label, holdMs))
+                        if (!held && up != null) dev.sharptalons.obsdirector.core.Director.toast(holdMessage(label, holdMs))
+                    } finally {
+                        if (!held) job.cancel()
+                        scope.launch { progress.animateTo(0f, tween(150)) }
                     }
-                    scope.launch { progress.animateTo(0f, tween(150)) }
                 }
             },
         contentAlignment = Alignment.Center,

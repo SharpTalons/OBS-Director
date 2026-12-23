@@ -84,7 +84,10 @@ class CutsTest {
         // a part that doesn't touch the other on the file may grow into the gap
         val gap = listOf(VideoPart("a", 0, 3000, fileMs = 100_000), VideoPart("a", 8000, 9000, fileMs = 108_000))
         assertEquals(VideoPart("a", 5000, 9000, fileMs = 105_000), Cuts.trimStart(gap, 1, 5_000, 0)[1])
-        assertEquals(7_000L, Cuts.trimEnd(gap, 0, 7_000, 0)[0].toMs)
+        assertEquals(7_000L, Cuts.trimEnd(gap, 0, 7_000, 20_000)[0].toMs)
+        // a file of unknown length (its source missing): no growing out at all, shortening still works
+        assertSame(gap, Cuts.trimEnd(gap, 0, 7_000, 0))
+        assertEquals(2_000L, Cuts.trimEnd(gap, 0, 2_000, 0)[0].toMs)
         // other files are no neighbours
         val other = listOf(VideoPart("b", 0, 5000), VideoPart("a", 5000, 9000))
         assertEquals(1_000L, Cuts.trimStart(other, 1, 1_000, 0)[1].fromMs)

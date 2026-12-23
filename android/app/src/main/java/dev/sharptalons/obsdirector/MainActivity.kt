@@ -26,7 +26,12 @@ object MainIntents {
     const val ACTION_STAGE = "dev.sharptalons.obsdirector.shortcut.STAGE"
     const val ACTION_EXIT = "dev.sharptalons.obsdirector.shortcut.EXIT"
     const val ACTION_DESK = "dev.sharptalons.obsdirector.open.DESK"
+    /** Opens Recordings with a session open at the top: [EXTRA_OPEN] is "obs file" or "obs file|clip id" (the clip is lit). */
+    const val ACTION_RECORDINGS = "dev.sharptalons.obsdirector.open.RECORDINGS"
+    const val EXTRA_OPEN = "open"
     var startScreen by androidx.compose.runtime.mutableStateOf<String?>(null)
+    /** the session (and clip) Recordings opens with, from a notification */
+    var startOpen: String? = null
     /** Set just before the app opens another one on purpose (share, settings, the installer), so going there doesn't close it. */
     @Volatile var leavingOnPurpose = false
     fun openElsewhere(context: android.content.Context, intent: android.content.Intent) {
@@ -97,6 +102,7 @@ class MainActivity : ComponentActivity() {
             MainIntents.ACTION_EXIT -> { exitApp(); return true }
             MainIntents.ACTION_STAGE -> MainIntents.startScreen = "stage"
             MainIntents.ACTION_DESK -> MainIntents.startScreen = "desk"
+            MainIntents.ACTION_RECORDINGS -> { MainIntents.startOpen = intent.getStringExtra(MainIntents.EXTRA_OPEN).orEmpty(); MainIntents.startScreen = "recording" }
             MainIntents.ACTION_CLIP -> {
                 MainIntents.startScreen = "monitor"
                 if (Director.clipStart.value == null) {

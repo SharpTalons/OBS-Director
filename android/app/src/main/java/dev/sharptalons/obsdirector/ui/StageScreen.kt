@@ -107,6 +107,7 @@ private fun StageTop(onExit: () -> Unit) {
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
     val lost = link != LinkState.CONNECTED
+    val seen by Director.statusSeen.collectAsState()
     val pc = Director.pc.collectAsState().value?.name
     val stack = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
     androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
@@ -115,6 +116,8 @@ private fun StageTop(onExit: () -> Unit) {
             Box(Modifier.size(10.dp).clip(CircleShape).background(if (lost) T.warning else if (status.recActive && !status.recPaused) Stage.rec else Stage.muted))
             Spacer(Modifier.width(10.dp))
             Text(if (lost) "No connection to ${pc ?: "the PC"} · last seen ${if (status.recActive) "recording" else "stopped"}"
+                // before OBS's first word it promises nothing, as Monitor does
+                else if (!seen) "Waiting for OBS…"
                 else listOf(if (status.recActive) (if (status.recPaused) "PAUSED" else "REC") else "NOT RECORDING", pc ?: "OBS").joinToString(" · "),
                 style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, color = if (lost) T.warning else Stage.muted))
         }
@@ -131,7 +134,7 @@ private fun ColumnScope.StageInfo() {
     val link by Director.link.collectAsState()
     val listening by Director.listening.collectAsState()
     val lost = link != LinkState.CONNECTED
-    StageTime(status.recActive && !lost, status.fileTimeMs)
+    StageTime(status.recActive && !lost, status.fileTimeMs, muted = lost)
     if (listening && !lost) StageMeter()
     else Text("Level shows while you listen", style = Type.bodyLarge.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
     StageLine()
@@ -172,7 +175,7 @@ private fun StageKey(modifier: Modifier, compact: Boolean) {
     val why = when { lost -> "No connection to ${Director.pc.value?.name ?: "the PC"}"; obsClosed -> "OBS is closed"; else -> "Waiting for OBS" }
     Column(
         modifier.clip(RoundedCornerShape(40.dp)).background(when { running -> T.primaryContainer; enabled -> Stage.clip; else -> Stage.surface })
-            .clickable(enabled = enabled || running, role = Role.Button) { if (running) Director.endClip() else Director.startClip() }
+            .clickable(enabled = enabled || running, role = Role.Button) { if (running) StartTap.end() else StartTap.start() }
             .semantics { contentDescription = if (running) "End clip" else if (enabled) "Start clip, ${Director.nextClipName()}" else "Start clip, $why" },
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
@@ -195,7 +198,12 @@ private fun StageKey(modifier: Modifier, compact: Boolean) {
 @Composable
 private fun StageSecond() {
     val clipStart by Director.clipStart.collectAsState()
-    if (clipStart != null) Text("Cancel clip", style = Type.bodyLarge.copy(color = Stage.text, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center,
+    val undoable by Director.cancelUndoable.collectAsState()
+    // after Cancel, for as long as Monitor's Undo lasts, the same place offers it here
+    if (clipStart == null && undoable) Text("Undo cancel", style = Type.bodyLarge.copy(color = Stage.text, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(32.dp)).background(Stage.surface)
+            .clickable(role = Role.Button) { Director.undoCancelClip() }.wrapContentHeight())
+    else if (clipStart != null) Text("Cancel clip", style = Type.bodyLarge.copy(color = Stage.text, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(32.dp)).background(Stage.surface)
             .clickable(role = Role.Button) { Director.cancelClip() }.wrapContentHeight())
     else ClipLastButton(Modifier.fillMaxWidth().height(64.dp), ink = Stage.text, bg = Stage.surface)
@@ -203,10 +211,10 @@ private fun StageSecond() {
 
 /** The recording's time, 76 sp tabular; it shrinks to fit one line when the phone's text is set large. */
 @Composable
-private fun StageTime(running: Boolean, fileTimeMs: Long) {
+private fun StageTime(running: Boolean, fileTimeMs: Long, muted: Boolean) {
     if (running) rememberTicker()
     BasicText(Director.tc(if (running) Director.nowFileTimeMs() else fileTimeMs),
-        style = Type.timecode.copy(fontWeight = FontWeight.Normal, letterSpacing = (-2).sp, color = Stage.time, textAlign = TextAlign.Center),
+        style = Type.timecode.copy(fontWeight = FontWeight.Normal, letterSpacing = (-2).sp, color = if (muted) Stage.muted else Stage.time, textAlign = TextAlign.Center),
         maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 28.sp, maxFontSize = 76.sp), modifier = Modifier.fillMaxWidth())
 }
 

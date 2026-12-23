@@ -244,9 +244,9 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
 
     private val undone = ArrayList<StudioProject>()
     private val redone = ArrayList<StudioProject>()
-    private var gesture: StudioProject? = null
+    private var gesture: StudioProject? by mutableStateOf(null)
 
-    /** A gesture is open ([begin] without [commit] or [cancel] yet). */
+    /** A gesture is open ([begin] without [commit] or [cancel] yet). Compose state: the preview waits for its end to rebuild. */
     val dragging: Boolean get() = gesture != null
 
     /** One undoable step: [change] of the project. Inside a gesture it is part of the gesture instead. */

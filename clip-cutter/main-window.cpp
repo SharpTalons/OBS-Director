@@ -21,6 +21,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "booth-lists.hpp"
 
 #include <QApplication>
+#include <QLayout>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QDesktopServices>
@@ -36,10 +37,12 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStackedWidget>
 #include <QStyle>
@@ -54,6 +57,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <windows.h>
 #include <shobjidl.h>
 #endif
+
+#include <limits>
 
 namespace {
 const QString kRunKey = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -140,6 +145,89 @@ QString bytes(qint64 b)
 }
 
 /* a row of a card: margins and spacing as the mock-ups */
+/* Keeps a page's place while its list is built again (a video starts, moves on or finishes): the row
+ * at the top stays at the top, also when a row above it changed height. Without it the old rows went
+ * at once and Qt showed the new ones later, so a layout in between saw an empty page and the scroll
+ * dropped to the top. Made just before the list is cleared; puts the place back when it goes. */
+class PlaceKeeper {
+public:
+	explicit PlaceKeeper(QLayout *list) : box(list)
+	{
+		for (QWidget *w = list->parentWidget(); w; w = w->parentWidget())
+			if (auto *sa = qobject_cast<QScrollArea *>(w)) {
+				scroll = sa;
+				break;
+			}
+		if (!scroll || !scroll->isVisible() || !scroll->widget())
+			return;
+		QWidget *page = scroll->widget();
+		top = scroll->verticalScrollBar()->value();
+		lowest = page->minimumHeight();
+		page->setMinimumHeight(page->height()); /* nothing shrinks while the rows are swapped */
+		int best = std::numeric_limits<int>::max();
+		for (QWidget *w : page->findChildren<QWidget *>()) {
+			const QString key = keyOf(w);
+			if (key.isEmpty() || !w->isVisible())
+				continue;
+			const int y = w->mapTo(page, QPoint(0, 0)).y();
+			if (y + w->height() > top && y < best) {
+				best = y;
+				anchor = key;
+				offset = y - top;
+			}
+		}
+	}
+	~PlaceKeeper()
+	{
+		if (!scroll || !scroll->widget())
+			return;
+		QWidget *page = scroll->widget();
+		showAll(box);
+		page->setMinimumHeight(lowest);
+		/* laid out now, not later from the queue, so the rows are where they are drawn */
+		if (page->layout())
+			page->layout()->activate();
+		QEvent request(QEvent::LayoutRequest);
+		QCoreApplication::sendEvent(scroll, &request);
+		int to = top;
+		if (!anchor.isEmpty())
+			for (QWidget *w : page->findChildren<QWidget *>())
+				if (w->isVisible() && keyOf(w) == anchor) {
+					to = w->mapTo(page, QPoint(0, 0)).y() - offset;
+					break;
+				}
+		scroll->verticalScrollBar()->setValue(to);
+	}
+	PlaceKeeper(const PlaceKeeper &) = delete;
+	PlaceKeeper &operator=(const PlaceKeeper &) = delete;
+
+private:
+	static QString keyOf(const QWidget *w)
+	{
+		for (const char *p : {"clipKey", "foldName", "placeKey"}) {
+			const QString v = w->property(p).toString();
+			if (!v.isEmpty())
+				return QLatin1String(p) + ":" + v;
+		}
+		return {};
+	}
+	static void showAll(QLayout *l)
+	{
+		for (int i = 0; i < l->count(); i++) {
+			QLayoutItem *it = l->itemAt(i);
+			if (QWidget *w = it->widget();
+			    w && w->isHidden() && !w->testAttribute(Qt::WA_WState_ExplicitShowHide))
+				w->show();
+			else if (it->layout())
+				showAll(it->layout());
+		}
+	}
+	QLayout *box;
+	QPointer<QScrollArea> scroll;
+	QString anchor;
+	int top = 0, offset = 0, lowest = 0;
+};
+
 QHBoxLayout *rowLayout(QWidget *row, int left = 16)
 {
 	auto *h = new QHBoxLayout(row);
@@ -331,6 +419,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	sideFoot->setWordWrap(true);
 	sv->addWidget(sideFoot);
 	body->addWidget(side);
+	sideBar = side;
 
 	/* the page, with the status line over it */
 	auto *content = new QWidget(central);
@@ -395,6 +484,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 
 	/* what OBS and this app use of the PC, along the bottom */
 	auto *sys = new QFrame(central);
+	sysBar = sys;
 	sys->setObjectName("sysbar");
 	sys->setFixedHeight(26);
 	auto *bh = new QHBoxLayout(sys);
@@ -544,9 +634,17 @@ void MainWindow::closeEvent(QCloseEvent *e)
 void MainWindow::showPage(int page)
 {
 	if (pages->currentIndex() == Editor && page != Editor && editor) {
-		editor->reject(); /* asks first if there are changes; may stay */
-		if (editor && editor->isVisible())
-			return;
+		/* asks first if there are changes, and may stay; else backFromEditor shows [page] */
+		const int was = editorFrom, wasScroll = editorScroll;
+		editorFrom = page;
+		auto *scroll = qobject_cast<QScrollArea *>(pages->widget(page));
+		editorScroll = scroll ? scroll->verticalScrollBar()->value() : 0;
+		editor->reject();
+		if (editor && editor->isVisible()) {
+			editorFrom = was;
+			editorScroll = wasScroll;
+		}
+		return;
 	}
 	pages->setCurrentIndex(page);
 	const int navIndex = page == Editor ? int(Services) : page;
@@ -697,7 +795,7 @@ void MainWindow::refreshServices()
 		open[names.first()] = true; /* the newest one starts unfolded */
 
 	/* rebuild only when something other than a percentage changed */
-	QStringList sig{selectedClip};
+	QStringList sig;
 	for (const QString &n : names)
 		sig << n + QString::number(QFileInfo(dir.filePath(n)).lastModified().toMSecsSinceEpoch()) +
 				(open.value(n) ? "+" : "-");
@@ -717,6 +815,7 @@ void MainWindow::refreshServices()
 	}
 	servicesSignature = signature;
 	makingPills.clear();
+	const PlaceKeeper place(servicesBox);
 	Kit::clear(servicesBox);
 
 	bool first = true;
@@ -942,8 +1041,23 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
 				return true;
 			}
 			if (selectedClip != key) {
+				/* the rows are lit in place: building the list again here put the second click of
+				 * a double-click on a new row */
 				selectedClip = key;
-				QTimer::singleShot(0, this, &MainWindow::refreshServices);
+				for (QWidget *r : pages->widget(Services)->findChildren<QWidget *>()) {
+					const QString k = r->property("clipKey").toString();
+					if (k.isEmpty() || r->property("sel").toBool() == (k == selectedClip))
+						continue;
+					r->setProperty("sel", k == selectedClip);
+					if (QLayout *l = r->layout()) {
+						QMargins m = l->contentsMargins();
+						m.setLeft(k == selectedClip ? 13 : 16);
+						l->setContentsMargins(m);
+					}
+					r->style()->unpolish(r);
+					r->style()->polish(r);
+					r->update();
+				}
 			}
 		}
 	}
@@ -972,38 +1086,72 @@ void MainWindow::makeVideo(const QString &file, const QString &path, const QStri
 	refreshSide();
 }
 
-void MainWindow::editClip(const QString &file, const QString &path, const QString &clipId)
+void MainWindow::editClip(const QString &file, const QString &path, const QString &clipId, int from)
 {
-	const QString rec = engine->locate(path);
-	if (rec.isEmpty() || !QFileInfo::exists(rec)) {
-		QMessageBox::warning(this, tr("Recording not found"),
-				     tr("%1 isn't where OBS saved it, so its picture can't be shown.").arg(file));
-		return;
-	}
 	if (editor)
 		return;
 	BoothLists booth; /* fresh: the plugin may have changed the list */
 	booth.resolve = [&](const QString &) {
-		return rec;
+		return engine->locate(path);
 	};
 	for (const QJsonValue &v : booth.list(file).value("clips").toArray())
 		if (v.toObject().value("id").toString() == clipId) {
-			/* the editor opens in the window, with the path back over it */
-			editor = new ClipEditor(engine, file, rec, v.toObject(), editorPage);
+			/* the editor takes the whole window; a recording that isn't here opens it too, saying so */
+			editorFrom = from;
+			auto *scroll = qobject_cast<QScrollArea *>(pages->widget(from));
+			editorScroll = scroll ? scroll->verticalScrollBar()->value() : 0;
+			editor = new ClipEditor(engine, file, path, v.toObject(), editorPage);
 			editor->setWindowFlags(Qt::Widget);
-			editor->setCrumbs(tr("Services"), serviceName(file));
+			editor->setCrumbs(from == Made ? tr("Made videos") : tr("Services"), serviceName(file));
 			editorPage->layout()->addWidget(editor);
-			connect(editor, &QDialog::finished, this, [this] {
-				servicesSignature.clear();
-				pages->setCurrentIndex(Services);
-				showPage(Services);
-				refreshWaiting(true);
+			connect(editor, &ClipEditor::closing, this, [this, file](const QString &id, bool video) {
+				QTimer::singleShot(0, this,
+						   [this, file, id, video] { backFromEditor(file, id, video); });
 			});
 			editor->show();
 			pages->setCurrentIndex(Editor);
 			strip->hide();
+			sideBar->hide();
+			sysBar->hide();
+			editor->setFocus();
 			return;
 		}
+	QMessageBox::warning(this, tr("Clip not found"), tr("This clip isn't on the booth list any more."));
+}
+
+void MainWindow::backFromEditor(const QString &file, const QString &clipId, bool extracting)
+{
+	sideBar->show();
+	sysBar->show();
+	const int to = extracting ? int(Services) : editorFrom;
+	if (to == Services) {
+		/* its service unfolded and the clip chosen, so its row (and its progress) can be seen */
+		selectedClip = file + "|" + clipId;
+		QDir dir(BoothFiles::lists());
+		for (const QString &n : dir.entryList({"*.json"}, QDir::Files))
+			if (BoothFiles::readJson(dir.filePath(n))
+				    .value("file")
+				    .toString(QFileInfo(n).completeBaseName()) == file)
+				open[n] = true;
+		servicesSignature.clear();
+	}
+	pages->setCurrentIndex(to);
+	showPage(to);
+	refreshWaiting(true);
+	auto *scroll = qobject_cast<QScrollArea *>(pages->widget(to));
+	if (!scroll)
+		return;
+	const int keep = to == editorFrom ? editorScroll : scroll->verticalScrollBar()->value();
+	const QString key = file + "|" + clipId;
+	QTimer::singleShot(0, this, [this, scroll, keep, key] {
+		scroll->widget()->layout()->activate();
+		scroll->verticalScrollBar()->setValue(keep);
+		for (QWidget *w : scroll->widget()->findChildren<QWidget *>())
+			if (w->property("clipKey").toString() == key) {
+				scroll->ensureWidgetVisible(w, 0, 40);
+				break;
+			}
+	});
 }
 
 void MainWindow::findRecording(const QJsonObject &j)
@@ -1096,6 +1244,7 @@ void MainWindow::refreshWaiting(bool force)
 		return;
 	}
 	waitingSignature = signature;
+	const PlaceKeeper place(waitingBox);
 	Kit::clear(waitingBox);
 	nowBar = nullptr;
 	nowSub = nullptr;
@@ -1145,6 +1294,7 @@ void MainWindow::refreshWaiting(bool force)
 		const QJsonObject j = next[i];
 		const QString id = j.value("id").toString(), st = j.value("state").toString();
 		auto *row = Kit::cardRow(c);
+		row->setProperty("placeKey", id);
 		if (i == next.size() - 1)
 			row->setProperty("last", true);
 		auto *h = rowLayout(row, 14);
@@ -1230,6 +1380,7 @@ QWidget *MainWindow::buildMade()
 
 void MainWindow::refreshMade()
 {
+	const PlaceKeeper place(madeBox);
 	Kit::clear(madeBox);
 	QList<QJsonObject> done;
 	for (const QJsonValue &v : engine->jobs()) {
@@ -1285,9 +1436,15 @@ void MainWindow::refreshMade()
 			const QString p = fi.absoluteFilePath();
 			connect(openB, &QPushButton::clicked, this, [this, p] { openFile(p); });
 			h->addWidget(openB);
+			const QString vf = j.value("file").toString(), vid = j.value("clipId").toString(),
+				      vpath = j.value("sources").toArray().at(0).toObject().value("path").toString();
+			row->setProperty("clipKey", vf + "|" + vid);
 			auto *more = Kit::kebab(row);
-			connect(more, &QPushButton::clicked, this, [this, more, p] {
+			connect(more, &QPushButton::clicked, this, [this, more, p, vf, vid, vpath] {
 				QMenu m(this);
+				if (!vid.isEmpty())
+					m.addAction(tr("Edit clip…"), this,
+						    [this, vf, vid, vpath] { editClip(vf, vpath, vid, Made); });
 				m.addAction(tr("Show in folder"), this, [p] {
 					QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(p).absolutePath()));
 				});

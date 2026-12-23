@@ -35,15 +35,16 @@ flowchart LR
 
 ## Editing a clip on the PC
 
-On **Services**, pick a clip and press **Edit clip…** (or double-click it). The editor shows:
+On **Services**, double-click a clip (or **Edit clip…** in its ⋮); on **Made videos**, **Edit clip…** in a video's ⋮. The editor takes the whole window:
 
-- **The picture** of the recording at the playhead. ◀ and ▶ step one frame (← and →; Shift for a second). **Play** plays the clip with its sound, skipping its cut-outs (sound plays on Windows).
-- **The sound's outline** with the clip in blue and its cut-outs hatched red. Click to move the playhead. Drag a blue handle to move the start or end: it lands on the nearest pause (hold Alt to put it anywhere). The mouse wheel zooms with the clip kept in the middle; Shift and the wheel move along.
-- **Start, Length and End** to the millisecond (01:02:03.456). Type a new time and press Enter.
-- **Start here** (I) and **End here** (O) at the playhead. **Cut out from here**, then **To here** (X), leaves out a part in the middle; **Bring back** puts back the cut-out under the playhead. **Tighten** trims the quiet at the start and end.
-- **Silences** of a second and a half or more inside the clip are offered one at a time: **Show me**, **Next**, or **Cut it out**.
-- **Undo**, **Redo** (Ctrl+Z, Ctrl+Y) and **Reset** to the clip as the booth list had it.
-- **Save** writes the new times to the booth list as the controller would, so every phone and browser gets them within a few seconds. **Save and make video** also adds the video to the waiting list. Closing with unsaved changes asks first.
+- **Along the top**: ✕ (Esc), the way back (Services › the day), the clip's name (click it to rename; Enter keeps it, Esc puts it back), **‹ Clip 2 of 4 ›** to move through the service's clips without closing, and **Save and extract video** with its menu: **Save only** (Ctrl+S), **Save and next clip**, **Cancel**. Moving to another clip or closing with changes asks **Save**, **Don't save** or **Stay**; with no changes it asks nothing.
+- **The picture** at the playhead (click it to play or pause). On its right, **Start**, **End** and **Length** to the millisecond: type a time (01:02:03.456) and press Enter; − and + move the start or end one frame (hold to repeat; one undo step). **Cut-outs** lists each one (click to go there, **Bring back**). **Quiet parts** lists the pauses of a second and a half or more (**Listen**, **Cut out**, **Cut out all**, **Tighten ends**).
+- **The transport**: the time and where it is ("2:40 into the clip"), Back 5 s, one frame back, **Play** (Space), one frame on, On 5 s; Undo, Redo and **Reset** on the right. ← and → step a frame, Shift for a second. Playing skips the cut-outs (sound plays on Windows).
+- **The overview** of the read sound with the timeline's window on it to drag, then **the timeline**: ruler on top, the clip in blue with its two ends to drag (they land on a pause or the playhead; hold Alt to put them anywhere), cut-outs hatched red with their length (click one to choose it). Click to move the playhead, drag the ruler to scrub it, drag elsewhere or Shift and the wheel to move along; the wheel zooms at the mouse; + / − / 0 (with or without Ctrl) zoom about the playhead or show the whole clip.
+- **The tool row**: **Start here** (I), **End here** (O), **Cut out** (X) then **To here** (X) or **Cancel** (Esc), **Bring back**, **Tighten**, and **Zoom out**, **Zoom in**, **The clip**. One status line in its middle says what each did.
+- Undo and redo: Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z. None of the single keys work while typing in a field. Tab reaches every key.
+- **Save** writes the new times to the booth list as the controller would, so every phone and browser gets them within a few seconds. After **Save and extract video** the window goes back to Services with the clip's row showing its video under way; otherwise it goes back where it came from, at the same place, with the clip shown last chosen and in view.
+- A recording that isn't where OBS saved it still opens: new times can be typed and saved, and **Find recording…** points to it. A recording without sound shows its picture only; one OBS is still writing says so and grows as it does.
 
 ## Where things are
 

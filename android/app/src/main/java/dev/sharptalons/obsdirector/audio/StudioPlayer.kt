@@ -31,7 +31,7 @@ import kotlin.math.abs
  */
 class StudioPlayer(context: Context) {
     /** [fromMs]..[toMs] of [file]; only pieces with [toMs] after [fromMs] are played. */
-    class Piece(val file: File, val fromMs: Long, val toMs: Long) {
+    data class Piece(val file: File, val fromMs: Long, val toMs: Long) {
         val lengthMs: Long get() = toMs - fromMs
     }
 
@@ -63,6 +63,7 @@ class StudioPlayer(context: Context) {
     private var starts = LongArray(0)
     private var songStartMs = 0L
     private var songLoaded = false
+    private var songFile: File? = null
     private var songSeekedAt = 0L
     /** where the playhead is while nothing is loaded */
     private var resting = 0L
@@ -105,7 +106,7 @@ class StudioPlayer(context: Context) {
         }
     }
 
-    init { main?.addListener(listener) }
+    init { main?.addListener(listener); newest = java.lang.ref.WeakReference(this) }
 
     private fun build(context: Context, focus: Boolean): ExoPlayer =
         ExoPlayer.Builder(context.applicationContext)
@@ -117,15 +118,20 @@ class StudioPlayer(context: Context) {
 
     /**
      * Plays [list] one after another from now on, keeping the playhead where it is (as a project time; seek if the
-     * parts moved things). Files that are missing leave [ready] false. Keeps playing if it was playing.
+     * parts moved things). Files that are missing leave [ready] false. Keeps playing if it was playing. The same parts, ready to
+     * play, are left as they are: false then (nothing was built).
      */
-    fun setParts(list: List<Piece>) {
+    fun setParts(list: List<Piece>): Boolean {
         mainThread()
-        val p = main ?: return
+        val p = main ?: return false
+        val wanted = list.filter { it.toMs > it.fromMs }
+        // the same parts, playable as they are (or with the same file still missing): nothing to build again
+        if (wanted == pieces && (ready || pieces.any { !it.file.exists() })) return false
+        builds++
         val keep = position()
         val wasSilent = silent
         silent = false
-        pieces = list.filter { it.toMs > it.fromMs }
+        pieces = wanted
         starts = LongArray(pieces.size).also { var s = 0L; pieces.forEachIndexed { i, x -> it[i] = s; s += x.lengthMs } }
         lengthMs = pieces.sumOf { it.lengthMs }
         resting = keep.coerceIn(0, lengthMs)
@@ -136,7 +142,7 @@ class StudioPlayer(context: Context) {
             ready = false; playing = false
             handler.removeCallbacks(tick)
             if (again) play()
-            return
+            return true
         }
         val wasPlaying = playing
         p.setMediaItems(pieces.map { x ->
@@ -147,6 +153,7 @@ class StudioPlayer(context: Context) {
         ready = true
         seek(resting)
         if (wasPlaying) play()
+        return true
     }
 
     /** The song: [file] (null: none) from its [startMs] at the project's time 0. Missing file: no song. */
@@ -155,12 +162,17 @@ class StudioPlayer(context: Context) {
         if (released) return
         songStartMs = startMs.coerceAtLeast(0)
         if (file == null || !file.exists()) {
-            song?.release(); song = null; songLoaded = false
+            song?.release(); song = null; songLoaded = false; songFile = null
             return
         }
         val s = song ?: build(appContext, focus = false).also { song = it }
-        s.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-        s.prepare()
+        if (!songLoaded || file != songFile) {
+            // a new song: loaded; the same one starting elsewhere (the Starts at slider) only moves
+            songBuilds++
+            s.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+            s.prepare()
+            songFile = file
+        }
         songLoaded = true
         songSeekedAt = 0
         val at = position()
@@ -223,13 +235,20 @@ class StudioPlayer(context: Context) {
     /** Where the picture goes (null: nowhere), for a video's parts. */
     fun setSurface(surface: Surface?) {
         mainThread()
+        if (released) return
         main?.setVideoSurface(surface)
+        surfaceNow = surface
     }
+
+    /** The surface the picture goes to now (null: none). */
+    var surfaceNow: Surface? = null
+        private set
 
     /** Lets go of [surface] if it is the one the picture goes to (a surface going away mustn't take a newer one with it). */
     fun clearSurface(surface: Surface) {
         mainThread()
         main?.clearVideoSurface(surface)
+        if (surfaceNow === surface) surfaceNow = null
     }
 
     /** Lets go of both players. Safe to call again. */
@@ -264,6 +283,11 @@ class StudioPlayer(context: Context) {
     }
 
     companion object {
+        /** how many times any preview built its parts' playlist, and loaded a song (for tests: a drag builds once, at its end) */
+        internal var builds = 0
+        internal var songBuilds = 0
+        /** the preview made last (for tests) */
+        internal var newest: java.lang.ref.WeakReference<StudioPlayer>? = null
         /** how far the song may be from the clip's sound */
         const val MAX_DRIFT_MS = 80L
         private const val TICK_MS = 50L

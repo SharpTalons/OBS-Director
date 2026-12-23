@@ -5,6 +5,7 @@ import android.view.SurfaceView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -141,6 +142,23 @@ fun rememberTicker(periodMs: Long = 250): Long {
 /** How often Monitor's page itself has been composed: the ticking parts redraw on their own, never the page (checked in the tests). */
 internal object MonitorProbe { @Volatile var pageRuns = 0 }
 
+/** When the shared Start/End key last started a clip by a tap (uptime), so an End tapped straight after is ignored. */
+internal object StartTap {
+    @Volatile var at = 0L
+    fun start() { Director.startClip(); at = android.os.SystemClock.uptimeMillis() }
+    fun end() { if (!dev.sharptalons.obsdirector.core.endTooSoon(at, android.os.SystemClock.uptimeMillis())) { at = 0; Director.endClip() } }
+}
+
+/** The loudness of [file] from [fromMs] to [toMs] as (index of its first value, the values): the live session copies only that part. */
+private fun envelopePart(file: String?, stored: List<Float>?, fromMs: Long, toMs: Long): Pair<Int, List<Float>> {
+    val liveSize = file?.let { Director.liveLengthMs(it) }?.let { (it / Trim.ENVELOPE_MS).toInt() + 1 }
+    val size = liveSize ?: stored?.size ?: 0
+    val r = dev.sharptalons.obsdirector.core.envelopeRange(fromMs, toMs, size, Trim.ENVELOPE_MS)
+    if (r.isEmpty()) return 0 to emptyList()
+    val part = file?.let { Director.liveEnvelopePart(it, r) } ?: stored?.subList(r.first, minOf(r.last + 1, stored.size)).orEmpty()
+    return r.first to part
+}
+
 /** How long Monitor's sound strip reaches back. */
 private const val STRIP_MS = 10 * 60_000L
 
@@ -164,7 +182,7 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: (String) -> U
     }
     if (link == LinkState.DISCONNECTED) { NotConnected(onConnect, onOpenRecording); return }
     val lost = link == LinkState.LOST
-    Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TopLines(lost, onOpenRecording)
         RecordingBlock(lost, onOpenRecording)
         SoundStrip()
@@ -243,15 +261,16 @@ private fun RecordingBlock(lost: Boolean, onOpenRecording: (String) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }) {
             Row(Modifier.clip(RoundedCornerShape(12.dp)).background(tint.bg).padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (seen && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(6.dp)) }
+                if (seen && !(obsClosed && !lost) && (status.recActive || lost)) { Box(Modifier.size(7.dp).clip(CircleShape).background(if (status.recPaused || lost || stopping) T.warning else T.negative)); Spacer(Modifier.width(6.dp)) }
                 Text(label, style = Type.label.copy(color = tint.ink, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp))
             }
-            RecTime(seen, status.recActive && !lost, status.fileTimeMs, dim = !(seen && status.recActive && !lost))
+            RecTime(seen, status.recActive && !lost && !obsClosed, status.fileTimeMs, dim = !(seen && status.recActive && !lost && !obsClosed))
             RecLine(lost, stopping, obsClosed, seen, canControl, settings.holdMs, onOpenRecording)
         }
         when {
             !canControl -> Icon(Icons.Outlined.Lock, "Another device controls the recording", tint = T.muted, modifier = Modifier.size(28.dp))
-            status.recActive -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // OBS closed: nothing is recorded, so there is nothing to stop: the key is off
+            status.recActive && !obsClosed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 // paused at the PC: the only way to carry on from here
                 if (status.recPaused) TapIconButton(Icons.Outlined.PlayArrow, "Resume recording", Tints.amber.ink, enabled = !lost) { Director.recordPause(false) }
                 HoldIconButton(Icons.Outlined.Stop, "Hold to stop recording", settings.holdMs, T.negative, enabled = !lost && !stopping,
@@ -331,8 +350,9 @@ private fun SoundStrip() {
     rememberTicker(1000)
     val id = Director.sessionId
     val rec = recordings.firstOrNull { it.file == id }
-    val env = (id?.let { Director.liveEnvelope(it) } ?: rec?.envelope).orEmpty()
     val now = id?.let { Director.liveLengthMs(it) } ?: rec?.durationMs ?: 0L
+    // only the last ten minutes of loudness are read; [i0] is where they start in the session
+    val (i0, env) = envelopePart(rec?.file, rec?.envelope, now - STRIP_MS, now)
     val running = clipStart?.takeIf { rec != null }
     val marks = stripMarks(rec?.clips.orEmpty(), running, now, STRIP_MS, if (running != null) Director.nextClipName().removePrefix("Clip ").toIntOrNull() ?: 0 else 0)
     val hasSound = env.isNotEmpty() && now > 0
@@ -361,7 +381,7 @@ private fun SoundStrip() {
                 }
             }
         }
-        Canvas(Modifier.fillMaxWidth().height(56.dp).pointerInput(Unit) {
+        Canvas(Modifier.fillMaxWidth().height(52.dp).pointerInput(Unit) {
             detectTapGestures { p -> stripHit(current, p.x / size.width, 16.dp.toPx() / size.width)?.let { play(it.id) } }
         }) {
             val mid = size.height / 2
@@ -379,8 +399,8 @@ private fun SoundStrip() {
                 var a = 0f
                 var i = (t0.coerceAtLeast(0) / Trim.ENVELOPE_MS).toInt()
                 val last = (t1 / Trim.ENVELOPE_MS).toInt()
-                while (i <= last && i < env.size) { a = maxOf(a, env[i]); i++ }
-                if (t0 / Trim.ENVELOPE_MS >= env.size) continue
+                while (i <= last && i - i0 < env.size) { if (i >= i0) a = maxOf(a, env[i - i0]); i++ }
+                if (t0 / Trim.ENVELOPE_MS - i0 >= env.size) continue
                 val x = k * step
                 val f = x / size.width
                 val m = marks.firstOrNull { f >= it.from && f <= it.to }
@@ -441,7 +461,6 @@ private fun LatestClips(onOpenRecording: (String) -> Unit) {
     val videos by PhoneVideos.videos.collectAsState()
     val duckPct = Prefs.settings.collectAsState().value.duckPct
     val latest = remember(recordings) { recordings.flatMap { r -> r.clips.map { r to it } }.sortedByDescending { it.second.createdAt }.take(8) }
-    var info by rememberSaveable { mutableStateOf<String?>(null) }
     var noteOn by rememberSaveable { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -455,7 +474,7 @@ private fun LatestClips(onOpenRecording: (String) -> Unit) {
                 val playing = playback.playing && playback.key == key
                 val video = r.obsFiles().firstNotNullOfOrNull { f -> if (r.forObsFile(f).clips.any { it.id == c.id }) videos["$f|${c.id}"] else null }
                 ClipTile(r, c, playing, video?.path, onPlay = { if (playing) ClipPlayer.stop() else playClip(r, c, key) },
-                    onInfo = { info = "${r.file}|${c.id}" }, onNote = { noteOn = "${r.file}|${c.id}" })
+                    onInfo = { monitorClip.value = "${r.file}|${c.id}" }, onNote = { noteOn = "${r.file}|${c.id}" })
             }
         }
         if (latest.any { playback.playing && playback.key == clipKey(it.first, it.second) })
@@ -465,34 +484,34 @@ private fun LatestClips(onOpenRecording: (String) -> Unit) {
         val r = recordings.firstOrNull { it.file == id?.substringBefore('|') } ?: return null
         return r.clips.firstOrNull { it.id == id?.substringAfter('|') }?.let { r to it }
     }
-    find(info)?.let { (r, c) -> ClipInfoSheet(r, c, onOpenRecording) { info = null } }
     find(noteOn)?.let { (r, c) -> ClipNoteSheet(r, c) { noteOn = null } }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ClipTile(r: Recording, c: Clip, playing: Boolean, videoPath: String?, onPlay: () -> Unit, onInfo: () -> Unit, onNote: () -> Unit) {
-    val env = Director.liveEnvelope(r.file) ?: r.envelope
+    val (i0, env) = envelopePart(r.file, r.envelope, c.startMs, c.endMs)
     Column(Modifier.width(148.dp)) {
-        Box(Modifier.fillMaxWidth().height(84.dp).clip(RoundedCornerShape(20.dp)).background(if (playing) T.primary else Level.session.bg)
+        Box(Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(20.dp)).background(if (playing) T.primary else Level.session.bg)
             .clickable(role = Role.Button, onClick = onPlay)
             .semantics { contentDescription = (if (playing) "Stop " else "Play ") + clipTitle(r, c) + ", " + clipLength(c.keptMs) }) {
             val frame = videoPath?.let { p ->
                 produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, p) {
                     value = withContext(Dispatchers.IO) { runCatching {
                         val m = android.media.MediaMetadataRetriever()
-                        try { m.setDataSource(p); m.getFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.asImageBitmap() } finally { m.release() }
+                        try { m.setDataSource(p); m.getScaledFrameAtTime(1_000_000, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 444, 252)?.asImageBitmap() } finally { m.release() }
                     }.getOrNull() }
                 }.value
             }
             if (frame != null) androidx.compose.foundation.Image(frame, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Canvas(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 18.dp)) {
+            else Canvas(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 16.dp)) {
                 val step = 5.dp.toPx(); val bw = 2.5.dp.toPx()
                 val bars = (size.width / step).toInt().coerceAtLeast(4)
                 val span = c.lengthMs.coerceAtLeast(1)
                 val ink = if (playing) T.onPrimary else Level.session.ink
                 for (k in 0 until bars) {
                     val t = c.startMs + span * k / bars
-                    val a = (env.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: 0.25f).coerceIn(0.1f, 1f)
+                    val a = (env.getOrNull((t / Trim.ENVELOPE_MS).toInt() - i0) ?: 0.25f).coerceIn(0.1f, 1f)
                     val h = a * size.height
                     drawRoundRect(ink, Offset(k * step, (size.height - h) / 2), Size(bw, h), CornerRadius(bw / 2))
                 }
@@ -505,37 +524,52 @@ private fun ClipTile(r: Recording, c: Clip, playing: Boolean, videoPath: String?
                 modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp))
         }
         val tag = c.tags.firstOrNull()?.let { dev.sharptalons.obsdirector.core.Tag.of(it)?.label ?: it }
-        if (c.note.isBlank()) Text("Add note", style = Type.row.copy(color = T.accent, fontWeight = FontWeight.SemiBold),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClickLabel = "Add note to ${c.shortName()}", onClick = onNote).wrapContentHeight())
-        Column(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable(role = Role.Button, onClickLabel = "Clip info", onClick = onInfo).padding(top = if (c.note.isBlank()) 0.dp else 6.dp)) {
-            if (c.note.isNotBlank()) Text(c.note, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        // the words take only the height they need (one 48 dp target): a clip with a note opens Clip info; one without offers
+        // Add note there, with Clip info a long press (or TalkBack's action) away
+        val noNote = c.note.isBlank()
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .combinedClickable(role = Role.Button, onClickLabel = if (noNote) "Add note to ${c.shortName()}" else "Clip info",
+                onLongClickLabel = if (noNote) "Clip info" else null, onLongClick = if (noNote) onInfo else null, onClick = if (noNote) onNote else onInfo)
+            .padding(top = 6.dp)) {
+            if (noNote) Text("Add note", style = Type.row.copy(color = T.accent, fontWeight = FontWeight.SemiBold))
+            else Text(c.note, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(tag ?: (c.shortName() + " · " + clockText(c.createdAt)), style = Type.meta)
         }
     }
 }
 
-/** Clip info for a clip on Monitor: today's clip sheet, over Monitor. Back or a tap outside returns here. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** The clip Monitor opened ("file|clip id"): its Clip info shows over Monitor, the page Recordings uses; Back returns to Monitor. */
+internal val monitorClip = mutableStateOf<String?>(null)
+
+/** Clip info for the clip Monitor opened, placed by the app's frame where Monitor's page goes. */
 @Composable
-private fun ClipInfoSheet(r: Recording, c: Clip, onOpenRecording: (String) -> Unit, onDismiss: () -> Unit) {
+fun MonitorClipInfo(modifier: Modifier, onOpenRecording: (String) -> Unit) {
+    val id = monitorClip.value ?: return
+    val recordings by ClipStore.recordings.collectAsState()
+    val playback by ClipPlayer.playback.collectAsState()
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val playback by ClipPlayer.playback.collectAsState()
     var confirm by remember { mutableStateOf(false) }
+    val r = recordings.firstOrNull { it.file == id.substringBefore('|') }
+    val c = r?.clips?.firstOrNull { it.id == id.substringAfter('|') }
+    if (r == null || c == null) { LaunchedEffect(id) { monitorClip.value = null }; return }
     val key = clipKey(r, c)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        ClipSheetBody(r, c, playback.playing && playback.key == key,
+    Box(modifier) {
+        ClipPage(r, c, playback.playing && playback.key == key,
             onPlay = { PlayerUi.openWhenPlaying(key); playClip(r, c, key) },
             onShare = { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:$key") { shareClipAudio(context, r, c) } },
             onDelete = { confirm = true },
-            // the video plays where the session's videos are: Recordings
-            onPlayVideo = { onDismiss(); onOpenRecording(r.file) })
+            // its video plays where the session's videos are: Recordings, at this clip
+            onPlayVideo = { monitorClip.value = null; onOpenRecording("${r.file}|${c.id}") },
+            onBack = { monitorClip.value = null },
+            // the editors open over this page, so it is still here when they close
+            editBack = false)
     }
     if (confirm) ConfirmDelete(
         title = "Delete ${c.shortName()}?",
         body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. You can undo it for a few seconds.",
         confirmLabel = "Delete clip",
-        onConfirm = { if (playback.key == key) ClipPlayer.stop(); onDismiss(); ClipStore.removeClip(r.file, c.id) },
+        onConfirm = { if (playback.key == key) ClipPlayer.stop(); monitorClip.value = null; ClipStore.removeClip(r.file, c.id) },
         onDone = { confirm = false })
 }
 
@@ -713,6 +747,8 @@ private fun VolumeControls() {
             style = Type.small.copy(color = if (boosting || phoneLow) T.warning else T.muted))
         val drops = Director.dropoutsLastMinute()
         val (text, tint) = when {
+            // no sound measured yet on this connection: nothing to say about the Wi-Fi
+            latency <= 0 && drops == 0 -> "Wi-Fi –" to Tints.neutral
             drops == 0 && latency < 150 -> "Wi-Fi good · about $latency ms behind" to Tints.ok
             drops <= 3 -> "Wi-Fi weak · $drops dropout${if (drops == 1) "" else "s"} in the last minute" to Tints.amber
             else -> "Wi-Fi poor · audio keeps breaking up. Move closer to the router." to Tints.rec
@@ -745,8 +781,8 @@ fun ClipDock(modifier: Modifier = Modifier) {
     val session = recordings.firstOrNull { it.file == sessionId }
     val line = dockLine(DockIn(running, stillMin, Director.nextClipName(), session?.let { clockAt(it, clipStart ?: 0) } ?: "",
         undoable, note != null, saved, link == LinkState.CONNECTED, link == LinkState.LOST, Director.pc.value?.name ?: "the PC", obsClosed, sessionId != null))
-    var noteOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(note) { if (note == null) noteOpen = false }
+    // the clip the note sheet is for, kept by the sheet itself: a minute passing, or the next clip starting, never closes it
+    var noteFor by remember { mutableStateOf<Pair<String, String>?>(null) }
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(T.surface)
         .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 10.dp).semantics { paneTitle = "Clips" }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -758,7 +794,7 @@ fun ClipDock(modifier: Modifier = Modifier) {
                         DockAction.KEEP_GOING -> Director.keepClipping()
                         DockAction.CANCEL -> Director.cancelClip()
                         DockAction.UNDO -> Director.undoCancelClip()
-                        DockAction.ADD_NOTE -> noteOpen = true
+                        DockAction.ADD_NOTE -> noteFor = note?.let { it.first to it.second.id }
                     }
                 }
             }
@@ -773,12 +809,12 @@ fun ClipDock(modifier: Modifier = Modifier) {
             }
         }
     }
-    if (noteOpen && note != null) NoteSheet(note!!.second.id) { noteOpen = false }
+    noteFor?.let { (file, id) -> NoteSheet(file, id) { noteFor = null } }
 }
 
 @Composable
 private fun StartKey(modifier: Modifier, enabled: Boolean, obsClosed: Boolean) {
-    androidx.compose.material3.Surface(onClick = { Director.startClip() }, enabled = enabled,
+    androidx.compose.material3.Surface(onClick = { StartTap.start() }, enabled = enabled,
         modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (obsClosed) "Start clip, OBS is closed" else "Start clip" },
         shape = RoundedCornerShape(20.dp), color = if (enabled) T.primaryContainer else T.primaryContainer.copy(alpha = 0.35f), contentColor = T.onPrimaryContainer, interactionSource = rememberTapSource()) {
         Row(Modifier.alpha(if (enabled) 1f else 0.45f).padding(horizontal = 12.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -794,7 +830,7 @@ private fun StartKey(modifier: Modifier, enabled: Boolean, obsClosed: Boolean) {
 private fun EndKey(modifier: Modifier) {
     rememberTicker()
     val length = clipLength(Director.runningClipMs())
-    androidx.compose.material3.Surface(onClick = { Director.endClip() }, modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = "End clip, $length long" },
+    androidx.compose.material3.Surface(onClick = { StartTap.end() }, modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = "End clip, $length long" },
         shape = RoundedCornerShape(20.dp), color = T.primary, contentColor = T.onPrimary, interactionSource = rememberTapSource()) {
         Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
             Icon(Icons.Outlined.Stop, null, modifier = Modifier.size(26.dp))
@@ -851,11 +887,19 @@ fun ClipLastButton(modifier: Modifier = Modifier, ink: Color = T.onSecondaryCont
 /** The note for the clip just made, from the dock's Add note: typed or said with the mic, Skip or Save. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoteSheet(key: String, onClose: () -> Unit) {
+private fun NoteSheet(file: String, key: String, onClose: () -> Unit) {
     var text by remember(key) { mutableStateOf("") }
     var voiceStatus by remember(key) { mutableStateOf("") }
     // slides up over the screen, so writing a note doesn't push the Monitor around
-    ModalBottomSheet(onDismissRequest = { Director.skipNote(); onClose() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
+    // still the clip waiting for its note: Director writes the marker; else straight onto the clip
+    fun pending() = Director.noteFor.value?.second?.id == key
+    fun save() {
+        if (pending()) Director.saveNote(text, emptyList())
+        else ClipStore.recordings.value.firstOrNull { it.file == file }?.clips?.firstOrNull { it.id == key }?.let { c ->
+            ClipStore.updateClip(file, c.copy(note = text.trim())); Director.toast(c.shortName() + " saved") }
+    }
+    fun skip() { if (pending()) Director.skipNote() }
+    ModalBottomSheet(onDismissRequest = { skip(); onClose() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Note for this clip", style = Type.cardTitle.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold), modifier = Modifier.semantics { heading() })
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -866,8 +910,8 @@ private fun NoteSheet(key: String, onClose: () -> Unit) {
             }
             Text(voiceStatus.ifEmpty { " " }, style = Type.small, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlineButton("Skip", modifier = Modifier.weight(1f)) { Director.skipNote(); onClose() }
-                PrimaryButton("Save note", modifier = Modifier.weight(1f)) { Director.saveNote(text, emptyList()); onClose() }
+                OutlineButton("Skip", modifier = Modifier.weight(1f)) { skip(); onClose() }
+                PrimaryButton("Save note", modifier = Modifier.weight(1f)) { save(); onClose() }
             }
         }
     }

@@ -28,7 +28,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,8 +94,15 @@ internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) { SavedFiles.choose(context, uri); dev.sharptalons.obsdirector.core.Director.toast("Saved files now go to " + SavedFiles.chosenFolder(context)) }
     }
-    val s by produceState<StoreSizes?>(null) { value = withContext(Dispatchers.IO) { sizes(context) } }
-    val free = PhoneStorage.read(context)
+    // read off the main thread when the page opens, and again each time it comes back (after the folder picker, say)
+    var read by remember { mutableStateOf<Triple<StoreSizes, PhoneStorage.Space, String>?>(null) }
+    var again by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { again++; onPauseOrDispose { } }
+    LaunchedEffect(again, settings.filesTree) {
+        read = withContext(Dispatchers.IO) { Triple(sizes(context), PhoneStorage.read(context), SavedFiles.chosenFolder(context)) }
+    }
+    val s = read?.first
+    val free = read?.second ?: PhoneStorage.Space(0, 0)
     val kinds = s?.let { storageByKind(it, settings.keepDays) }.orEmpty()
     val total = kinds.sumOf { it.bytes }
     Column(Modifier.semantics { paneTitle = "Files" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,7 +141,7 @@ internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Icon(Icons.Outlined.Folder, null, tint = T.text2, modifier = Modifier.size(24.dp))
             Column(Modifier.weight(1f)) {
-                val where = SavedFiles.chosenFolder(context)
+                val where = read?.third.orEmpty()
                 Text(where.substringBefore(" › OBS Director"), style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
                 Text("› OBS Director", style = Type.support.copy(color = T.text2))
             }

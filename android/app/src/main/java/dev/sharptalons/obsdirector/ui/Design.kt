@@ -378,7 +378,8 @@ fun FilterChipM(label: String, on: Boolean, icon: ImageVector? = null, onClick: 
     Box(Modifier.heightIn(min = 48.dp).toggleableChip(on, onClick), contentAlignment = Alignment.Center) {
         Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
             .border(1.dp, if (on) T.secondaryContainer else T.outlineVariant, RoundedCornerShape(8.dp))
-            .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp),
+            // a little room above and below, so with large text the words never touch the edges
+            .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val ink = if (on) T.onSecondaryContainer else T.text2
             if (on) Icon(Icons.Outlined.Check, null, tint = ink, modifier = Modifier.size(18.dp))

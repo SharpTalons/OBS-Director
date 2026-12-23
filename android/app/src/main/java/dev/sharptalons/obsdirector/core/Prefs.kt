@@ -40,8 +40,6 @@ data class Settings(
     val hiddenObs: Set<String> = emptySet(),
     /** The one-time tip about Back twice on Monitor has been seen. */
     val backTipSeen: Boolean = false,
-    /** Recordings shows clips under their OBS recording ("rec") or as one list by day ("all"); chosen with its ⋮ menu. */
-    val recordingsView: String = "rec",
     /** Clips show their tags on Recordings. */
     val showTags: Boolean = true,
     /** The device name was chosen (or the default kept) before the first connection. */
@@ -119,7 +117,6 @@ object Prefs {
             repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
-            recordingsView = sp.getString("recordingsView", d.recordingsView) ?: d.recordingsView,
             showTags = sp.getBoolean("showTags", d.showTags),
             // a phone that has connected before has a name it already uses: don't ask it again
             nameChosen = sp.getBoolean("nameChosen", !sp.getString("lastIp", "").isNullOrBlank()),
@@ -169,7 +166,7 @@ object Prefs {
             putBoolean("repairEveryClip", s.repairEveryClip)
             putStringSet("hiddenObs", s.hiddenObs)
             putBoolean("backTipSeen", s.backTipSeen)
-            putString("recordingsView", s.recordingsView)
+            // Recordings is one list since 0.30: the old layout choice ("recordingsView") is left unread
             putBoolean("showTags", s.showTags)
             putBoolean("nameChosen", s.nameChosen)
             putInt("clipLastSec", s.clipLastSec)

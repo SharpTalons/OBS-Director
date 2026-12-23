@@ -223,8 +223,8 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
 }
 
 /**
- * On the clip sheet: where this clip stands with the booth (Suggest to the booth, accepted as
- * Clip 4…) and Extract video using clip. Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * On Clip info: where this clip stands with the booth (Put on the list or Suggest to the booth, accepted as
+ * Clip 4…). Only for clips inside an OBS recording, on a PC with 0.18 on.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -248,19 +248,21 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
         onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
         else -> "Put aside on the booth list"
     }
-    // a row of the clip page: Put on the booth list (or Suggest to the booth) while it isn't, else where it stands
+    // a row of Clip info: where it stands on the booth list, and while it isn't on it a real button (Put on the list, or Suggest);
+    // its video's state is the video card's alone
     val canAsk = onList == null && !(c.suggested && !controller)
-    val words = videoWords(video, onList?.sig)
     val edited = onList?.state == "official" && onList.edited
-    ActionRow(if (canAsk) (if (controller) "Put on the booth list" else "Suggest to the booth") else status ?: "Only on this phone",
+    ActionRow(if (canAsk) "Not on the booth list" else status ?: "Only on this phone",
         Icons.Outlined.Groups, tone = if (onList?.state == "official") Tints.ok else null,
         sub = when {
             edited -> "You changed it after the controller accepted it: the booth has your new times."
             // the video was made from the clip's own times: the list is only the booth's record for the editors
             canAsk && video?.done == true -> if (controller) "Not needed for the video. Adds it to the list the editors get." else "Not needed for the video. Asks the controller to add it."
-            canAsk -> if (controller) "Not on the booth list yet" else "Only on this phone"
+            canAsk -> if (controller) null else "Only on this phone"
+            onList?.state == "official" -> "The booth can see this clip"
             else -> null
-        }, trailing = if (video?.done == true) null else words?.first, chevron = canAsk,
+        }, trailing = if (canAsk) (if (controller) "Put on the list" else "Suggest") else null, chevron = false,
+        buttonName = if (controller) "Put on the booth list" else "Suggest to the booth",
         onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
 }
 

@@ -6,133 +6,154 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import dev.sharptalons.obsdirector.core.PhoneStorage
+import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.SavedFiles
+import dev.sharptalons.obsdirector.core.StoreSizes
+import dev.sharptalons.obsdirector.core.bytesText
+import dev.sharptalons.obsdirector.core.sizeWords
+import dev.sharptalons.obsdirector.core.storageByKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** How much each part of OBS Director's own storage holds on this phone, in bytes. */
-private data class FileSizes(val videos: Long, val clips: Long, val sessions: Long, val lists: Long, val studio: Long) {
-    val total get() = videos + clips + sessions + lists + studio
-}
-
 private fun sizeOf(f: File, keep: (File) -> Boolean = { true }): Long =
     if (!f.exists()) 0L else f.walkTopDown().filter { it.isFile && keep(it) }.sumOf { it.length() }
 
-private fun sizes(context: android.content.Context): FileSizes {
+/** How much each part of OBS Director's own storage holds on this phone, read from its folders. */
+private fun sizes(context: android.content.Context): StoreSizes {
     val files = context.filesDir
     val videos = File(files, "videos")
-    return FileSizes(
+    return StoreSizes(
         videos = sizeOf(videos) { !it.name.startsWith("photo-") && !it.name.endsWith(".json") },
-        clips = sizeOf(File(files, "clipaudio")) + sizeOf(File(files, "repaired")),
         sessions = sizeOf(File(files, "sessions")) + sizeOf(File(files, "aac")),
+        clips = sizeOf(File(files, "clipaudio")) + sizeOf(File(files, "repaired")),
+        studio = sizeOf(videos) { it.name.startsWith("photo-") } + sizeOf(File(context.cacheDir, "studio")) + sizeOf(File(files, "studio")),
         lists = sizeOf(File(files, "exports")),
-        studio = sizeOf(videos) { it.name.startsWith("photo-") } + sizeOf(File(context.cacheDir, "studio")),
     )
 }
 
-internal fun sizeText(bytes: Long): String = when {
-    bytes >= 1_000_000_000 -> "%.1f GB".format(bytes / 1e9)
-    bytes >= 1_000_000 -> "${bytes / 1_000_000} MB"
-    bytes > 0 -> "${maxOf(1, bytes / 1000)} KB"
-    else -> "empty"
+/** Each kind's colour, the same on its row's icon and its part of the bar. */
+private fun kindLook(id: String): Pair<ImageVector, Tint> = when (id) {
+    "videos" -> Icons.Outlined.Videocam to Level.video
+    "sessions" -> Icons.Outlined.Headphones to Level.session
+    "clips" -> Icons.Outlined.ContentCut to Level.clip
+    "studio" -> Icons.Outlined.Movie to Level.words
+    else -> Icons.AutoMirrored.Outlined.List to Tints.neutral
 }
 
 /**
- * Settings › Files (mock-up F1): the one folder everything is saved in, with Change, and what is
- * inside it, each part with how much it holds.
+ * Files, reached from Settings › Files and storage (Back goes there): the total used, one bar by kind, the room still
+ * free, then each kind with its size (a tap goes where those things live, if there is such a place), the one folder
+ * everything is saved in with Change, and the Gallery note.
  */
 @Composable
-internal fun FilesPage(onChange: () -> Unit, onStandard: (() -> Unit)?, onClose: () -> Unit) {
+internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
     val context = LocalContext.current
-    val s by produceState<FileSizes?>(null) { value = withContext(Dispatchers.IO) { sizes(context) } }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Box(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding()) {
-            Column(Modifier.fillMaxSize()) {
-                PageTop(day = "Settings", title = "Files", onBack = onClose, play = null, playing = false, onMore = null)
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 32.dp)) {
-                    SectionLabel("Save everything in")
-                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface2).padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Icon(Icons.Filled.Folder, null, tint = T.primary, modifier = Modifier.size(24.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text("OBS Director", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
-                            Text(SavedFiles.chosenFolder(context).let { if (it.endsWith("OBS Director")) it else "$it › OBS Director" } +
-                                (s?.let { if (it.total > 0) " · " + sizeText(it.total) + " used" else " · nothing saved yet" } ?: ""),
-                                style = Type.body.copy(fontSize = 13.sp, color = T.text2))
-                        }
-                        Box(Modifier.heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(T.secondaryContainer)
-                            .clickable(role = Role.Button, onClick = onChange).padding(horizontal = 18.dp), contentAlignment = Alignment.Center) {
-                            Text("Change", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
-                                modifier = Modifier.padding(vertical = 10.dp))
-                        }
+    val settings by Prefs.settings.collectAsState()
+    val pickFolder = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) { SavedFiles.choose(context, uri); dev.sharptalons.obsdirector.core.Director.toast("Saved files now go to " + SavedFiles.chosenFolder(context)) }
+    }
+    // read off the main thread when the page opens, and again each time it comes back (after the folder picker, say)
+    var read by remember { mutableStateOf<Triple<StoreSizes, PhoneStorage.Space, String>?>(null) }
+    var again by remember { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { again++; onPauseOrDispose { } }
+    LaunchedEffect(again, settings.filesTree) {
+        read = withContext(Dispatchers.IO) { Triple(sizes(context), PhoneStorage.read(context), SavedFiles.chosenFolder(context)) }
+    }
+    val s = read?.first
+    val free = read?.second ?: PhoneStorage.Space(0, 0)
+    val kinds = s?.let { storageByKind(it, settings.keepDays) }.orEmpty()
+    val total = kinds.sumOf { it.bytes }
+    Column(Modifier.semantics { paneTitle = "Files" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PageHead("Files", onBack)
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.semantics(mergeDescendants = true) { }) {
+            Text(if (s == null) "…" else if (total == 0L) "Nothing saved yet" else sizeWords(total), style = Type.display.copy(fontSize = if (total == 0L) 28.sp else 36.sp, lineHeight = 42.sp))
+            if (total > 0L) Text("  used by OBS Director", style = Type.bodyLarge.copy(color = T.text2), modifier = Modifier.padding(bottom = 6.dp))
+        }
+        // one bar by kind, in the rows' colours
+        Row(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(T.surface2).clearAndSetSemantics { }) {
+            kinds.filter { it.share > 0f }.forEach { k -> Box(Modifier.weight(k.share.coerceAtLeast(0.01f)).fillMaxHeight().background(kindLook(k.id).second.ink)) }
+            val rest = 1f - kinds.sumOf { it.share.toDouble() }.toFloat()
+            if (rest > 0.001f || total == 0L) Box(Modifier.weight(if (total == 0L) 1f else rest).fillMaxHeight())
+        }
+        if (free.totalBytes > 0) Text("${bytesText(free.freeBytes)} still free on this phone", style = Type.support.copy(color = if (free.low) T.warning else T.text2))
+        Column(Modifier.padding(top = 8.dp)) {
+            kinds.forEachIndexed { i, k ->
+                if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 40.dp).height(1.dp).background(T.rule))
+                val target = when (k.id) { "videos" -> "videos"; "sessions", "clips" -> "recordings"; else -> null }
+                val (icon, tint) = kindLook(k.id)
+                Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).then(if (target != null) Modifier.clickable(role = Role.Button) { onOpen(target) } else Modifier)
+                    .semantics(mergeDescendants = true) { }.padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Icon(icon, null, tint = tint.ink, modifier = Modifier.size(24.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(k.name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                        Text(k.line, style = Type.support.copy(color = T.text2))
                     }
-                    if (onStandard != null) Text("Use the standard folders instead", textAlign = TextAlign.Center,
-                        style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onStandard).padding(top = 14.dp))
-                    Spacer(Modifier.height(14.dp))
-                    SectionLabel("Inside it")
-                    val rows = listOf(
-                        Triple(Icons.Filled.Movie, SavedFiles.VIDEOS, "Extracted and made videos" to s?.videos),
-                        Triple(Icons.AutoMirrored.Filled.VolumeUp, SavedFiles.CLIPS, "Each clip's own sound" to s?.clips),
-                        Triple(Icons.Filled.Mic, SavedFiles.SESSIONS, "Full session sound, kept until the auto-delete day" to s?.sessions),
-                        Triple(Icons.AutoMirrored.Filled.List, SavedFiles.LISTS, "Lists you sent or saved" to s?.lists),
-                        Triple(Icons.Filled.Image, SavedFiles.STUDIO, "Photos, music and the plain extracted videos it keeps" to s?.studio),
-                    )
-                    Column(Modifier.clip(RoundedCornerShape(24.dp)), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        rows.forEach { (icon, name, sub) -> FolderRow(icon, name, sub.first + (sub.second?.let { " · " + sizeText(it) } ?: "")) }
-                    }
-                    Text("Videos also show in the phone's Gallery and in Files › OBS Director.", textAlign = TextAlign.Center,
-                        style = Type.body.copy(fontSize = 13.sp, color = T.text2), modifier = Modifier.fillMaxWidth().padding(top = 16.dp, start = 8.dp, end = 8.dp))
+                    Text(sizeWords(k.bytes), style = Type.figure.copy(fontWeight = FontWeight.SemiBold))
+                    if (target != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2)
                 }
             }
         }
+        Text("Save everything in", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.padding(top = 12.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface).padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(Icons.Outlined.Folder, null, tint = T.text2, modifier = Modifier.size(24.dp))
+            Column(Modifier.weight(1f)) {
+                val where = read?.third.orEmpty()
+                Text(where.substringBefore(" › OBS Director"), style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                Text("› OBS Director", style = Type.support.copy(color = T.text2))
+            }
+            Text("Change", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
+                modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
+                    .clickable(role = Role.Button, onClickLabel = "Change the folder") { pickFolder.launch(null) }.padding(horizontal = 18.dp).wrapContentHeight())
+        }
+        if (settings.filesTree.isNotEmpty()) Text("Use the standard folders instead", textAlign = TextAlign.Center,
+            style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { SavedFiles.forget() }.wrapContentHeight())
+        Text("Videos also show in the phone's Gallery and in Files › OBS Director.", textAlign = TextAlign.Center,
+            style = Type.support.copy(color = T.text2), modifier = Modifier.fillMaxWidth().padding(top = 8.dp, start = 8.dp, end = 8.dp))
     }
 }
 
-@Composable
-private fun FolderRow(icon: ImageVector, name: String, sub: String) {
-    Row(Modifier.fillMaxWidth().background(T.surface2).padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Icon(icon, null, tint = T.primary, modifier = Modifier.size(24.dp))
-        Column(Modifier.weight(1f)) {
-            Text(name, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
-            Text(sub, style = Type.body.copy(fontSize = 13.sp, color = T.text2))
-        }
-    }
-}

@@ -49,32 +49,6 @@ fun qrMatrix(text: String): BitMatrix =
     QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0,
         mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 4))
 
-/** Under the OBS PC in Settings: the link anyone on the booth's network opens to connect in a browser. */
-@Composable
-fun BrowserLinkCard(ip: String) {
-    val link = webLink(ip)
-    val clipboard = LocalClipboardManager.current
-    var copied by remember(link) { mutableStateOf(false) }
-    var showQr by rememberSaveable { mutableStateOf(false) }
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp)).background(T.surface).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(Modifier.semantics(mergeDescendants = true) { contentDescription = "Connect in a browser: $link" }) {
-            Text("Connect in a browser", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
-            Text(link, style = Type.body.copy(color = T.accent, fontWeight = FontWeight.SemiBold))
-            Text("Open it on any phone or computer on this network, or show the QR code to scan.", style = Type.small)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlineButton(if (copied) "Copied" else "Copy", Icons.Outlined.ContentCopy, Modifier.weight(1f), height = 40.dp) {
-                clipboard.setText(AnnotatedString(link)); copied = true
-            }
-            PrimaryButton("QR code", Icons.Outlined.QrCode2, Modifier.weight(1f), height = 40.dp) { showQr = true }
-        }
-    }
-    if (showQr) QrDialog(link) { showQr = false }
-}
-
 @Composable
 fun QrDialog(link: String, onDone: () -> Unit) {
     val m = remember(link) { qrMatrix(link) }

@@ -196,6 +196,9 @@ internal object RecordingsMemory {
     val folded = mutableStateOf(setOf<String>())
 }
 
+/** What another page asks Recordings to show when it opens (Files › Videos: only clips with a video on this phone). */
+object RecordingsAsk { @Volatile var hasVideo = false }
+
 /**
  * Recordings (0.30, picture 17): ONE list. A search pill (with its mic and ⋮) and a row of chips above, then by day, newest
  * first, each session: its header (which sticks under the search while its rows scroll), its real sound, and when open its Play,
@@ -254,6 +257,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var query by rememberSaveable { mutableStateOf("") }
     var starred by rememberSaveable { mutableStateOf(false) }
     var hasVideo by rememberSaveable { mutableStateOf(false) }
+    // Files › Videos asks for the "Has a video" chip on the way in
+    if (RecordingsAsk.hasVideo) { RecordingsAsk.hasVideo = false; hasVideo = true }
     var hasNote by rememberSaveable { mutableStateOf(false) }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
     var searchSays by remember { mutableStateOf("") }

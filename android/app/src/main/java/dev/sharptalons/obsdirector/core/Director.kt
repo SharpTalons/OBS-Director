@@ -785,6 +785,8 @@ object Director {
         engine?.stop()
         engine = null
         levelsState.value = Levels()
+        // no sound runs now, so there is no delay to show until the next sound has measured it
+        latencyState.value = 0
     }
 
     /** Set when the clip editor switched listening off: Monitor switches it back on when it shows again. */
@@ -794,6 +796,8 @@ object Director {
         resumeListening = false
         AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
+        // switched while the connection is lost: that is what comes back at reconnect
+        if (linkState.value == LinkState.LOST) listenWasOn = on
         engine?.listening = on
     }
 
@@ -874,6 +878,9 @@ object Director {
 
     /** The loudness of the live session, for the trimmer, while it's still going. */
     fun liveEnvelope(file: String): List<Float>? = capture?.takeIf { it.id == file }?.envelope()
+
+    /** The live session's loudness values [range] only (see [envelopeRange]), or null if [file] isn't the live session. */
+    fun liveEnvelopePart(file: String, range: IntRange): List<Float>? = capture?.takeIf { it.id == file }?.envelope(range.first, range.last + 1)
 
     /** How long the live session [file] is so far, or null if it isn't the live one. */
     fun liveLengthMs(file: String): Long? = capture?.takeIf { it.id == file }?.posMs
@@ -1018,6 +1025,8 @@ object Director {
     fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
+    /** How long a clip's end marker waits for its note. */
+    @androidx.annotation.VisibleForTesting internal var noteMarkerMs = 60_000L
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
     private var idleName: Pair<String, String?>? = null
     /** a clip's end marker waits for its note: (number, whether OBS was recording when the clip ended) */
@@ -1120,7 +1129,9 @@ object Director {
         endMarkerJob?.cancel()
         if (Prefs.settings.value.askNote && auto == null) {
             pendingNote.value = file to clip
-            endMarkerJob = scope.launch { delay(60_000); if (pendingNote.value?.second?.id == clip.id) skipNote() }
+            // OBS can only mark the moment it's told, so the end marker goes in after a minute without the note; the note itself
+            // stays open (someone may still be typing it) and is saved on the clip whenever it comes
+            endMarkerJob = scope.launch { delay(noteMarkerMs); if (pendingNote.value?.second?.id == clip.id) writeEndMarker("") }
         } else {
             pendingNote.value = null
             writeEndMarker("")

@@ -61,4 +61,54 @@ class VideoEditTest {
         assertEquals(0f, VideoEdit.besideAmount(listOf(p), 3_000), 0.001f)
         assertEquals(1f, VideoEdit.besideAmount(listOf(p.copy(look = "beside")), 3_000), 0.001f)
     }
+
+    // an extracted video: 2 s of extra time, then the clip (the recording's 100-110 s), then 2 s of extra time
+    private val extracted = listOf(VideoPart("/v.mp4", 0, 2_000), VideoPart("/v.mp4", 2_000, 12_000, fileMs = 100_000), VideoPart("/v.mp4", 12_000, 14_000))
+    private val rec = Recording("a.mkv", 0)
+    private fun video(parts: List<VideoPart>, cutOut: List<Skip> = emptyList()) =
+        PhoneVideo("a.mkv", "c", "job", quality = "720", path = "/v.mp4", fromMs = 100_000, toMs = 110_000, parts = parts, cutOut = cutOut)
+    private fun change(v: PhoneVideo, clip: Clip = Clip("c", 100_000, 110_000)) = VideoEdit.change(v, clip, rec, clip)
+
+    @Test fun anUntouchedVideoHasNoChange() {
+        assertEquals(true, change(video(extracted)).none)
+    }
+
+    @Test fun whatThePersonTrimmedOrDeletedIsNotTheSoundChanging() {
+        // 3 s cut off the start of the clip's part, then the whole part deleted: without a note of it the sound looks longer than the video
+        val trimmed = Cuts.trimStart(extracted, 1, 5_000, 0)
+        assertEquals(103_000L, trimmed[1].fileMs)
+        assertEquals(3_000L, change(video(trimmed)).grew)
+        val cut = Cuts.dropped(extracted, trimmed)
+        assertEquals(true, change(video(trimmed, cut.map { Skip(it.first, it.second) })).none)
+        val deleted = Cuts.delete(extracted, 1)
+        val gone = Cuts.dropped(extracted, deleted).map { Skip(it.first, it.second) }
+        assertEquals(true, change(video(deleted, gone)).none)
+        // a cut from the middle, and a trim from the end
+        val middle = Cuts.cutRange(extracted, 5_000, 8_000)
+        assertEquals(true, change(video(middle, Cuts.dropped(extracted, middle).map { Skip(it.first, it.second) })).none)
+        val shorter = Cuts.trimEnd(extracted, 1, 9_000, 0)
+        assertEquals(true, change(video(shorter, Cuts.dropped(extracted, shorter).map { Skip(it.first, it.second) })).none)
+    }
+
+    @Test fun aRealChangeOfTheSoundIsStillReportedAfterCuts() {
+        val trimmed = Cuts.trimStart(extracted, 1, 5_000, 0)
+        val v = video(trimmed, Cuts.dropped(extracted, trimmed).map { Skip(it.first, it.second) })
+        // 2 s more at the end of the clip: only those seconds are missing, not the 3 s the person cut
+        val grown = change(v, Clip("c", 100_000, 112_000))
+        assertEquals(listOf(110_000L to 112_000L), grown.missing)
+        assertEquals(2_000L, grown.grew)
+        // 2 s less: that is a part that left the sound (and the extra time after it goes with it, as it always did)
+        val shrunk = change(v, Clip("c", 100_000, 108_000))
+        assertEquals(4_000L, shrunk.shrank)
+        assertEquals(4_000L, change(video(extracted), Clip("c", 100_000, 108_000)).shrank)
+    }
+
+    @Test fun trimmedPartsKeepTheirMomentsInTheRecording() {
+        // cut in two, the second half trimmed: every part still says which moment of the recording it starts at
+        val two = Cuts.split(extracted, 7_000)
+        assertEquals(listOf(-1L, 100_000L, 105_000L, -1L), two.map { it.fileMs })
+        val t = Cuts.trimStart(two, 2, 8_000, 0)
+        assertEquals(106_000L, t[2].fileMs)
+        assertEquals(VideoPart("/v.mp4", 8_000, 12_000, fileMs = 106_000), t[2])
+    }
 }

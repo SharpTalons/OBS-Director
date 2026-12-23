@@ -266,17 +266,6 @@ private fun barScale(peaks: FloatArray): Float {
 }
 
 /** A photo read no bigger than [longest] px, for the preview and the timeline. */
-/** [uri] cut to [ratio] (width over height) round the part chosen by dragging ([fx], [fy] from -1 to 1), as a file in [dir] */
-private fun precrop(context: android.content.Context, uri: Uri, ratio: Float, fx: Float, fy: Float, dir: File): Uri? = runCatching {
-    val b = decodeSmall(context, uri, 2160f) ?: return null
-    val (w, h) = if (b.width.toFloat() / b.height > ratio) (b.height * ratio).toInt() to b.height else b.width to (b.width / ratio).toInt()
-    val x = ((b.width - w) * (fx + 1f) / 2f).toInt().coerceIn(0, b.width - w)
-    val y = ((b.height - h) * (fy + 1f) / 2f).toInt().coerceIn(0, b.height - h)
-    val out = File(dir, "crop-${uri.hashCode()}-${(fx * 100).toInt()}-${(fy * 100).toInt()}.jpg")
-    out.outputStream().use { Bitmap.createBitmap(b, x, y, w, h).compress(Bitmap.CompressFormat.JPEG, 92, it) }
-    Uri.fromFile(out)
-}.getOrNull()
-
 /** a black picture, for a video with words but no photos */
 private fun blackFrame(context: android.content.Context, dir: File): Uri {
     val out = File(dir, "black.png")
@@ -1218,7 +1207,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
         val ratio = shape.ratio
         // a photo dragged in the frame is cut to that part first; with no photos, the words go on black
         val uris = if (photos.isEmpty()) listOf(blackFrame(context, dir)) else photos.map { p ->
-            if (fill && (p.fx != 0f || p.fy != 0f)) precrop(context, p.uri, ratio, p.fx, p.fy, dir) ?: p.uri else p.uri
+            if (fill && (p.fx != 0f || p.fy != 0f)) StudioExport.precrop(context, p.uri, ratio, p.fx, p.fy, dir) ?: p.uri else p.uri
         }
         val times = if (photos.isEmpty()) listOf(len) else durations
         val options = StudioExport.Options(uris, times, shape, whatsApp, fill, zoom, between, "", music, duck,

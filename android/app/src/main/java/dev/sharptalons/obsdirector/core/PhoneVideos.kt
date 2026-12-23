@@ -56,6 +56,8 @@ data class PhoneVideo(
     val base: String = "",
     /** the clip's sound as the person chose to leave it (Leave it as it is): no note about it until it changes again */
     val keptAs: String = "",
+    /** stretches of the OBS recording (its own times) the person took out of the video in Clip Studio ([Cuts.dropped]): not a change of the clip's sound */
+    val cutOut: List<Skip> = emptyList(),
 ) {
     val key: String get() = "$obsFile|$clipId"
 }

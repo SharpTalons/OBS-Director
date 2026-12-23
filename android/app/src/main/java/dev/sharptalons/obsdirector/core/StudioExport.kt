@@ -46,6 +46,8 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import androidx.core.net.toUri
+import kotlinx.serialization.Serializable
 import java.io.File
 
 /**
@@ -77,8 +79,9 @@ object StudioExport {
     enum class Between(val label: String) { DISSOLVE("Dissolve"), FADE("Fade"), CUT("Cut") }
 
     /** a song from the phone, under the clip's sound or instead of it */
+    @Serializable
     data class Music(
-        /** the song's file, as a uri */
+        /** the song's file: the app's own copy (a path, or a file: uri); any uri still works */
         val uri: String,
         val name: String,
         /** how long the song is */
@@ -115,6 +118,19 @@ object StudioExport {
         val words: List<Words> = emptyList(),
         /** the thumbnail: shown for the first moment, so players and chats show it as the cover */
         val cover: Uri? = null,
+        /** words as Clip Studio draws them (same drawing as its preview), over the video in the project's time; used with, or instead of, [words] */
+        val wordBlocks: List<WordBlock> = emptyList(),
+        /**
+         * The project's parts (a sound project: path "" is the clip's own sound, which the audio file given to [start] holds from the
+         * recording time soundFromMs on). When given they are the sound, and the video's length is theirs.
+         */
+        val parts: List<VideoPart> = emptyList(),
+        /** how loud the clip's sound is, 0..1.5 */
+        val soundVolume: Float = 1f,
+        /** where each photo's crop sits (-1..1 across and down, as dragged in the preview) when it is filled; 0, 0 is the middle */
+        val focus: List<Pair<Float, Float>> = emptyList(),
+        /** the same for [cover] */
+        val coverFocus: Pair<Float, Float> = 0f to 0f,
     )
 
     /** about how big the video will be, in bytes */
@@ -198,12 +214,19 @@ object StudioExport {
      * Makes the video from [soundMs] of [audio], from [soundFromMs] on, into [out]. Call on the main thread; [progress]
      * gets 0..100, [done] the result once (null when it worked, else what went wrong).
      * Returns the running Transformer, to cancel.
+     *
+     * With [Options.parts] the sound is those parts laid end to end instead (and [soundMs] is ignored): a part
+     * with the path "" is the clip's sound, [audio] from [soundFromMs] (the recording's time its first sample stands for);
+     * [audio] may be null then and only the other parts and the song sound. Photos with a [Options.focus] are cut
+     * to the frame first ([cropped], which is quicker when it was called off the main thread beforehand).
      */
-    fun start(context: Context, o: Options, audio: File, soundFromMs: Long, soundMs: Long, out: File, progress: (Int) -> Unit, done: (String?) -> Unit): Transformer {
+    fun start(context: Context, options: Options, audio: File?, soundFromMs: Long, soundMs: Long, out: File, progress: (Int) -> Unit, done: (String?) -> Unit): Transformer {
+        val o = cropped(context, options, File(context.cacheDir, "studio").apply { mkdirs() })
+        val lengthMs = if (o.parts.isNotEmpty()) Cuts.total(o.parts) else soundMs
         val last = o.photos.lastIndex
         val size = o.shape.size(o.whatsApp)
         val items = o.photos.mapIndexed { i, uri ->
-            val ms = o.durationsMs.getOrElse(i) { soundMs / o.photos.size.coerceAtLeast(1) }
+            val ms = o.durationsMs.getOrElse(i) { lengthMs / o.photos.size.coerceAtLeast(1) }
             val lenUs = ms * 1000
             // each photo's own clock: its first frame is 0 (Media3 may count from the start of the video)
             val clock = LocalClock()
@@ -239,8 +262,11 @@ object StudioExport {
             val startMs = o.durationsMs.take(i).sum()
             for (wd in o.words) if (wd.text.isNotBlank() && wd.toMs > startMs && wd.fromMs < startMs + ms)
                 overlays += TimedWords(wordsText(wd.text.trim(), o.shape, size), clock, (wd.fromMs - startMs) * 1000, (wd.toMs - startMs) * 1000)
+            // Clip Studio's words: the preview's own drawing, on the finished frame, in the project's time
+            val mine = o.wordBlocks.filter { it.toMs > startMs && it.fromMs < startMs + ms }
+            if (mine.isNotEmpty()) overlays += VideoEdit.Layers(mine, emptyList(), size.w, size.h, startMs)
             // the thumbnail, for the first tenth of a second of the video
-            if (i == 0 && o.cover != null) overlays += Still(context, o.cover, size.w, size.h, o.fill, clock, 100_000L)
+            if (i == 0 && o.cover != null) overlays += Still(context, o.cover, size.w, size.h, o.fill, clock, COVER_US)
             if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
             EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setImageDurationMs(ms).build())
                 .setFrameRate(30)
@@ -251,23 +277,25 @@ object StudioExport {
         sequences += EditedMediaItemSequence.Builder(items).build()
         val m = o.music
         if (m == null || !m.only) {
-            val clip = MediaItem.Builder().setUri(Uri.fromFile(audio)).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(soundFromMs).setEndPositionMs(soundFromMs + soundMs).build()).build()
-            sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(clip).build()).build()
-        }
-        if (m != null) {
-            // the stretch of the song under the video, its loudness changing as it goes
-            val end = minOf(m.lengthMs, m.startMs + soundMs)
-            if (end > m.startMs) {
-                val song = MediaItem.Builder().setUri(Uri.parse(m.uri)).setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(m.startMs).setEndPositionMs(end).build()).build()
-                val duck = o.duck
-                sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(song)
-                    .setRemoveVideo(true)
-                    .setEffects(Effects(listOf(Gain { t -> musicGain(m, duck, t, soundMs) }), emptyList()))
-                    .build()).build()
+            if (o.parts.isNotEmpty()) {
+                val sound = o.parts.mapNotNull { p ->
+                    val file = if (p.path.isEmpty()) audio else File(p.path)
+                    val shift = if (p.path.isEmpty()) soundFromMs else 0L
+                    if (file == null || p.toMs - shift <= p.fromMs - shift) return@mapNotNull null
+                    val item = MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs - shift).setEndPositionMs(p.toMs - shift).build()).build()
+                    EditedMediaItem.Builder(item).setRemoveVideo(true)
+                        .setEffects(Effects(if (o.soundVolume != 1f) listOf(Gain { o.soundVolume }) else emptyList(), emptyList())).build()
+                }
+                if (sound.isNotEmpty()) sequences += EditedMediaItemSequence.Builder(sound).build()
+            } else if (audio != null) {
+                val clip = MediaItem.Builder().setUri(Uri.fromFile(audio)).setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(soundFromMs).setEndPositionMs(soundFromMs + lengthMs).build()).build()
+                sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(clip)
+                    .setEffects(Effects(if (o.soundVolume != 1f) listOf(Gain { o.soundVolume }) else emptyList(), emptyList())).build()).build()
             }
         }
+        if (m != null) songSequence(m, o.duck, lengthMs)?.let { sequences += it }
         val composition = Composition.Builder(sequences).build()
         var reported = false
         val builder = Transformer.Builder(context)
@@ -302,11 +330,90 @@ object StudioExport {
         return transformer
     }
 
+    /** the thumbnail shows for this long at the very start of a video */
+    const val COVER_US = 100_000L
+
+    /** [uri] (a song's, a thumbnail's) as a Uri: a plain path is a file of the app */
+    fun uriOf(uri: String): Uri = if (uri.startsWith("/")) Uri.fromFile(File(uri)) else uri.toUri()
+
+    /** The stretch of the song under a video [totalMs] long, its loudness following [musicGain]; null when the song has nothing there. */
+    internal fun songSequence(m: Music, duck: FloatArray, totalMs: Long): EditedMediaItemSequence? {
+        val end = minOf(m.lengthMs, m.startMs + totalMs)
+        if (end <= m.startMs) return null
+        val song = MediaItem.Builder().setUri(uriOf(m.uri)).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(m.startMs).setEndPositionMs(end).build()).build()
+        return EditedMediaItemSequence.Builder(EditedMediaItem.Builder(song)
+            .setRemoveVideo(true)
+            .setEffects(Effects(listOf(Gain { t -> musicGain(m, duck, t, totalMs) }), emptyList()))
+            .build()).build()
+    }
+
+    /**
+     * [o] with every photo (and the cover) that has a [Options.focus] cut to the frame, as files in [dir] (made once, found again
+     * by the next call). Blocking: call it off the main thread, ahead of [start], for a quick start.
+     */
+    fun cropped(context: Context, o: Options, dir: File): Options {
+        if (!o.fill) return o
+        val ratio = o.shape.ratio
+        fun crop(uri: Uri, f: Pair<Float, Float>?): Uri = if (f == null || (f.first == 0f && f.second == 0f)) uri else precrop(context, uri, ratio, f.first, f.second, dir) ?: uri
+        val photos = o.photos.mapIndexed { i, u -> crop(u, o.focus.getOrNull(i)) }
+        val cover = o.cover?.let { crop(it, o.coverFocus) }
+        return if (photos == o.photos && cover == o.cover) o else o.copy(photos = photos, cover = cover)
+    }
+
+    /** [uri] cut to [ratio] (width over height) round the part chosen by dragging ([fx], [fy] from -1 to 1), as a file in [dir]; null if it can't be read */
+    fun precrop(context: Context, uri: Uri, ratio: Float, fx: Float, fy: Float, dir: File): Uri? = runCatching {
+        val out = File(dir, "crop-${uri.hashCode()}-${(ratio * 1000).toInt()}-${(fx * 100).toInt()}-${(fy * 100).toInt()}.jpg")
+        if (out.exists() && out.length() > 0) return@runCatching Uri.fromFile(out)
+        val b = decodeSmall(context, uri, 2160f) ?: return@runCatching null
+        val (w, h) = if (b.width.toFloat() / b.height > ratio) (b.height * ratio).toInt() to b.height else b.width to (b.width / ratio).toInt()
+        val x = ((b.width - w) * (fx + 1f) / 2f).toInt().coerceIn(0, b.width - w)
+        val y = ((b.height - h) * (fy + 1f) / 2f).toInt().coerceIn(0, b.height - h)
+        out.outputStream().use { Bitmap.createBitmap(b, x, y, w, h).compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        Uri.fromFile(out)
+    }.getOrNull()
+
+    /** [uri] read no bigger than [longest] px */
+    private fun decodeSmall(context: Context, uri: Uri, longest: Float): Bitmap? = runCatching {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, info, _ ->
+            val s = longest / maxOf(info.size.width, info.size.height)
+            if (s < 1f) d.setTargetSize((info.size.width * s).toInt().coerceAtLeast(1), (info.size.height * s).toInt().coerceAtLeast(1))
+            d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    }.getOrNull()
+
+    /** a small black picture (any frame size takes it), for a video with words but no photos */
+    fun blackFrame(dir: File): Uri {
+        val out = File(dir, "black.png")
+        if (!out.exists()) {
+            dir.mkdirs()
+            out.outputStream().use { androidx.core.graphics.createBitmap(64, 64).apply { eraseColor(Color.BLACK) }.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+        return Uri.fromFile(out)
+    }
+
+    /**
+     * Makes the video of a sound project [p] (its photos, parts, words, music, shape and thumbnail) into [out], as [start] does;
+     * [clipSound] is the clip's sound file and [clipSoundFromMs] the recording's time its first sample stands for.
+     * A project with no shape is made tall (9:16), the shape of Status and Reels.
+     */
+    fun startProject(context: Context, p: StudioProject, clipSound: File?, clipSoundFromMs: Long, duck: FloatArray, out: File,
+                     progress: (Int) -> Unit, done: (String?) -> Unit): Transformer {
+        val total = Cuts.total(p.parts)
+        val dir = File(context.cacheDir, "studio").apply { mkdirs() }
+        val photos = if (p.shots.isEmpty()) listOf(blackFrame(dir)) else p.shots.map { Uri.fromFile(File(it.path)) }
+        val times = if (p.shots.isEmpty()) listOf(total) else durations(total, p.shots.map { it.weight })
+        val options = Options(photos, times, p.shape ?: Shape.TALL, p.small, p.fill, p.zoom, p.between, "", p.music, duck,
+            cover = p.cover.takeIf { it.isNotBlank() }?.let { uriOf(it) }, wordBlocks = p.words, parts = p.parts, soundVolume = p.soundVolume,
+            focus = p.shots.map { it.fx to it.fy }, coverFocus = p.shots.firstOrNull { it.path == p.cover }?.let { it.fx to it.fy } ?: (0f to 0f))
+        return start(context, options, clipSound, clipSoundFromMs, total, out, progress, done)
+    }
+
     /**
      * The song's loudness as it plays: [gainAt] for each moment (ms from the start of the stretch
      * used), worked out every 10 ms. 16-bit or float sound, any number of channels.
      */
-    private class Gain(private val gainAt: (Long) -> Float) : BaseAudioProcessor() {
+    internal class Gain(private val gainAt: (Long) -> Float) : BaseAudioProcessor() {
         private var frames = 0L
 
         override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -341,7 +448,7 @@ object StudioExport {
     }
 
     /** a photo's own time: the first frame it sees is its 0 */
-    private class LocalClock {
+    internal class LocalClock {
         @Volatile private var first = Long.MAX_VALUE
         fun at(t: Long): Long { if (t < first) first = t; return t - first }
     }
@@ -402,7 +509,7 @@ object StudioExport {
     }
 
     /** a picture laid over the first [forUs] of a photo: the thumbnail */
-    private class Still(private val context: Context, private val uri: Uri, private val w: Int, private val h: Int,
+    internal class Still(private val context: Context, private val uri: Uri, private val w: Int, private val h: Int,
                         private val fill: Boolean, private val clock: LocalClock, private val forUs: Long) : BitmapOverlay() {
         private var bitmap: Bitmap? = null
         override fun getBitmap(presentationTimeUs: Long): Bitmap = bitmap ?: frameOf(context, uri, w, h, fill).also { bitmap = it }

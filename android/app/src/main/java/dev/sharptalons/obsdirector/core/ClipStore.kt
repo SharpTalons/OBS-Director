@@ -20,8 +20,10 @@ object ClipStore {
     fun init(context: Context) {
         file = File(context.filesDir, "recordings.json")
         sessionsDir = File(context.filesDir, "sessions").apply { mkdirs() }
+        loadedOk = true
         val loaded = if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrElse {
             // the list couldn't be read: keep the unreadable file aside rather than let the next save replace it
+            loadedOk = false
             AppLog.e("store", "The saved clips list couldn't be read, so it was set aside as recordings.broken.json.", it)
             runCatching { file.copyTo(File(context.filesDir, "recordings.broken.json"), overwrite = true) }
             emptyList()
@@ -31,6 +33,13 @@ object ClipStore {
         state.value = loaded.map { if (it.live && it.session) recoverAudio(it) else it.copy(live = false) }
         if (interrupted != null) save(state.value)
     }
+
+    /**
+     * The saved list was read (or there was none yet): [recordings] says what clips there are. False when it couldn't be read, or
+     * before [init]: then an empty list means nothing, and nothing may be deleted for want of a clip in it.
+     */
+    var loadedOk = false
+        private set
 
     /** The session that was running when the app last stopped without ending it, if any. */
     var interrupted: String? = null

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-24
+
 ### Changed
 - **The browser version matches the phone's new Recordings:** each session is its own card with its date, day, time and a colour for the day, under a heading for each month.
 - **Services in the PC app matches too:** each service is a card with its date, day, time and the same day colours, so two services on one day can be told apart. The Waiting list, Made videos, Users and notifications show the time as well. Your files and folders keep their names.

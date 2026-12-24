@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-24
+
 ### Added
 - **Clip Studio is one editor for sound clips and extracted videos**, on the phone and in the browser. The picture is on top, the timeline under it and the tools under your thumb. Tap a word, a photo or a part of the video to choose it, drag its ends, or move it. Every change is saved by itself, so you can leave and carry on later.
 - **Search in Settings**, on the phone and in the browser.

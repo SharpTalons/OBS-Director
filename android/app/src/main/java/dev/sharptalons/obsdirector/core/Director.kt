@@ -1163,29 +1163,50 @@ object Director {
 
     /** An end marker that couldn't go: its words, the recording it belongs in, when it was due, and the PC it is for. */
     private class UnsentMarker(val name: String, val file: String, val dueAt: Long, val pc: String)
-    @Volatile private var unsentMarker: UnsentMarker? = null
+    /** End markers that couldn't go yet, oldest first (several clips may end while the connection is down). */
+    private val unsentMarkers = mutableListOf<UnsentMarker>()
 
-    private fun sendMarker(m: UnsentMarker) {
+    private fun sendMarker(m: UnsentMarker) = sendMarkers(listOf(m))
+
+    /** Sends [list] in order, one after the other; the first that surely didn't reach the PC is kept with all after it. */
+    private fun sendMarkers(list: List<UnsentMarker>) {
+        if (list.isEmpty()) return
         scope.launch {
-            val c = connection
-            val r = if (linkState.value == LinkState.CONNECTED && c != null) c.command("chapter.add", mapOf("name" to JsonPrimitive(m.name))) else null
-            // kept only when it surely didn't reach the PC (no connection, or the write failed): a timeout may have arrived, and a marker never goes in twice
-            if (r == null || r["error"]?.jsonPrimitive?.content == "not_connected") {
-                unsentMarker = m
-                AppLog.i("link", "End marker \"${m.name}\" kept until the connection is back.")
+            for ((i, m) in list.withIndex()) {
+                val c = connection
+                val r = if (linkState.value == LinkState.CONNECTED && c != null) c.command("chapter.add", mapOf("name" to JsonPrimitive(m.name))) else null
+                // kept only when it surely didn't reach the PC (no connection, or the write failed): a timeout may have arrived, and a marker never goes in twice
+                if (r == null || r["error"]?.jsonPrimitive?.content == "not_connected") {
+                    val keep = list.drop(i)
+                    synchronized(unsentMarkers) {
+                        unsentMarkers.addAll(keep)
+                        unsentMarkers.sortBy { it.dueAt }
+                        while (unsentMarkers.size > 20) unsentMarkers.removeAt(0)
+                    }
+                    keep.forEach { AppLog.i("link", "End marker \"${it.name}\" kept until the connection is back.") }
+                    return@launch
+                }
             }
         }
     }
 
-    /** With each status from OBS: the kept end marker goes in if it still has its place, else it is dropped (a late one would stand at a wrong place). */
+    /** With each status from OBS: each kept end marker goes in if it still has its place, else it is dropped (a late one would stand at a wrong place). */
     private fun retryMarker(st: Status) {
-        val m = unsentMarker ?: return
-        // only into the same recording on the same PC: another PC's file of the same name is another recording
-        when (markerNext(linkState.value == LinkState.CONNECTED, st.recActive, st.file == m.file && pcState.value?.ip == m.pc, SystemClock.elapsedRealtime() - m.dueAt)) {
-            MarkerNext.SEND -> { unsentMarker = null; sendMarker(m) }
-            MarkerNext.DROP -> { unsentMarker = null; AppLog.w("link", "End marker \"${m.name}\" dropped: the connection came back too late, or OBS isn't recording that file any more.") }
-            MarkerNext.WAIT -> {}
+        val due = mutableListOf<UnsentMarker>()
+        synchronized(unsentMarkers) {
+            if (unsentMarkers.isEmpty()) return
+            val it = unsentMarkers.iterator()
+            while (it.hasNext()) {
+                val m = it.next()
+                // only into the same recording on the same PC: another PC's file of the same name is another recording
+                when (markerNext(linkState.value == LinkState.CONNECTED, st.recActive, st.file == m.file && pcState.value?.ip == m.pc, SystemClock.elapsedRealtime() - m.dueAt)) {
+                    MarkerNext.SEND -> { it.remove(); due += m }
+                    MarkerNext.DROP -> { it.remove(); AppLog.w("link", "End marker \"${m.name}\" dropped: the connection came back too late, or OBS isn't recording that file any more.") }
+                    MarkerNext.WAIT -> {}
+                }
+            }
         }
+        sendMarkers(due)
     }
 
     fun saveNote(note: String, tags: List<String>) {

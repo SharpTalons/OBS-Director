@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -58,8 +59,15 @@ fun GuideSheet(onDone: () -> Unit) {
     }
     BoxSheet(title, "Step ${step + 1} of 3", onClose = onDone, closeName = "Close the guide",
         main = BoxKey(if (last) "Start" else "Next") { if (last) onDone() else step++ },
-        second = if (!last) BoxKey("Skip", name = "Skip the guide") { onDone() } else null,
-        foot = if (step > 0) ({ BoxTextKey(BoxKey("Back") { step-- }) }) else null) {
+        // Back at the start, Skip at the end, in one row (first step: only Skip; last: only Back); with large text they may wrap
+        foot = {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (step > 0) BoxTextKey(BoxKey("Back") { step-- }, wide = false)
+                else Spacer(Modifier.width(1.dp))
+                if (!last) BoxTextKey(BoxKey("Skip", name = "Skip the guide") { onDone() }, wide = false)
+            }
+        }) {
         // where you are: a long dot for this step
         Row(Modifier.clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             repeat(3) { i -> Box(Modifier.height(8.dp).width(if (i == step) 22.dp else 8.dp).clip(RoundedCornerShape(4.dp)).background(if (i == step) T.primary else T.raised)) }

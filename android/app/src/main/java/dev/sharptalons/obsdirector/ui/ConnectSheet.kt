@@ -407,7 +407,7 @@ private fun PinSheet(message: String, onClose: () -> Unit) {
                     }
                 }
             })
-        said?.let { BoxError(it) }
+        said?.let { BoxError(it, center = true) }
         Text(if (sent) "Checking with $pc…" else "Connects by itself after the fourth number. Once this phone is allowed, it isn't asked again.",
             style = Type.body.copy(color = T.text2), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
         // the PC's own words, only when they say more than the box's title does

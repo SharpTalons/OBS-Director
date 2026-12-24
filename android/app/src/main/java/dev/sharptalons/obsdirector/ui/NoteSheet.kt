@@ -254,7 +254,8 @@ internal fun TagGroup(order: List<String>, state: (String) -> ToggleableState, o
         } else {
             val focus = remember { FocusRequester() }
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-            Row(Modifier.widthIn(min = 220.dp).fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).border(2.dp, T.primary, RoundedCornerShape(14.dp))
+            // 4 dp above and below, as the chips' touch boxes have, so the field stands the same 8 dp from the row above
+            Row(Modifier.widthIn(min = 220.dp).fillMaxWidth().padding(vertical = 4.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp)).border(2.dp, T.primary, RoundedCornerShape(14.dp))
                 .padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     if (typed.isEmpty()) Text("New tag, such as Sermon", style = Type.body.copy(color = T.text2), maxLines = 1)

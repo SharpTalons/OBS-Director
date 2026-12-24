@@ -181,11 +181,11 @@ internal fun BoxTextKey(k: BoxKey, modifier: Modifier = Modifier, wide: Boolean 
 /** A red line of words, read out when it appears and scrolled into sight: what went wrong, in plain words. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun BoxError(text: String) {
+internal fun BoxError(text: String, center: Boolean = false) {
     val seen = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
     androidx.compose.runtime.LaunchedEffect(text) { runCatching { seen.bringIntoView() } }
-    Text(text, style = Type.body.copy(color = T.negative, fontWeight = FontWeight.Medium),
-        modifier = Modifier.bringIntoViewRequester(seen).semantics { liveRegion = LiveRegionMode.Polite })
+    Text(text, style = Type.body.copy(color = T.negative, fontWeight = FontWeight.Medium), textAlign = if (center) TextAlign.Center else null,
+        modifier = Modifier.then(if (center) Modifier.fillMaxWidth() else Modifier).bringIntoViewRequester(seen).semantics { liveRegion = LiveRegionMode.Polite })
 }
 
 /** A small grey label over a group of choices ("When", "Send to this phone"). */

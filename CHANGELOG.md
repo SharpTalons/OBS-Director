@@ -34,6 +34,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - **Browser: a half-written note** is still there after the page is reloaded.
 - **Desk shows when a clip was marked**, so a long clip no longer looks out of order.
 - **Phone: the tab names** no longer break in the middle of a word at the largest text size.
+- **Phone: a failed update download** no longer shows its error on the next version's box.
 - **Undo after deleting or removing from the list** brings the sound back too.
 - **PC app:** the window no longer stands still while a video is checked or the graphics card is tested. Switching the graphics card off works at once. The time left is right after a pause. Adding a person's clip list adds the one you clicked. A clip changed on another device while its editor was open is no longer overwritten without asking.
 - **OBS:** closing the box that asks to let a device in now means Deny.

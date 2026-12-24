@@ -1682,8 +1682,8 @@ object Director {
             if (s.streamActive && dropHistory.size > 2) {
                 val minuteAgo = synchronized(dropHistory) { dropHistory.firstOrNull { it.first >= now - 60_000 } ?: dropHistory.first() }
                 val dropped = s.dropped - minuteAgo.second
-                if (dropped > st.dropsPerMinute) raise(Alert("drops", false, "Stream dropping frames.",
-                    "$dropped dropped in the last minute. Usually the venue's upload, not OBS.", deskText = "Stream is dropping frames"))
+                if (dropped > st.dropsPerMinute) raise(Alert("drops", false, "The stream is dropping frames",
+                    "$dropped in the last minute. Usually the venue's upload, not OBS.", deskText = "Stream is dropping frames"))
                 else if (dropped == 0) clearAlert("drops")
             }
         }

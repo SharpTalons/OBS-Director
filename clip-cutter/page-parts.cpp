@@ -429,9 +429,9 @@ void Picture::paintEvent(QPaintEvent *)
 		const qreal d = std::max<qreal>(fm.height() + 2, fm.horizontalAdvance(n) + 8);
 		const QRectF c(4, 4, d, d);
 		p.setPen(Qt::NoPen);
-		p.setBrush(Kit::blue);
+		p.setBrush(day.isValid() ? Kit::dayTone(day).bright : Kit::blue);
 		p.drawEllipse(c);
-		p.setPen(Kit::onBlue);
+		p.setPen(day.isValid() ? Kit::dayTone(day).onBright : Kit::onBlue);
 		p.drawText(c, Qt::AlignCenter, n);
 	}
 	if (!length.isEmpty()) {
@@ -611,33 +611,18 @@ Banner::Banner(QWidget *parent) : QFrame(parent)
 	pill = Kit::pill(QString(), "red", this);
 	words = Kit::label(QString(), "sub13", this);
 	words->setWordWrap(true);
-	phonesPill = Kit::pill(QString(), "blue", this);
-	phonesPill->setToolTip(QCoreApplication::translate(
-		"MainWindow", "OBS is closed. Phones and browsers OBS already allowed can still send clip lists, "
-			      "ask for videos and download them from this app. The browser version opens at the "
-			      "same address as when OBS is open."));
-	openObs = key(QCoreApplication::translate("MainWindow", "Open OBS"), "p", this, "play");
 	h->addWidget(pill);
 	h->addWidget(words, 1);
-	h->addWidget(phonesPill);
-	h->addWidget(openObs);
 	hide();
 }
 
-void Banner::set(bool live, bool streaming, bool obsOpen, bool canOpen, const QString &line, const QString &phones)
+void Banner::set(bool live, bool streaming, const QString &line)
 {
-	auto tr = [](const char *s) {
-		return QCoreApplication::translate("MainWindow", s);
-	};
-	pill->setText(live ? QStringLiteral("● ") + (streaming ? tr("OBS is streaming") : tr("OBS is recording"))
-			   : tr("OBS is closed"));
-	pill->setProperty("pill", live ? "red" : "grey");
-	Kit::repolish(pill);
+	pill->setText(QStringLiteral("● ") + (streaming
+						      ? QCoreApplication::translate("MainWindow", "OBS is streaming")
+						      : QCoreApplication::translate("MainWindow", "OBS is recording")));
 	words->setText(line);
-	phonesPill->setText(phones);
-	phonesPill->setVisible(!phones.isEmpty());
-	openObs->setVisible(!obsOpen && canOpen);
-	setVisible(live || !obsOpen);
+	setVisible(live);
 }
 
 /* ---- the page ---- */

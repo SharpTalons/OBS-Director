@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QAbstractButton>
 #include <QColor>
+#include <QDate>
 #include <functional>
 #include <QFrame>
 #include <QIcon>
@@ -49,7 +50,7 @@ inline QColor waitBg{0x3a, 0x2f, 0x17}, okBg{0x17, 0x36, 0x28}, redBg{0x4a, 0x1a
 	selRow{0xa6, 0xc8, 0xff, 18}, oHover{0xa6, 0xc8, 0xff, 20}, toast{0x24, 0x27, 0x2d},
 	toastEdge{0x34, 0x37, 0x3d}, edGround{0x11, 0x13, 0x18}, edDialog{0x16, 0x18, 0x1c}, edPanel{0x1a, 0x1c, 0x20},
 	kept{0xd5, 0xe3, 0xff}, wave{0x5c, 0x5f, 0x66}, skipBar{0x7a, 0x52, 0x54}, edBand{0x3c, 0x47, 0x58, 140},
-	personBg{0x3a, 0x2f, 0x55}, cardEdge{0x34, 0x37, 0x3c};
+	personBg{0x3a, 0x2f, 0x55}, cardEdge{0x34, 0x37, 0x3c}, serviceCard; /* set by applyTheme */
 /* the PC editor: the clip's band on the sound, the picture's black and words over it (both looks) */
 inline QColor edClip{0x12, 0x2b, 0x4c}, edPicture{0x00, 0x00, 0x00}, onPicture{0xc4, 0xc6, 0xd0};
 /* one colour for each level: session (blue), clip (lavender), video (teal) */
@@ -74,6 +75,15 @@ QString sheet(const char *withNames);
 /* the whole app's style sheet in the colours shown now: the OBS plugin puts it on its own
  * windows only, so they look like the PC app without changing OBS */
 QString appSheet();
+/* one hue for the day a service is on: Sunday blue, Saturday teal, Monday to Friday violet
+ * (green, amber and red stay for states). [fill] with [onFill] is its date tile; [bright] with
+ * [onBright] today's tile, the rail and the clip numbers */
+struct DayTone {
+	QColor fill, onFill, bright, onBright;
+};
+DayTone dayTone(const QDate &day);
+/* [over] on [under], [share] of it */
+QColor mix(const QColor &under, const QColor &over, double share);
 /* the text colour, see-through: hover and faint lines on either background */
 QColor wash(int alpha);
 

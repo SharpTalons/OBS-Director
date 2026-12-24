@@ -48,6 +48,8 @@ public:
 signals:
 	void editClip(const QString &file, const QString &path, const QString &clipId);
 	void goToUsers();
+	/* a list came, went or changed in a way that changes a service's name */
+	void namesChanged();
 
 private:
 	friend class ClipRow;
@@ -57,6 +59,7 @@ private:
 	void build(Day *d);
 	void setOpen(Day *d, bool on);
 	void updateDay(Day *d, bool recording);
+	void showUnfolded(Day *d, bool on);
 	void filter();
 	void stepFrom(ClipRow *row, int by);
 	Day *dayOf(const QString &file) const;

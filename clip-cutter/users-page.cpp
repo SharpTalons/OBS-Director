@@ -756,7 +756,9 @@ void UsersPage::fillPerson()
 		const QString file = l.value("file").toString();
 		auto *w = new QVBoxLayout;
 		w->setSpacing(0);
-		w->addWidget(new Pages::ElideLabel(MainWindow::serviceName(file), "b14", r));
+		auto *day = new Pages::ElideLabel(QString(), "b14", r);
+		MainWindow::sayService(day, file);
+		w->addWidget(day);
 		w->addWidget(new Pages::ElideLabel(sub, "sub", r));
 		h->addLayout(w, 1);
 		auto *openB = Pages::key(tr("Open"), "o", r);

@@ -155,7 +155,9 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 		auto *gv = new QVBoxLayout(group);
 		gv->setContentsMargins(0, 14, 0, 6);
 		gv->setSpacing(8);
-		gv->addWidget(Kit::label(MainWindow::serviceName(f), "section", group));
+		auto *day = Kit::label(QString(), "section", group);
+		MainWindow::sayService(day, f);
+		gv->addWidget(day);
 		auto *grid = new QWidget(group);
 		auto *flow = new TileFlow(grid);
 		flow->setContentsMargins(0, 0, 0, 0);
@@ -198,7 +200,8 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 					0, Qt::AlignTop);
 			tv->addLayout(line);
 			t->setAccessibleName(clipTitle(j) + ", " + shortLen(jobLength(j)));
-			t->setProperty("search", (clipTitle(j) + " " + MainWindow::serviceName(f)).toLower());
+			t->setProperty("title", clipTitle(j).toLower());
+			t->setProperty("file", f);
 			flow->addWidget(t);
 			Thumbs::get().ask(p, std::min<qint64>(1000, jobLength(j) / 2), pic,
 					  [pic](const QImage &img) { pic->setImage(img); });
@@ -219,7 +222,9 @@ void MadePage::filter()
 			continue;
 		int n = 0;
 		for (QFrame *t : g->findChildren<QFrame *>("tile")) {
-			const bool on = q.isEmpty() || t->property("search").toString().contains(q);
+			/* the day's words as they are now ("Today" moves on) */
+			const bool on = q.isEmpty() || t->property("title").toString().contains(q) ||
+					MainWindow::serviceSearch(t->property("file").toString()).contains(q);
 			t->setVisible(on);
 			n += on;
 			any++;

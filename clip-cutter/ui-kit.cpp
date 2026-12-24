@@ -380,6 +380,8 @@ QList<Swatch> &swatches()
 		{"lvVideoTop", &lvVideoTop, {0x1f, 0x5a, 0x54}, {0xd4, 0xf2, 0xed}},
 		{"lvVideoEnd", &lvVideoEnd, {0x0c, 0x1f, 0x1d}, {0xa4, 0xdd, 0xd4}},
 		{"cardEdge", &cardEdge, {0x34, 0x37, 0x3c}, {0xe3, 0xe3, 0xe3}},
+		/* a service's card: one step from the page, dark enough for the date tiles to stand on it */
+		{"serviceCard", &serviceCard, {0x17, 0x19, 0x1d}, {0xff, 0xff, 0xff}},
 		{"lvVideoInk", &lvVideoInk, {0x9c, 0xf2, 0xe8}, {0x00, 0x53, 0x4c}},
 		{"edClip", &edClip, {0x12, 0x2b, 0x4c}, {0xd6, 0xe6, 0xfa}},
 		{"edPicture", &edPicture, {0x00, 0x00, 0x00}, {0x00, 0x00, 0x00}},
@@ -481,8 +483,10 @@ QLabel[pill="sayRed"] { background: transparent; color: {rec}; font-weight: 500;
 QLabel[pill="sayBlue"] { background: transparent; color: {blue}; font-weight: 600; padding: 0; }
 QWidget#pageHead { background: {ground}; }
 QFrame#banner { background: {surface2}; border-radius: 12px; }
-QFrame#dayHead { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#serviceCard { background: {serviceCard}; border: 1px solid {cardEdge}; border-radius: 16px; }
+QFrame#dayHead { background: transparent; border: none; border-radius: 15px; }
 QFrame#clipRow { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#clipRow[last="true"] { border-bottom: none; }
 QFrame#clipRow:hover, QFrame#personRow:hover, QFrame#dayHead:hover, QFrame#tile:hover { background: {oHover}; }
 QFrame#clipRow[sel="true"], QFrame#personRow[sel="true"], QFrame#tile[sel="true"] { background: {selRow}; }
 QFrame#making { background: {lvSession}; border-radius: 18px; }
@@ -536,6 +540,27 @@ Theme savedTheme()
 void saveTheme(Theme t)
 {
 	QSettings().setValue("appearance", t == Theme::Light ? "light" : t == Theme::Dark ? "dark" : "system");
+}
+
+DayTone dayTone(const QDate &day)
+{
+	/* dark: the phone's tones; light: the same hues, its bright one the deeper */
+	static const DayTone dark[] = {{{0x3f, 0x75, 0xc0}, Qt::white, {0xa6, 0xc8, 0xff}, {0x00, 0x31, 0x5f}},
+				       {{0x32, 0x7e, 0x90}, Qt::white, {0x7f, 0xd6, 0xe8}, {0x00, 0x36, 0x3f}},
+				       {{0x7c, 0x66, 0xbf}, Qt::white, {0xcd, 0xb8, 0xff}, {0x2a, 0x18, 0x60}}};
+	static const DayTone light[] = {{{0x33, 0x69, 0xb4}, Qt::white, {0x0b, 0x3a, 0x75}, Qt::white},
+					{{0x21, 0x70, 0x82}, Qt::white, {0x06, 0x3e, 0x49}, Qt::white},
+					{{0x6c, 0x56, 0xb0}, Qt::white, {0x35, 0x22, 0x7a}, Qt::white}};
+	const int hue = day.dayOfWeek() == Qt::Sunday ? 0 : day.dayOfWeek() == Qt::Saturday ? 1 : 2;
+	return isLight() ? light[hue] : dark[hue];
+}
+
+QColor mix(const QColor &under, const QColor &over, double share)
+{
+	auto part = [share](int a, int b) {
+		return int(std::lround(a + (b - a) * share));
+	};
+	return {part(under.red(), over.red()), part(under.green(), over.green()), part(under.blue(), over.blue())};
 }
 
 QColor wash(int alpha)

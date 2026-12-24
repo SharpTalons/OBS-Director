@@ -25,12 +25,15 @@ the Free Software Foundation; either version 2 of the License, or
 #include "page-parts.hpp"
 #include "sys-stats.hpp"
 
+#include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
 #include <QMainWindow>
 #include <QPointer>
 #include <QSet>
 #include <QSystemTrayIcon>
+
+#include <functional>
 
 class QFrame;
 class QLabel;
@@ -59,8 +62,31 @@ public:
 	~MainWindow() override;
 	void showFront();
 	static QIcon appIcon();
-	/* "Sunday 20 December" from a recording's name ("2026-12-20 10-00-00.mkv") */
+	/* when a service began, from its recording's name ("2026-12-20 10-00-00.mkv", or with . or _
+	 * between the parts), else the recording file's own start; no date when neither says. [rest]
+	 * is what the name has besides */
+	struct Start {
+		QDate date;
+		QTime time;
+		QString rest;
+	};
+	/* from what was kept when the lists were read (else from the name alone) */
+	static Start serviceStart(const QString &file);
+	/* Services keeps each list as it reads it: its start, and whether it holds a service shown
+	 * (two of those in one minute are told apart); true if that changed a name */
+	static bool keepService(const QString &file, const QString &path, bool listed);
+	static void dropService(const QString &file);
+	/* writes a service's name on a label, and again when the day or the services change */
+	static void sayService(QLabel *label, const QString &file, const QString &rest = {});
+	/* a service named for a person: "Sunday 20 December, 10:00", "Today, 09:30", "Yesterday, 19:00";
+	 * two services of one day are told apart. Never for a file or folder name */
 	static QString serviceName(const QString &file);
+	/* the same beside a date tile: "Today, 09:30", "Sunday, 10:00", "Sunday, 10:00 · 2025" */
+	static QString serviceTitle(const QString &file);
+	/* everything a search may type to find a service */
+	static QString serviceSearch(const QString &file);
+	/* the date and time the words follow (the tests move it past midnight) */
+	static std::function<QDateTime()> now;
 	void showPage(int page);
 	int page() const;
 	ServicesPage *servicesPage() const { return services; }
@@ -89,6 +115,8 @@ protected:
 
 private:
 	void refreshAll();
+	/* the day words, date tiles and headings anew, in place: nothing is built again */
+	void sayDaysAgain();
 	void refreshTop();
 	void refreshSide(const QJsonArray &jobs);
 	void retheme();
@@ -123,6 +151,7 @@ private:
 	PcUse use;
 	BoothLink *link = nullptr; /* answers the phones while OBS is closed */
 	QList<Pages::Banner *> banners;
+	QList<QPushButton *> openKeys; /* "Open OBS" on those pages, while it is closed */
 	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr,
 	       *devicesUse = nullptr;
 	QLabel *obsDot = nullptr, *devicesDot = nullptr;
@@ -137,6 +166,8 @@ private:
 	QWidget *editorPage = nullptr;
 	QPointer<ClipEditor> editor;
 	int editorFrom = Services, editorScroll = 0;
+	QString editorFile;
+	QDate shownDay; /* the day the words on the pages were made for */
 
 	/* notices waiting for an answer, joined by kind */
 	QStringList connectIds, readyJobs;

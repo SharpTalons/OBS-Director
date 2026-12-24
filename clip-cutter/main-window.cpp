@@ -93,14 +93,135 @@ QIcon MainWindow::appIcon()
 	return icon;
 }
 
+std::function<QDateTime()> MainWindow::now = [] {
+	return QDateTime::currentDateTime();
+};
+
+namespace {
+struct Known {
+	MainWindow::Start at;
+	bool listed = false;
+};
+QHash<QString, Known> &known()
+{
+	static QHash<QString, Known> all;
+	return all;
+}
+
+MainWindow::Start nameStart(const QString &file)
+{
+	static const QRegularExpression stamp(QStringLiteral(
+		"^(\\d{4})[._-](\\d{2})[._-](\\d{2})(?:[ _T.-]+(\\d{2})[._-](\\d{2})(?:[._-](\\d{2}))?)?"));
+	static const QRegularExpression lead(QStringLiteral("^[\\s_.·-]+"));
+	const QString base = QFileInfo(file).completeBaseName();
+	const auto m = stamp.match(base);
+	if (!m.hasMatch())
+		return {};
+	const QDate d(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt());
+	if (!d.isValid())
+		return {};
+	const QTime t = m.captured(4).isEmpty()
+				? QTime()
+				: QTime(m.captured(4).toInt(), m.captured(5).toInt(), m.captured(6).toInt());
+	/* digits that are no time stay part of what the name says */
+	return {d, t, base.mid(t.isValid() ? m.capturedEnd() : m.capturedEnd(3)).remove(lead)};
+}
+} // namespace
+
+MainWindow::Start MainWindow::serviceStart(const QString &file)
+{
+	const auto it = known().constFind(file);
+	return it != known().constEnd() ? it->at : nameStart(file);
+}
+
+bool MainWindow::keepService(const QString &file, const QString &path, bool listed)
+{
+	Start at = nameStart(file);
+	if (!at.date.isValid()) {
+		/* a name without a date: the recording's own start, unless the file is a later copy
+		 * (made after it was last written), which says nothing about the service */
+		const QFileInfo rec(path);
+		const QDateTime born = rec.birthTime();
+		if (rec.exists() && born.isValid() && born <= rec.lastModified())
+			at = {born.date(), born.time(), {}};
+	}
+	const auto it = known().constFind(file);
+	const bool changed = it == known().constEnd() || it->listed != listed || it->at.date != at.date ||
+			     it->at.time != at.time;
+	known()[file] = {at, listed};
+	return changed;
+}
+
+void MainWindow::dropService(const QString &file)
+{
+	known().remove(file);
+}
+
+void MainWindow::sayService(QLabel *label, const QString &file, const QString &rest)
+{
+	label->setProperty("dayFile", file);
+	label->setProperty("dayRest", rest);
+	if (auto *one = qobject_cast<Pages::ElideLabel *>(label))
+		one->setFullText(serviceName(file) + rest);
+	else
+		label->setText(serviceName(file) + rest);
+}
+
+namespace {
+/* "Today", "Yesterday", else the date in [format]; then the time and what else the name says */
+QString words(const QString &file, const QString &format, bool yearApart)
+{
+	const MainWindow::Start at = MainWindow::serviceStart(file);
+	if (!at.date.isValid())
+		return QFileInfo(file).completeBaseName();
+	const QDate today = MainWindow::now().date();
+	const bool recent = at.date == today || at.date == today.addDays(-1);
+	QString out = at.date == today               ? MainWindow::tr("Today")
+		      : at.date == today.addDays(-1) ? MainWindow::tr("Yesterday")
+						     : QLocale().toString(at.date, format);
+	const bool otherYear = !recent && at.date.year() != today.year();
+	if (otherYear && !yearApart)
+		out += " " + QString::number(at.date.year());
+	/* another service shown that would read the same (this minute, and the same besides): the
+	 * seconds tell them apart, and if even those are the same, the file's name */
+	bool minute = false, same = false;
+	for (auto it = known().constBegin(); it != known().constEnd(); ++it) {
+		const MainWindow::Start &o = it->at;
+		if (it.key() == file || !it->listed || o.date != at.date || o.rest != at.rest ||
+		    o.time.isValid() != at.time.isValid() ||
+		    (at.time.isValid() && (o.time.hour() != at.time.hour() || o.time.minute() != at.time.minute())))
+			continue;
+		minute = true;
+		same = same || !at.time.isValid() || o.time.second() == at.time.second();
+	}
+	if (at.time.isValid())
+		out += ", " + at.time.toString(minute ? "HH:mm:ss" : "HH:mm");
+	if (otherYear && yearApart)
+		out += " · " + QString::number(at.date.year());
+	if (!at.rest.isEmpty())
+		out += " · " + at.rest;
+	if (same)
+		out += " · " + file;
+	return out;
+}
+} // namespace
+
 QString MainWindow::serviceName(const QString &file)
 {
-	static const QRegularExpression stamp(QStringLiteral("^(\\d{4})-(\\d{2})-(\\d{2})"));
-	const auto m = stamp.match(file);
-	if (!m.hasMatch())
-		return QFileInfo(file).completeBaseName();
-	const QDate d(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt());
-	return d.isValid() ? QLocale().toString(d, "dddd d MMMM") : QFileInfo(file).completeBaseName();
+	return words(file, QStringLiteral("dddd d MMMM"), false);
+}
+
+QString MainWindow::serviceTitle(const QString &file)
+{
+	return words(file, QStringLiteral("dddd"), true);
+}
+
+QString MainWindow::serviceSearch(const QString &file)
+{
+	const QDate d = serviceStart(file).date;
+	return (serviceName(file) + "\n" + serviceTitle(file) + "\n" + file + "\n" +
+		(d.isValid() ? QLocale().toString(d, "dddd d MMMM yyyy") : QString()))
+		.toLower();
 }
 
 MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), engine(e)
@@ -199,17 +320,23 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	for (Pages::PageScroll *pg : std::initializer_list<Pages::PageScroll *>{services, waiting, made}) {
 		auto *b = new Pages::Banner;
 		pg->setBanner(b);
-		connect(b->openObs, &QPushButton::clicked, this, [this, b] {
+		banners << b;
+		QPushButton *open = Pages::key(tr("Open OBS"), "p", pg, "play");
+		connect(open, &QPushButton::clicked, this, [this, open] {
 			if (!ObsLauncher::open())
 				QMessageBox::information(
 					this, tr("OBS Director"),
 					tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
 			else
-				b->openObs->setText(tr("Opening OBS…"));
+				open->setText(tr("Opening OBS…"));
 		});
-		banners << b;
+		open->hide();
+		pg->addAction(open);
+		openKeys << open;
 	}
 	connect(users, &UsersPage::changed, this, &MainWindow::usersChanged);
+	/* queued: Services is still reading its lists when it says so */
+	connect(services, &ServicesPage::namesChanged, this, &MainWindow::sayDaysAgain, Qt::QueuedConnection);
 	connect(users, &UsersPage::showService, this, [this](const QString &file) {
 		showPage(Services);
 		services->revealDay(file);
@@ -294,6 +421,11 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 			updateUse();
 		readInbox();
 		users->refresh();
+		/* past midnight: every "Today", date tile and month heading follows together */
+		if (const QDate today = now().date(); today != shownDay) {
+			shownDay = today;
+			sayDaysAgain();
+		}
 		refreshTop();
 	});
 	every2s->start(2000);
@@ -344,6 +476,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 #endif
 	});
 
+	shownDay = now().date();
 	refreshAll();
 	showPage(Services);
 	readInbox();
@@ -479,17 +612,12 @@ void MainWindow::refreshTop()
 	const ObsNow o = obsNow();
 	const bool live = o.live, streaming = o.streaming, obs = o.open;
 	const bool canOpen = !ObsLauncher::exe().isEmpty();
-	QString phones;
-	if (link && link->active()) {
-		const int n = link->phones();
-		phones = n == 1 ? tr("1 device answered here")
-			 : n    ? tr("%1 devices answered here").arg(n)
-				: tr("Phones and browsers answered here");
-	}
-	for (Pages::Banner *b : banners) {
+	for (Pages::Banner *b : banners)
+		b->set(live, streaming, engine->line());
+	for (QPushButton *k : openKeys) {
 		if (obs)
-			b->openObs->setText(tr("Open OBS"));
-		b->set(live, streaming, obs, canOpen, engine->line(), phones);
+			k->setText(tr("Open OBS"));
+		k->setVisible(!obs && canOpen);
 	}
 	settings->setObsState(obs ? tr("Open")
 				  : (link && link->active() ? tr("Closed · clip lists and videos still work from here")
@@ -502,7 +630,17 @@ void MainWindow::refreshTop()
 	else if (obs)
 		for (const QJsonValue &v : users->users().value("devices").toArray())
 			n += v.toObject().value("online").toBool();
-	devicesUse->setText(n == 1 ? tr("1 device connected") : tr("%1 devices connected").arg(n));
+	if (link && link->active()) {
+		devicesUse->setText(n == 1 ? tr("1 device answered here")
+				    : n    ? tr("%1 devices answered here").arg(n)
+					   : tr("Phones and browsers answered here"));
+		devicesUse->setToolTip(tr("OBS is closed. Phones and browsers OBS already allowed can still send clip "
+					  "lists, ask for videos and download them from this app. The browser version "
+					  "opens at the same address as when OBS is open."));
+	} else {
+		devicesUse->setText(n == 1 ? tr("1 device connected") : tr("%1 devices connected").arg(n));
+		devicesUse->setToolTip({});
+	}
 	devicesDot->setProperty("off", n == 0);
 	Kit::repolish(devicesDot);
 	showStrip();
@@ -555,6 +693,20 @@ bool MainWindow::eventFilter(QObject *o, QEvent *e)
 	return QMainWindow::eventFilter(o, e);
 }
 
+void MainWindow::sayDaysAgain()
+{
+	const QJsonArray jobs = engine->jobs();
+	/* each changes its own rows in place; Users and Settings have nothing to build again */
+	services->refresh(jobs);
+	waiting->refresh(jobs);
+	made->refresh(jobs);
+	for (QLabel *l : findChildren<QLabel *>())
+		if (const QString file = l->property("dayFile").toString(); !file.isEmpty())
+			sayService(l, file, l->property("dayRest").toString());
+	if (editor)
+		editor->setCrumbs(editorFrom == Made ? tr("Made videos") : tr("Services"), serviceName(editorFile));
+}
+
 /* after a switch between light and dark: the style sheet already changed; what is drawn in colour
  * once (avatars, glyphs) is drawn again */
 void MainWindow::retheme()
@@ -584,6 +736,7 @@ void MainWindow::editClip(const QString &file, const QString &path, const QStrin
 		if (v.toObject().value("id").toString() == clipId) {
 			/* the editor takes the whole window; a recording that isn't here opens it too, saying so */
 			editorFrom = from;
+			editorFile = file;
 			auto *scroll = qobject_cast<QScrollArea *>(pages->widget(from));
 			editorScroll = scroll ? scroll->verticalScrollBar()->value() : 0;
 			editor = new ClipEditor(engine, file, path, v.toObject(), editorPage);

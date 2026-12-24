@@ -5,6 +5,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **The browser version matches the phone's new Recordings:** each session is its own card with its date, day, time and a colour for the day, under a heading for each month.
+- **Services in the PC app matches too:** each service is a card with its date, day, time and the same day colours, so two services on one day can be told apart. The Waiting list, Made videos, Users and notifications show the time as well. Your files and folders keep their names.
+- **OBS is closed** no longer takes a bar across the PC app: the bottom line says it, and Open OBS is a button at the top of the page.
+- **Not connected to OBS** is one slim line in the browser too, and is gone from Settings.
+- **Clip to Clip Studio is now called Send to Clip Studio** in the browser too.
+
+### Fixed
+- **Tapping the connection in Settings in the browser** opens a box about the PC you are on, with Change name and Disconnect, or Try now while it is reconnecting. Before, nothing happened.
+
 ## [0.31.0] - 2026-12-24
 
 ### Changed

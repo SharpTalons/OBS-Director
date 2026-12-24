@@ -5,6 +5,39 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Clip Studio is one editor for sound clips and extracted videos**, on the phone and in the browser. The picture is on top, the timeline under it and the tools under your thumb. Tap a word, a photo or a part of the video to choose it, drag its ends, or move it. Every change is saved by itself, so you can leave and carry on later.
+- **Search in Settings**, on the phone and in the browser.
+- **Next clip without a note** in Edit note saves this note and opens the next clip that needs one.
+- **Act on an alert from Desk:** tell the desk, open Stream and PC, or start the recording, straight from the alert.
+- **Connecting to another PC asks first** on the phone when a running clip or recording would end.
+
+### Changed
+- **Every page has a new look**, on the phone, in the browser, in the PC app and inside OBS. The pages share one style and the same names.
+- **Edit audio** is rebuilt in the same style as Clip Studio, with the playhead fixed in the middle and the start and end as handles you drag.
+- **The audio and video players are one player.** Only the picture changes when you switch between Sound and Video. When a clip ends the player stays, and offers the next clip in the session.
+- **Recordings is one list.** A session opens in place and shows its sound and clips; the separate session page is gone, and everything it did is in the list.
+- **Clip info** starts with the clip's picture and one main button. The less used actions are behind ⋮.
+- **Monitor** shows the recording, its last ten minutes with the clips marked, and the latest clips on one page. **Stage mode** fills the screen. **Stream and PC** is one page that starts by saying whether anything is wrong.
+- **Desk** groups messages from the same person, folds clips marked in a row, and lets you try again when a message didn't go.
+- **Every small box** (connecting, the PIN, the name, Edit note, Extract video, Download, QR code, the guide, updates) uses one style. In the browser, Back closes the box and stays on the page.
+- **PC app:** Services, Waiting list, Made videos, Users, Settings and the notifications are redesigned. The video editor has the picture, the sound, the cut-outs and the quiet parts on one page, with one main button: Save and extract video.
+- **Inside OBS:** the desk panel shows who is connected on top and the newest message right above the quick replies. The OBS Director window has the code to scan, the allowed devices and this PC's settings on one page.
+
+### Fixed
+- **Saving a note no longer undoes a star, a trim or cut-outs** made while the note was waiting.
+- **Tapping End or Clip that twice** no longer makes a second clip.
+- **Saving a video keeps the old one** until the new one is safely in place.
+- **An end marker made while the connection was down** now goes into the OBS recording when the connection is back within a minute. Before, it was lost.
+- **The PIN box says when the PC stopped answering**, instead of waiting for ever. In the browser, connecting can always be cancelled, and a cancelled connection no longer comes back by itself.
+- **With OBS closed or the connection lost**, old figures are no longer shown as if they were live.
+- **Browser: a half-written note** is still there after the page is reloaded.
+- **Desk shows when a clip was marked**, so a long clip no longer looks out of order.
+- **Phone: the tab names** no longer break in the middle of a word at the largest text size.
+- **Undo after deleting or removing from the list** brings the sound back too.
+- **PC app:** the window no longer stands still while a video is checked or the graphics card is tested. Switching the graphics card off works at once. The time left is right after a pause. Adding a person's clip list adds the one you clicked. A clip changed on another device while its editor was open is no longer overwritten without asking.
+- **OBS:** closing the box that asks to let a device in now means Deny.
+
 ## [0.29.0] - 2026-12-21
 
 ### Added

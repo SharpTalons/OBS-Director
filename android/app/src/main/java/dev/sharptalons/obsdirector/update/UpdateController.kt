@@ -29,7 +29,14 @@ object UpdateController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     /** A newer release, once a check has found one. */
-    var update by mutableStateOf<Updates.Release?>(null); private set
+    private var updateState by mutableStateOf<Updates.Release?>(null)
+    var update: Updates.Release?
+        get() = updateState
+        private set(value) {
+            // a failed download belongs to its own version: a different one found later in the same run starts clean
+            if (value?.version != updateState?.version) updateError = null
+            updateState = value
+        }
     /** What the last check found, for Settings: null = not checked yet. */
     var updateStatus by mutableStateOf<String?>(null); private set
     var updateChecking by mutableStateOf(false); private set

@@ -64,8 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /*
- * The parts the three editors (Clip Studio's sound and video, Edit audio) are built from, top to bottom: the top bar (56 dp), the
- * transport (52 dp), the tool row (64 dp) and the tabs (60 dp). Every touch target is 44 dp or more, every icon has a name for
+ * The parts the editors are built from, top to bottom: the top bar (56 dp, which Edit audio shares), and Clip Studio's
+ * transport (52 dp), tool row (64 dp) and tabs (60 dp). Every touch target is 44 dp or more, every icon has a name for
  * TalkBack, and long text ends in "…" instead of running into its neighbour, also at the largest font size (the bars then grow
  * taller than their usual height instead of overlapping).
  */

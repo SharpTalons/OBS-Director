@@ -5,6 +5,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **Edit audio on the phone is new, and simpler.** The sound stays still and shows your whole clip with both ends; drag an end, or move the playhead and tap **Start here** or **End here**. **Cut out** takes a part out at once. Tap an end or a cut-out to move it by a second or a tenth and hear it. No more tabs.
+
 ## [0.32.0] - 2026-12-24
 
 ### Changed

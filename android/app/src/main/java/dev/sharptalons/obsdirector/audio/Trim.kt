@@ -3,8 +3,8 @@ package dev.sharptalons.obsdirector.audio
 /**
  * The rules behind the trimmer, kept apart from the screen so they can be tested.
  *
- * - The trimmer shows the clip with 15 s either side ([window]); dragging an edge near the side
- *   of that view widens it.
+ * - Play from outside the clip runs over the clip with 15 s either side ([window]), and on to the
+ *   end of what is on screen.
  * - A clip is at least 1 s long and stays inside the recording.
  * - When a handle is let go, it settles on the quietest moment within half a second ([snap]),
  *   so a cut lands in the pause between words rather than in the middle of one.
@@ -21,10 +21,7 @@ object Trim {
     /** the least a cut-out takes out of a clip, as in the browser */
     const val CUT_MIN_MS = 300L
 
-    /**
-     * The stretch of the recording the trimmer shows for a clip: the clip with [PAD_MS] either side,
-     * or a tenth of its length for a long clip, so what's just outside it always shows.
-     */
+    /** The clip with [PAD_MS] either side, or a tenth of its length for a long clip, inside the recording. */
     fun window(startMs: Long, endMs: Long, durationMs: Long): LongRange {
         val pad = maxOf(PAD_MS, (endMs - startMs) / 10)
         val from = (startMs - pad).coerceAtLeast(0)
@@ -32,26 +29,10 @@ object Trim {
         return from..maxOf(to, from + MIN_MS)
     }
 
-    /**
-     * The editor's view of a clip: the clip with the same margin as [window] on each side, always with
-     * the clip in the middle, even where that runs past the start or end of the recording.
-     */
-    fun centred(startMs: Long, endMs: Long): LongRange {
-        val pad = maxOf(PAD_MS, (endMs - startMs) / 10)
-        return (startMs - pad)..maxOf(endMs + pad, startMs - pad + MIN_MS)
-    }
-
-    fun moveStart(start: Long, end: Long, to: Long): Long = to.coerceIn(0, end - MIN_MS)
+    fun moveStart(start: Long, end: Long, to: Long): Long = to.coerceIn(0, maxOf(0, end - MIN_MS)) // an end under a second in leaves the start at 0
 
     fun moveEnd(start: Long, end: Long, to: Long, durationMs: Long): Long =
         to.coerceAtLeast(start + MIN_MS).let { if (durationMs > 0) it.coerceAtMost(durationMs) else it }
-
-    /** Moves the whole clip by [delta], keeping its length, inside the recording. Returns the new start. */
-    fun moveBoth(start: Long, end: Long, delta: Long, durationMs: Long): Long {
-        val len = end - start
-        val max = if (durationMs > 0) durationMs - len else Long.MAX_VALUE
-        return (start + delta).coerceIn(0, maxOf(0, max))
-    }
 
     /**
      * The quietest moment within [SNAP_MS] of [ms], from the loudness envelope (0..1 per 100 ms),

@@ -99,6 +99,23 @@ object Tints {
     val neutral = Tint(Color(0xFF3C4758), Color(0xFFD8E3F8))  // secondary container
 }
 
+/**
+ * The day a Recordings card is on, as a colour: a [container] tone (the date tile; softly, an open session's header) with its
+ * [ink], and a [bright] tone with [onBright] (today's tile, the rail down an open card, the clip numbers). Three calm hues so
+ * services can be told apart while scrolling; never green, amber or red, which stay for states. The day is always in words too.
+ */
+internal data class DayTone(val container: Color, val ink: Color, val bright: Color, val onBright: Color) {
+    /** an open session's header: the container tone, softly, over the card's surface */
+    val header: Color get() = container.copy(alpha = 0.14f)
+}
+
+internal object DayTones {
+    val sunday = DayTone(Color(0xFF3F75C0), Color.White, T.primary, T.onPrimary)                        // the app's own blue
+    val saturday = DayTone(Color(0xFF327E90), Color.White, Color(0xFF7FD6E8), Color(0xFF00363F))         // teal
+    val weekday = DayTone(Color(0xFF7C66BF), Color.White, Color(0xFFCDB8FF), Color(0xFF2A1860))          // violet
+    fun of(hue: DayHue) = when (hue) { DayHue.SUNDAY -> sunday; DayHue.SATURDAY -> saturday; DayHue.WEEKDAY -> weekday }
+}
+
 /** OBS's own meter colours: green to -20 dB, yellow to -9 dB, red above; dim when unlit. */
 /** One colour per level, the same everywhere: a session is blue, a clip lavender, a video teal, words peach. */
 object Level {

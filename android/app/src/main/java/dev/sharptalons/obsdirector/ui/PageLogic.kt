@@ -177,16 +177,15 @@ internal fun bucketPeaks(values: FloatArray, bars: Int): FloatArray {
 }
 
 /**
- * A clip row's one status line and its colour: the video's state, else where it is when that is the exception. A [choppy] clip
- * (its sound has gaps that can be repaired) says so in place of "No video yet" or where nothing else is worth more.
+ * A clip row's one status line and its colour: the video's state. A [choppy] clip (its sound has gaps that can be repaired)
+ * says so in place of "No video yet" or where nothing else is worth more. Where a clip is (no OBS recording) its card says.
  */
-internal fun rowStatus(card: VideoCard?, inObs: Boolean, choppy: Boolean = false): Pair<String, VideoTone>? = when {
+internal fun rowStatus(card: VideoCard?, choppy: Boolean = false): Pair<String, VideoTone>? = when {
     choppy && (card == null || card.step == VideoStep.NONE) -> "Choppy sound" to VideoTone.AMBER
     card != null -> card.short to when (card.step) {
         VideoStep.NONE, VideoStep.WAITING, VideoStep.COMING -> VideoTone.PLAIN
         else -> card.tone
     }
-    !inObs -> "Not in an OBS recording" to VideoTone.AMBER
     else -> null
 }
 
@@ -235,7 +234,8 @@ internal data class OnList(val n: Int, val by: String)
  * [all] (in the recording's order, numbered as on the booth list ([booth], by OBS file and clip id) or else by their place),
  * then the kept sessions. [me] names this phone's own clips.
  */
-internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: Map<String, Map<String, OnList>>, me: String): Pair<List<ListSession>, List<ListClip>> {
+internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: Map<String, Map<String, OnList>>, me: String,
+                          now: Long = System.currentTimeMillis()): Pair<List<ListSession>, List<ListClip>> {
     val inObs = HashSet<String>()
     val sessions = obs.map { o ->
         val its = all.flatMap { r -> r.forObsFile(o.file).clips.mapNotNull { fc -> r.clips.firstOrNull { it.id == fc.id }?.let { Triple(r, it, fc) } } }
@@ -245,16 +245,23 @@ internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: 
                 val on = booth[o.file]?.get(c.id)
                 ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me)
             }
-        ListSession(o.file, o.startedAt, o.baseName, o, null, its)
+        ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its)
     } + all.filter { isKeptSession(it) }.map { r ->
         // a kept session's clips, numbered as they were made, in its own time
         val its = r.clips.sortedBy { it.startMs }.mapIndexed { i, c -> ListClip(r, c, null, c, c.number.takeIf { it > 0 } ?: (i + 1), me) }
         its.forEach { inObs += it.id }
-        ListSession(r.file, r.startedAt, recordingTitle(r), null, r, its)
+        ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its)
     }
     val loose = all.flatMap { r -> r.clips.filter { "${r.file}|${it.id}" !in inObs }.map { c -> ListClip(r, c, null, null, c.number, me) } }
     return sessions to loose
 }
+
+/**
+ * When clip [c]'s card says its session began: the start of the OBS recording in [obs] that holds it (not the entry's own,
+ * which may be later or on the next day), a kept session's start, or for a clip in neither, when it was made.
+ */
+internal fun cardStart(r: Recording, c: Clip, obs: List<ObsRecording>): Long =
+    obs.firstOrNull { o -> r.forObsFile(o.file).clips.any { it.id == c.id } }?.startedAt ?: if (isKeptSession(r)) r.startedAt else c.createdAt
 
 /** What a search or the chips ask for: words, Starred, Has a video, Has a note, one tag. [on] when anything but All is chosen. */
 internal data class ListFilter(val query: String = "", val starred: Boolean = false, val video: Boolean = false, val note: Boolean = false, val tag: String? = null) {
@@ -286,75 +293,158 @@ internal fun litRanges(text: String, query: String): List<IntRange> {
 
 /** "1:42:10 · 4 clips · 2 videos"; "1:23:40 so far · 4 clips" while OBS records; "0:52:10 · no clips". */
 internal fun sessionFacts(lengthMs: Long, live: Boolean, clips: Int, videos: Int): String =
-    listOfNotNull(clipLength(lengthMs) + if (live) " so far" else "", when (clips) { 0 -> "no clips"; 1 -> "1 clip"; else -> "$clips clips" },
-        when (videos) { 0 -> null; 1 -> "1 video"; else -> "$videos videos" }).joinToString(" · ")
+    listOfNotNull(lengthWords(lengthMs, live), if (clips == 0) "no clips" else clipsWords(clips), videosWords(videos)).joinToString(" · ")
+
+/** A search's card: "1:20:00 · 1 of 3 clips · 1 video", the videos counted among the clips shown. */
+internal fun matchFacts(lengthMs: Long, live: Boolean, shown: Int, of: Int, videos: Int): String =
+    listOfNotNull(lengthWords(lengthMs, live), "$shown of ${clipsWords(of)}", videosWords(videos)).joinToString(" · ")
+
+private fun lengthWords(ms: Long, live: Boolean) = clipLength(ms) + if (live) " so far" else ""
+private fun clipsWords(n: Int) = if (n == 1) "1 clip" else "$n clips"
+private fun videosWords(n: Int) = when (n) { 0 -> null; 1 -> "1 video"; else -> "$n videos" }
 
 /** One line of the Recordings list, in order; [key] stays the same while the list changes, so the list keeps its place. */
 internal sealed class Line(val key: String) {
-    /** a day: [day] as shown, [date] ("2026-12-20") its key, so two days of the same name years apart never clash */
-    class Day(val day: String, date: String) : Line("day-$date")
-    /** a session's name, facts and ⋮; it sticks under the search while its open rows scroll */
+    /** a month's heading ("December 2026"), before the first card of that month; [month] ("2026-12") its key */
+    class Month(val label: String, month: String) : Line("month-$month")
+    /** a session card's header: its day and time, facts and ⋮; it sticks under the search while its open rows scroll */
     class Head(val s: ListSession, val open: Boolean) : Line("head-${s.id}")
+    /** the header of a card of clips no OBS recording holds, made on one day ([at], the newest of them) */
+    class Loose(val at: Long, val clips: List<ListClip>, id: String) : Line("loose-$id")
+    /** a search's card: the session [s] (or, null, clips no OBS recording holds) made at [at], holding [shown] of its [of] clips, [videos] of them with a video here */
+    class Match(val s: ListSession?, val at: Long, val shown: Int, val of: Int, val videos: Int, id: String) : Line("match-$id")
     /** a folded session's sound */
     class Strip(val s: ListSession) : Line("strip-${s.id}")
     /** an open session's Play and sound with the clips' numbers */
     class Sound(val s: ListSession) : Line("sound-${s.id}")
     /** an open session's clip list line */
     class SendLine(val s: ListSession) : Line("send-${s.id}")
-    class Row(val x: ListClip, val s: ListSession?) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
+    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it); [rail] in an open session */
+    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false, val rail: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
     class NoClips(val s: ListSession) : Line("none-${s.id}")
     class OnlyController(val s: ListSession) : Line("only-${s.id}")
+    /** the foot of a card: its round bottom corners and the gap to the next card */
+    class Foot(id: String) : Line("foot-$id")
     /** where an open session ends: its header stops sticking here */
     class End(val s: ListSession) : Line("end-${s.id}")
-    /** a search's group: "day · session" (the session's [s], to open it) */
-    class Group(val label: String, val s: ListSession?, id: String) : Line("group-$id")
     class Count(val shown: Int, val total: Int) : Line("count")
 }
 
 /**
- * The whole list. Without a filter: by day, newest first, each session (open or folded, as [open] says) and each clip no OBS
- * recording holds, in its place by time. With one: a flat list of the clips that pass, under "day · session", then how many.
- * [day] names a day; [hasVideo] says whether a clip's video is on this phone; [controller]: this phone may get videos from the PC.
+ * The whole list, newest first, as cards under a heading for each month ([month] names one, [monthOf] its key). Without a filter:
+ * each session one card (open or folded, as [open] says), and the clips no OBS recording holds, each run of them made on one day
+ * sharing a card, in their place by time. With one: the same cards holding only the clips that pass, then how many.
+ * [hasVideo] says whether a clip's video is on this phone; [controller]: this phone may get videos from the PC.
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, day: (Long) -> String, date: (Long) -> String = ::dateKey): List<Line> {
+                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey): List<Line> {
     val out = ArrayList<Line>()
+    var lastMonth: String? = null
+    fun monthFor(at: Long) { val m = monthOf(at); if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m } }
+    fun rows(xs: List<ListClip>, s: ListSession?, rail: Boolean) = xs.forEachIndexed { i, x -> out += Line.Row(x, s, last = i == xs.lastIndex, rail = rail) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
         val shown = all.filter { (x, _) -> passes(x, filter, hasVideo(x)) }
-        // a session's matches under its name; the loose ones under their day
-        shown.groupBy { (x, s) -> s?.id ?: ("loose " + date(x.c.createdAt)) }.values
-            .sortedByDescending { rows -> rows.first().second?.at ?: rows.maxOf { it.first.c.createdAt } }.forEach { rows ->
-                val s = rows.first().second
-                val label = day(s?.at ?: rows.first().first.c.createdAt) + " · " + (s?.title ?: "Not in an OBS recording")
-                out += Line.Group(label, s, s?.id ?: ("loose " + date(rows.first().first.c.createdAt)))
-                rows.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.forEach { (x, s2) -> out += Line.Row(x, s2) }
+        // a session's matches in its card; the loose ones in a card of their day
+        shown.groupBy { (x, s) -> s?.id ?: ("loose " + date(x.c.createdAt)) }
+            .map { (id, list) -> Triple(id, list.first().second, list) }
+            .sortedByDescending { (_, s, list) -> s?.at ?: list.maxOf { it.first.c.createdAt } }.forEach { (id, s, list) ->
+                val at = s?.at ?: list.maxOf { it.first.c.createdAt }
+                monthFor(at)
+                val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
+                out += Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)
+                rows(list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }, s, rail = false)
+                out += Line.Foot("match-$id")
             }
         out += Line.Count(shown.size, all.size)
         return out
     }
     val entries: List<Pair<Long, Any>> = (sessions.map { it.at to it } + loose.map { it.c.createdAt to it }).sortedByDescending { it.first }
-    var lastDay: String? = null
-    for ((at, e) in entries) {
-        val d = date(at)
-        if (d != lastDay) { out += Line.Day(day(at), d); lastDay = d }
-        when (e) {
-            is ListClip -> out += Line.Row(e, null)
-            is ListSession -> {
-                val o = open(e.id)
-                out += Line.Head(e, o)
-                if (!o) { out += Line.Strip(e); out += Line.End(e); continue }
-                out += Line.Sound(e)
-                if (e.obs != null && e.clips.isNotEmpty()) out += Line.SendLine(e)
-                if (e.clips.isEmpty()) out += Line.NoClips(e)
-                e.clips.forEach { out += Line.Row(it, e) }
-                if (!controller && e.obs != null && e.clips.isNotEmpty()) out += Line.OnlyController(e)
-                out += Line.End(e)
-            }
+    var i = 0
+    while (i < entries.size) {
+        val (at, e) = entries[i]
+        monthFor(at)
+        if (e is ListClip) {
+            // the loose clips next to each other made on one day: one card
+            val day = date(at)
+            var j = i
+            while (j < entries.size && entries[j].second is ListClip && date(entries[j].first) == day) j++
+            val run = entries.subList(i, j).map { it.second as ListClip }
+            val id = day + "|" + run.first().id
+            out += Line.Loose(at, run, id)
+            rows(run, null, rail = false)
+            out += Line.Foot("loose-$id")
+            i = j
+            continue
         }
+        val s = e as ListSession
+        val o = open(s.id)
+        out += Line.Head(s, o)
+        if (!o) out += Line.Strip(s)
+        else {
+            out += Line.Sound(s)
+            if (s.obs != null && s.clips.isNotEmpty()) out += Line.SendLine(s)
+            if (s.clips.isEmpty()) out += Line.NoClips(s)
+            rows(s.clips, s, rail = true)
+            if (!controller && s.obs != null && s.clips.isNotEmpty()) out += Line.OnlyController(s)
+        }
+        out += Line.Foot(s.id)
+        out += Line.End(s)
+        i++
     }
     return out
+}
+
+/** "1 clip · not in an OBS recording": a card of clips no OBS recording holds; a search's says "1 of 2 clips · …". */
+internal fun looseFacts(clips: Int, of: Int = clips): String =
+    (if (of == clips) clipsWords(clips) else "$clips of ${clipsWords(of)}") + " · not in an OBS recording"
+
+/** A date tile's words: the day's number and the month in three capitals ("20" to "DEC"). */
+internal fun tileWords(at: Long, locale: java.util.Locale = java.util.Locale.getDefault()): Pair<String, String> =
+    java.text.SimpleDateFormat("d", locale).format(java.util.Date(at)) to
+        java.text.SimpleDateFormat("MMM", locale).format(java.util.Date(at)).uppercase(locale).take(3)
+
+/** The month a card is in: "December 2026". */
+internal fun monthWords(at: Long, locale: java.util.Locale = java.util.Locale.getDefault()): String =
+    java.text.SimpleDateFormat("LLLL yyyy", locale).format(java.util.Date(at))
+
+/** A month as a key: "2026-12". */
+internal fun monthKey(at: Long): String = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date(at))
+
+/** "Today", "Yesterday", or null for any other day: the one place that decides it. */
+internal fun nearDay(at: Long, now: Long = System.currentTimeMillis()): String? {
+    val day = java.util.Calendar.getInstance().apply { timeInMillis = now }
+    if (dateKey(at) == dateKey(now)) return "Today"
+    day.add(java.util.Calendar.DAY_OF_YEAR, -1)
+    return if (dateKey(at) == dateKey(day.timeInMillis)) "Yesterday" else null
+}
+
+private fun yearOf(at: Long) = java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.YEAR)
+
+/**
+ * A session's day in words, with its time: "Today, 09:30", "Yesterday, 19:00", "Sunday, 10:00" (the date tile beside it has
+ * the day and month); another year's adds it: "Sunday, 10:00 · 2025". Without [time]: "Today", "Sunday" (a card of loose clips).
+ */
+internal fun sessionWords(at: Long, time: Boolean = true, now: Long = System.currentTimeMillis(), locale: java.util.Locale = java.util.Locale.getDefault()): String {
+    val day = nearDay(at, now) ?: java.text.SimpleDateFormat("EEEE", locale).format(java.util.Date(at))
+    val words = if (time) day + ", " + java.text.SimpleDateFormat("HH:mm", locale).format(java.util.Date(at)) else day
+    return if (yearOf(at) != yearOf(now)) words + " · " + yearOf(at) else words
+}
+
+/** A session named with its date, where there is no date tile beside it (Clip info, the player): "Sunday 13 Dec, 10:00"; another year's "… 2025, 10:00". */
+internal fun sessionDateWords(at: Long, now: Long = System.currentTimeMillis(), locale: java.util.Locale = java.util.Locale.getDefault()): String {
+    val thisYear = yearOf(at) == yearOf(now)
+    return java.text.SimpleDateFormat(if (thisYear) "EEEE d MMM, HH:mm" else "EEEE d MMM yyyy, HH:mm", locale).format(java.util.Date(at))
+}
+
+/** The hue a card's day is drawn in: Sunday blue, Saturday teal, Monday to Friday violet (green, amber and red stay for states). */
+internal enum class DayHue { SUNDAY, SATURDAY, WEEKDAY }
+
+internal fun dayHue(at: Long): DayHue = when (java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.DAY_OF_WEEK)) {
+    java.util.Calendar.SUNDAY -> DayHue.SUNDAY
+    java.util.Calendar.SATURDAY -> DayHue.SATURDAY
+    else -> DayHue.WEEKDAY
 }
 
 /** The clip list's one line: its words, its text key ([key] shown, [keyName] for TalkBack), [locked] with the reason, [sent] once all are on the PC. */

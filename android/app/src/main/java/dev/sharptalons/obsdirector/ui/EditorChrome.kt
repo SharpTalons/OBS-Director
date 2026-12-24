@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -188,8 +190,8 @@ fun ToolRow(fit: Boolean = false, content: @Composable RowScope.() -> Unit) {
 }
 
 /**
- * A key of the [ToolRow]: [icon] over a one-line [label] (which ends in "…" when it is too long; the whole label is its name for
- * TalkBack), 56 dp tall and at least 64 dp wide. [main]: the tinted key of what this category adds. [on]: a toggle that is on.
+ * A key of the [ToolRow]: [icon] over its [label] (a label of several words may take two lines, three with large text; a single
+ * word too long ends in "…"; the whole label is its name for TalkBack), 56 dp tall, taller for a second line, and at least 64 dp wide. [main]: the tinted key of what this category adds. [on]: a toggle that is on.
  * [negative]: the colour of Delete. Call it inside [ToolRow].
  */
 @Composable
@@ -197,7 +199,7 @@ fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on
                      enabled: Boolean = true, onClick: () -> Unit) {
     val fit = LocalToolFit.current
     KeyBody(label, icon, main, on, negative, enabled, onClick,
-        if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp))
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top))
 }
 
 /**
@@ -208,7 +210,7 @@ fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on
 fun RowScope.ToolKey(label: String, glyph: String, name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val fit = LocalToolFit.current
     KeyBody(label, null, main, on, false, enabled, onClick,
-        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).semantics { contentDescription = name }, glyph)
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top).semantics { contentDescription = name }, glyph)
 }
 
 /** The key that lets go of what is chosen (a chevron down): the first key of the row while something is chosen. */
@@ -227,16 +229,20 @@ private fun KeyBody(label: String, icon: ImageVector?, main: Boolean, on: Boolea
     }
     // the main key is filled like the top bar's button, as the designs have it
     val fill = when { on -> T.secondaryContainer; main && enabled -> T.primary; main -> T.raised; else -> Color.Transparent }
-    Column(modifier.height(56.dp).clip(RoundedCornerShape(16.dp)).background(fill)
+    val words = Type.tiny.copy(color = ink, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    // where a one-line key would be centred, so a label on two lines keeps its icon level with the neighbours'
+    val oneLine = rememberTextMeasurer().measure("A", words).size.height
+    val top = with(LocalDensity.current) { ((56.dp - (if (icon != null) 24.dp else 24.sp.toDp()) - oneLine.toDp()) / 2).coerceAtLeast(0.dp) }
+    Column(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(fill)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        .semantics(mergeDescendants = true) { if (on) selected = true }.padding(horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        .semantics(mergeDescendants = true) { if (on) selected = true }.padding(horizontal = 4.dp, vertical = top),
+        horizontalAlignment = Alignment.CenterHorizontally) {
         if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
         // a long glyph (a time with hours) a little smaller, so it fits the 60 dp of six keys at 360 dp
         else Text(glyph, style = Type.body.copy(color = ink, fontSize = if (glyph.length > 5) 14.sp else 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold,
             fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false, overflow = TextOverflow.Clip, textAlign = TextAlign.Center)
         // as wide as the label needs (up to the key's own limit), so a row shows as many keys as fit
-        Text(label, style = Type.tiny.copy(color = ink, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Text(label, style = words, maxLines = if (' ' !in label) 1 else if (bigText()) 3 else 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

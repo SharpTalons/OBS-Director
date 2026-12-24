@@ -82,7 +82,9 @@ import kotlinx.coroutines.delay
  * The one place to connect (box 9), from the connect icon in the top bar and the keys that stand in for it: the PCs the
  * scan finds, the last one used first with the bright Connect; Search again; the PC's address typed in, folding open in
  * place. After Connect the same sheet waits for Allow at the PC, says it's connected and closes. A refusal brings the
- * list back with the reason in red above it.
+ * list back with the reason in red above it. While on a PC it is about that connection: "Connected to Booth" (address,
+ * plugin, delay), the name OBS shows, Choose another PC (the list again) and Disconnect, which asks first when it would end
+ * a recording or a clip; while the connection is lost, "Reconnecting to Booth" with Try now.
  */
 @Composable
 fun ConnectSheet(onDismiss: () -> Unit) {
@@ -110,6 +112,10 @@ fun ConnectSheet(onDismiss: () -> Unit) {
     var naming by rememberSaveable { mutableStateOf<String?>(null) } // the address to connect to once named, or "" to rename only
     var leaving by rememberSaveable { mutableStateOf<String?>(null) } // the address asked about in "Leave Booth?"
     var connectedShown by rememberSaveable { mutableStateOf(false) }
+    // while on a PC the box is about that connection; Choose another PC shows the list instead, Disconnect may ask first
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var leavingOff by rememberSaveable { mutableStateOf(false) }
+    val latency by Director.latencyMs.collectAsState()
     // counts down while a search runs, so the key can say so
     var searching by remember { mutableIntStateOf(6) }
     var searchRun by remember { mutableIntStateOf(0) }
@@ -149,17 +155,37 @@ fun ConnectSheet(onDismiss: () -> Unit) {
     val where = listOfNotNull(target?.name, target?.ip).joinToString(" · ")
 
     val here = current?.name ?: "the PC"
+    val onIt = current != null && (link == LinkState.CONNECTED || link == LinkState.LOST) && tapped == null && !choosing && leavingTo == null
     val (title, sub) = when {
-        leavingTo != null && ends != null && !trying -> "Leave $here?" to (if (status.recActive) "OBS on $here is recording." else "A clip is running on $here.")
+        (leavingTo != null || (leavingOff && onIt)) && ends != null && !trying -> "Leave $here?" to (if (status.recActive) "OBS on $here is recording." else "A clip is running on $here.")
+        onIt && link == LinkState.LOST -> "Reconnecting to $here" to current!!.ip
+        onIt -> "Connected to $here" to listOfNotNull(current!!.ip, Director.pluginVersion.ifBlank { current!!.plugin }.takeIf { it.isNotBlank() }?.let { "plugin $it" },
+            latency.takeIf { it > 0 }?.let { "$it ms" }).joinToString(" · ")
         done -> "Connected" to where
         trying && waiting != null -> "Waiting for Allow" to where
         trying -> "Connecting…" to where
         else -> "Connect to OBS" to "The first time, someone at the PC presses Allow in OBS."
     }
-    val asking = leavingTo != null && ends != null && !trying && !done
+    // the list of PCs, reached from the connection's box: Back, the key or the system's, returns there while still on that PC
+    val canGoBack = choosing && tapped == null && leavingTo == null && current != null && (link == LinkState.CONNECTED || link == LinkState.LOST)
+    val asking = (leavingTo != null || (leavingOff && onIt)) && ends != null && !trying && !done
+    val disconnect = { Director.disconnect(); onDismiss() }
     BoxSheet(title, sub, onClose = onDismiss,
-        main = if (asking) BoxKey("Connect to ${leavingTo!!.name}") { (if (!settings.nameChosen) { naming = leavingTo.ip; leaving = null } else connect(leavingTo)) } else null,
-        second = if (asking) BoxKey("Stay") { leaving = null } else if (trying) BoxKey("Cancel", name = "Cancel connecting") { Director.disconnect(); tapped = null } else null) {
+        main = when {
+            asking && leavingTo != null -> BoxKey("Connect to ${leavingTo.name}") { (if (!settings.nameChosen) { naming = leavingTo.ip; leaving = null } else connect(leavingTo)) }
+            asking -> BoxKey("Disconnect", name = "Disconnect from $here") { disconnect() }
+            onIt && link == LinkState.LOST -> BoxKey("Try now") { connect(current!!) }
+            onIt -> BoxKey("Choose another PC") { choosing = true }
+            else -> null
+        },
+        second = when {
+            asking -> BoxKey("Stay") { leaving = null; leavingOff = false }
+            onIt -> BoxKey("Disconnect", name = "Disconnect from $here") { if (ends != null) leavingOff = true else disconnect() }
+            trying -> BoxKey("Cancel", name = "Cancel connecting") { Director.disconnect(); tapped = null }
+            canGoBack -> BoxKey("Back", name = "Back to $here") { choosing = false }
+            else -> null
+        }) {
+        androidx.activity.compose.BackHandler(enabled = canGoBack && naming == null) { choosing = false }
         if (asking) {
             ends!!.forEach { line ->
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
@@ -168,6 +194,10 @@ fun ConnectSheet(onDismiss: () -> Unit) {
                 }
             }
             Text("Recordings keep everything saved so far.", style = Type.body.copy(color = T.text2))
+            return@BoxSheet
+        }
+        if (onIt) {
+            ShowsAs(settings.deviceName) { naming = "" }
             return@BoxSheet
         }
         if (trying || done) {
@@ -243,10 +273,7 @@ fun ConnectSheet(onDismiss: () -> Unit) {
             ipError?.let { BoxError(it) }
         }
         HorizontalDivider(color = T.rule)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Shows in OBS as ${settings.deviceName}", style = Type.body.copy(color = T.text2), modifier = Modifier.weight(1f))
-            BoxTextKey(BoxKey("Change name") { naming = "" }, wide = false)
-        }
+        ShowsAs(settings.deviceName) { naming = "" }
     }
     naming?.let { a ->
         val first = a.isNotEmpty()
@@ -255,6 +282,15 @@ fun ConnectSheet(onDismiss: () -> Unit) {
             naming = null
             if (first) (pcs.firstOrNull { it.ip == a } ?: FoundPc("PC at $a", a, Protocol.CONTROL_PORT, lastSeen = 0)).let { connect(it) }
         }
+    }
+}
+
+/** "Shows in OBS as Ama's phone" with Change name: what OBS's Allow question and its list call this phone. */
+@Composable
+private fun ShowsAs(name: String, onChange: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Shows in OBS as $name", style = Type.body.copy(color = T.text2), modifier = Modifier.weight(1f))
+        BoxTextKey(BoxKey("Change name", onClick = onChange), wide = false)
     }
 }
 

@@ -107,7 +107,7 @@ object RepairWish {
  * The clip info page (0.30, picture 7), dark like the players: Back with the session and day, and the star; the clip's
  * picture (its video's frame, or its real sound on deep blue) that plays it when tapped; Play video and Play audio; its name,
  * times and tags; the video card, the only place that speaks of its video; then plain rows: the sound's repair, the booth
- * list, Delete clip. Edit note, Edit audio, Clip to Clip Studio and Share sit in the bar pinned along the foot. Edit note
+ * list, Delete clip. Edit note, Edit audio, Send to Clip Studio and Share sit in the bar pinned along the foot. Edit note
  * opens the one note sheet over it and comes back here; Edit audio and Clip Studio open over it, so closing them comes back here too
  * ([editBack]: Edit audio's Save or Cancel asks Recordings to bring this page back, for a page that was closed meanwhile).
  */
@@ -150,10 +150,12 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val soundChanged = change?.takeIf { !it.none && onPhone != null && inFile != null && onPhone.keptAs != VideoEdit.sigOf(inFile) }
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
         pv != null && wanted.containsKey("${pv.file}|${c.id}")))
+    // the OBS file this clip is in: a clip still named after it doesn't say its name again
     val session = r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } }?.substringBeforeLast('.')
 
     Column(Modifier.fillMaxSize().background(T.ground)) {
-        PageHead((session?.let { "$it · " + recordingDay(r.startedAt) } ?: recordingTitle(r)), null, onBack) {
+        // the session named by its day and time; the OBS file's name stays where a file is meant (the ⋮ sheet, the PC)
+        PageHead(sessionDateWords(sessionStart(r, c)), null, onBack) {
             StarToggle(c.favourite) { on -> ClipStore.updateClip(r.file, c.copy(favourite = on)) }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),

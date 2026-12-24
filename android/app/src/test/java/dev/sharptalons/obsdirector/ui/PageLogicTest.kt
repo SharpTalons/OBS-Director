@@ -5,6 +5,8 @@ import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
 import dev.sharptalons.obsdirector.core.ObsSpan
 import dev.sharptalons.obsdirector.core.Recording
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,18 +69,17 @@ class PageLogicTest {
     }
 
     @Test fun theRowsStatusLine() {
-        assertEquals("No video yet" to VideoTone.PLAIN, rowStatus(videoCard(off), true))
-        assertEquals("Extracting 64%" to VideoTone.BLUE, rowStatus(videoCard(off.copy(job = "cutting", progress = 0.64)), true))
-        assertEquals("Video on this phone" to VideoTone.OK, rowStatus(videoCard(off.copy(onPhone = true)), true))
-        assertEquals("Didn't work" to VideoTone.RED, rowStatus(videoCard(off.copy(job = "failed")), true))
-        assertEquals("Sound changed" to VideoTone.AMBER, rowStatus(videoCard(off.copy(onPhone = true, soundChanged = true)), true))
-        assertEquals("Ready on the PC" to VideoTone.OK, rowStatus(videoCard(off.copy(job = "done")), true))
-        assertEquals("Waiting on the PC" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting")), true))
-        assertEquals("After the service" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", after = true)), true))
-        assertEquals("Comes when it's ready" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(wanted = true)), true))
-        assertEquals("Downloading" to VideoTone.BLUE, rowStatus(videoCard(off.copy(downloading = true)), true))
-        assertEquals("Not in an OBS recording" to VideoTone.AMBER, rowStatus(null, false))
-        assertNull(rowStatus(null, true))
+        assertEquals("No video yet" to VideoTone.PLAIN, rowStatus(videoCard(off)))
+        assertEquals("Extracting 64%" to VideoTone.BLUE, rowStatus(videoCard(off.copy(job = "cutting", progress = 0.64))))
+        assertEquals("Video on this phone" to VideoTone.OK, rowStatus(videoCard(off.copy(onPhone = true))))
+        assertEquals("Didn't work" to VideoTone.RED, rowStatus(videoCard(off.copy(job = "failed"))))
+        assertEquals("Sound changed" to VideoTone.AMBER, rowStatus(videoCard(off.copy(onPhone = true, soundChanged = true))))
+        assertEquals("Ready on the PC" to VideoTone.OK, rowStatus(videoCard(off.copy(job = "done"))))
+        assertEquals("Waiting on the PC" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting"))))
+        assertEquals("After the service" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", after = true))))
+        assertEquals("Comes when it's ready" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(wanted = true))))
+        assertEquals("Downloading" to VideoTone.BLUE, rowStatus(videoCard(off.copy(downloading = true))))
+        assertNull(rowStatus(null))
     }
 
     // ---------------------------------------------------------------- numbers over the sound
@@ -116,10 +117,10 @@ class PageLogicTest {
 
     // a choppy clip says so in the one status line, where no video state is worth more
     @Test fun aChoppyClipSaysSo() {
-        assertEquals("Choppy sound" to VideoTone.AMBER, rowStatus(videoCard(off), true, choppy = true))
-        assertEquals("Choppy sound" to VideoTone.AMBER, rowStatus(null, false, choppy = true))
-        assertEquals("Extracting 45%" to VideoTone.BLUE, rowStatus(videoCard(off.copy(job = "cutting", progress = 0.45)), true, choppy = true))
-        assertEquals("Video on this phone" to VideoTone.OK, rowStatus(videoCard(off.copy(onPhone = true)), true, choppy = true))
+        assertEquals("Choppy sound" to VideoTone.AMBER, rowStatus(videoCard(off), choppy = true))
+        assertEquals("Choppy sound" to VideoTone.AMBER, rowStatus(null, choppy = true))
+        assertEquals("Extracting 45%" to VideoTone.BLUE, rowStatus(videoCard(off.copy(job = "cutting", progress = 0.45)), choppy = true))
+        assertEquals("Video on this phone" to VideoTone.OK, rowStatus(videoCard(off.copy(onPhone = true)), choppy = true))
     }
 
     @Test fun theNextClipNumberFollowsTheLast() {
@@ -161,7 +162,6 @@ class PageLogicTest {
     private val kept = Recording("session-2026-12-12-1900", t0 - 8 * day, 3_130_000, session = true, segments = listOf(AudioSeg("x", 0, 3_130_000)))
     private val all = listOf(recA, recB, loose, kept)
     private val obs = listOf(ObsRecording(fileA, t0, 6_000_000, false), ObsRecording(fileB, t0 - 7 * day, 5_000_000, false))
-    private fun dayOf(at: Long) = "D" + ((at - (t0 - 10 * day)) / day)
 
     @Test fun sessionsGatherTheirClipsInOrderAndNumberThem() {
         val (sessions, rest) = listSessions(all, obs, mapOf(fileA to mapOf("a3" to OnList(7, "Ama"))), "This phone")
@@ -176,17 +176,18 @@ class PageLogicTest {
 
     @Test fun byDayNewestFirstWithLooseClipsInTheirPlace() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
-        val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true, ::dayOf)
+        val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true)
         val keys = lines.map { it.key }
         assertEquals(keys.size, keys.toSet().size)
-        // the loose clip made after the service comes first on its day, then the service; older days follow
-        assertEquals(listOf("day-" + dateKey(t0), "clip-|session-2026-12-20-1130|l1", "head-$fileA"), keys.take(3))
-        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(3, 5))
-        assertTrue(keys.indexOf("end-$fileA") > keys.indexOf("clip-$fileA|${recA.file}|a3"))
-        assertEquals(listOf("day-" + dateKey(t0 - 7 * day), "head-$fileB"), keys.subList(keys.indexOf("end-$fileA") + 1, keys.indexOf("end-$fileA") + 3))
+        // one heading for the month; the loose clip made after the service comes first, in its own card, then the service's card
+        val loose = "loose-" + dateKey(t0 + 3_700_000) + "|session-2026-12-20-1130|l1"
+        assertEquals(listOf("month-" + monthKey(t0), loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(5))
+        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(5, 7))
+        assertEquals(listOf("foot-$fileA", "end-$fileA", "head-$fileB"), keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
+        assertEquals("one heading for the one month", 1, lines.count { it is Line.Month })
         // the kept session without clips: its sound and what to do, no clip list line
         val k = keys.indexOf("head-${kept.file}")
-        assertEquals(listOf("sound-${kept.file}", "none-${kept.file}", "end-${kept.file}"), keys.subList(k + 1, k + 4))
+        assertEquals(listOf("sound-${kept.file}", "none-${kept.file}", "foot-${kept.file}", "end-${kept.file}"), keys.subList(k + 1, k + 5))
     }
 
     @Test fun aKeptSessionKeepsItsClipsUnderIt() {
@@ -197,9 +198,9 @@ class PageLogicTest {
         assertEquals(listOf("k1", "k2"), k.clips.map { it.c.id }); assertEquals(listOf(1, 2), k.clips.map { it.n })
         assertTrue("an entry with no sound keeps its clips loose", rest.any { it.c.id == "n1" } && sessions.none { it.id == "session-x" })
         assertTrue(rest.none { it.r.file == kept.file })
-        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true, ::dayOf).map { it.key }
+        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true).map { it.key }
         val h = keys.indexOf("head-${kept.file}")
-        assertEquals(listOf("sound-${kept.file}", "clip-${kept.file}|${kept.file}|k1", "clip-${kept.file}|${kept.file}|k2", "end-${kept.file}"), keys.subList(h + 1, h + 5))
+        assertEquals(listOf("sound-${kept.file}", "clip-${kept.file}|${kept.file}|k1", "clip-${kept.file}|${kept.file}|k2", "foot-${kept.file}", "end-${kept.file}"), keys.subList(h + 1, h + 6))
         assertTrue(isKeptSession(withClips)); assertFalse(isKeptSession(noSound)); assertTrue(isKeptSession(kept))
     }
 
@@ -207,49 +208,152 @@ class PageLogicTest {
         val year = 365L * day
         val old = recB.copy(file = "old", startedAt = t0 - year * 7, obs = listOf(ObsSpan("old.mkv", 0, 1000, 0)))
         val (sessions, rest) = listSessions(listOf(recA, old), obs + ObsRecording("old.mkv", t0 - year * 7, 1000, false), emptyMap(), "Me")
-        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true, { "Sunday 20 Dec" }).map { it.key }
+        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true, month = { "December" }, date = { "20 Dec" }).map { it.key }
         assertEquals(keys.size, keys.toSet().size)
     }
 
     @Test fun aFoldedSessionShowsOnlyItsSound() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
-        val lines = listLines(sessions, rest, { it != fileA }, ListFilter(), { false }, true, ::dayOf)
+        val lines = listLines(sessions, rest, { it != fileA }, ListFilter(), { false }, true)
         val h = lines.indexOfFirst { it.key == "head-$fileA" }
         assertFalse((lines[h] as Line.Head).open)
-        assertEquals(listOf("strip-$fileA", "end-$fileA"), lines.subList(h + 1, h + 3).map { it.key })
+        assertEquals(listOf("strip-$fileA", "foot-$fileA", "end-$fileA"), lines.subList(h + 1, h + 4).map { it.key })
         assertTrue(lines.none { it is Line.Row && it.s?.id == fileA })
     }
 
     @Test fun aListenerIsToldWhoGetsVideos() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
-        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, false, ::dayOf).any { it.key == "only-$fileA" })
-        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, true, ::dayOf).none { it is Line.OnlyController })
+        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, false).any { it.key == "only-$fileA" })
+        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, true).none { it is Line.OnlyController })
     }
 
-    @Test fun aSearchGivesAFlatListUnderDayAndSession() {
+    @Test fun aSearchGivesTheSameCardsHoldingOnlyWhatMatches() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
-        val lines = listLines(sessions, rest, { false }, ListFilter(query = "grace"), { false }, true, ::dayOf)
-        assertEquals(listOf("D10 · Not in an OBS recording", "D10 · 2026-12-20 10-00-00", "D3 · 2026-12-13 10-00-00"),
-            lines.filterIsInstance<Line.Group>().map { it.label })
+        val lines = listLines(sessions, rest, { false }, ListFilter(query = "grace"), { false }, true)
+        // newest first: the loose clip's card, then each session's card with its matching clips, under the month
+        assertEquals(listOf(null, fileA, fileB), lines.filterIsInstance<Line.Match>().map { it.s?.id })
+        assertEquals(listOf(t0 + 3_700_000, t0, t0 - 7 * day), lines.filterIsInstance<Line.Match>().map { it.at })
         assertEquals(listOf("l1", "a2", "b1"), lines.filterIsInstance<Line.Row>().map { it.x.c.id })
+        assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last && !it.rail })
+        assertEquals(3, lines.count { it is Line.Foot }); assertTrue(lines.first() is Line.Month)
         val count = lines.last() as Line.Count
         assertEquals(3, count.shown); assertEquals(5, count.total)
-        assertTrue("no headers while searching", lines.none { it is Line.Head || it is Line.Day })
-        assertEquals(fileA, lines.filterIsInstance<Line.Group>()[1].s?.id)
+        assertTrue("no open-and-fold headers while searching", lines.none { it is Line.Head || it is Line.Sound || it is Line.Strip })
+    }
+
+    @Test fun looseClipsOfOneDayShareACardAndOtherDaysHaveTheirOwn() {
+        val two = loose.copy(clips = loose.clips + clip("l2", 0, 600_000, 700_000, "Notices", made = t0 + 3_800_000))
+        val other = Recording("session-2026-12-19-0900", t0 - day, 600_000, session = true, clips = listOf(clip("m1", 0, 1000, 2000, made = t0 - day)))
+        val (sessions, rest) = listSessions(listOf(recA, two, other), obs.take(1), emptyMap(), "Me")
+        val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true)
+        val cards = lines.filterIsInstance<Line.Loose>()
+        assertEquals(listOf(listOf("l2", "l1"), listOf("m1")), cards.map { c -> c.clips.map { it.c.id } })
+        assertEquals(t0 + 3_800_000, cards[0].at)
+        val rows = lines.filterIsInstance<Line.Row>().filter { it.s == null }
+        assertEquals(listOf(false, true, true), rows.map { it.last })
+        assertTrue("no rail in a card of loose clips", rows.none { it.rail })
+        assertTrue("a session's rows hang on its rail", lines.filterIsInstance<Line.Row>().filter { it.s != null }.all { it.rail })
+        assertEquals("1 clip · not in an OBS recording", looseFacts(1)); assertEquals("2 clips · not in an OBS recording", looseFacts(2))
+    }
+
+    @Test fun aSearchCardSaysHowManyOfItsClipsItShows() {
+        val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
+        val cards = listLines(sessions, rest, { true }, ListFilter(query = "grace"), { it.c.id == "a2" }, true).filterIsInstance<Line.Match>()
+        // loose: 1 of 1; fileA: a2 of 3, with its video; fileB: 1 of 1
+        assertEquals(listOf(Triple(1, 1, 0), Triple(1, 3, 1), Triple(1, 1, 0)), cards.map { Triple(it.shown, it.of, it.videos) })
+        assertEquals("1:20:00 · 1 of 3 clips · 1 video", matchFacts(4_800_000, false, 1, 3, 1))
+        assertEquals("1:23:40 so far · 1 of 1 clip", matchFacts(5_020_000, true, 1, 1, 0))
+        assertEquals("1 of 2 clips · not in an OBS recording", looseFacts(1, 2))
+    }
+
+    /** Where a clip's session is named away from its card, it's by the card's date: the OBS recording's start, not the entry's. */
+    @Test fun aClipsSessionBeganWhenItsCardSaysSo() {
+        val uk = java.util.Locale.UK
+        fun at(d: Int, h: Int, m: Int) = java.util.Calendar.getInstance().apply { set(2026, 11, d, h, m, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+        // OBS began at 23:50; the phone connected 25 minutes later, past midnight, and its entry begins then
+        val late = Recording("session-late", at(13, 0, 15), 1_000_000, session = true, obs = listOf(ObsSpan("late.mkv", 0, 1_000_000, 1_500_000)),
+            clips = listOf(clip("c1", 1, 100_000, 200_000, made = at(13, 0, 20))))
+        val began = ObsRecording("late.mkv", at(12, 23, 50), 2_500_000, false)
+        val start = cardStart(late, late.clips[0], listOf(began))
+        assertEquals(listSessions(listOf(late), listOf(began), emptyMap(), "Me").first.single().at, start)
+        assertEquals("Saturday 12 Dec, 23:50", sessionDateWords(start, now = at(20, 12, 0), locale = uk))
+        // a kept session: its own start; a clip in neither: when it was made, as the day of its card
+        val k = kept.copy(clips = listOf(clip("k1", 1, 1000, 2000, made = t0)))
+        assertEquals(kept.startedAt, cardStart(k, k.clips[0], emptyList()))
+        assertEquals(loose.clips[0].createdAt, cardStart(loose, loose.clips[0], emptyList()))
+    }
+
+    /** Past midnight the titles move on with the day the screen gives them. */
+    @Test fun theDayChangesTheTitles() {
+        fun at(d: Int, h: Int) = java.util.Calendar.getInstance().apply { set(2026, 11, d, h, 0, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+        val r = recA.copy(startedAt = at(20, 10))
+        val o = listOf(ObsRecording(fileA, at(20, 10), 6_000_000, false))
+        fun title(now: Long) = listSessions(listOf(r), o, emptyMap(), "Me", now).first.single().title.substringBefore(',')
+        val names = listOf(at(20, 23), at(21, 0), at(22, 0)).map { title(it) }
+        assertEquals(listOf("Today", "Yesterday"), names.take(2))
+        assertTrue(names[2] != "Today" && names[2] != "Yesterday")
+        assertEquals("Today", nearDay(at(20, 0), at(20, 23))); assertEquals("Yesterday", nearDay(at(20, 23), at(21, 0))); assertNull(nearDay(at(19, 23), at(21, 0)))
+    }
+
+    @Test fun aHeadingForEachMonth() {
+        val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)))
+        val (sessions, rest) = listSessions(listOf(recA, nov), obs.take(1) + ObsRecording("nov.mkv", t0 - 40 * day, 1000, false), emptyMap(), "Me")
+        val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true, month = { monthWords(it, java.util.Locale.UK) })
+        val heads = lines.mapIndexedNotNull { i, l -> (l as? Line.Month)?.let { i to it.label } }
+        assertEquals(listOf("December 2025", "November 2025"), heads.map { it.second })
+        assertTrue(lines[heads[1].first + 1].let { it is Line.Head && it.s.id == "nov.mkv" })
+    }
+
+    @Test fun aSessionSaysItsDayInWords() {
+        val uk = java.util.Locale.UK
+        val now = java.util.Calendar.getInstance().apply { set(2026, 11, 23, 12, 0, 0) }.timeInMillis
+        fun at(y: Int, m: Int, d: Int, h: Int, min: Int) = java.util.Calendar.getInstance().apply { set(y, m, d, h, min, 0) }.timeInMillis
+        assertEquals("Today, 09:30", sessionWords(at(2026, 11, 23, 9, 30), now = now, locale = uk))
+        assertEquals("Yesterday, 19:00", sessionWords(at(2026, 11, 22, 19, 0), now = now, locale = uk))
+        assertEquals("Sunday, 10:00", sessionWords(at(2026, 11, 13, 10, 0), now = now, locale = uk))
+        assertEquals("Sunday, 10:00 · 2025", sessionWords(at(2025, 11, 14, 10, 0), now = now, locale = uk))
+        assertEquals("Today", sessionWords(at(2026, 11, 23, 9, 30), time = false, now = now, locale = uk))
+        assertEquals("Sunday 13 Dec, 10:00", sessionDateWords(at(2026, 11, 13, 10, 0), now = now, locale = uk))
+        assertEquals("Sunday 14 Dec 2025, 10:00", sessionDateWords(at(2025, 11, 14, 10, 0), now = now, locale = uk))
+        assertEquals(DayHue.SUNDAY, dayHue(at(2026, 11, 13, 10, 0)))
+        assertEquals(DayHue.SATURDAY, dayHue(at(2026, 11, 12, 10, 0)))
+        assertEquals(DayHue.WEEKDAY, dayHue(at(2026, 11, 23, 10, 0)))
+    }
+
+    /** Text on every day colour at least 4.5:1; tiles and the rail at least 3:1 against the card beside them. */
+    @Test fun theDayColoursReadWell() {
+        fun ratio(a: androidx.compose.ui.graphics.Color, b: androidx.compose.ui.graphics.Color): Double {
+            val x = a.luminance().toDouble(); val y = b.luminance().toDouble()
+            return (maxOf(x, y) + 0.05) / (minOf(x, y) + 0.05)
+        }
+        for (t in listOf(DayTones.sunday, DayTones.saturday, DayTones.weekday)) {
+            val header = t.header.compositeOver(T.surface)
+            assertTrue("tile words $t", ratio(t.ink, t.container) >= 4.5)
+            assertTrue("today's tile words $t", ratio(t.onBright, t.bright) >= 4.5)
+            assertTrue("numbers $t", ratio(t.onBright, t.bright) >= 4.5)
+            // a tile lies on the card's surface when folded and on the tinted header when open: each on its own
+            assertTrue("tile on the card $t: ${ratio(t.container, T.surface)}", ratio(t.container, T.surface) >= 3.0)
+            assertTrue("tile on the open header $t: ${ratio(t.container, header)}", ratio(t.container, header) >= 3.0)
+            assertTrue("today's tile on the card $t", ratio(t.bright, T.surface) >= 3.0)
+            assertTrue("today's tile on the open header $t", ratio(t.bright, header) >= 3.0)
+            assertTrue("rail $t", ratio(t.bright, T.surface) >= 3.0)
+            for ((name, c) in listOf("title" to T.text, "facts" to T.text2, "file name" to T.muted))
+                assertTrue("$name on the open header $t: ${ratio(c, header)}", ratio(c, header) >= 4.5)
+        }
     }
 
     @Test fun theChipsFilterAndAllClearsThem() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
         fun ids(f: ListFilter, video: (ListClip) -> Boolean = { false }) =
-            listLines(sessions, rest, { true }, f, video, true, ::dayOf).filterIsInstance<Line.Row>().map { it.x.c.id }.sorted()
+            listLines(sessions, rest, { true }, f, video, true).filterIsInstance<Line.Row>().map { it.x.c.id }.sorted()
         assertEquals(listOf("a2"), ids(ListFilter(starred = true)))
         assertEquals(listOf("a3"), ids(ListFilter(video = true)) { it.c.id == "a3" })
         assertEquals(listOf("a1", "a2", "a3", "b1", "l1"), ids(ListFilter(note = true)))
         assertEquals(listOf("a2"), ids(ListFilter(tag = "Sermon")))
         assertEquals(listOf("a1"), ids(ListFilter(query = "clip 1", starred = false)).filter { it.startsWith("a") })
         assertFalse(ListFilter().on)
-        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, true, ::dayOf).none { it is Line.Count })
-        val none = listLines(sessions, rest, { true }, ListFilter(query = "zzz"), { false }, true, ::dayOf)
+        assertTrue(listLines(sessions, rest, { true }, ListFilter(), { false }, true).none { it is Line.Count })
+        val none = listLines(sessions, rest, { true }, ListFilter(query = "zzz"), { false }, true)
         assertEquals(listOf("count"), none.map { it.key }); assertEquals(0, (none[0] as Line.Count).shown)
     }
 

@@ -224,7 +224,7 @@ function defaultName() {
 
 /**
  * The volume slider's scale, the same as the app's (audio/Loudness.kt). 1-100%, an even step in
- * loudness each: 1% is -40 dB, 25% -20 dB, 50% the mix as OBS sends it, 75% +12 dB, 100% +24 dB.
+ * loudness each: 1% is −40 dB, 25% −20 dB, 50% the mix as OBS sends it, 75% +12 dB, 100% +24 dB.
  */
 const Loudness = {
 	AS_SENT: 50, MIN_DB: -40, MAX_DB: 24,
@@ -565,6 +565,8 @@ const state = {
 	lostAt: 0,
 	/** OBS is closed and the PC app answers (0.28): clip lists and videos only */
 	obsClosed: false,
+	/** the PIN box's own line when the PC didn't answer a PIN */
+	pinSaid: '',
 };
 
 let ws = null;
@@ -575,19 +577,39 @@ let pingTimer = 0;
 /** the booth's PIN, typed when the PC asked for it; sent with the next hello (0.28) */
 let pendingPin = '';
 
+/** The PC didn't answer a PIN that was sent (it closed, or said nothing for 8 s): the PIN box asks again, with the reason. */
+function pinNoAnswer() {
+	clearTimeout(pinTimer);
+	pendingPin = '';
+	if (ws) { const old = ws; ws = null; try { old.close(); } catch { /* gone */ } }
+	state.link = 'refused'; state.errorCode = 'pin_needed'; state.error = '';
+	state.pinSaid = (state.pc || settings.lastPc || 'The PC') + ' didn\u2019t answer. Check that OBS is open there, then type the PIN again.';
+	render();
+}
+let pinTimer = 0;
 function connect() {
 	state.link = state.link === 'connected' ? 'lost' : state.link === 'lost' ? 'lost' : 'connecting';
+	/* one socket at a time: an older one still open (the one that asked for the PIN) is let go, and anything it says later is ignored */
+	if (ws) { const old = ws; ws = null; try { old.close(); } catch { /* gone */ } for (const w of waiting.values()) w({ ok: false, error: 'disconnected' }); waiting.clear(); }
+	let sock;
 	try {
-		ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+		sock = ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
 	} catch (e) {
+		if (pendingPin) return pinNoAnswer();
 		return scheduleReconnect();
 	}
-	ws.binaryType = 'arraybuffer';
-	ws.onopen = () => {
+	const mine = () => sock === ws;
+	askAgainOff(); clearTimeout(reconnectTimer);
+	sock.binaryType = 'arraybuffer';
+	sock.onopen = () => {
+		if (!mine()) return;
 		retry = 0;
 		send(Object.assign({ type: 'hello', deviceId, device: settings.deviceName.slice(0, 40), proto: 2, client: 'web', page: VERSION }, pendingPin ? { pin: pendingPin } : {}));
+		clearTimeout(pinTimer);
+		if (pendingPin) pinTimer = setTimeout(() => { if (mine() && pendingPin && state.link === 'connecting') pinNoAnswer(); }, 8000);
 	};
-	ws.onmessage = (e) => {
+	sock.onmessage = (e) => {
+		if (!mine()) return;
 		if (typeof e.data === 'string') {
 			let msg;
 			try { msg = JSON.parse(e.data); } catch { return; }
@@ -596,8 +618,12 @@ function connect() {
 			onBinary(new Uint8Array(e.data));
 		}
 	};
-	ws.onclose = () => {
-		for (const w of waiting.values()) w({ ok: false, error: 'not_connected' });
+	sock.onclose = () => {
+		if (!mine()) return;
+		/* the PIN was sent and the PC went without a word: say so in the PIN box instead of trying again and again */
+		if (pendingPin && state.link === 'connecting') return pinNoAnswer();
+		/* sent, and the connection went before the answer: they may have reached the PC ('not_connected' is only for what never left) */
+		for (const w of waiting.values()) w({ ok: false, error: 'disconnected' });
 		waiting.clear();
 		clearInterval(pingTimer);
 		booth.available = false;
@@ -617,10 +643,16 @@ function connect() {
 	};
 }
 
+let reconnectTimer = 0;
 function scheduleReconnect() {
 	retry++;
-	setTimeout(connect, Math.min(10000, 500 * 2 ** Math.min(retry, 5)));
+	clearTimeout(reconnectTimer);
+	reconnectTimer = setTimeout(() => { if (state.link !== 'refused') connect(); }, Math.min(10000, 500 * 2 ** Math.min(retry, 5)));
 }
+/* After Deny, no answer, busy or OBS closed the page asks again by itself once, a little later: one timer, which connecting,
+ * Cancel and a welcome end; Not connected says so only while it runs. */
+let askAgainTimer = 0;
+function askAgainOff() { clearTimeout(askAgainTimer); askAgainTimer = 0; state.askAgain = false; }
 
 function send(obj) {
 	if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
@@ -647,7 +679,7 @@ async function act(cmd, args) {
 /** What went wrong, in words, with what to do about it. */
 function errorWords(code) {
 	switch (code) {
-	case 'not_connected': return 'Not connected to ' + (state.pc || 'the OBS PC') + '. Wait for it to reconnect, then try again.';
+	case 'not_connected': case 'disconnected': return 'Not connected to ' + (state.pc || 'the OBS PC') + '. Wait for it to reconnect, then try again.';
 	case 'timeout': return (state.pc || 'The OBS PC') + " didn't answer in time. Try again in a moment.";
 	case 'chapters_unsupported': return 'This OBS recording can\u2019t take chapter markers (they need OBS 30.2 or later and Hybrid MP4).';
 	case 'unknown_recording': return "The PC can't find that recording. It may have been moved or renamed.";
@@ -665,10 +697,13 @@ function errorWords(code) {
 let keysSeen = false;
 document.addEventListener('keydown', () => { keysSeen = true; }, true);
 const hasKeyboard = () => keysSeen || matchMedia('(pointer: fine) and (hover: hover)').matches;
+/** "click" only with a mouse (a fine pointer that hovers); "tap" everywhere else. */
+const pressWord = () => (matchMedia('(pointer: fine) and (hover: hover)').matches && !touchScreen() ? 'click' : 'tap');
 /** A phone or tablet: talk about taps, not clicks and keys. */
 const touchScreen = () => window.matchMedia('(pointer: coarse)').matches && !window.matchMedia('(any-pointer: fine)').matches;
 
 function onMessage(m) {
+	if (m.type === 'pending' || m.type === 'error' || m.type === 'welcome') { clearTimeout(pinTimer); state.pinSaid = ''; }
 	switch (m.type) {
 	case 'pending':
 		state.link = 'pending';
@@ -680,13 +715,21 @@ function onMessage(m) {
 		applog.add('E', 'The PC refused the connection: ' + (m.code || '') + ' ' + (m.message || ''));
 		state.error = m.message || m.code;
 		state.errorCode = m.code;
+		if (m.code === 'pin_wrong') state.pinWrongAt = Date.now();
 		render();
 		/* Deny and no answer let the browser ask again after a short wait */
-		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy' || m.code === 'obs_closed')
-			setTimeout(() => { if (state.link === 'refused') { state.link = 'connecting'; connect(); render(); } }, m.code === 'denied' ? 61000 : 31000);
+		askAgainOff();
+		if (m.code === 'denied' || m.code === 'approval_timeout' || m.code === 'locked_out' || m.code === 'busy' || m.code === 'obs_closed') {
+			state.askAgain = true;
+			askAgainTimer = setTimeout(() => { askAgainTimer = 0; state.askAgain = false; if (state.link === 'refused') { state.link = 'connecting'; connect(); render(); } }, m.code === 'denied' ? 61000 : 31000);
+		}
 		break;
 	case 'welcome': {
 		const wasLost = state.link === 'lost';
+		askAgainOff();
+		/* after waiting for Allow, the box says it's connected for a moment */
+		if (state.link === 'pending') view.joined = Date.now() + 900;
+		view.waitHidden = false;
 		pendingPin = '';
 		state.link = 'connected';
 		beginSession();
@@ -725,7 +768,6 @@ function onMessage(m) {
 		}
 		sentClipLists.clear();
 		scheduleClipLists();
-		if (view.name === 'connect') view.name = 'monitor';
 		render();
 		break;
 	}
@@ -761,6 +803,7 @@ function onStatus(m) {
 	const s = state.status;
 	if (!session) beginSession();
 	trackObs(s);
+	lateMarkerNow(s);
 	if (prev && prev.recActive !== s.recActive) { scheduleClipLists(); idleName = null; }
 	dropHistory.push([Date.now(), s.dropped]);
 	while (dropHistory.length && dropHistory[0][0] < Date.now() - 70000) dropHistory.shift();
@@ -777,7 +820,7 @@ function onEvent(name, d) {
 	if (boothEvent(name, d)) return;
 	if (name === 'record.stopped') {
 		if (settings.alertRecStop && d.by !== settings.deviceName && !stopRequestedHere)
-			raise({ id: 'recstop', severe: true, title: 'Recording stopped on the OBS PC.', body: d.by ? d.by + ' stopped it.' : 'Someone stopped it in OBS.', offerStart: true });
+			raise({ id: 'recstop', severe: true, title: 'Recording stopped on the OBS PC.', body: d.by ? d.by + ' stopped it, not this device.' : 'It wasn\u2019t from this device.', desk: 'Recording stopped, please check', offerStart: true });
 		/* a receipt for the most important tap of the evening: how long, and where it went */
 		const s = state.status || {};
 		const file = d.file || stopping.file || s.file || '';
@@ -1475,9 +1518,12 @@ const meters = {
 	label() {
 		if (!state.listening) return 'Not listening';
 		if (!audio.receiving()) return 'No sound arriving';
-		return 'Peak ' + Math.round(Math.max(this.db[0], this.db[1])) + ' dB';
+		return 'Peak ' + dbText(Math.max(this.db[0], this.db[1]));
 	},
 };
+
+/** A level in words: a real minus sign, and "silent" at the meter's floor. */
+const dbText = (d) => { const n = Math.round(d); return n <= -60 ? 'silent' : (n < 0 ? '\u2212' : '') + Math.abs(n) + ' dB'; };
 
 /* =============================================================== live picture */
 
@@ -1751,7 +1797,36 @@ function writeEndMarker(note) {
 	endMarker = null;
 	clearTimeout(endMarkerTimer);
 	if (n === null || !(state.status && state.status.recActive)) return;
-	command('chapter.add', { name: (note ? 'Clip ' + n + ' – ' + note : 'Clip ' + n + ' end').slice(0, 120) });
+	sendMarker((note ? 'Clip ' + n + ' – ' + note : 'Clip ' + n + ' end').slice(0, 120), state.status.file, Date.now());
+}
+/* End markers that couldn't go because the connection was down wait for it to come back, oldest first, at most 20 (several clips
+ * may end meanwhile). Each goes in then if OBS still records its file and it is no more than a minute late (later it would stand at
+ * the wrong place: then it is dropped, and the log says so). Only a marker that surely never left is kept: one sent before the
+ * connection went may have arrived, so it is never sent a second time. */
+let unsentMarkers = [];
+const sendMarker = (name, file, at) => sendMarkers([{ name, file, at }]);
+/** Sends [list] in order, one after the other; the first that surely didn't leave is kept with all after it. */
+async function sendMarkers(list) {
+	for (let i = 0; i < list.length; i++) {
+		const r = state.link === 'connected' ? await command('chapter.add', { name: list[i].name }) : { ok: false, error: 'not_connected' };
+		if (r.ok || r.error !== 'not_connected') continue;
+		const keep = list.slice(i);
+		keep.forEach((m) => applog.add('I', 'End marker "' + m.name + '" kept until the connection is back.'));
+		unsentMarkers = unsentMarkers.concat(keep).sort((x, y) => x.at - y.at);
+		while (unsentMarkers.length > 20) applog.add('W', 'End marker "' + unsentMarkers.shift().name + '" dropped: more than 20 were waiting.');
+		return;
+	}
+}
+/** With each status from OBS: each kept marker goes in if it still has its place, else it is dropped. */
+function lateMarkerNow(s) {
+	if (!unsentMarkers.length || state.link !== 'connected') return;
+	const due = [];
+	for (const m of unsentMarkers) {
+		if (s.recActive && s.file === m.file && Date.now() - m.at <= 60000) due.push(m);
+		else applog.add('W', 'End marker "' + m.name + '" dropped: ' + (s.recActive && s.file === m.file ? 'the connection came back more than a minute later.' : 'OBS is no longer recording that file.'));
+	}
+	unsentMarkers = [];
+	sendMarkers(due);
 }
 function skipNote() { state.noteFor = null; writeEndMarker(''); }
 function endClipIfRunning(why) { if (state.clipStart !== null) endClip(why, true); }
@@ -2022,7 +2097,7 @@ async function writeClipLists() {
 		sentClipLists.set(one.file, one.sig);
 		const res = await writeClipList(one);
 		if (res.ok) markSent(one.file, one.merged.clips.map((c) => c.id));
-		if (!res.ok && (res.error === 'not_connected' || res.error === 'timeout')) sentClipLists.delete(one.file);
+		if (!res.ok && (res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout')) sentClipLists.delete(one.file);
 	}
 }
 /** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
@@ -2138,7 +2213,7 @@ function boothWords(code) {
 	case 'bad_state': return "The PC didn't take that change.";
 	case 'write_failed': return "The PC couldn't save the booth list. Check its disk.";
 	case 'unknown_command': return "The PC's OBS Director is too old for this. Update it to 0.18 or later.";
-	case 'timeout': case 'not_connected': return 'No answer from the PC. Try again.';
+	case 'timeout': case 'not_connected': case 'disconnected': return 'No answer from the PC. Try again.';
 	default: return 'Something went wrong. Try again.';
 	}
 }
@@ -2191,7 +2266,7 @@ async function boothSuggest(file, c, fileClip) {
 }
 async function sendSuggest(file, fileClip) {
 	const res = await command('list.suggest', { file, clip: boothClipJson(fileClip) });
-	if (!res.ok) { toast(res.error === 'not_connected' || res.error === 'timeout' ? 'Connect to the PC to suggest it.' : boothWords(res.error)); return false; }
+	if (!res.ok) { toast(res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout' ? 'Connect to the PC to suggest it.' : boothWords(res.error)); return false; }
 	putBoothList(res.data);
 	booth.sent.set(file + ':' + fileClip.id, boothSig(fileClip));
 	return true;
@@ -2210,7 +2285,7 @@ async function suggestChanged() {
 			const key = f + ':' + fc.id, sig = boothSig(fc);
 			if (booth.sent.get(key) === sig) continue;
 			const res = await command('list.suggest', { file: f, clip: boothClipJson(fc) });
-			if (res.error === 'not_connected' || res.error === 'timeout') return;
+			if (res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout') return;
 			booth.sent.set(key, sig); // refused (too short, say): not again until it changes
 			if (res.ok) {
 				putBoothList(res.data);
@@ -2234,32 +2309,15 @@ function requestVideo(file, clipId, now, personal) {
 	boothCall('video.request', args, null, (d) => toast(d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
 		: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.'));
 }
-/** Now or after the service: the question before a video. */
-/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
-function qualityToggle(lenMs, shownWhen) {
-	return { id: 'quality', label: 'Quality', options: [['720', '720p'], ['1080', '1080p'], ['full', 'Original']], initial: '720', shownWhen,
-		hint: (q) => 'About ' + mb(lenMs / 1000 * (q === '720' ? 190000 : q === '1080' ? 500000 : 1000000)) + '. '
-			+ (q === '720' ? 'Good for WhatsApp, Status and Reels.' : q === '1080' ? 'Sharp, for YouTube and Facebook.' : 'As the PC extracted it, full camera quality. For editing.') };
-}
 /**
- * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
- * the controller, whether it downloads here by itself once it's ready, and at what quality.
- * [later] = { file, clipId, name, lenMs }.
+ * Extract video using clip (or, for a listener, Ask for the video): its box, with the clip's [later] = { file, clipId, name, lenMs }
+ * for "send to this device when it's ready". [go] gets now (true) or after the service. [title] stays for the callers' sake.
  */
 function askWhen(title, go, later) {
-	const controller = state.canSendClipList, lenMs = (later && later.lenMs) || 0;
 	const busy = state.status && state.status.recActive;
-	const toggles = [{ id: 'when', label: 'When', options: [['now', 'Now'], ['after', 'After the service']], initial: busy ? 'after' : 'now',
-		hint: (w) => (w === 'now' ? (lenMs ? 'Ready in about ' + Math.max(1, Math.round(lenMs / 60000)) + ' min. ' : '') + 'The PC works harder' + (busy ? ' while OBS records.' : '.') : 'Starts when OBS stops recording and streaming.') }];
-	if (controller && later) toggles.push({ id: 'send', label: 'Send to this device', options: [['later', 'Later'], ['ready', 'When it’s ready']], initial: 'later',
-		hint: (w) => (w === 'later' ? 'It stays on the PC. A Download button shows on the clip once it’s ready.' : 'It downloads here by itself. Keep this page open.') },
-	qualityToggle(lenMs, (p) => p.send === 'ready'));
-	view.ask = { title, plain: true, toggles, icon: 'pc', label: controller ? 'Extract video using clip' : 'Ask for it',
-		body: (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC, full camera quality' + (lenMs ? ', ' + clipLength(lenMs) : '') + '.',
-		run: (p) => {
-			go(p.when === 'now');
-			if (p.send === 'ready' && later) { autoDownloads.push({ ...later, quality: p.quality, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); }
-		} };
+	const c = later && recordings.flatMap((r) => r.clips).find((x) => x.id === later.clipId);
+	view.vbox = { kind: 'extract', go, later: later || null, name: (later && later.name) || title.replace(/^.* · /, ''), number: c && c.number ? 'Clip ' + c.number : '', lenMs: (later && later.lenMs) || 0,
+		when: busy ? 'after' : 'now', send: 'later', quality: '720' };
 	render();
 }
 const autoDownloads = [];
@@ -2278,28 +2336,9 @@ const qualityName = (job, q) => (q === '720' || q === true ? '720p' : q === '108
 const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
-/**
- * Where the original video stands, in words: ready on the PC (with Download, for the controller),
- * extracting, waiting, or why it didn't work. Nothing before it is asked for, so Download never
- * shows before there is a video.
- */
-function videoReadyLine(j, controller, name, lenMs) {
-	if (!j || j.state === 'cancelled') return null;
-	const line = (kind, ic, title, sub, action) => h('div.ready-line.' + kind, { role: 'status' }, icon(ic, 20),
-		h('span.grow', h('b', title), h('small', sub)), action || null);
-	if (j.state === 'done') return line('good', 'check', 'Video ready on the PC', controller ? 'Download it to this device when you want it' : 'The controller can download it',
-		controller ? h('button.btn.primary.small-btn', { type: 'button', onclick: () => askDownload(j, name, lenMs) }, icon('down', 16), 'Download') : null);
-	if (j.state === 'failed' || j.state === 'missing') return line('bad', 'alert', 'The video didn’t work',
-		j.state === 'missing' ? 'The PC can’t find this recording. Check it’s in OBS’s recordings folder, then try again.' : j.error || 'Something went wrong on the PC. Try again.');
-	if (j.state === 'cutting' || j.state === 'checking') return line('busy', 'pc', 'Extracting ' + Math.floor((j.progress || 0) * 100) + '%', 'On the PC. You can close this; it carries on.');
-	if (j.state === 'waiting_approval') return line('wait', 'clock', 'Waiting for the controller', 'The video is extracted once they say yes.');
-	return line('wait', 'clock', j.when === 'after' ? 'Extracted after the service' : 'Waiting on the PC', j.when === 'after' ? 'Once OBS stops recording and streaming.' : 'Next in the PC’s list.');
-}
-/** Download: 720p, 1080p or the original, with the same quality toggle as Extract */
+/** Download: 720p, 1080p or the original, in its box */
 function askDownload(j, name, lenMs) {
-	view.ask = { title: 'Download ' + name, plain: true, toggles: [qualityToggle(lenMs)], icon: 'down', label: 'Download',
-		body: 'A 720p or 1080p copy is made by the PC first, then comes over the Wi-Fi. Original is the video as the PC extracted it.',
-		run: (p) => downloadVideo(j, p.quality, name) };
+	view.vbox = { kind: 'download', job: j, name, number: j && j.n ? 'Clip ' + j.n : '', lenMs: lenMs || 0, quality: '720' };
 	render();
 }
 /** the newest video of each clip of [file] */
@@ -2460,7 +2499,7 @@ function raise(a) {
 	const had = state.alerts.find((x) => x.id === a.id);
 	state.alerts = state.alerts.filter((x) => x.id !== a.id).concat([a]);
 	if (had) return;
-	chatNote({ kind: 'alert', from: a.title, text: a.body, severe: !!a.severe, deskText: a.desk || null, offerStart: !!a.offerStart });
+	chatNote({ kind: 'alert', alert: a.id, from: a.title, text: a.body, severe: !!a.severe, deskText: a.desk || null, offerStart: !!a.offerStart });
 	feedback.buzz(a.severe ? [400, 150, 400, 150, 400] : [300, 120, 300]);
 	notify(a.title, a.body);
 	render();
@@ -2526,7 +2565,7 @@ setInterval(() => {
 		const ago = dropHistory.find((e) => e[0] >= now - 60000) || dropHistory[0];
 		const dropped = s.dropped - ago[1];
 		if (dropped > settings.dropsPerMinute)
-			raise({ id: 'drops', title: 'Stream dropping frames.', body: dropped + " dropped in the last minute. Usually the venue's upload, not OBS.", desk: 'Stream is dropping frames' });
+			raise({ id: 'drops', title: 'The stream is dropping frames', body: dropped + " in the last minute. Usually the venue's upload, not OBS.", desk: 'Stream is dropping frames' });
 		else if (dropped === 0) clearAlert('drops');
 	}
 }, 1000);
@@ -2647,11 +2686,10 @@ let meterCanvases = [];
 let signature = '';
 
 const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el; };
-const tint = (name) => ({ bg: `var(--${name}-tint)`, ink: `var(--${name}-ink)` });
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', view.vbox ? view.vbox.kind : '', !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -2697,8 +2735,7 @@ function render() {
 	/* Stage mode let go: the screen sleeps again unless Keep the screen on says otherwise */
 	if (view.name !== 'stage' && wake.forced) { wake.forced = false; if (!settings.keepScreenOn) wake.drop(); }
 	navRemember();
-	if (state.link !== 'connected' && state.link !== 'lost' && !offline) root.append(connectView());
-	else if (view.name === 'stage') root.append(stageView());
+	if (view.name === 'stage') root.append(stageView());
 	else root.append(appView());
 	if (keep) {
 		const el = Array.from(root.querySelectorAll('input, textarea')).find((x) => x.getAttribute('aria-label') === keep.label);
@@ -2721,6 +2758,7 @@ function render() {
 	if (newChat) newChat.scrollTop = chatAtEnd || !sameView ? newChat.scrollHeight : chatTop;
 	for (const el of root.querySelectorAll('input[type=range]')) fillRange(el);
 	rovingTabs(root);
+	boxGone(root);
 	startFrames();
 	tick();
 }
@@ -2734,7 +2772,17 @@ function navRemember() {
 }
 addEventListener('popstate', (e) => {
 	const st = e.state;
+	if (boxPops > 0) { boxPops--; return; }
 	if (!st || !st.obsd) return;
+	/* Back with a box open took the box's own step: the box closes (as ✕ does) and the page stays; one that has to be answered keeps its step */
+	const top = Array.from(document.querySelectorAll('#view dialog.box[open], #view dialog.ci-page[open]')).pop();
+	if (top) {
+		const id = top.getAttribute('aria-labelledby');
+		top.dispatchEvent(new Event('cancel', { cancelable: true }));
+		setTimeout(() => { if (document.getElementById(id) && boxSteps.has(id)) try { history.pushState(Object.assign({}, st, { box: id, d: (st.d || 0) + 1 }), ''); } catch { /* fine */ } else boxSteps.delete(id); }, 0);
+		return;
+	}
+	if (st.k === navKey()) return;
 	view.name = st.name; view.setPage = st.setPage; view.streamFrom = st.streamFrom;
 	render();
 });
@@ -2754,6 +2802,8 @@ function openModal(dlg) {
 	if (render.focusKey) el = Array.from(dlg.querySelectorAll('button, input, select, textarea, [tabindex]')).find((x) => controlKey(x) === render.focusKey);
 	else if (render.keepLabel) el = Array.from(dlg.querySelectorAll('input, textarea')).find((x) => x.getAttribute('aria-label') === render.keepLabel);
 	for (const [cls, top] of render.dialogScroll || []) { const x = dlg.querySelector('.' + cls.trim().split(/\s+/).join('.')); if (x) x.scrollTop = top; }
+	/* in a box, a key that went in the rebuild (Back on the guide's first step) hands its focus to the main key */
+	if (!el && render.focusKey && dlg.classList.contains('box') && dlg.contains(document.activeElement)) el = dlg.querySelector('.box-main:not(:disabled)');
 	if (el && !el.disabled) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); }
 }
 /** Tabs as the ARIA pattern has them: Tab reaches the chosen one only, the arrow keys move between them. */
@@ -2805,7 +2855,7 @@ function controlKey(el) {
 
 function renderHead() {
 	const dot = $('#link-dot'), line = $('#link-line');
-	const colour = { connected: 'var(--ok)', pending: 'var(--amber-ink)', lost: 'var(--amber-ink)', connecting: 'var(--muted)', refused: 'var(--rec)' }[state.link];
+	const colour = { connected: 'var(--ok)', pending: 'var(--amber-ink)', lost: 'var(--amber-ink)', connecting: 'var(--muted)', refused: 'var(--rec)', naming: 'var(--muted)' }[state.link];
 	dot.style.background = colour;
 	line.textContent = {
 		connected: 'Connected to ' + state.pc,
@@ -2813,6 +2863,7 @@ function renderHead() {
 		lost: (state.pc || 'OBS PC') + ' · reconnecting',
 		connecting: 'Connecting to ' + location.hostname + '…',
 		refused: 'Not connected',
+		naming: 'Not connected',
 	}[state.link];
 	$('#browser-name').textContent = 'This browser: ' + settings.deviceName;
 	/* the mark's dot is red only while OBS is recording and we can see it; grey otherwise, never a false REC */
@@ -2826,103 +2877,243 @@ function renderHead() {
 	helpBtn.onclick = () => { view.help = true; render(); };
 }
 
-/**
- * The banners above every screen. They sit in a polite live region, so a banner that's already
- * showing is kept as it is: only a new one is announced, once.
- */
-const bannerNodes = new Map();
 /* Alerts don't sit on top of the screens: they notify, and show up in the Desk chat. */
 function renderBanners() {
 	$('#banners').replaceChildren();
 }
 
-/* ---------- waiting for Allow ---------- */
-function connectView() {
-	const host = location.host;
-	const step = (n, colour, ...text) => h('li', h('span.step-n', { style: { background: colour.bg, color: colour.ink } }, n), h('span', ...text));
-	let headline, sub, steps;
-	if (state.link === 'pending') {
-		headline = 'Waiting for Allow in OBS';
-		sub = state.pendingMessage || 'OBS is asking whether this browser may connect.';
-		steps = [
-			step(icon('check', 16), tint('ok'), 'You opened ', h('b', 'http://' + host), ', the address in OBS under ', h('b', 'Tools, OBS Director'), '.'),
-			step('2', tint('amber'), 'At the PC, press ', h('b', 'Allow'), ' on ', h('i', 'Allow "' + settings.deviceName + '" to connect?'), " Check the taskbar if you don't see it."),
-			step('3', { bg: 'var(--control)', ink: 'var(--muted)' }, 'This page opens Monitor by itself. Next time this browser connects straight away.'),
-		];
-	} else if (state.link === 'naming') {
-		headline = 'Connecting to OBS';
-		sub = 'OBS Director at ' + host;
-		steps = [];
-	} else if (state.link === 'refused') {
-		headline = 'Not connected';
-		sub = state.error || 'OBS refused the connection.';
-		if (state.errorCode === 'pin_needed' || state.errorCode === 'pin_wrong') {
-			/* the booth's PIN, the first time; then someone at OBS still presses Allow */
-			headline = 'Booth PIN';
-			const field = h('input.pin-field', { type: 'password', inputmode: 'numeric', autocomplete: 'off', maxlength: 4, pattern: '[0-9]{4}', 'aria-label': 'Booth PIN, 4 digits', placeholder: '····' });
-			const go = h('button.btn.primary', { type: 'submit', disabled: true }, 'Connect');
-			field.addEventListener('input', () => { field.value = field.value.replace(/[^0-9]/g, '').slice(0, 4); go.disabled = field.value.length !== 4; });
-			const form = h('form.pin-form', { onsubmit: (e) => { e.preventDefault(); if (field.value.length !== 4) return; pendingPin = field.value; state.link = 'connecting'; state.error = ''; connect(); render(); } }, field, go);
-			setTimeout(() => field.focus(), 0);
-			steps = [h('li.pin-step', form), step(icon('info', 16), tint('blue'), 'Ask the person at the PC for the PIN. Once this browser is allowed, it isn\u2019t asked again.')];
-		} else steps = [step(icon('alert', 16), tint('rec'), state.errorCode === 'denied' ? 'This page asks again in a minute, or reload it after someone at the PC is ready to press Allow.' : 'This page tries again by itself in a moment.')];
-	} else {
-		headline = 'Connecting to OBS';
-		sub = 'Looking for the OBS Director plugin at ' + host + '.';
-		steps = [step(icon('info', 16), tint('blue'), 'OBS needs to be open on that PC with the OBS Director plugin. If this takes long, check the address under Tools, OBS Director in OBS.')];
+/* ---------- every small box (0.30, S): one sheet ---------- */
+/**
+ * Every small box is this one sheet: on a phone it rises from the bottom, from 700 px wide it is a centred box. A head (title,
+ * one line under it, ✕), what the box holds (scrolling inside it when the keyboard or large text leaves too little room), then
+ * one bright main key across the width and a second one as a text key. Escape and a tap outside do what ✕ does; Tab stays
+ * inside it. o: { cls, id, title, sub, body, main, second, foot, head, onClose, closeName, stay }; a key: { label, icon, run,
+ * off, name, danger, key }. [stay]: it has to be answered (no ✕; Escape and a tap outside do nothing).
+ */
+function box(o) {
+	const id = o.id || 'box-title';
+	const dlg = h('dialog.box' + (o.cls || ''), { 'aria-labelledby': id });
+	const shut = () => { if (!o.stay && o.onClose) o.onClose(); };
+	const k = (x, cls) => x && h('button' + cls, { type: 'button', 'aria-label': x.name, 'data-key': x.key, disabled: !!x.off, onclick: x.run }, x.icon ? icon(x.icon, 22) : null, x.label);
+	const keys = o.main || o.second || o.foot ? h('div.box-keys', k(o.main, o.main && o.main.danger ? '.btn.danger-fill.box-main' : '.btn.primary.box-main'), k(o.second, '.btn.text.box-second'), o.foot) : null;
+	dlg.append(h('div.box-head', h('div.box-titles', h('h2.box-title#' + id, o.title), o.sub ? h('div.box-sub', o.sub) : null), o.head,
+		o.stay || !o.onClose ? null : h('button.box-x', { type: 'button', 'aria-label': o.closeName || 'Close', 'data-key': 'box-x', onclick: shut }, icon('close', 22))),
+	h('div.box-body' + (keys ? '' : '.box-last'), o.body), keys || '');
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); shut(); });
+	dlg.addEventListener('click', (e) => { if (e.target === dlg) shut(); });
+	/* Tab and Shift+Tab go round inside the box */
+	dlg.addEventListener('keydown', (e) => {
+		if (e.key !== 'Tab') return;
+		const all = Array.from(dlg.querySelectorAll('button, input, textarea, select, summary, [tabindex="0"], a[href]')).filter((x) => !x.disabled && x.getClientRects().length);
+		if (!all.length) return;
+		const first = all[0], last = all[all.length - 1];
+		if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); } else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+	});
+	return dlg;
+}
+/** Opens a box built by render() a moment later, once the page under it is in place. The control it was opened from is kept, by
+ * its key (the page is rebuilt) or itself (the head), to have the focus back once the box has gone. */
+const boxReturn = {};
+/** A box (or a sheet opened over a page: Clip info, Edit note) takes its own step in the history as it opens, once. */
+function boxStep(dlg) {
+	const id = dlg.getAttribute('aria-labelledby'), st = history.state;
+	if (!id || boxSteps.has(id) || !st || !st.obsd) return;
+	boxSteps.add(id);
+	try { history.pushState(Object.assign({}, st, { box: id, d: (st.d || 0) + 1 }), ''); } catch { /* fine */ }
+}
+/* each open box has a step in the browser's history, so Back closes it rather than leaving the page */
+const boxSteps = new Set();
+let boxPops = 0; // steps taken back by the page itself, not by Back
+/* a box rises once: rebuilt while open, it stands still */
+const boxShown = new Set();
+const openBox = (dlg) => {
+	setTimeout(() => {
+		if (dlg.open || !dlg.isConnected) return;
+		const id = dlg.getAttribute('aria-labelledby'), a = document.activeElement;
+		if (boxShown.has(id)) dlg.classList.add('again'); else boxShown.add(id);
+		/* opened from another box or menu that has gone: back to the page's control that one came from */
+		if (!(id in boxReturn)) boxReturn[id] = a && a !== document.body && !a.closest('dialog') ? ($('#view').contains(a) ? controlKey(a) : a) : view.pgFocus ? { key: view.pgFocus } : null;
+		boxStep(dlg);
+		openModal(dlg);
+		/* not ✕ first: the main key, or the box itself when it has none */
+		if (document.activeElement && document.activeElement.classList.contains('box-x')) {
+			const m = dlg.querySelector('.box-main:not(:disabled)');
+			if (m) m.focus(); else { dlg.tabIndex = -1; dlg.focus(); }
+		}
+	}, 0);
+	return dlg;
+};
+/** After a rebuild: a box that has gone gives the focus back to where it was opened from. */
+function boxGone(root) {
+	for (const id of [...boxShown]) if (!document.getElementById(id)) boxShown.delete(id);
+	for (const id of [...boxSteps]) {
+		if (document.getElementById(id)) continue;
+		boxSteps.delete(id);
+		/* closed by ✕, Escape or its keys: its step in the history goes too, or passes to a box opening in its place */
+		const st = history.state;
+		if (!st || !st.obsd || st.box !== id) continue;
+		const next = Array.from(root.querySelectorAll('dialog.box')).map((d) => d.getAttribute('aria-labelledby')).find((x) => x && !boxSteps.has(x));
+		if (next) { boxSteps.add(next); try { history.replaceState(Object.assign({}, st, { box: next }), ''); } catch { /* fine */ } } else { boxPops++; history.back(); }
 	}
-	if (state.link === 'naming') return h('main.center', h('section.connect', { 'aria-labelledby': 'connect-title' },
-		h('div.connect-head', h('span.tint-tile.connect-icon', icon('pc', 30)), h('h1.title#connect-title', headline), h('div.sub', sub))), nameSheet());
-	return h('main.center', h('section.connect', { 'aria-labelledby': 'connect-title' },
-		/* the PC above the words, as the app draws it, so a long title wraps without the icon floating */
-		h('div.connect-head', h('span.tint-tile.connect-icon', icon('pc', 30)),
-			h('h1.title#connect-title', headline), h('div.sub', sub)),
-		h('ol.steps', steps),
-		h('div.foot-note', 'Works in Chrome, Edge and Firefox on any computer on the same network, including the OBS PC itself. Nothing to install. Everything the phone app does works here too.'),
-		h('label.row', { style: { gap: '10px' } }, h('span.small', 'Name in OBS'),
-			h('input', { type: 'text', value: settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', style: { maxWidth: '280px' },
-				onchange: (e) => { settings.deviceName = e.target.value.trim() || defaultName(); saveSettings(); } }))));
+	for (const [id, back] of Object.entries(boxReturn)) {
+		if (document.getElementById(id)) continue;
+		delete boxReturn[id];
+		const el = !back ? null : typeof back === 'string' ? Array.from(root.querySelectorAll('button, input, select, textarea, [tabindex]')).find((x) => controlKey(x) === back)
+			: back.key ? Array.from(root.querySelectorAll('[data-key]')).find((x) => x.dataset.key === back.key) : back;
+		if (back && back.key && view.pgFocus === back.key) view.pgFocus = null;
+		if (el && el.isConnected && !el.disabled) el.focus({ preventScroll: true });
+	}
+}
+/** The clip a box is about: a plain sound tile (the browser holds no picture of it), its name and "Clip 2 · 37:28". */
+const clipCard = (title, line) => h('div.box-clip', h('span.box-cliptile', { 'aria-hidden': 'true' }, icon('volume', 28)), h('span.grow', h('b', title), h('small', line)));
+/** Two choice cards side by side: a title and a line each; the chosen one has a blue edge. */
+function choiceCards(label, options, current, pick) {
+	return h('div.box-group', h('div.box-label', { id: 'bl-' + cssId(label) }, label),
+		h('div.box-cards', { role: 'radiogroup', 'aria-labelledby': 'bl-' + cssId(label) }, options.map(([id, title, line]) =>
+			h('button.box-card' + (current === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(current === id), 'data-key': 'card-' + id, onclick: () => pick(id) },
+				h('b', title), h('small', line)))));
+}
+/** The three sizes a video comes in, as radio rows with about how big each is (today's estimate from the clip's length). */
+const QUALITIES = [['720', '720p', 'Good for WhatsApp, Status and Reels'], ['1080', '1080p', 'Sharp, for YouTube and Facebook'], ['full', 'Original', 'As the PC extracted it, full camera quality. For editing']];
+const aboutSize = (lenMs, q) => mb(lenMs / 1000 * (q === '720' ? 190000 : q === '1080' ? 500000 : 1000000));
+const qualityLabel = (q) => (QUALITIES.find((x) => x[0] === q) || QUALITIES[0])[1];
+function qualityRows(lenMs, current, pick) {
+	return h('div.box-radios', { role: 'radiogroup', 'aria-label': 'Size' }, QUALITIES.map(([id, title, line]) =>
+		h('button.box-radio' + (current === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(current === id), 'data-key': 'q-' + id, onclick: () => pick(id) },
+			h('span.box-ring', { 'aria-hidden': 'true' }), h('span.grow', h('b', title), h('small', line)), h('span.box-size', 'about ' + aboutSize(lenMs, id)))));
 }
 
 /**
- * Asked once, before the first connection: what OBS and everyone at the desk call this browser.
- * The box starts with the default; type a name, tap a suggestion, or keep the default.
+ * Extract video using clip (box 14): the clip's card, when (now or after the service), and for the controller whether it comes
+ * to this device by itself once it's ready, and in which size. A listener asks the controller instead. Kept in view.vbox.
  */
-function nameSheet() {
-	const dlg = h('dialog.sheet.name-sheet', { 'aria-labelledby': 'name-title' });
+function extractBox(b) {
+	const controller = state.canSendClipList, lenMs = b.lenMs || 0;
+	const busy = !!(state.status && state.status.recActive);
+	const close = () => { view.vbox = null; render(); };
+	const body = [clipCard(b.name, [b.number && b.name.indexOf(b.number) !== 0 ? b.number : null, lenMs ? clipLength(lenMs) : null].filter(Boolean).join(' · ')),
+		choiceCards('When', [['now', 'Now', (lenMs ? 'Ready in about ' + Math.max(1, Math.round(lenMs / 60000)) + ' min. ' : '') + 'The PC works harder' + (busy ? ' while OBS records.' : '.')],
+			['after', 'After the service', 'Starts when OBS stops recording and streaming.']], b.when, (v) => { b.when = v; render(); })];
+	if (controller && b.later) {
+		body.push(choiceCards('Send to this device', [['later', 'Later', 'Stays on the PC until you tap Download.'],
+			['ready', 'When it’s ready', qualityLabel(b.quality) + ', about ' + aboutSize(lenMs, b.quality) + '. It downloads here by itself. Keep this page open.']], b.send, (v) => { b.send = v; render(); }));
+		if (b.send === 'ready') body.push(h('div.box-group', h('div.box-label', 'Size'), qualityRows(lenMs, b.quality, (v) => { b.quality = v; render(); })));
+	}
+	return openBox(box({ cls: '.vbox', id: 'vbox-title', title: controller ? 'Extract video using clip' : 'Ask for the video',
+		sub: (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC, full camera quality.',
+		closeName: controller ? 'Close Extract video' : 'Close Ask for the video', onClose: close, body,
+		main: { label: controller ? 'Extract video using clip' : 'Ask for it', icon: 'pc', key: 'vbox-go', run: () => {
+			view.vbox = null;
+			b.go(b.when === 'now');
+			if (controller && b.later && b.send === 'ready') { autoDownloads.push({ ...b.later, quality: b.quality, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); }
+			render();
+		} } }));
+}
+/** Download to this device (box 15): the same card, the three sizes, and the main key saying about how big it is. */
+function downloadBox(b) {
+	const close = () => { view.vbox = null; render(); };
+	const size = aboutSize(b.lenMs, b.quality);
+	return openBox(box({ cls: '.vbox', id: 'vbox-title', title: 'Download to this device', closeName: 'Close Download to this device', onClose: close,
+		body: [clipCard(b.name, [b.number && b.name.indexOf(b.number) !== 0 ? b.number : null, b.lenMs ? clipLength(b.lenMs) : null].filter(Boolean).join(' · ')),
+			qualityRows(b.lenMs, b.quality, (v) => { b.quality = v; render(); }),
+			/* the browser can't see how much room its downloads have, so no size is ever said not to fit */
+			h('p.box-line', 'A 720p or 1080p copy is made by the PC first, then comes over the Wi-Fi. Your browser saves it with its other downloads; it stays on the PC too.')],
+		main: { label: 'Download · about ' + size, icon: 'down', key: 'vbox-go', name: 'Download to this device, ' + qualityLabel(b.quality) + ', about ' + size,
+			run: () => { view.vbox = null; downloadVideo(b.job, b.quality, b.name); render(); } } }));
+}
+
+/* ---------- connecting: Name this browser, Waiting for Allow, Booth PIN, Connected; the page under them is Monitor's Not connected ---------- */
+/** The box that goes with how the connection stands now, if any. */
+function connectBox() {
+	if (state.link === 'naming') return nameBox(true);
+	if (view.renaming) return nameBox(false);
+	if (state.link === 'pending' && !view.waitHidden) return waitBox();
+	/* the PIN box stays while the PIN is checked, so it can say so and be cancelled */
+	if ((state.link === 'refused' && /^pin_/.test(state.errorCode || '')) || (state.link === 'connecting' && pendingPin)) return pinBox();
+	if (state.link === 'connected' && view.joined) return joinedBox();
+	return null;
+}
+/** Waiting for Allow and the moment after: the browser … the PC, with three dots that move gently while waiting (still where less motion is asked for). */
+const browserToPc = (done) => h('div.box-link' + (done ? '.done' : ''), { 'aria-hidden': 'true' }, h('span.box-cookie', icon('browser', 32)),
+	done ? h('span.box-linkok', icon('check', 28)) : h('span.box-dots', h('i'), h('i'), h('i')), h('span.box-cookie', icon('pc', 32)));
+const pcHere = () => state.pc || settings.lastPc || location.hostname;
+/** "Booth · 192.168.1.20:4470", or the address alone while the PC's name isn't known */
+const pcWhere = () => (pcHere() === location.hostname ? location.host : pcHere() + ' · ' + location.host);
+/** Stops asking the PC: the socket goes, and the page offers Connect again (no retry by itself). */
+function cancelConnecting() {
+	pendingPin = ''; clearTimeout(pinTimer); clearTimeout(reconnectTimer); askAgainOff();
+	if (ws) { const old = ws; ws = null; try { old.close(); } catch { /* gone */ } }
+	state.link = 'refused'; state.errorCode = 'cancelled'; state.error = ''; view.waitHidden = false;
+	render();
+}
+function waitBox() {
+	return openBox(box({ id: 'wait-title', title: 'Waiting for Allow', sub: pcWhere(), closeName: 'Close',
+		onClose: () => { view.waitHidden = true; render(); },
+		body: [browserToPc(false), h('p.box-say', { role: 'status' }, 'OBS on ' + pcHere() + ' is asking about ', h('b', settings.deviceName), '. Someone at the PC presses Allow. Once only.')],
+		second: { label: 'Cancel', name: 'Cancel connecting', key: 'wait-cancel', run: cancelConnecting } }));
+}
+/** Connected after waiting for Allow: said for a moment, then it closes by itself. */
+function joinedBox() {
+	if (Date.now() > view.joined) { view.joined = 0; return null; }
+	setTimeout(() => { if (view.joined) { view.joined = 0; render(); } }, Math.max(0, view.joined - Date.now()) + 20);
+	return openBox(box({ id: 'joined-title', title: 'Connected', sub: pcWhere(), onClose: () => { view.joined = 0; render(); },
+		body: [browserToPc(true), h('p.box-say', { role: 'status' }, 'Connected to ' + pcHere() + '.')] }));
+}
+/**
+ * Booth PIN (box 11): four boxes over one number field; it connects by itself after the fourth. A wrong PIN shakes once (not where
+ * less motion is asked for), clears and says so; a PC that doesn't answer says that. ✕ stops connecting.
+ */
+function pinBox() {
+	const wrong = state.errorCode === 'pin_wrong';
+	const checking = state.link === 'connecting' && !!pendingPin;
+	/* a password field: the numbers never stand readable on a screen in the booth, and the browser doesn't offer to keep them */
+	const field = h('input.box-pinfield', { type: 'password', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 4, 'aria-label': 'Booth PIN, 4 numbers', disabled: checking });
+	/* a wrong PIN shakes once: a rebuild meanwhile carries the shake on from where it was */
+	const since = Date.now() - (state.pinWrongAt || 0);
+	const cells = h('div.box-pin' + (wrong && since < 300 ? '.shake' : ''), { 'aria-hidden': 'true', style: wrong && since < 300 ? { animationDelay: -since + 'ms' } : null }, [0, 1, 2, 3].map(() => h('span')));
+	const paint = () => { const n = checking ? 4 : field.value.length; Array.from(cells.children).forEach((c, i) => { c.textContent = i < n ? '\u2022' : ''; c.classList.toggle('here', i === n && document.activeElement === field); }); };
+	field.addEventListener('input', () => {
+		field.value = field.value.replace(/[^0-9]/g, '').slice(0, 4); paint();
+		if (field.value.length === 4) { pendingPin = field.value; state.link = 'connecting'; state.error = ''; state.pinSaid = ''; connect(); render(); }
+	});
+	for (const ev of ['focus', 'blur']) field.addEventListener(ev, paint);
+	const said = checking ? '' : state.pinSaid || (wrong ? 'That PIN isn\u2019t right. Ask the person at the PC and try again.' : '');
+	const dlg = box({ cls: '.pin-box', id: 'pin-title', title: 'Booth PIN', sub: 'To connect to ' + pcHere() + '. Ask the person at the PC.', closeName: 'Close Booth PIN',
+		onClose: cancelConnecting,
+		body: [h('label.box-pinwrap', field, cells), said ? h('p.box-error', { role: 'alert' }, said) : null,
+			h('p.box-say.small', { role: 'status' }, checking ? 'Checking with ' + pcHere() + '…' : 'Connects by itself after the fourth number. Once this browser is allowed, it isn\u2019t asked again.')] });
+	paint();
+	setTimeout(() => { if (dlg.open && !checking) { field.focus(); paint(); } }, 30);
+	return openBox(dlg);
+}
+/**
+ * Name this browser (box 10): asked once before the first connection ([first]: Connect as … or Keep the default name; it has to be
+ * answered), and from Not connected's Change name later (a new name shows from the next connection).
+ */
+function nameBox(first) {
 	const def = defaultName();
-	const field = h('input', { type: 'text', value: view.nameDraft != null ? view.nameDraft : settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', autocomplete: 'off' });
+	const field = h('input.box-field', { type: 'text', value: view.nameDraft != null ? view.nameDraft : settings.deviceName, maxlength: 40, 'aria-label': 'Name in OBS', autocomplete: 'off' });
 	const go = (name) => {
 		const n = String(name || '').trim().slice(0, 40);
 		if (!n) { field.focus(); return; }
-		settings.deviceName = n;
-		settings.nameChosen = true;
-		saveSettings();
-		view.nameDraft = null;
-		dlg.close();
-		state.link = 'connecting';
-		connect();
+		settings.deviceName = n; settings.nameChosen = true; saveSettings();
+		view.nameDraft = null; view.renaming = false;
+		if (first) { state.link = 'connecting'; connect(); } else toast('Saved. The new name shows from the next connection.');
 		render();
 	};
-	const btn = h('button.btn.primary.wide', { type: 'button', onclick: () => go(field.value) });
-	const label = () => { const n = field.value.trim(); btn.textContent = n ? 'Connect as \u201c' + n.slice(0, 40) + '\u201d' : 'Type a name'; btn.disabled = !n; };
+	const main = { label: '', icon: first ? 'power' : null, key: 'name-go', run: () => go(field.value) };
+	const dlg = box({ id: 'name-title', title: 'Name this browser', sub: 'OBS, the desk and your clips show this name.', stay: first, onClose: first ? null : () => { view.renaming = false; view.nameDraft = null; render(); },
+		body: [field, h('div.box-chips', ['Camera 1', 'Camera 2', 'Sound desk', 'Livestream'].map((t) =>
+			h('button.box-chip', { type: 'button', onclick: () => { field.value = t; view.nameDraft = t; label(); field.focus(); } }, t))),
+		h('p.box-line', first ? 'It shows on the Allow question at the PC, in the Desk chat and next to the clips it marks. Change it any time in Settings.' : 'A new name shows from the next connection.')],
+		main, second: first ? { label: 'Keep the default name', key: 'name-default', run: () => go(def) } : null });
+	const btn = dlg.querySelector('.box-main');
+	const label = () => { const n = field.value.trim(); btn.replaceChildren(...(first ? [icon('power', 22)] : []), !n ? 'Type a name' : first ? 'Connect as \u201c' + n.slice(0, 40) + '\u201d' : 'Save the name'); btn.disabled = !n; };
 	field.addEventListener('input', () => { view.nameDraft = field.value; label(); });
 	field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(field.value); } });
 	label();
-	dlg.append(h('div.sheet-body',
-		h('span.tint-tile.name-icon', icon('browser', 28)),
-		h('h2.card-title#name-title', 'Name this browser'),
-		h('div.small', 'This is how OBS and everyone at the desk will see this browser: on the Allow question at the PC, in the Desk chat and next to the clips it marks.'),
-		h('label.name-field', h('span.name-label', 'Name in OBS'), field),
-		h('div.pill-row', ['Camera 1', 'Camera 2', 'Sound desk', 'Livestream'].map((t) =>
-			h('button.pill-filter', { type: 'button', onclick: () => { field.value = t; view.nameDraft = t; label(); field.focus(); } }, t))),
-		btn,
-		h('button.btn.text.wide', { type: 'button', onclick: () => go(def) }, 'Keep the default name'),
-		h('div.small.muted', 'You can change it any time in Settings, Connection.')));
-	/* it has to be answered: Escape and a click outside don't close it */
-	dlg.addEventListener('cancel', (e) => e.preventDefault());
-	setTimeout(() => { if (!dlg.open) openModal(dlg); field.focus(); field.select(); }, 0);
-	return dlg;
+	setTimeout(() => { if (dlg.open && document.activeElement !== field) { field.focus(); field.select(); } }, 30);
+	return openBox(dlg);
 }
 
 /* ---------- the app: navigation and pages ---------- */
@@ -2932,7 +3123,8 @@ function appView() {
 	const nav = [['monitor', 'Monitor', 'head'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
 	const current = view.name === 'recording' ? 'recordings' : view.name === 'stream' ? (view.streamFrom === 'settings' ? 'settings' : 'monitor') : view.name;
 	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, settings: settingsPage }[view.name] || monitorPage;
-	if (view.name === 'desk') { state.deskUnread = 0; state.deskAlert = 0; setTimeout(reportSeen, 0); }
+	/* the unread count as Desk opens, for its unread line; then it's read */
+	if (view.name === 'desk') { if (!desk.open) { desk.open = true; desk.unreadAt = state.deskUnread; desk.follow = true; } state.deskUnread = 0; state.deskAlert = 0; setTimeout(reportSeen, 0); } else desk.open = false;
 	return h('div.app',
 		h('nav.nav', { 'aria-label': 'Main' },
 			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-label': label, 'aria-current': current === id ? 'page' : 'false', onclick: () => { if (id === 'settings' && view.name === 'settings') view.setPage = null; view.name = id; view.open = null; render(); } },
@@ -2975,7 +3167,7 @@ function bottomDock() {
 function deskWithPlayer() {
 	const parts = deskPage();
 	const key = nowPlaying();
-	if (key) parts.splice(parts.length - 1, 0, h('div.desk-player', miniPlayer(key)));
+	if (key) parts.splice(3, 0, h('div.desk-player', miniPlayer(key)));
 	return parts;
 }
 
@@ -3108,7 +3300,8 @@ function recBlock() {
 	return h('section.mo-rec', { 'aria-label': 'OBS recording' },
 		h('div.grow',
 			h('span.mo-pill.' + kind, dot, label),
-			known ? bind(h('div.mo-time' + (running ? '' : '.muted')), () => tc(nowFileTimeMs())) : h('div.mo-time.muted', '–:–:–'),
+			/* OBS closed: the last figure it sent isn't a time of anything now */
+			closed ? h('div.mo-time.muted', { 'aria-label': 'No recording time while OBS is closed' }, '–') : known ? bind(h('div.mo-time' + (running ? '' : '.muted')), () => tc(nowFileTimeMs())) : h('div.mo-time.muted', '–:–:–'),
 			line),
 		h('div.mo-reckeys', key));
 }
@@ -3343,7 +3536,7 @@ function switchLine(ic, label, on, flip, sub, o = {}) {
 function switchesCard() {
 	const lost = state.link !== 'connected', closed = state.obsClosed && !lost;
 	const sub = bind(h('span.mo-swsub'), () => (lost && state.listening ? 'Paused until the connection is back' : closed ? 'Comes back when OBS opens'
-		: state.listening ? (audio.receiving() ? 'This browser · peak ' + Math.round(Math.max(meters.db[0], meters.db[1])) + ' dB' : 'No sound arriving') : 'Off'));
+		: state.listening ? (audio.receiving() ? 'This browser · peak ' + dbText(Math.max(meters.db[0], meters.db[1])) : 'No sound arriving') : 'Off'));
 	const on = state.listening && !lost && !closed;
 	const parts = [switchLine('head', 'Listen', state.listening, () => (state.listening ? audio.stop() : audio.start()), sub, { off: closed })];
 	if (on) {
@@ -3440,18 +3633,25 @@ function clipDock() {
 }
 
 /* ---------- Monitor while not connected: the last PC, Connect again, the four steps folded once a PC was used ---------- */
-const notConnectedNow = () => !!settings.lastPc && (state.link === 'connecting' || (state.link === 'refused' && !/^pin_/.test(state.errorCode || '')));
+/** Not connected now, and not lost either: Monitor is the connect page, with its boxes (Name, Waiting for Allow, Booth PIN) over it. */
+const notConnectedNow = () => /^(connecting|naming|pending|refused)$/.test(state.link);
 function notConnected() {
-	const busy = state.link === 'connecting';
-	const open = view.stepsOpen === true;
+	const busy = state.link === 'connecting', waiting = state.link === 'pending', naming = state.link === 'naming';
+	/* the four steps are open until a PC has been used */
+	const open = view.stepsOpen === undefined ? !settings.lastPc : view.stepsOpen === true;
+	/* the PIN's own words stand in its box, not twice */
+	const why = state.errorCode === 'cancelled' ? 'You stopped connecting. Connect again when someone at the PC is ready to press Allow.' : /^pin_/.test(state.errorCode || '') ? '' : state.error;
+	const after = !state.askAgain ? '' : state.errorCode === 'denied' ? 'This page asks again in a minute.' : 'This page tries again by itself in a moment.';
 	const step = (n, title, text) => h('li', h('span.mo-stepn', n), h('span', h('b', title), h('span.small', text)));
 	return [h('h1.sr', 'Monitor, not connected'),
 		h('section.mo-off', { 'aria-label': 'Not connected' },
 			h('span.mo-offpic', { 'aria-hidden': 'true' }, icon('pc', 64)),
-			h('h2.mo-offname', settings.lastPc),
-			h('div.mo-offsub', busy ? 'Connecting…' : 'The last PC this browser used'),
-			h('button.btn.primary.mo-offgo', { type: 'button', disabled: busy, onclick: () => { state.link = 'connecting'; state.error = ''; retry = 0; connect(); render(); } }, icon('power', 22), busy ? 'Connecting…' : 'Connect again'),
-			!busy && state.error ? h('div.mo-offerr', { role: 'alert' }, state.error) : null,
+			h('h2.mo-offname', pcHere()),
+			h('div.mo-offsub', busy ? 'Connecting…' : waiting ? 'Waiting for Allow in OBS' : settings.lastPc ? 'The last PC this browser used' : 'The PC this page comes from'),
+			waiting ? h('button.btn.primary.mo-offgo', { type: 'button', onclick: () => { view.waitHidden = false; render(); } }, icon('power', 22), 'Waiting for Allow…')
+				: h('button.btn.primary.mo-offgo', { type: 'button', disabled: busy || naming, onclick: () => { state.link = 'connecting'; state.error = ''; state.errorCode = ''; retry = 0; connect(); render(); } }, icon('power', 22), busy ? 'Connecting…' : settings.lastPc ? 'Connect again' : 'Connect'),
+			busy ? h('button.mo-textkey', { type: 'button', 'data-key': 'connect-cancel', onclick: cancelConnecting }, 'Cancel') : null,
+			!busy && !waiting && why ? h('div.mo-offerr', { role: 'alert' }, why, after ? h('small', after) : null) : null,
 			h('div.mo-fold',
 				h('button.mo-foldhead', { type: 'button', 'aria-expanded': String(open), onclick: () => { view.stepsOpen = !open; render(); } },
 					icon('info', 22), h('span.grow', h('b', 'First time here?'), h('span.small', 'Four steps to get connected')), icon('chevDown', 22)),
@@ -3460,6 +3660,7 @@ function notConnected() {
 					step('2', 'Use the same network', 'This device and the PC need to be on the same network.'),
 					step('3', 'Allow this browser', 'The first time, OBS asks whether to let this browser in. Click Allow on the PC.'),
 					step('4', 'Listen and mark clips', 'Turn on Listen to hear the mix. ' + (touchScreen() ? 'Tap' : 'Click') + ' Start clip at a good moment, and End when it’s over.')) : null),
+			h('div.mo-offname-row', h('span.grow', 'Shows in OBS as ', h('b', settings.deviceName)), h('button.mo-textkey', { type: 'button', 'data-key': 'change-name', onclick: () => { view.renaming = true; render(); } }, 'Change name')),
 			h('p.mo-offstill', 'Your recordings and clips are still here.'),
 			h('button.mo-textkey', { type: 'button', onclick: () => { view.name = 'recordings'; render(); } }, 'Open Recordings'))];
 }
@@ -3478,62 +3679,130 @@ function monitorPage() {
 
 /* ---------- the desk chat, laid out like a messaging app ---------- */
 const nameInks = ['blue', 'amber', 'ok', 'rec', 'purple', 'teal', 'orange'];
-function nameInk(name) {
+/** A name's colour index: one colour per name everywhere, whatever its capitals or spaces. */
+function nameIndex(name) {
 	let x = 0;
-	for (const ch of name) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
-	return `var(--${nameInks[x % nameInks.length]}-ink)`;
+	for (const ch of String(name || '').trim().toLowerCase()) x = (x * 31 + ch.charCodeAt(0)) >>> 0;
+	return x % nameInks.length;
 }
+const nameInk = (name) => `var(--${nameInks[nameIndex(name)]}-ink)`;
+const initialOf = (name) => { const m = /[\p{L}\p{N}]/u.exec(String(name || '')); return m ? m[0].toUpperCase() : '?'; };
 function chatDay(at) {
 	const d = new Date(at), t = new Date();
 	const days = Math.round((new Date(t.toDateString()) - new Date(d.toDateString())) / 86400000);
 	return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' });
 }
+/** The chat's own state between rebuilds: whether it keeps to the newest, how many of the others' lines were seen there, the unread
+ * count as Desk opened (for the unread line), and the runs of marked clips opened with Show. */
+const desk = { follow: true, seen: 0, open: false, unreadAt: 0, runs: new Set() };
+/* the keyboard opening (the page gets shorter): the newest line stays in sight */
+addEventListener('resize', () => { const l = $('#chat-list'); if (l && desk.follow) l.scrollTop = l.scrollHeight; });
 
+/**
+ * The desk chat (0.30, Q): a group chat with the OBS desk and everyone connected. A head with the initials of who has written here;
+ * others on the left with their coloured name (not repeated within 5 minutes), this browser's on the right with ticks; a message
+ * that didn't go has a red line under it to try again; events as quiet centred lines; alerts as amber cards with their real
+ * actions; this browser's clips where they were made, runs of them folded into "4 clips marked · Show". Scrolled up while new
+ * lines come, a key counts them. Enter sends with a keyboard (Shift+Enter a new line); on a touch screen Send sends.
+ */
 function deskPage() {
 	const connected = state.link === 'connected';
+	const press = pressWord();
+	const hhmm = (t) => pad2(new Date(t).getHours()) + ':' + pad2(new Date(t).getMinutes());
+	const others = (m) => !m.mine && m.kind !== 'note';
+	/* this browser's clips go in where they were made: only clips since the chat's first line, so an empty chat doesn't fill with old clips */
+	const from = state.desk.length ? Math.min(...state.desk.map((m) => m.at)) : Infinity;
+	const rows = state.desk.map((m) => ({ m, at: m.at, id: m.id }));
+	for (const r of recordings) for (const c of r.clips) if ((c.createdAt || 0) >= from) rows.push({ r, c, at: c.createdAt, id: 'clip:' + r.file + ':' + c.id });
+	rows.sort((a, b) => a.at - b.at);
+	const othersCount = state.desk.filter(others).length;
+	const firstUnread = desk.unreadAt > 0 ? (rows.filter((x) => x.m && others(x.m)).slice(-desk.unreadAt)[0] || {}).id : null;
 	const list = h('div.chat-list#chat-list', { role: 'log', 'aria-label': 'Desk chat' });
-	let lastDay = '', lastFrom = null;
-	if (!state.desk.length) list.append(h('div.chat-empty', 'No messages yet. Write to the volunteers at the OBS desk.'));
-	for (const m of state.desk) {
-		const day = chatDay(m.at);
-		if (day !== lastDay) { list.append(h('div.chat-day', h('span', day))); lastDay = day; lastFrom = null; }
-		const hhmm = pad2(new Date(m.at).getHours()) + ':' + pad2(new Date(m.at).getMinutes());
-		if (m.kind === 'note') { list.append(h('div.chat-day.chat-note', h('span', hhmm + '  ' + m.text))); lastFrom = null; continue; }
-		if (m.kind === 'alert') {
-			list.append(h('div.chat-alert' + (m.severe ? '.severe' : ''), { role: 'note' },
-				h('div.row', icon('alert', 18), h('b.grow', m.from), h('span.small', hhmm)),
-				h('div', m.text),
-				(m.offerStart || m.deskText) && h('div.row',
-					m.offerStart && state.canControl && h('button.btn.primary.small-btn', { type: 'button', onclick: () => act('record.start') }, icon('rec', 16), 'Start recording'),
-					m.deskText && h('button.btn.outline.small-btn', { type: 'button', onclick: () => sendDesk(m.deskText) }, icon('send', 16), 'Tell the desk'))));
-			lastFrom = null;
+	if (!state.desk.length) list.append(h('div.chat-empty', 'No messages yet. Write to the volunteers at the OBS desk; everyone connected sees it.'));
+	const clipLine = (r, c) => {
+		const key = clipKey(r, c), playing = player.key === key && !player.paused;
+		return h('div.chat-clip', h('button.chat-clipbtn', { type: 'button', 'data-key': 'dclip-' + cssId(c.id), 'aria-label': (playing ? 'Stop ' : 'Play ') + shortName(c) + ', ' + clipLength(keptMs(c)),
+			onclick: () => { if (playing) player.stop(); else player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips); render(); } },
+		h('span.chat-clipplay', { 'aria-hidden': 'true' }, icon(playing ? 'stop' : 'play', 18)),
+		h('span.grow', h('b', shortName(c)), h('small', [hhmm(c.createdAt), clipLength(keptMs(c)), c.pc].filter(Boolean).join(' · ')))));
+	};
+	let lastDay = '', prev = null;
+	for (let i = 0; i < rows.length; i++) {
+		const x = rows[i];
+		const day = chatDay(x.at);
+		if (day !== lastDay) { list.append(h('div.chat-day', h('span', day))); lastDay = day; prev = null; }
+		if (x.c) {
+			let j = i;
+			while (j < rows.length && rows[j].c && chatDay(rows[j].at) === day) j++;
+			const run = rows.slice(i, j);
+			if (run.length >= 2 && !desk.runs.has(x.id)) {
+				list.append(h('div.chat-run', h('button', { type: 'button', 'data-key': 'run-' + cssId(x.id), 'aria-label': 'Show the ' + run.length + ' clips', onclick: () => { desk.runs.add(x.id); render(); } },
+					run.length + ' clips marked · ', h('b', 'Show'))));
+				list.append(clipLine(run[run.length - 1].r, run[run.length - 1].c));
+			} else run.forEach((y) => list.append(clipLine(y.r, y.c)));
+			i = j - 1;
+			prev = null;
 			continue;
 		}
-		const showName = !m.mine && lastFrom !== (m.desk ? '\u0000desk' : m.from);
-		lastFrom = m.mine ? null : (m.desk ? '\u0000desk' : m.from);
-		const time = pad2(new Date(m.at).getHours()) + ':' + pad2(new Date(m.at).getMinutes());
-		const press = touchScreen() ? 'tap' : 'click';
+		const m = x.m;
+		if (x.id === firstUnread) list.append(h('div.chat-unread', h('span', desk.unreadAt === 1 ? '1 unread' : desk.unreadAt + ' unread')));
+		if (m.kind === 'note') { list.append(h('div.chat-day.chat-note', h('span', hhmm(m.at) + '  ' + m.text))); prev = null; continue; }
+		if (m.kind === 'alert') {
+			const group = m.alert === 'drops' ? 'stream' : m.alert === 'disk' ? 'pc' : null;
+			const start = m.offerStart && state.canControl;
+			const key = (label, bright, run) => h('button.chat-akey' + (bright ? '.bright' : ''), { type: 'button', onclick: run }, label);
+			list.append(h('div.chat-alert' + (m.severe ? '.severe' : ''), { role: 'note' },
+				h('div.chat-ahead', icon('alert', 20), h('span.grow', h('b', m.from), h('span', m.text)), h('span.small', hhmm(m.at))),
+				m.deskText || group || start ? h('div.chat-akeys',
+					m.deskText ? key('Tell the desk', true, () => sendDesk(m.deskText)) : null,
+					group ? key('Stream and PC', !m.deskText, () => openStream(group)) : null,
+					start ? key('Start recording', !m.deskText && !group, () => act('record.start')) : null) : null));
+			prev = null;
+			continue;
+		}
+		const sender = m.desk ? '\u0000desk' : m.from;
+		const p = prev && prev.m;
+		const showName = !m.mine && !(p && !p.mine && !p.kind && (p.desk ? '\u0000desk' : p.from) === sender && m.at - p.at <= 300000);
+		prev = x;
+		const failed = m.state === 'failed';
 		/* like a messaging app: one grey tick on its way, two grey at the desk, two blue once someone has looked */
-		const tick = m.mine ? ({ sending: ['check', 'Sent, not at the desk yet'], failed: ['alert', 'Not sent, ' + press + ' to try again'], seen: ['ticks', 'Seen'] }[m.state] || ['ticks', 'Delivered to the desk']) : null;
-		const info = m.mine && m.state !== 'failed';
-		const bubble = h('div.bubble' + (m.mine ? '.out' : '.in') + (m.state === 'failed' ? '.failed' : '') + (info ? '.has-info' : ''),
-			{ onclick: m.state === 'failed' ? () => postDesk(m) : info ? () => { view.deskInfo = m.id; render(); } : null,
-				title: m.state === 'failed' ? 'Not sent: ' + press + ' to try again' : info ? press[0].toUpperCase() + press.slice(1) + ' for who has seen it' : null,
-				role: info || m.state === 'failed' ? 'button' : null, tabindex: info || m.state === 'failed' ? '0' : null,
-				onkeydown: info || m.state === 'failed' ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } : null },
+		const tick = m.mine ? ({ sending: ['check', 'Sent, not at the desk yet'], failed: ['alert', 'Not sent'], seen: ['ticks', 'Seen'] }[m.state] || ['ticks', 'Delivered to the desk']) : null;
+		const info = m.mine && !failed;
+		const bubble = h('div.bubble' + (m.mine ? '.out' : '.in') + (failed ? '.failed' : '') + (info ? '.has-info' : ''),
+			{ onclick: failed ? () => postDesk(m) : info ? () => { view.deskInfo = m.id; render(); } : null,
+				title: failed ? 'Not sent: ' + press + ' to try again' : info ? press[0].toUpperCase() + press.slice(1) + ' for who has seen it' : null,
+				role: info || failed ? 'button' : null, tabindex: info || failed ? '0' : null, 'data-key': info || failed ? 'msg-' + m.id : null,
+				onkeydown: info || failed ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } } : null },
 			showName && h('div.who', { style: { color: m.desk ? 'var(--ok-ink)' : nameInk(m.from) } }, m.from || 'Someone'),
 			h('div.text', m.text),
-			h('div.meta', m.state === 'failed' && h('span.fail', 'Not sent · ' + press + ' to try again'),
+			h('div.meta',
 				/* a message that takes a moment says what it is waiting for, instead of a silent clock */
 				m.state === 'sending' && bind(h('span.waiting'), () => (m.state === 'sending' && Date.now() - m.at > 1500 ? 'Waiting for ' + (state.pc || 'the PC') + '…' : '')),
-				h('span', time),
-				tick && h('span.tick' + (m.state === 'seen' ? '.seen' : ''), { 'aria-label': tick[1], title: tick[1] }, icon(tick[0], 15))));
-		list.append(h('div.chat-row' + (m.mine ? '.mine' : '') + (showName ? '.first' : ''), bubble));
+				h('span', hhmm(m.at)),
+				tick && h('span.tick' + (m.state === 'seen' ? '.seen' : failed ? '.fail' : ''), { 'aria-label': tick[1], title: tick[1] }, icon(tick[0], 15))));
+		list.append(h('div.chat-row' + (m.mine ? '.mine' : '') + (showName ? '.first' : ''), bubble,
+			failed ? h('button.chat-fail', { type: 'button', onclick: () => postDesk(m) }, 'Not sent · ' + press + ' to try again') : null));
 	}
-	const box = h('textarea', { rows: 1, maxlength: 1000, placeholder: connected ? (touchScreen() ? 'Message' : 'Message  (Enter to send, Shift+Enter for a new line)') : 'Not connected', 'aria-label': 'Message', disabled: !connected });
+	/* following the newest: what is there now counts as seen; scrolled up, a key counts what came since */
+	if (desk.follow) desk.seen = othersCount;
+	const fresh = desk.follow ? 0 : Math.max(0, othersCount - desk.seen);
+	list.addEventListener('scroll', () => {
+		const end = list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+		if (end === desk.follow) return;
+		desk.follow = end;
+		if (end) { desk.seen = state.desk.filter(others).length; const k = $('.chat-new'); if (k) k.remove(); }
+	}, { passive: true });
+	const newKey = fresh ? h('button.chat-new', { type: 'button', onclick: () => { desk.follow = true; desk.seen = othersCount; list.scrollTop = list.scrollHeight; render(); } },
+		icon('chevDown', 20), fresh + ' new') : null;
+	/* the head: the initials of who has written here (the page isn't told who is connected now) */
+	const people = [...new Set(state.desk.filter((m) => !m.mine && !m.kind).map((m) => (m.desk ? 'OBS desk' : m.from || 'Someone')))].slice(-4);
+	const head = h('div.chat-head', { role: 'heading', 'aria-level': '1' },
+		people.length ? h('span.chat-faces', { 'aria-hidden': 'true' }, people.map((n) => h('span', { style: { background: `var(--${nameInks[nameIndex(n)]}-tint)`, color: `var(--${nameInks[nameIndex(n)]}-ink)` } }, initialOf(n)))) : null,
+		h('span.grow', h('b', 'The desk'), h('small', connected ? 'Everyone connected to ' + (state.pc || 'the PC') + ' sees it' : 'Not connected · messages send once connected')));
+	const box = h('textarea', { rows: 1, maxlength: 1000, placeholder: connected ? (hasKeyboard() && !touchScreen() ? 'Message the desk · Enter sends' : 'Message the desk') : 'Not connected', 'aria-label': 'Message', disabled: !connected });
 	const sendBtn = h('button.send', { type: 'button', 'aria-label': 'Send', disabled: true }, icon('send', 20));
 	const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 140) + 'px'; sendBtn.disabled = !connected || !box.value.trim(); };
-	const go = () => { const t = box.value; if (!t.trim() || !connected) return; box.value = ''; grow(); sendDesk(t); };
+	const go = () => { const t = box.value; if (!t.trim() || !connected) return; box.value = ''; grow(); desk.follow = true; sendDesk(t); };
 	box.addEventListener('input', grow);
 	/* with a keyboard, Enter sends and Shift+Enter is a new line, as in every chat; on a touch screen
 	 * the keyboard's Return is a new line and the Send button sends. Ctrl/Cmd+Enter always sends. */
@@ -3541,33 +3810,27 @@ function deskPage() {
 		if (e.key !== 'Enter' || e.isComposing) return;
 		if (e.ctrlKey || e.metaKey || (!e.shiftKey && !touchScreen())) { e.preventDefault(); go(); }
 	});
+	box.addEventListener('focus', () => setTimeout(() => { if (desk.follow) list.scrollTop = list.scrollHeight; }, 300));
 	sendBtn.addEventListener('click', go);
 	setTimeout(grow, 0);
-	/* no big title: the bottom bar names the page; a screen reader still hears it as the page's heading */
 	const infoMsg = view.deskInfo && state.desk.find((m) => m.id === view.deskInfo);
-	return [h('h1.sr', 'Desk'), list, h('div.composer', box, sendBtn), infoMsg ? messageInfoSheet(infoMsg) : null];
+	return [h('h1.sr', 'Desk'), head, h('div.chat-wrap', list, newKey), h('div.composer', box, sendBtn), infoMsg ? messageInfoSheet(infoMsg) : null];
 }
 
 /** Message info: who has seen one of your messages and when, and when it reached the desk. */
 function messageInfoSheet(m) {
-	const dlg = h('dialog.sheet', { 'aria-labelledby': 'msg-info-title' });
-	const close = () => { view.deskInfo = null; dlg.close(); render(); };
+	const close = () => { view.deskInfo = null; render(); };
 	const hhmm = (t) => pad2(new Date(t).getHours()) + ':' + pad2(new Date(t).getMinutes());
 	const line = (name, at) => h('div.info-line', h('span.grow', name), at ? h('span.small', hhmm(at)) : null);
 	const seen = m.seenBy || [];
-	dlg.append(h('div.sheet-body',
-		h('div.row', h('h2.card-title.grow#msg-info-title', 'Message info'), h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 22))),
+	return openBox(box({ id: 'msg-info-title', title: 'Message info', sub: hhmm(m.at), closeName: 'Close Message info', onClose: close, body: [
 		h('div.chat-row.mine', h('div.bubble.out', h('div.text', m.text),
 			h('div.meta', h('span', hhmm(m.at)), h('span.tick' + (m.state === 'seen' ? '.seen' : ''), { 'aria-hidden': 'true' }, icon(m.state === 'sending' ? 'check' : 'ticks', 15))))),
 		h('div.info-head.seen', { role: 'heading', 'aria-level': '3' }, icon('ticks', 16), 'Seen by'),
 		seen.length ? seen.map((x) => line(x.desk ? 'OBS desk' : x.name, x.at)) : h('div.small.info-none', m.state === 'seen' ? 'The OBS desk' : 'Nobody yet'),
 		h('div.info-head', { role: 'heading', 'aria-level': '3' }, icon(m.state === 'sending' ? 'check' : 'ticks', 16),
-			m.state === 'sending' ? 'Sent, not at the desk yet' : 'Delivered to the desk'),
-		m.state === 'sending' ? null : line(state.pc || 'OBS PC', m.at)));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-	setTimeout(() => { openModal(dlg); }, 0);
-	return dlg;
+			m.state === 'sending' ? 'Sent, not at the desk yet' : m.state === 'failed' ? 'Not sent' : 'Delivered to the desk'),
+		m.state === 'sending' || m.state === 'failed' ? null : line(state.pc || 'OBS PC', m.at)] }));
 }
 
 /** OBS is closed and the PC app answers: say what still works, as the phone does. */
@@ -4032,16 +4295,9 @@ function tagChoices(extra = []) {
 
 /** Every tag in use, with how many clips have it; choosing one filters the list. */
 function tagSheet(tags, uses) {
-	const dlg = h('dialog.sheet', { 'aria-labelledby': 'tags-title' });
-	const close = () => { view.tagSheet = false; dlg.close(); render(); };
-	dlg.append(h('div.sheet-body',
-		h('div.row', h('h2.card-title.grow#tags-title', 'Tags'), h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: close }, icon('close', 22))),
-		h('div.pill-row', tags.map((t) => tagPill(t, view.tag === t, () => { view.tag = view.tag === t ? null : t; view.tagSheet = false; dlg.close(); render(); },
-			{ text: tagLabel(t) + ' · ' + uses.get(t) })))));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
-	setTimeout(() => { openModal(dlg); }, 0);
-	return dlg;
+	return openBox(box({ id: 'tags-title', title: 'Tags', sub: 'Choose one to show only its clips', onClose: () => { view.tagSheet = false; render(); },
+		body: h('div.pill-row', tags.map((t) => tagPill(t, view.tag === t, () => { view.tag = view.tag === t ? null : t; view.tagSheet = false; render(); },
+			{ text: tagLabel(t) + ' · ' + uses.get(t) }))) }));
 }
 
 
@@ -4539,9 +4795,9 @@ function recordingsPage() {
 	out.push(h('div.rl-pad', { 'aria-hidden': 'true', style: { height: rl.pad + 'px' } }));
 	setTimeout(() => { rlWatch(); rlPad(); }, 0);
 	/* the head's height, for the session headers that stick under it */
-	setTimeout(() => { const hd = $('#view .rl-head'), pg = hd && hd.closest('.page'); if (pg) pg.style.setProperty('--rl-head', hd.offsetHeight + 'px'); const sh = Math.max(0, ...[...pg.querySelectorAll('.rl-shead')].map((x) => x.offsetHeight)); if (sh) pg.style.setProperty('--rl-shead', sh + 'px'); }, 0);
+	setTimeout(() => { const hd = $('#view .rl-head'), pg = hd && hd.closest('.page'); if (!pg) return; pg.style.setProperty('--rl-head', hd.offsetHeight + 'px'); const sh = Math.max(0, ...[...pg.querySelectorAll('.rl-shead')].map((x) => x.offsetHeight)); if (sh) pg.style.setProperty('--rl-shead', sh + 'px'); }, 0);
 	/* back from a sheet opened here: to the control that opened it */
-	if (view.pgFocus && !view.sheet && !view.spMenu && !view.note) { const k = view.pgFocus; view.pgFocus = null; setTimeout(() => { const el = Array.from(document.querySelectorAll('#view [data-key]')).find((x) => x.dataset.key === k); if (el && !document.querySelector('#view dialog[open]')) el.focus({ preventScroll: true }); }, 40); }
+	if (view.pgFocus && !view.sheet && !view.spMenu && !view.note && !view.vbox && !view.ask) { const k = view.pgFocus; view.pgFocus = null; setTimeout(() => { const el = Array.from(document.querySelectorAll('#view [data-key]')).find((x) => x.dataset.key === k); if (el && !document.querySelector('#view dialog[open]')) el.focus({ preventScroll: true }); }, 40); }
 	if (view.sheet && !view.edit) out.push(recordingSheet());
 	const menuFor = view.spMenu && allClips.find(([r, c]) => clipKey(r, c) === view.spMenu);
 	if (view.spMenu && !menuFor) view.spMenu = null;
@@ -4587,12 +4843,19 @@ function clipSession(r, c) {
 	return { file: null, list: r.clips.slice().sort((a, b) => a.startMs - b.startMs).map((x) => [r, x]) };
 }
 const findClip = (key) => { const r = recordings.find((x) => key.startsWith(x.file + ':')); const c = r && r.clips.find((x) => clipKey(r, x) === key); return c ? [r, c] : null; };
+/** A note being written is kept with its clip as it is typed, so a reload or a closed page doesn't lose it; Save or Discard ends it. */
+const noteDrafts = {
+	all: () => store.get('noteDrafts', {}) || {},
+	get: (k) => noteDrafts.all()[k],
+	set(k, text) { const a = noteDrafts.all(); if (text == null) delete a[k]; else a[k] = text; store.set('noteDrafts', a); },
+};
 /** A fresh draft for the sheet: what it holds now, the tags in the order they show (chosen first). */
 function noteDraft(key, from, back) {
 	const [, c] = findClip(key);
+	const kept = noteDrafts.get(key);
 	const choices = tagChoices(c.tags || []);
 	const picked = (c.tags || []).map((t) => choices.find((x) => x.toLowerCase() === t.toLowerCase()) || t);
-	return { key, from, back, note: c.note || '', picked, order: [...picked, ...choices.filter((t) => !picked.includes(t))], adding: null, asking: false, base: { note: c.note || '', tags: picked.slice() } };
+	return { key, from, back, note: kept != null ? kept : c.note || '', picked, order: [...picked, ...choices.filter((t) => !picked.includes(t))], adding: null, asking: false, base: { note: c.note || '', tags: picked.slice() } };
 }
 /** Opens Edit note for a clip; [from] is where it was opened (monitor, clip, row, session, player), [back] the control to return to. */
 function openNote(key, from, back) {
@@ -4661,10 +4924,11 @@ function noteSheet(pl) {
 	const N = view.note;
 	const rc = N.bulk ? null : findClip(N.key);
 	const list = N.bulk ? N.keys.map(findClip).filter(Boolean) : null;
-	if (N.bulk ? !list.length : !rc) { view.note = null; toast(N.bulk ? 'These clips were deleted, so their tags can’t be saved' : 'This clip was deleted, so its note can’t be saved'); return null; }
-	const dlg = h('dialog.sheet.note-sheet' + (pl ? '.pl-note' : ''), { 'aria-labelledby': 'note-title' });
+	if (N.bulk ? !list.length : !rc) { if (!N.bulk) noteDrafts.set(N.key, null); view.note = null; toast(N.bulk ? 'These clips were deleted, so their tags can’t be saved' : 'This clip was deleted, so its note can’t be saved'); return null; }
+	const dlg = h('dialog.box.note-sheet' + (pl ? '.pl-note' : ''), { 'aria-labelledby': 'note-title' });
 	dlg.noteKey = N.key;
 	const shut = () => {
+		if (!N.bulk) noteDrafts.set(N.key, null);
 		view.note = null;
 		if (N.back) view.pgFocus = N.back;
 		if (pl) { plSync(); return; }
@@ -4675,7 +4939,10 @@ function noteSheet(pl) {
 	const save = (thenClose = true) => {
 		if (N.adding) { const t = N.adding.trim().slice(0, 24); N.adding = null; if (t) { if (!N.order.includes(t)) N.order.push(t); if (N.bulk) N.mark.set(t, 'all'); else if (!N.picked.includes(t)) N.picked.push(t); } }
 		if (N.bulk) {
-			for (const [, c] of list) {
+			/* the clips as they are now (another tab may have replaced them meanwhile) */
+			const now = N.keys.map(findClip).filter(Boolean);
+			if (!now.length) { toast('These clips were deleted, so their tags can’t be saved'); shut(); return; }
+			for (const [, c] of now) {
 				let tags = (c.tags || []).slice();
 				for (const [t, m] of N.mark) {
 					if (m === N.base.get(t)) continue;
@@ -4685,11 +4952,15 @@ function noteSheet(pl) {
 				c.tags = tags;
 			}
 			saveRecordings();
-			toast('Tags saved on ' + clipsText(list.length));
+			toast('Tags saved on ' + clipsText(now.length));
 			view.selected = null;
 		} else {
-			const [, c] = rc;
+			/* only the note and tags go onto the clip as it is now: read again, as another tab or an editor may have replaced it */
+			const fresh = findClip(N.key);
+			if (!fresh) { noteDrafts.set(N.key, null); toast('This clip was deleted, so its note can’t be saved'); if (thenClose) shut(); return; }
+			const [, c] = fresh;
 			c.note = N.note.trim(); c.tags = N.picked.slice();
+			noteDrafts.set(N.key, null);
 			/* straight after the clip on Monitor: its end marker in the OBS recording takes the note, as the line's own note did */
 			if (state.noteFor && state.noteFor.id === c.id) { state.noteFor = null; writeEndMarker(c.note); state.lastSaved = shortName(c) + ' saved'; }
 			saveRecordings();
@@ -4717,7 +4988,7 @@ function noteSheet(pl) {
 		box.value = N.note;
 		const count = h('span.note-count', { 'aria-live': 'polite' });
 		const grow = () => { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, 3 * 24 + 26) + 'px'; count.textContent = box.value.length >= 100 ? box.value.length + ' / 140' : ''; };
-		box.addEventListener('input', () => { N.note = box.value.replace(/\n/g, ' '); if (box.value !== N.note) box.value = N.note; grow(); });
+		box.addEventListener('input', () => { N.note = box.value.replace(/\n/g, ' '); if (box.value !== N.note) box.value = N.note; grow(); noteDrafts.set(N.key, N.note.trim() !== (N.base.note || '').trim() ? N.note : null); });
 		/* one line of words: Enter saves */
 		box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } });
 		const key = N.key, playing = () => nowPlaying() === key && !(watching ? watching.v.paused : player.paused);
@@ -6227,13 +6498,10 @@ function editorPage() {
 
 	let ask = null;
 	if (t.ask) {
-		ask = h('dialog.confirm', { 'aria-labelledby': 'discard-title' },
-			h('h2.card-title#discard-title', 'Discard your changes?'),
-			h('p', 'The clip stays as it was: ' + hms(keptMs(c)) + ', from ' + lab(c.startMs) + '.'),
-			h('div.row.end',
-				h('button.btn.text', { type: 'button', onclick: () => { t.ask = false; render(); } }, 'Keep editing'),
-				h('button.btn.text.danger-text', { type: 'button', onclick: () => { t.ask = false; leave(); } }, 'Discard')));
-		ask.addEventListener('cancel', (e) => { e.preventDefault(); t.ask = false; render(); });
+		ask = box({ cls: '.confirm', id: 'discard-title', title: 'Discard your changes?', onClose: () => { t.ask = false; render(); },
+			body: h('p.box-line', 'The clip stays as it was: ' + hms(keptMs(c)) + ', from ' + lab(c.startMs) + '.'),
+			main: { label: 'Discard', danger: true, key: 'discard', run: () => { t.ask = false; leave(); } },
+			second: { label: 'Keep editing', key: 'keep-editing', run: () => { t.ask = false; render(); } } });
 		dlg.append(ask);
 	}
 	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!t.ask) askOrLeave(); });
@@ -6241,6 +6509,7 @@ function editorPage() {
 		openModal(dlg);
 		/* the question goes over the editor, so it opens after it */
 		openModal(ask);
+		if (ask) ask.querySelector('.box-second').focus();
 		paint();
 	}, 0);
 	return dlg;
@@ -7899,6 +8168,7 @@ function showOver(dlg, places, refocus) {
 	/* the player's own Edit note belongs on top of the player */
 	if (top && !dlg.classList.contains('pl-note')) { top.addEventListener('close', () => setTimeout(() => showOver(dlg, places, refocus), 0), { once: true }); return; }
 	if (!dlg.isConnected) return;
+	boxStep(dlg);
 	openModal(dlg);
 	for (const [el, id] of places) if (pageScroll.has(id)) el.scrollTop = pageScroll.get(id);
 	/* back from a sheet opened here: to the control that opened it */
@@ -7988,17 +8258,12 @@ function videoCard(s) {
 function clipMenu(x, file) {
 	const { r, c } = x, key = clipKey(r, c), vi = clipVideoInfo(r, c), s = videoStand(r, c, vi);
 	const v = vi && vi.v, video = !!(v && v.state === 'done' && vi.controller);
-	const md = h('dialog.sheet.sp-menu', { 'aria-labelledby': 'sp-menu-title' });
-	const shut = () => { view.spMenu = null; md.close(); render(); };
-	const go = (fn) => () => { view.spMenu = null; md.close(); fn(); render(); };
+	const shut = () => { view.spMenu = null; render(); };
+	const go = (fn) => () => { view.spMenu = null; fn(); render(); };
 	const item = (label, ic, fn) => h('button.sp-menu-item', { type: 'button', onclick: go(fn) }, icon(ic, 22), h('span', label));
 	const share = async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } };
-	md.addEventListener('cancel', (e) => { if (e.target !== md) return; e.preventDefault(); shut(); });
-	md.addEventListener('click', (e) => { if (e.target === md) shut(); });
-	md.append(h('div.sheet-body',
-		h('div.sp-menu-head', h('div.grow', h('h2.card-title#sp-menu-title', shortName(c)), h('div.small', clipLength(keptMs(c)) + ' · ' + (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)))),
-			h('button.round', { type: 'button', 'aria-label': 'Close', onclick: shut }, icon('close', 22))),
-		h('div.sp-menu-list',
+	const md = box({ cls: '.sp-menu', id: 'sp-menu-title', title: shortName(c), sub: clipLength(keptMs(c)) + ' · ' + (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)), onClose: shut,
+		body: h('div.sp-menu-list',
 			item('Play audio', 'play', () => player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)),
 			video ? item('Play video', 'video', () => watchVideo(r, c, v, file)) : null,
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
@@ -8006,7 +8271,7 @@ function clipMenu(x, file) {
 			item('Clip to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, file) : openStudio(r, c))),
 			(s ? s.acts : []).map((k) => item(k.full, k.ic, k.fn)),
 			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; if (video) { view.pgFocus = 'more:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'share'; } else share(); }),
-			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; }))));
+			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
 	setTimeout(() => showOver(md, [], false), 0);
 	return md;
 }
@@ -8015,7 +8280,8 @@ function clipMenu(x, file) {
 function overlays() {
 	const key = nowPlaying();
 	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
-	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null, walkthroughDialog()];
+	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null,
+		view.vbox ? (view.vbox.kind === 'extract' ? extractBox(view.vbox) : downloadBox(view.vbox)) : null, connectBox(), walkthroughDialog()];
 }
 
 /** The clip's video on the PC, if it has one: its OBS file, its newest job, its place on the booth list. */
@@ -8158,10 +8424,10 @@ function clipKeys(r, c, key, close) {
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
 function recordingSheet() {
-	const dlg = h('dialog.sheet', { 'aria-labelledby': 'sheet-title' });
+	let dlg = h('dialog.sheet', { 'aria-labelledby': 'sheet-title' });
 	/* [keep]: leaving for the editor, which comes back to the same place */
 	const close = (keep) => { if (view.sheet && view.sheet.clip && keep !== true) pageScroll.delete('ci:' + view.sheet.clip); view.sheet = null; view.sheetMode = 'clip'; dlg.close(); render(); };
-	let title = '', sub = '', body = [];
+	let title = '', sub = '', body = [], keys = {};
 	if (view.sheet.clip) {
 		const key = view.sheet.clip;
 		const r = recordings.find((x) => key.startsWith(x.file + ':'));
@@ -8173,16 +8439,16 @@ function recordingSheet() {
 		sub = clipLength(keptMs(c)) + (cleanSkips(c).length ? ' · ' + cleanSkips(c).length + ' cut out' : '') + ' · ' + clockAt(r, c.startMs) + ' · ' + dayLabel(r.startedAt) + (c.recovered ? ' · saved after the page closed' : '');
 		body = clipPageRows(r, c, key, close);
 		/* deleting asks first, then Undo still follows */
-		if (mode === 'delete') body = [h('p.small', 'The clip, its note and its tags go from this browser. The OBS recording on the PC isn’t touched.'),
-			h('div.row.end',
-				h('button.btn.text', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'),
-				h('button.btn.text.danger-text', { type: 'button', onclick: () => {
-					if (player.key === key) player.stop();
-					r.clips = r.clips.filter((x) => x.id !== c.id);
-					saveRecordings();
-					offerUndo('Clip deleted', () => { r.clips.push(c); r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); });
-					close();
-				} }, 'Delete'))];
+		if (mode === 'delete') {
+			body = [h('p.box-line', 'The clip, its note and its tags go from this browser. The OBS recording on the PC isn’t touched.')];
+			keys = { main: { label: 'Delete', danger: true, key: 'del-go', run: () => {
+				if (player.key === key) player.stop();
+				r.clips = r.clips.filter((x) => x.id !== c.id);
+				saveRecordings();
+				offerUndo('Clip deleted', () => { r.clips.push(c); r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings(); });
+				close();
+			} }, second: { label: 'Cancel', key: 'del-cancel', run: () => { view.sheetMode = 'clip'; render(); } } };
+		}
 	} else {
 		const o = obsRecordings().find((x) => x.file === view.sheet.obs);
 		if (!o) { view.sheet = null; return null; }
@@ -8247,12 +8513,9 @@ function recordingSheet() {
 		places.push([scroller, 'ci:' + view.sheet.clip]);
 		dlg.classList.add('ci-page');
 		dlg.append(h('div.ci-col', clipTop(r, c, close), scroller, clipKeys(r, c, view.sheet.clip, close)));
-	} else dlg.append(h('div.sheet-body',
-		h('div.sheet-head', h('div.grow', h('h2.card-title#sheet-title', title), h('div.small', sub)),
-			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('close', 22))),
-		body));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+		dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
+		dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+	} else dlg = box(Object.assign({ cls: '.sheet', id: 'sheet-title', title, sub, body, onClose: () => close() }, keys));
 	setTimeout(() => showOver(dlg, places, false), 0);
 	return dlg;
 }
@@ -8408,39 +8671,17 @@ function settingsPage() {
 	return [h('h1.title.se-title', 'Settings'), first];
 }
 
-/** The page's own question before anything/** The page's own question before anything that can't be put back: a title with the counts, a line on
- * what goes and what stays, Cancel (where focus starts) and the action in red. One look for every such
- * question, in both looks, instead of the browser's own box. view.ask = { title, body, label, run }. */
+/** The page's own question before anything that can't be put back, in the one box: a title with the counts, a line on what goes
+ * and what stays, the action as the main key (red) and Cancel under it, where focus starts. view.ask = { title, body, label, run, plain }. */
 function askDialog() {
 	const a = view.ask;
-	const dlg = h('dialog.ask', { 'aria-labelledby': 'ask-title', 'aria-describedby': 'ask-body' });
-	const close = () => { view.ask = null; dlg.close(); render(); };
-	/* a question with choices: toggle rows (When, Send, Quality), then one button that takes them all */
-	const picked = {};
-	for (const t of a.toggles || []) picked[t.id] = t.initial;
-	const rows = h('div.toggle-rows');
-	const paint = () => rows.replaceChildren(...(a.toggles || []).filter((t) => !t.shownWhen || t.shownWhen(picked)).map((t) => {
-		const hint = t.hint ? t.hint(picked[t.id]) : null;
-		return h('div.toggle-row', h('div.toggle-label', t.label),
-			h('div.toggle-track', { role: 'radiogroup', 'aria-label': t.label },
-				t.options.map(([id, label]) => h('button.toggle-opt' + (picked[t.id] === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(picked[t.id] === id),
-					onclick: () => { picked[t.id] = id; paint(); } }, label))),
-			hint ? h('div.small', hint) : null);
-	}));
-	paint();
-	dlg.append(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '14px' } },
-		h('h2.card-title#ask-title', a.title),
-		h('p.small#ask-body', a.body),
-		a.toggles ? rows : null,
-		a.toggles ? h('button.btn.primary.big.toggle-go', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(picked); render(); } }, a.icon ? icon(a.icon, 20) : null, a.label) : null,
-		a.toggles ? h('button.btn.text.toggle-cancel', { type: 'button', onclick: close }, 'Cancel') : null,
-		a.toggles ? null : h('div.row.end', h('button.btn.text', { type: 'button', autofocus: true, onclick: close }, 'Cancel'),
-			/* a question with two answers (now, or after the service) isn't a warning: no red */
-			a.alt ? h('button.btn.tonal', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.alt.run(); render(); } }, a.alt.label) : null,
-			h(a.plain ? 'button.btn.primary' : 'button.btn.danger-fill', { type: 'button', onclick: () => { view.ask = null; dlg.close(); a.run(); render(); } }, a.label))));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	setTimeout(() => { openModal(dlg); }, 0);
-	return dlg;
+	const close = () => { view.ask = null; render(); };
+	const dlg = box({ cls: '.ask', id: 'ask-title', title: a.title, onClose: close, body: h('p.box-line#ask-body', a.body),
+		main: { label: a.label, danger: !a.plain, key: 'ask-go', run: () => { view.ask = null; a.run(); render(); } },
+		second: { label: 'Cancel', key: 'ask-cancel', run: close } });
+	dlg.setAttribute('aria-describedby', 'ask-body');
+	setTimeout(() => { if (dlg.open) dlg.querySelector('.box-second').focus(); }, 10);
+	return openBox(dlg);
 }
 function askDeleteAll() {
 	const n = clipCount();
@@ -8460,44 +8701,43 @@ function askForget() {
 	render();
 }
 
-/** A short guide to the whole page, from the ? on Monitor and from Settings, About. */
 /*
- * The first time this browser is connected: three short steps, Connect, Listen and Clip, one at a
- * time, then never again (Help can show them once more). Skip closes it at any step.
+ * The first-time guide (box 13): the first time this browser is connected, three short steps, Connect, Listen and Clip, one at a
+ * time in the box, each pointing out the real thing on Monitor by its name and a small drawing of it; then never again (Help can
+ * show them once more). Skip or ✕ closes it at any step.
  */
 const WALK = [
-	['pc', 'You’re connected', () => 'This page comes from OBS Director on ' + (state.pc || 'the PC') + '. If it ever says Offline, check this device’s Wi-Fi and that OBS is open there.'],
-	['head', 'Listen to the mix', () => 'Switch on Listen to hear what OBS records, through this device, and see its level. The live mix is lowered while you play a clip.'],
-	['cut', 'Clip the moments', () => 'Press Start clip when something worth keeping begins and End clip when it’s over. Missed the start? Clip that saves the last ' + clipLength(settings.clipLastSec * 1000) + '. Trim any clip later.'],
+	['You’re connected', () => 'This page comes from OBS Director on ' + (state.pc || 'the PC') + '. If it ever says Offline, check this device’s Wi-Fi and that OBS is open there.'],
+	['Listen to the mix', () => 'Switch on Listen to hear what OBS records, through this device, and see its level. The live mix is lowered while you play a clip.'],
+	['Clip the moments', () => 'Press Start clip when something worth keeping begins and End clip when it’s over. Missed the start? Clip that saves the last ' + clipLength(settings.clipLastSec * 1000) + '. Trim any clip later.'],
 ];
+/** The real thing on Monitor, drawn small, with the name it has there. */
+function walkDrawing(i) {
+	if (i === 0) return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the top of Monitor: ' + (state.pc || 'the PC') + ', Connected' },
+		h('span.walk-mark', h('i')), h('span.grow', h('b', state.pc || 'the PC'), h('small.ok', 'Connected')));
+	if (i === 1) return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the Listen switch' },
+		icon('head', 22), h('b.grow', 'Listen'), h('span.walk-switch', h('i')));
+	return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the Start clip and Clip that keys' },
+		h('span.walk-start', icon('cut', 20), 'Start clip'), h('span.walk-that', h('b', icon('replay', 16), 'Clip that'), h('small', 'last ' + settings.clipLastSec + ' s')));
+}
 function walkthroughDialog() {
-	if (view.walk === undefined && !settings.walkthroughSeen && state.link === 'connected' && view.name === 'monitor' && !view.help && !view.sheet && !view.edit && !document.querySelector('dialog.studio')) view.walk = 0;
+	if (view.walk === undefined && !settings.walkthroughSeen && state.link === 'connected' && view.name === 'monitor' && !view.help && !view.sheet && !view.edit && !view.joined && !document.querySelector('dialog.studio')) view.walk = 0;
 	if (view.walk === undefined || view.walk === null) return null;
-	const i = view.walk;
-	const [ic, title, text] = WALK[i];
-	const dlg = h('dialog.sheet.walk', { 'aria-labelledby': 'walk-title' });
-	const done = () => { settings.walkthroughSeen = true; saveSettings(); view.walk = null; dlg.close(); render(); };
+	const i = view.walk, last = i === WALK.length - 1;
+	const [title, text] = WALK[i];
+	const done = () => { settings.walkthroughSeen = true; saveSettings(); view.walk = null; render(); };
 	const go = (n) => { view.walk = n; render(); };
-	dlg.append(h('div.sheet-body.walk-body',
-		h('div.walk-dots', { 'aria-hidden': 'true' }, WALK.map((_, n) => h('span' + (n === i ? '.on' : '')))),
-		h('span.tint-tile.walk-icon', icon(ic, 30)),
-		h('h2.card-title#walk-title', title),
-		h('p.walk-text', text()),
-		h('div.sr', { role: 'status' }, 'Step ' + (i + 1) + ' of ' + WALK.length),
-		h('div.row.walk-actions',
-			i < WALK.length - 1 ? h('button.btn.text', { type: 'button', onclick: done }, 'Skip') : null,
-			h('span.grow'),
-			i > 0 ? h('button.btn.outline', { type: 'button', onclick: () => go(i - 1) }, 'Back') : null,
-			h('button.btn.primary', { type: 'button', 'data-key': 'walk-next', onclick: () => (i < WALK.length - 1 ? go(i + 1) : done()) }, i < WALK.length - 1 ? 'Next' : 'Start'))));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); done(); });
-	setTimeout(() => { if (!dlg.open) openModal(dlg); }, 0);
-	return dlg;
+	return openBox(box({ cls: '.walk', id: 'walk-title', title, sub: 'Step ' + (i + 1) + ' of ' + WALK.length, closeName: 'Close the guide', onClose: done,
+		body: [h('div.walk-dots', { 'aria-hidden': 'true' }, WALK.map((_, n) => h('span' + (n === i ? '.on' : '')))), walkDrawing(i), h('p.walk-text', { role: 'status' }, text())],
+		main: { label: last ? 'Start' : 'Next', key: 'walk-next', run: () => (last ? done() : go(i + 1)) },
+		/* Back at the start, Skip at the end, in one row (first step: only Skip; last: only Back) */
+		foot: h('div.walk-row', i > 0 ? h('button.btn.text.box-second', { type: 'button', 'data-key': 'walk-back', onclick: () => go(i - 1) }, 'Back') : h('span'),
+			last ? h('span') : h('button.btn.text.box-second', { type: 'button', 'aria-label': 'Skip the guide', 'data-key': 'walk-skip', onclick: done }, 'Skip')) }));
 }
 
+/** Help: answers to what comes up during a service, from the ? in the head and from Settings; a problem on screen opens its own answer. */
 function helpDialog() {
-	const dlg = h('dialog.help', { 'aria-labelledby': 'help-title' });
-	const close = () => { view.help = false; dlg.close(); render(); };
-	/* answers to what comes up during a service; a problem on screen opens its own answer */
+	const close = () => { view.help = false; render(); };
 	const hold = holdWords();
 	const touch = touchScreen();
 	/* two kinds of question: something is wrong right now, and how do I do something */
@@ -8516,15 +8756,10 @@ function helpDialog() {
 		].filter(Boolean)],
 	];
 	const want = typeof view.help === 'string' ? view.help : null;
-	dlg.append(h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
-		h('div.sheet-head', h('h2.card-title.grow.help-title#help-title', 'Help'),
-			h('button.round.sheet-close', { type: 'button', 'aria-label': 'Close help', onclick: close }, icon('close', 22))),
-		groups.map(([label, items]) => [h('h3.help-group', label),
+	return openBox(box({ cls: '.help', id: 'help-title', title: 'Help', sub: 'What comes up during a service', closeName: 'Close help', onClose: close,
+		body: groups.map(([label, items]) => [h('h3.help-group', label),
 			items.map(([id, q, a]) => h('details.help-answer', { open: id === want, id: 'help-' + id }, h('summary', q), h('p.small', a)))]),
-		h('button.btn.outline', { type: 'button', onclick: () => { view.help = false; dlg.close(); view.walk = 0; render(); } }, 'Show the three steps again')));
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
-	setTimeout(() => { openModal(dlg); }, 0);
-	return dlg;
+		second: { label: 'Show the three steps again', key: 'help-walk', run: () => { view.help = false; view.walk = 0; render(); } } }));
 }
 
 /* ---------- stage mode: one thumb, in the dark, without looking twice ---------- */

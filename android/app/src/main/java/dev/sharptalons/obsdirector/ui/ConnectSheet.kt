@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -392,17 +393,22 @@ private fun PinSheet(message: String, onClose: () -> Unit) {
             if (sent) return@BasicTextField
             pin = v.filter { it.isDigit() }.take(4); said = null
             if (pin.length == 4) { sent = true; Director.sendPin(pin) }
-        }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Booth PIN, 4 numbers" },
+        }, Modifier.fillMaxWidth().focusRequester(focus).semantics {
+            // a screen reader hears how many are in, never which: the booth's PIN on a phone in a booth
+            contentDescription = "Booth PIN, 4 numbers"; stateDescription = "${pin.length} of 4 numbers in"; password()
+        },
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done), singleLine = true,
             decorationBox = { inner ->
                 // the field itself stays out of sight: the four boxes show what is typed
                 Box(Modifier.size(1.dp).alpha(0f)) { inner() }
-                Row(Modifier.fillMaxWidth().shakeOn(shakes), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                Row(Modifier.fillMaxWidth().shakeOn(shakes).clearAndSetSemantics { }, horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
                     repeat(4) { i ->
                         val here = i == pin.length && !sent
                         Box(Modifier.size(64.dp, 76.dp).clip(RoundedCornerShape(18.dp)).background(T.raised)
                             .border(2.dp, if (here) T.primary else T.raised, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-                            Text(pin.getOrNull(i)?.toString() ?: "", style = Type.display.copy(fontSize = 32.sp))
+                            // a dot for each number typed, as the old box did: the numbers themselves aren't shown
+                            if (i < pin.length) Box(Modifier.size(16.dp).clip(CircleShape).background(T.text))
                         }
                     }
                 }

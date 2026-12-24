@@ -219,7 +219,8 @@ fun DeskScreen(modifier: Modifier, onOpenStream: (String?) -> Unit = {}) {
                 .background(T.primary).clickable(role = Role.Button) { scope.launch { list.animateScrollToItem(0) }; newBelow = 0 }
                 .padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.KeyboardArrowDown, null, tint = T.onPrimary, modifier = Modifier.size(20.dp))
-                Text(if (newBelow == 1) "1 new message" else "$newBelow new messages", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary))
+                // counts alerts too, so it says "new", not "messages"
+                Text("$newBelow new", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary))
             }
         }
         // A screen reader reads out each new message from someone else while the chat is open, as
@@ -447,8 +448,8 @@ private fun ClipLine(r: Recording, c: Clip) {
     val playback by dev.sharptalons.obsdirector.audio.ClipPlayer.playback.collectAsState()
     val key = clipKey(r, c)
     val playing = playback.playing && playback.key == key
-    // when the clip starts: the time of day for a session clip
-    val time = if (r.session) clockAt(r, c.startMs).take(5) else clockText(c.createdAt)
+    // the time it was marked: the clip stands there in the chat (a long clip started much earlier)
+    val time = clockText(c.createdAt)
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
         Row(Modifier.widthIn(max = 320.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(T.surface)
             .clickable(role = Role.Button, onClickLabel = if (playing) "Stop" else "Play") { if (playing) dev.sharptalons.obsdirector.audio.ClipPlayer.stop() else playClip(r, c, key) }

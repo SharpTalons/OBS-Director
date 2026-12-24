@@ -11,16 +11,19 @@ the Free Software Foundation; either version 2 of the License, or
 #pragma once
 
 /*
- * OBS Director on the PC (it was called Clip Cutter), laid out as the approved mock-ups: a side
- * bar (Services, Waiting list, Made videos, Users, Settings), a status line across the top, the
- * page, and a strip along the bottom with what OBS and this app use of the PC. Services lists
- * each recording as a card whose arrow folds its clips; each clip has one button for its next
- * step and the rest in its ⋮. The clip editor opens in the window itself. Things the booth must
- * answer pop up in the corner of the screen (notify.hpp). Closing the window hides it to the
- * tray: the work carries on.
+ * OBS Director on the PC (it was called Clip Cutter), laid out as 27-rest-pc-app: a rail on the
+ * left (Services, Waiting list, Made videos, Users, Settings, with counts, and what is being made
+ * now at its foot; below 1000 px it folds to icons), the page (each in its own file: services-page,
+ * waiting-page, made-page, users-page, settings-page), and a strip along the bottom with what OBS
+ * and this app use of the PC. The clip editor opens in the window itself. Things the booth must
+ * answer pop up in the corner of the screen (notify.hpp), several of one kind joined, and lead to
+ * the exact row or person, lit for two seconds. Closing the window hides it to the tray: the work
+ * carries on. F5 reads everything again; Ctrl+F goes to the page's search.
  */
 
 #include "cutter-engine.hpp"
+#include "page-parts.hpp"
+#include "sys-stats.hpp"
 
 #include <QHash>
 #include <QJsonArray>
@@ -33,15 +36,16 @@ class QFrame;
 class QLabel;
 class QPushButton;
 class QStackedWidget;
-class QVBoxLayout;
 class SysStats;
-class PcUpdate;
 class BoothLink;
 class UsersPage;
 class ClipEditor;
+class ServicesPage;
+class WaitingPage;
+class MadePage;
+class SettingsPage;
 namespace Kit {
 class NavItem;
-class Toggle;
 class Progress;
 } // namespace Kit
 
@@ -49,103 +53,97 @@ class MainWindow : public QMainWindow {
 	Q_OBJECT
 
 public:
+	enum Page { Services, Waiting, Made, Users, Settings, Editor };
+
 	explicit MainWindow(CutterEngine *engine, QWidget *parent = nullptr);
 	~MainWindow() override;
 	void showFront();
 	static QIcon appIcon();
 	/* "Sunday 20 December" from a recording's name ("2026-12-20 10-00-00.mkv") */
 	static QString serviceName(const QString &file);
+	void showPage(int page);
+	int page() const;
+	ServicesPage *servicesPage() const { return services; }
+	WaitingPage *waitingPage() const { return waiting; }
+	MadePage *madePage() const { return made; }
+	UsersPage *usersPage() const { return users; }
+	SettingsPage *settingsPage() const { return settings; }
+	/* the rail shows icons only (a narrow window) */
+	bool railFolded() const { return folded; }
+	/* what the tray icon's tip says now */
+	QString trayTip() const { return tray.toolTip(); }
+	/* one truth for OBS, used by the strip, the banners and the pills: open (its booth file is
+	 * fresh, or its process runs), recording or streaming */
+	struct ObsNow {
+		bool open = false, live = false, streaming = false;
+	};
+	ObsNow obsNow() const;
+	/* reads the booth's inbox now (it is read every 2 s) */
+	void readInbox();
 
 protected:
 	void closeEvent(QCloseEvent *e) override;
 	void showEvent(QShowEvent *e) override;
+	void resizeEvent(QResizeEvent *e) override;
 	bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
-	enum Page { Services, Waiting, Made, Users, Settings, Editor };
-
-	QWidget *scrollPage(QVBoxLayout *&body, const QString &title, QWidget *action = nullptr);
-	QWidget *buildServices();
-	QWidget *buildWaiting();
-	QWidget *buildMade();
-	QWidget *buildSettings();
-	void showPage(int page);
-	void refreshServices();
-	void refreshWaiting(bool force = false);
-	void refreshMade();
+	void refreshAll();
 	void refreshTop();
-	void refreshSide();
-	void loadSettings();
-	/* asks, puts a backup back and restarts the app */
-	void restoreBackup(const QString &file);
-	void saveSettings();
+	void refreshSide(const QJsonArray &jobs);
 	void retheme();
-
-	QJsonObject jobById(const QString &id) const;
-	QHash<QString, QJsonObject> latestJobs() const;
-	void makeVideo(const QString &file, const QString &path, const QString &clipId, bool now);
 	/* opens the editor over the whole window; [from] is the page it goes back to */
 	void editClip(const QString &file, const QString &path, const QString &clipId, int from = Services);
 	/* back from the editor: to the page it came from (Services after Save and extract video), at
 	 * the same place, with the clip it showed last in view */
 	void backFromEditor(const QString &file, const QString &clipId, bool extracting);
-	void findRecording(const QJsonObject &job);
-	void openFile(const QString &path);
 	void videoReady(const QJsonObject &job);
-	void readInbox();
 	void usersChanged();
+	void showConnectNotice();
+	void showListNotice();
 	void updateUse();
+	void showStrip();
+	void updateTray();
 	void updateBadge();
+	void foldRail(bool on);
 
 	CutterEngine *engine;
 	QSystemTrayIcon tray;
 	SysStats *stats = nullptr;
+	Pages::Clock clock;
 
 	Kit::NavItem *nav[5] = {};
 	QStackedWidget *pages = nullptr;
-	QFrame *strip = nullptr;
-	QLabel *recPill = nullptr, *line = nullptr, *sideFoot = nullptr;
-	QPushButton *openObs = nullptr;
-	PcUpdate *pcUpdate = nullptr;
+	QWidget *sideBar = nullptr, *sysBar = nullptr; /* put away while the editor shows */
+	QLabel *appTitle = nullptr, *footLine = nullptr, *footOver = nullptr;
+	Pages::ElideLabel *footTitle = nullptr;
+	QFrame *foot = nullptr;
+	Kit::Progress *footBar = nullptr;
+	bool folded = false, making = false;
+	PcUse use;
 	BoothLink *link = nullptr; /* answers the phones while OBS is closed */
-	QLabel *phonePill = nullptr;
-	QLabel *obsSettingSub = nullptr;
-	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr;
-	QLabel *obsDot = nullptr;
+	QList<Pages::Banner *> banners;
+	QLabel *obsName = nullptr, *obsUse = nullptr, *appName = nullptr, *appUse = nullptr, *diskUse = nullptr,
+	       *devicesUse = nullptr;
+	QLabel *obsDot = nullptr, *devicesDot = nullptr;
 
-	/* services */
-	QVBoxLayout *servicesBox = nullptr;
-	QHash<QString, bool> open;                    /* recording -> unfolded */
-	QString selectedClip;                         /* "file|clipId" */
-	QString servicesSignature;                    /* rebuilt only when a job's state changes */
-	QHash<QString, QPointer<QLabel>> makingPills; /* job id -> its "Making 64%" pill */
-
-	/* waiting list */
-	QVBoxLayout *waitingBox = nullptr;
-	QString waitingSignature;
-	QJsonArray shown;
-	QPointer<QLabel> nowSub, nowTitle;
-	QPointer<Kit::Progress> nowBar;
-	QHash<QString, QPair<qint64, double>> progressSeen; /* job id -> (first seen at, progress then) */
-
-	/* made videos */
-	QVBoxLayout *madeBox = nullptr;
-
+	ServicesPage *services = nullptr;
+	WaitingPage *waiting = nullptr;
+	MadePage *made = nullptr;
 	UsersPage *users = nullptr;
+	SettingsPage *settings = nullptr;
 
 	/* editor */
 	QWidget *editorPage = nullptr;
 	QPointer<ClipEditor> editor;
-	QWidget *sideBar = nullptr, *sysBar = nullptr; /* put away while the editor shows */
 	int editorFrom = Services, editorScroll = 0;
 
-	/* settings */
-	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
-		    *shutdown = nullptr;
-	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr,
-	       *startSub = nullptr, *backupSub = nullptr;
-	QAction *pauseAll = nullptr;
+	/* notices waiting for an answer, joined by kind */
+	QStringList connectIds, readyJobs;
+	QHash<QString, QString> connectNames;
+	QList<QJsonObject> listNotes;
 
+	QAction *pauseAll = nullptr;
 	int badge = -1;
 	bool quitting = false;
 };

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,18 +23,20 @@ import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material3.HorizontalDivider
+import dev.sharptalons.obsdirector.core.PhoneStorage
+import dev.sharptalons.obsdirector.core.bytesText
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +47,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -100,101 +100,90 @@ internal fun SectionLabel(text: String, color: Color = T.muted) {
         modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 8.dp).semantics { heading() })
 }
 
-/** Download to phone: the extracted video from the PC, at 720p, 1080p or as extracted. */
+/** The three sizes a video comes to the phone in, with the line each says. */
+private val qualities = listOf(
+    Triple("720", "720p", "Good for WhatsApp, Status and Reels"),
+    Triple("1080", "1080p", "Sharp, for YouTube and Facebook"),
+    Triple("full", "Original", "As the PC extracted it, full camera quality. For editing"),
+)
+
+/** The sizes as radio rows with about how big each is; one that doesn't fit on the phone says so and can't be chosen. */
 @Composable
-internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, heading: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
-    ToggleSheet("Download to phone", heading + " · " + clipLength(lengthMs),
-        listOf(qualityToggle(lengthMs)),
-        button = "Download to phone", icon = Icons.Outlined.FileDownload,
-        note = "It goes to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
-        onGo = { picked -> PhoneVideos.get(obsFile, clipId, job, picked.getValue("quality"), title, lengthMs) }, onDismiss = onDismiss)
+private fun QualityRows(lengthMs: Long, picked: String, space: PhoneStorage.Space, onPick: (String) -> Unit) {
+    Column {
+        qualities.forEachIndexed { i, (id, label, line) ->
+            val bytes = PhoneVideos.estimate(lengthMs, id)
+            val fits = enoughRoom(bytes, space.freeBytes, space.totalBytes)
+            RadioRow(label, line, "about " + mbText(bytes), on = picked == id, enabled = fits, why = if (fits) null else "Not enough room on this phone") { onPick(id) }
+            if (i < qualities.lastIndex) HorizontalDivider(color = T.rule)
+        }
+    }
 }
 
-/** The quality toggle, the same in Extract and Download: 720p, 1080p or the original as extracted. */
-internal fun qualityToggle(lengthMs: Long, shownWhen: (Map<String, String>) -> Boolean = { true }) =
-    Toggle("quality", "Quality", listOf("720" to "720p", "1080" to "1080p", "full" to "Original"), "720",
-        hint = { q -> "About ${mbText(PhoneVideos.estimate(lengthMs, q))}. " + when (q) {
-            "720" -> "Good for WhatsApp, Status and Reels."
-            "1080" -> "Sharp, for YouTube and Facebook."
-            else -> "As the PC extracted it, full camera quality. For editing."
-        } }, shownWhen = shownWhen)
+/** The first size that fits on the phone, 720p first; 720p when none does (its row says why). */
+private fun firstThatFits(lengthMs: Long, space: PhoneStorage.Space): String =
+    qualities.firstOrNull { enoughRoom(PhoneVideos.estimate(lengthMs, it.first), space.freeBytes, space.totalBytes) }?.first ?: "720"
 
 /**
- * Extract video using clip, in one sheet of toggles: when (now or after the service), then, for
- * the controller, whether it comes to this phone by itself once it's ready, and at what quality.
- * [onGo] gets now or not, and the quality to send it at ("720", "1080", "full"), or null for later.
+ * Download to phone (box 15): the extracted video from the PC, in one of three sizes with about how big it is. The main
+ * key says what it will take ("Download 429 MB"); a size that doesn't fit on the phone says so and can't be chosen.
+ */
+@Composable
+internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, heading: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val space = remember { PhoneStorage.read(context) }
+    var picked by rememberSaveable { mutableStateOf(firstThatFits(lengthMs, space)) }
+    val bytes = PhoneVideos.estimate(lengthMs, picked)
+    val fits = enoughRoom(bytes, space.freeBytes, space.totalBytes)
+    BoxSheet("Download to phone", null, onClose = onDismiss, closeName = "Close Download to phone",
+        main = BoxKey(if (fits) "Download · about ${mbText(bytes)}" else "Not enough room", Icons.Outlined.FileDownload, enabled = fits,
+            name = "Download to phone, ${PhoneVideos.qualityLabel(picked)}, about ${mbText(bytes)}") {
+            PhoneVideos.get(obsFile, clipId, job, picked, title, lengthMs); onDismiss()
+        }) {
+        ClipCard(heading, clipLength(lengthMs))
+        QualityRows(lengthMs, picked, space) { picked = it }
+        Text((if (space.totalBytes > 0) "${bytesText(space.freeBytes)} free here. " else "") + "It goes to " +
+            dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
+            style = Type.body.copy(color = T.text2))
+    }
+}
+
+/**
+ * Extract video using clip (box 14): the clip's card, when (now or after the service), and for the controller whether it
+ * comes to this phone by itself once it's ready, and in which size. A listener asks the controller for it instead.
+ * [onGo] gets now or not, and the size to send it in ("720", "1080", "full"), or null for later.
  */
 @Composable
 internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean,
                           onGo: (now: Boolean, send: String?) -> Unit, onDismiss: () -> Unit, sendFirst: String = "later") {
-    val toggles = buildList {
-        add(Toggle("when", "When", listOf("now" to "Now", "after" to "After the service"), if (recording) "after" else "now",
-            hint = { w -> if (w == "now") "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")
-                else "Starts when OBS stops recording and streaming." }))
+    val context = LocalContext.current
+    val space = remember { PhoneStorage.read(context) }
+    var whenTo by rememberSaveable(obsFile, clip.id) { mutableStateOf(if (recording) "after" else "now") }
+    var send by rememberSaveable(obsFile, clip.id) { mutableStateOf(sendFirst) }
+    var quality by rememberSaveable(obsFile, clip.id) { mutableStateOf(firstThatFits(lengthMs, space)) }
+    val sendFits = enoughRoom(PhoneVideos.estimate(lengthMs, quality), space.freeBytes, space.totalBytes)
+    // the booth list's number, else the clip's own
+    val num = n ?: clip.number.takeIf { it > 0 }
+    val name = clip.note.trim().ifEmpty { num?.let { "Clip $it" } ?: "This clip" }
+    BoxSheet(if (controller) "Extract video using clip" else "Ask for the video",
+        (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality.", onClose = onDismiss,
+        closeName = if (controller) "Close Extract video" else "Close Ask for the video",
+        main = BoxKey(if (controller) "Extract video using clip" else "Ask for it", Icons.Outlined.Laptop, enabled = !controller || send == "later" || sendFits) {
+            onGo(whenTo == "now", if (controller && send == "ready") quality else null); onDismiss()
+        }) {
+        // the name, and under it the number (when the name isn't already it) and the length
+        ClipCard(name, listOfNotNull(num?.let { "Clip $it" }?.takeIf { it != name }, clipLength(lengthMs)).joinToString(" · "))
+        ChoiceCards("When", listOf(
+            Triple("now", "Now", "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")),
+            Triple("after", "After the service", "Starts when OBS stops recording and streaming.")), whenTo) { whenTo = it }
         if (controller) {
-            add(Toggle("send", "Send to this phone", listOf("later" to "Later", "ready" to "When it's ready"), sendFirst,
-                hint = { w -> if (w == "later") "It stays on the PC. Tap Download on the clip when you want it." else "It comes by itself. You don't need to do anything." }))
-            add(qualityToggle(lengthMs) { it["send"] == "ready" })
-        }
-    }
-    ToggleSheet(if (controller) "Extract video using clip" + (n?.let { " · Clip $it" } ?: "") else "Ask for the video",
-        (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality, " + clipLength(lengthMs),
-        toggles, button = if (controller) "Extract video using clip" else "Ask for it", icon = Icons.Outlined.Laptop,
-        onGo = { picked -> onGo(picked["when"] == "now", if (picked["send"] == "ready") picked["quality"] else null) }, onDismiss = onDismiss)
-}
-
-/** One row of a [ToggleSheet]: a label, two or three choices side by side, and a line about the one picked. */
-internal class Toggle(val id: String, val label: String, val options: List<Pair<String, String>>, val initial: String,
-                      val hint: (String) -> String? = { null }, val shownWhen: (Map<String, String>) -> Boolean = { true })
-
-/** A sheet of toggle rows and one big button, as a bottom sheet (or in place, for screenshots). */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ToggleSheet(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector,
-                         onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit, note: String? = null) {
-    if (PickSheetInline.on) { ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss); return }
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) {
-        ToggleBody(title, body, toggles, button, icon, note, onGo, onDismiss)
-    }
-}
-
-@Composable
-private fun ToggleBody(title: String, body: String, toggles: List<Toggle>, button: String, icon: ImageVector, note: String?,
-                       onGo: (Map<String, String>) -> Unit, onDismiss: () -> Unit) {
-    var picked by remember { mutableStateOf(toggles.associate { it.id to it.initial }) }
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Column(Modifier.semantics(mergeDescendants = true) { heading() }) {
-            Text(title, style = Type.body.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Medium))
-            Text(body, style = Type.body.copy(color = T.text2))
-        }
-        toggles.filter { it.shownWhen(picked) }.forEach { t ->
-            val now = picked[t.id] ?: t.initial
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(t.label, style = Type.meta.copy(color = T.text2, fontWeight = FontWeight.SemiBold))
-                // the choices side by side in one rounded track; the picked one filled
-                // each choice 48 dp high to touch, inside the 56 dp track
-                Row(Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(28.dp)).background(T.surfaceHigh).padding(4.dp)
-                    .semantics { contentDescription = t.label },
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    t.options.forEach { (id, label) ->
-                        val on = now == id
-                        Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(24.dp)).background(if (on) T.primary else Color.Transparent)
-                            .clickable(role = Role.RadioButton) { picked = picked + (t.id to id) }.semantics { selected = on },
-                            contentAlignment = Alignment.Center) {
-                            Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimary else T.text), maxLines = 1)
-                        }
-                    }
-                }
-                t.hint(now)?.let { Text(it, style = Type.meta.copy(color = T.text2)) }
+            ChoiceCards("Send to this phone", listOf(
+                Triple("later", "Later", "Stays on the PC until you tap Download."),
+                Triple("ready", "When it's ready", "${PhoneVideos.qualityLabel(quality)}, about ${mbText(PhoneVideos.estimate(lengthMs, quality))}. It comes by itself.")), send) { send = it }
+            if (send == "ready") {
+                BoxLabel("Size")
+                QualityRows(lengthMs, quality, space) { quality = it }
             }
-        }
-        if (note != null) Text(note, style = Type.meta.copy(color = T.text2))
-        Row(Modifier.fillMaxWidth().height(64.dp).clip(RoundedCornerShape(20.dp)).background(T.primary)
-            .clickable(role = Role.Button) { onGo(picked); onDismiss() },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            Icon(icon, null, tint = T.onPrimary, modifier = Modifier.size(24.dp))
-            Text(button, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary))
         }
     }
 }
@@ -213,7 +202,7 @@ internal fun rememberFrame(path: String, stamp: Long): ImageBitmap? = produceSta
     }
 }.value
 
-/** For screenshots: sheets drawn in place instead of over the screen. */
+/** For screenshots: menu sheets drawn in place instead of over the screen. */
 internal object PickSheetInline { var on = false }
 
 /**

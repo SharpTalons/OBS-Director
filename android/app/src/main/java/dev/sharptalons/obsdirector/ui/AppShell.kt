@@ -116,16 +116,17 @@ fun AppShell() {
     LaunchedEffect(Unit) {
         if (!firstRunShown && settings.lastIp.isBlank() && link == LinkState.DISCONNECTED) { connectOpen = true; firstRunShown = true }
     }
-    if (connectOpen) ConnectDialog(onDismiss = { connectOpen = false })
+    if (connectOpen) ConnectSheet(onDismiss = { connectOpen = false })
     // the PC wants the booth's PIN from this phone, the first time
-    val pinAsk by Director.pinAsk.collectAsState()
-    pinAsk?.let { PinDialog(it) }
-    // The update prompt waits while the connect pop-up is up.
+    PinSheetHost()
+    // The update prompt waits while the connect box is up.
     val pendingUpdate = UpdateController.update
-    if (UpdateController.updatePrompt && pendingUpdate != null && !connectOpen) UpdateDialog(pendingUpdate)
+    if (UpdateController.updatePrompt && pendingUpdate != null && !connectOpen) UpdateSheet(pendingUpdate)
     // the three steps (Connect, Listen, Clip), once, the first time the app is connected
     if (!settings.walkthroughSeen && link == LinkState.CONNECTED && !connectOpen && !(UpdateController.updatePrompt && pendingUpdate != null))
-        Walkthrough { Prefs.update { it.copy(walkthroughSeen = true) } }
+        GuideSheet { Prefs.update { it.copy(walkthroughSeen = true) } }
+    // Edit note: one sheet over everything, whichever page or player opened it
+    NoteSheetHost()
     // confirmations are Android's own snackbar, which screen readers announce by themselves
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     LaunchedEffect(toast) {
@@ -166,7 +167,7 @@ fun AppShell() {
     val wide = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     // the dot on Recordings: OBS is recording now (sessions are always live while connected)
     val obsRecording = Director.status.collectAsState().value.recActive && link == LinkState.CONNECTED
-    val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "monitor", "stream" -> "monitor"; else -> "monitor" }
+    val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "stream" -> if (streamFrom == "desk") "desk" else "monitor"; else -> "monitor" }
     val unread by Director.deskUnreadCount.collectAsState()
     val unreadAlert by Director.deskUnreadAlert.collectAsState()
     val deskBadge = if (unread > 0) (if (unread > 99) "99+" else "$unread") else null
@@ -214,7 +215,7 @@ fun AppShell() {
             else when (screen) {
                 // one screen for recordings and their clips; "recording" opens one of them
                 "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null, onMonitor = { screen = "monitor" })
-                "desk" -> DeskScreen(content)
+                "desk" -> DeskScreen(content, onOpenStream = { streamFrom = "desk"; streamFocus = it; screen = "stream" })
                 // Settings keeps a scroll place for each of its pages
                 "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openHasVideo() else screen = it })
                 else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

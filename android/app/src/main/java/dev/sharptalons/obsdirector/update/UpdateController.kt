@@ -37,6 +37,8 @@ object UpdateController {
     var updatePrompt by mutableStateOf(false)
     /** 0..1 while an update downloads, else null. */
     var updateProgress by mutableStateOf<Float?>(null); private set
+    /** Why the last download or install didn't go through, for the update box to say in place; cleared when it tries again. */
+    var updateError by mutableStateOf<String?>(null); private set
 
     fun init(context: Context) {
         ctx = context.applicationContext
@@ -110,6 +112,7 @@ object UpdateController {
     fun installUpdate() {
         val u = update ?: return
         if (updateProgress != null) return
+        updateError = null
         updateProgress = 0f
         scope.launch {
             // Only this folder is shared through the update FileProvider (res/xml/file_paths.xml).
@@ -131,9 +134,11 @@ object UpdateController {
                 dev.sharptalons.obsdirector.MainIntents.openElsewhere(ctx, i)
                 updatePrompt = false
             } catch (e: IllegalStateException) {
-                toast(e.message ?: "Couldn't download the update. Check your connection and try again.") // Net's messages are written for the person.
+                updateError = e.message ?: "Couldn't download the update. Check your connection and try again." // Net's messages are written for the person.
+                if (!updatePrompt) toast(updateError!!)
             } catch (e: Exception) {
-                toast("Couldn't open Android's installer. Download the update from the release page instead.")
+                updateError = "Couldn't open Android's installer. Download the update from the release page instead."
+                if (!updatePrompt) toast(updateError!!)
             } finally {
                 updateProgress = null
             }

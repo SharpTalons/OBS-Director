@@ -32,6 +32,7 @@ class QLayout;
 
 class QMessageBox;
 class QPushButton;
+class QLineEdit;
 
 namespace Kit {
 /* colours: the dark set by default; applyTheme switches every one of them to the light set and back.
@@ -116,9 +117,37 @@ QFrame *cardRow(QWidget *parent, bool selected = false);
 /* the round person (or list) picture */
 QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int size, QWidget *parent);
 /* "● Online" */
-QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2);
+/* [px]: its text's size, 0 for the label's own */
+QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2, int px = 0);
 /* removes and deletes everything in a layout, nested layouts too */
 void clear(QLayout *layout);
+/* the round initial of a person ("A" for Ama), in one of five colour pairs chosen by [key], so a
+ * person keeps the same colour everywhere */
+QLabel *initialAvatar(const QString &name, const QString &key, int size, QWidget *parent);
+/* a page's search field: the magnifier in front, a clear key, rounded */
+QLineEdit *searchField(const QString &placeholder, QWidget *parent);
+/* lights [w] for [ms] (the row a notification or a link leads to): its "lit" role in the sheet */
+void flash(QWidget *w, int ms = 2000);
+/* the style sheet reads a role again after it changed */
+void repolish(QWidget *w);
+
+/* 2 to 4 short choices side by side, one chosen (Settings' Quality, Appearance) */
+class Segmented : public QWidget {
+	Q_OBJECT
+
+public:
+	Segmented(const QStringList &labels, QWidget *parent = nullptr);
+	void setChosen(int i);
+	int chosen() const;
+	QPushButton *key(int i) const { return keys.value(i); }
+
+signals:
+	/* chosen by a click or the keys, not by setChosen */
+	void picked(int i);
+
+private:
+	QList<QPushButton *> keys;
+};
 
 /* the Material switch */
 class Toggle : public QAbstractButton {
@@ -132,6 +161,11 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 	void enterEvent(QEnterEvent *) override { update(); }
 	void leaveEvent(QEvent *) override { update(); }
+	/* the ring shows when the keys brought the focus, not after a click */
+	void focusInEvent(QFocusEvent *e) override;
+
+private:
+	bool keyFocus = false;
 };
 
 /* a side bar entry: icon, name and a count on the right */
@@ -141,16 +175,23 @@ class NavItem : public QAbstractButton {
 public:
 	NavItem(const QString &glyphName, const QString &text, QWidget *parent = nullptr);
 	void setCount(int n);
-	QSize sizeHint() const override { return {200, 44}; }
+	int countShown() const { return count; }
+	/* the icon alone (a narrow window): the name becomes its tip */
+	void setCompact(bool on);
+	bool isCompact() const { return compact; }
+	QSize sizeHint() const override { return {compact ? 52 : 200, 44}; }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
 	void enterEvent(QEnterEvent *) override { update(); }
 	void leaveEvent(QEvent *) override { update(); }
+	void focusInEvent(QFocusEvent *e) override;
 
 private:
 	QString glyphName;
 	int count = 0;
+	bool compact = false;
+	bool keyFocus = false;
 };
 
 /* the ring round whatever has the keyboard, drawn by the parts that paint themselves */

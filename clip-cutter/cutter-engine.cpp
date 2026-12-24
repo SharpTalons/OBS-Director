@@ -9,6 +9,7 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "cutter-engine.hpp"
+
 #include "booth-backup.hpp"
 #include "booth-lists.hpp"
 
@@ -23,6 +24,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <memory>
 
 #ifdef Q_OS_WIN
 #define NOMINMAX
@@ -216,23 +219,68 @@ QString CutterEngine::locate(const QString &path) const
 	return {};
 }
 
+namespace {
+const char *const kGpuEncoders[] = {"h264_nvenc", "h264_qsv", "h264_amf"};
+}
+
 QString CutterEngine::encoder()
 {
+	/* begin() has found out the graphics card's encoder already (probeEncoders) */
 	if (!chosenEncoder.isEmpty())
 		return chosenEncoder;
-	chosenEncoder = "libx264";
 	if (!settings.useGpu)
-		return chosenEncoder;
-	for (const char *enc : {"h264_nvenc", "h264_qsv", "h264_amf"}) {
-		QProcess p;
-		p.start(ffmpeg, {"-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
-				 "color=c=black:s=320x240:d=0.3", "-c:v", enc, "-f", "null", "-"});
-		if (p.waitForFinished(20000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0) {
-			chosenEncoder = enc;
-			break;
-		}
+		chosenEncoder = "libx264";
+	return chosenEncoder.isEmpty() ? QStringLiteral("libx264") : chosenEncoder;
+}
+
+void CutterEngine::resetEncoder()
+{
+	encoderRun++;
+	chosenEncoder.clear();
+	if (probeProc)
+		probeProc->kill();
+}
+
+void CutterEngine::probeEncoders(int i, std::function<void()> then)
+{
+	/* each encoder gets a short test video, up to 20 s, without stopping the window. An answer
+	 * counts only while the setting is on and the encoder wasn't reset meanwhile; then the next
+	 * tick decides (Pause all, OBS streaming) */
+	const quint64 mine = encoderRun;
+	if (i >= int(std::size(kGpuEncoders))) {
+		if (mine == encoderRun && settings.useGpu)
+			chosenEncoder = "libx264";
+		return then();
 	}
-	return chosenEncoder;
+	auto *p = new QProcess(this);
+	probeProc = p;
+	auto *limit = new QTimer(p);
+	limit->setSingleShot(true);
+	connect(limit, &QTimer::timeout, p, [p] { p->kill(); });
+	auto answered = std::make_shared<bool>(false);
+	auto done = [this, p, i, then, answered, mine](bool ok) {
+		if (*answered)
+			return;
+		*answered = true;
+		p->deleteLater();
+		if (mine != encoderRun || !settings.useGpu)
+			return then(); /* switched off or reset meanwhile: this test no longer counts */
+		if (ok) {
+			chosenEncoder = kGpuEncoders[i];
+			then();
+		} else {
+			probeEncoders(i + 1, then);
+		}
+	};
+	connect(p, &QProcess::finished, this,
+		[done](int code, QProcess::ExitStatus st) { done(st == QProcess::NormalExit && code == 0); });
+	connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError e) {
+		if (e == QProcess::FailedToStart)
+			done(false);
+	});
+	p->start(ffmpeg, {"-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i",
+			  "color=c=black:s=320x240:d=0.3", "-c:v", kGpuEncoders[i], "-f", "null", "-"});
+	limit->start(20000);
 }
 
 QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, QString *missing) const
@@ -317,7 +365,7 @@ void CutterEngine::tick()
 		saved.lastBackup = settings.lastBackup;
 		saved.save();
 	}
-	if (!current.isEmpty())
+	if (!current.isEmpty() || probing)
 		return;
 	settings.order = CutterSettings::load().order; /* the window may have moved one */
 	bool streaming = false;
@@ -375,8 +423,18 @@ void CutterEngine::tick()
 
 void CutterEngine::begin(const QJsonObject &j)
 {
+	/* the graphics card's encoder is found out first, in the background; then the list again */
+	if (chosenEncoder.isEmpty() && settings.useGpu && (settings.exact || j.value("kind").toString() == "phone")) {
+		probing = true;
+		probeEncoders(0, [this] {
+			probing = false;
+			tick();
+		});
+		return;
+	}
 	job = j;
 	current = j.value("id").toString();
+	run++;
 	cancelling = false;
 	attempt = j.value("attempt").toInt(0);
 	if (j.value("kind").toString() == "phone")
@@ -386,7 +444,7 @@ void CutterEngine::begin(const QJsonObject &j)
 	if (!missing.isEmpty() || parts.isEmpty()) {
 		writeStatus(current,
 			    QJsonObject{{"state", "missing"},
-					{"error", missing.isEmpty() ? tr("Nothing left to cut.")
+					{"error", missing.isEmpty() ? tr("Nothing left to extract.")
 								    : tr("Recording not found: %1").arg(missing)}});
 		current.clear();
 		return;
@@ -416,8 +474,9 @@ void CutterEngine::begin(const QJsonObject &j)
 	didWork = true;
 	if (settings.keepAwake)
 		keepAwake(true);
-	statusLine =
-		tr("Cutting %1").arg(j.value("title").toString().isEmpty() ? tr("a clip") : j.value("title").toString());
+	statusLine = tr("Extracting %1")
+			     .arg(j.value("title").toString().isEmpty() ? tr("a clip") : j.value("title").toString());
+	emit changed(); /* the window shows the new line now, not at the next progress */
 	nextStep();
 }
 
@@ -503,7 +562,7 @@ void CutterEngine::nextStep()
 				return nextStep();
 			}
 			if (!ok || !QFile::rename(tmp, name))
-				return finishJob(false, err.isEmpty() ? tr("A piece could not be cut.") : err);
+				return finishJob(false, err.isEmpty() ? tr("A piece could not be extracted.") : err);
 			pieceIndex++;
 			writeStatus(current, QJsonObject{{"progress",
 							  0.9 * pieceIndex / std::max<qsizetype>(1, pieces.size())}});
@@ -542,10 +601,36 @@ void CutterEngine::nextStep()
 void CutterEngine::check()
 {
 	const QString tmp = QDir(workDir(current)).filePath("video.mp4");
-	QProcess p;
-	p.start(ffprobe, {"-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp});
-	p.waitForFinished(60000);
-	const QJsonObject o = QJsonDocument::fromJson(p.readAllStandardOutput()).object();
+	/* ffprobe answers in the background (up to 60 s); the window carries on meanwhile */
+	auto *p = new QProcess(this);
+	auto *limit = new QTimer(p);
+	limit->setSingleShot(true);
+	connect(limit, &QTimer::timeout, p, [p] { p->kill(); });
+	checkProc = p;
+	const quint64 mine = run;
+	auto answered = std::make_shared<bool>(false);
+	auto done = [this, p, mine, answered] {
+		if (*answered)
+			return;
+		*answered = true;
+		p->deleteLater();
+		/* only for the run that asked: a pause and resume of the same video is another run */
+		if (mine == run && !current.isEmpty())
+			checked(p->readAllStandardOutput());
+	};
+	connect(p, &QProcess::finished, this, done);
+	connect(p, &QProcess::errorOccurred, this, [done](QProcess::ProcessError e) {
+		if (e == QProcess::FailedToStart)
+			done();
+	});
+	p->start(ffprobe, {"-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", tmp});
+	limit->start(60000);
+}
+
+void CutterEngine::checked(const QByteArray &probe)
+{
+	const QString tmp = QDir(workDir(current)).filePath("video.mp4");
+	const QJsonObject o = QJsonDocument::fromJson(probe).object();
 	const double got = o.value("format").toObject().value("duration").toString().toDouble();
 	bool video = false, sound = false;
 	for (const QJsonValue &s : o.value("streams").toArray()) {
@@ -619,6 +704,10 @@ void CutterEngine::cancel(const QString &id)
 		cancelling = true;
 		if (proc)
 			proc->kill();
+		/* a check still under way is let go: its answer was for this run */
+		run++;
+		if (checkProc)
+			checkProc->kill();
 		current.clear();
 	}
 	QDir(workDir(id)).removeRecursively();
@@ -632,6 +721,10 @@ void CutterEngine::setPaused(const QString &id, bool paused)
 		cancelling = true;
 		if (proc)
 			proc->kill();
+		/* a check still under way is let go: its answer was for this run */
+		run++;
+		if (checkProc)
+			checkProc->kill();
 		current.clear();
 		/* its finished pieces stay: it carries on from there */
 	}
@@ -687,6 +780,10 @@ void CutterEngine::setPausedAll(bool paused)
 		cancelling = true;
 		if (proc)
 			proc->kill();
+		/* a check still under way is let go: its answer was for this run */
+		run++;
+		if (checkProc)
+			checkProc->kill();
 		writeStatus(current, QJsonObject{{"state", "waiting"}});
 		current.clear();
 	}

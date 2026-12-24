@@ -9,7 +9,6 @@ the Free Software Foundation; either version 2 of the License, or
 */
 
 #include "notify.hpp"
-#include "main-window.hpp"
 #include "ui-kit.hpp"
 
 #include <QApplication>
@@ -17,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
@@ -39,96 +39,134 @@ Notice::Notice(const QString &k) : QWidget(nullptr), key(k)
 	setAttribute(Qt::WA_TranslucentBackground);
 	setAttribute(Qt::WA_DeleteOnClose);
 	setFixedWidth(380);
+	setCursor(Qt::PointingHandCursor);
+	timer = new QTimer(this);
+	timer->setSingleShot(true);
+	connect(timer, &QTimer::timeout, this, &QWidget::close);
+}
+
+QList<Notice *> Notice::all()
+{
+	QList<Notice *> out;
+	for (const QPointer<Notice> &n : open())
+		if (n)
+			out << n;
+	return out;
 }
 
 Notice *Notice::show(const QString &key, const QString &glyph, const QString &title, const QString &text,
-		     const QList<Button> &buttons, int ms)
+		     const QList<Button> &buttons, int ms, std::function<void()> openIt)
 {
-	/* as the mock-up: the app's name and "now ✕" on top, a round picture, the title and one
-	 * line, and two equal buttons with the main one first */
-	dismiss(key);
-	auto *n = new Notice(key);
-	auto *v = new QVBoxLayout(n);
-	v->setContentsMargins(16, 14, 16, 14);
-	v->setSpacing(10);
-	auto *head = new QHBoxLayout;
-	head->setSpacing(8);
-	auto *icon = new QLabel(n);
-	icon->setPixmap(MainWindow::appIcon().pixmap(16, 16));
-	icon->setFixedSize(16, 16);
-	auto *app = Kit::label(QStringLiteral("OBS Director"), "", n);
-	auto *now = Kit::label(QObject::tr("now"), "", n);
-	auto *x = new QPushButton(n);
-	x->setIcon(Kit::icon("close", Kit::text, 16));
-	x->setIconSize(QSize(16, 16));
-	x->setFixedSize(20, 20);
-	x->setFlat(true);
-	x->setCursor(Qt::PointingHandCursor);
-	x->setToolTip(QObject::tr("Close"));
-	x->setStyleSheet(QString("QPushButton{border:none;background:transparent}QPushButton:hover{background:%1;"
-				 "border-radius:10px}")
-				 .arg(Kit::control.name()));
-	connect(x, &QPushButton::clicked, n, &QWidget::close);
-	head->addWidget(icon);
-	head->addWidget(app, 1);
-	head->addWidget(now);
-	head->addWidget(x);
-	v->addLayout(head);
+	Notice *n = nullptr;
+	for (const QPointer<Notice> &o : open())
+		if (o && o->key == key)
+			n = o;
+	const bool fresh = !n;
+	if (fresh) {
+		n = new Notice(key);
+		open().append(n);
+	}
+	n->titleText = title;
+	n->lineText = text;
+	n->onOpen = std::move(openIt);
+	n->fill(glyph, buttons);
+	n->ensurePolished();
+	for (QWidget *c : n->findChildren<QWidget *>())
+		c->ensurePolished();
+	/* as tall as its words wrapped at its own width */
+	n->resize(n->width(), n->layout()->totalHeightForWidth(n->width()));
+	place();
+	if (fresh) {
+		n->QWidget::show();
+		QApplication::beep();
+	}
+	if (ms > 0)
+		n->timer->start(ms);
+	else
+		n->timer->stop();
+	return n;
+}
 
-	auto *mid = new QHBoxLayout;
-	mid->setSpacing(12);
-	const bool person = glyph == "person";
-	mid->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph, person ? Kit::personBg : Kit::bt,
-				   person ? Kit::text : Kit::onBt, 40, n),
-		       0, Qt::AlignTop);
+void Notice::fill(const QString &glyph, const QList<Button> &buttons)
+{
+	/* as 27-rest-pc-app (30): round icon, title and one line, ✕; two equal keys under them */
+	if (QLayout *old = layout()) {
+		Kit::clear(old);
+		delete old;
+	}
+	auto *v = new QVBoxLayout(this);
+	v->setContentsMargins(16, 14, 12, 14);
+	v->setSpacing(12);
+	auto *top = new QHBoxLayout;
+	top->setSpacing(12);
+	const QColor *bg = &Kit::bt, *fg = &Kit::onBt;
+	if (glyph == "list") {
+		bg = &Kit::lvClip;
+		fg = &Kit::lvClipInk;
+	} else if (glyph == "movie") {
+		bg = &Kit::okBg;
+		fg = &Kit::ok;
+	}
+	top->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph, *bg, *fg, 40, this), 0,
+		       Qt::AlignTop);
 	auto *words = new QVBoxLayout;
-	words->setSpacing(0);
-	auto *t = new QLabel(title, n);
+	words->setSpacing(2);
+	auto *t = new QLabel(titleText, this);
 	t->setTextFormat(Qt::PlainText);
 	t->setWordWrap(true);
-	t->setStyleSheet(QString("color:%1;font-size:16px;font-weight:700").arg(Kit::text.name()));
+	t->setStyleSheet(QString("color:%1;font-size:15px;font-weight:700").arg(Kit::text.name()));
 	words->addWidget(t);
-	if (!text.isEmpty()) {
-		auto *b = new QLabel(text, n);
+	if (!lineText.isEmpty()) {
+		auto *b = new QLabel(lineText, this);
 		b->setTextFormat(Qt::PlainText);
 		b->setWordWrap(true);
 		b->setStyleSheet(QString("color:%1;font-size:13px").arg(Kit::text2.name()));
 		words->addWidget(b);
 	}
-	mid->addLayout(words, 1);
-	v->addLayout(mid);
-
+	words->addStretch(1); /* the words stay at the top, beside the round icon */
+	top->addLayout(words, 1);
+	auto *x = new QPushButton(this);
+	x->setIcon(Kit::icon("close", Kit::text2, 16));
+	x->setIconSize(QSize(16, 16));
+	x->setFixedSize(24, 24);
+	x->setFlat(true);
+	x->setCursor(Qt::PointingHandCursor);
+	x->setToolTip(QObject::tr("Close"));
+	x->setAccessibleName(QObject::tr("Close"));
+	x->setStyleSheet(QString("QPushButton{border:none;background:transparent}QPushButton:hover{background:%1;"
+				 "border-radius:12px}")
+				 .arg(Kit::control.name()));
+	connect(x, &QPushButton::clicked, this, &QWidget::close);
+	top->addWidget(x, 0, Qt::AlignTop);
+	v->addLayout(top);
 	if (!buttons.isEmpty()) {
 		auto *row = new QHBoxLayout;
-		row->setContentsMargins(0, 2, 0, 0);
+		row->setContentsMargins(0, 0, 4, 0);
 		row->setSpacing(8);
 		for (const Button &bt : buttons) {
-			auto *b = new QPushButton(bt.text, n);
-			b->setCursor(Qt::PointingHandCursor);
-			b->setFixedHeight(32);
-			b->setStyleSheet(QString("QPushButton{background:%1;color:%2;border:none;border-radius:8px;"
-						 "font-size:13px;font-weight:600}QPushButton:hover{background:%3}")
-						 .arg((bt.main ? Kit::blue : Kit::sec).name(),
-						      (bt.main ? Kit::onBlue : Kit::onSec).name(),
-						      (bt.main ? Kit::blueHover : Kit::secHover).name()));
+			/* the Kit's keys: the main one blue, the other tonal */
+			auto *b = Kit::button(bt.text, bt.main ? "p" : "", this);
+			b->setStyleSheet("min-height: 34px; max-height: 34px; border-radius: 17px;");
 			auto act = bt.act;
-			connect(b, &QPushButton::clicked, n, [n, act] {
+			connect(b, &QPushButton::clicked, this, [this, act] {
 				if (act)
 					act();
-				n->close();
+				close();
 			});
 			row->addWidget(b, 1);
 		}
 		v->addLayout(row);
 	}
-	open().append(n);
-	n->adjustSize();
-	place();
-	n->QWidget::show();
-	QApplication::beep();
-	if (ms > 0)
-		QTimer::singleShot(ms, n, &QWidget::close);
-	return n;
+}
+
+void Notice::mouseReleaseEvent(QMouseEvent *e)
+{
+	if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint())) {
+		auto fn = onOpen;
+		close();
+		if (fn)
+			fn();
+	}
 }
 
 void Notice::dismiss(const QString &key)
@@ -152,8 +190,11 @@ void Notice::place()
 	if (!s)
 		return;
 	const QRect a = s->availableGeometry();
+	/* the newest at the bottom, the older ones above it */
 	int bottom = a.bottom() - 16;
-	for (const QPointer<Notice> &n : open()) {
+	const QList<QPointer<Notice>> list = open();
+	for (auto it = list.crbegin(); it != list.crend(); ++it) {
+		Notice *n = *it;
 		if (!n)
 			continue;
 		n->move(a.right() - n->width() - 16, bottom - n->height());
@@ -174,6 +215,11 @@ void Notice::paintEvent(QPaintEvent *)
 
 void Notice::closeEvent(QCloseEvent *e)
 {
+	if (gone) {
+		auto fn = std::move(gone);
+		gone = nullptr;
+		fn();
+	}
 	open().removeAll(QPointer<Notice>(this));
 	open().removeAll(QPointer<Notice>());
 	QWidget::closeEvent(e);

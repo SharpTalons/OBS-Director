@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QLineEdit>
 #include <QRegularExpressionValidator>
 #include <QEnterEvent>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QHash>
 #include <QLayout>
@@ -28,8 +29,11 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStyleHints>
 #include <QGuiApplication>
 #include <QStyleFactory>
+#include <QStyle>
+#include <QTimer>
 #include <QWidget>
 
+#include <algorithm>
 #include <cmath>
 
 #ifdef Q_OS_WIN
@@ -432,6 +436,7 @@ QPushButton:hover { background: {secHover}; }
 QPushButton:disabled { background: {control}; color: {muted}; }
 QPushButton[k="p"] { background: {blue}; color: {onBlue}; }
 QPushButton[k="p"]:hover { background: {blueHover}; }
+QPushButton[k="p"]:disabled, QPushButton[k="amber"]:disabled { background: {control}; color: {muted}; }
 QPushButton[k="o"] { background: transparent; border: 1px solid {line}; color: {blue}; }
 QPushButton[k="o"]:hover { background: {oHover}; }
 QPushButton[k="danger"] { background: {redBg}; color: {rec}; }
@@ -459,6 +464,50 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QTableWidget, QTreeWidget { background: {surface}; border: none; border-radius: 12px; gridline-color: {divider}; }
 QHeaderView::section { background: {surface2}; color: {text2}; border: none; padding: 6px 8px; }
 QCheckBox { spacing: 10px; }
+QLineEdit#search { background: {surface2}; border: 1px solid {divider}; border-radius: 18px; padding: 0 10px 0 2px;
+	min-height: 34px; max-height: 34px; font-size: 13px; }
+QLineEdit#search:focus { border-color: {blue}; }
+QPushButton[k="seg"] { background: {control}; color: {text2}; border-radius: 16px; padding: 0 14px; font-weight: 500; }
+QPushButton[k="seg"]:hover { background: {secHover}; color: {onSec}; }
+QPushButton[k="seg"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QPushButton[k="amber"] { background: {amber}; color: {surface}; }
+QPushButton[k="amber"]:hover { background: {amber}; border: 1px solid {text}; }
+QPushButton[k="text"] { background: transparent; color: {blue}; padding: 0 8px; }
+QPushButton[k="text"]:hover { background: {oHover}; }
+QLabel[pill="say"] { background: transparent; color: {text2}; font-weight: 500; padding: 0; }
+QLabel[pill="sayOk"] { background: transparent; color: {ok}; font-weight: 500; padding: 0; }
+QLabel[pill="sayWait"] { background: transparent; color: {amber}; font-weight: 500; padding: 0; }
+QLabel[pill="sayRed"] { background: transparent; color: {rec}; font-weight: 500; padding: 0; }
+QLabel[pill="sayBlue"] { background: transparent; color: {blue}; font-weight: 600; padding: 0; }
+QWidget#pageHead { background: {ground}; }
+QFrame#banner { background: {surface2}; border-radius: 12px; }
+QFrame#dayHead { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#clipRow { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#clipRow:hover, QFrame#personRow:hover, QFrame#dayHead:hover, QFrame#tile:hover { background: {oHover}; }
+QFrame#clipRow[sel="true"], QFrame#personRow[sel="true"], QFrame#tile[sel="true"] { background: {selRow}; }
+QFrame#making { background: {lvSession}; border-radius: 18px; }
+QLabel[r="onMaking"] { color: {lvSessionInk}; font-size: 12px; font-weight: 600; }
+QFrame#tile, QFrame#personRow { background: transparent; border-radius: 12px; }
+QFrame#personPanel { background: {surface}; border: 1px solid {cardEdge}; border-radius: 18px; }
+QFrame#personPanel QScrollArea, QFrame#personPanel QWidget#qt_scrollarea_viewport, QWidget#personPage {
+	background: transparent; border: none; }
+QFrame#ask { background: {waitBg}; border-radius: 14px; }
+QFrame#sentList, QFrame#rightRow { background: transparent; border-top: 1px solid {divider}; }
+QFrame#setRow { background: transparent; border-bottom: 1px solid {divider}; }
+QPushButton[k="cat"] { background: transparent; color: {text2}; text-align: left; border-radius: 12px; padding: 0 12px;
+	min-height: 36px; max-height: 36px; font-size: 13px; font-weight: 500; }
+QPushButton[k="cat"]:hover { background: {oHover}; }
+QPushButton[k="cat"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QLabel[r="section"] { font-size: 13px; font-weight: 600; color: {text2}; }
+QLabel[r="h2"] { font-size: 18px; font-weight: 600; }
+QLabel[r="role"] { font-size: 12px; font-weight: 600; color: {muted}; }
+QLabel[r="roleCtl"] { font-size: 12px; font-weight: 700; color: {blue}; }
+QFrame[lit="true"], QFrame#clipRow[lit="true"], QFrame#tile[lit="true"], QFrame#personRow[lit="true"],
+	QFrame#ask[lit="true"], QFrame#sentList[lit="true"], QFrame#dayHead[lit="true"] { background: {selRow};
+	border: 2px solid {blue}; border-radius: 12px; }
+QWidget[pcpage="true"] QPushButton:focus { border: 2px solid {text}; padding: 0 10px; }
+QWidget[pcpage="true"] QPushButton[k="o"]:focus { padding: 0 11px; }
+QWidget[pcpage="true"] QLineEdit:focus { border: 2px solid {blue}; }
 )";
 
 bool windowsIsLight()
@@ -688,7 +737,7 @@ QString askNewPin(QWidget *parent)
 	v->addWidget(first);
 	v->addWidget(again);
 	auto *why = label(QString(), "sub13", &d);
-	why->setStyleSheet("color: #ffb4ab;");
+	why->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;").arg(css(rec))); /* readable on both looks */
 	v->addWidget(why);
 	auto *row = new QHBoxLayout;
 	row->addStretch(1);
@@ -806,7 +855,7 @@ QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int
 	return l;
 }
 
-QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor)
+QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor, int px)
 {
 	auto *w = new QWidget(parent);
 	auto *h = new QHBoxLayout(w);
@@ -816,7 +865,8 @@ QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QC
 	d->setFixedSize(10, 10);
 	d->setStyleSheet(QStringLiteral("background: %1; border-radius: 5px;").arg(css(dot)));
 	auto *l = new QLabel(t, w);
-	l->setStyleSheet(QStringLiteral("color: %1;").arg(css(textColor)));
+	l->setStyleSheet(px > 0 ? QStringLiteral("color: %1; font-size: %2px;").arg(css(textColor)).arg(px)
+				: QStringLiteral("color: %1;").arg(css(textColor)));
 	h->addWidget(d);
 	h->addWidget(l);
 	return w;
@@ -835,6 +885,100 @@ void clear(QLayout *layout)
 			clear(l);
 		delete i;
 	}
+}
+
+QLabel *initialAvatar(const QString &name, const QString &key, int size, QWidget *parent)
+{
+	const QColor *pairs[][2] = {{&lvSession, &lvSessionInk},
+				    {&lvClip, &lvClipInk},
+				    {&okBg, &ok},
+				    {&waitBg, &amber},
+				    {&redBg, &rec}};
+	const auto &pair = pairs[qHash(key.isEmpty() ? name : key) % 5];
+	const QString letter = name.trimmed().isEmpty() ? QStringLiteral("?") : name.trimmed().left(1).toUpper();
+	const qreal dpr = 2.0;
+	QPixmap pm(QSize(size, size) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	{
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(*pair[0]);
+		p.drawEllipse(QRectF(0, 0, size, size));
+		QFont f = QApplication::font();
+		f.setPixelSize(size * 4 / 9);
+		f.setWeight(QFont::DemiBold);
+		p.setFont(f);
+		p.setPen(*pair[1]);
+		p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, letter);
+	}
+	auto *l = new QLabel(parent);
+	l->setPixmap(pm);
+	l->setFixedSize(size, size);
+	l->setAccessibleName(name);
+	return l;
+}
+
+QLineEdit *searchField(const QString &placeholder, QWidget *parent)
+{
+	auto *e = new QLineEdit(parent);
+	e->setObjectName("search");
+	e->setPlaceholderText(placeholder);
+	e->setAccessibleName(placeholder);
+	e->setClearButtonEnabled(true);
+	e->addAction(icon("search", muted, 18), QLineEdit::LeadingPosition);
+	return e;
+}
+
+void repolish(QWidget *w)
+{
+	w->style()->unpolish(w);
+	w->style()->polish(w);
+	w->update();
+}
+
+void flash(QWidget *w, int ms)
+{
+	if (!w)
+		return;
+	w->setProperty("lit", true);
+	repolish(w);
+	QTimer::singleShot(ms, w, [w] {
+		w->setProperty("lit", false);
+		repolish(w);
+	});
+}
+
+Segmented::Segmented(const QStringList &labels, QWidget *parent) : QWidget(parent)
+{
+	auto *h = new QHBoxLayout(this);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(4);
+	for (int i = 0; i < labels.size(); i++) {
+		auto *b = button(labels[i], "seg", this);
+		b->setCheckable(true);
+		b->setAutoExclusive(true);
+		b->setFocusPolicy(Qt::TabFocus);
+		connect(b, &QPushButton::clicked, this, [this, i] { emit picked(i); });
+		keys << b;
+		h->addWidget(b);
+	}
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void Segmented::setChosen(int i)
+{
+	if (QPushButton *b = keys.value(i))
+		b->setChecked(true);
+}
+
+int Segmented::chosen() const
+{
+	for (int i = 0; i < keys.size(); i++)
+		if (keys[i]->isChecked())
+			return i;
+	return -1;
 }
 
 /* ---- switch ---- */
@@ -868,6 +1012,22 @@ void Toggle::paintEvent(QPaintEvent *)
 		p.setBrush(wash(20));
 		p.drawRoundedRect(r, 15, 15);
 	}
+	if (hasFocus() && keyFocus)
+		focusRing(p, QRectF(rect()), 16);
+}
+
+void Toggle::focusInEvent(QFocusEvent *e)
+{
+	keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason ||
+		   e->reason() == Qt::ShortcutFocusReason;
+	QAbstractButton::focusInEvent(e);
+}
+
+void NavItem::focusInEvent(QFocusEvent *e)
+{
+	keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason ||
+		   e->reason() == Qt::ShortcutFocusReason;
+	QAbstractButton::focusInEvent(e);
 }
 
 /* ---- side bar entry ---- */
@@ -887,6 +1047,14 @@ void NavItem::setCount(int n)
 	update();
 }
 
+void NavItem::setCompact(bool on)
+{
+	compact = on;
+	setToolTip(on ? text() : QString());
+	updateGeometry();
+	update();
+}
+
 void NavItem::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
@@ -898,6 +1066,25 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.drawRoundedRect(QRectF(rect()), 22, 22);
 	}
 	const QColor fg = on ? onSec : text2;
+	if (compact) {
+		/* the icon alone, the count as a small bubble on its corner */
+		p.drawPixmap((width() - 20) / 2, (height() - 20) / 2, glyph(glyphName, fg, 20, devicePixelRatioF()));
+		if (count > 0) {
+			QFont cf = font();
+			cf.setPixelSize(10);
+			cf.setWeight(QFont::Bold);
+			p.setFont(cf);
+			const QRectF c(width() / 2.0 + 4, 4, 16, 16);
+			p.setPen(Qt::NoPen);
+			p.setBrush(bt);
+			p.drawEllipse(c);
+			p.setPen(onBt);
+			p.drawText(c, Qt::AlignCenter, count > 9 ? QStringLiteral("9+") : QString::number(count));
+		}
+		if (hasFocus() && keyFocus)
+			focusRing(p, QRectF(rect()), 22);
+		return;
+	}
 	p.drawPixmap(14, (height() - 20) / 2,
 		     glyph(glyphName, fg, 20, devicePixelRatioF())); // the mock-up's .nv: 20 px icon, 12 px gap
 	QFont f = font();
@@ -920,6 +1107,8 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.setPen(on ? onBt : Kit::text);
 		p.drawText(c, Qt::AlignCenter, n);
 	}
+	if (hasFocus() && keyFocus)
+		focusRing(p, QRectF(rect()), 22);
 }
 
 /* ---- the editors' keys ---- */

@@ -1,0 +1,461 @@
+/*
+OBS Director (PC app)
+Copyright (C) 2026 SharpTalons
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+*/
+
+#include "waiting-page.hpp"
+#include "cutter-engine.hpp"
+#include "main-window.hpp"
+#include "ui-kit.hpp"
+
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+using namespace Pages;
+
+namespace {
+/* the handle of a row under Next: drag it up or down; the row follows the mouse and lands where it
+ * is let go */
+class DragHandle : public QLabel {
+public:
+	DragHandle(QWidget *row, std::function<void(int centreY)> dropped)
+		: QLabel(row),
+		  row(row),
+		  dropped(std::move(dropped))
+	{
+		setPixmap(Kit::glyph("drag", Kit::muted, 24));
+		setFixedSize(24, 24);
+		setCursor(Qt::SizeVerCursor);
+		setToolTip(MainWindow::tr("Drag to change the order"));
+		setAccessibleName(MainWindow::tr("Drag to change the order"));
+	}
+
+protected:
+	void mousePressEvent(QMouseEvent *e) override
+	{
+		y0 = e->globalPosition().y();
+		top = row->y();
+		row->raise();
+	}
+	void mouseMoveEvent(QMouseEvent *e) override
+	{
+		if (e->buttons() & Qt::LeftButton)
+			row->move(row->x(), top + int(e->globalPosition().y() - y0));
+	}
+	void mouseReleaseEvent(QMouseEvent *e) override
+	{
+		const int centre = top + int(e->globalPosition().y() - y0) + row->height() / 2;
+		row->move(row->x(), top);
+		if (dropped)
+			dropped(centre);
+	}
+
+private:
+	QWidget *row;
+	double y0 = 0;
+	int top = 0;
+	std::function<void(int)> dropped;
+};
+
+/* a row: Up and Down move along, Alt+Up and Alt+Down move the video in the list, Enter its key */
+class WaitRow : public QFrame {
+public:
+	WaitRow(QWidget *parent, std::function<void(int)> moved) : QFrame(parent), moved(std::move(moved))
+	{
+		setObjectName("clipRow");
+		setFocusPolicy(Qt::StrongFocus);
+		setFixedHeight(64);
+	}
+	QPushButton *act = nullptr;
+
+protected:
+	void keyPressEvent(QKeyEvent *e) override
+	{
+		const bool alt = e->modifiers() & Qt::AltModifier;
+		if ((e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) && alt && moved) {
+			moved(e->key() == Qt::Key_Up ? -1 : 1);
+			return;
+		}
+		if (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down) {
+			focusNextPrevChild(e->key() == Qt::Key_Down);
+			return;
+		}
+		if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space) && act) {
+			act->click();
+			return;
+		}
+		QFrame::keyPressEvent(e);
+	}
+	void focusInEvent(QFocusEvent *e) override
+	{
+		keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason;
+		QFrame::focusInEvent(e);
+	}
+	void paintEvent(QPaintEvent *e) override
+	{
+		QFrame::paintEvent(e);
+		if (hasFocus() && keyFocus) {
+			QPainter p(this);
+			p.setRenderHint(QPainter::Antialiasing);
+			Kit::focusRing(p, QRectF(rect()), 10);
+		}
+	}
+
+private:
+	std::function<void(int)> moved;
+	bool keyFocus = false;
+};
+
+QString aboutText(double ms)
+{
+	const int min = int((ms / 1000.0 + 59) / 60);
+	return min <= 1 ? MainWindow::tr("About 1 min") : MainWindow::tr("About %1 min").arg(min);
+}
+} // namespace
+
+WaitingPage::WaitingPage(CutterEngine *e, Clock *c, QWidget *parent)
+	: PageScroll(tr("Waiting list"), parent),
+	  engine(e),
+	  clock(c)
+{
+	pauseAllKey = key(QString(), "o", this, "pause");
+	connect(pauseAllKey, &QPushButton::clicked, this,
+		[this] { engine->setPausedAll(!engine->settings.pausedAll); });
+	addAction(pauseAllKey);
+
+	/* the video being made: one card, changed in place */
+	making = new QFrame(widget());
+	making->setObjectName("making");
+	auto *h = new QHBoxLayout(making);
+	h->setContentsMargins(16, 16, 16, 16);
+	h->setSpacing(18);
+	nowPicture = new Picture(0, QString(), making);
+	nowPicture->setFixedSize(192, 108);
+	nowPicture->setRadius(12);
+	h->addWidget(nowPicture);
+	auto *mid = new QVBoxLayout;
+	mid->setSpacing(3);
+	mid->addWidget(Kit::label(tr("Making now"), "onMaking", making));
+	nowTitle = new ElideLabel(QString(), "b18", making);
+	mid->addWidget(nowTitle);
+	nowSub = Kit::label(QString(), "sub13", making);
+	mid->addWidget(nowSub);
+	mid->addSpacing(6);
+	nowBar = new Kit::Progress(making);
+	mid->addWidget(nowBar);
+	auto *under = new QHBoxLayout;
+	nowLeft = Kit::label(QString(), "sub", making);
+	nowWith = Kit::label(QString(), "sub", making);
+	under->addWidget(nowLeft, 1);
+	under->addWidget(nowWith);
+	mid->addLayout(under);
+	h->addLayout(mid, 1);
+	nowPause = key(tr("Pause"), "p", making, "pause");
+	connect(nowPause, &QPushButton::clicked, this, [this] {
+		if (!nowId.isEmpty())
+			engine->setPaused(nowId, true);
+	});
+	h->addWidget(nowPause, 0, Qt::AlignVCenter);
+	h->addWidget(more(making, tr("More for the video being made"),
+			  [this](QMenu &m) {
+				  const QString id = nowId;
+				  if (id.isEmpty())
+					  return;
+				  const QString name = nowTitle ? nowTitle->text() : QString();
+				  m.addAction(tr("Cancel this video…"), this, [this, id, name] {
+					  if (QMessageBox::question(
+						      this, tr("Cancel this video?"),
+						      tr("“%1” won't be made. You can ask for it again.").arg(name)) ==
+					      QMessageBox::Yes)
+						  engine->cancel(id);
+				  });
+			  }),
+		     0, Qt::AlignVCenter);
+	making->hide();
+	body()->addWidget(making);
+
+	auto *rows = new QWidget(widget());
+	rowsBox = new QVBoxLayout(rows);
+	rowsBox->setContentsMargins(0, 0, 0, 0);
+	rowsBox->setSpacing(0);
+	body()->addWidget(rows);
+
+	QPushButton *toServices = nullptr;
+	nothing = empty(tr("Nothing waiting"),
+			tr("Videos asked for from a phone, or with Extract video on Services, wait here and are made "
+			   "one at a time, the first at the top."),
+			widget(), &toServices, tr("Go to Services"));
+	connect(toServices, &QPushButton::clicked, this, &WaitingPage::goToServices);
+	nothing->hide();
+	body()->addWidget(nothing);
+}
+
+void WaitingPage::moveTo(const QString &id, int to)
+{
+	const int at = int(nextOrder.indexOf(id));
+	to = std::clamp(to, 0, int(nextOrder.size()) - 1);
+	if (at < 0 || to == at)
+		return;
+	/* moved among the rows shown: the same move in the whole list */
+	engine->moveJob(id, int(order.indexOf(nextOrder[to]) - order.indexOf(id)));
+}
+
+void WaitingPage::refresh(const QJsonArray &jobs, bool force)
+{
+	pauseAllKey->setText(engine->settings.pausedAll ? tr("Resume all") : tr("Pause all"));
+	pauseAllKey->setProperty("glyph", engine->settings.pausedAll ? "play" : "pause");
+	Kit::reIcon(pauseAllKey);
+	const bool live = engine->serviceLive();
+	/* the engine's line once: in the banner while it shows (OBS records or is closed), else here */
+	setSub(live || !engine->obsRunning() ? QString() : engine->line());
+	QJsonObject now;
+	QList<QJsonObject> next, after, needs;
+	order.clear();
+	for (const QJsonValue &v : jobs) {
+		const QJsonObject j = v.toObject();
+		order << j.value("id").toString();
+		const QString st = j.value("state").toString();
+		if (st == "cutting" || st == "checking") {
+			if (now.isEmpty())
+				now = j;
+		} else if (st == "missing" || st == "failed") {
+			needs << j;
+		} else if (st != "done" && st != "cancelled") {
+			(j.value("when").toString() == "after" && live && st != "paused" ? after : next) << j;
+		}
+	}
+
+	/* the card */
+	making->setVisible(!now.isEmpty());
+	const QString left = now.isEmpty() ? QString() : clock->left(now);
+	if (!now.isEmpty()) {
+		nowId = now.value("id").toString();
+		nowTitle->setText(clipTitle(now));
+		nowSub->setText(MainWindow::serviceName(now.value("file").toString()) + " · " +
+				tr("clip %1").arg(now.value("n").toInt()) + " · " + shortLen(jobLength(now)));
+		const int pct = qRound(now.value("progress").toDouble() * 100);
+		nowBar->setValue(now.value("progress").toDouble());
+		nowLeft->setText(left.isEmpty() ? tr("%1%").arg(pct) : tr("%1% · %2").arg(pct).arg(left));
+		const QString enc = now.value("encoder").toString(engine->usedEncoder());
+		nowWith->setText(enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf")
+					 ? tr("with the graphics card")
+				 : !enc.isEmpty() && enc != "copy" ? tr("with the processor")
+								   : QString());
+		/* its picture: the recording's frame where the clip starts */
+		const QJsonObject src = now.value("sources").toArray().at(0).toObject();
+		const QString rec = engine->locate(src.value("path").toString());
+		const QString want = rec + "@" + QString::number(src.value("from").toInteger());
+		if (want != nowPictureOf) {
+			nowPictureOf = want;
+			nowPicture->setImage({});
+			QPointer<Picture> pic = nowPicture;
+			Thumbs::get().ask(rec, src.value("from").toInteger(), nowPicture, [pic](const QImage &img) {
+				if (pic)
+					pic->setImage(img);
+			});
+		}
+	} else {
+		nowId.clear();
+		clock->stopped();
+	}
+
+	QStringList sig;
+	for (const auto *list : {&next, &after, &needs}) {
+		sig << "|";
+		for (const QJsonObject &j : *list)
+			sig << j.value("id").toString() + j.value("state").toString() + j.value("when").toString();
+	}
+	const QString signature2 = sig.join('/');
+	/* the guesses of when each one starts change in place */
+	auto etaUpdate = [&] {
+		/* no guess while nothing is being made (paused, Pause all, waiting while OBS streams) */
+		const double speed = now.isEmpty() ? 0 : clock->speed();
+		double ahead = now.isEmpty() ? 0 : jobLength(now) * (1.0 - now.value("progress").toDouble());
+		for (const QJsonObject &j : next) {
+			QLabel *l = etas.value(j.value("id").toString());
+			if (!l)
+				continue;
+			if (j.value("state").toString() == "paused" || speed <= 0) {
+				l->clear();
+				continue;
+			}
+			l->setText(aboutText(ahead / speed));
+			ahead += jobLength(j);
+		}
+	};
+	if (!force && signature2 == signature) {
+		etaUpdate();
+		return;
+	}
+	signature = signature2;
+	nextOrder.clear();
+	for (const QJsonObject &j : next)
+		nextOrder << j.value("id").toString();
+	const PlaceKeeper place(rowsBox);
+	Kit::clear(rowsBox);
+	etas.clear();
+
+	auto section = [&](const QString &title) {
+		auto *l = Kit::label(title, "section", rowsBox->parentWidget());
+		l->setContentsMargins(4, 16, 0, 6);
+		rowsBox->addWidget(l);
+	};
+	auto row = [&](const QJsonObject &j, bool draggable, int index, int count) {
+		const QString id = j.value("id").toString(), st = j.value("state").toString();
+		auto *r = new WaitRow(
+			rowsBox->parentWidget(),
+			draggable ? std::function<void(int)>([this, id, index](int by) { moveTo(id, index + by); })
+				  : std::function<void(int)>());
+		r->setProperty("placeKey", id);
+		auto *h = new QHBoxLayout(r);
+		h->setContentsMargins(6, 7, 4, 7);
+		h->setSpacing(12);
+		if (draggable) {
+			QWidget *rw = r;
+			h->addWidget(new DragHandle(r, [this, id, rw](int centre) {
+				/* where it was let go among the other rows under Next */
+				int to = 0;
+				for (QWidget *o :
+				     rw->parentWidget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
+					if (o != rw && nextOrder.contains(o->property("placeKey").toString()) &&
+					    o->geometry().center().y() < centre)
+						to++;
+				moveTo(id, to);
+			}));
+		} else {
+			auto *gap = new QWidget(r); /* where the handle stands on the rows under Next */
+			gap->setFixedSize(24, 24);
+			h->addWidget(gap);
+		}
+		auto *pic = new Picture(j.value("n").toInt(), shortLen(jobLength(j)), r);
+		pic->setFixedSize(80, 45);
+		h->addWidget(pic);
+		auto *words = new QVBoxLayout;
+		words->setSpacing(1);
+		words->addWidget(new ElideLabel(clipTitle(j), "b14", r));
+		QString sub;
+		if (st == "missing")
+			sub = MainWindow::serviceName(j.value("file").toString()) + " · " +
+			      tr("the recording was moved");
+		else if (st == "failed")
+			sub = j.value("error").toString().left(90);
+		else {
+			sub = MainWindow::serviceName(j.value("file").toString()) + " · " +
+			      tr("clip %1").arg(j.value("n").toInt());
+			const QString by = j.value("by").toString();
+			if (!by.isEmpty() && j.value("byId").toString() != "clip-cutter")
+				sub += " · " + tr("asked by %1").arg(by);
+		}
+		words->addWidget(new ElideLabel(sub, "sub", r));
+		h->addLayout(words, 1);
+		QHBoxLayout *sl = nullptr, *kl = nullptr;
+		h->addWidget(column(170, r, &sl, Qt::AlignHCenter));
+		h->addWidget(column(130, r, &kl, Qt::AlignRight));
+		QLabel *say = nullptr;
+		QPushButton *act = nullptr;
+		if (st == "missing") {
+			say = Kit::pill(tr("Recording not found"), "sayRed", r);
+			act = key(tr("Find recording…"), "amber", r);
+			connect(act, &QPushButton::clicked, this, [this, j] { findRecording(engine, this, j); });
+		} else if (st == "failed") {
+			say = Kit::pill(tr("Didn't work"), "sayRed", r);
+			say->setToolTip(j.value("error").toString());
+			act = key(tr("Try again"), "amber", r);
+			connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
+		} else if (st == "paused") {
+			say = Kit::pill(tr("Paused"), "say", r);
+			act = key(tr("Resume"), "", r);
+			connect(act, &QPushButton::clicked, this, [this, id] { engine->setPaused(id, false); });
+		} else if (!draggable) {
+			say = Kit::pill(tr("Waits until OBS stops"), "say", r);
+			act = key(tr("Start now"), "", r);
+			connect(act, &QPushButton::clicked, this, [this, id] { engine->startNow(id); });
+		} else {
+			say = Kit::pill(QString(), "say", r);
+			etas[id] = say;
+			if (index > 0) {
+				act = key(tr("Make next"), "", r);
+				connect(act, &QPushButton::clicked, this, [this, id] { moveTo(id, 0); });
+			}
+		}
+		sl->addWidget(say);
+		sl->addStretch(1);
+		if (act)
+			kl->addWidget(act);
+		r->act = act;
+		const QString name = clipName(j);
+		h->addWidget(more(
+			r, tr("More for %1").arg(clipTitle(j)),
+			[this, id, st, j, index, count, draggable, name](QMenu &m) {
+				if (draggable && index > 0)
+					m.addAction(tr("Move up"), this, [this, id, index] { moveTo(id, index - 1); });
+				if (draggable && index < count - 1)
+					m.addAction(tr("Move down"), this,
+						    [this, id, index] { moveTo(id, index + 1); });
+				if (st != "missing" && st != "failed")
+					m.addAction(st == "paused" ? tr("Resume") : tr("Pause"), this,
+						    [this, id, st] { engine->setPaused(id, st != "paused"); });
+				if (st == "waiting" && j.value("when").toString() == "after")
+					m.addAction(tr("Start now"), this, [this, id] { engine->startNow(id); });
+				m.addAction(tr("Find recording…"), this, [this, j] { findRecording(engine, this, j); });
+				m.addSeparator();
+				m.addAction(tr("Cancel this video…"), this, [this, id, name] {
+					if (QMessageBox::question(
+						    this, tr("Cancel this video?"),
+						    tr("“%1” won't be made. You can ask for it again.").arg(name)) ==
+					    QMessageBox::Yes)
+						engine->cancel(id);
+				});
+			}));
+		r->setAccessibleName(clipTitle(j));
+		rowsBox->addWidget(r);
+	};
+	if (!next.isEmpty()) {
+		section(next.size() > 1 ? tr("Next · drag to change the order") : tr("Next"));
+		for (int i = 0; i < next.size(); i++)
+			row(next[i], true, i, int(next.size()));
+	}
+	if (!after.isEmpty()) {
+		section(tr("After the service"));
+		for (int i = 0; i < after.size(); i++)
+			row(after[i], false, i, int(after.size()));
+	}
+	if (!needs.isEmpty()) {
+		section(tr("Needs you"));
+		for (int i = 0; i < needs.size(); i++)
+			row(needs[i], false, i, int(needs.size()));
+	}
+	nothing->setVisible(now.isEmpty() && next.isEmpty() && after.isEmpty() && needs.isEmpty());
+	etaUpdate();
+}
+
+void WaitingPage::refreshNow()
+{
+	refresh(engine->jobs(), true);
+}
+
+void WaitingPage::reveal(const QString &jobId)
+{
+	for (QWidget *w : widget()->findChildren<QWidget *>())
+		if (w->property("placeKey").toString() == jobId) {
+			ensureWidgetVisible(w, 0, 60);
+			Kit::flash(w);
+			return;
+		}
+	if (jobId == nowId)
+		Kit::flash(making);
+}

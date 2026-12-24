@@ -103,6 +103,9 @@ public:
 	bool serviceLive(bool *streaming = nullptr) const;
 	/* the H.264 encoder to use: a graphics card's if it works here, else libx264 */
 	QString encoder();
+	/* the graphics-card setting changed: the encoder is found out again; a test still running
+	 * doesn't count */
+	void resetEncoder();
 	/* the encoder the last video used, for the window ("on the graphics card") */
 	QString usedEncoder() const { return chosenEncoder; }
 	/* the recording at [path], or where it went (moved by hand, or remuxed by OBS to .mp4) */
@@ -125,6 +128,17 @@ private:
 	void runFfmpeg(const QStringList &args, std::function<void(bool ok, const QString &err)> done);
 	void finishJob(bool ok, const QString &error);
 	void check();
+	/* what check() decides from ffprobe's answer */
+	void checked(const QByteArray &probe);
+	/* tries the graphics card's encoders from [i] on, in the background; then [then] */
+	void probeEncoders(int i, std::function<void()> then);
+	bool probing = false;
+	/* raised at each start of a video and each pause or cancel: a background answer counts only
+	 * for the run that asked */
+	quint64 run = 0;
+	/* raised when the encoder is reset: a graphics-card test from before doesn't count */
+	quint64 encoderRun = 0;
+	QPointer<QProcess> checkProc, probeProc;
 	QJsonObject status(const QString &id) const;
 	void writeStatus(const QString &id, const QJsonObject &s);
 	QString workDir(const QString &id) const;

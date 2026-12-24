@@ -107,7 +107,7 @@ internal fun StarToggle(on: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 /**
- * The bar pinned along the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Clip to Clip Studio,
+ * The bar pinned along the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Send to Clip Studio,
  * Share. The keys spread over the width and scroll sideways only when large text makes them too wide.
  */
 @Composable
@@ -115,9 +115,10 @@ internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Un
                          unfinished: Boolean = false) {
     BoxWithConstraints(modifier.fillMaxWidth().background(T.surface)) {
         Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+            // by their tops, so the icons stay on one line when one label takes two
+            verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceEvenly) {
             val keys = listOf(Triple("Edit note", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),
-                Triple("Clip to Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
+                Triple("Send to Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
             keys.forEach { (label, icon, act) ->
                 // with large text the key grows to hold its whole label; else the editors' 56 dp key
                 Box {
@@ -132,14 +133,14 @@ internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Un
     }
 }
 
-/** A bar key for large text: the icon over its whole label (up to two lines), as tall as they need. */
+/** A bar key for large text: the icon over its whole label (up to three lines), as tall as they need. */
 @Composable
 private fun BigKey(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
     Column(Modifier.widthIn(min = 64.dp, max = 140.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { }.padding(horizontal = 4.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+        horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(24.dp))
-        Text(label, style = Type.label.copy(color = if (enabled) T.text else T.muted), textAlign = TextAlign.Center, maxLines = 2)
+        Text(label, style = Type.label.copy(color = if (enabled) T.text else T.muted), textAlign = TextAlign.Center, maxLines = 3)
     }
 }
 

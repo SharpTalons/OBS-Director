@@ -191,8 +191,8 @@ fun AppShell() {
         // their own title and give the room to their content; Settings has the OBS PC row.
         if (screen == "monitor") HeadBar(link, pc, latency, awaiting, onStage = { screen = "stage" }, onConnect = { connectOpen = true },
             onDisconnect = { Director.disconnect() }, onExit = { activity?.exitApp() })
-        // Off Monitor there is no top bar, so say so here when the connection isn't healthy
-        else if (link != LinkState.CONNECTED) ConnectionStrip(link, pc?.name, awaiting) { connectOpen = true }
+        // Off Monitor there is no top bar, so say so here when the connection isn't healthy (not on Settings: its card says it)
+        else if (link != LinkState.CONNECTED && screen != "config") ConnectionStrip(link, pc?.name, awaiting) { connectOpen = true }
         // Alerts don't sit on top of the screens: they notify, and show up in the Desk chat.
         val top: (@Composable () -> Unit)? = null
         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -305,25 +305,26 @@ fun HowStep(n: String, title: String, body: String) {
     }
 }
 
-/** A slim line at the top of Recordings, Desk, Settings and Stream while the connection isn't healthy. */
+/**
+ * Off Monitor, while not connected: one slim line, 36 dp, across the width under the status bar: a dot, what is happening, and
+ * Connect at the right (a small spinner while it is trying). The whole line opens the connect box. Settings has none: its card says it.
+ */
 @Composable
 private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, onConnect: () -> Unit) {
-    val (text, tint) = when (link) {
-        LinkState.LOST -> "Connection to ${pcName ?: "the PC"} lost · reconnecting" to Tints.amber
-        LinkState.CONNECTING -> (if (waiting != null) "Waiting for Allow in OBS on ${pcName ?: "the PC"}" else "Connecting to ${pcName ?: "the PC"}…") to Tints.amber
-        else -> "Not connected to OBS" to Tints.neutral
+    val pc = pcName ?: "the PC"
+    val text = when (link) {
+        LinkState.LOST -> "Reconnecting to $pc…"
+        LinkState.CONNECTING -> if (waiting != null) "Waiting for Allow in OBS" else "Connecting to $pc…"
+        else -> "Not connected to OBS"
     }
-    // a tinted pill under the status bar: a dot, what's happening, and Connect while nothing is trying
     Row(
-        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp).heightIn(min = 52.dp).clip(RoundedCornerShape(20.dp)).background(tint.bg)
-            .clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
-            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 36.dp).background(T.surface).clickable(role = Role.Button, onClickLabel = "Connect", onClick = onConnect)
+            .semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.padding(horizontal = 16.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(Modifier.size(10.dp).clip(CircleShape).background(if (link == LinkState.DISCONNECTED) T.muted else T.warning))
-        Text(text, style = Type.body.copy(color = tint.ink, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-        if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary),
-            modifier = Modifier.heightIn(min = 40.dp).clip(CircleShape).background(T.primary).padding(horizontal = 16.dp).wrapContentHeight())
-        else androidx.compose.material3.CircularProgressIndicator(Modifier.padding(end = 10.dp).size(18.dp), color = tint.ink, strokeWidth = 2.dp)
+        if (link == LinkState.DISCONNECTED) Box(Modifier.size(8.dp).clip(CircleShape).background(T.muted))
+        else androidx.compose.material3.CircularProgressIndicator(Modifier.size(14.dp), color = T.warning, strokeWidth = 2.dp)
+        Text(text, style = Type.small.copy(color = T.text2), modifier = Modifier.weight(1f))
+        if (link == LinkState.DISCONNECTED) Text("Connect", style = Type.small.copy(fontWeight = FontWeight.SemiBold, color = T.primary))
     }
 }

@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **Recordings on the phone shows each session as its own card**, with its date, day and time, under a heading for each month. The date has a colour for the day: blue for Sunday, teal for Saturday, violet for weekdays, and today's is filled bright. An open session has a line in that colour down its clips. Clips made on one day without an OBS recording share a card, and search shows its results in the same cards.
+- **Not connected to OBS** is one slim line on the phone, and is gone from Settings, where the connection card already says it.
+- **Clip to Clip Studio is now called Send to Clip Studio** on the phone.
+
+### Fixed
+- **Tapping the connection in Settings on the phone** opens a box about the PC you are on, with Change name, Choose another PC and Disconnect, or Try now while it is reconnecting. Before, it opened the search for a PC.
+- **Videos no longer get long, stretched pictures** in Recordings on the phone. Wide and tall videos have the same size of picture.
+
 ## [0.30.0] - 2026-12-24
 
 ### Added

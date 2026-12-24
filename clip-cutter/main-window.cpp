@@ -175,11 +175,11 @@ QString words(const QString &file, const QString &format, bool yearApart)
 	if (!at.date.isValid())
 		return QFileInfo(file).completeBaseName();
 	const QDate today = MainWindow::now().date();
-	const bool near = at.date == today || at.date == today.addDays(-1);
+	const bool recent = at.date == today || at.date == today.addDays(-1);
 	QString out = at.date == today               ? MainWindow::tr("Today")
 		      : at.date == today.addDays(-1) ? MainWindow::tr("Yesterday")
 						     : QLocale().toString(at.date, format);
-	const bool otherYear = !near && at.date.year() != today.year();
+	const bool otherYear = !recent && at.date.year() != today.year();
 	if (otherYear && !yearApart)
 		out += " " + QString::number(at.date.year());
 	/* another service shown that would read the same (this minute, and the same besides): the

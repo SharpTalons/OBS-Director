@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.MainIntents
 import dev.sharptalons.obsdirector.core.ClipStore
@@ -254,9 +255,22 @@ fun AppShell() {
         if (!wide && !keyboard) {
             // Material You's navigation bar: the surface container, with a pill behind the chosen tab
             androidx.compose.material3.NavigationBar(containerColor = T.surface, tonalElevation = 0.dp) {
+                // the names grow with the text size only as far as a tab's width allows: one size for all four, measured on the
+                // widest name in bold, so none breaks inside a word or is cut (at normal text nothing changes)
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val tabPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width / destinations.size - with(density) { 16.dp.roundToPx() }
+                val labelStyle = remember(tabPx, density.fontScale) {
+                    val bold = Type.label.copy(fontWeight = FontWeight.Bold)
+                    val widest = destinations.maxOf { measurer.measure(it.label, bold, maxLines = 1, softWrap = false).size.width }
+                    val fit = if (widest > tabPx && widest > 0) tabPx.toFloat() / widest else 1f
+                    val l = Type.label
+                    if (fit >= 1f) l else l.copy(fontSize = l.fontSize * fit, lineHeight = if (l.lineHeight.isSpecified) l.lineHeight * fit else l.lineHeight)
+                }
                 destinations.forEach { d ->
                     NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
-                        label = { Text(d.label, style = Type.label.copy(fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified)) },
+                        label = { Text(d.label, style = labelStyle.copy(fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified),
+                            maxLines = 1, softWrap = false) },
                         colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, indicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }

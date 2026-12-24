@@ -198,4 +198,47 @@ class GlanceTest {
         assertTrue(envelopeRange(0, 1000, 0).isEmpty())
         assertTrue(envelopeRange(5000, 1000, 100).isEmpty())
     }
+
+    @Test fun obsClosedShowsNoStaleStreamOrPcFigures() {
+        // OBS closed after a stream: the last stream time, drops and disk are not shown as if live
+        val f = monitorFacts(FactsIn(false, true, 4_811_000, 7, 500, 100, 1.0, 2, 18 * gb, 128 * gb, obsClosed = true))
+        assertEquals(listOf("–", "–", "–", "18 GB"), f.map { it.value })
+        assertTrue(f.take(3).all { it.look == Look.FINE && it.words == null })
+        assertEquals(listOf("stream", "stream", "pc", "phone"), f.map { it.group })
+        // the phone's own room still counts
+        assertEquals(Look.RED, monitorFacts(FactsIn(false, true, 1, 0, 0, 100, 1.0, 2, 200L shl 20, 128 * gb, obsClosed = true))[3].look)
+        // Stream and PC: no verdict from OBS's old figures, only this phone's
+        val v = streamVerdict(HealthIn(true, false, true, 4_811_000, 400, 1000, 500, 100, 0.9, 95.0, 3, 3, 1.0, 2, 20, 0, "0.30.0", "0.30.0", obsClosed = true))
+        assertEquals("OBS is closed", v.title); assertTrue(v.quiet); assertTrue(v.problems.isEmpty())
+        val low = streamVerdict(HealthIn(true, false, true, 4_811_000, 400, 1000, 500, 100, 0.9, 95.0, 3, 3, 1.0, 2, 20, 0, "0.30.0", "0.30.0", 200L shl 20, obsClosed = true))
+        assertEquals(listOf("space"), low.problems.map { it.row })
+    }
+
+    @Test fun aStartRightAfterEndIsTheSameDoubleTap() {
+        // End at 10 s: a Start from the same place within 700 ms is ignored, after that it starts a clip
+        assertTrue(startTooSoon(10_000, 10_000)); assertTrue(startTooSoon(10_000, 10_699))
+        assertFalse(startTooSoon(10_000, 10_700)); assertFalse(startTooSoon(0, 5)); assertFalse(startTooSoon(10_000, 9_000))
+    }
+
+    @Test fun aSecondClipThatWithinASecondIsIgnored() {
+        assertTrue(clipThatTooSoon(10_000, 10_000)); assertTrue(clipThatTooSoon(10_000, 10_999))
+        assertFalse(clipThatTooSoon(10_000, 11_000)); assertFalse(clipThatTooSoon(0, 300)); assertFalse(clipThatTooSoon(10_000, 9_000))
+    }
+
+    @Test fun anUnsentEndMarkerIsSentOnceBackAndOnlyAtTheRightPlace() {
+        assertEquals(MarkerNext.WAIT, markerNext(linkUp = false, recActive = true, sameFile = true, lateMs = 5_000))
+        assertEquals(MarkerNext.SEND, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 20_000))
+        assertEquals(MarkerNext.SEND, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 60_000))
+        // a minute late it would stand at a wrong place; another file or OBS stopped: it has no place at all
+        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 60_001))
+        assertEquals(MarkerNext.DROP, markerNext(linkUp = false, recActive = true, sameFile = true, lateMs = 60_001))
+        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = true, sameFile = false, lateMs = 1_000))
+        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = false, sameFile = true, lateMs = 1_000))
+    }
+
+    @Test fun beforeOBSIsHeardItsFiguresAreUnknown() {
+        val f = monitorFacts(FactsIn(false, false, 0, 0, null, 100, 41.0, 2, 18 * gb, 128 * gb, known = false))
+        assertEquals(listOf("–", "–", "–", "18 GB"), f.map { it.value })
+        assertTrue(f.take(3).all { it.look == Look.FINE && it.words == null })
+    }
 }

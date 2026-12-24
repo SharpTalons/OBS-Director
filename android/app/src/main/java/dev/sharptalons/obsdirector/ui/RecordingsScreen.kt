@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FiberManualRecord
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
@@ -560,6 +561,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             onDismiss = { menuFor = null }) { done ->
             MenuRow(if (video != null) Icons.Outlined.Headphones else Icons.Outlined.PlayArrow, "Play audio") { done(); playSound(x) }
             if (video != null) MenuRow(Icons.Outlined.PlayArrow, "Play video") { done(); watch = video.key }
+            MenuRow(Icons.Outlined.Edit, "Edit note") { done(); NoteAsk.open(x.r.file, x.c.id) }
             MenuRow(Icons.Outlined.ContentCut, "Edit audio") { done(); ClipEditing.open(x.r, x.c) }
             MenuRow(Icons.Outlined.Movie, "Clip to Clip Studio") { done(); ClipStudioing.open(x.r, x.c) }
             if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; else -> Icons.Outlined.Laptop },
@@ -609,7 +611,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             confirmLabel = "Delete video", onConfirm = { PhoneVideos.delete(key) }, onDone = { deleteVideo = null })
     }
     if (requestsOpen) MenuSheet("Videos asked for", "Say yes or no to each", onDismiss = { requestsOpen = false }) { VideoRequestsCard() }
-    if (tagging) TagChosen(chosenIds.mapNotNull { find(it) }, distinctTags(Tag.entries.map { it.id } + clipsAll.flatMap { it.c.tags })) { tagging = false }
+    if (tagging) TagChosenSheet(chosenIds.mapNotNull { find(it) }.map { it.r to it.c }, distinctTags(Tag.entries.map { it.id } + clipsAll.flatMap { it.c.tags })) { tagging = false }
     // and the session's own ⋮: play or save its sound, share it, its clip lists, and take it off the list
     sheetObs?.let { file ->
         val o = obs.firstOrNull { it.file == file }
@@ -730,36 +732,6 @@ private fun SelectTop(n: Int, onClose: () -> Unit, onAll: () -> Unit) {
  * Tags for the chosen clips: every tag once, ticked when all of them have it, with a dash when some do. A tap puts it on all of
  * them (or, when all have it, takes it off all); "+ New tag" adds one to all.
  */
-@Composable
-private fun TagChosen(chosen: List<ListClip>, tags: List<String>, onDone: () -> Unit) {
-    var fresh by remember { mutableStateOf("") }
-    MenuSheet(if (chosen.size == 1) "Tag 1 clip" else "Tag ${chosen.size} clips", "A tap puts it on all of them, or takes it off all", onDismiss = onDone) { done ->
-        val recs by ClipStore.recordings.collectAsState()
-        val now = chosen.map { x -> recs.firstOrNull { it.file == x.r.file }?.clips?.firstOrNull { it.id == x.c.id } ?: x.c }
-        fun set(t: String, on: Boolean) = chosen.zip(now).forEach { (x, c) ->
-            val tags2 = if (on) (if (hasTag(c.tags, t)) c.tags else c.tags + t) else c.tags.filterNot { tagLabel(it).equals(tagLabel(t), ignoreCase = true) }
-            if (tags2 != c.tags) ClipStore.updateClip(x.r.file, c.copy(tags = tags2))
-        }
-        tags.forEach { t ->
-            val on = tagOn(now, t)
-            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp))
-                .triStateToggleable(state = when (on) { true -> ToggleableState.On; false -> ToggleableState.Off; null -> ToggleableState.Indeterminate },
-                    role = Role.Checkbox) { set(t, on != true) }.padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Icon(when (on) { true -> Icons.Outlined.CheckBox; false -> Icons.Outlined.CheckBoxOutlineBlank; null -> Icons.Outlined.IndeterminateCheckBox }, null,
-                    tint = if (on == false) T.text2 else T.primary)
-                Text(tagLabel(t), style = Type.bodyLarge)
-            }
-        }
-        PillField(fresh, { fresh = it.take(24) }, "New tag, such as Sermon") {
-            Text("Add", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
-                modifier = Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
-                    .clickable(enabled = fresh.isNotBlank(), role = Role.Button) { set(fresh.trim(), true); fresh = "" }.padding(horizontal = 18.dp).wrapContentHeight())
-        }
-        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) { SheetMainButton("Done", Icons.Outlined.Check, onClick = done) }
-    }
-}
-
 /** A quiet card for an empty list: what goes here, how it gets there, and the button that does it. */
 @Composable
 private fun EmptyNote(title: String, body: String, button: String, onClick: () -> Unit) {
@@ -982,6 +954,11 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, here: Bo
             }
             // its clips on the whole recording, so what's covered shows at a glance; a tap opens one
             if (view.clips.isNotEmpty()) ObsTimeline(o, view.clips, all, onOpenClip)
+            // name the clips in one go: the note sheet opens on the first without a note, and its foot moves through the rest
+            val bare = view.clips.filter { it.note.isBlank() }
+            if (bare.isNotEmpty()) MenuRow(Icons.Outlined.Edit, if (bare.size == 1) "Add a note to the clip without one" else "Add notes to the ${bare.size} clips without one") {
+                all.firstOrNull { r -> r.clips.any { it.id == bare.first().id } }?.let { r -> onDismiss(); NoteAsk.open(r.file, bare.first().id) }
+            }
             // the booth list on the PC: everyone's clips of this recording, and their videos
             BoothSection(o.file)
             // where its sound is, in a tinted card
@@ -1063,63 +1040,6 @@ fun DangerLink(text: String, onClick: () -> Unit) {
     Text(text, style = Type.body.copy(color = Tints.rec.ink, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(14.dp))
             .clickable(role = Role.Button, onClick = onClick).wrapContentHeight())
-}
-
-@Composable
-internal fun NoteEditor(initial: String, initialTags: List<String>, usedTags: List<String>, onSave: (String, List<String>) -> Unit, onCancel: () -> Unit) {
-    var text by remember { mutableStateOf(initial) }
-    var tags by remember { mutableStateOf(initialTags) }
-    var fresh by remember { mutableStateOf("") }
-    // the text box for a new tag opens only once + is pressed
-    var adding by remember { mutableStateOf(false) }
-    // the built-in tags, then any typed before, then this clip's own
-    val choices = distinctTags(Tag.entries.map { it.id } + tags + initialTags + usedTags)
-    fun addFresh() {
-        val t = fresh.trim().take(24)
-        if (t.isNotEmpty() && !hasTag(tags, t)) tags = tags + (choices.firstOrNull { tagLabel(it).equals(t, ignoreCase = true) } ?: t)  // the spelling already in use
-        fresh = ""
-    }
-    // the note: a plain pill field, typed (the phone's keyboard has its own mic)
-    PillField(text, { text = it.take(140) }, "Note for this clip")
-    fun toggle(t: String) { tags = if (hasTag(tags, t)) tags.filterNot { tagLabel(it).equals(tagLabel(t), ignoreCase = true) } else tags + t }
-    // the chosen tags move up into a row of their own, started by +; the rest wait below
-    Text("Chosen", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.size(48.dp).clip(CircleShape).background(if (adding) T.primary else T.secondaryContainer)
-            .clickable(role = Role.Button, onClickLabel = "Add a new tag") { adding = !adding }, contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Add, contentDescription = "New tag", tint = if (adding) T.onPrimary else T.onSecondaryContainer)
-        }
-        tags.forEach { t -> TagPill(tagLabel(t), true) { toggle(t) } }
-        if (tags.isEmpty() && !adding) Text("Tap a tag below, or + for a new one", style = Type.small, modifier = Modifier.align(Alignment.CenterVertically))
-    }
-    // a tag of its own: the box shows only after +, added with Add (or the keyboard's Done)
-    if (adding) PillField(fresh, { fresh = it.take(24) }, "New tag, such as Sermon",
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { addFresh(); adding = false })) {
-        Text("Add", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (fresh.isNotBlank()) T.onSecondaryContainer else T.muted),
-            modifier = Modifier.heightIn(min = 48.dp).clip(CircleShape).background(if (fresh.isNotBlank()) T.secondaryContainer else Color.Transparent)
-                .clickable(enabled = fresh.isNotBlank(), role = Role.Button) { addFresh(); adding = false }.padding(horizontal = 18.dp).wrapContentHeight())
-    }
-    val rest = choices.filterNot { hasTag(tags, it) }
-    if (rest.isNotEmpty()) {
-        Text("More tags", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rest.forEach { t -> TagPill(tagLabel(t), false) { toggle(t) } }
-        }
-    }
-    // Cancel and Save, a joined pair: Save is the one main action
-    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text("Cancel", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer), textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp, 8.dp, 8.dp, 28.dp)).background(T.secondaryContainer)
-                .clickable(role = Role.Button) { onCancel() }.wrapContentHeight())
-        Text("Save", style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimary), textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f).heightIn(min = 56.dp).clip(RoundedCornerShape(8.dp, 28.dp, 28.dp, 8.dp)).background(T.primary)
-                .clickable(role = Role.Button) {
-                    // a tag typed but not added yet is kept too
-                    val t = fresh.trim().take(24)
-                    onSave(text, if (t.isNotEmpty() && !hasTag(tags, t)) tags + t else tags)
-                }.wrapContentHeight())
-    }
 }
 
 private data class Format(val id: String, val badge: String, val label: String, val hint: String)

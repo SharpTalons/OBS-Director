@@ -108,14 +108,13 @@ object RepairWish {
  * picture (its video's frame, or its real sound on deep blue) that plays it when tapped; Play video and Play audio; its name,
  * times and tags; the video card, the only place that speaks of its video; then plain rows: the sound's repair, the booth
  * list, Delete clip. Edit note, Edit audio, Clip to Clip Studio and Share sit in the bar pinned along the foot. Edit note
- * opens in place and comes back here; Edit audio and Clip Studio open over it, so closing them comes back here too
+ * opens the one note sheet over it and comes back here; Edit audio and Clip Studio open over it, so closing them comes back here too
  * ([editBack]: Edit audio's Save or Cancel asks Recordings to bring this page back, for a page that was closed meanwhile).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
                       onPlayVideo: (PhoneVideo) -> Unit, onBack: () -> Unit, editBack: Boolean = true) {
-    var mode by rememberSaveable(c.id) { mutableStateOf("clip") } // clip, note
     val all by ClipStore.recordings.collectAsState()
     val loading by ClipPlayer.loading.collectAsState()
     val busy by Busy.now.collectAsState()
@@ -124,21 +123,9 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val key = clipKey(r, c)
     val sharing = "share:$key" in busy
     val big = bigText()
-    BackHandler { if (mode == "note") mode = "clip" else onBack() }
-    if (mode == "note") {
-        Column(Modifier.fillMaxSize().background(T.ground)) {
-            PageHead("Note and tags", c.shortName() + " · " + clipMeta(r, c), onBack = { mode = "clip" })
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                NoteEditor(c.note, c.tags, distinctTags(all.flatMap { rec -> rec.clips.flatMap { it.tags } }), onSave = { t, tags ->
-                    ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
-                    Director.toast("Saved")
-                    mode = "clip"
-                }, onCancel = { mode = "clip" })
-            }
-        }
-        return
-    }
+    BackHandler { onBack() }
+    // Edit note: the one note sheet, over this page; closing it comes back here
+    val note = { NoteAsk.open(r.file, c.id) }
 
     val pv = rememberClipVideo(r, c)
     val phone by PhoneVideos.videos.collectAsState()
@@ -191,8 +178,8 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     if (c.recovered) "saved after the app closed" else null).joinToString(" · "), style = Type.body.copy(fontSize = 15.sp, color = T.text2, fontFeatureSettings = "tnum"))
                 if (c.name.isNotBlank() && c.name != session) Text(c.name, style = Type.meta.copy(color = T.text2))
                 FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    c.tags.forEach { t -> TagChip(tagLabel(t), on = true) { mode = "note" } }
-                    if (c.tags.size < 3) TagChip("+ Tag", on = false) { mode = "note" }
+                    c.tags.forEach { t -> TagChip(tagLabel(t), on = true) { note() } }
+                    if (c.tags.size < 3) TagChip("+ Tag", on = false) { note() }
                 }
             }
             // the video card: one next step at a time
@@ -216,7 +203,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         // pinned along the foot: it never scrolls away, and the last row scrolls clear of it
         // a project with changes not yet saved or exported carries on where it was left
         val unsaved by StudioProjects.dirtyKeys.collectAsState()
-        ClipToolBar(sharing, onNote = { mode = "note" }, onAudio = { ClipEditing.open(r, c, back = editBack) }, onStudio = { ClipStudioing.open(r, c) },
+        ClipToolBar(sharing, onNote = { note() }, onAudio = { ClipEditing.open(r, c, back = editBack) }, onStudio = { ClipStudioing.open(r, c) },
             onShare = { if (onPhone != null) shareAsk = true else onShare() }, modifier = Modifier.testTag("clipToolBar"),
             unfinished = (onPhone?.key ?: "${r.file}|${c.id}") in unsaved)
     }

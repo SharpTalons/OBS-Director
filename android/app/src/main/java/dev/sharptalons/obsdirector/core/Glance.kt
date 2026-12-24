@@ -24,6 +24,10 @@ data class FactsIn(
     val diskHoursAlert: Int,
     val phoneFreeBytes: Long,
     val phoneTotalBytes: Long,
+    /** connected, but OBS isn't open on the PC: what only OBS knows has no figure now, not the last one seen */
+    val obsClosed: Boolean = false,
+    /** OBS's state has been heard on this connection; before that its figures are unknown */
+    val known: Boolean = true,
 )
 
 private const val GB = 1L shl 30
@@ -55,17 +59,22 @@ fun monitorFacts(f: FactsIn): List<Fact> {
     val phoneLook = when { !phoneKnown -> Look.FINE; f.phoneFreeBytes < PHONE_VERY_LOW -> Look.RED; f.phoneFreeBytes < PHONE_LOW -> Look.AMBER; else -> Look.FINE }
     // the PC's figures are old without a connection: shown, but quiet
     fun q(l: Look) = if (f.lost) Look.QUIET else l
+    // OBS closed, or not heard yet on this connection: the stream's time, its drops and the disk would be stale or another PC's figures
+    if (f.obsClosed || !f.known) return listOf(Fact("Stream", "–", q(Look.FINE), null, "stream"), Fact("Dropped", "–", q(Look.FINE), null, "stream"),
+        Fact("PC disk", "–", q(Look.FINE), null, "pc"), phoneFact(f, phoneKnown, phoneLook))
     return listOf(
         Fact("Stream", if (f.streamActive) clock(f.streamMs) else "Off air", q(Look.FINE), null, "stream"),
         Fact("Dropped", if (f.streamActive) "${f.dropped}" else "–", q(if (dropsBad) Look.AMBER else Look.FINE),
             if (dropsBad && !f.lost) "${f.droppedLastMinute} last minute" else null, "stream"),
         Fact("PC disk", f.diskHoursLeft?.let { hoursText(it) } ?: "–", q(if (diskBad) Look.AMBER else Look.FINE),
             if (diskBad && !f.lost) "Nearly full" else null, "pc"),
-        // the phone's own room is read on the phone, so it stays live without a connection
-        Fact("This phone", if (phoneKnown) bytesText(f.phoneFreeBytes) else "–", phoneLook,
-            when (phoneLook) { Look.RED -> "Almost full"; Look.AMBER -> "Running low"; else -> null }, "phone"),
+        phoneFact(f, phoneKnown, phoneLook),
     )
 }
+
+// the phone's own room is read on the phone, so it stays live without a connection or OBS
+private fun phoneFact(f: FactsIn, known: Boolean, look: Look) = Fact("This phone", if (known) bytesText(f.phoneFreeBytes) else "–", look,
+    when (look) { Look.RED -> "Almost full"; Look.AMBER -> "Running low"; else -> null }, "phone")
 
 // ----------------------------------------------------------------------------------- Stream and PC
 
@@ -90,6 +99,8 @@ data class HealthIn(
     val plugin: String,
     val app: String,
     val phoneFreeBytes: Long = Long.MAX_VALUE,
+    /** connected, but OBS isn't open: the stream and the PC's figures are unknown, only this phone's are judged */
+    val obsClosed: Boolean = false,
 )
 
 /** One thing that needs a look: its words, what to do, the group and row it is in, and the alert it matches (for "Tell the desk"). */
@@ -113,18 +124,20 @@ fun streamVerdict(h: HealthIn): Verdict {
     if (!h.connected && !h.lost) return Verdict("Not connected", "Connect to the OBS PC to see the stream and the PC.", Look.QUIET, emptyList(), quiet = true)
     if (h.lost) return Verdict("No connection to the PC", "These are the last figures seen. They update when the connection is back.", Look.QUIET, emptyList(), quiet = true)
     val p = mutableListOf<Problem>()
-    if (h.streamActive) {
+    if (h.streamActive && !h.obsClosed) {
         val d = h.droppedLastMinute
         if (d != null && d > h.dropsPerMinute) p += Problem(Look.AMBER, "The stream is dropping frames",
             "$d in the last minute. Lower the bitrate, or check the PC's internet.", "stream", "dropped", "drops")
         if (h.congestion >= 0.5) p += Problem(Look.RED, "The stream's connection is congested", "Lower the bitrate in OBS, or free up the venue's internet.", "stream", "congestion")
         else if (h.congestion >= 0.1) p += Problem(Look.AMBER, "Some congestion on the stream", "Keep an eye on it; lower the bitrate if it grows.", "stream", "congestion")
     }
+    if (!h.obsClosed) {
     if (h.cpu >= 70) p += Problem(Look.AMBER, "The PC's processor is busy", "%.0f%% in use. Close other programs on the PC.".format(h.cpu), "pc", "cpu")
     if (h.renderLag > 0) p += Problem(Look.AMBER, "OBS is missing frames while drawing", "${h.renderLag} frames. Fewer sources or a lower canvas size help.", "pc", "render")
     if (h.encodeLag > 0) p += Problem(Look.AMBER, "The encoder can't keep up", "${h.encodeLag} frames. Lower the output size or use the hardware encoder.", "pc", "encoder")
     if (h.diskHoursLeft != null && h.diskHoursLeft < h.diskHoursAlert) p += Problem(Look.AMBER, "The PC's disk is nearly full",
         "About ${hoursText(h.diskHoursLeft)} of recording left. Free some space on the PC.", "pc", "disk", "disk")
+    }
     if (wifiKnown(h.latencyMs, h.lost) || h.dropouts > 0) when (wifiLook(h.dropouts, h.latencyMs)) {
         Look.RED -> p += Problem(Look.RED, "This phone's Wi-Fi is poor", "The sound keeps breaking up. Move closer to the router.", "phone", "wifi")
         Look.AMBER -> p += Problem(Look.AMBER, "This phone's Wi-Fi is weak", "Move closer to the router.", "phone", "wifi")
@@ -137,6 +150,7 @@ fun streamVerdict(h: HealthIn): Verdict {
     // worst first; equal ones keep the page's order
     val sorted = p.sortedBy { if (it.look == Look.RED) 0 else 1 }
     if (sorted.isNotEmpty()) return Verdict(sorted[0].title, sorted[0].todo, sorted[0].look, sorted)
+    if (h.obsClosed) return Verdict("OBS is closed", "Open OBS on the PC to see the stream and the PC. This phone looks fine.", Look.QUIET, emptyList(), quiet = true)
     if (!h.streamActive) return Verdict("Off air", "OBS isn't streaming. The PC and this phone look fine.", Look.FINE, emptyList(), quiet = true)
     val pct = if (h.totalFrames > 0) h.dropped * 100.0 / h.totalFrames else 0.0
     return Verdict("Everything looks fine", "Live for ${clock(h.streamMs)}, " + (if (h.dropped == 0) "nothing dropped" else "${h.dropped} dropped (%.1f%%)".format(pct)), Look.FINE, emptyList())
@@ -183,6 +197,29 @@ const val END_GUARD_MS = 700L
 
 /** Whether a tap on End at [now] comes too soon after the same key started the clip at [startTapAt] (0: not started by a tap). */
 fun endTooSoon(startTapAt: Long, now: Long): Boolean = startTapAt > 0 && now >= startTapAt && now - startTapAt < END_GUARD_MS
+
+/** After End, a Start from the same place within this long is the same double tap, not a new clip. */
+const val START_GUARD_MS = 700L
+
+/** A second Clip that within this long is the same double tap: one moment, one clip. */
+const val CLIP_THAT_GUARD_MS = 1000L
+
+fun startTooSoon(endTapAt: Long, now: Long): Boolean = endTapAt > 0 && now >= endTapAt && now - endTapAt < START_GUARD_MS
+
+fun clipThatTooSoon(lastAt: Long, now: Long): Boolean = lastAt > 0 && now >= lastAt && now - lastAt < CLIP_THAT_GUARD_MS
+
+/** What to do with a clip's end marker that couldn't be sent: send it now, wait for the connection, or drop it. */
+enum class MarkerNext { SEND, WAIT, DROP }
+
+/** How late a kept end marker may still go in: later, it would stand at a wrong place in the recording. */
+const val MARKER_LATE_MS = 60_000L
+
+fun markerNext(linkUp: Boolean, recActive: Boolean, sameFile: Boolean, lateMs: Long): MarkerNext = when {
+    lateMs > MARKER_LATE_MS -> MarkerNext.DROP
+    !linkUp -> MarkerNext.WAIT
+    !recActive || !sameFile -> MarkerNext.DROP
+    else -> MarkerNext.SEND
+}
 
 /** Stage mode's line under the meter. */
 fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingLength: String?, saved: String?, clipsSoFar: Int, lastLength: String?): String = when {

@@ -72,6 +72,7 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
     val alerts by Director.alerts.collectAsState()
     val pc by Director.pc.collectAsState()
     val canControl by Director.canControl.collectAsState()
+    val obsClosed by Director.obsClosed.collectAsState()
     rememberTicker(1000)
     val context = LocalContext.current
     val space = remember { mutableStateOf(PhoneStorage.read(context)) }
@@ -80,7 +81,11 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
     val drops = Director.dropoutsLastMinute()
     val v = streamVerdict(HealthIn(link == LinkState.CONNECTED, link == LinkState.LOST, status.streamActive, status.streamDurationMs, status.dropped, status.totalFrames,
         Director.droppedLastMinute(status), settings.dropsPerMinute, status.congestion, status.cpu, status.renderLag, status.encodeLag,
-        Director.diskHoursLeft(status), settings.diskHours, latency, drops, Director.pluginVersion, app, space.value.freeBytes.takeIf { space.value.totalBytes > 0 } ?: Long.MAX_VALUE))
+        Director.diskHoursLeft(status), settings.diskHours, latency, drops, Director.pluginVersion, app, space.value.freeBytes.takeIf { space.value.totalBytes > 0 } ?: Long.MAX_VALUE,
+        obsClosed = obsClosed && link == LinkState.CONNECTED))
+    // OBS closed: the stream and the PC have no figures now, only the last ones seen, so they show –
+    val gone = obsClosed && link == LinkState.CONNECTED
+    fun obs(v: String) = if (gone) "–" else v
     val quiet = link != LinkState.CONNECTED
     fun ink(row: String) = if (quiet) T.muted else lookInk(v.lookOf(row))
     val groups = remember { mapOf("stream" to BringIntoViewRequester(), "pc" to BringIntoViewRequester(), "phone" to BringIntoViewRequester()) }
@@ -113,13 +118,13 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
         GroupHead("Stream")
         val pct = if (status.totalFrames > 0) status.dropped * 100.0 / status.totalFrames else 0.0
         Rows(listOf(
-            Triple("Live for", if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air", ink("")),
-            Triple("Bitrate", if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–", ink("")),
-            Triple("Dropped frames", if (status.streamActive) "${status.dropped} · ${"%.1f".format(pct)}%" else "–", ink("dropped")),
-            Triple("Congestion", if (status.streamActive) congestionWord(status.congestion) else "–", ink("congestion")),
+            Triple("Live for", obs(if (status.streamActive) Director.tc(status.streamDurationMs) else "Off air"), ink("")),
+            Triple("Bitrate", obs(if (status.streamActive) "%,d kb/s".format(status.streamKbps.toInt()) else "–"), ink("")),
+            Triple("Dropped frames", obs(if (status.streamActive) "${status.dropped} · ${"%.1f".format(pct)}%" else "–"), ink("dropped")),
+            Triple("Congestion", obs(if (status.streamActive) congestionWord(status.congestion) else "–"), ink("congestion")),
         ))
         // the chart takes no room until there is stream data
-        if (health.isNotEmpty()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (health.isNotEmpty() && !gone) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Dropped each minute", style = Type.body.copy(color = T.text2))
             val bars = health.takeLast(30)
             Canvas(Modifier.fillMaxWidth().height(64.dp).semantics {
@@ -139,8 +144,8 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
             Row { Text("30 min ago", style = Type.small, modifier = Modifier.weight(1f)); Text("now", style = Type.small) }
         }
         // ending the stream is rare and serious: a hold, never a tap
-        if (status.streamActive && canControl && !quiet) HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
-        if (health.isNotEmpty()) Explain("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute, set in Settings › Alerts).")
+        if (status.streamActive && canControl && !quiet && !gone) HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
+        if (health.isNotEmpty() && !gone) Explain("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute, set in Settings › Alerts).")
         }
 
         // ---------------- the OBS PC
@@ -148,12 +153,12 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
         GroupHead("OBS PC")
         val hours = Director.diskHoursLeft(status)
         Rows(listOf(
-            Triple("Processor", "%.0f%%".format(status.cpu), ink("cpu")),
-            Triple("Frame rate", "%.2f".format(status.fps), ink("")),
-            Triple("Render lag", "${status.renderLag} frames", ink("render")),
-            Triple("Encoder lag", "${status.encodeLag} frames", ink("encoder")),
-            Triple("Disk left for recording", hours?.let { hoursText(it) } ?: "–", ink("disk")),
-            Triple("Scene", status.scene.ifBlank { "–" }, ink("")),
+            Triple("Processor", obs("%.0f%%".format(status.cpu)), ink("cpu")),
+            Triple("Frame rate", obs("%.2f".format(status.fps)), ink("")),
+            Triple("Render lag", obs("${status.renderLag} frames"), ink("render")),
+            Triple("Encoder lag", obs("${status.encodeLag} frames"), ink("encoder")),
+            Triple("Disk left for recording", obs(hours?.let { hoursText(it) } ?: "–"), ink("disk")),
+            Triple("Scene", obs(status.scene.ifBlank { "–" }), ink("")),
         ))
         Explain("Render and encoder lag count frames OBS couldn't keep up with. Anything above 0 that keeps rising means the PC is struggling.")
         }

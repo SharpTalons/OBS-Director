@@ -21,7 +21,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,7 +61,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -316,7 +313,9 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Action("logClear", "Clear the log", "Clear", red = true, chevron = false, run = { dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.") }, words = "troubleshooting"),
         )),
     )
-    if (renaming) RenameDialog(s.deviceName) { renaming = false }
+    if (renaming) NameSheet(context, s.deviceName, firstTime = false, onDismiss = { renaming = false }) { name ->
+        Prefs.update { it.copy(deviceName = name, nameChosen = true) }; renaming = false
+    }
     if (help) HelpDialog { help = false }
     if (confirmClear) ConfirmDelete(
         title = "Delete all recordings and clips?",
@@ -498,26 +497,7 @@ private fun BrowserLine(ip: String) {
             modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
                 .clickable(role = Role.Button) { showQr = true }.padding(horizontal = 16.dp).wrapContentHeight())
     }
-    if (showQr) QrDialog(link) { showQr = false }
-}
-
-@Composable
-private fun RenameDialog(current: String, onDone: () -> Unit) {
-    var name by remember { mutableStateOf(current) }
-    AlertDialog(
-        onDismissRequest = onDone,
-        containerColor = T.surface,
-        title = { Text("This phone in OBS", style = Type.cardTitle) },
-        text = {
-            Column {
-                Text("Volunteers see this name in the OBS dock. A new name shows from the next connection.", style = Type.small)
-                OutlinedTextField(name, { name = it.take(40) }, Modifier.fillMaxWidth().padding(top = 12.dp), singleLine = true,
-                    label = { Text("Name") }, colors = fieldColors(), textStyle = Type.body, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done))
-            }
-        },
-        confirmButton = { TextButton(onClick = { if (name.isNotBlank()) Prefs.update { it.copy(deviceName = name.trim()) }; onDone() }) { Text("Save", color = T.accent) } },
-        dismissButton = { TextButton(onClick = onDone) { Text("Cancel", color = T.text2) } },
-    )
+    if (showQr) QrSheet(link) { showQr = false }
 }
 
 /** Asks once before deleting something that can't come back. */

@@ -571,7 +571,6 @@ private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: L
 internal fun PlayerPage(m: PageModel, context: android.content.Context) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    var noting by remember(m.key) { mutableStateOf(false) }
     var drag by remember { mutableFloatStateOf(0f) }
     val dragState = rememberDraggableState { d -> drag = (drag + d).coerceAtLeast(0f) }
     // swipe down on the picture or the top: the page goes small
@@ -584,12 +583,11 @@ internal fun PlayerPage(m: PageModel, context: android.content.Context) {
         val compact = maxHeight < 700.dp
         val top = @Composable { PageTop(m, context, swipe) }
         val picture = @Composable { Picture(m, context, swipe) }
-        val rest = @Composable { PageControls(m, context, compact, onNote = { noting = true }, scope = scope) }
+        val rest = @Composable { PageControls(m, context, compact, onNote = { m.r?.let { r -> m.c?.let { c -> NoteAsk.open(r.file, c.id) } } }, scope = scope) }
         if (wide) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Box(Modifier.weight(1f).fillMaxHeight()) { picture() }
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { top(); rest() }
         } else FitColumn(maxHeight, Modifier.windowInsetsPadding(WindowInsets.systemBars), top, picture, rest)
-        if (noting) NoteOver(m) { noting = false }
     }
 }
 
@@ -953,29 +951,6 @@ private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, con
     PlayerUi.page.value = false
     if (m.video) VideoNow.close() else ClipPlayer.stop()
     if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c)
-}
-
-/** Edit note: the clip's note and tags over the player, lifted above the keyboard, back to the player on Save or Cancel. */
-@Composable
-private fun NoteOver(m: PageModel, onDone: () -> Unit) {
-    val r = m.r; val c0 = m.c
-    if (r == null || c0 == null) { LaunchedEffect(Unit) { onDone() }; return }
-    val all by ClipStore.recordings.collectAsState()
-    val c = all.firstOrNull { it.file == r.file }?.clips?.firstOrNull { it.id == c0.id } ?: c0
-    androidx.activity.compose.BackHandler(onBack = onDone)
-    Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(role = Role.Button, onClickLabel = "Cancel", onClick = onDone)
-        .imePadding(), contentAlignment = Alignment.BottomCenter) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(T.surface)
-            .clickable(enabled = false) {}.verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Note and tags", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
-            NoteEditor(c.note, c.tags, all.flatMap { rec -> rec.clips.flatMap { it.tags } }.distinct(), onSave = { t, tags ->
-                ClipStore.updateClip(r.file, c.copy(note = t.trim(), tags = tags))
-                Director.toast("Saved")
-                onDone()
-            }, onCancel = onDone)
-        }
-    }
 }
 
 /**

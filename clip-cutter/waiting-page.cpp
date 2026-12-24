@@ -220,8 +220,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	pauseAllKey->setProperty("glyph", engine->settings.pausedAll ? "play" : "pause");
 	Kit::reIcon(pauseAllKey);
 	const bool live = engine->serviceLive();
-	/* the engine's line once: in the banner while it shows (OBS records or is closed), else here */
-	setSub(live || !engine->obsRunning() ? QString() : engine->line());
+	/* the engine's line once: in the banner while it shows (OBS records or streams), else here */
+	setSub(live ? QString() : engine->line());
 	QJsonObject now;
 	QList<QJsonObject> next, after, needs;
 	order.clear();
@@ -245,8 +245,9 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	if (!now.isEmpty()) {
 		nowId = now.value("id").toString();
 		nowTitle->setText(clipTitle(now));
-		nowSub->setText(MainWindow::serviceName(now.value("file").toString()) + " · " +
-				tr("clip %1").arg(now.value("n").toInt()) + " · " + shortLen(jobLength(now)));
+		MainWindow::sayService(nowSub, now.value("file").toString(),
+				       " · " + tr("clip %1").arg(now.value("n").toInt()) + " · " +
+					       shortLen(jobLength(now)));
 		const int pct = qRound(now.value("progress").toDouble() * 100);
 		nowBar->setValue(now.value("progress").toDouble());
 		nowLeft->setText(left.isEmpty() ? tr("%1%").arg(pct) : tr("%1% · %2").arg(pct).arg(left));
@@ -347,20 +348,21 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		auto *words = new QVBoxLayout;
 		words->setSpacing(1);
 		words->addWidget(new ElideLabel(clipTitle(j), "b14", r));
-		QString sub;
-		if (st == "missing")
-			sub = MainWindow::serviceName(j.value("file").toString()) + " · " +
-			      tr("the recording was moved");
-		else if (st == "failed")
-			sub = j.value("error").toString().left(90);
-		else {
-			sub = MainWindow::serviceName(j.value("file").toString()) + " · " +
-			      tr("clip %1").arg(j.value("n").toInt());
+		/* the service's name (written again past midnight), then the rest */
+		auto *line = new ElideLabel(QString(), "sub", r);
+		const QString file = j.value("file").toString();
+		if (st == "failed") {
+			line->setFullText(j.value("error").toString().left(90));
+		} else if (st == "missing") {
+			MainWindow::sayService(line, file, " · " + tr("the recording was moved"));
+		} else {
+			QString rest = " · " + tr("clip %1").arg(j.value("n").toInt());
 			const QString by = j.value("by").toString();
 			if (!by.isEmpty() && j.value("byId").toString() != "clip-cutter")
-				sub += " · " + tr("asked by %1").arg(by);
+				rest += " · " + tr("asked by %1").arg(by);
+			MainWindow::sayService(line, file, rest);
 		}
-		words->addWidget(new ElideLabel(sub, "sub", r));
+		words->addWidget(line);
 		h->addLayout(words, 1);
 		QHBoxLayout *sl = nullptr, *kl = nullptr;
 		h->addWidget(column(170, r, &sl, Qt::AlignHCenter));

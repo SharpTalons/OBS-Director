@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
  */
 
 #include <QCache>
+#include <QDate>
 #include <QFrame>
 #include <QHash>
 #include <QImage>
@@ -132,6 +133,8 @@ public:
 	void setImage(const QImage &img);
 	bool hasImage() const { return !image.isNull(); }
 	void setRadius(int r) { radius = r; }
+	/* a service's clip: its number takes the day's bright tone */
+	void setDay(const QDate &d) { day = d; }
 	/* tiles: as wide as they are given, 16:9 */
 	bool hasHeightForWidth() const override { return fluid; }
 	int heightForWidth(int w) const override { return w * 9 / 16; }
@@ -145,6 +148,7 @@ private:
 	int number;
 	QString length;
 	int radius = 8;
+	QDate day;
 	bool fluid = false;
 };
 
@@ -200,17 +204,16 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 };
 
-/* the slim line over a page about OBS: recording or streaming, or closed with Open OBS */
+/* the slim line over a page while OBS records or streams (closed, the status line says it) */
 class Banner : public QFrame {
 	Q_OBJECT
 
 public:
 	explicit Banner(QWidget *parent = nullptr);
-	void set(bool live, bool streaming, bool obsOpen, bool canOpen, const QString &line, const QString &phones);
-	QPushButton *openObs = nullptr;
+	void set(bool live, bool streaming, const QString &line);
 
 private:
-	QLabel *pill = nullptr, *words = nullptr, *phonesPill = nullptr;
+	QLabel *pill = nullptr, *words = nullptr;
 };
 
 /* a page: a head with its title, a search where there is one and its actions, then the rest, which

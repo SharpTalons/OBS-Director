@@ -23,6 +23,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
+#include <QPainterPath>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
@@ -43,8 +45,80 @@ bool keyReason(Qt::FocusReason r)
 }
 } // namespace
 
-/* a day's head: the arrow, the day, "5 clips · 2 videos made", its one bright key and ⋮; a click
- * (or Enter, Space, ← →) folds it */
+/* the day's number and month, in the day's hue; today's is filled with the bright tone */
+class DateTile : public QWidget {
+public:
+	explicit DateTile(QWidget *parent) : QWidget(parent) { setFixedSize(44, 46); }
+	void setDay(const QDate &d)
+	{
+		day = d;
+		setVisible(d.isValid()); /* a recording with no known date has no tile */
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		if (!day.isValid())
+			return;
+		const Kit::DayTone tone = Kit::dayTone(day);
+		const bool today = day == MainWindow::now().date();
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(today ? tone.bright : tone.fill);
+		p.drawRoundedRect(QRectF(rect()), 12, 12);
+		p.setPen(today ? tone.onBright : tone.onFill);
+		QFont f = font();
+		f.setPixelSize(19);
+		f.setWeight(QFont::Bold);
+		p.setFont(f);
+		p.drawText(QRect(0, 4, width(), 24), Qt::AlignCenter, QString::number(day.day()));
+		f.setPixelSize(10);
+		p.setFont(f);
+		p.drawText(QRect(0, 27, width(), 14), Qt::AlignCenter,
+			   QLocale().standaloneMonthName(day.month(), QLocale::ShortFormat).toUpper().left(3));
+	}
+
+private:
+	QDate day;
+};
+
+/* one service: its head, then its clips; while open the head is tinted with the day's hue and a
+ * rail runs down beside the clips */
+class ServiceCard : public QFrame {
+public:
+	using QFrame::QFrame;
+	void setDay(const QDate &d)
+	{
+		day = d;
+		update();
+	}
+	QWidget *head = nullptr, *rows = nullptr;
+
+protected:
+	void paintEvent(QPaintEvent *e) override
+	{
+		QFrame::paintEvent(e);
+		if (rows->isHidden() || !day.isValid())
+			return;
+		const Kit::DayTone tone = Kit::dayTone(day);
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		QPainterPath inside;
+		inside.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
+		p.setClipPath(inside);
+		p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1),
+			   Kit::mix(Kit::serviceCard, tone.fill, 0.14));
+		p.fillRect(QRect(1, rows->y(), 4, rows->height()), tone.bright);
+	}
+
+private:
+	QDate day;
+};
+
+/* a day's head: the arrow, the date tile, "Today, 09:30", "5 clips · 2 videos made", its one bright
+ * key and ⋮; a click (or Enter, Space, ← →) folds it */
 class DayHead : public QFrame {
 public:
 	DayHead(QWidget *parent, std::function<void(int)> fold) : QFrame(parent), fold(std::move(fold))
@@ -52,7 +126,6 @@ public:
 		setObjectName("dayHead");
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::StrongFocus);
-		setFixedHeight(60);
 	}
 
 protected:
@@ -83,7 +156,7 @@ protected:
 		if (hasFocus() && keyFocus) {
 			QPainter p(this);
 			p.setRenderHint(QPainter::Antialiasing);
-			Kit::focusRing(p, QRectF(rect()), 10);
+			Kit::focusRing(p, QRectF(rect()), 15);
 		}
 	}
 
@@ -96,7 +169,7 @@ private:
 class ClipRow : public QFrame {
 public:
 	ClipRow(ServicesPage *owner, const QString &recording, const QString &recordingPath, const QJsonObject &c,
-		QWidget *parent)
+		const QDate &day, QWidget *parent)
 		: QFrame(parent),
 		  file(recording),
 		  path(recordingPath),
@@ -117,6 +190,7 @@ public:
 		h->setSpacing(14);
 		pic = new Picture(c.value("n").toInt(), shortLen(lengthOf(c)), this);
 		pic->setFixedSize(88, 50);
+		pic->setDay(day);
 		h->addWidget(pic);
 		auto *words = new QVBoxLayout;
 		words->setSpacing(1);
@@ -328,11 +402,17 @@ private:
 struct ServicesPage::Day {
 	QString name, file, path;
 	qint64 stamp = -1, began = 0;
+	QDate date; /* the service's, not valid when nothing says it */
 	QList<QJsonObject> clips;
 	QWidget *box = nullptr, *rows = nullptr;
+	ServiceCard *card = nullptr;
+	DateTile *tile = nullptr;
+	QLabel *month = nullptr;
+	ElideLabel *fileName = nullptr;
 	QVBoxLayout *rowsLay = nullptr;
 	DayHead *head = nullptr;
-	QLabel *chev = nullptr, *title = nullptr, *sub = nullptr, *recPill = nullptr;
+	QLabel *chev = nullptr, *recPill = nullptr;
+	ElideLabel *title = nullptr, *sub = nullptr;
 	QPushButton *all = nullptr, *more = nullptr;
 	QList<ClipRow *> list;
 	bool built = false, recording = false;
@@ -385,9 +465,12 @@ void ServicesPage::readLists()
 {
 	QDir dir(BoothFiles::lists());
 	const QStringList names = dir.entryList({"*.json"}, QDir::Files, QDir::Name);
+	bool renamed = false;
 	/* gone lists go */
 	for (int i = int(days.size()) - 1; i >= 0; i--)
 		if (!names.contains(days[i]->name)) {
+			MainWindow::dropService(days[i]->file);
+			renamed = true;
 			body()->removeWidget(days[i]->box);
 			days[i]->box->deleteLater();
 			delete days.takeAt(i);
@@ -409,11 +492,6 @@ void ServicesPage::readLists()
 		d->stamp = stamp;
 		d->file = list.value("file").toString(QFileInfo(n).completeBaseName());
 		d->path = list.value("path").toString();
-		/* newest service first, by when its OBS recording began (the name when it isn't here) */
-		const QFileInfo rec(d->path);
-		const QDateTime at = rec.exists() ? (rec.birthTime().isValid() ? rec.birthTime() : rec.lastModified())
-						  : QDateTime();
-		d->began = at.isValid() ? at.toMSecsSinceEpoch() : 0;
 		d->clips.clear();
 		for (const QJsonValue &cv : list.value("clips").toArray())
 			if (cv.toObject().value("state").toString() == "official")
@@ -421,27 +499,47 @@ void ServicesPage::readLists()
 		std::sort(d->clips.begin(), d->clips.end(), [](const QJsonObject &a, const QJsonObject &b) {
 			return a.value("n").toInt() < b.value("n").toInt();
 		});
+		/* newest service first, by when it began (nothing known: last, by name) */
+		renamed = MainWindow::keepService(d->file, d->path, !d->clips.isEmpty()) || renamed;
+		const MainWindow::Start at = MainWindow::serviceStart(d->file);
+		d->date = at.date;
+		d->began = at.date.isValid()
+				   ? QDateTime(at.date, at.time.isValid() ? at.time : QTime(0, 0)).toMSecsSinceEpoch()
+				   : 0;
 		if (!d->box) {
 			d->box = new QWidget(widget());
-			auto *v = new QVBoxLayout(d->box);
-			v->setContentsMargins(0, 0, 0, 6);
+			auto *bv = new QVBoxLayout(d->box);
+			bv->setContentsMargins(0, 0, 0, 12);
+			bv->setSpacing(0);
+			d->month = Kit::label(QString(), "section", d->box);
+			d->month->setContentsMargins(0, 4, 0, 8);
+			bv->addWidget(d->month);
+			d->card = new ServiceCard(d->box);
+			d->card->setObjectName("serviceCard");
+			bv->addWidget(d->card);
+			auto *v = new QVBoxLayout(d->card);
+			v->setContentsMargins(1, 1, 1, 1);
 			v->setSpacing(0);
-			d->head = new DayHead(d->box, [this, d](int how) {
+			d->head = new DayHead(d->card, [this, d](int how) {
 				setOpen(d, how == 0 ? !open.value(d->name) : how > 0);
 			});
 			d->head->setProperty("foldName", n);
 			auto *hh = new QHBoxLayout(d->head);
-			hh->setContentsMargins(4, 6, 4, 6);
+			hh->setContentsMargins(10, 8, 6, 8);
 			hh->setSpacing(10);
 			d->chev = new QLabel(d->head);
 			d->chev->setFixedSize(24, 24);
 			hh->addWidget(d->chev);
+			d->tile = new DateTile(d->head);
+			hh->addWidget(d->tile);
 			auto *words = new QVBoxLayout;
-			words->setSpacing(0);
-			d->title = Kit::label(QString(), "b15", d->head);
-			d->sub = Kit::label(QString(), "sub", d->head);
+			words->setSpacing(2);
+			d->title = new ElideLabel(QString(), "b15", d->head);
+			d->sub = new ElideLabel(QString(), "sub", d->head);
+			d->fileName = new ElideLabel(QString(), "muted", d->head);
 			words->addWidget(d->title);
 			words->addWidget(d->sub);
+			words->addWidget(d->fileName);
 			hh->addLayout(words);
 			d->recPill = Kit::pill(QStringLiteral("● ") + tr("Recording now"), "red", d->head);
 			hh->addWidget(d->recPill);
@@ -482,15 +580,15 @@ void ServicesPage::readLists()
 			});
 			hh->addWidget(d->more);
 			v->addWidget(d->head);
-			d->rows = new QWidget(d->box);
+			d->rows = new QWidget(d->card);
 			d->rowsLay = new QVBoxLayout(d->rows);
-			d->rowsLay->setContentsMargins(0, 0, 0, 0);
+			d->rowsLay->setContentsMargins(10, 0, 8, 12); /* clear of the rail; a little under the last */
 			d->rowsLay->setSpacing(0);
 			d->rows->hide();
 			v->addWidget(d->rows);
+			d->card->head = d->head;
+			d->card->rows = d->rows;
 		}
-		d->title->setText(MainWindow::serviceName(d->file));
-		d->title->setToolTip(d->file);
 		if (d->built) {
 			/* its list changed: its rows again, the page staying where it was */
 			const PlaceKeeper place(d->rowsLay);
@@ -501,7 +599,7 @@ void ServicesPage::readLists()
 		}
 	}
 	std::stable_sort(days.begin(), days.end(), [](const Day *a, const Day *b) {
-		if (a->began && b->began && a->began != b->began)
+		if (a->began != b->began)
 			return a->began > b->began;
 		return a->name > b->name;
 	});
@@ -516,6 +614,8 @@ void ServicesPage::readLists()
 				open[d->name] = true; /* the newest one starts unfolded */
 			break;
 		}
+	if (renamed)
+		emit namesChanged();
 }
 
 void ServicesPage::build(Day *d)
@@ -524,7 +624,7 @@ void ServicesPage::build(Day *d)
 		return;
 	d->built = true;
 	for (const QJsonObject &cl : d->clips) {
-		auto *row = new ClipRow(this, d->file, d->path, cl, d->rows);
+		auto *row = new ClipRow(this, d->file, d->path, cl, d->date, d->rows);
 		if (row->key == selected)
 			row->setProperty("sel", true);
 		row->setJob(latest.value(row->key), live);
@@ -540,6 +640,18 @@ void ServicesPage::setOpen(Day *d, bool on)
 		build(d);
 	updateDay(d, d->recording);
 	filter();
+}
+
+/* how a card looks with its clips showing or not (a search shows them in folded days too) */
+void ServicesPage::showUnfolded(Day *d, bool on)
+{
+	d->chev->setPixmap(Kit::glyph(on ? "expand" : "chev", Kit::blue, 24));
+	/* OBS's own file name, small and quiet, while open (unless it is the title already) */
+	const QString base = QFileInfo(d->file).completeBaseName();
+	d->fileName->setFullText(base);
+	d->fileName->setVisible(on && d->title->text() != base);
+
+	d->card->update();
 }
 
 void ServicesPage::updateDay(Day *d, bool recording)
@@ -558,10 +670,16 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	sub += " · " + (made == n && n > 0 ? tr("all videos made")
 			: made == 1        ? tr("1 video made")
 					   : tr("%1 videos made").arg(made));
-	d->sub->setText(sub);
+	d->sub->setFullText(sub);
 	d->recPill->setVisible(recording);
+	/* the words follow the day the app is in now */
+	d->title->setFullText(MainWindow::serviceTitle(d->file));
+	d->tile->setDay(d->date);
+	d->card->setDay(d->date);
+	d->month->setText(d->date.isValid() ? QLocale().standaloneMonthName(d->date.month()) + " " +
+						      QString::number(d->date.year())
+					    : QString());
 	const bool isOpen = open.value(d->name);
-	d->chev->setPixmap(Kit::glyph(isOpen ? "expand" : "chev", Kit::blue, 24));
 	d->head->setAccessibleName(MainWindow::serviceName(d->file) + ", " + sub +
 				   (isOpen ? tr(", open") : tr(", folded")));
 	d->all->setText(live ? tr("Extract all after the service") : tr("Extract all now"));
@@ -609,12 +727,12 @@ void ServicesPage::filter()
 			for (ClipRow *r : d->list)
 				r->show();
 			d->rows->setVisible(open.value(d->name));
+			showUnfolded(d, open.value(d->name));
 			shown++;
 			continue;
 		}
-		/* a search finds clips by name and person, and whole days by their name */
-		const bool dayMatch = MainWindow::serviceName(d->file).toLower().contains(q) ||
-				      d->file.toLower().contains(q);
+		/* a search finds clips by name and person, and whole days by any of their names */
+		const bool dayMatch = MainWindow::serviceSearch(d->file).contains(q);
 		int found = 0;
 		for (const QJsonObject &c : d->clips) {
 			QString who = c.value("by").toString();
@@ -629,8 +747,26 @@ void ServicesPage::filter()
 		for (ClipRow *r : d->list)
 			r->setVisible(dayMatch || r->matches(q));
 		d->rows->show();
+		showUnfolded(d, true);
 		d->box->show();
 		shown++;
+	}
+	/* a month heads its first card shown; the last clip shown in a card has no hairline */
+	QString month;
+	for (Day *d : days) {
+		if (d->box->isHidden())
+			continue;
+		d->month->setVisible(!d->month->text().isEmpty() && d->month->text() != month);
+		month = d->month->text();
+		ClipRow *last = nullptr;
+		for (ClipRow *r : d->list)
+			if (!r->isHidden())
+				last = r;
+		for (ClipRow *r : d->list)
+			if (r->property("last").toBool() != (r == last)) {
+				r->setProperty("last", r == last);
+				Kit::repolish(r);
+			}
 	}
 	nothing->setVisible(withClips == 0);
 	noMatch->setVisible(withClips > 0 && shown == 0);

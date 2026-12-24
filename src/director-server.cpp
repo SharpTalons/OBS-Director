@@ -17,7 +17,6 @@ the Free Software Foundation; either version 2 of the License, or
 #include "video-preview.hpp"
 #include "aac-export.hpp"
 #include "booth-lists.hpp"
-#include "ui-kit.hpp"
 
 #include <obs-module.h>
 #include <obs.h>
@@ -110,6 +109,15 @@ constexpr qint64 kUnansweredWaitMs = 30000; /* after no answer */
 constexpr int kMaxProbeRepliesPerSec = 20;
 
 } // namespace
+
+/* Takes an Allow box away without it counting as an answer, whatever Qt does on close: the
+ * timeout, the phone giving up, an answer from the PC app, OBS closing. */
+static void closePrompt(QPointer<QMessageBox> &prompt)
+{
+	QMessageBox *box = prompt;
+	prompt = nullptr;
+	ObsLook::dismissBox(box);
+}
 
 DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 	: QObject(parent),
@@ -255,6 +263,8 @@ DirectorServer::~DirectorServer()
 	audio->setTap(nullptr);
 	audio->clearDestinations();
 	for (auto it = clients.begin(); it != clients.end(); ++it) {
+		/* no Allow box left on the screen with nobody behind it */
+		closePrompt(it->prompt);
 		if (it->videoSock)
 			it->videoSock->close();
 		it->sock->close();
@@ -603,11 +613,7 @@ void DirectorServer::refuse(Client &c, const char *code, const QString &message,
 	if (lockMs > 0)
 		lockOut(c.ip, lockMs);
 	c.pending = false;
-	if (c.prompt) {
-		QMessageBox *box = c.prompt;
-		c.prompt = nullptr;
-		box->close();
-	}
+	closePrompt(c.prompt);
 	c.sock->disconnectFromHost();
 	QTimer::singleShot(0, this, &DirectorServer::writeUsers);
 }
@@ -628,25 +634,8 @@ void DirectorServer::askApproval(Client &c)
 	send(c.sock, p);
 
 	auto *main = static_cast<QWidget *>(obs_frontend_get_main_window());
-	auto *box = new QMessageBox(main);
-	box->setWindowTitle(QStringLiteral("OBS Director"));
-	box->setTextFormat(Qt::PlainText); /* the name comes from the phone */
-	box->setText(tr("Allow \"%1\" to connect?").arg(c.device));
-	box->setInformativeText(
-		(c.ws ? tr("A web browser at %1 wants to connect.") : tr("A phone at %1 wants to connect.")).arg(c.ip) +
-		QLatin1Char(' ') +
-		tr("It will be able to start and stop the recording, listen to the mix and send messages to "
-		   "this dock. Once allowed, it connects by itself next time; you can remove it under Tools, "
-		   "OBS Director."));
-	QPushButton *allow = box->addButton(tr("Allow"), QMessageBox::AcceptRole);
-	QPushButton *no = box->addButton(tr("Deny"), QMessageBox::RejectRole);
-	/* blue Allow, the main choice; Enter still means Deny, so a stray key lets nobody in */
-	Kit::dressBox(box, c.ws ? QStringLiteral("pc") : QStringLiteral("phone"), Kit::lvSession, Kit::lvSessionInk,
-		      allow);
-	box->setDefaultButton(no);
-	box->setEscapeButton(no);
-	box->setAttribute(Qt::WA_DeleteOnClose);
-	box->setWindowModality(Qt::NonModal);
+	QPushButton *allow = nullptr;
+	QMessageBox *box = ObsLook::allowBox(main, c.device, c.ip, c.ws, controllerId.isEmpty(), &allow);
 	c.prompt = box;
 
 	QTcpSocket *sock = c.sock;
@@ -772,9 +761,7 @@ void DirectorServer::onDisconnected(QTcpSocket *sock)
 	if (it->prompt) {
 		/* the phone gave up waiting: take the question away (not counted as Deny) */
 		it->pending = false;
-		QMessageBox *box = it->prompt;
-		it->prompt = nullptr;
-		box->close();
+		closePrompt(it->prompt);
 	}
 	QString device = it->device;
 	bool authed = it->authed;
@@ -1243,6 +1230,13 @@ void DirectorServer::markSeen(const QStringList &ids, const QString &name, const
 	}
 	if (seenIds.isEmpty())
 		return;
+	/* a phone or browser saw the desk's own: two ticks in the dock */
+	if (!deviceId.isEmpty()) {
+		QStringList read;
+		for (const auto &v : seenIds)
+			read << v.toString();
+		dock->markRead(read);
+	}
 	QJsonObject d;
 	d["ids"] = seenIds;
 	d["by"] = name;
@@ -1707,14 +1701,11 @@ void DirectorServer::updatePresence()
 	for (auto it = clients.begin(); it != clients.end(); ++it) {
 		if (!it->authed)
 			continue;
-		(it->listening ? listening : connected) << it->device;
+		connected << it->device;
+		if (it->listening)
+			listening << it->device;
 	}
-	if (!listening.isEmpty())
-		dock->setPresence(tr("%1 listening").arg(listening.join(", ")), true);
-	else if (!connected.isEmpty())
-		dock->setPresence(tr("%1 connected").arg(connected.join(", ")), false);
-	else
-		dock->setPresence(tr("No remote connected"), false);
+	dock->setPeople(connected, listening);
 }
 
 void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
@@ -1824,7 +1815,7 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 			err = booth.suggest(file, who, args.value("clip").toObject(), &out);
 		listChanged = true;
 		if (err.isEmpty() && !who.controller)
-			dock->addFeed(tr("%1 suggested a clip for the booth list").arg(c.device));
+			dock->addFeed(tr("%1 suggested a clip for the booth list").arg(c.device), true);
 	} else if (cmd == "list.set") {
 		err = booth.setState(file, who, args.value("id").toString(), args.value("state").toString(), &out);
 		listChanged = true;
@@ -1846,7 +1837,7 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 					    args.value("piece").toBool() ? "piece" : "");
 		requestsChanged = true;
 		if (err.isEmpty() && out.value("state") == "waiting_approval")
-			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device));
+			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device), true);
 	} else if (cmd == "video.decide") {
 		err = booth.decide(args.value("rid").toString(), who, args.value("approve").toBool(), &out);
 		requestsChanged = true;
@@ -1928,7 +1919,7 @@ void DirectorServer::pollBooth()
 		event("list.changed", booth.list(file));
 	for (const QJsonValue &v : booth.newlyDone()) {
 		event("video.ready", v.toObject());
-		dock->addFeed(tr("Video ready: %1").arg(v.toObject().value("title").toString()));
+		dock->addFeed(tr("Video ready: %1").arg(v.toObject().value("title").toString()), true);
 	}
 }
 
@@ -2076,11 +2067,8 @@ void DirectorServer::readUserActions()
 				if (!it->pending || it->deviceId != id)
 					continue;
 				handled = true;
-				if (it->prompt) {
-					QMessageBox *box = it->prompt;
-					it->prompt = nullptr;
-					box->close();
-				}
+				/* answered in the PC app: the box goes, and its closing is no answer of its own */
+				closePrompt(it->prompt);
 				if (act == "allow") {
 					trust(*it);
 					admit(*it);
@@ -2106,6 +2094,9 @@ void DirectorServer::readUserActions()
 						trusted << t;
 						denied.removeAt(i);
 					}
+				/* the same limit as Allow in OBS */
+				while (trusted.size() > kMaxTrusted)
+					trusted.removeFirst();
 				saveConfig();
 				emit devicesChanged();
 			} else {
@@ -2175,7 +2166,7 @@ QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObje
 	if (!BoothFiles::writeJson(path, u))
 		return "write_failed";
 	*out = QJsonObject{{"file", file}, {"sent", now}, {"clips", int(clips.size())}};
-	dock->addFeed(tr("%1 sent a clip list (%2 clips)").arg(c.device).arg(clips.size()));
+	dock->addFeed(tr("%1 sent a clip list (%2 clips)").arg(c.device).arg(clips.size()), true);
 	inbox(QJsonObject{{"kind", "list"},
 			  {"id", c.deviceId},
 			  {"name", c.device},

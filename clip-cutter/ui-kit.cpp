@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QLineEdit>
 #include <QRegularExpressionValidator>
 #include <QEnterEvent>
+#include <QFocusEvent>
 #include <QFontDatabase>
 #include <QHash>
 #include <QLayout>
@@ -28,8 +29,11 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStyleHints>
 #include <QGuiApplication>
 #include <QStyleFactory>
+#include <QStyle>
+#include <QTimer>
 #include <QWidget>
 
+#include <algorithm>
 #include <cmath>
 
 #ifdef Q_OS_WIN
@@ -104,6 +108,26 @@ const QHash<QString, const char *> &glyphPaths()
 		 "M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7c-1.93 0-3.68-.79-4.94-2.06l-1.42 1.42A8.95 8.95 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"},
 		{"lock",
 		 "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"},
+		{"minus", "M19 13H5v-2h14v2z"},
+		{"chevL", "M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z"},
+		{"undo",
+		 "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"},
+		{"redo",
+		 "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z"},
+		{"replay",
+		 "M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"},
+		{"onward",
+		 "M18 13c0 3.31-2.69 6-6 6s-6-2.69-6-6 2.69-6 6-6v4l5-5-5-5v4c-4.42 0-8 3.58-8 8s3.58 8 8 8 8-3.58 8-8h-2z"},
+		{"first", "M18.41 16.59 13.82 12l4.59-4.59L17 6l-6 6 6 6zM6 6h2v12H6z"},
+		{"last", "M5.59 7.41 10.18 12l-4.59 4.59L7 18l6-6-6-6zM16 6h2v12h-2z"},
+		{"frameBack", "M6 6h2v12H6zm3.5 6 8.5 6V6z"},
+		{"frameOn", "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"},
+		{"zoomIn",
+		 "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zm2.5-4h-2v2H9v-2H7V9h2V7h1v2h2v1z"},
+		{"zoomOut",
+		 "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7z"},
+		{"fit",
+		 "M3 5v4h2V5h4V3H5c-1.1 0-2 .9-2 2zm2 10H3v4c0 1.1.9 2 2 2h4v-2H5v-4zm14 4h-4v2h4c1.1 0 2-.9 2-2v-4h-2v4zm0-16h-4v2h4v4h2V5c0-1.1-.9-2-2-2z"},
 		{"bell",
 		 "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"},
 	};
@@ -357,6 +381,9 @@ QList<Swatch> &swatches()
 		{"lvVideoEnd", &lvVideoEnd, {0x0c, 0x1f, 0x1d}, {0xa4, 0xdd, 0xd4}},
 		{"cardEdge", &cardEdge, {0x34, 0x37, 0x3c}, {0xe3, 0xe3, 0xe3}},
 		{"lvVideoInk", &lvVideoInk, {0x9c, 0xf2, 0xe8}, {0x00, 0x53, 0x4c}},
+		{"edClip", &edClip, {0x12, 0x2b, 0x4c}, {0xd6, 0xe6, 0xfa}},
+		{"edPicture", &edPicture, {0x00, 0x00, 0x00}, {0x00, 0x00, 0x00}},
+		{"onPicture", &onPicture, {0xc4, 0xc6, 0xd0}, {0xc4, 0xc6, 0xd0}},
 	};
 	return all;
 }
@@ -409,6 +436,7 @@ QPushButton:hover { background: {secHover}; }
 QPushButton:disabled { background: {control}; color: {muted}; }
 QPushButton[k="p"] { background: {blue}; color: {onBlue}; }
 QPushButton[k="p"]:hover { background: {blueHover}; }
+QPushButton[k="p"]:disabled, QPushButton[k="amber"]:disabled { background: {control}; color: {muted}; }
 QPushButton[k="o"] { background: transparent; border: 1px solid {line}; color: {blue}; }
 QPushButton[k="o"]:hover { background: {oHover}; }
 QPushButton[k="danger"] { background: {redBg}; color: {rec}; }
@@ -436,6 +464,50 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 QTableWidget, QTreeWidget { background: {surface}; border: none; border-radius: 12px; gridline-color: {divider}; }
 QHeaderView::section { background: {surface2}; color: {text2}; border: none; padding: 6px 8px; }
 QCheckBox { spacing: 10px; }
+QLineEdit#search { background: {surface2}; border: 1px solid {divider}; border-radius: 18px; padding: 0 10px 0 2px;
+	min-height: 34px; max-height: 34px; font-size: 13px; }
+QLineEdit#search:focus { border-color: {blue}; }
+QPushButton[k="seg"] { background: {control}; color: {text2}; border-radius: 16px; padding: 0 14px; font-weight: 500; }
+QPushButton[k="seg"]:hover { background: {secHover}; color: {onSec}; }
+QPushButton[k="seg"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QPushButton[k="amber"] { background: {amber}; color: {surface}; }
+QPushButton[k="amber"]:hover { background: {amber}; border: 1px solid {text}; }
+QPushButton[k="text"] { background: transparent; color: {blue}; padding: 0 8px; }
+QPushButton[k="text"]:hover { background: {oHover}; }
+QLabel[pill="say"] { background: transparent; color: {text2}; font-weight: 500; padding: 0; }
+QLabel[pill="sayOk"] { background: transparent; color: {ok}; font-weight: 500; padding: 0; }
+QLabel[pill="sayWait"] { background: transparent; color: {amber}; font-weight: 500; padding: 0; }
+QLabel[pill="sayRed"] { background: transparent; color: {rec}; font-weight: 500; padding: 0; }
+QLabel[pill="sayBlue"] { background: transparent; color: {blue}; font-weight: 600; padding: 0; }
+QWidget#pageHead { background: {ground}; }
+QFrame#banner { background: {surface2}; border-radius: 12px; }
+QFrame#dayHead { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#clipRow { background: transparent; border-bottom: 1px solid {divider}; }
+QFrame#clipRow:hover, QFrame#personRow:hover, QFrame#dayHead:hover, QFrame#tile:hover { background: {oHover}; }
+QFrame#clipRow[sel="true"], QFrame#personRow[sel="true"], QFrame#tile[sel="true"] { background: {selRow}; }
+QFrame#making { background: {lvSession}; border-radius: 18px; }
+QLabel[r="onMaking"] { color: {lvSessionInk}; font-size: 12px; font-weight: 600; }
+QFrame#tile, QFrame#personRow { background: transparent; border-radius: 12px; }
+QFrame#personPanel { background: {surface}; border: 1px solid {cardEdge}; border-radius: 18px; }
+QFrame#personPanel QScrollArea, QFrame#personPanel QWidget#qt_scrollarea_viewport, QWidget#personPage {
+	background: transparent; border: none; }
+QFrame#ask { background: {waitBg}; border-radius: 14px; }
+QFrame#sentList, QFrame#rightRow { background: transparent; border-top: 1px solid {divider}; }
+QFrame#setRow { background: transparent; border-bottom: 1px solid {divider}; }
+QPushButton[k="cat"] { background: transparent; color: {text2}; text-align: left; border-radius: 12px; padding: 0 12px;
+	min-height: 36px; max-height: 36px; font-size: 13px; font-weight: 500; }
+QPushButton[k="cat"]:hover { background: {oHover}; }
+QPushButton[k="cat"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QLabel[r="section"] { font-size: 13px; font-weight: 600; color: {text2}; }
+QLabel[r="h2"] { font-size: 18px; font-weight: 600; }
+QLabel[r="role"] { font-size: 12px; font-weight: 600; color: {muted}; }
+QLabel[r="roleCtl"] { font-size: 12px; font-weight: 700; color: {blue}; }
+QFrame[lit="true"], QFrame#clipRow[lit="true"], QFrame#tile[lit="true"], QFrame#personRow[lit="true"],
+	QFrame#ask[lit="true"], QFrame#sentList[lit="true"], QFrame#dayHead[lit="true"] { background: {selRow};
+	border: 2px solid {blue}; border-radius: 12px; }
+QWidget[pcpage="true"] QPushButton:focus { border: 2px solid {text}; padding: 0 10px; }
+QWidget[pcpage="true"] QPushButton[k="o"]:focus { padding: 0 11px; }
+QWidget[pcpage="true"] QLineEdit:focus { border: 2px solid {blue}; }
 )";
 
 bool windowsIsLight()
@@ -665,7 +737,7 @@ QString askNewPin(QWidget *parent)
 	v->addWidget(first);
 	v->addWidget(again);
 	auto *why = label(QString(), "sub13", &d);
-	why->setStyleSheet("color: #ffb4ab;");
+	why->setStyleSheet(QStringLiteral("color: %1; font-weight: 600;").arg(css(rec))); /* readable on both looks */
 	v->addWidget(why);
 	auto *row = new QHBoxLayout;
 	row->addStretch(1);
@@ -783,7 +855,7 @@ QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int
 	return l;
 }
 
-QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor)
+QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor, int px)
 {
 	auto *w = new QWidget(parent);
 	auto *h = new QHBoxLayout(w);
@@ -793,7 +865,8 @@ QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QC
 	d->setFixedSize(10, 10);
 	d->setStyleSheet(QStringLiteral("background: %1; border-radius: 5px;").arg(css(dot)));
 	auto *l = new QLabel(t, w);
-	l->setStyleSheet(QStringLiteral("color: %1;").arg(css(textColor)));
+	l->setStyleSheet(px > 0 ? QStringLiteral("color: %1; font-size: %2px;").arg(css(textColor)).arg(px)
+				: QStringLiteral("color: %1;").arg(css(textColor)));
 	h->addWidget(d);
 	h->addWidget(l);
 	return w;
@@ -812,6 +885,100 @@ void clear(QLayout *layout)
 			clear(l);
 		delete i;
 	}
+}
+
+QLabel *initialAvatar(const QString &name, const QString &key, int size, QWidget *parent)
+{
+	const QColor *pairs[][2] = {{&lvSession, &lvSessionInk},
+				    {&lvClip, &lvClipInk},
+				    {&okBg, &ok},
+				    {&waitBg, &amber},
+				    {&redBg, &rec}};
+	const auto &pair = pairs[qHash(key.isEmpty() ? name : key) % 5];
+	const QString letter = name.trimmed().isEmpty() ? QStringLiteral("?") : name.trimmed().left(1).toUpper();
+	const qreal dpr = 2.0;
+	QPixmap pm(QSize(size, size) * dpr);
+	pm.setDevicePixelRatio(dpr);
+	pm.fill(Qt::transparent);
+	{
+		QPainter p(&pm);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(*pair[0]);
+		p.drawEllipse(QRectF(0, 0, size, size));
+		QFont f = QApplication::font();
+		f.setPixelSize(size * 4 / 9);
+		f.setWeight(QFont::DemiBold);
+		p.setFont(f);
+		p.setPen(*pair[1]);
+		p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, letter);
+	}
+	auto *l = new QLabel(parent);
+	l->setPixmap(pm);
+	l->setFixedSize(size, size);
+	l->setAccessibleName(name);
+	return l;
+}
+
+QLineEdit *searchField(const QString &placeholder, QWidget *parent)
+{
+	auto *e = new QLineEdit(parent);
+	e->setObjectName("search");
+	e->setPlaceholderText(placeholder);
+	e->setAccessibleName(placeholder);
+	e->setClearButtonEnabled(true);
+	e->addAction(icon("search", muted, 18), QLineEdit::LeadingPosition);
+	return e;
+}
+
+void repolish(QWidget *w)
+{
+	w->style()->unpolish(w);
+	w->style()->polish(w);
+	w->update();
+}
+
+void flash(QWidget *w, int ms)
+{
+	if (!w)
+		return;
+	w->setProperty("lit", true);
+	repolish(w);
+	QTimer::singleShot(ms, w, [w] {
+		w->setProperty("lit", false);
+		repolish(w);
+	});
+}
+
+Segmented::Segmented(const QStringList &labels, QWidget *parent) : QWidget(parent)
+{
+	auto *h = new QHBoxLayout(this);
+	h->setContentsMargins(0, 0, 0, 0);
+	h->setSpacing(4);
+	for (int i = 0; i < labels.size(); i++) {
+		auto *b = button(labels[i], "seg", this);
+		b->setCheckable(true);
+		b->setAutoExclusive(true);
+		b->setFocusPolicy(Qt::TabFocus);
+		connect(b, &QPushButton::clicked, this, [this, i] { emit picked(i); });
+		keys << b;
+		h->addWidget(b);
+	}
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void Segmented::setChosen(int i)
+{
+	if (QPushButton *b = keys.value(i))
+		b->setChecked(true);
+}
+
+int Segmented::chosen() const
+{
+	for (int i = 0; i < keys.size(); i++)
+		if (keys[i]->isChecked())
+			return i;
+	return -1;
 }
 
 /* ---- switch ---- */
@@ -845,6 +1012,22 @@ void Toggle::paintEvent(QPaintEvent *)
 		p.setBrush(wash(20));
 		p.drawRoundedRect(r, 15, 15);
 	}
+	if (hasFocus() && keyFocus)
+		focusRing(p, QRectF(rect()), 16);
+}
+
+void Toggle::focusInEvent(QFocusEvent *e)
+{
+	keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason ||
+		   e->reason() == Qt::ShortcutFocusReason;
+	QAbstractButton::focusInEvent(e);
+}
+
+void NavItem::focusInEvent(QFocusEvent *e)
+{
+	keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason ||
+		   e->reason() == Qt::ShortcutFocusReason;
+	QAbstractButton::focusInEvent(e);
 }
 
 /* ---- side bar entry ---- */
@@ -864,6 +1047,14 @@ void NavItem::setCount(int n)
 	update();
 }
 
+void NavItem::setCompact(bool on)
+{
+	compact = on;
+	setToolTip(on ? text() : QString());
+	updateGeometry();
+	update();
+}
+
 void NavItem::paintEvent(QPaintEvent *)
 {
 	QPainter p(this);
@@ -875,6 +1066,25 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.drawRoundedRect(QRectF(rect()), 22, 22);
 	}
 	const QColor fg = on ? onSec : text2;
+	if (compact) {
+		/* the icon alone, the count as a small bubble on its corner */
+		p.drawPixmap((width() - 20) / 2, (height() - 20) / 2, glyph(glyphName, fg, 20, devicePixelRatioF()));
+		if (count > 0) {
+			QFont cf = font();
+			cf.setPixelSize(10);
+			cf.setWeight(QFont::Bold);
+			p.setFont(cf);
+			const QRectF c(width() / 2.0 + 4, 4, 16, 16);
+			p.setPen(Qt::NoPen);
+			p.setBrush(bt);
+			p.drawEllipse(c);
+			p.setPen(onBt);
+			p.drawText(c, Qt::AlignCenter, count > 9 ? QStringLiteral("9+") : QString::number(count));
+		}
+		if (hasFocus() && keyFocus)
+			focusRing(p, QRectF(rect()), 22);
+		return;
+	}
 	p.drawPixmap(14, (height() - 20) / 2,
 		     glyph(glyphName, fg, 20, devicePixelRatioF())); // the mock-up's .nv: 20 px icon, 12 px gap
 	QFont f = font();
@@ -897,6 +1107,156 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.setPen(on ? onBt : Kit::text);
 		p.drawText(c, Qt::AlignCenter, n);
 	}
+	if (hasFocus() && keyFocus)
+		focusRing(p, QRectF(rect()), 22);
+}
+
+/* ---- the editors' keys ---- */
+
+void focusRing(QPainter &p, const QRectF &r, qreal radius)
+{
+	p.save();
+	p.setBrush(Qt::NoBrush);
+	p.setPen(QPen(text, 2));
+	p.drawRoundedRect(r.adjusted(1, 1, -1, -1), radius, radius);
+	p.restore();
+}
+
+ToolKey::ToolKey(const QString &glyphOf, const QString &label, const QString &keyCap, QWidget *parent)
+	: QAbstractButton(parent),
+	  glyphName(glyphOf),
+	  key(keyCap)
+{
+	setText(label);
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::TabFocus); /* a click doesn't take the keys from the editor */
+	setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+void ToolKey::setMain(bool on)
+{
+	main = on;
+	update();
+}
+
+void ToolKey::setGlyph(const QString &name)
+{
+	glyphName = name;
+	update();
+}
+
+void ToolKey::setKey(const QString &k)
+{
+	key = k;
+	updateGeometry();
+	update();
+}
+
+QSize ToolKey::sizeHint() const
+{
+	QFont f = font();
+	f.setPixelSize(13);
+	f.setWeight(QFont::Medium); /* as it is drawn */
+	const QFontMetrics fm(f);
+	const int capW = key.isEmpty() ? 0 : fm.horizontalAdvance(key) + 10;
+	return {std::max(64, fm.horizontalAdvance(text()) + capW + 28), 56};
+}
+
+void ToolKey::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+	const bool on = isEnabled();
+	if (main || isDown() || (on && underMouse())) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(main ? (isDown() || underMouse() ? blueHover : blue) : wash(isDown() ? 24 : 14));
+		p.drawRoundedRect(r, 14, 14);
+	}
+	const QColor fg = !on ? muted : main ? onBlue : Kit::text;
+	p.drawPixmap(QPointF((width() - 22) / 2.0, 6), glyph(glyphName, fg, 22, devicePixelRatioF()));
+	QFont f = font();
+	f.setPixelSize(13);
+	f.setWeight(QFont::Medium);
+	p.setFont(f);
+	const QFontMetrics fm(f);
+	const int capW = key.isEmpty() ? 0 : fm.horizontalAdvance(key) + 10;
+	const int tw = std::min(fm.horizontalAdvance(text()), width() - capW - 8);
+	const qreal x = (width() - tw - capW) / 2.0;
+	p.setPen(fg);
+	p.drawText(QRectF(x, 32, tw + 2, 18), Qt::AlignLeft | Qt::AlignVCenter,
+		   fm.elidedText(text(), Qt::ElideRight, tw + 2)); /* + 2: the advance is rounded down */
+	if (!key.isEmpty()) {
+		/* the key that does the same, in a small key cap */
+		const QRectF cap(x + tw + 4, 33, capW - 4, 16);
+		QColor edge = fg;
+		edge.setAlpha(140);
+		p.setPen(QPen(edge, 1));
+		p.setBrush(Qt::NoBrush);
+		p.drawRoundedRect(cap.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
+		QFont kf = f;
+		kf.setPixelSize(11);
+		p.setFont(kf);
+		p.drawText(cap, Qt::AlignCenter, key);
+	}
+	if (hasFocus())
+		focusRing(p, QRectF(rect()), 15);
+}
+
+RoundKey::RoundKey(const QString &glyphOf, const QString &name, int size, bool isFilled, QWidget *parent)
+	: QAbstractButton(parent),
+	  glyphName(glyphOf),
+	  diameter(size),
+	  filled(isFilled)
+{
+	setText(name);
+	setAccessibleName(name);
+	setToolTip(name);
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::TabFocus);
+	setFixedSize(size, size);
+}
+
+void RoundKey::setGlyph(const QString &name)
+{
+	glyphName = name;
+	update();
+}
+
+void RoundKey::setBadge(const QString &b)
+{
+	badge = b;
+	update();
+}
+
+void RoundKey::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
+	const bool on = isEnabled();
+	if (filled || isDown() || (on && underMouse())) {
+		p.setPen(Qt::NoPen);
+		p.setBrush(filled ? (!on                        ? control
+				     : isDown() || underMouse() ? blueHover
+								: blue)
+				  : wash(isDown() ? 24 : 14));
+		p.drawEllipse(r);
+	}
+	const QColor fg = !on ? muted : filled ? onBlue : Kit::text;
+	const int g = filled ? diameter / 2 : std::min(24, diameter - 16);
+	p.drawPixmap(QPointF((width() - g) / 2.0, (height() - g) / 2.0), glyph(glyphName, fg, g, devicePixelRatioF()));
+	if (!badge.isEmpty()) {
+		/* "5" inside the round arrow of Back 5 s and On 5 s */
+		QFont f = font();
+		f.setPixelSize(std::max(8, g * 3 / 8));
+		f.setWeight(QFont::Bold);
+		p.setFont(f);
+		p.setPen(fg);
+		p.drawText(QRectF((width() - g) / 2.0, (height() - g) / 2.0 + g * 0.12, g, g), Qt::AlignCenter, badge);
+	}
+	if (hasFocus())
+		focusRing(p, QRectF(rect()), height() / 2.0);
 }
 
 /* ---- progress ---- */

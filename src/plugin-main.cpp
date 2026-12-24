@@ -28,24 +28,25 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include "booth-lists.hpp"
 #include "ui-kit.hpp"
 
+#include <QButtonGroup>
 #include <QClipboard>
+#include <QDateTime>
+#include <QDialog>
 #include <QDir>
 #include <QFileInfo>
-#include <QProcess>
-#include <QDateTime>
 #include <QGuiApplication>
-#include <QPainter>
-#include <QScrollArea>
-#include <QCheckBox>
-#include <QComboBox>
-#include <QDialog>
-#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QListWidget>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
+#include <QProcess>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QStyle>
+#include <QTextDocument>
+#include <QTimer>
 #include <QVBoxLayout>
 
 OBS_DECLARE_MODULE()
@@ -54,6 +55,8 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 static DirectorServer *server = nullptr;
 static DeskDock *dock = nullptr;
 static UpdateCheck *updates = nullptr;
+/* OBS is closing: no more boxes or dock lines */
+static bool exiting = false;
 
 /* A string from data/locale, so the Tools window can be translated like the rest of OBS. */
 static QString text(const char *key)
@@ -61,72 +64,6 @@ static QString text(const char *key)
 	return QString::fromUtf8(obs_module_text(key));
 }
 
-/* the PC app's look for the plugin's own windows: its style sheet, plus the parts only they use */
-static QString lookSheet()
-{
-	return Kit::appSheet() + Kit::sheet(R"(
-QListWidget#devices { background: transparent; border: none; outline: none; }
-QListWidget#devices::item { padding: 8px 12px; border-top: 1px solid {divider}; color: {text}; }
-QListWidget#devices::item:selected { background: {selRow}; color: {text}; }
-QComboBox { background: {field}; color: {text}; border: 1px solid {line}; border-radius: 8px; padding: 4px 10px;
-	min-height: 24px; }
-QComboBox QAbstractItemView { background: {menu}; color: {text}; selection-background-color: {control}; }
-QLabel a { color: {blue}; }
-)");
-}
-
-/* a round picture: a person's phone or browser, or the app's own mark */
-static QIcon roundIcon(const QString &glyph, const QColor &bg, const QColor &fg, int size = 36)
-{
-	return QIcon(Kit::roundGlyph(glyph, bg, fg, size));
-}
-
-/* a card with its title row; rows go in the returned layout */
-static QVBoxLayout *toolCard(QVBoxLayout *root, QWidget *parent, const QString &title, QLabel **count = nullptr)
-{
-	auto *c = Kit::card(parent);
-	auto *v = new QVBoxLayout(c);
-	v->setContentsMargins(0, 0, 0, 0);
-	v->setSpacing(0);
-	auto *head = Kit::cardHead(c);
-	auto *h = new QHBoxLayout(head);
-	h->setContentsMargins(16, 11, 16, 11);
-	h->addWidget(Kit::label(title, "b15", head));
-	if (count) {
-		*count = Kit::label(QString(), "cnt", head);
-		h->addWidget(*count);
-	}
-	h->addStretch(1);
-	v->addWidget(head);
-	root->addWidget(c);
-	return v;
-}
-
-/* one row of a card: a title, the line under it, and what sits on the right */
-static QFrame *toolRow(QVBoxLayout *card, const QString &title, QWidget *under, QLayout *right = nullptr,
-		       bool last = false)
-{
-	auto *r = Kit::cardRow(card->parentWidget());
-	if (last)
-		r->setProperty("last", true);
-	auto *h = new QHBoxLayout(r);
-	h->setContentsMargins(16, 10, 16, 10);
-	h->setSpacing(10);
-	auto *words = new QVBoxLayout;
-	words->setSpacing(1);
-	words->addWidget(Kit::label(title, "b14", r));
-	if (under) {
-		under->setParent(r);
-		words->addWidget(under);
-	}
-	h->addLayout(words, 1);
-	if (right)
-		h->addLayout(right);
-	card->addWidget(r);
-	return r;
-}
-
-/* Tools > OBS Director: how to connect, this PC's address, and the phones allowed to connect. */
 /* The OBS Director PC app, installed next to the plugin (obs-director\clip-cutter). Started
  * without --background it opens its window; if it already runs, it brings that window forward. */
 static QString pcAppExe()
@@ -143,144 +80,356 @@ static void openPcApp(void * = nullptr)
 	const QString exe = pcAppExe();
 	if (exe.isEmpty() || !QProcess::startDetached(exe, {})) {
 		obs_log(LOG_WARNING, "could not open the OBS Director PC app (%s)", qUtf8Printable(exe));
-		QMessageBox::warning(static_cast<QMainWindow *>(obs_frontend_get_main_window()), text("OBSDirector"),
-				     text("OBSDirector.Tools.NoPcApp"));
+		/* said in a box that doesn't hold OBS up */
+		auto *box = new QMessageBox(static_cast<QMainWindow *>(obs_frontend_get_main_window()));
+		box->setWindowTitle(text("OBSDirector"));
+		box->setTextFormat(Qt::PlainText);
+		box->setText(text("OBSDirector.Tools.NoPcApp"));
+		QPushButton *ok = box->addButton(text("OBSDirector.Tools.Ok"), QMessageBox::AcceptRole);
+		ObsLook::dressBox(box, QStringLiteral("pc"), false, ok);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		box->show();
 	}
 }
 
+/* The plugin's own windows: the PC app's style sheet, in OBS's grounds and text (ObsLook), plus
+ * the parts only the Tools window uses. */
+static QString lookSheet()
+{
+	return Kit::appSheet() + Kit::sheet(R"(
+QDialog, QWidget#page { background: {ground}; }
+QLabel[r="h1"] { font-size: 24px; font-weight: 500; }
+QLabel[r="sect"] { font-size: 14px; font-weight: 600; color: {text2}; }
+QFrame#connect { background: {bt}; border-radius: 20px; }
+QFrame#connect QLabel { color: {onBt}; }
+QFrame#connect QLabel[r="b18"] { font-size: 19px; font-weight: 600; }
+QFrame#connect QLabel[r="addr"] { color: {blue}; font-size: 19px; font-weight: 700; }
+QFrame#connect QPushButton { background: {sec}; color: {onSec}; min-height: 36px; max-height: 36px; border-radius: 18px;
+	padding: 0 16px; font-size: 14px; }
+QFrame#connect QPushButton:disabled { background: {control}; color: {muted}; }
+QLabel#qr { background: #ffffff; border-radius: 16px; }
+QFrame#row { background: transparent; border-top: 1px solid {divider}; }
+QLabel[r="ctl"] { color: {blue}; font-size: 14px; font-weight: 700; }
+QLabel[r="wait"] { font-size: 13px; font-weight: 400; }
+QPushButton { min-height: 36px; max-height: 36px; border-radius: 18px; padding: 0 16px; font-size: 14px; }
+QPushButton[k="p"] { padding: 0 20px; }
+QPushButton[k="crumb"] { color: {blue}; font-weight: 600; }
+QPushButton[k="kb"] { min-width: 36px; max-width: 36px; }
+QPushButton[seg] { background: {surface2}; color: {text}; border-radius: 0; padding: 0 16px; font-weight: 500; }
+QPushButton[seg]:hover { background: {control}; }
+QPushButton[seg]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QPushButton[seg="first"] { border-top-left-radius: 18px; border-bottom-left-radius: 18px; }
+QPushButton[seg="last"] { border-top-right-radius: 18px; border-bottom-right-radius: 18px; }
+QPushButton:focus { border: 2px solid {text}; }
+)");
+}
+
+/* Enter in the window presses nothing by itself: every key is pressed on purpose */
+static void noDefaultKeys(QWidget *w)
+{
+	for (QPushButton *b : w->findChildren<QPushButton *>())
+		b->setAutoDefault(false);
+}
+
+/* a group's heading ("Allowed to connect", "This PC"), with room on its right */
+static QHBoxLayout *sectionHead(QVBoxLayout *root, QWidget *page, const QString &title)
+{
+	auto *h = new QHBoxLayout;
+	h->setContentsMargins(0, 10, 0, 6);
+	auto *label = Kit::label(title, "sect", page);
+	label->setIndent(0); /* its words start where the rows' words do */
+	h->addWidget(label, 1, Qt::AlignVCenter);
+	root->addLayout(h);
+	return h;
+}
+
+/* one row of a group: a title, the line under it, and what sits on the right */
+static QFrame *settingRow(QVBoxLayout *root, QWidget *page, const QString &title, QLabel *under, QLayout *right)
+{
+	auto *r = new QFrame(page);
+	r->setObjectName("row");
+	auto *h = new QHBoxLayout(r);
+	h->setContentsMargins(0, 12, 0, 12);
+	h->setSpacing(12);
+	auto *words = new QVBoxLayout;
+	words->setSpacing(2);
+	words->addWidget(Kit::label(title, "b15", r));
+	under->setParent(r);
+	under->setWordWrap(true);
+	words->addWidget(under);
+	h->addLayout(words, 1);
+	h->addLayout(right);
+	root->addWidget(r);
+	return r;
+}
+
+/* the date a device was allowed: "18 December", with the year when it isn't this one */
+static QString allowedDay(qint64 ms)
+{
+	const QDate d = QDateTime::fromMSecsSinceEpoch(ms).date();
+	return QLocale().toString(d, d.year() == QDate::currentDate().year() ? QStringLiteral("d MMMM")
+									     : QStringLiteral("d MMMM yyyy"));
+}
+
+/* the open Tools window: Tools, OBS Director again brings it forward */
+static QPointer<QDialog> toolsWindow;
+
+/* Tools > OBS Director: the version and updates, how to connect, the devices allowed to connect
+ * and who controls the recording, and this PC's settings. Not modal: OBS goes on working. */
 static void showConnectInfo(void *)
 {
 	if (!server)
 		return;
+	if (toolsWindow) {
+		toolsWindow->show();
+		toolsWindow->raise();
+		toolsWindow->activateWindow();
+		return;
+	}
+	ObsLook::sync();
 	auto *main = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-	QDialog dlg(main);
-	dlg.setWindowTitle(text("OBSDirector"));
-	dlg.setStyleSheet(lookSheet());
-	dlg.setMinimumWidth(680);
-	auto *outer = new QVBoxLayout(&dlg);
+	auto *dlg = new QDialog(main);
+	toolsWindow = dlg;
+	dlg->setAttribute(Qt::WA_DeleteOnClose);
+	dlg->setWindowTitle(text("OBSDirector"));
+	dlg->setStyleSheet(lookSheet());
+	dlg->setMinimumSize(560, 420);
+	auto *outer = new QVBoxLayout(dlg);
 	outer->setContentsMargins(0, 0, 0, 0);
-	auto *scrollArea = new QScrollArea(&dlg);
+	auto *scrollArea = new QScrollArea(dlg);
 	scrollArea->setWidgetResizable(true);
 	scrollArea->setFrameShape(QFrame::NoFrame);
 	scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *page = new QWidget(scrollArea);
 	page->setObjectName("page");
 	auto *root = new QVBoxLayout(page);
-	root->setContentsMargins(20, 18, 20, 12);
-	root->setSpacing(12);
+	root->setContentsMargins(28, 22, 28, 24);
+	root->setSpacing(8);
 	scrollArea->setWidget(page);
 	outer->addWidget(scrollArea, 1);
 
-	/* the app's mark, its name and version */
+	/* the name, the version and how the update check stands, and the PC app */
+	auto *versionLine = Kit::label(QString(), "sub13", page);
+	auto showVersion = [versionLine]() {
+		QString line = text("OBSDirector.Tools.PluginLine").arg(QString::fromUtf8(PLUGIN_VERSION));
+		if (updates)
+			line += QStringLiteral(" · ") + updates->status();
+		versionLine->setText(line);
+	};
+	showVersion();
 	{
 		auto *head = new QHBoxLayout;
 		head->setSpacing(12);
-		auto *mark = new QLabel(page);
-		mark->setPixmap(roundIcon("movie", Kit::lvSession, Kit::lvSessionInk, 44).pixmap(44, 44));
-		head->addWidget(mark);
 		auto *words = new QVBoxLayout;
-		words->setSpacing(0);
+		words->setSpacing(2);
 		words->addWidget(Kit::label(text("OBSDirector"), "h1", page));
-		auto *version =
-			new QLabel(QStringLiteral("%1 %2 &nbsp;·&nbsp; <a href=\"%3\">%4</a>")
-					   .arg(text("OBSDirector.Tools.Plugin").toHtmlEscaped(),
-						QString::fromUtf8(PLUGIN_VERSION),
-						QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"),
-						text("OBSDirector.Tools.Releases").toHtmlEscaped()),
-				   page);
-		version->setProperty("r", "sub13");
-		version->setTextFormat(Qt::RichText);
-		version->setOpenExternalLinks(true);
-		version->setToolTip(QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases"));
-		words->addWidget(version);
+		versionLine->setWordWrap(true);
+		words->addWidget(versionLine);
 		head->addLayout(words, 1);
 		/* the PC app: videos, the waiting list and users, in its own window */
 		auto *pcApp = Kit::button(text("OBSDirector.Tools.OpenPcApp"), "p", page);
 		pcApp->setEnabled(!pcAppExe().isEmpty());
-		QObject::connect(pcApp, &QPushButton::clicked, &dlg, [] { openPcApp(); });
-		head->addWidget(pcApp, 0, Qt::AlignVCenter);
+		if (!pcApp->isEnabled())
+			pcApp->setToolTip(text("OBSDirector.Tools.NoPcApp"));
+		QObject::connect(pcApp, &QPushButton::clicked, dlg, [] { openPcApp(); });
+		head->addWidget(pcApp, 0, Qt::AlignTop);
 		root->addLayout(head);
-		auto *intro = Kit::label(text("OBSDirector.Tools.Intro"), "sub13", page);
-		intro->setWordWrap(true);
-		root->addWidget(intro);
+		root->addSpacing(10);
 	}
 
-	/* connect: this PC, its address and the browser link with its QR code */
+	/* connect: the QR code at once, the address to type, and Copy */
 	{
-		QVBoxLayout *card = toolCard(root, page, text("OBSDirector.Tools.Connect"));
-		auto *addr = Kit::label(QString(), "sub", nullptr);
+		auto *card = new QFrame(page);
+		card->setObjectName("connect");
+		auto *h = new QHBoxLayout(card);
+		h->setContentsMargins(20, 20, 24, 20);
+		h->setSpacing(24);
+		auto *qr = new QLabel(card);
+		qr->setObjectName("qr");
+		qr->setFixedSize(168, 168);
+		qr->setAlignment(Qt::AlignCenter);
+		h->addWidget(qr, 0, Qt::AlignVCenter);
+		auto *v = new QVBoxLayout;
+		v->setSpacing(8);
+		v->addStretch(1);
+		auto *connectTitle = Kit::label(text("OBSDirector.Tools.Connect"), "b18", card);
+		connectTitle->setWordWrap(true);
+		v->addWidget(connectTitle);
+		auto *how = Kit::label(QString(), "sub13", card);
+		how->setWordWrap(true);
+		v->addWidget(how);
+		auto *addrRow = new QHBoxLayout;
+		addrRow->setSpacing(12);
+		auto *addr = Kit::label(QString(), "addr", card);
 		addr->setTextInteractionFlags(Qt::TextSelectableByMouse);
-		auto showAddress = [addr]() {
-			const QString a = server->advertisedAddress();
-			addr->setText(server->pcName() + QStringLiteral("  ·  ") +
-				      (a.isEmpty() ? text("OBSDirector.Tools.NoNetwork") : a));
+		auto *copy = Kit::button(text("OBSDirector.Tools.Copy"), "", card);
+		addrRow->addWidget(addr, 0, Qt::AlignVCenter);
+		addrRow->addWidget(copy, 0, Qt::AlignVCenter);
+		addrRow->addStretch(1);
+		v->addLayout(addrRow);
+		v->addStretch(1);
+		h->addLayout(v, 1);
+		root->addWidget(card);
+		auto showAddress = [qr, how, addr, copy, card]() {
+			const QString w = server->webAddress();
+			/* no network: no code to scan yet, so say what comes first */
+			how->setText(w.isEmpty() ? text("OBSDirector.Tools.ConnectHowNoNetwork")
+						 : text("OBSDirector.Tools.ConnectHow").arg(server->pcName()));
+			/* typed into a browser, the address works without http:// */
+			addr->setText(w.isEmpty() ? text("OBSDirector.Tools.NoNetwork")
+						  : QString(w).remove(QStringLiteral("http://")));
+			/* no network: plain words, no key that can't do anything */
+			addr->setProperty("r", w.isEmpty() ? "sub13" : "addr");
+			addr->style()->unpolish(addr);
+			addr->style()->polish(addr);
+			copy->setVisible(!w.isEmpty());
+			copy->setEnabled(!w.isEmpty());
+			qr->setVisible(!w.isEmpty());
+			if (!w.isEmpty()) {
+				qr->setPixmap(qrPixmap(w, 148, qMax<qreal>(2.0, card->devicePixelRatioF())));
+				qr->setAccessibleName(text("OBSDirector.Tools.QrName").arg(w));
+			}
 		};
 		showAddress();
-		QObject::connect(server, &DirectorServer::addressChanged, &dlg, showAddress);
-		toolRow(card, text("OBSDirector.Tools.ThisPc"), addr);
-
-		auto *web = Kit::label(QString(), "link", nullptr);
-		web->setTextInteractionFlags(Qt::TextSelectableByMouse);
-		auto *buttons = new QHBoxLayout;
-		buttons->setSpacing(8);
-		auto *copy = Kit::button(text("OBSDirector.Tools.Copy"), "o", page);
-		auto *qrButton = Kit::button(text("OBSDirector.Tools.QrCode"), "p", page, "qr");
-		buttons->addWidget(copy);
-		buttons->addWidget(qrButton);
-		auto showWeb = [web, copy, qrButton]() {
-			const QString w = server->webAddress();
-			web->setText(w.isEmpty() ? text("OBSDirector.Tools.NoNetwork") : w);
-			copy->setEnabled(!w.isEmpty());
-			qrButton->setEnabled(!w.isEmpty());
-		};
-		showWeb();
-		QObject::connect(server, &DirectorServer::addressChanged, &dlg, showWeb);
-		QObject::connect(copy, &QPushButton::clicked, &dlg, [copy] {
+		QObject::connect(server, &DirectorServer::addressChanged, dlg, showAddress);
+		QObject::connect(copy, &QPushButton::clicked, dlg, [copy] {
 			QGuiApplication::clipboard()->setText(server->webAddress());
 			copy->setText(text("OBSDirector.Tools.Copied"));
+			QTimer::singleShot(2000, copy, [copy] { copy->setText(text("OBSDirector.Tools.Copy")); });
 		});
-		/* the link as a QR code: a phone's camera scans it to open the browser version */
-		QObject::connect(qrButton, &QPushButton::clicked, &dlg, [&dlg] {
-			const QString w = server->webAddress();
-			if (w.isEmpty())
-				return;
-			QDialog q(&dlg);
-			q.setWindowTitle(text("OBSDirector.Tools.QrTitle"));
-			q.setStyleSheet(lookSheet());
-			auto *qv = new QVBoxLayout(&q);
-			qv->setContentsMargins(24, 20, 24, 20);
-			qv->setSpacing(12);
-			qv->addWidget(Kit::label(text("OBSDirector.Tools.QrTitle"), "h1", &q));
-			auto *how = Kit::label(text("OBSDirector.Tools.QrHow"), "sub13", &q);
-			how->setWordWrap(true);
-			how->setMaximumWidth(320);
-			qv->addWidget(how);
-			auto *code = new QLabel(&q);
-			code->setPixmap(qrPixmap(w, 320, q.devicePixelRatioF()));
-			code->setFixedSize(320, 320);
-			code->setAccessibleName(w);
-			qv->addWidget(code, 0, Qt::AlignHCenter);
-			auto *link = Kit::label(w, "link", &q);
-			link->setAlignment(Qt::AlignCenter);
-			link->setTextInteractionFlags(Qt::TextSelectableByMouse);
-			qv->addWidget(link);
-			auto *close = Kit::button(text("OBSDirector.Tools.Close"), "o", &q);
-			QObject::connect(close, &QPushButton::clicked, &q, &QDialog::accept);
-			qv->addWidget(close, 0, Qt::AlignRight);
-			q.exec();
-		});
-		toolRow(card, text("OBSDirector.Tools.InBrowser"), web, buttons);
+	}
 
+	/* the phones and browsers allowed to connect, and the one that controls the recording */
+	QHBoxLayout *allowedHead = sectionHead(root, page, text("OBSDirector.Tools.Allowed"));
+	auto *removeAll = Kit::button(text("OBSDirector.Tools.RemoveAll"), "crumb", page);
+	allowedHead->addWidget(removeAll, 0, Qt::AlignVCenter);
+	auto *devices = new QVBoxLayout;
+	devices->setSpacing(0);
+	root->addLayout(devices);
+	auto *empty = Kit::label(text("OBSDirector.Tools.NoneYet"), "sub13", page);
+	empty->setWordWrap(true);
+	empty->setContentsMargins(0, 8, 0, 8);
+	root->addWidget(empty);
+	/* who may start and stop the recording, and the way back to everyone */
+	auto *controlRow = new QFrame(page);
+	controlRow->setObjectName("row");
+	auto *controlLayout = new QHBoxLayout(controlRow);
+	controlLayout->setContentsMargins(0, 10, 0, 10);
+	controlLayout->setSpacing(12);
+	auto *controlWords = Kit::label(QString(), "sub13", controlRow);
+	controlWords->setWordWrap(true);
+	auto *anyoneControls = Kit::button(text("OBSDirector.Tools.AnyoneControls"), "o", controlRow);
+	controlLayout->addWidget(controlWords, 1);
+	controlLayout->addWidget(anyoneControls, 0, Qt::AlignVCenter);
+	root->addWidget(controlRow);
+	QObject::connect(anyoneControls, &QPushButton::clicked, dlg, [] { server->setController(QString()); });
+	QObject::connect(removeAll, &QPushButton::clicked, dlg, [dlg] {
+		/* asked first; Cancel is the default */
+		auto *box = new QMessageBox(dlg);
+		box->setWindowTitle(text("OBSDirector"));
+		box->setTextFormat(Qt::PlainText);
+		box->setText(text("OBSDirector.Tools.RemoveAllQuestion"));
+		QPushButton *yes = box->addButton(text("OBSDirector.Tools.RemoveAll"), QMessageBox::DestructiveRole);
+		QPushButton *no = box->addButton(text("OBSDirector.Tools.Cancel"), QMessageBox::RejectRole);
+		yes->setProperty("k", "danger");
+		ObsLook::dressBox(box, QStringLiteral("person"), false, no);
+		no->setProperty("k", "o");
+		box->setDefaultButton(no);
+		box->setEscapeButton(no);
+		box->setAttribute(Qt::WA_DeleteOnClose);
+		QObject::connect(box, &QMessageBox::buttonClicked, dlg, [yes](QAbstractButton *b) {
+			if (b == yes && server)
+				server->forgetAllDevices();
+		});
+		box->open();
+	});
+
+	auto refresh = [dlg, page, devices, empty, removeAll, controlRow, controlWords, anyoneControls]() {
+		Kit::clear(devices);
+		const QString controller = server->controller();
+		const auto list = server->trustedDevices();
+		QString controllerName;
+		for (const auto &t : list) {
+			const bool ctl = t.id == controller;
+			if (ctl)
+				controllerName = t.name;
+			auto *row = new QFrame(page);
+			row->setObjectName("row");
+			auto *h = new QHBoxLayout(row);
+			h->setContentsMargins(0, 12, 0, 12);
+			h->setSpacing(14);
+			auto *face = new QLabel(row);
+			face->setPixmap(ObsLook::face(t.name, 40, qMax<qreal>(2.0, row->devicePixelRatioF())));
+			face->setFixedSize(40, 40);
+			h->addWidget(face);
+			auto *words = new QVBoxLayout;
+			words->setSpacing(2);
+			words->addWidget(Kit::label(t.name, "b15", row));
+			const QString line = ctl ? text("OBSDirector.Tools.Controls")
+					     : t.approvedAt
+						     ? text("OBSDirector.Tools.AllowedOn").arg(allowedDay(t.approvedAt))
+						     : QString();
+			if (!line.isEmpty())
+				words->addWidget(Kit::label(line, "sub13", row));
+			h->addLayout(words, 1);
+			if (ctl) {
+				h->addWidget(Kit::label(text("OBSDirector.Tools.Controller"), "ctl", row));
+			} else {
+				auto *make = Kit::button(text("OBSDirector.Tools.MakeController"), "", row);
+				make->setAccessibleName(text("OBSDirector.Tools.MakeController") +
+							QStringLiteral(": ") + t.name);
+				const QString id = t.id;
+				QObject::connect(make, &QPushButton::clicked, dlg, [id] { server->setController(id); });
+				h->addWidget(make);
+			}
+			/* ⋮: Remove, and for the controller the way back to every device */
+			auto *more = Kit::kebab(row);
+			more->setAccessibleName(text("OBSDirector.Tools.More").arg(t.name));
+			more->setToolTip(Qt::convertFromPlainText(more->accessibleName(), Qt::WhiteSpaceNormal));
+			const QString id = t.id;
+			QObject::connect(more, &QPushButton::clicked, dlg, [dlg, more, id, ctl] {
+				auto *menu = new QMenu(dlg);
+				menu->setAttribute(Qt::WA_DeleteOnClose);
+				if (ctl)
+					menu->addAction(text("OBSDirector.Tools.AnyoneControls"), dlg,
+							[] { server->setController(QString()); });
+				menu->addAction(text("OBSDirector.Tools.Remove"), dlg,
+						[id] { server->forgetDevice(id); });
+				menu->popup(more->mapToGlobal(QPoint(0, more->height())));
+			});
+			h->addWidget(more);
+			row->setAccessibleName(t.name + QStringLiteral(". ") + line);
+			devices->addWidget(row);
+		}
+		const bool none = list.isEmpty();
+		empty->setVisible(none);
+		removeAll->setVisible(!none);
+		controlRow->setVisible(!none);
+		/* no controller: every device may control, but no clip list is saved beside the recording */
+		controlWords->setProperty("r", controller.isEmpty() ? "wait" : "sub13");
+		controlWords->setText(controller.isEmpty()
+					      ? text("OBSDirector.Tools.NoControllerClipList")
+					      : text("OBSDirector.Tools.OnlyController").arg(controllerName));
+		controlWords->style()->unpolish(controlWords);
+		controlWords->style()->polish(controlWords);
+		anyoneControls->setVisible(!controller.isEmpty());
+		noDefaultKeys(page);
+	};
+	refresh();
+	QObject::connect(server, &DirectorServer::devicesChanged, dlg, refresh);
+
+	/* this PC: the booth's PIN, how long AAC copies stay, and updates */
+	sectionHead(root, page, text("OBSDirector.Tools.ThisPc"));
+	{
 		/* the booth's PIN: a new phone or browser gives it before OBS asks to allow it; the PC app
 		 * sets the same one (both keep it in the booth folder) */
-		auto *pinLine = Kit::label(QString(), "sub", nullptr);
-		pinLine->setWordWrap(true);
+		auto *pinLine = Kit::label(QString(), "sub13", nullptr);
 		auto *pinButtons = new QHBoxLayout;
 		pinButtons->setSpacing(8);
-		auto *pinOff = Kit::button(text("OBSDirector.Tools.PinOff"), "o", page);
-		auto *pinSet = Kit::button(text("OBSDirector.Tools.SetPin"), "p", page, "lock");
-		pinButtons->addWidget(pinOff);
-		pinButtons->addWidget(pinSet);
+		auto *pinOff = Kit::button(text("OBSDirector.Tools.PinOff"), "crumb", page);
+		auto *pinSet = Kit::button(text("OBSDirector.Tools.SetPin"), "", page);
+		pinButtons->addWidget(pinOff, 0, Qt::AlignVCenter);
+		pinButtons->addWidget(pinSet, 0, Qt::AlignVCenter);
 		auto showPin = [pinLine, pinOff, pinSet]() {
 			const bool on = BoothPin::isSet();
 			pinLine->setText(Kit::pinState(on));
@@ -288,175 +437,110 @@ static void showConnectInfo(void *)
 			pinSet->setText(text(on ? "OBSDirector.Tools.ChangePin" : "OBSDirector.Tools.SetPin"));
 		};
 		showPin();
-		QObject::connect(pinSet, &QPushButton::clicked, &dlg, [&dlg, showPin] {
-			const QString pin = Kit::askNewPin(&dlg);
+		QObject::connect(pinSet, &QPushButton::clicked, dlg, [dlg, showPin] {
+			const QString pin = Kit::askNewPin(dlg);
 			if (!pin.isEmpty() && BoothPin::set(pin))
 				obs_log(LOG_INFO, "the booth PIN was set");
 			showPin();
 		});
-		QObject::connect(pinOff, &QPushButton::clicked, &dlg, [showPin] {
+		QObject::connect(pinOff, &QPushButton::clicked, dlg, [showPin] {
 			BoothPin::clear();
 			obs_log(LOG_INFO, "the booth PIN was turned off");
 			showPin();
 		});
-		toolRow(card, text("OBSDirector.Tools.Pin"), pinLine, pinButtons, true);
+		settingRow(root, page, text("OBSDirector.Tools.Pin"), pinLine, pinButtons);
 	}
-
-	/* the phones and browsers allowed to connect, and who controls the recording */
-	QLabel *count = nullptr;
-	QVBoxLayout *devCard = toolCard(root, page, text("OBSDirector.Tools.Allowed"), &count);
-	auto *list = new QListWidget(page);
-	list->setObjectName("devices");
-	list->setIconSize(QSize(32, 32));
-	list->setSelectionMode(QAbstractItemView::ExtendedSelection);
-	list->setMinimumHeight(120);
-	devCard->addWidget(list);
-	auto *empty = Kit::label(text("OBSDirector.Tools.NoneYet"), "sub13", page);
-	empty->setWordWrap(true);
-	empty->setContentsMargins(16, 12, 16, 12);
-	devCard->addWidget(empty);
-	auto *noController = Kit::label(text("OBSDirector.Tools.NoControllerClipList"), "wait", page);
-	noController->setWordWrap(true);
-	noController->setContentsMargins(16, 4, 16, 4);
-	noController->setStyleSheet("font-size: 13px;");
-	devCard->addWidget(noController);
-	auto *actions = Kit::cardRow(page);
-	actions->setProperty("last", true);
-	auto *removeRow = new QHBoxLayout(actions);
-	removeRow->setContentsMargins(12, 10, 12, 12);
-	removeRow->setSpacing(8);
-	/* one device at a time may start and stop the recording: chosen here, on the desk */
-	auto *makeController = Kit::button(text("OBSDirector.Tools.MakeController"), "", page, "star");
-	auto *anyoneControls = Kit::button(text("OBSDirector.Tools.AnyoneControls"), "o", page);
-	auto *remove = Kit::button(text("OBSDirector.Tools.Remove"), "danger", page);
-	auto *removeAll = Kit::button(text("OBSDirector.Tools.RemoveAll"), "danger", page);
-	removeRow->addWidget(makeController);
-	removeRow->addWidget(anyoneControls);
-	removeRow->addStretch(1);
-	removeRow->addWidget(remove);
-	removeRow->addWidget(removeAll);
-	devCard->addWidget(actions);
-
-	auto refresh = [list, empty, count, remove, removeAll, makeController, anyoneControls, noController]() {
-		list->clear();
-		const QString controller = server->controller();
-		const auto devices = server->trustedDevices();
-		for (const auto &t : devices) {
-			QString when = t.approvedAt ? QDateTime::fromMSecsSinceEpoch(t.approvedAt)
-							      .toString(QStringLiteral("d MMM yyyy"))
-						    : QString();
-			QString line = t.name;
-			if (t.id == controller)
-				line += QStringLiteral("  ·  ") + text("OBSDirector.Tools.Controls");
-			if (!when.isEmpty())
-				line += QStringLiteral("\n") + text("OBSDirector.Tools.AllowedOn").arg(when);
-			auto *item = new QListWidgetItem(line, list);
-			const bool ctl = t.id == controller;
-			item->setIcon(roundIcon(ctl ? "star" : "person", ctl ? Kit::lvSession : Kit::sec,
-						ctl ? Kit::lvSessionInk : Kit::onSec));
-			item->setData(Qt::UserRole, t.id);
-			item->setData(Qt::AccessibleTextRole, line);
-		}
-		count->setText(devices.isEmpty() ? QString() : QString::number(devices.size()));
-		bool none = list->count() == 0;
-		list->setVisible(!none);
-		list->setFixedHeight(qBound(120, list->count() * 54 + 4, 300));
-		empty->setVisible(none);
-		remove->setEnabled(false);
-		removeAll->setEnabled(!none);
-		makeController->setEnabled(false);
-		anyoneControls->setEnabled(!controller.isEmpty());
-		noController->setVisible(!none && controller.isEmpty());
-	};
-	refresh();
-	QObject::connect(server, &DirectorServer::devicesChanged, &dlg, refresh);
-	QObject::connect(list, &QListWidget::itemSelectionChanged, &dlg, [list, remove, makeController]() {
-		const auto sel = list->selectedItems();
-		remove->setEnabled(!sel.isEmpty());
-		makeController->setEnabled(sel.size() == 1 &&
-					   sel.first()->data(Qt::UserRole).toString() != server->controller());
-	});
-	QObject::connect(makeController, &QPushButton::clicked, &dlg, [list]() {
-		const auto sel = list->selectedItems();
-		if (sel.size() == 1)
-			server->setController(sel.first()->data(Qt::UserRole).toString());
-	});
-	QObject::connect(anyoneControls, &QPushButton::clicked, &dlg, []() { server->setController(QString()); });
-	QObject::connect(remove, &QPushButton::clicked, &dlg, [list]() {
-		for (auto *item : list->selectedItems())
-			server->forgetDevice(item->data(Qt::UserRole).toString());
-	});
-	QObject::connect(removeAll, &QPushButton::clicked, &dlg, [&dlg]() {
-		if (QMessageBox::question(&dlg, text("OBSDirector"), text("OBSDirector.Tools.RemoveAllQuestion")) ==
-		    QMessageBox::Yes)
-			server->forgetAllDevices();
-	});
-
-	/* recordings and updates */
 	{
-		QVBoxLayout *card = toolCard(root, page, text("OBSDirector.Tools.Settings"));
 		/* the AAC copies made when recordings stop: how long they are kept, and the space they take */
-		auto *keep = new QComboBox(page);
-		const int days[] = {7, 30, 0};
-		keep->addItem(text("OBSDirector.Tools.Keep7"), 7);
-		keep->addItem(text("OBSDirector.Tools.Keep30"), 30);
-		keep->addItem(text("OBSDirector.Tools.KeepForever"), 0);
-		for (int i = 0; i < 3; i++)
-			if (days[i] == server->keepAacDays())
-				keep->setCurrentIndex(i);
-		auto *space = Kit::label(QString(), "sub", nullptr);
-		space->setWordWrap(true);
+		auto *space = Kit::label(QString(), "sub13", nullptr);
 		auto showSpace = [space]() {
 			const double mb = double(server->aacCopiesBytes()) / (1024.0 * 1024.0);
 			space->setText(mb >= 1024 ? text("OBSDirector.Tools.KeepSpaceGB").arg(mb / 1024.0, 0, 'f', 1)
 						  : text("OBSDirector.Tools.KeepSpaceMB").arg(mb, 0, 'f', 0));
 		};
 		showSpace();
-		QObject::connect(keep, &QComboBox::currentIndexChanged, &dlg, [keep, showSpace](int) {
-			server->setKeepAacDays(keep->currentData().toInt());
+		auto *keys = new QHBoxLayout;
+		keys->setSpacing(2);
+		auto *group = new QButtonGroup(page);
+		const struct {
+			const char *key;
+			int days;
+			const char *seg;
+		} choices[] = {{"OBSDirector.Tools.Keep7", 7, "first"},
+			       {"OBSDirector.Tools.Keep30", 30, "mid"},
+			       {"OBSDirector.Tools.KeepForever", 0, "last"}};
+		for (const auto &c : choices) {
+			auto *b = Kit::button(text(c.key), "", page);
+			b->setProperty("seg", c.seg);
+			b->setCheckable(true);
+			b->setChecked(server->keepAacDays() == c.days);
+			group->addButton(b, c.days);
+			keys->addWidget(b, 0, Qt::AlignVCenter);
+		}
+		group->setExclusive(true);
+		QObject::connect(group, &QButtonGroup::idClicked, dlg, [showSpace](int days) {
+			if (server->keepAacDays() == days)
+				return;
+			server->setKeepAacDays(days);
 			showSpace();
 		});
-		auto *keepRight = new QHBoxLayout;
-		keepRight->addWidget(keep);
-		toolRow(card, text("OBSDirector.Tools.Keep"), space, keepRight, !updates);
-		if (updates) {
-			/* updates: how the last check went, Check now, and the daily check on or off */
-			auto *updateStatus = Kit::label(updates->status(), "sub", nullptr);
-			updateStatus->setWordWrap(true);
-			auto *checkNow = Kit::button(text("OBSDirector.Update.CheckNow"), "o", page);
-			auto *updRight = new QHBoxLayout;
-			updRight->addWidget(checkNow);
-			toolRow(card, text("OBSDirector.Update.Row"), updateStatus, updRight);
-			auto *autoCheck = new Kit::Toggle(page);
-			autoCheck->setChecked(updates->autoCheck());
-			autoCheck->setAccessibleName(text("OBSDirector.Update.Auto"));
-			auto *autoRight = new QHBoxLayout;
-			autoRight->addWidget(autoCheck);
-			auto *autoWords = Kit::label(text("OBSDirector.Update.Auto"), "sub", nullptr);
-			autoWords->setWordWrap(true);
-			toolRow(card, text("OBSDirector.Update.AutoRow"), autoWords, autoRight, true);
-			QObject::connect(updates, &UpdateCheck::statusChanged, updateStatus, &QLabel::setText);
-			QObject::connect(checkNow, &QPushButton::clicked, &dlg, []() { updates->checkNow(); });
-			QObject::connect(autoCheck, &QAbstractButton::toggled, &dlg,
-					 [](bool on) { updates->setAutoCheck(on); });
-		}
+		settingRow(root, page, text("OBSDirector.Tools.Keep"), space, keys);
+	}
+	if (updates) {
+		/* updates: how the last check went and Check now; the daily check on or off */
+		auto *status = new QLabel(page);
+		status->setProperty("r", "sub13");
+		status->setTextFormat(Qt::RichText);
+		status->setOpenExternalLinks(true);
+		auto *checkNow = Kit::button(text("OBSDirector.Update.CheckNow"), "", page);
+		auto showStatus = [status, checkNow, showVersion]() {
+			const QString releases = QStringLiteral("https://github.com/SharpTalons/OBS-Director/releases");
+			status->setText(QStringLiteral("%1 · <a href=\"%2\">%3</a>")
+						.arg(updates->status().toHtmlEscaped(), releases,
+						     text("OBSDirector.Tools.Releases").toHtmlEscaped()));
+			status->setToolTip(releases);
+			/* one check at a time */
+			checkNow->setEnabled(updates->status() != text("OBSDirector.Update.Checking"));
+			showVersion();
+		};
+		showStatus();
+		auto *updRight = new QHBoxLayout;
+		updRight->addWidget(checkNow, 0, Qt::AlignVCenter);
+		settingRow(root, page, text("OBSDirector.Update.Row"), status, updRight);
+		auto *autoCheck = new Kit::Toggle(page);
+		autoCheck->setChecked(updates->autoCheck());
+		autoCheck->setAccessibleName(text("OBSDirector.Update.AutoRow"));
+		autoCheck->setAccessibleDescription(text("OBSDirector.Update.Auto"));
+		auto *autoRight = new QHBoxLayout;
+		autoRight->addWidget(autoCheck, 0, Qt::AlignVCenter);
+		settingRow(root, page, text("OBSDirector.Update.AutoRow"),
+			   Kit::label(text("OBSDirector.Update.Auto"), "sub13", nullptr), autoRight);
+		QObject::connect(updates, &UpdateCheck::statusChanged, dlg, showStatus);
+		QObject::connect(checkNow, &QPushButton::clicked, dlg, [] { updates->checkNow(); });
+		QObject::connect(autoCheck, &QAbstractButton::toggled, dlg, [](bool on) { updates->setAutoCheck(on); });
 	}
 
-	auto *note = Kit::label(text("OBSDirector.Tools.Note"), "sub13", page);
+	auto *note = Kit::label(text("OBSDirector.Tools.Note"), "muted", page);
 	note->setWordWrap(true);
+	note->setContentsMargins(0, 14, 0, 0);
 	root->addWidget(note);
 	root->addStretch(1);
+	noDefaultKeys(page);
 
-	auto *buttons = new QHBoxLayout();
-	buttons->setContentsMargins(20, 10, 20, 16);
-	auto *close = Kit::button(text("OBSDirector.Tools.Close"), "p", &dlg);
-	buttons->addStretch(1);
-	buttons->addWidget(close);
-	outer->addLayout(buttons);
-	QObject::connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
-	dlg.resize(720, 820);
-	Kit::darkTitleBar(&dlg);
-	dlg.exec();
+	/* OBS's theme changed while the window is open: its colours, and the rows drawn in them */
+	ObsLook::follow(dlg, [dlg, refresh]() {
+		dlg->setStyleSheet(lookSheet());
+		for (QPushButton *b : dlg->findChildren<QPushButton *>())
+			if (b->property("glyph").isValid())
+				Kit::reIcon(b);
+		refresh();
+		if (!ObsLook::light())
+			Kit::darkTitleBar(dlg);
+	});
+	dlg->resize(720, 760);
+	if (!ObsLook::light())
+		Kit::darkTitleBar(dlg);
+	dlg->show();
 }
 
 static void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -472,7 +556,7 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools.OpenPcApp"), openPcApp, nullptr);
 		updates = new UpdateCheck(
 			[](const QString &line) {
-				if (dock)
+				if (dock && !exiting)
 					dock->addFeed(line);
 			},
 			main);
@@ -480,6 +564,12 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 		break;
 	}
 	case OBS_FRONTEND_EVENT_EXIT:
+		exiting = true;
+		/* no update question while OBS shuts down, and an open one goes */
+		if (updates)
+			updates->stop();
+		/* the Tools window works on the server: it goes first */
+		delete toolsWindow;
 		delete server;
 		server = nullptr;
 		break;
@@ -487,7 +577,7 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 		if (server)
 			server->handleFrontendEvent(event);
 		/* an update held back during a stream or recording is offered once both have stopped */
-		if (updates &&
+		if (updates && !exiting &&
 		    (event == OBS_FRONTEND_EVENT_RECORDING_STOPPED || event == OBS_FRONTEND_EVENT_STREAMING_STOPPED))
 			updates->obsIdle();
 		break;
@@ -505,6 +595,7 @@ bool obs_module_load(void)
 void obs_module_unload(void)
 {
 	obs_frontend_remove_event_callback(onFrontendEvent, nullptr);
+	delete toolsWindow;
 	delete server;
 	server = nullptr;
 	obs_log(LOG_INFO, "plugin unloaded");

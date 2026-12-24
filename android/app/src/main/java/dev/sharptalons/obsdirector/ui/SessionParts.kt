@@ -1,0 +1,628 @@
+package dev.sharptalons.obsdirector.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.HourglassTop
+import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.audio.ClipPlayer
+import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.core.Booth
+import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.ClipRepair
+import dev.sharptalons.obsdirector.core.ClipStore
+import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.LinkState
+import dev.sharptalons.obsdirector.core.PhoneVideo
+import dev.sharptalons.obsdirector.core.PhoneVideos
+import dev.sharptalons.obsdirector.core.Prefs
+import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.VideoEdit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/*
+ * The parts of a session in the Recordings list (0.30, picture 17): its header (name, facts, an exception line, ⋮ and the
+ * chevron), its real sound folded or open (Play and the sound with the clips' numbers), the clip list's one line, and the
+ * clips as numbered rows with one status line, at most one button and ⋮ for everything else.
+ */
+
+/**
+ * Where the session's sound is when it isn't on this phone (worked out on Recordings, as its header says it): [line], and the
+ * button that saves it ([button], or none while it saves, with [progress]). [here]: the sound is on this phone and plays.
+ */
+internal data class SessionSound(val here: Boolean, val line: String = "", val button: String? = null, val enabled: Boolean = true,
+                                 val progress: Float? = null, val onButton: () -> Unit = {})
+
+/** What the list's sound and numbers do. The list only ever calls these, so the checks can count them; the app never changes them. */
+internal object ListDo {
+    /** plays OBS recording [file]'s sound from moment [atMs] */
+    var playObs: (String, Long) -> Unit = { f, at -> playAacAt(f, at) }
+    /** plays a kept session's own sound from moment [atMs] */
+    var playKept: (Recording, Long, Long) -> Unit = { r, len, at -> playSessionAt(r, len, at) }
+    var stop: () -> Unit = { ClipPlayer.stop() }
+}
+
+/** Plays OBS recording [file]'s sound on this phone from [atMs] (the live mix is lowered while it plays), or moves to [atMs] if it is playing. */
+internal fun playAacAt(file: String, atMs: Long) {
+    val s = ClipPlayer.playback.value
+    if (s.playing && s.key == "aac:$file") { ClipPlayer.seek(atMs); if (s.paused) ClipPlayer.resume(); return }
+    // the file and its length are read off the main thread; then it plays
+    soundScope.launch {
+        val f = Director.aacFile(file)
+        val ms = withContext(Dispatchers.IO) {
+            if (!f.exists()) null else runCatching {
+                android.media.MediaMetadataRetriever().run { try { setDataSource(f.path); extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() } finally { release() } }
+            }.getOrNull() ?: (Long.MAX_VALUE / 4)
+        }
+        if (ms == null) { Director.toast("The AAC file isn't on this phone."); return@launch }
+        if (!ClipPlayer.play("aac:$file", listOf(f to 0L), 0, ms, atMs.coerceIn(0, ms))) Director.toast("Couldn't play the AAC file.")
+    }
+}
+
+private val soundScope = kotlinx.coroutines.MainScope()
+
+/** Plays a session's own saved sound (a session with no OBS recording) from [atMs], or moves to [atMs] if it is playing. */
+private fun playSessionAt(r: Recording, lengthMs: Long, atMs: Long) {
+    val key = "session:${r.file}"
+    val s = ClipPlayer.playback.value
+    if (s.playing && s.key == key) { ClipPlayer.seek(atMs); if (s.paused) ClipPlayer.resume(); return }
+    playClip(r, Clip("session", 0, lengthMs), key, 0, lengthMs, atMs.coerceIn(0, lengthMs))
+}
+
+/** The key the player gives a session's sound while it plays: "aac:file" for an OBS recording, "session:entry" for a kept one. */
+internal fun soundKey(s: ListSession) = if (s.obs != null) "aac:${s.obs.file}" else "session:${s.id}"
+
+/** The session's sound: across OBS recording [o] the loudness the phone kept, else the peaks of its sound on this phone; a kept session's own. Null when none. */
+@Composable
+internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Boolean): FloatArray? {
+    val context = LocalContext.current
+    val o = s.obs
+    val tick = if (o?.live == true) rememberTicker(5000) / 5000 else 0L
+    // the sound itself: each entry's loudness through its spans of this file (a star or a note doesn't change it)
+    val sources = remember(all, o?.file) {
+        if (o == null) emptyList() else all.mapNotNull { rec ->
+            val spans = rec.obsSpans().filter { it.file == o.file }.map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+            if (spans.isEmpty()) null else rec.file to (rec.envelope to spans)
+        }
+    }
+    val soundKey = sources.map { (f, es) -> Triple(f, System.identityHashCode(es.first), es.second) } to System.identityHashCode(s.kept?.envelope)
+    return produceState<FloatArray?>(null, s.id, s.lengthMs, soundKey, here, tick) {
+        value = withContext(Dispatchers.Default) {
+            if (o == null) s.kept?.envelope?.toFloatArray()?.takeIf { e -> e.any { it > 0f } }
+            else {
+                val sessions = sources.map { (f, es) -> (Director.liveEnvelope(f) ?: es.first) to es.second }
+                fileEnvelope(o.durationMs, sessions)
+                    ?: if (here) runCatching { PeaksCache.peaks(context, Director.aacFile(o.file), o.durationMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } } else null
+            }
+        }
+    }.value
+}
+
+/** "Kept until Monday 11 January" (null when kept until it is deleted). */
+internal fun keptUntilWords(startedAt: Long, days: Int): String =
+    if (days > 0) "Sound kept until " + SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(startedAt + days * 86_400_000L)) else "Sound kept until you delete it"
+
+/**
+ * A session's header: its name, "1:42:10 · 4 clips · 2 videos", an exception line only when there is one (Recording now in red,
+ * Saving 40%, a failed save, Sound kept until …), ⋮ and the chevron. A tap on the name or the chevron opens or folds it in place.
+ */
+@Composable
+internal fun SessionHead(title: String, facts: String, exception: Pair<String, Color>?, open: Boolean, onToggle: () -> Unit, onMore: () -> Unit) {
+    val big = bigText()
+    Row(Modifier.fillMaxWidth().background(T.ground).heightIn(min = 64.dp).padding(start = 4.dp, top = 6.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
+            .semantics(mergeDescendants = true) { heading(); stateDescription = if (open) "Open" else "Folded" }.padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, style = Type.bodyLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
+                maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+            if (exception != null) Text(exception.first, style = Type.body.copy(color = exception.second), maxLines = if (big) 3 else 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore).semantics { contentDescription = "More about $title" },
+            contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreVert, null, tint = T.text2) }
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
+            .semantics { contentDescription = (if (open) "Fold " else "Open ") + title }, contentAlignment = Alignment.Center) {
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2)
+        }
+    }
+}
+
+/** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */
+@Composable
+internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<Float>>, title: String, onOpen: () -> Unit) {
+    // 48 dp to touch, the sound drawn 36 dp high in it
+    Box(Modifier.fillMaxWidth().padding(bottom = 2.dp).height(48.dp).clickable(role = Role.Button, onClickLabel = "Open", onClick = onOpen)
+        .semantics { contentDescription = "The sound of $title" }.padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(SoundGround)) {
+        if (lit.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
+            lit.forEach { r -> val x0 = r.start * size.width; drawRect(Color(0x2E8AB4F8), Offset(x0, 0f), Size(maxOf(4.dp.toPx(), r.endInclusive * size.width - x0), size.height)) }
+        }
+        SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp), lit = lit)
+    }
+}
+
+/**
+ * An open session's sound: round Play (or, while the sound isn't on this phone, its save state in Play's place), then the sound
+ * 48 dp high with the clips' numbers above it. A tap or a drag plays from there (a drag seeks once, at release); a number scrolls to
+ * its clip. The time shows while it plays; without the sound a tap says why.
+ */
+@Composable
+internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?, playing: Boolean,
+                       sound: SessionSound, said: String?, onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, onPlay: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.padding(bottom = 0.dp)) {
+                when {
+                    sound.here -> Box(Modifier.size(56.dp).clip(CircleShape).background(T.primary).clickable(role = Role.Button, onClick = onPlay)
+                        .semantics { contentDescription = if (playing) "Stop" else "Play the whole recording" }, contentAlignment = Alignment.Center) {
+                        Icon(if (playing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, null, tint = T.onPrimary, modifier = Modifier.size(30.dp))
+                    }
+                    sound.button != null -> Box(Modifier.size(56.dp).clip(CircleShape).background(if (sound.enabled) T.secondaryContainer else T.raised)
+                        .clickable(enabled = sound.enabled, role = Role.Button, onClick = sound.onButton).semantics { contentDescription = sound.button },
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Outlined.FileDownload, null, tint = if (sound.enabled) T.onSecondaryContainer else T.muted, modifier = Modifier.size(26.dp))
+                    }
+                    sound.progress != null -> Box(Modifier.size(56.dp).semantics { contentDescription = sound.line }, contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(progress = { sound.progress.coerceIn(0f, 1f) }, modifier = Modifier.size(44.dp), color = T.primary, trackColor = T.raised)
+                    }
+                    else -> Box(Modifier.size(56.dp).clip(CircleShape).background(T.raised).semantics { contentDescription = sound.line.ifBlank { "The sound isn't on this phone yet" } },
+                        contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Headphones, null, tint = T.muted, modifier = Modifier.size(24.dp)) }
+                }
+            }
+            Box(Modifier.weight(1f)) { SessionWave(peaks, lengthMs, spans, numbers, headMs, onSeek, onNumber, height = 56.dp) }
+        }
+        val line = when {
+            said != null -> said to T.warning
+            headMs != null -> clipLength(headMs) + " of " + clipLength(lengthMs) to T.text2
+            !sound.here && sound.line.isNotBlank() -> sound.line to T.text2
+            else -> null
+        }
+        if (line != null) Text(line.first, style = Type.body.copy(color = line.second, fontFeatureSettings = "tnum"),
+            modifier = Modifier.padding(start = 66.dp, top = 2.dp).semantics { liveRegion = LiveRegionMode.Polite })
+    }
+}
+
+/**
+ * The session's sound across its whole length: every clip's stretch lit, its number over it (numbers closer than 22 dp share a
+ * pill, "3–4"). A tap seeks there; a drag shows where it will go and seeks once, at release. A number scrolls to its clip.
+ * A quiet flat line when the sound isn't known, never made-up bars.
+ */
+@Composable
+internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?,
+                         onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, height: Dp = 48.dp) {
+    val seek by rememberUpdatedState(onSeek)
+    val len by rememberUpdatedState(lengthMs.coerceAtLeast(1))
+    var scrub by remember { mutableStateOf<Float?>(null) } // a share of the width, while dragging
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val w = maxWidth
+        val wPx = with(density) { w.toPx() }.coerceAtLeast(1f)
+        Column {
+            if (numbers.isNotEmpty()) {
+                val pills = mergeNumbers(numbers.indices.map { i -> numbers[i] to wPx * ((spans[i].first + spans[i].second) / 2f / len) }, with(density) { 22.dp.toPx() })
+                val marks = numbers.indices.map { i -> numbers[i] to wPx * ((spans[i].first + spans[i].second) / 2f / len) }
+                val touch = mergeNumbers(marks, with(density) { 48.dp.toPx() })
+                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    pills.forEach { pl ->
+                        // wider with large text, so a number is never cut
+                        val pw: Dp = (if (pl.label.length > 2) (14 + 8 * pl.label.length).dp else 32.dp) * LocalDensity.current.fontScale.coerceAtLeast(1f)
+                        val x = with(density) { pl.x.toDp() } - pw / 2
+                        Box(Modifier.align(Alignment.CenterStart).offset(x = x.coerceIn(0.dp, (w - pw).coerceAtLeast(0.dp))).width(pw).clearAndSetSemantics { },
+                            contentAlignment = Alignment.Center) {
+                            Text(pl.label, style = Type.small.copy(fontWeight = FontWeight.Bold, color = T.onPrimary, fontFeatureSettings = "tnum"), maxLines = 1,
+                                modifier = Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp).clip(RoundedCornerShape(11.dp)).background(T.primary)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp), textAlign = TextAlign.Center)
+                        }
+                    }
+                    touch.forEach { t ->
+                        val a = with(density) { marks[t.clips.first()].second.toDp() }; val b = with(density) { marks[t.clips.last()].second.toDp() }
+                        val tw = maxOf(48.dp, b - a + 32.dp)
+                        Box(Modifier.offset(x = ((a + b) / 2 - tw / 2).coerceIn(0.dp, (w - tw).coerceAtLeast(0.dp))).width(tw).height(48.dp)
+                            .clickable(role = Role.Button, onClickLabel = "Show") { onNumber(t.clips.first()) }
+                            .semantics { contentDescription = "Clip " + t.label })
+                    }
+                }
+            }
+            val lit = spans.map { (a, b) -> (a.toFloat() / len)..(b.toFloat() / len) }
+            Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(12.dp)).background(SoundGround).testTag("sessionWave")
+                .semantics {
+                    contentDescription = "The session's sound"
+                    stateDescription = headMs?.let { clipLength(it) + " of " + clipLength(len) } ?: clipLength(len)
+                    progressBarRangeInfo = ProgressBarRangeInfo((headMs ?: 0L).toFloat() / len, 0f..1f)
+                    setProgress { v -> seek((v.coerceIn(0f, 1f) * len).toLong()); true }
+                }
+                .pointerInput(Unit) { detectTapGestures { o -> seek((o.x / size.width).coerceIn(0f, 1f).let { (it * len).toLong() }) } }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { o -> scrub = (o.x / size.width).coerceIn(0f, 1f) },
+                        onDragEnd = { scrub?.let { seek((it * len).toLong()) }; scrub = null },
+                        onDragCancel = { scrub = null },
+                    ) { ch, dx -> scrub = ((scrub ?: (ch.position.x / size.width)) + dx / size.width).coerceIn(0f, 1f) }
+                }) {
+                val hl = T.primary.copy(alpha = 0.18f)
+                Canvas(Modifier.fillMaxSize()) {
+                    lit.forEach { r ->
+                        val x0 = r.start * size.width; val x1 = maxOf(x0 + 6.dp.toPx(), r.endInclusive * size.width)
+                        drawRoundRect(hl, Offset(x0, 0f), Size(x1 - x0, size.height), CornerRadius(6.dp.toPx()))
+                    }
+                }
+                SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 6.dp), lit = lit)
+                val line = scrub ?: headMs?.let { it.toFloat() / len }
+                if (line != null) Canvas(Modifier.fillMaxSize()) {
+                    val x = line.coerceIn(0f, 1f) * size.width
+                    drawRoundRect(Color.White, Offset(x - 1.dp.toPx(), 0f), Size(2.dp.toPx(), size.height), CornerRadius(1.dp.toPx()))
+                }
+                scrub?.let { s ->
+                    Text(clipLength((s * len).toLong()), style = Type.small.copy(color = T.onPrimary, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                        modifier = Modifier.offset(x = (w * s - 24.dp).coerceIn(0.dp, (w - 56.dp).coerceAtLeast(0.dp))).clip(RoundedCornerShape(8.dp))
+                            .background(T.primary).padding(horizontal = 6.dp, vertical = 2.dp))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The clip list's one slim line: every state the clip list button had (send it, new clips since it was sent, sent with Send
+ * again, locked with the reason, a listener's wording), and its text key. The controller saves it beside the recording on the
+ * PC; a listener, if allowed, sends theirs to the booth under their name.
+ */
+@Composable
+internal fun SendLine(file: String, ids: List<String>) {
+    val controller by Director.canSendClipList.collectAsState()
+    val canSend by Director.canSendLists.collectAsState()
+    val hasController by Director.hasController.collectAsState()
+    val link by Director.link.collectAsState()
+    val sentAll by Director.sentLists.collectAsState()
+    val myName = Prefs.settings.collectAsState().value.deviceName
+    val sent = sentAll[file]
+    val st = sendState(ids, link == LinkState.CONNECTED, controller, hasController, canSend, sent?.let { clockText(it.at) }, sent?.clips ?: 0,
+        sent?.ids.orEmpty(), myName)
+    val send = { if (controller) Director.sendClipListNow(file) else Director.submitList(file) }
+    val big = bigText()
+    val hairline = T.border
+    val words: @Composable (Modifier) -> Unit = { m ->
+        Row(m.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Icon(when { st.locked -> Icons.Outlined.Lock; st.sent -> Icons.Outlined.CheckCircle; else -> Icons.AutoMirrored.Outlined.List }, null,
+                tint = when { st.locked -> T.muted; st.sent -> T.positive; else -> T.text2 }, modifier = Modifier.size(22.dp))
+            Text(st.words, style = Type.body.copy(color = T.text2), maxLines = if (big) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val key: @Composable () -> Unit = {
+        if (!st.locked) Text(st.key, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1,
+            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { send() }
+                .semantics { contentDescription = st.keyName }.padding(horizontal = 8.dp, vertical = 13.dp))
+    }
+    Column(Modifier.fillMaxWidth().testTag("sendLine").drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
+        .padding(start = 2.dp, top = 6.dp, bottom = 6.dp)) {
+        if (big) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
+        else Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
+    }
+}
+
+/** A clip's video facts, as its row, its ⋮ and Clip info all see them: the card (null: none) and the video on this phone. */
+@Composable
+internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
+    val file = x.file
+    val inFile = x.inFile
+    val phone by PhoneVideos.videos.collectAsState()
+    if (file == null || inFile == null) return null to null
+    val available by Booth.available.collectAsState()
+    val jobs by Booth.jobs.collectAsState()
+    val lists by Booth.lists.collectAsState()
+    val coming by PhoneVideos.coming.collectAsState()
+    val wanted by PhoneVideos.wanted.collectAsState()
+    val controller by Director.canSendClipList.collectAsState()
+    val key = "$file|${x.c.id}"
+    val video = phone[key]
+    val job = remember(jobs, file) { Booth.latestVideos(file, jobs) }[x.c.id]
+    val sig = lists[file]?.firstOrNull { it.id == x.c.id }?.sig
+    val change by produceState<VideoEdit.Change?>(null, video, inFile) {
+        value = if (video == null) null else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, inFile, x.r, x.c) }.getOrNull() }
+    }
+    val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
+    val outdated = job?.done == true && sig != null && job.sig.isNotEmpty() && job.sig != sig
+    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted.containsKey(key))) to video
+}
+
+/**
+ * A numbered clip row: its picture (104×66, the video's frame or its real sound, with its number and length; a tap plays or stops
+ * it), its name (the words searched for lit), start time and who made it, ONE status line, at most one button (Download, Update or
+ * Try again), and ⋮. A tap on the rest of the row opens its Clip info; holding it starts choosing clips. While choosing, a tap
+ * chooses it.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing: Boolean, loading: Boolean, flashing: Boolean, query: String,
+                      tags: Boolean, selecting: Boolean, selected: Boolean,
+                      onThumb: () -> Unit, onOpen: () -> Unit, onSelect: () -> Unit, onButton: () -> Unit, onMore: () -> Unit) {
+    val big = bigText()
+    val bg by animateColorAsState(when { flashing -> T.primary.copy(alpha = 0.26f); selected -> T.secondaryContainer.copy(alpha = 0.55f); else -> T.ground }, label = "flash")
+    val hairline = T.border
+    val title = x.c.note.ifBlank { clipTitle(x.r, x.c) }
+    // "Not in an OBS recording" only for a loose clip: a kept session's header already says where its clips are
+    val status = rowStatus(card, x.file != null || x.inFile != null, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
+        !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
+    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.step == VideoStep.FAILED }
+    // in an OBS recording its time in the recording; else the time of day it was made
+    val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clockAt(x.r, x.c.startMs)) + " · " + x.by
+    Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
+        .drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
+        .combinedClickable(role = Role.Button, onClickLabel = if (selecting) (if (selected) "Unselect" else "Select") else "Open Clip info",
+            onLongClickLabel = if (selecting) null else "Select clips", onLongClick = if (selecting) null else onSelect,
+            onClick = if (selecting) onSelect else onOpen)
+        .semantics { if (selecting) stateDescription = if (selected) "Selected" else "Not selected" }
+        .padding(start = 2.dp, top = 10.dp, bottom = 10.dp)) {
+        val check: @Composable () -> Unit = {
+            if (selecting) Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                tint = if (selected) T.primary else T.text2, modifier = Modifier.size(26.dp))
+        }
+        val more: @Composable () -> Unit = {
+            if (!selecting) Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore).semantics { contentDescription = "More for ${x.c.shortName()}" },
+                contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreVert, null, tint = T.text2) }
+        }
+        val words: @Composable (Modifier) -> Unit = { m ->
+            Column(m, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // the name takes the free width up to ⋮ (two lines when long), the star straight after it
+                    Text(lit(title, query), style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.Medium), maxLines = if (big) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (x.c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(18.dp))
+                }
+                Text(time, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                // the status line is never cut: it may take a second line on a narrow screen
+                if (status != null) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.testTag("status").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                    val ink = if (status.second == VideoTone.PLAIN) T.text2 else toneInk(status.second)
+                    Icon(card?.let { stepIcon(it.step) } ?: Icons.Outlined.WarningAmber, null, tint = ink, modifier = Modifier.padding(top = 1.dp).size(18.dp))
+                    Text(status.first, style = Type.body.copy(fontWeight = FontWeight.Medium, color = ink))
+                }
+                if (tags && x.c.tags.isNotEmpty()) Row(Modifier.padding(top = 3.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    x.c.tags.take(3).forEach { SmallLabel(tagLabel(it)) }
+                }
+                // Update and Try again under the words, so the name keeps its width; Download is a round key at the end
+                if (button != null && (big || button.act != VideoAct.DOWNLOAD)) Box(Modifier.padding(top = 6.dp)) { RowAction(button, onButton) }
+            }
+        }
+        if (big) {
+            // large text: the picture and ⋮ on a line of their own, the words under them across the whole width
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                check(); ClipThumb(x, video, playing, loading, if (selecting) onSelect else onThumb); Box(Modifier.weight(1f)); more()
+            }
+            words(Modifier.fillMaxWidth().padding(top = 8.dp))
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            check()
+            ClipThumb(x, video, playing, loading, if (selecting) onSelect else onThumb)
+            words(Modifier.weight(1f))
+            if (button != null && button.act == VideoAct.DOWNLOAD) RowAction(button, onButton)
+            more()
+        }
+    }
+}
+
+/** [text] with every place it holds [query] lit in the primary colour. */
+@Composable
+private fun lit(text: String, query: String): AnnotatedString {
+    val ranges = litRanges(text, query)
+    if (ranges.isEmpty()) return AnnotatedString(text)
+    val on = SpanStyle(color = T.primary, fontWeight = FontWeight.SemiBold)
+    return buildAnnotatedString { append(text); ranges.forEach { addStyle(on, it.first, it.last + 1) } }
+}
+
+/** The row's one button: Download (round), Update (amber) or Try again (red). */
+@Composable
+private fun RowAction(card: VideoCard, onClick: () -> Unit) {
+    if (card.act == VideoAct.DOWNLOAD) Box(Modifier.size(48.dp).clip(CircleShape).background(T.primary).clickable(role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = card.buttonName ?: "Download" }, contentAlignment = Alignment.Center) {
+        Icon(Icons.Outlined.FileDownload, null, tint = T.onPrimary, modifier = Modifier.size(24.dp))
+    } else if (card.step == VideoStep.FAILED) PagePill("Try again", card.buttonName ?: "Try again", VideoTone.RED, onClick = onClick)
+    else PagePill(card.button ?: "Update", card.buttonName ?: "Update the video", card.tone, onClick = onClick)
+}
+
+internal fun stepIcon(s: VideoStep): ImageVector = when (s) {
+    VideoStep.DOWNLOADING -> Icons.Outlined.FileDownload
+    VideoStep.CHANGED -> Icons.Outlined.WarningAmber
+    VideoStep.FAILED -> Icons.Outlined.ErrorOutline
+    VideoStep.EXTRACTING, VideoStep.READY -> Icons.Outlined.Laptop
+    VideoStep.WAITING -> Icons.Outlined.HourglassTop
+    VideoStep.COMING -> Icons.Outlined.Schedule
+    VideoStep.ON_PHONE -> Icons.Outlined.Check
+    VideoStep.NONE -> Icons.Outlined.Headphones
+}
+
+/** A clip row's picture, 104×66: the video's frame or the clip's real sound, its number top left, its length bottom right. */
+@Composable
+private fun ClipThumb(x: ListClip, video: PhoneVideo?, playing: Boolean, loading: Boolean, onClick: () -> Unit) {
+    val label = x.c.shortName()
+    // 104×66, taller only when large text needs the room for its number and length
+    Box(Modifier.width(104.dp).heightIn(min = 66.dp).clip(RoundedCornerShape(14.dp)).background(if (video != null) Color.Black else SoundGround)
+        .clickable(role = Role.Button, onClick = onClick)
+        .semantics { contentDescription = (if (playing) "Stop " else if (video != null) "Play the video of " else "Play ") + label }, contentAlignment = Alignment.Center) {
+        if (video != null) {
+            val frame = rememberFrame(video.path, video.savedAt)
+            if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else SoundBars(rememberClipPeaks(x.r, x.c), Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp))
+        when {
+            loading -> CircularProgressIndicator(Modifier.size(24.dp), color = T.primary, strokeWidth = 2.5.dp)
+            playing -> Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xB30A0C10)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Stop, null, tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+        }
+        if (x.n > 0) Text("${x.n}", style = Type.tiny.copy(fontWeight = FontWeight.Bold, color = T.onPrimary, fontFeatureSettings = "tnum"), textAlign = TextAlign.Center,
+            modifier = Modifier.align(Alignment.TopStart).padding(6.dp).widthIn(min = 20.dp).clip(CircleShape).background(T.primary).padding(horizontal = 4.dp, vertical = 1.dp))
+        Text(clipLength(if (video != null && video.lengthMs > 0) video.lengthMs else x.c.keptMs),
+            style = Type.small.copy(fontWeight = FontWeight.SemiBold, color = Color.White, fontFeatureSettings = "tnum"),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xB3000000)).padding(horizontal = 5.dp))
+    }
+}
+
+/**
+ * An open session without clips: "No clips yet" and what to do. A kept session (only its sound) also offers Make a clip from the
+ * sound, which starts at the playhead once its sound was played or moved (else at the start, as before), and how long it is kept.
+ */
+@Composable
+internal fun NoClips(kept: Boolean, hasSound: Boolean, keptLine: String?, onMake: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("No clips yet", style = Type.lead.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium), textAlign = TextAlign.Center)
+        Text(when {
+            !kept -> "Tap Start clip on Monitor while it records, or make one in the editor."
+            hasSound -> "Play the sound and stop at the moment you want, then make a clip from there."
+            else -> "No sound was saved for this session."
+        }, style = Type.body.copy(fontSize = 15.sp, color = T.text2), textAlign = TextAlign.Center)
+        if (kept && hasSound) Box(Modifier.padding(top = 4.dp)) { PagePill("Make a clip from the sound", bright = true, icon = Icons.Outlined.ContentCut, onClick = onMake) }
+        if (keptLine != null) Text(keptLine, style = Type.body.copy(color = T.warning), textAlign = TextAlign.Center)
+    }
+}
+
+/** Makes a clip from kept session [r]'s sound at [atMs] (the start of its sound when null), a minute long, and opens Edit audio on it. */
+internal fun makeClipFromSound(r: Recording, lengthMs: Long, atMs: Long?) {
+    val first = r.segments.minOfOrNull { it.startMs } ?: 0L
+    val from = (atMs ?: first).coerceIn(0L, maxOf(0L, lengthMs - 1000))
+    // named as the session's clips are, numbered after the last of them (as Director numbers clips by name)
+    val name = r.clips.firstNotNullOfOrNull { it.name.ifBlank { null } } ?: recordingTitle(r)
+    val number = maxOf(nextClipNumber(ClipStore.recordings.value, name), (r.clips.maxOfOrNull { it.number } ?: 0) + 1)
+    val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, lengthMs)), name = name, number = number)
+    ClipStore.addClip(r.file, c)
+    ClipEditing.open(r.copy(clips = r.clips + c), c)
+}
+
+/** A clip's or a session's ⋮ sheet: its name and a line, then one row per action ([content] gets a "close the sheet" to call before acting). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MenuSheet(title: String, sub: String, onDismiss: () -> Unit, content: @Composable (done: () -> Unit) -> Unit) {
+    val body: @Composable () -> Unit = {
+        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 20.dp)) {
+            Column(Modifier.padding(bottom = 8.dp).semantics(mergeDescendants = true) { heading() }) {
+                Text(title, style = Type.lead.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium))
+                Text(sub, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
+            }
+            content(onDismiss)
+        }
+    }
+    if (PickSheetInline.on) Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(onClick = onDismiss).testTag("menuSheet"), contentAlignment = Alignment.BottomCenter) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(T.surface).clickable(enabled = false) {}
+            .verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
+            Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp).size(32.dp, 4.dp).clip(CircleShape).background(T.outline))
+            body()
+        }
+    } else ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)) { body() }
+}
+
+@Composable
+internal fun MenuRow(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
+    val ink = if (danger) T.negative else T.text
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+        Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
+        Text(label, style = Type.bodyLarge.copy(fontSize = 17.sp, color = ink))
+    }
+}
+
+/** The kept session's ⋮: Make a clip from the sound, how long it is kept, and Delete this session. */
+@Composable
+internal fun KeptMenu(r: Recording, sub: String, hasSound: Boolean, onMake: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    MenuSheet(recordingTitle(r), sub, onDismiss) { done ->
+        if (hasSound) MenuRow(Icons.Outlined.ContentCut, "Make a clip from the sound") { done(); onMake() }
+        MenuRow(Icons.Outlined.Delete, "Delete this session", danger = true) { done(); onDelete() }
+    }
+}

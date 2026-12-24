@@ -56,6 +56,9 @@ struct ClipEdit {
 struct Outline {
 	qint64 startMs = 0;
 	QVector<float> peaks;
+	mutable float quietKept = 0;
+	mutable qsizetype quietFor = -1; /* how many peaks quietKept is for */
+	mutable qint64 quietFrom = -1;
 
 	/* from 16-bit mono PCM at [rate] samples a second */
 	void addPcm(const QByteArray &pcm, int rate, int *carry, float *carryPeak);
@@ -63,7 +66,8 @@ struct Outline {
 	float at(qint64 ms) const;
 	/* the loudest sample between two times */
 	float peak(qint64 a, qint64 b) const;
-	/* below this is a pause: a little above the room's quiet (its 15th loudest percent) */
+	/* below this is a pause: a little above the room's quiet (its 15th loudest percent); worked out
+	   once for the peaks there are, not on every call (snap runs on every mouse move) */
 	float quietLevel() const;
 
 	/* the quietest moment within [reach] ms of [ms] that sits in a pause; [ms] when none */

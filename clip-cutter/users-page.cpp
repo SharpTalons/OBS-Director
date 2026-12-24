@@ -10,28 +10,34 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "users-page.hpp"
 #include "main-window.hpp"
+#include "page-parts.hpp"
 #include "ui-kit.hpp"
 
 #include "booth-lists.hpp"
 #include "qr-image.hpp"
 
+#include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
-#include <QGuiApplication>
 #include <QDialog>
 #include <QDir>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
-#include <QStackedWidget>
+#include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -55,48 +61,56 @@ QString when(qint64 ms, bool withTime = true)
 	return QLocale().toString(d, "d MMMM");
 }
 
-/* a row that opens something when clicked anywhere but its buttons */
+/* a row that opens something when clicked (or Enter) anywhere but its buttons */
 class ClickRow : public QFrame {
 public:
-	ClickRow(QWidget *parent, std::function<void()> fn) : QFrame(parent), fn(std::move(fn))
+	ClickRow(QWidget *parent, QObject *context, const char *name, std::function<void()> fn)
+		: QFrame(parent),
+		  context(context),
+		  fn(std::move(fn))
 	{
-		setObjectName("cardRow");
+		setObjectName(name);
 		setCursor(Qt::PointingHandCursor);
+		setFocusPolicy(Qt::StrongFocus);
 	}
 
 protected:
 	void mouseReleaseEvent(QMouseEvent *e) override
 	{
 		if (e->button() == Qt::LeftButton && rect().contains(e->position().toPoint()) && fn)
-			fn();
+			later();
+	}
+	void keyPressEvent(QKeyEvent *e) override
+	{
+		if ((e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter || e->key() == Qt::Key_Space) && fn)
+			later();
+		else if (e->key() == Qt::Key_Up || e->key() == Qt::Key_Down)
+			focusNextPrevChild(e->key() == Qt::Key_Down);
+		else
+			QFrame::keyPressEvent(e);
+	}
+	void focusInEvent(QFocusEvent *e) override
+	{
+		keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason;
+		QFrame::focusInEvent(e);
+	}
+	void paintEvent(QPaintEvent *e) override
+	{
+		QFrame::paintEvent(e);
+		if (hasFocus() && keyFocus) {
+			QPainter p(this);
+			p.setRenderHint(QPainter::Antialiasing);
+			Kit::focusRing(p, QRectF(rect()), 12);
+		}
 	}
 
 private:
+	/* after the event: what it does builds the list again, this row too */
+	void later() { QMetaObject::invokeMethod(context, fn, Qt::QueuedConnection); }
+	QObject *context; /* the page: nothing runs once it is gone */
 	std::function<void()> fn;
+	bool keyFocus = false;
 };
-
-/* the columns of the people cards, so they line up from card to card */
-enum Col { Who = 228, Badge = 120, State = 140, Switch = 120, Lists = 56, End = 48, Gap = 8 };
-
-QWidget *fixed(QWidget *w, int width, Qt::Alignment a = Qt::AlignLeft | Qt::AlignVCenter)
-{
-	auto *box = new QWidget(w->parentWidget());
-	box->setFixedWidth(width);
-	auto *h = new QHBoxLayout(box);
-	h->setContentsMargins(0, 0, 0, 0);
-	h->setSpacing(8);
-	h->addWidget(w, 0, a);
-	w->setParent(box);
-	if (a & Qt::AlignLeft)
-		h->addStretch(1);
-	return box;
-}
-
-QWidget *dash(QWidget *parent, int width)
-{
-	auto *l = Kit::label(QStringLiteral("—"), "sub13", parent);
-	return fixed(l, width, Qt::AlignCenter);
-}
 
 QLabel *listIcon(QWidget *parent)
 {
@@ -113,32 +127,74 @@ QScrollArea *pageScroll(QWidget *parent)
 	auto *s = new QScrollArea(parent);
 	s->setWidgetResizable(true);
 	s->setFrameShape(QFrame::NoFrame);
+	s->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	return s;
 }
 
-QVBoxLayout *newPage(QScrollArea *scroll)
+QVBoxLayout *newPage(QScrollArea *scroll, const char *name = "page")
 {
 	/* a new page each time: setWidget deletes the old one with everything in it */
 	auto *page = new QWidget;
-	page->setObjectName("page");
+	page->setObjectName(name);
+	page->setProperty("pcpage", true);
 	auto *v = new QVBoxLayout(page);
-	v->setContentsMargins(20, 16, 20, 20);
-	v->setSpacing(12);
+	v->setContentsMargins(0, 0, 8, 16);
+	v->setSpacing(4);
 	scroll->setWidget(page);
 	return v;
+}
+
+QString personName(const QJsonObject &o)
+{
+	return o.value("name").toString(UsersPage::tr("Unnamed phone"));
+}
+
+/* how many lists a person sent that aren't on the booth list and weren't looked at */
+int freshLists(const QString &id, qint64 seen)
+{
+	int n = 0;
+	for (const QJsonValue &l : BoothFiles::readJson(UsersPage::userFile(id)).value("lists").toArray())
+		if (!l.toObject().value("added").toBool() && l.toObject().value("sent").toInteger() > seen)
+			n++;
+	return n;
 }
 } // namespace
 
 UsersPage::UsersPage(QWidget *parent) : QWidget(parent)
 {
+	setProperty("pcpage", true);
 	auto *v = new QVBoxLayout(this);
-	v->setContentsMargins(0, 0, 0, 0);
-	stack = new QStackedWidget(this);
-	listScroll = pageScroll(stack);
-	personScroll = pageScroll(stack);
-	stack->addWidget(listScroll);
-	stack->addWidget(personScroll);
-	v->addWidget(stack);
+	v->setContentsMargins(24, 14, 24, 16);
+	v->setSpacing(12);
+	auto *head = new QHBoxLayout;
+	head->setSpacing(10);
+	auto *title = Kit::label(tr("Users"), "h1", this);
+	title->setStyleSheet("font-size: 22px;");
+	head->addWidget(title, 1);
+	auto *rolesButton = Pages::key(tr("What each role can do"), "o", this);
+	connect(rolesButton, &QPushButton::clicked, this, &UsersPage::roles);
+	head->addWidget(rolesButton);
+	connectKey = Pages::key(tr("Connect a device"), "p", this, "add");
+	connect(connectKey, &QPushButton::clicked, this, &UsersPage::connectDevice);
+	head->addWidget(connectKey);
+	v->addLayout(head);
+	auto *sides = new QHBoxLayout;
+	sides->setSpacing(20);
+	listSide = new QWidget(this);
+	auto *lv = new QVBoxLayout(listSide);
+	lv->setContentsMargins(0, 0, 0, 0);
+	listScroll = pageScroll(listSide);
+	lv->addWidget(listScroll);
+	personSide = new QFrame(this);
+	personSide->setObjectName("personPanel");
+	auto *pv = new QVBoxLayout(personSide);
+	pv->setContentsMargins(4, 4, 4, 4);
+	personScroll = pageScroll(personSide);
+	personScroll->viewport()->setAutoFillBackground(false);
+	pv->addWidget(personScroll);
+	sides->addWidget(listSide, 0);
+	sides->addWidget(personSide, 1);
+	v->addLayout(sides, 1);
 	refresh(true);
 }
 
@@ -178,8 +234,8 @@ bool UsersPage::refresh(bool force)
 	stamp = s;
 	data = BoothFiles::readJson(path);
 	fillList();
-	if (stack->currentWidget() == personScroll)
-		fillPerson();
+	fillPerson();
+	layoutSides();
 	emit changed();
 	return true;
 }
@@ -187,17 +243,41 @@ bool UsersPage::refresh(bool force)
 void UsersPage::showList()
 {
 	current.clear();
-	stack->setCurrentWidget(listScroll);
 	refresh(true);
 }
 
 void UsersPage::openPerson(const QString &id)
 {
+	if (id != current)
+		/* lists sent since the last visit stay marked new while the person is shown */
+		seenBefore = QSettings().value("seenLists/" + id).toLongLong();
 	current = id;
-	/* lists sent since the last visit stay marked new while the page is open */
-	seenBefore = QSettings().value("seenLists/" + id).toLongLong();
-	stack->setCurrentWidget(personScroll);
 	refresh(true);
+}
+
+void UsersPage::resizeEvent(QResizeEvent *e)
+{
+	QWidget::resizeEvent(e);
+	layoutSides();
+}
+
+bool UsersPage::isWide() const
+{
+	return !window() || window()->width() >= 1100;
+}
+
+void UsersPage::layoutSides()
+{
+	/* wide: the list and the person side by side; narrow: the person slides over the list */
+	const bool wide = isWide();
+	listSide->setFixedWidth(wide ? std::clamp(width() / 2 - 40, 320, 420) : QWIDGETSIZE_MAX);
+	if (!wide)
+		listSide->setMinimumWidth(0);
+	listSide->setVisible(wide || current.isEmpty());
+	personSide->setVisible(wide || !current.isEmpty());
+	for (QPushButton *b : personScroll->findChildren<QPushButton *>())
+		if (b->objectName() == "back")
+			b->setVisible(!wide);
 }
 
 QJsonObject UsersPage::person(const QString &id) const
@@ -220,11 +300,8 @@ int UsersPage::needsYou() const
 		const QJsonObject d = v.toObject();
 		if (d.value("listCount").toInt() <= 0)
 			continue;
-		const qint64 last = seen.value("seenLists/" + d.value("id").toString()).toLongLong();
-		for (const QJsonValue &l :
-		     BoothFiles::readJson(userFile(d.value("id").toString())).value("lists").toArray())
-			if (!l.toObject().value("added").toBool() && l.toObject().value("sent").toInteger() > last)
-				n++;
+		n += freshLists(d.value("id").toString(),
+				seen.value("seenLists/" + d.value("id").toString()).toLongLong());
 	}
 	return n;
 }
@@ -237,336 +314,247 @@ void UsersPage::markSeen(const QString &id)
 	emit changed();
 }
 
+void UsersPage::light(const QString &id)
+{
+	for (QFrame *f : listScroll->widget()->findChildren<QFrame *>())
+		if (f->property("personId").toString() == id) {
+			listScroll->ensureWidgetVisible(f, 0, 40);
+			Kit::flash(f);
+			return;
+		}
+}
+
 /* ---------------- everyone ---------------- */
 
 void UsersPage::fillList()
 {
+	/* the place and the keyboard's place stay while the list is built again */
+	const int keep = listScroll->verticalScrollBar()->value();
+	QString focused;
+	if (QWidget *f = QApplication::focusWidget();
+	    f && listScroll->widget() && listScroll->widget()->isAncestorOf(f))
+		focused = f->property("personId").toString();
 	QVBoxLayout *v = newPage(listScroll);
 	QWidget *page = listScroll->widget();
 	const bool obsOn = data.value("at").toInteger() > 0;
 	const bool hasCtl = !data.value("controller").toString().isEmpty();
+	const QString web = obsOn ? data.value("web").toString() : QString();
+	connectKey->setEnabled(!web.isEmpty());
+	connectKey->setToolTip(web.isEmpty() ? tr("Open OBS first: it gives the address devices connect to") : web);
 
-	auto *head = new QHBoxLayout;
-	head->addWidget(Kit::label(tr("Users"), "h1", page), 1);
-	auto *rolesButton = Kit::button(tr("What each role can do"), "o", page, "lock");
-	connect(rolesButton, &QPushButton::clicked, this, &UsersPage::roles);
-	head->addWidget(rolesButton);
-	v->addLayout(head);
 	if (!obsOn || !hasCtl) {
 		auto *l = Kit::label(!obsOn ? tr("Open OBS to see who is connected. Answers given here wait until "
 						 "OBS opens.")
 					    : tr("No controller yet. Nobody can send clip lists until you choose one: "
-						 "open a person and press Make controller."),
+						 "choose a person and press Make controller."),
 				     "sub13", page);
 		l->setWordWrap(true);
+		l->setContentsMargins(4, 0, 4, 8);
 		v->addWidget(l);
 	}
 
-	/* the browser link: anyone on the booth's network opens it, or scans its QR code, to connect */
-	const QString web = obsOn ? data.value("web").toString() : QString();
-	if (!web.isEmpty()) {
-		auto *c = Kit::card(page);
-		auto *cv = new QVBoxLayout(c);
-		cv->setContentsMargins(0, 0, 0, 0);
-		cv->setSpacing(0);
-		auto *h = Kit::cardHead(c, true);
-		auto *hh = new QHBoxLayout(h);
-		hh->setContentsMargins(16, 12, 12, 12);
-		hh->setSpacing(10);
+	/* who asks to connect: amber cards on top */
+	const QJsonArray waiting = data.value("waiting").toArray();
+	for (const QJsonValue &wv : waiting) {
+		const QJsonObject o = wv.toObject();
+		const QString id = o.value("id").toString();
+		auto *c = new ClickRow(page, this, "ask", [this, id] { openPerson(id); });
+		c->setProperty("personId", id);
+		auto *h = new QHBoxLayout(c);
+		h->setContentsMargins(14, 10, 10, 10);
+		h->setSpacing(8);
 		auto *words = new QVBoxLayout;
-		words->setSpacing(1);
-		words->addWidget(Kit::label(tr("Connect in a browser"), "b15", h));
-		auto *link = Kit::label(web, "link", h);
-		link->setTextInteractionFlags(Qt::TextSelectableByMouse);
-		link->setCursor(Qt::IBeamCursor);
-		words->addWidget(link);
-		hh->addLayout(words, 1);
-		auto *copy = Kit::button(tr("Copy"), "o", h);
-		connect(copy, &QPushButton::clicked, this, [web, copy] {
-			QGuiApplication::clipboard()->setText(web);
-			copy->setText(tr("Copied"));
-		});
-		auto *qr = Kit::button(tr("QR code"), "p", h, "qr");
-		connect(qr, &QPushButton::clicked, this, [this, web] { showQr(web); });
-		hh->addWidget(copy);
-		hh->addWidget(qr);
-		cv->addWidget(h);
+		words->setSpacing(0);
+		words->addWidget(new Pages::ElideLabel(tr("%1 wants to connect").arg(personName(o)), "wait", c));
+		words->addWidget(
+			Kit::label((o.value("browser").toBool() ? tr("Browser") : tr("Phone")) + " · " +
+					   tr("asked at %1")
+						   .arg(QDateTime::fromMSecsSinceEpoch(o.value("at").toInteger())
+								.toString("HH:mm")),
+				   "sub", c));
+		h->addLayout(words, 1);
+		auto *allow = Pages::key(tr("Allow"), "amber", c);
+		auto *deny = Pages::key(tr("Deny"), "", c);
+		allow->setAccessibleName(tr("Allow %1").arg(personName(o)));
+		deny->setAccessibleName(tr("Deny %1").arg(personName(o)));
+		connect(allow, &QPushButton::clicked, this, [id] { act("allow", id); });
+		connect(deny, &QPushButton::clicked, this, [id] { act("deny", id); });
+		h->addWidget(allow);
+		h->addWidget(deny);
+		c->setAccessibleName(tr("%1 wants to connect").arg(personName(o)));
 		v->addWidget(c);
+		v->addSpacing(4);
+	}
+
+	/* the controller first, then the allowed */
+	QList<QJsonObject> people;
+	for (const QJsonValue &d : data.value("devices").toArray())
+		people << d.toObject();
+	std::stable_sort(people.begin(), people.end(), [](const QJsonObject &a, const QJsonObject &b) {
+		return a.value("controller").toBool() && !b.value("controller").toBool();
+	});
+	QSettings seen;
+	for (const QJsonObject &o : people) {
+		const QString id = o.value("id").toString(), name = personName(o);
+		const bool isCtl = o.value("controller").toBool(), on = o.value("online").toBool();
+		auto *r = new ClickRow(page, this, "personRow", [this, id] { openPerson(id); });
+		r->setProperty("personId", id);
+		if (id == current)
+			r->setProperty("sel", true);
+		auto *h = new QHBoxLayout(r);
+		h->setContentsMargins(10, 8, 12, 8);
+		h->setSpacing(12);
+		h->addWidget(Kit::initialAvatar(name, id, 36, r));
+		auto *words = new QVBoxLayout;
+		words->setSpacing(0);
+		words->addWidget(new Pages::ElideLabel(name, "b14", r));
+		QString state = on ? tr("Online") : tr("Offline");
+		if (on && o.value("since").toInteger() > 0)
+			state = tr("Online since %1")
+					.arg(QDateTime::fromMSecsSinceEpoch(o.value("since").toInteger())
+						     .toString("HH:mm"));
+		if (o.value("browser").toBool())
+			state = tr("Browser") + " · " + (on ? tr("online") : tr("offline"));
+		words->addWidget(Kit::dotLabel(state, on ? Kit::online : Kit::muted, r, Kit::text2, 12));
+		h->addLayout(words, 1);
+		const int fresh = o.value("listCount").toInt() > 0
+					  ? freshLists(id, seen.value("seenLists/" + id).toLongLong())
+					  : 0;
+		if (fresh > 0)
+			h->addWidget(
+				Kit::pill(fresh == 1 ? tr("1 new list") : tr("%1 new lists").arg(fresh), "blue", r));
+		h->addWidget(Kit::label(isCtl ? tr("Controller") : tr("Listener"), isCtl ? "roleCtl" : "role", r));
+		r->setAccessibleName(name + ", " + (isCtl ? tr("Controller") : tr("Listener")) + ", " + state);
+		v->addWidget(r);
+	}
+	if (people.isEmpty() && waiting.isEmpty()) {
+		QPushButton *k = nullptr;
+		v->addWidget(
+			Pages::empty(tr("Nobody yet"),
+				     tr("Phones and browsers ask to connect here. Connect a device shows the address "
+					"and the QR code to scan."),
+				     page, &k, tr("Connect a device")));
+		connect(k, &QPushButton::clicked, this, &UsersPage::connectDevice);
+		k->setEnabled(!web.isEmpty());
 	}
 
 	/* the booth's PIN: a new phone or browser enters it before OBS asks to allow it (the plugin
 	 * sets the same one under Tools, OBS Director; both keep it in the booth folder) */
 	{
 		const bool on = BoothPin::isSet();
-		auto *c = Kit::card(page);
-		auto *cv = new QVBoxLayout(c);
-		cv->setContentsMargins(0, 0, 0, 0);
-		cv->setSpacing(0);
-		auto *h = Kit::cardHead(c, true);
-		auto *hh = new QHBoxLayout(h);
-		hh->setContentsMargins(16, 12, 12, 12);
-		hh->setSpacing(10);
-		hh->addWidget(Kit::glyphLabel("lock", on ? Kit::blue : Kit::text2, 20, h));
+		auto *line = new QFrame(page);
+		line->setObjectName("sentList");
+		auto *h = new QHBoxLayout(line);
+		h->setContentsMargins(12, 14, 8, 8);
+		h->setSpacing(10);
+		h->addWidget(Kit::glyphLabel("lock", on ? Kit::blue : Kit::text2, 20, line));
 		auto *words = new QVBoxLayout;
-		words->setSpacing(1);
-		words->addWidget(Kit::label(tr("Booth PIN"), "b15", h));
-		auto *state = Kit::label(Kit::pinState(on), "sub13", h);
+		words->setSpacing(0);
+		words->addWidget(Kit::label(on ? tr("Booth PIN is on") : tr("Booth PIN is off"), "b14", line));
+		auto *state = Kit::label(on ? tr("New devices type 4 numbers first")
+					    : tr("Anyone on the network can ask to connect"),
+					 "sub", line);
 		state->setWordWrap(true);
+		state->setToolTip(Kit::pinState(on));
 		words->addWidget(state);
-		hh->addLayout(words, 1);
+		h->addLayout(words, 1);
 		if (on) {
-			auto *off = Kit::button(tr("Turn off"), "o", h);
+			auto *off = Pages::key(tr("Turn off"), "text", line);
+			off->setAccessibleName(tr("Turn off the booth PIN"));
 			connect(off, &QPushButton::clicked, this, [this] {
-				BoothPin::clear();
-				showList();
+				later([this] {
+					BoothPin::clear();
+					refresh(true);
+				});
 			});
-			hh->addWidget(off);
+			h->addWidget(off);
 		}
-		auto *set = Kit::button(on ? tr("Change PIN") : tr("Set PIN"), "p", h, "lock");
+		auto *set = Pages::key(on ? tr("Change PIN") : tr("Set PIN"), "", line);
 		connect(set, &QPushButton::clicked, this, [this] {
-			const QString pin = Kit::askNewPin(this);
-			if (!pin.isEmpty() && !BoothPin::set(pin))
-				QMessageBox::warning(this, tr("Booth PIN"), tr("The PIN couldn't be saved."));
-			showList();
-		});
-		hh->addWidget(set);
-		cv->addWidget(h);
-		v->addWidget(c);
-	}
-
-	/* one card per group, with an optional row of column names */
-	auto card = [&](const QString &title, const QString &sub, bool wait, bool columns, bool alone) {
-		auto *c = Kit::card(page);
-		auto *cv = new QVBoxLayout(c);
-		cv->setContentsMargins(0, 0, 0, 0);
-		cv->setSpacing(0);
-		auto *h = Kit::cardHead(c, alone);
-		if (wait)
-			h->setProperty("tone", "wait");
-		auto *hh = new QHBoxLayout(h);
-		hh->setContentsMargins(16, 14, 16, 14);
-		hh->setSpacing(12);
-		hh->addWidget(Kit::label(title, wait ? "wait" : "b15", h));
-		if (!sub.isEmpty())
-			hh->addWidget(Kit::label(sub, "sub13", h));
-		hh->addStretch(1);
-		if (columns) {
-			/* over the rows' columns: the same widths and gaps */
-			auto *cols = new QWidget(h);
-			auto *ch = new QHBoxLayout(cols);
-			ch->setContentsMargins(0, 0, 0, 0);
-			ch->setSpacing(Gap);
-			ch->addWidget(
-				fixed(Kit::label(tr("Can send clip lists"), "sub13", cols), Switch, Qt::AlignCenter));
-			ch->addWidget(fixed(Kit::label(tr("Lists"), "sub13", cols), Lists, Qt::AlignCenter));
-			ch->addSpacing(End);
-			hh->addWidget(cols);
-		}
-		cv->addWidget(h);
-		v->addWidget(c);
-		return cv;
-	};
-	auto row = [&](QVBoxLayout *cv, const QJsonObject &o, const QString &sub, const QString &badge,
-		       const char *badgeKind, bool last) {
-		const QString id = o.value("id").toString();
-		auto *r = new ClickRow(cv->parentWidget(), [this, id] { openPerson(id); });
-		if (last)
-			r->setProperty("last", true);
-		auto *h = new QHBoxLayout(r);
-		h->setContentsMargins(16, 10, 16, 10);
-		h->setSpacing(Gap);
-		h->addWidget(Kit::avatar("person", Kit::sec, Kit::onSec, 36, r));
-		h->addSpacing(4);
-		auto *who = new QWidget(r);
-		auto *wv = new QVBoxLayout(who);
-		wv->setContentsMargins(0, 0, 0, 0);
-		wv->setSpacing(0);
-		auto *name = Kit::label(o.value("name").toString(tr("Unnamed phone")), "b14", who);
-		auto *subLabel = Kit::label(sub, "sub", who);
-		subLabel->setWordWrap(true);
-		wv->addWidget(name);
-		wv->addWidget(subLabel);
-		who->setFixedWidth(Who - 48);
-		h->addSpacing(4);
-		h->addWidget(who);
-		h->addWidget(fixed(Kit::pill(badge, badgeKind, r), Badge));
-		cv->addWidget(r);
-		return h;
-	};
-	auto status = [&](QHBoxLayout *h, const QJsonObject &o, QWidget *r) {
-		const bool on = o.value("online").toBool();
-		QString text = on ? tr("Online") : tr("Offline");
-		h->addWidget(fixed(Kit::dotLabel(text, on ? Kit::online : Kit::muted, r), State));
-		h->addStretch(1);
-	};
-
-	/* waiting for the booth's OK */
-	const QJsonArray waiting = data.value("waiting").toArray();
-	if (!waiting.isEmpty()) {
-		QVBoxLayout *cv = card(tr("Waiting for your OK"), {}, true, false, false);
-		for (int i = 0; i < waiting.size(); i++) {
-			const QJsonObject o = waiting[i].toObject();
-			const QString id = o.value("id").toString();
-			auto *h = row(cv, o,
-				      (o.value("browser").toBool() ? tr("Web browser") : tr("Phone")) + " · " +
-					      tr("asked at %1")
-						      .arg(QDateTime::fromMSecsSinceEpoch(o.value("at").toInteger())
-								   .toString("HH:mm")),
-				      tr("New"), "grey", i == waiting.size() - 1);
-			QWidget *r = h->parentWidget();
-			QJsonObject on = o;
-			on["online"] = true;
-			status(h, on, r);
-			auto *end = new QWidget(r);
-			auto *eh = new QHBoxLayout(end);
-			eh->setContentsMargins(0, 0, 0, 0);
-			eh->setSpacing(8);
-			eh->addStretch(1);
-			auto *allow = Kit::button(tr("Allow"), "p", end);
-			auto *deny = Kit::button(tr("Deny"), "", end);
-			connect(allow, &QPushButton::clicked, this, [id] { act("allow", id); });
-			connect(deny, &QPushButton::clicked, this, [id] { act("deny", id); });
-			eh->addWidget(allow);
-			eh->addWidget(deny);
-			h->addWidget(end);
-		}
-	}
-
-	QJsonArray allowed;
-	QJsonObject ctl;
-	for (const QJsonValue &d : data.value("devices").toArray()) {
-		if (d.toObject().value("controller").toBool())
-			ctl = d.toObject();
-		else
-			allowed.append(d);
-	}
-	auto deviceRow = [&](QVBoxLayout *cv, const QJsonObject &o, bool last) {
-		const QString id = o.value("id").toString(), name = o.value("name").toString(tr("Unnamed phone"));
-		const bool isCtl = o.value("controller").toBool();
-		QString sub = o.value("browser").toBool() ? tr("Web browser") : tr("OBS Director app");
-		if (!o.contains("browser"))
-			sub = tr("allowed %1").arg(when(o.value("approvedAt").toInteger(), false));
-		auto *h = row(cv, o, sub, isCtl ? tr("Controller") : tr("Listener"), isCtl ? "blue" : "grey", last);
-		QWidget *r = h->parentWidget();
-		status(h, o, r);
-		auto *t = new Kit::Toggle(r);
-		t->setChecked(isCtl || o.value("lists").toBool());
-		if (isCtl) {
-			/* always on for the controller: shown, not changed */
-			t->setAttribute(Qt::WA_TransparentForMouseEvents);
-			t->setFocusPolicy(Qt::NoFocus);
-		} else {
-			t->setEnabled(hasCtl);
-		}
-		t->setToolTip(isCtl    ? tr("The controller writes the booth list itself")
-			      : hasCtl ? tr("Let %1 send clip lists to the booth").arg(name)
-				       : tr("Choose a controller first"));
-		connect(t, &QAbstractButton::toggled, this, [id](bool on) { act("lists", id, {{"on", on}}); });
-		h->addWidget(fixed(t, Switch, Qt::AlignCenter));
-		const int n = o.value("listCount").toInt();
-		if (isCtl) {
-			h->addWidget(dash(r, Lists));
-		} else if (n > 0) {
-			auto *b = Kit::button(QStringLiteral("%1 ›").arg(n), "crumb", r);
-			b->setStyleSheet(QString("color:%1;font-weight:700;font-size:14px;").arg(Kit::blue.name()));
-			b->setToolTip(tr("See the clip lists from %1").arg(name));
-			connect(b, &QPushButton::clicked, this, [this, id] { openPerson(id); });
-			h->addWidget(fixed(b, Lists, Qt::AlignCenter));
-		} else {
-			h->addWidget(fixed(Kit::label(QStringLiteral("0"), "", r), Lists, Qt::AlignCenter));
-		}
-		auto *more = Kit::kebab(r);
-		connect(more, &QPushButton::clicked, this, [this, more, id, name, isCtl] {
-			QMenu m(this);
-			m.addAction(tr("Open"), this, [this, id] { openPerson(id); });
-			if (isCtl)
-				m.addAction(tr("Stop being the controller"), this,
-					    [id] { act("controller", id, {{"on", false}}); });
-			else
-				m.addAction(tr("Make controller"), this,
-					    [id] { act("controller", id, {{"on", true}}); });
-			m.addSeparator();
-			m.addAction(tr("Deny…"), this, [this, id, name] {
-				if (QMessageBox::question(
-					    this, tr("Deny %1?").arg(name),
-					    tr("%1 is disconnected and can't connect again unless you press "
-					       "Allow instead.")
-						    .arg(name)) == QMessageBox::Yes)
-					act("deny", id);
+			later([this] {
+				const QString pin = Kit::askNewPin(this);
+				if (!pin.isEmpty() && !BoothPin::set(pin))
+					QMessageBox::warning(this, tr("Booth PIN"), tr("The PIN couldn't be saved."));
+				refresh(true);
 			});
-			m.addAction(tr("Remove…"), this, [this, id, name] {
-				if (QMessageBox::question(this, tr("Remove %1?").arg(name),
-							  tr("%1 is disconnected. Next time it connects, the booth is "
-							     "asked again.")
-								  .arg(name)) == QMessageBox::Yes)
-					act("remove", id);
-			});
-			m.exec(more->mapToGlobal(QPoint(0, more->height())));
 		});
-		h->addWidget(fixed(more, End, Qt::AlignRight | Qt::AlignVCenter));
-	};
-
-	/* the controller */
-	{
-		QVBoxLayout *cv = card(tr("Controller"), tr("can do everything"), false, false, ctl.isEmpty());
-		if (!ctl.isEmpty())
-			deviceRow(cv, ctl, true);
+		h->addWidget(set);
+		v->addSpacing(8);
+		v->addWidget(line);
 	}
 
-	/* allowed */
-	{
-		QVBoxLayout *cv =
-			card(tr("Allowed"), tr("listen to the service"), false, !allowed.isEmpty(), allowed.isEmpty());
-		for (int i = 0; i < allowed.size(); i++)
-			deviceRow(cv, allowed[i].toObject(), i == allowed.size() - 1);
-	}
-
-	/* denied */
+	/* the denied, folded at the end */
 	const QJsonArray denied = data.value("denied").toArray();
 	if (!denied.isEmpty()) {
-		QVBoxLayout *cv = card(tr("Denied"), {}, false, false, false);
-		for (int i = 0; i < denied.size(); i++) {
-			const QJsonObject o = denied[i].toObject();
-			const QString id = o.value("id").toString();
-			auto *h = row(cv, o, tr("denied %1").arg(when(o.value("at").toInteger(), false)), tr("Denied"),
-				      "red", i == denied.size() - 1);
-			QWidget *r = h->parentWidget();
-			status(h, o, r);
-			auto *again = Kit::button(tr("Allow instead"), "o", r);
-			connect(again, &QPushButton::clicked, this, [id] { act("allow", id); });
-			h->addWidget(again);
-		}
+		auto *fold = new ClickRow(page, this, "personRow", [this] {
+			deniedOpen = !deniedOpen;
+			fillList();
+		});
+		auto *h = new QHBoxLayout(fold);
+		h->setContentsMargins(8, 8, 12, 8);
+		h->setSpacing(8);
+		h->addWidget(Kit::glyphLabel(deniedOpen ? "expand" : "chev", Kit::text2, 20, fold));
+		h->addWidget(Kit::label(tr("Denied · %1").arg(denied.size()), "section", fold), 1);
+		fold->setAccessibleName(
+			tr("Denied, %1, %2").arg(denied.size()).arg(deniedOpen ? tr("open") : tr("folded")));
+		fold->setProperty("personId", "denied-fold");
+		v->addSpacing(8);
+		v->addWidget(fold);
+		if (deniedOpen)
+			for (const QJsonValue &dv : denied) {
+				const QJsonObject o = dv.toObject();
+				const QString id = o.value("id").toString();
+				auto *r = new ClickRow(page, this, "personRow", [this, id] { openPerson(id); });
+				r->setProperty("personId", id);
+				if (id == current)
+					r->setProperty("sel", true);
+				auto *rh = new QHBoxLayout(r);
+				rh->setContentsMargins(10, 8, 12, 8);
+				rh->setSpacing(12);
+				rh->addWidget(Kit::initialAvatar(personName(o), id, 36, r));
+				auto *words = new QVBoxLayout;
+				words->setSpacing(0);
+				words->addWidget(new Pages::ElideLabel(personName(o), "b14", r));
+				words->addWidget(Kit::label(tr("denied %1").arg(when(o.value("at").toInteger(), false)),
+							    "sub", r));
+				rh->addLayout(words, 1);
+				auto *again = Pages::key(tr("Allow instead"), "", r);
+				connect(again, &QPushButton::clicked, this, [id] { act("allow", id); });
+				rh->addWidget(again);
+				r->setAccessibleName(personName(o) + ", " + tr("Denied"));
+				v->addWidget(r);
+			}
 	}
 	v->addStretch(1);
+	page->layout()->activate();
+	listScroll->verticalScrollBar()->setValue(keep);
+	if (!focused.isEmpty())
+		for (QFrame *f : page->findChildren<QFrame *>())
+			if (f->property("personId").toString() == focused)
+				f->setFocus(Qt::OtherFocusReason);
 }
 
 /* ---------------- one person ---------------- */
 
 void UsersPage::fillPerson()
 {
-	QVBoxLayout *v = newPage(personScroll);
+	QVBoxLayout *v = newPage(personScroll, "personPage");
+	v->setContentsMargins(20, 16, 20, 16);
+	v->setSpacing(6);
 	QWidget *page = personScroll->widget();
+	if (current.isEmpty()) {
+		v->addWidget(Pages::empty(tr("Choose a person"),
+					  tr("What they may do and the clip lists they sent show here."), page));
+		v->addStretch(1);
+		return;
+	}
 	const QJsonObject p = person(current);
-	const QString id = current, name = p.value("name").toString(tr("Unnamed phone"));
-
-	/* ← Users › Ama */
-	auto *crumbs = new QHBoxLayout;
-	crumbs->setSpacing(2);
-	auto *back = Kit::button(QString(), "crumb", page);
-	back->setIcon(Kit::icon("back", Kit::text2, 20));
-	back->setIconSize(QSize(20, 20));
-	auto *usersCrumb = Kit::button(tr("Users"), "crumb", page);
+	const QString id = current, name = personName(p);
+	auto *back = Pages::key(tr("Users"), "crumb", page, "back");
+	back->setObjectName("back");
+	back->setAccessibleName(tr("Back to Users"));
 	connect(back, &QPushButton::clicked, this, &UsersPage::showList);
-	connect(usersCrumb, &QPushButton::clicked, this, &UsersPage::showList);
-	crumbs->addWidget(back);
-	crumbs->addWidget(usersCrumb);
-	crumbs->addWidget(Kit::glyphLabel("chev", Kit::text2, 18, page));
-	auto *here = Kit::label(name, "b", page);
-	here->setStyleSheet("font-size:13px;font-weight:700;padding-left:4px;");
-	crumbs->addWidget(here);
-	crumbs->addStretch(1);
-	v->addLayout(crumbs);
-
+	v->addWidget(back, 0, Qt::AlignLeft);
 	if (p.isEmpty()) {
 		v->addWidget(Kit::label(tr("This person is no longer on the list."), "sub13", page));
 		v->addStretch(1);
@@ -577,17 +565,16 @@ void UsersPage::fillPerson()
 	const bool hasCtl = !data.value("controller").toString().isEmpty();
 	const bool online = grp == "waiting" || p.value("online").toBool();
 
-	/* the big name, with what to do to them on the right */
+	/* the name, with what to do to them on the right */
 	auto *head = new QHBoxLayout;
-	head->setSpacing(16);
-	head->addWidget(Kit::avatar("person", Kit::sec, Kit::onSec, 56, page));
+	head->setSpacing(14);
+	head->addWidget(Kit::initialAvatar(name, id, 52, page), 0, Qt::AlignTop);
 	auto *words = new QVBoxLayout;
-	words->setSpacing(0);
+	words->setSpacing(2);
 	auto *big = Kit::label(name, "", page);
-	big->setStyleSheet("font-size:28px;font-weight:500;");
+	big->setStyleSheet("font-size: 22px; font-weight: 600;");
+	big->setWordWrap(true);
 	words->addWidget(big);
-	auto *subRow = new QHBoxLayout;
-	subRow->setSpacing(6);
 	QString kind;
 	if (grp == "waiting")
 		kind = (p.value("browser").toBool() ? tr("Web browser") : tr("Phone")) + " · " +
@@ -595,239 +582,251 @@ void UsersPage::fillPerson()
 	else if (grp == "denied")
 		kind = tr("Denied %1").arg(when(p.value("at").toInteger()));
 	else
-		kind = (p.value("browser").toBool() ? tr("Web browser") : tr("OBS Director app")) + " · " +
-		       tr("allowed %1").arg(when(p.value("approvedAt").toInteger(), false));
-	subRow->addWidget(Kit::label(kind + " ·", "sub13", page));
-	QString state = online ? tr("online") : tr("offline");
+		kind = (p.value("browser").toBool() ? tr("Web browser") : tr("OBS Director app")) +
+		       (p.value("approvedAt").toInteger() > 0 /* when it was allowed, if known */
+				? " · " + tr("allowed %1").arg(when(p.value("approvedAt").toInteger(), false))
+				: QString());
+	QString state = online ? tr("Online") : tr("Offline");
 	if (online && p.value("since").toInteger() > 0)
-		state = tr("online since %1")
+		state = tr("Online since %1")
 				.arg(QDateTime::fromMSecsSinceEpoch(p.value("since").toInteger()).toString("HH:mm"));
-	subRow->addWidget(Kit::dotLabel(state, online ? Kit::online : Kit::muted, page));
-	subRow->addStretch(1);
-	words->addLayout(subRow);
+	auto *kindLabel = Kit::label(kind, "sub13", page);
+	kindLabel->setWordWrap(true);
+	words->addWidget(kindLabel);
+	words->addWidget(Kit::dotLabel(state, online ? Kit::online : Kit::muted, page, Kit::text2, 13));
 	head->addLayout(words, 1);
+	auto askRemove = [this, id, name] {
+		if (QMessageBox::question(
+			    this, tr("Remove %1?").arg(name),
+			    tr("%1 is disconnected. Next time it connects, the booth is asked again.").arg(name)) !=
+		    QMessageBox::Yes)
+			return;
+		act("remove", id);
+		later([this] { showList(); });
+	};
 	if (grp == "waiting") {
-		auto *allow = Kit::button(tr("Allow"), "p", page);
-		auto *deny = Kit::button(tr("Deny"), "", page);
+		auto *allow = Pages::key(tr("Allow"), "amber", page);
+		auto *deny = Pages::key(tr("Deny"), "", page);
 		connect(allow, &QPushButton::clicked, this, [id] { act("allow", id); });
 		connect(deny, &QPushButton::clicked, this, [id] { act("deny", id); });
-		head->addWidget(allow);
-		head->addWidget(deny);
+		head->addWidget(allow, 0, Qt::AlignTop);
+		head->addWidget(deny, 0, Qt::AlignTop);
 	} else if (grp == "denied") {
-		auto *again = Kit::button(tr("Allow instead"), "o", page);
-		auto *forget = Kit::button(tr("Forget"), "danger", page);
+		auto *again = Pages::key(tr("Allow instead"), "", page);
 		connect(again, &QPushButton::clicked, this, [id] { act("allow", id); });
-		connect(forget, &QPushButton::clicked, this, [this, id] {
-			act("remove", id);
-			showList();
-		});
-		head->addWidget(again);
-		head->addWidget(forget);
+		head->addWidget(again, 0, Qt::AlignTop);
+		head->addWidget(Pages::more(page, tr("More for %1").arg(name),
+					    [this, id](QMenu &m) {
+						    m.addAction(tr("Forget"), this, [this, id] {
+							    act("remove", id);
+							    later([this] { showList(); });
+						    });
+					    }),
+				0, Qt::AlignTop);
 	} else {
-		auto *ctlButton =
-			Kit::button(isCtl ? tr("Stop being the controller") : tr("Make controller"), "o", page);
-		connect(ctlButton, &QPushButton::clicked, this, [this, id, name, isCtl] {
-			if (!isCtl &&
-			    QMessageBox::question(this, tr("Make %1 the controller?").arg(name),
-						  tr("%1 can then do everything: write the booth list and get "
-						     "video from this PC. The controller there now becomes a "
-						     "listener.")
-							  .arg(name)) != QMessageBox::Yes)
-				return;
-			act("controller", id, {{"on", !isCtl}});
-		});
-		auto *remove = Kit::button(tr("Remove"), "danger", page);
-		connect(remove, &QPushButton::clicked, this, [this, id, name] {
-			if (QMessageBox::question(this, tr("Remove %1?").arg(name),
-						  tr("%1 is disconnected. Next time it connects, the booth is asked "
-						     "again.")
-							  .arg(name)) != QMessageBox::Yes)
-				return;
-			act("remove", id);
-			showList();
-		});
-		head->addWidget(ctlButton);
-		head->addWidget(remove);
+		if (!isCtl) {
+			auto *ctlButton = Pages::key(tr("Make controller"), "", page);
+			connect(ctlButton, &QPushButton::clicked, this, [this, id, name] {
+				if (QMessageBox::question(this, tr("Make %1 the controller?").arg(name),
+							  tr("%1 can then do everything: write the booth list and get "
+							     "video from this PC. The controller there now becomes a "
+							     "listener.")
+								  .arg(name)) != QMessageBox::Yes)
+					return;
+				act("controller", id, {{"on", true}});
+			});
+			head->addWidget(ctlButton, 0, Qt::AlignTop);
+		}
+		head->addWidget(
+			Pages::more(
+				page, tr("More for %1").arg(name),
+				[this, id, name, isCtl, askRemove](QMenu &m) {
+					if (isCtl)
+						m.addAction(tr("Stop being the controller"), this,
+							    [id] { act("controller", id, {{"on", false}}); });
+					m.addAction(tr("Deny…"), this, [this, id, name] {
+						if (QMessageBox::question(
+							    this, tr("Deny %1?").arg(name),
+							    tr("%1 is disconnected and can't connect again unless you press "
+							       "Allow instead.")
+								    .arg(name)) == QMessageBox::Yes)
+							act("deny", id);
+					});
+					m.addAction(tr("Remove…"), this, askRemove);
+				}),
+			0, Qt::AlignTop);
 	}
 	v->addLayout(head);
-	v->addSpacing(4);
+	v->addSpacing(10);
 
-	auto cardWith = [&](const QString &title, const QString &count) {
-		auto *c = Kit::card(page);
-		auto *cv = new QVBoxLayout(c);
-		cv->setContentsMargins(0, 0, 0, 0);
-		cv->setSpacing(0);
-		auto *h = Kit::cardHead(c);
-		auto *hh = new QHBoxLayout(h);
-		hh->setContentsMargins(16, 14, 16, 14);
-		hh->setSpacing(12);
-		hh->addWidget(Kit::label(title, "b15", h));
-		if (!count.isEmpty())
-			hh->addWidget(Kit::label(count, "sub13", h));
-		hh->addStretch(1);
-		cv->addWidget(h);
-		v->addWidget(c);
-		return cv;
+	auto section = [&](const QString &title) {
+		auto *l = Kit::label(title, "section", page);
+		l->setWordWrap(true); /* a long name never makes the page wider than its column */
+		l->setContentsMargins(0, 10, 0, 4);
+		v->addWidget(l);
 	};
-	auto rightRow = [&](QVBoxLayout *cv, const QString &title, const QString &sub, bool last) {
-		auto *r = Kit::cardRow(cv->parentWidget());
-		if (last)
-			r->setProperty("last", true);
+	auto rightRow = [&](const QString &title, const QString &sub, QWidget *right) {
+		auto *r = new QFrame(page);
+		r->setObjectName("rightRow");
 		auto *h = new QHBoxLayout(r);
-		h->setContentsMargins(16, 12, 16, 12);
+		h->setContentsMargins(0, 10, 0, 10);
 		h->setSpacing(12);
-		auto *w = new QWidget(r);
-		auto *wv = new QVBoxLayout(w);
-		wv->setContentsMargins(0, 0, 0, 0);
-		wv->setSpacing(0);
-		wv->addWidget(Kit::label(title, "b15", w));
-		auto *s = Kit::label(sub, "sub13", w);
+		auto *wv = new QVBoxLayout;
+		wv->setSpacing(1);
+		auto *t = Kit::label(title, "b14", r);
+		t->setWordWrap(true);
+		auto *s = Kit::label(sub, "sub", r);
 		s->setWordWrap(true);
+		wv->addWidget(t);
 		wv->addWidget(s);
-		h->addWidget(w, 1);
-		cv->addWidget(r);
-		return h;
+		h->addLayout(wv, 1);
+		if (right) {
+			right->setParent(r);
+			right->setAccessibleName(title + ": " + sub);
+			h->addWidget(right);
+		}
+		v->addWidget(r);
 	};
-
+	/* a right everyone has is a tick, not a switch */
+	auto tick = [&] {
+		return Kit::glyphLabel("check", Kit::ok, 22, page);
+	};
+	section(tr("What %1 can do").arg(name));
 	if (grp != "devices") {
-		QVBoxLayout *cv = cardWith(tr("What %1 can do").arg(name), {});
-		rightRow(cv, grp == "waiting" ? tr("Nothing yet") : tr("Nothing"),
+		rightRow(grp == "waiting" ? tr("Nothing yet") : tr("Nothing"),
 			 grp == "waiting" ? tr("Once allowed, %1 can listen to the service.").arg(name)
 					  : tr("%1 can't connect unless you press Allow instead.").arg(name),
-			 true);
+			 nullptr);
 		v->addStretch(1);
 		return;
 	}
-
-	/* what they may do */
-	{
-		QVBoxLayout *cv = cardWith(tr("What %1 can do").arg(name), {});
-		QHBoxLayout *h = rightRow(cv, tr("Listen to the service"), tr("Every allowed device can"), false);
-		QWidget *r = h->parentWidget();
-		h->addWidget(Kit::glyphLabel("lock", Kit::text2, 20, r));
-		auto *listen = new Kit::Toggle(r);
-		listen->setChecked(true);
-		listen->setAttribute(Qt::WA_TransparentForMouseEvents);
-		listen->setFocusPolicy(Qt::NoFocus);
-		listen->setToolTip(tr("Every allowed device can listen"));
-		h->addWidget(listen);
-
-		h = rightRow(cv, tr("Send clip lists to the booth"),
-			     isCtl    ? tr("The controller writes the booth list itself")
-			     : hasCtl ? tr("They show here, under %1's name").arg(name)
-				      : tr("Choose a controller first"),
-			     false);
-		r = h->parentWidget();
-		auto *lists = new Kit::Toggle(r);
-		lists->setChecked(isCtl || p.value("lists").toBool());
-		if (isCtl) {
-			lists->setAttribute(Qt::WA_TransparentForMouseEvents);
-			lists->setFocusPolicy(Qt::NoFocus);
-		} else {
-			lists->setEnabled(hasCtl);
-		}
+	rightRow(tr("Listen to the service"), tr("Every allowed device can"), tick());
+	if (isCtl) {
+		rightRow(tr("Send clip lists to the booth"), tr("The controller writes the booth list itself"), tick());
+	} else {
+		auto *lists = new Kit::Toggle(page);
+		lists->setFocusPolicy(Qt::TabFocus);
+		lists->setChecked(p.value("lists").toBool());
+		lists->setEnabled(hasCtl);
 		connect(lists, &QAbstractButton::toggled, this, [id](bool on) { act("lists", id, {{"on", on}}); });
-		h->addWidget(lists);
-
-		h = rightRow(cv, tr("Get video from the PC, send the official clip list"),
-			     isCtl ? tr("%1 is the controller").arg(name) : tr("Only the controller"), true);
-		r = h->parentWidget();
-		h->addWidget(isCtl ? Kit::pill(tr("Yes"), "ok", r) : Kit::pill(tr("Controller only"), "grey", r));
+		rightRow(tr("Send clip lists to the booth"),
+			 hasCtl ? tr("They show here, under %1's name").arg(name) : tr("Choose a controller first"),
+			 lists);
 	}
+	rightRow(tr("Get video from the PC, send the official clip list"),
+		 isCtl ? tr("%1 is the controller").arg(name) : tr("Only the controller"),
+		 isCtl ? tick() : Kit::glyphLabel("lock", Kit::muted, 20, page));
 
-	/* the clip lists they sent */
+	/* the clip lists they sent, newest first */
 	const QJsonArray ls = BoothFiles::readJson(userFile(id)).value("lists").toArray();
-	{
-		QVBoxLayout *cv = cardWith(tr("Clip lists from %1").arg(name), QString::number(ls.size()));
-		if (ls.isEmpty()) {
-			rightRow(cv, tr("None yet"),
-				 isCtl ? tr("The controller writes the booth list itself.")
-				       : tr("When %1 sends a clip list, it shows here. Nothing goes on the booth list "
-					    "until you add it.")
-						 .arg(name),
-				 true);
+	section(tr("Clip lists from %1").arg(name));
+	if (ls.isEmpty())
+		rightRow(
+			tr("None yet"),
+			isCtl ? tr("The controller writes the booth list itself.")
+			      : tr("When %1 sends a clip list, it shows here. Nothing goes on the booth list until you "
+				   "add it.")
+					.arg(name),
+			nullptr);
+	QList<int> order;
+	for (int k = 0; k < ls.size(); k++)
+		order << k;
+	std::sort(order.begin(), order.end(), [&ls](int a, int b) {
+		return ls[a].toObject().value("sent").toInteger() > ls[b].toObject().value("sent").toInteger();
+	});
+	for (int k : order) {
+		const QJsonObject l = ls[k].toObject();
+		const bool added = l.value("added").toBool();
+		const bool fresh = !added && l.value("sent").toInteger() > seenBefore;
+		auto *r = new QFrame(page);
+		r->setObjectName("sentList");
+		r->setProperty("listIndex", k);
+		auto *h = new QHBoxLayout(r);
+		h->setContentsMargins(0, 10, 0, 10);
+		h->setSpacing(12);
+		h->addWidget(listIcon(r));
+		const int n = int(l.value("clips").toArray().size());
+		QString sub = n == 1 ? tr("1 clip") : tr("%1 clips").arg(n);
+		if (added)
+			sub += " · " + tr("added to the booth list %1").arg(when(l.value("addedAt").toInteger()));
+		else
+			sub += " · " + tr("sent %1").arg(when(l.value("sent").toInteger()));
+		if (fresh)
+			sub += " · " + tr("new");
+		const QString file = l.value("file").toString();
+		auto *w = new QVBoxLayout;
+		w->setSpacing(0);
+		w->addWidget(new Pages::ElideLabel(MainWindow::serviceName(file), "b14", r));
+		w->addWidget(new Pages::ElideLabel(sub, "sub", r));
+		h->addLayout(w, 1);
+		auto *openB = Pages::key(tr("Open"), "o", r);
+		openB->setAccessibleName(tr("Open the clip list"));
+		const qint64 sent = l.value("sent").toInteger();
+		connect(openB, &QPushButton::clicked, this,
+			[this, id, file, sent, name] { openListOf(id, file, sent, name); });
+		h->addWidget(openB);
+		if (added) {
+			h->addWidget(Kit::pill(tr("Added"), "sayOk", r));
+			auto *show = Pages::key(tr("Show in Services"), "text", r);
+			connect(show, &QPushButton::clicked, this, [this, file] { emit showService(file); });
+			h->addWidget(show);
+		} else {
+			auto *add = Pages::key(tr("Add to booth list"), "p", r);
+			add->setAccessibleName(tr("Add to the booth list"));
+			connect(add, &QPushButton::clicked, this, [this, id, name, file, sent] {
+				later([this, id, name, file, sent] { addList(id, name, file, sent); });
+			});
+			h->addWidget(add);
 		}
-		/* newest first */
-		QList<int> order;
-		for (int k = 0; k < ls.size(); k++)
-			order << k;
-		std::sort(order.begin(), order.end(), [&ls](int a, int b) {
-			return ls[a].toObject().value("sent").toInteger() > ls[b].toObject().value("sent").toInteger();
-		});
-		for (int k : order) {
-			const QJsonObject l = ls[k].toObject();
-			const bool added = l.value("added").toBool();
-			const bool fresh = !added && l.value("sent").toInteger() > seenBefore;
-			auto *r = Kit::cardRow(cv->parentWidget(), fresh);
-			if (k == order.last())
-				r->setProperty("last", true);
-			auto *h = new QHBoxLayout(r);
-			h->setContentsMargins(fresh ? 13 : 16, 10, 16, 10);
-			h->setSpacing(14);
-			h->addWidget(listIcon(r));
-			const int n = int(l.value("clips").toArray().size());
-			QString sub = n == 1 ? tr("1 clip") : tr("%1 clips").arg(n);
-			if (added)
-				sub += " · " +
-				       tr("added to the booth list %1").arg(when(l.value("addedAt").toInteger()));
-			else
-				sub += " · " + tr("sent %1").arg(when(l.value("sent").toInteger()));
-			if (fresh)
-				sub += " · " + tr("new");
-			auto *w = new QWidget(r);
-			auto *wv = new QVBoxLayout(w);
-			wv->setContentsMargins(0, 0, 0, 0);
-			wv->setSpacing(0);
-			wv->addWidget(Kit::label(MainWindow::serviceName(l.value("file").toString()), "b15", w));
-			wv->addWidget(Kit::label(sub, "sub13", w));
-			h->addWidget(w, 1);
-			auto *openB = Kit::button(tr("Open"), "o", r);
-			connect(openB, &QPushButton::clicked, this, [this, l, name] { openList(l, name); });
-			if (added) {
-				h->addWidget(Kit::pill(tr("Added"), "ok", r));
-				h->addWidget(openB);
-			} else {
-				h->addWidget(openB);
-				auto *add = Kit::button(tr("Add to the booth list"), "p", r);
-				connect(add, &QPushButton::clicked, this,
-					[this, id, name, k] { addList(id, name, k); });
-				h->addWidget(add);
-			}
-			cv->addWidget(r);
-		}
+		v->addWidget(r);
 	}
 	v->addStretch(1);
 	markSeen(id);
 }
 
-/* the browser link as a big QR code, for a phone's camera */
-void UsersPage::showQr(const QString &web)
+/* the address and its QR code, for a phone's camera */
+void UsersPage::connectDevice()
 {
+	const QString web = data.value("at").toInteger() > 0 ? data.value("web").toString() : QString();
+	if (web.isEmpty())
+		return;
 	QDialog d(this);
-	d.setWindowTitle(tr("Scan to connect"));
+	d.setWindowTitle(tr("Connect a device"));
+	d.setProperty("pcpage", true);
 	auto *v = new QVBoxLayout(&d);
 	v->setContentsMargins(24, 20, 24, 20);
 	v->setSpacing(12);
-	v->addWidget(Kit::label(tr("Scan to connect"), "h1", &d));
-	auto *how = Kit::label(tr("Point a phone's camera at the code, then tap the link it shows. OBS Director "
-				  "opens in the phone's browser and asks the booth to let it in."),
-			       "sub13", &d);
+	v->addWidget(Kit::label(tr("Connect a device"), "h1", &d));
+	auto *how =
+		Kit::label(tr("On the booth's network, point a phone's camera at the code, or type the address in a "
+			      "browser. OBS Director opens and asks the booth to let it in."),
+			   "sub13", &d);
 	how->setWordWrap(true);
 	how->setMaximumWidth(320);
 	v->addWidget(how);
 	auto *code = new QLabel(&d);
-	code->setPixmap(qrPixmap(web, 320, d.devicePixelRatioF()));
-	code->setFixedSize(320, 320);
+	code->setPixmap(qrPixmap(web, 260, d.devicePixelRatioF()));
+	code->setFixedSize(260, 260);
 	code->setStyleSheet("background:white;border-radius:16px;");
 	code->setAccessibleName(tr("QR code for %1").arg(web));
 	v->addWidget(code, 0, Qt::AlignHCenter);
+	auto *row = new QHBoxLayout;
 	auto *link = Kit::label(web, "link", &d);
-	link->setAlignment(Qt::AlignCenter);
 	link->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	v->addWidget(link);
-	auto *close = Kit::button(tr("Close"), "o", &d);
+	row->addWidget(link, 1);
+	auto *copy = Pages::key(tr("Copy"), "o", &d);
+	copy->setAccessibleName(tr("Copy the address"));
+	connect(copy, &QPushButton::clicked, &d, [web, copy] {
+		QGuiApplication::clipboard()->setText(web);
+		copy->setText(tr("Copied"));
+	});
+	row->addWidget(copy);
+	v->addLayout(row);
+	auto *close = Pages::key(tr("Close"), "p", &d);
 	connect(close, &QPushButton::clicked, &d, &QDialog::accept);
 	v->addWidget(close, 0, Qt::AlignRight);
+	close->setDefault(true);
+	close->setFocus(); /* Enter closes it; the ring isn't on Copy */
 	Kit::darkTitleBar(&d);
 	d.exec();
 }
@@ -940,25 +939,73 @@ void UsersPage::openList(const QJsonObject &list, const QString &name)
 	d.exec();
 }
 
-void UsersPage::addList(const QString &id, const QString &name, int index)
+/* a person's list by what it is: the plugin keeps one list per recording, a newer one in its place
+ * when the phone sends that day again, so the recording and when it was sent name it */
+static int findList(const QJsonArray &ls, const QString &file, qint64 sent)
+{
+	for (int i = 0; i < ls.size(); i++)
+		if (ls[i].toObject().value("file").toString() == file &&
+		    ls[i].toObject().value("sent").toInteger() == sent)
+			return i;
+	return -1;
+}
+
+void UsersPage::openListOf(const QString &id, const QString &file, qint64 sent, const QString &name)
+{
+	/* as it is now: sent again since, the newer one of that day */
+	const QJsonArray ls = BoothFiles::readJson(userFile(id)).value("lists").toArray();
+	int i = findList(ls, file, sent);
+	for (int k = 0; i < 0 && k < ls.size(); k++)
+		if (ls[k].toObject().value("file").toString() == file)
+			i = k;
+	if (i < 0) {
+		QMessageBox::information(this, tr("Clip list"), tr("This clip list isn't there any more."));
+		refresh(true);
+		return;
+	}
+	openList(ls[i].toObject(), name);
+}
+
+void UsersPage::addList(const QString &id, const QString &name, const QString &file, qint64 sent)
 {
 	const QString path = userFile(id);
-	QJsonObject u = BoothFiles::readJson(path);
-	QJsonArray ls = u.value("lists").toArray();
-	if (index < 0 || index >= ls.size())
+	/* the list read fresh, before and again after the question: the plugin may write meanwhile */
+	auto fresh = [&](QJsonObject *list) {
+		const QJsonArray ls = BoothFiles::readJson(path).value("lists").toArray();
+		const int i = findList(ls, file, sent);
+		if (i < 0) {
+			QMessageBox::information(this, tr("Add to the booth list"),
+						 tr("%1 sent this day again since: look at the newer list.").arg(name));
+			return false;
+		}
+		*list = ls[i].toObject();
+		if (list->value("added").toBool()) {
+			QMessageBox::information(this, tr("Add to the booth list"),
+						 tr("This clip list is on the booth list already."));
+			return false;
+		}
+		return true;
+	};
+	QJsonObject l;
+	if (!fresh(&l)) {
+		refresh(true);
 		return;
-	QJsonObject l = ls[index].toObject();
-	const QString file = l.value("file").toString();
-	const QJsonArray clips = l.value("clips").toArray();
+	}
+	const int count = int(l.value("clips").toArray().size());
 	if (QMessageBox::question(
 		    this, tr("Add to the booth list?"),
-		    (clips.size() == 1
-			     ? tr("1 clip from %1 goes on the booth list for %2, under their name.")
-			     : tr("%1 clips from %2 go on the booth list for %3, under their name.").arg(clips.size()))
+		    (count == 1 ? tr("1 clip from %1 goes on the booth list for %2, under their name.")
+				: tr("%1 clips from %2 go on the booth list for %3, under their name.").arg(count))
 				    .arg(name, MainWindow::serviceName(file)) +
 			    " " + tr("The controller can still change or remove them.")) != QMessageBox::Yes)
 		return;
-	/* the booth adds them by hand, as if the controller had: official, numbered, by this person */
+	if (!fresh(&l)) {
+		refresh(true);
+		return;
+	}
+	/* the booth adds them by hand, as if the controller had: official, numbered, by this person. A
+	 * clip already there (an earlier try that went part of the way) is updated, not added twice. */
+	const QJsonArray clips = l.value("clips").toArray();
 	BoothLists booth;
 	const BoothActor who{id, name, true};
 	int added = 0;
@@ -972,16 +1019,22 @@ void UsersPage::addList(const QString &id, const QString &name, int index)
 			err = e;
 	}
 	if (added > 0) {
-		l["added"] = true;
-		l["addedAt"] = QDateTime::currentMSecsSinceEpoch();
-		ls[index] = l;
-		u["lists"] = ls;
-		BoothFiles::writeJson(path, u);
+		/* marked on the same list read once more: a list that arrived meanwhile stays */
+		QJsonObject u = BoothFiles::readJson(path);
+		QJsonArray ls = u.value("lists").toArray();
+		const int i = findList(ls, file, sent);
+		if (i >= 0) {
+			QJsonObject now = ls[i].toObject();
+			now["added"] = true;
+			now["addedAt"] = QDateTime::currentMSecsSinceEpoch();
+			ls[i] = now;
+			u["lists"] = ls;
+			BoothFiles::writeJson(path, u);
+		}
 	}
 	if (!err.isEmpty())
 		QMessageBox::warning(
 			this, tr("Some clips weren't added"),
 			tr("%1 of %2 clips went on the booth list (%3).").arg(added).arg(clips.size()).arg(err));
 	refresh(true);
-	fillPerson();
 }

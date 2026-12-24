@@ -23,7 +23,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -43,36 +46,66 @@ import androidx.compose.ui.semantics.stateDescription
 /**
  * Hold to speak a note; release and the phone's speech recognizer turns it into text.
  * [onStatus] gets short status lines ("Listening…", "Voice note turned into text").
+ *
+ * The same rule as the hold keys (Components.kt): nothing may happen after the finger has gone, however the hold ended.
+ * Let go before the phone is listening, or the hold torn down (the key leaving the screen, a cancelled touch), and the
+ * recognizer is cancelled: no text, no "Listening…", nothing later. Only a release while it listens finishes the words.
  */
+/**
+ * Whether words are still on their way from a hold that has ended (the finger lifted while the phone listened): Save, Next
+ * and Send wait for them with [words] rather than going without them.
+ */
+class VoiceHold {
+    var finishing by mutableStateOf(false)
+        internal set
+    /** Waits until the words have come (or [maxMs] has passed). */
+    suspend fun words(maxMs: Long = 1500) {
+        kotlinx.coroutines.withTimeoutOrNull(maxMs) { androidx.compose.runtime.snapshotFlow { finishing }.first { !it } }
+        finishing = false
+    }
+}
+
 @Composable
 fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit, label: String = "Hold to speak a note",
-                done: String = "Voice note turned into text. Edit it if a word is off.", outlined: Boolean = true) {
+                done: String = "Voice note turned into text. Edit it if a word is off.", outlined: Boolean = true, voiceHold: VoiceHold? = null) {
     val context = LocalContext.current
+    val text by rememberUpdatedState(onText)
+    val status by rememberUpdatedState(onStatus)
     var active by remember { mutableStateOf(false) }
+    // which hold the recognizer's answers belong to: an answer for an earlier, ended hold is dropped
+    var hold by remember { mutableIntStateOf(0) }
+    var ready by remember { mutableStateOf(false) }
     val available = remember { SpeechRecognizer.isRecognitionAvailable(context) }
     val recognizer = remember { if (available) SpeechRecognizer.createSpeechRecognizer(context) else null }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        onStatus(if (ok) "Microphone allowed. Hold the mic to speak." else "Voice notes need the microphone permission.")
+        status(if (ok) "Microphone allowed. Hold the mic to speak." else "Voice notes need the microphone permission.")
     }
-    DisposableEffect(recognizer) { onDispose { recognizer?.destroy() } }
+    DisposableEffect(recognizer) { onDispose { voiceHold?.finishing = false; recognizer?.destroy() } }
 
-    fun listen() {
-        val r = recognizer ?: run { onStatus("Speech recognition isn't available on this phone."); return }
+    /** Starts listening for a new hold; false when it can't (no recognizer, or the microphone is being asked for). */
+    fun listen(): Boolean {
+        val r = recognizer ?: run { status("Speech recognition isn't available on this phone."); return false }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            askMic.launch(Manifest.permission.RECORD_AUDIO); return
+            askMic.launch(Manifest.permission.RECORD_AUDIO); return false
         }
+        val mine = ++hold
+        ready = false
         r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) { onStatus("Listening… release to finish") }
+            override fun onReadyForSpeech(params: Bundle?) { if (mine == hold && active) { ready = true; status("Listening… release to finish") } }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
-            override fun onError(error: Int) { active = false; onStatus("Didn't catch that. Hold the mic and try again.") }
+            override fun onError(error: Int) { if (mine != hold) return; active = false; voiceHold?.finishing = false; status("Didn't catch that. Hold the mic and try again.") }
             override fun onResults(results: Bundle?) {
+                if (mine != hold) return
                 active = false
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!text.isNullOrBlank()) { onText(text); onStatus(done) }
-                else onStatus("Didn't catch that. Hold the mic and try again.")
+                // the words first, then "finished", so whoever waits finds them in place
+                val said0 = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!said0.isNullOrBlank()) text(said0)
+                voiceHold?.finishing = false
+                if (!said0.isNullOrBlank()) { status(done); return }
+                status("Didn't catch that. Hold the mic and try again.")
             }
             override fun onPartialResults(partialResults: Bundle?) {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -82,7 +115,11 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit, label: Str
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         })
         active = true
+        return true
     }
+
+    /** The hold is over without words to finish: whatever the recognizer says later is dropped. */
+    fun drop() { hold++; ready = false; active = false; voiceHold?.finishing = false; runCatching { recognizer?.cancel() } }
 
     Box(
         Modifier
@@ -94,14 +131,23 @@ fun VoiceButton(onText: (String) -> Unit, onStatus: (String) -> Unit, label: Str
             .semantics {
                 role = Role.Button
                 stateDescription = if (active) "Listening" else ""
-                onClick(if (active) "Stop listening" else "Speak a note") { if (active) recognizer?.stopListening() else listen(); true }
+                onClick(if (active) "Stop listening" else "Speak a note") { if (active) { voiceHold?.finishing = true; recognizer?.stopListening() } else listen(); true }
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown()
-                    listen()
-                    waitForUpOrCancellation()
-                    if (active) recognizer?.stopListening()
+                    val started = listen()
+                    var released = false
+                    try {
+                        released = waitForUpOrCancellation() != null
+                    } finally {
+                        // the hold ends with the finger: a release while listening finishes the words; anything else drops them
+                        if (started) when {
+                            released && ready -> { voiceHold?.finishing = true; recognizer?.stopListening() }
+                            released -> { drop(); status("Hold the mic while you speak, and let go when you've finished.") }
+                            else -> drop()
+                        }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,

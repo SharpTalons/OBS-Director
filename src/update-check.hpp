@@ -12,6 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QNetworkAccessManager>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <functional>
 
@@ -25,6 +26,8 @@ the Free Software Foundation; either version 2 of the License, or
  * On Windows it asks through Windows' own HTTPS (WinHTTP): OBS ships no TLS plugin for Qt, so
  * Qt's network requests to https:// fail there ("TLS initialization failed").
  */
+class QMessageBox;
+
 class UpdateCheck : public QObject {
 	Q_OBJECT
 
@@ -38,6 +41,8 @@ public:
 	void checkNow();
 	/* the stream or recording stopped: offer an update that was held back */
 	void obsIdle();
+	/* OBS is closing: the open box goes, and nothing is offered or noted any more */
+	void stop();
 
 	bool autoCheck() const { return enabled; }
 	void setAutoCheck(bool on);
@@ -64,7 +69,9 @@ private:
 	bool enabled = true;
 	qint64 lastCheck = 0;
 	QString skipped;
-	QString latest, page, installer, notes;
+	QString latest, page, installer;
+	QPointer<QMessageBox> box; /* the open offer: one at a time */
+	bool stopped = false;
 	bool held = false; /* an offer waiting for the stream and recording to stop */
 	bool busy = false;
 	QString statusText;

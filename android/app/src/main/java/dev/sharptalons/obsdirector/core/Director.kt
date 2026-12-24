@@ -67,6 +67,9 @@ object Director {
     /** Set when the PC wants the booth's 4-digit PIN from this phone: what to tell the person (0.28) */
     private val pinAskState = MutableStateFlow<String?>(null)
     val pinAsk: StateFlow<String?> get() = pinAskState
+    /** Counts the PC's "wrong PIN" answers, so the PIN box can shake and clear at each one */
+    private val pinWrongState = MutableStateFlow(0)
+    val pinWrong: StateFlow<Int> get() = pinWrongState
     private val lostSince = MutableStateFlow(0L)
     val lostAt: StateFlow<Long> get() = lostSince
     private val retries = MutableStateFlow(0)
@@ -469,23 +472,31 @@ object Director {
         Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name) }
 
         pinAskState.value = null
+        // nothing of the last PC's recording may show as this one's: unknown until this PC says
+        statusState.value = Status()
+        // a late answer of a connection that was cancelled or replaced changes nothing
+        var self: Connection? = null
+        fun mine() = self != null && connection === self
         val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, pin = pin, listener = object : Connection.Listener {
-            override fun onWelcome(info: JsonObject) = onWelcomed(info)
-            override fun onMessage(msg: JsonObject) = onPluginMessage(msg)
-            override fun onLost(reason: String) = onLinkLost()
-            override fun onPending(message: String) { approvalState.value = message }
+            override fun onWelcome(info: JsonObject) { if (mine()) onWelcomed(info) }
+            override fun onMessage(msg: JsonObject) { if (mine()) onPluginMessage(msg) }
+            override fun onLost(reason: String) { if (mine()) onLinkLost() }
+            override fun onPending(message: String) { if (mine()) approvalState.value = message }
             override fun onRejected(message: String, code: String) {
+                if (!mine()) return
                 AppLog.w("link", "The PC refused this phone: $message")
                 approvalState.value = null
                 // the PC wants the booth's PIN: ask for it, then connect again with it
                 if (code == "pin_needed" || code == "pin_wrong") pinAskState.value = message
+                if (code == "pin_wrong") pinWrongState.value++
                 linkError.value = message
                 linkState.value = LinkState.DISCONNECTED
                 stopAudio()
                 MonitorService.stop(app)
             }
-            override fun onRetry(attempt: Int) { retries.value = attempt }
+            override fun onRetry(attempt: Int) { if (mine()) retries.value = attempt }
         })
+        self = conn
         conn.autoReconnect = s.autoReconnect
         connection = conn
         conn.start()
@@ -600,6 +611,7 @@ object Director {
         val prev = statusState.value
         statusState.value = s
         statusSeenState.value = true
+        retryMarker(s)
         if (!s.recActive) stoppingState.value = 0
         // a new recording: marked "Sync when it stops" if Settings say so
         if (s.recActive && s.file.isNotEmpty() && (!prev.recActive || prev.file != s.file)) SyncManager.onRecordingStarted(s.file)
@@ -785,6 +797,8 @@ object Director {
         engine?.stop()
         engine = null
         levelsState.value = Levels()
+        // no sound runs now, so there is no delay to show until the next sound has measured it
+        latencyState.value = 0
     }
 
     /** Set when the clip editor switched listening off: Monitor switches it back on when it shows again. */
@@ -794,6 +808,8 @@ object Director {
         resumeListening = false
         AppLog.i("audio", "Listening turned ${if (on) "on" else "off"}.")
         listenState.value = on
+        // switched while the connection is lost: that is what comes back at reconnect
+        if (linkState.value == LinkState.LOST) listenWasOn = on
         engine?.listening = on
     }
 
@@ -874,6 +890,9 @@ object Director {
 
     /** The loudness of the live session, for the trimmer, while it's still going. */
     fun liveEnvelope(file: String): List<Float>? = capture?.takeIf { it.id == file }?.envelope()
+
+    /** The live session's loudness values [range] only (see [envelopeRange]), or null if [file] isn't the live session. */
+    fun liveEnvelopePart(file: String, range: IntRange): List<Float>? = capture?.takeIf { it.id == file }?.envelope(range.first, range.last + 1)
 
     /** How long the live session [file] is so far, or null if it isn't the live one. */
     fun liveLengthMs(file: String): Long? = capture?.takeIf { it.id == file }?.posMs
@@ -1018,6 +1037,8 @@ object Director {
     fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
+    /** How long a clip's end marker waits for its note. */
+    @androidx.annotation.VisibleForTesting internal var noteMarkerMs = 60_000L
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
     private var idleName: Pair<String, String?>? = null
     /** a clip's end marker waits for its note: (number, whether OBS was recording when the clip ended) */
@@ -1120,7 +1141,9 @@ object Director {
         endMarkerJob?.cancel()
         if (Prefs.settings.value.askNote && auto == null) {
             pendingNote.value = file to clip
-            endMarkerJob = scope.launch { delay(60_000); if (pendingNote.value?.second?.id == clip.id) skipNote() }
+            // OBS can only mark the moment it's told, so the end marker goes in after a minute without the note; the note itself
+            // stays open (someone may still be typing it) and is saved on the clip whenever it comes
+            endMarkerJob = scope.launch { delay(noteMarkerMs); if (pendingNote.value?.second?.id == clip.id) writeEndMarker("") }
         } else {
             pendingNote.value = null
             writeEndMarker("")
@@ -1132,16 +1155,73 @@ object Director {
         val (n, _) = endMarker ?: return
         endMarker = null
         endMarkerJob?.cancel()
-        if (!statusState.value.recActive) return
+        val st = statusState.value
+        if (!st.recActive) return
         val name = if (note.isBlank()) "Clip $n end" else "Clip $n – ${note.trim()}"
-        scope.launch { connection?.command("chapter.add", mapOf("name" to JsonPrimitive(name.take(120)))) }
+        sendMarker(UnsentMarker(name.take(120), st.file, SystemClock.elapsedRealtime(), pcState.value?.ip ?: ""))
+    }
+
+    /** An end marker that couldn't go: its words, the recording it belongs in, when it was due, and the PC it is for. */
+    private class UnsentMarker(val name: String, val file: String, val dueAt: Long, val pc: String)
+    /** End markers that couldn't go yet, oldest first (several clips may end while the connection is down). */
+    private val unsentMarkers = mutableListOf<UnsentMarker>()
+
+    private fun sendMarker(m: UnsentMarker) = sendMarkers(listOf(m))
+
+    /** Sends [list] in order, one after the other; the first that surely didn't reach the PC is kept with all after it. */
+    private fun sendMarkers(list: List<UnsentMarker>) {
+        if (list.isEmpty()) return
+        scope.launch {
+            for ((i, m) in list.withIndex()) {
+                val c = connection
+                val r = if (linkState.value == LinkState.CONNECTED && c != null) c.command("chapter.add", mapOf("name" to JsonPrimitive(m.name))) else null
+                // kept only when it surely didn't reach the PC (no connection, or the write failed): a timeout may have arrived, and a marker never goes in twice
+                if (r == null || r["error"]?.jsonPrimitive?.content == "not_connected") {
+                    val keep = list.drop(i)
+                    synchronized(unsentMarkers) {
+                        unsentMarkers.addAll(keep)
+                        unsentMarkers.sortBy { it.dueAt }
+                        while (unsentMarkers.size > 20) unsentMarkers.removeAt(0)
+                    }
+                    keep.forEach { AppLog.i("link", "End marker \"${it.name}\" kept until the connection is back.") }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** With each status from OBS: each kept end marker goes in if it still has its place, else it is dropped (a late one would stand at a wrong place). */
+    private fun retryMarker(st: Status) {
+        val due = mutableListOf<UnsentMarker>()
+        synchronized(unsentMarkers) {
+            if (unsentMarkers.isEmpty()) return
+            val it = unsentMarkers.iterator()
+            while (it.hasNext()) {
+                val m = it.next()
+                // only into the same recording on the same PC: another PC's file of the same name is another recording
+                when (markerNext(linkState.value == LinkState.CONNECTED, st.recActive, st.file == m.file && pcState.value?.ip == m.pc, SystemClock.elapsedRealtime() - m.dueAt)) {
+                    MarkerNext.SEND -> { it.remove(); due += m }
+                    MarkerNext.DROP -> { it.remove(); AppLog.w("link", "End marker \"${m.name}\" dropped: the connection came back too late, or OBS isn't recording that file any more.") }
+                    MarkerNext.WAIT -> {}
+                }
+            }
+        }
+        sendMarkers(due)
     }
 
     fun saveNote(note: String, tags: List<String>) {
         val (file, clip) = pendingNote.value ?: return
-        val c = clip.copy(note = note.trim(), tags = tags)
-        ClipStore.updateClip(file, c)
         pendingNote.value = null
+        // only the note and tags go onto the clip as it is now: a star, a trim, cuts or a suggestion made meanwhile stay
+        val now = ClipStore.recordings.value.firstOrNull { it.file == file }?.clips?.firstOrNull { it.id == clip.id }
+        if (now == null) {
+            // deleted while the note was open: nothing comes back to life
+            writeEndMarker("")
+            toast(clip.shortName() + " was deleted, so its note wasn't saved.")
+            return
+        }
+        val c = now.copy(note = note.trim(), tags = tags)
+        ClipStore.updateClip(file, c)
         writeEndMarker(c.note)
         lastSaved.value = c.shortName() + " saved"
     }
@@ -1602,8 +1682,8 @@ object Director {
             if (s.streamActive && dropHistory.size > 2) {
                 val minuteAgo = synchronized(dropHistory) { dropHistory.firstOrNull { it.first >= now - 60_000 } ?: dropHistory.first() }
                 val dropped = s.dropped - minuteAgo.second
-                if (dropped > st.dropsPerMinute) raise(Alert("drops", false, "Stream dropping frames.",
-                    "$dropped dropped in the last minute. Usually the venue's upload, not OBS.", deskText = "Stream is dropping frames"))
+                if (dropped > st.dropsPerMinute) raise(Alert("drops", false, "The stream is dropping frames",
+                    "$dropped in the last minute. Usually the venue's upload, not OBS.", deskText = "Stream is dropping frames"))
                 else if (dropped == 0) clearAlert("drops")
             }
         }

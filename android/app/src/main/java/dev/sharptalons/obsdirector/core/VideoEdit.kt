@@ -21,6 +21,7 @@ import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -67,6 +68,11 @@ data class WordBlock(
     val look: String = "blue",
     val fromMs: Long,
     val toMs: Long,
+    /** where its middle is, as a share of the frame's width and height (0..1); -1: the kind's own place */
+    val x: Float = -1f,
+    val y: Float = -1f,
+    /** how big, 0.5..2 times the kind's own size */
+    val scale: Float = 1f,
 ) {
     val label: String get() = when (kind) { "title" -> "Title"; "lower" -> "Lower third"; else -> "Text" }
 }
@@ -128,8 +134,8 @@ object VideoEdit {
         return out.filter { it.second > it.first }
     }
 
-    /** [a] less [b], both lists of stretches in order. */
-    fun minus(a: List<Pair<Long, Long>>, b: List<Pair<Long, Long>>): List<Pair<Long, Long>> {
+    /** [a] less [b], both lists of stretches in order; no stretch shorter than [least] ms is left. */
+    fun minus(a: List<Pair<Long, Long>>, b: List<Pair<Long, Long>>, least: Long = 40): List<Pair<Long, Long>> {
         val out = ArrayList<Pair<Long, Long>>()
         for ((s, e) in a) {
             var at = s
@@ -140,7 +146,7 @@ object VideoEdit {
             }
             if (at < e) out += at to e
         }
-        return out.filter { it.second - it.first >= 40 }
+        return out.filter { it.second - it.first >= least }
     }
 
     /** The video's length, from the file. */
@@ -184,7 +190,9 @@ object VideoEdit {
      */
     fun change(v: PhoneVideo, inFile: Clip, r: Recording, inSession: Clip): Change {
         val parts = partsOf(v)
+        // what the person took out in Clip Studio (a part deleted, an end trimmed) is theirs, not a change of the sound
         val had = parts.filter { it.fileMs >= 0 }.map { it.fileMs to it.fileMs + it.lengthMs }
+        val cutOut = v.cutOut.map { it.fromMs to it.toMs }
         val now = kept(inFile.startMs, inFile.endMs, inFile.cleanSkips())
         val gone = minus(had, now)
         val removed = ArrayList<Pair<Long, Long>>()
@@ -201,7 +209,7 @@ object VideoEdit {
             val tail = parts.takeLastWhile { it.fileMs < 0 && !it.still }.sumOf { it.lengthMs }
             if (tail > 0) removed += (total - tail) to total
         }
-        val missing = minus(now, had)
+        val missing = minus(now, had + cutOut)
         // the clip's sound outside the OBS recording: no picture there
         val start = r.toObsFile(inSession.startMs) == null
         val end = r.toObsFile(inSession.endMs - 1) == null
@@ -389,32 +397,51 @@ object VideoEdit {
     }
 
     /**
-     * Makes the video from [parts] with [words] on it, into [out]. Call on the main thread;
-     * [progress] gets 0..100, [done] null when it worked, else what went wrong.
+     * Makes the video from [parts] (a sound project's too: the picture then is a still or none) with [words] and [photos] on it,
+     * into [out]. Call on the main thread; [progress] gets 0..100, [done] null when it worked, else what went wrong.
+     *
+     * [shape] null: the frame is the video's own (its first part's size). Otherwise the frame is the shape's size, the picture
+     * fitted in it with bars, or with [fill] cut to cover it. Words and photos are drawn on the finished frame. [music] is
+     * mixed in under the sound of the parts (its volume, fades and [duck] as [StudioExport.musicGain] says) or, with
+     * [StudioExport.Music.only], takes its place; [soundVolume] (0..1.5) is how loud the parts' own sound is. [cover] (a path or
+     * uri of a picture) shows over the first tenth of a second, so players and chats take it as the thumbnail.
      */
     fun render(context: Context, parts: List<VideoPart>, words: List<WordBlock>, small: Boolean, out: File,
-               progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), done: (String?) -> Unit): Transformer {
+               progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), shape: StudioExport.Shape? = null, fill: Boolean = true,
+               music: StudioExport.Music? = null, duck: FloatArray = FloatArray(0), soundVolume: Float = 1f, cover: String = "",
+               done: (String?) -> Unit): Transformer {
         val first = parts.firstOrNull { !it.still } ?: parts.first()
-        val (w, h) = sizeOf(first.path, small)
+        val (w, h) = if (shape == null) sizeOf(first.path, small) else shape.size(small).let { it.w to it.h }
+        val bitrate = shape?.size(small)?.bitrate ?: if (small) 1_500_000 else 8_000_000
+        val layout = if (shape != null && fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
+        val totalMs = Cuts.total(parts)
+        val coverUri = cover.takeIf { it.isNotBlank() }?.let { StudioExport.uriOf(it) }
         var at = 0L
-        val items = parts.map { p ->
+        val items = parts.mapIndexed { i, p ->
             val offset = at
             at += p.lengthMs
             val effects = ArrayList<Effect>()
-            effects += Presentation.createForWidthAndHeight(w, h, Presentation.LAYOUT_SCALE_TO_FIT)
+            effects += Presentation.createForWidthAndHeight(w, h, layout)
             if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
-            if (words.isNotEmpty() || photos.isNotEmpty()) effects += OverlayEffect(listOf(Layers(words, photos, w, h, offset)))
+            val overlays = ArrayList<TextureOverlay>()
+            if (words.isNotEmpty() || photos.isNotEmpty()) overlays += Layers(words, photos, w, h, offset)
+            if (i == 0 && coverUri != null) overlays += StudioExport.Still(context, coverUri, w, h, fill, StudioExport.LocalClock(), StudioExport.COVER_US)
+            if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
             val item = MediaItem.Builder().setUri(Uri.fromFile(File(p.path))).setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs).setEndPositionMs(p.toMs).build()).build()
-            EditedMediaItem.Builder(item).setEffects(Effects(emptyList(), effects)).build()
+            EditedMediaItem.Builder(item)
+                .setRemoveAudio(music?.only == true)
+                .setEffects(Effects(if (soundVolume != 1f) listOf(StudioExport.Gain { soundVolume }) else emptyList(), effects)).build()
         }
-        val composition = Composition.Builder(listOf(EditedMediaItemSequence.Builder(items).build())).build()
+        val sequences = arrayListOf(EditedMediaItemSequence.Builder(items).build())
+        music?.let { m -> StudioExport.songSequence(m, duck, totalMs)?.let { sequences += it } }
+        val composition = Composition.Builder(sequences).build()
         var reported = false
         val transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .setEncoderFactory(DefaultEncoderFactory.Builder(context)
-                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(if (small) 1_500_000 else 8_000_000).build())
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
                 .setEnableFallback(true).build())
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) { if (!reported) { reported = true; done(null) } }
@@ -436,6 +463,13 @@ object VideoEdit {
         return transformer
     }
 
+    /**
+     * Makes the video of a project [p] of a clip's video: its parts, words, photos, music, shape (null: as filmed) and
+     * thumbnail, as [render] does. [duck] is the song's lowering for speech ([StudioExport.duckCurve]) if wanted.
+     */
+    fun renderProject(context: Context, p: StudioProject, duck: FloatArray, out: File, progress: (Int) -> Unit, done: (String?) -> Unit): Transformer =
+        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, done)
+
     /** The video's frame size (upright), even numbers; 1280×720 or 1920×1080 when it can't be read. */
     fun sizeOf(path: String, small: Boolean): Pair<Int, Int> = runCatching {
         val m = MediaMetadataRetriever()
@@ -456,7 +490,7 @@ object VideoEdit {
     }
 
     /** The photos and words showing at each moment, drawn the size of the frame; redrawn every frame only while a photo moves or fades. */
-    private class Layers(private val words: List<WordBlock>, private val photos: List<PhotoBlock>, private val w: Int, private val h: Int,
+    internal class Layers(private val words: List<WordBlock>, private val photos: List<PhotoBlock>, private val w: Int, private val h: Int,
                          private val offsetMs: Long) : BitmapOverlay() {
         private val clock = LocalClock()
         private var shown: String? = null
@@ -470,7 +504,7 @@ object VideoEdit {
             val key = nowWords.joinToString { it.id } + "|" + nowPhotos.joinToString { it.id } + (if (moving) "|$t" else "")
             val b = bitmap
             if (b != null && key == shown) return b
-            val out = b ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val out = b ?: androidx.core.graphics.createBitmap(w, h)
             out.eraseColor(android.graphics.Color.TRANSPARENT)
             val canvas = Canvas(out)
             drawPhotos(canvas, w, h, nowPhotos, t, lowerShowing = nowWords.any { it.kind == "lower" })
@@ -509,9 +543,20 @@ object VideoEdit {
     fun besideAmount(photos: List<PhotoBlock>, t: Long): Float =
         photos.filter { it.look == "beside" }.maxOfOrNull { showing(it, t) } ?: 0f
 
-    /** The app's copies of the photos, read once each, no bigger than needed. */
-    private val photoCache = android.util.LruCache<String, Bitmap>(8)
+    /** The app's copies of the photos, read once each, no bigger than needed; as many as an eighth of the app's memory holds. */
+    private val photoCache = object : android.util.LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt().coerceAtLeast(16 * 1024)) {
+        override fun sizeOf(key: String, value: Bitmap) = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
+    /** The photo at [path] if it was read already, else null at once (the preview draws it once [loadPhotos] has it): never reads a file. */
+    fun photoIfLoaded(path: String): Bitmap? = photoCache.get(path)
+
+    /** Reads the photos at [paths] that aren't read yet, in that order (the first are kept if they don't all fit). Off the main thread. */
+    suspend fun loadPhotos(paths: List<String>): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        paths.distinct().count { photoCache.get(it) == null && photoBitmap(it) != null }
+    }
+
+    /** The photo at [path], read now if it hasn't been (call off the main thread: the export does). */
     fun photoBitmap(path: String): Bitmap? {
         photoCache.get(path)?.let { return it }
         val b = runCatching {
@@ -540,14 +585,14 @@ object VideoEdit {
         return RectF(left, top, left + fw, top + bh)
     }
 
-    /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview. */
-    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean) {
+    /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview, with [photo] = [photoIfLoaded]. */
+    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean, photo: (String) -> Bitmap? = ::photoBitmap) {
         val u = minOf(w, h) / 1080f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         for (p in photos) {
             val a = showing(p, t)
             if (a <= 0f) continue
-            val bmp = photoBitmap(p.path) ?: continue
+            val bmp = photo(p.path) ?: continue
             val grow = if (p.zoom) 1f + 0.08f * ((t - p.fromMs).toFloat() / (p.toMs - p.fromMs).coerceAtLeast(1)).coerceIn(0f, 1f) else 1f
             val box = when (p.look) {
                 "full" -> RectF(0f, 0f, w.toFloat(), h.toFloat())
@@ -579,52 +624,49 @@ object VideoEdit {
         }
     }
 
-    /** Draws [words] on a [w]×[h] frame: titles near the top, lower thirds at the lower left, texts in the middle. Also used for the preview. */
+    /**
+     * Draws [words] on a [w]×[h] frame, as [WordsLayout] places them: titles near the top, lower thirds at the lower left, texts in
+     * the middle, or where their [WordBlock.x], [WordBlock.y] and [WordBlock.scale] say. Long words wrap (88% of the frame's width,
+     * 3 lines) and then shrink; nothing is drawn outside the frame. The one drawing for the preview and the finished video.
+     */
     fun drawWords(canvas: Canvas, w: Int, h: Int, words: List<WordBlock>) {
         val u = minOf(w, h) / 1080f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val metrics = PaintMetrics()
+        val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG)
         for (b in words) {
-            val blue = android.graphics.Color.rgb(0, 71, 135)
-            val (bg, ink) = when (b.look) { "white" -> android.graphics.Color.WHITE to android.graphics.Color.rgb(20, 20, 24); "plain" -> 0 to android.graphics.Color.WHITE
-                else -> blue to android.graphics.Color.WHITE }
-            when (b.kind) {
-                "lower" -> {
-                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); paint.textSize = 46 * u
-                    val x = 64 * u; val pad = 18 * u
-                    val y2 = h - 90 * u
-                    val y1 = if (b.line2.isNotBlank()) y2 - 70 * u else y2
-                    band(canvas, paint, b.text, x, y1, pad, bg, ink, u)
-                    if (b.line2.isNotBlank()) {
-                        paint.typeface = Typeface.DEFAULT; paint.textSize = 34 * u
-                        // the second line on a light band under the name (plain: just text)
-                        band(canvas, paint, b.line2, x, y2 + 8 * u, pad * 0.8f, if (b.look == "plain") 0 else android.graphics.Color.argb(235, 240, 240, 240),
-                            if (b.look == "plain") android.graphics.Color.WHITE else android.graphics.Color.rgb(20, 20, 24), u)
-                    }
-                }
-                "title" -> {
-                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); paint.textSize = 64 * u
-                    val tw = paint.measureText(b.text)
-                    band(canvas, paint, b.text, (w - tw) / 2, 150 * u, 22 * u, if (b.look == "blue") blue else if (b.look == "white") bg else 0, ink, u)
-                }
-                else -> {
-                    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD); paint.textSize = 52 * u
-                    val tw = paint.measureText(b.text)
-                    band(canvas, paint, b.text, (w - tw) / 2, h / 2f + 20 * u, 20 * u, bg, ink, u)
+            val laid = WordsLayout.layout(b, w, h, metrics) ?: continue
+            for (band in laid.bands) {
+                if (band.bg != 0) {
+                    bandPaint.color = band.bg
+                    canvas.drawRoundRect(RectF(band.box.left, band.box.top, band.box.right, band.box.bottom), band.radius, band.radius, bandPaint)
+                    paint.clearShadowLayer()
+                } else paint.setShadowLayer(6 * u, 0f, 2 * u, android.graphics.Color.argb(200, 0, 0, 0))
+                paint.color = band.ink
+                for (line in band.lines) {
+                    paint.typeface = if (line.bold) BOLD else Typeface.DEFAULT
+                    paint.textSize = line.size
+                    canvas.drawText(line.text, line.x, line.baseline, paint)
                 }
             }
+            paint.clearShadowLayer()
         }
     }
 
-    /** One line of text with its baseline at [y], on a band of [bg] (none when 0: then a shadow). */
-    private fun band(canvas: Canvas, paint: Paint, text: String, x: Float, y: Float, pad: Float, bg: Int, ink: Int, u: Float) {
-        val tw = paint.measureText(text)
-        val fm = paint.fontMetrics
-        if (bg != 0) {
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg }
-            canvas.drawRoundRect(RectF(x - pad, y + fm.ascent - pad * 0.6f, x + tw + pad, y + fm.descent + pad * 0.6f), 8 * u, 8 * u, p)
-            paint.clearShadowLayer()
-        } else paint.setShadowLayer(6 * u, 0f, 2 * u, android.graphics.Color.argb(200, 0, 0, 0))
-        paint.color = ink
-        canvas.drawText(text, x, y, paint)
+    /** Where each of [words] is on a [w]×[h] frame, the same as [drawWords] puts it (for touching them); ones with nothing to show are left out. */
+    fun wordRects(w: Int, h: Int, words: List<WordBlock>): List<Pair<WordBlock, RectF>> {
+        val metrics = PaintMetrics()
+        return words.mapNotNull { b -> WordsLayout.layout(b, w, h, metrics)?.let { b to RectF(it.box.left, it.box.top, it.box.right, it.box.bottom) } }
+    }
+
+    private val BOLD: Typeface by lazy { Typeface.create(Typeface.DEFAULT, Typeface.BOLD) }
+
+    /** What a Paint says about text, for [WordsLayout]. */
+    private class PaintMetrics : WordsLayout.Metrics {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private fun set(size: Float, bold: Boolean): Paint { paint.typeface = if (bold) BOLD else Typeface.DEFAULT; paint.textSize = size; return paint }
+        override fun width(text: String, size: Float, bold: Boolean) = set(size, bold).measureText(text)
+        override fun ascent(size: Float, bold: Boolean) = set(size, bold).fontMetrics.ascent
+        override fun descent(size: Float, bold: Boolean) = set(size, bold).fontMetrics.descent
     }
 }

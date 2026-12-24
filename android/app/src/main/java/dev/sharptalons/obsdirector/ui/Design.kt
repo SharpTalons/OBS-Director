@@ -91,30 +91,12 @@ fun Section(modifier: Modifier = Modifier, padding: Dp = 18.dp, gap: Dp = 14.dp,
     )
 }
 
-/** A screen title, announced as a heading. */
-@Composable
-fun ScreenTitle(text: String, modifier: Modifier = Modifier, sub: String? = null) {
-    Column(modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp)) {
-        // Material You's large title: big, regular weight, under the top bar
-        Text(text, style = Type.display, modifier = Modifier.semantics { heading() })
-        if (sub != null) Text(sub, style = Type.support.copy(color = T.text2), modifier = Modifier.padding(top = 6.dp))
-    }
-}
-
 /** A small coloured group label, announced as a heading. */
 @Composable
 fun GroupLabel(text: String, modifier: Modifier = Modifier) {
     // Material You's list subheader: the primary colour
     Text(text, style = Type.label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.primary),
         modifier = modifier.padding(start = 8.dp, top = 16.dp, bottom = 8.dp).semantics { heading() })
-}
-
-/** A plain grey icon at the start of a row. Colour is kept for status, so the icon has no tinted square. */
-@Composable
-fun LeadIcon(icon: ImageVector, size: Dp = 24.dp, iconSize: Dp = 20.dp) {
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = T.muted, modifier = Modifier.size(iconSize))
-    }
 }
 
 /**
@@ -338,46 +320,6 @@ fun clipLength(ms: Long): String {
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
 }
 
-/** A list row that opens a choice, a switch row, or a plain information row, with a grey icon. */
-@Composable
-fun SettingItem(icon: ImageVector, label: String, divider: Boolean, value: String? = null, checked: Boolean? = null, onClick: (() -> Unit)? = null) {
-    Column {
-        // Material You's grouped list: items split by a 2 dp gap in the background colour
-        if (divider) Spacer(Modifier.fillMaxWidth().height(2.dp).background(T.ground))
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                .then(
-                    when {
-                        checked != null && onClick != null -> Modifier.clickable(role = Role.Switch, onClick = onClick).semantics { stateDescription = if (checked) "On" else "Off" }
-                        onClick != null -> Modifier.clickable(role = Role.Button, onClick = onClick)
-                        else -> Modifier
-                    }
-                )
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            // a tonal circle behind the icon (Material You)
-            Box(Modifier.size(40.dp).clip(CircleShape).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
-                Icon(icon, null, tint = T.onSecondaryContainer, modifier = Modifier.size(22.dp))
-            }
-            // The name takes the room it needs; a long value ("Automatic · Bluetooth · oraimo
-            // Necklace Lite") stays on its line and is cut short with "…" rather than wrapping.
-            Text(label, style = Type.bodyLarge, modifier = Modifier.weight(1f))
-            when {
-                checked != null -> androidx.compose.material3.Switch(checked, null, colors = switchColors(), thumbContent = { SwitchCheck(checked) })
-                value != null -> Row(Modifier.widthIn(max = 170.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(value, style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f, fill = false))
-                    // values line up whether or not they have an arrow
-                    if (onClick != null) Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.muted, modifier = Modifier.size(18.dp))
-                    else Spacer(Modifier.width(18.dp))
-                }
-            }
-        }
-    }
-}
-
 /** A short sheet from the bottom with one choice per row. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -436,7 +378,8 @@ fun FilterChipM(label: String, on: Boolean, icon: ImageVector? = null, onClick: 
     Box(Modifier.heightIn(min = 48.dp).toggleableChip(on, onClick), contentAlignment = Alignment.Center) {
         Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
             .border(1.dp, if (on) T.secondaryContainer else T.outlineVariant, RoundedCornerShape(8.dp))
-            .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp),
+            // a little room above and below, so with large text the words never touch the edges
+            .padding(start = if (on || icon != null) 8.dp else 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val ink = if (on) T.onSecondaryContainer else T.text2
             if (on) Icon(Icons.Outlined.Check, null, tint = ink, modifier = Modifier.size(18.dp))

@@ -120,6 +120,16 @@ target_sources(
     clip-cutter/sys-stats.hpp
     clip-cutter/users-page.cpp
     clip-cutter/users-page.hpp
+    clip-cutter/page-parts.cpp
+    clip-cutter/page-parts.hpp
+    clip-cutter/services-page.cpp
+    clip-cutter/services-page.hpp
+    clip-cutter/waiting-page.cpp
+    clip-cutter/waiting-page.hpp
+    clip-cutter/made-page.cpp
+    clip-cutter/made-page.hpp
+    clip-cutter/settings-page.cpp
+    clip-cutter/settings-page.hpp
     clip-cutter/pc-tools.cpp
     clip-cutter/pc-tools.hpp
     clip-cutter/booth-link.cpp

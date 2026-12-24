@@ -109,17 +109,24 @@ object Notifier {
         post(context, 2, n)
     }
 
-    /** A clip's video is ready on the PC, or someone asks the controller for one. */
-    fun video(context: Context, title: String, text: String) {
+    /** A video notification's id: from its title and the clip it opens. */
+    internal fun videoId(title: String, open: String?) = 3000 + ((title + "|" + open.orEmpty()).hashCode() and 0xfff)
+
+    /** A clip's video is ready on the PC, or someone asks the controller for one; a tap opens its session on Recordings ([open]: "obs file|clip id"). */
+    fun video(context: Context, title: String, text: String, open: String? = null) {
         if (!allowed(context)) return
         val n = NotificationCompat.Builder(context, CH_VIDEOS)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(openApp(context))
+            // each clip its own request code, so an older notification opens its own clip's session
+            .setContentIntent(if (open == null) openApp(context) else PendingIntent.getActivity(context, 9000 + (open.hashCode() and 0xfffff),
+                Intent(context, MainActivity::class.java).setAction(MainIntents.ACTION_RECORDINGS).putExtra(MainIntents.EXTRA_OPEN, open)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setAutoCancel(true)
             .build()
-        post(context, 3000 + (title.hashCode() and 0xfff), n)
+        // its own id too: two clips with the same title don't replace each other
+        post(context, videoId(title, open), n)
     }
 }

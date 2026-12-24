@@ -85,11 +85,20 @@ object ClipKeeper {
     }
 
     /** Deletes own copies that no clip uses any more (a clip or recording deleted, or recut). */
+    /** Own copies of clips just deleted, kept while their deletion can still be undone (only in memory: the sweep at start cleans up). */
+    private val held = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Keeps [names] from the sweep while a deletion can be undone. */
+    fun hold(names: Collection<String>) { held += names.filter { it.isNotEmpty() } }
+
+    /** Lets [names] go once Undo is no longer possible; the sweep deletes them if no clip uses them again. */
+    fun release(names: Collection<String>) { held -= names.toSet(); sweep() }
+
     fun sweep() {
         if (!::dir.isInitialized) return
         scope.launch {
             lock.withLock {
-                val used = ClipStore.recordings.value.flatMap { r -> r.clips.map { it.ownFile } }.toSet()
+                val used = ClipStore.recordings.value.flatMap { r -> r.clips.map { it.ownFile } }.toSet() + held
                 dir.listFiles()?.forEach { if (it.name !in used) it.delete() }
             }
         }

@@ -1,16 +1,26 @@
 package dev.sharptalons.obsdirector.audio
 
-import android.media.MediaPlayer
+import android.content.Context
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import dev.sharptalons.obsdirector.core.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
 
 /**
  * Plays a stretch of saved session audio: a clip, a stretch of the trimmer, or an AAC file. The
- * session audio is in pieces (saved a minute at a time), so the pieces are chained one after
- * another. It can be paused and moved to any point of the stretch ([seek]).
+ * session audio is in pieces (saved a minute at a time); they play as one ExoPlayer playlist of
+ * clipped items with the cut-outs left out, so a 37 minute sermon is one player, made once, and a
+ * seek only moves it. It can be paused and moved to any point of the stretch ([seek]).
+ * Main thread only, as ExoPlayer is.
  */
 object ClipPlayer {
     /** [playing] stays true while [paused]: something is loaded and the mix stays lowered only while it sounds. */
@@ -23,17 +33,26 @@ object ClipPlayer {
         val paused: Boolean = false,
         /** parts cut out of the clip ([from, to) in the same times): playback jumps over them */
         val skips: List<Pair<Long, Long>> = emptyList(),
+        /** it played to [toMs] and waits there (only while [holdAtEnd] is its key); Play starts it again */
+        val ended: Boolean = false,
     ) {
         /** Sound is coming out now. */
         val sounding: Boolean get() = playing && !paused
     }
 
     private val handler = Handler(Looper.getMainLooper())
-    private var players: List<Pair<MediaPlayer, Long>> = emptyList()
-    private var pieces: List<Pair<File, Long>> = emptyList()
-    private var current = 0
+    /** makes the one ExoPlayer, once [init] has been called (holds the app's context, not an activity's) */
+    private var make: (() -> ExoPlayer)? = null
+    private var exo: ExoPlayer? = null
+    private var items: List<ClipPlaylist.Item> = emptyList()
     private val state = MutableStateFlow(State())
     val playback: StateFlow<State> get() = state
+
+    /**
+     * The key whose sound stays at its end instead of stopping (the full player is showing it): it
+     * pauses there (the live mix comes back) and [State.ended] is set. Anything else stops at its end.
+     */
+    @Volatile var holdAtEnd: String? = null
 
     // Only one thing plays at a time. Every start, stop and seek happens on the main thread, and
     // each start or stop takes the next ticket: a start whose sound finished loading after a newer
@@ -44,6 +63,8 @@ object ClipPlayer {
     /** The key of a start whose sound is still loading, for a "Loading…" on its button. */
     val loading: StateFlow<String?> get() = loadingState
 
+    fun init(context: Context) { val app = context.applicationContext; make = { build(app) } }
+
     /** A start is on its way for [key]: anything asked before it is dropped. Call on the main thread. */
     fun reserve(key: String): Long { latest++; loadingState.value = key; return latest }
 
@@ -53,114 +74,173 @@ object ClipPlayer {
     /** The start holding [ticket] came to nothing (no sound): it stops showing as loading. */
     fun cancel(ticket: Long) { if (ticket == latest) loadingState.value = null }
 
-    /**
-     * Plays [fromMs]..[toMs] (in the entry's own time) from [pieces]: each file with the time it
-     * starts at, in order. Starts at [atMs] if given. Returns false if nothing could be played.
-     */
-    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key),
-             skips: List<Pair<Long, Long>> = emptyList()): Boolean {
-        if (ticket != latest) return false
-        loadingState.value = null
-        release()
-        this.pieces = pieces
-        state.value = State(key, fromMs, toMs, atMs, false, skips = skips)
-        return startAt(atMs.coerceIn(fromMs, toMs), paused = false)
-    }
+    private val listener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && state.value.playing) reachedEnd()
+        }
 
-    /** [ms], or the end of the cut-out it falls in */
-    private fun pastSkips(ms: Long): Long {
-        var at = ms
-        for ((a, b) in state.value.skips.sortedBy { it.first }) if (at >= a && at < b) at = b
-        return at
-    }
-
-    /** Opens the pieces from the one holding [ms] onward, and starts there (or waits there, if [paused]). */
-    private fun startAt(at: Long, paused: Boolean): Boolean {
-        release()
-        val ms = pastSkips(at)
-        if (ms >= state.value.toMs && state.value.toMs > state.value.fromMs) { stop(); return true }
-        val from = pieces.indexOfLast { it.second <= ms }.coerceAtLeast(0)
-        val made = ArrayList<Pair<MediaPlayer, Long>>()
-        try {
-            for ((file, startMs) in pieces.drop(from)) {
-                val mp = MediaPlayer()
-                mp.setDataSource(file.absolutePath)
-                mp.prepare()
-                made += mp to startMs
-            }
-            if (made.isEmpty()) { state.value = State(); return false }
-            // each piece hands over to the next as it ends
-            for (k in 0 until made.size - 1) made[k].first.setNextMediaPlayer(made[k + 1].first)
-            for ((k, p) in made.withIndex()) p.first.setOnCompletionListener {
-                if (k == made.size - 1) stop() else current = k + 1
-            }
-            val (first, firstStart) = made[0]
-            first.seekTo((ms - firstStart).coerceAtLeast(0), MediaPlayer.SEEK_CLOSEST)
-            if (!paused) first.start()
-            players = made
-            current = 0
-            state.value = state.value.copy(posMs = ms, playing = true, paused = paused)
-            if (!paused) tick()
-            return true
-        } catch (_: Exception) {
-            made.forEach { runCatching { it.first.release() } }
-            state.value = State()
-            return false
+        override fun onPlayerError(error: PlaybackException) {
+            AppLog.w("play", "Couldn't play ${state.value.key}: ${error.errorCodeName}")
+            dev.sharptalons.obsdirector.core.Director.toast("Couldn't play this audio.")
+            stop()
         }
     }
 
-    /** Moves to [ms] of what is playing, playing on (or staying paused) from there. */
+    private fun player(): ExoPlayer? = exo ?: make?.invoke()?.also { it.addListener(listener); exo = it }
+
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    private fun build(c: Context): ExoPlayer {
+        // the session audio is ADTS (no index of its frames): seek it by its steady bit rate, or a clip can't start part way into a piece
+        val extractors = androidx.media3.extractor.DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setConstantBitrateSeekingAlwaysEnabled(true)
+        return ExoPlayer.Builder(c)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(c, extractors))
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false)
+            .build()
+    }
+
+    /**
+     * Plays [fromMs]..[toMs] (in the entry's own time) from [pieces]: each file with the time it
+     * starts at, in order. Starts at [atMs] if given ([paused]: waits there). Returns false if nothing could be played.
+     */
+    fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key),
+             skips: List<Pair<Long, Long>> = emptyList(), paused: Boolean = false): Boolean {
+        if (ticket != latest) return false
+        loadingState.value = null
+        release()
+        val list = ClipPlaylist.playlist(pieces, fromMs, toMs, skips)
+        val p = player()
+        if (list.isEmpty() || p == null || list.any { !it.file.exists() }) { state.value = State(); return false }
+        items = list
+        val at = ClipPlaylist.pastSkips(atMs.coerceAtMost(toMs).coerceAtLeast(fromMs), skips)
+        val (i, off) = ClipPlaylist.place(list, at)
+        p.setMediaItems(list.map { x ->
+            MediaItem.Builder().setUri(Uri.fromFile(x.file)).setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(x.fileFromMs).setEndPositionMs(x.fileToMs).build()).build()
+        }, i, off)
+        p.prepare()
+        p.playWhenReady = !paused
+        state.value = State(key, fromMs, toMs, list[i].atMs + off, true, paused, skips)
+        if (!paused) tick()
+        return true
+    }
+
+    /** Moves to [ms] of what is playing, playing on (or staying paused) from there. Never rebuilds the playlist. */
     fun seek(ms: Long) {
         val s = state.value
         if (!s.playing) return
-        handler.removeCallbacksAndMessages(null)
-        startAt(ms.coerceIn(s.fromMs, s.toMs), s.paused)
+        // held within the stretch, even one turned round (it then stays at its start)
+        val to = ClipPlaylist.pastSkips(ms.coerceAtMost(s.toMs).coerceAtLeast(s.fromMs), s.skips)
+        if (to >= s.toMs && s.toMs > s.fromMs) { state.value = s.copy(posMs = s.toMs); reachedEnd(); return }
+        val p = exo
+        if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off); if (!s.paused) p.playWhenReady = true }
+        state.value = s.copy(posMs = to, ended = false)
     }
 
     fun pause() {
         val s = state.value
         if (!s.sounding) return
         handler.removeCallbacksAndMessages(null)
-        players.getOrNull(current)?.let { (mp, start) ->
-            runCatching { mp.pause() }
-            state.value = s.copy(paused = true, posMs = runCatching { mp.currentPosition.toLong() + start }.getOrDefault(s.posMs))
-        }
+        exo?.pause()
+        state.value = s.copy(paused = true, posMs = position() ?: s.posMs)
     }
 
+    /** Plays on; from the start again when it [State.ended]. */
     fun resume() {
         val s = state.value
         if (!s.playing || !s.paused) return
-        val mp = players.getOrNull(current)?.first
-        if (mp == null || runCatching { mp.start() }.isFailure) { startAt(s.posMs, false); return }
-        state.value = s.copy(paused = false)
+        if (s.ended) { state.value = s.copy(ended = false); seek(s.fromMs) }
+        exo?.play()
+        state.value = state.value.copy(paused = false)
         tick()
     }
 
     fun toggle() { if (state.value.paused) resume() else pause() }
 
+    /** The end of the stretch: it waits there while its full player shows ([holdAtEnd]), else it stops. The mix comes back either way. */
+    internal fun reachedEnd() {
+        val s = state.value
+        if (!s.playing) return
+        if (holdAtEnd == s.key) {
+            handler.removeCallbacksAndMessages(null)
+            exo?.pause()
+            state.value = s.copy(posMs = s.toMs, paused = true, ended = true)
+        } else stop()
+    }
+
+    /** Where it is, in the stretch's times; null when nothing is loaded. */
+    private fun position(): Long? {
+        val p = exo ?: return null
+        val it = items.getOrNull(p.currentMediaItemIndex) ?: return null
+        return it.atMs + p.currentPosition.coerceAtLeast(0)
+    }
+
     private fun tick() {
-        handler.postDelayed({
-            val (mp, start) = players.getOrNull(current) ?: return@postDelayed
-            val pos = runCatching { mp.currentPosition.toLong() + start }.getOrDefault(state.value.toMs)
-            // it stops at the end of the stretch, and the playhead stays exactly there
-            state.value = state.value.copy(posMs = minOf(pos, state.value.toMs))
-            // a cut-out: jump to its end
-            val past = pastSkips(pos)
-            if (past >= state.value.toMs || pos >= state.value.toMs) stop() else if (past != pos) startAt(past, false) else tick()
+        handler.removeCallbacksAndMessages(null)
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                val s = state.value
+                if (!s.sounding) return
+                val pos = position() ?: return
+                // it stops at the end of the stretch, and the playhead stays exactly there
+                state.value = s.copy(posMs = minOf(pos, s.toMs))
+                if (pos >= s.toMs) reachedEnd() else handler.postDelayed(this, 80)
+            }
         }, 80)
     }
 
     private fun release() {
         handler.removeCallbacksAndMessages(null)
-        players.forEach { (mp, _) -> runCatching { mp.stop() }; runCatching { mp.release() } }
-        players = emptyList()
-        current = 0
+        exo?.let { runCatching { it.stop(); it.clearMediaItems() } }
+        items = emptyList()
     }
 
     fun stop() {
         latest++
         loadingState.value = null
         release()
-        if (state.value.playing) state.value = state.value.copy(playing = false, paused = false)
+        if (state.value.playing) state.value = state.value.copy(playing = false, paused = false, ended = false)
+    }
+
+}
+
+/** The sums of [ClipPlayer]'s playlist, without Android. */
+internal object ClipPlaylist {
+    /** One item of the playlist: [fileFromMs]..[fileToMs] of [file] ([C.TIME_END_OF_SOURCE]: to its end), heard at [atMs] of the stretch. */
+    data class Item(val file: File, val fileFromMs: Long, val fileToMs: Long, val atMs: Long)
+
+    /** [ms], or the end of the cut-out it falls in. */
+    internal fun pastSkips(ms: Long, skips: List<Pair<Long, Long>>): Long {
+        var at = ms
+        for ((a, b) in skips.sortedBy { it.first }) if (at >= a && at < b) at = b
+        return at
+    }
+
+    /**
+     * The playlist for [fromMs]..[toMs] of [pieces] (each file and the time it starts at, in order) with [skips] left out: one item per
+     * piece and kept stretch. The last piece runs to its file's end when the stretch does (an AAC file of unknown length).
+     */
+    internal fun playlist(pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, skips: List<Pair<Long, Long>>): List<Item> {
+        val kept = ArrayList<Pair<Long, Long>>()
+        var at = fromMs
+        for ((a, b) in skips.sortedBy { it.first }) { if (a > at) kept += at to minOf(a, toMs); at = maxOf(at, b) }
+        if (at < toMs) kept += at to toMs
+        val out = ArrayList<Item>()
+        for ((a, b) in kept.filter { it.second > it.first }) for ((k, piece) in pieces.withIndex()) {
+            val (file, start) = piece
+            val end = pieces.getOrNull(k + 1)?.second ?: Long.MAX_VALUE
+            val x = maxOf(a, start); val y = minOf(b, end)
+            if (y <= x) continue
+            val open = k == pieces.lastIndex && b >= Long.MAX_VALUE / 8
+            out += Item(file, x - start, if (open) C.TIME_END_OF_SOURCE else y - start, x)
+        }
+        return out
+    }
+
+    /** The item holding stretch time [ms] and the time into it. */
+    internal fun place(list: List<Item>, ms: Long): Pair<Int, Long> {
+        val i = list.indexOfLast { it.atMs <= ms }.coerceAtLeast(0)
+        val x = list[i]
+        val len = if (x.fileToMs == C.TIME_END_OF_SOURCE) Long.MAX_VALUE else x.fileToMs - x.fileFromMs
+        return i to (ms - x.atMs).coerceIn(0, len)
     }
 }

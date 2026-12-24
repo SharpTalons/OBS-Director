@@ -18,6 +18,9 @@ class DirectorApp : Application() {
         Notifier.createChannels(this)
         Director.init(this)
         dev.sharptalons.obsdirector.core.PhoneVideos.init(this)
+        dev.sharptalons.obsdirector.core.StudioProjects.init(this)
+        pruneStudioProjects()
+        dev.sharptalons.obsdirector.audio.ClipPlayer.init(this)
         // a playing clip's name and controls on the lock screen
         dev.sharptalons.obsdirector.service.ClipMedia.init(this)
         // files the old automatic copy left in Music › OBS Director go; only exported files stay there now
@@ -36,6 +39,17 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.AppLog.unexpectedExit?.let {
             Director.toast("Android closed the app last time ($it). Settings › Troubleshooting has the log.")
         }
+    }
+
+    /** Clip Studio projects of clips that no longer exist go; only once the clips were really read (never from an empty list that failed to load). */
+    private fun pruneStudioProjects() {
+        if (!ClipStore.loadedOk) return
+        val recordings = ClipStore.recordings.value
+        // a clip's project is kept under its recording or any OBS file of it (a video's key), and shared booth clips under their recording
+        val keys = HashSet<String>()
+        for (r in recordings) for (c in r.clips) { keys += "${r.file}|${c.id}"; r.obsFiles().forEach { keys += "$it|${c.id}" } }
+        val files = recordings.map { it.file }.toSet()
+        dev.sharptalons.obsdirector.core.StudioProjects.prune(keys, keep = { k -> k.substringBefore('|') in files && k.substringAfter('|').startsWith("booth-") })
     }
 
     override fun onTrimMemory(level: Int) {

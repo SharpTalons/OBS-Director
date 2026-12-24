@@ -12,55 +12,39 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import dev.sharptalons.obsdirector.update.UpdateController as vm
 import dev.sharptalons.obsdirector.update.Updates
 
 /**
- * The prompt, mounted once over the whole app by AppShell. Update downloads and opens Android's installer; Ignore stops asking for this
- * version (Settings still offers it); Back asks again next start. While downloading it can't
- * be dismissed and shows a percentage.
+ * Update (box 16), mounted once over the whole app by AppShell: the new version and the one installed, its size when
+ * GitHub gives it, and what Android will ask. Update downloads it with the progress in the same sheet, then opens
+ * Android's installer; a failure says why in the sheet and offers Try again. Ignore stops asking for this version
+ * (Settings still offers it); Back or ✕ asks again next start. While it downloads the sheet stays.
  */
 @Composable
-fun UpdateDialog(u: Updates.Release) {
+fun UpdateSheet(u: Updates.Release) {
     val prog = vm.updateProgress
-    AlertDialog(
-        onDismissRequest = { if (prog == null) vm.updatePrompt = false },
-        properties = DialogProperties(dismissOnBackPress = prog == null, dismissOnClickOutside = prog == null),
-        containerColor = T.surface,
-        titleContentColor = T.text,
-        textContentColor = T.text,
-        title = { Text("${Updates.NAME} ${u.version} is available", style = Type.cardTitle) },
-        text = {
-            Text(
-                if (prog != null) "Downloading… ${(prog * 100).toInt()}%. Android will then ask you to install it."
-                else "You have ${Updates.CURRENT_VERSION}. Update downloads the new version" +
-                    (if (u.apkBytes > 0) " (${(u.apkBytes + 500_000) / 1_000_000} MB)" else "") +
-                    " and Android asks you to install it. Your clips, saved session audio, paired PC and settings are kept.",
-                style = Type.body,
-            )
+    val err = vm.updateError
+    BoxSheet("${Updates.NAME} ${u.version} is ready", "You have ${Updates.CURRENT_VERSION}", onClose = { vm.updatePrompt = false }, closable = prog == null,
+        main = when {
+            prog != null -> BoxKey("Downloading… ${(prog * 100).toInt()}%", progress = prog) {}
+            err != null -> BoxKey("Try again", Icons.Outlined.Refresh) { vm.installUpdate() }
+            else -> BoxKey("Update", Icons.Outlined.SystemUpdate) { vm.installUpdate() }
         },
-        confirmButton = {
-            TextButton(onClick = { vm.installUpdate() }, enabled = prog == null) {
-                Text("Update", style = Type.body.copy(color = if (prog == null) T.text else T.muted, fontWeight = FontWeight.SemiBold))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { vm.ignoreUpdate() }, enabled = prog == null) {
-                Text("Ignore", style = Type.body.copy(color = T.muted))
-            }
-        },
-    )
+        second = if (prog == null) BoxKey("Ignore this version") { vm.ignoreUpdate() } else null) {
+        // the release's own notes aren't fetched by the app, so none are shown
+        Text((if (u.apkBytes > 0) "${(u.apkBytes + 500_000) / 1_000_000} MB. " else "") +
+            "Android asks you to install it. Your clips, saved session audio, paired PC and settings stay.", style = Type.bodyLarge)
+        err?.let { BoxError(it) }
+    }
 }
 
 /** The first row of Settings › Updates and about: the installed version, what the last check found, and one action. */
@@ -79,10 +63,12 @@ fun UpdateRow() {
                 Text(
                     when {
                         prog != null -> "Downloading ${u?.version ?: "the update"}… ${(prog * 100).toInt()}%"
+                        // why the last download failed, in place (not only a toast)
+                        vm.updateError != null -> vm.updateError!!
                         vm.updateStatus != null -> vm.updateStatus!!
                         else -> "New versions are checked on GitHub each time ${Updates.NAME} opens. Nothing about you or your phone is sent."
                     },
-                    style = Type.small,
+                    style = if (prog == null && vm.updateError != null) Type.small.copy(color = T.negative) else Type.small,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

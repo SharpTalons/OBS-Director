@@ -26,11 +26,13 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPushButton>
 
 class QApplication;
+class QPainter;
 class QBoxLayout;
 class QLayout;
 
 class QMessageBox;
 class QPushButton;
+class QLineEdit;
 
 namespace Kit {
 /* colours: the dark set by default; applyTheme switches every one of them to the light set and back.
@@ -48,6 +50,8 @@ inline QColor waitBg{0x3a, 0x2f, 0x17}, okBg{0x17, 0x36, 0x28}, redBg{0x4a, 0x1a
 	toastEdge{0x34, 0x37, 0x3d}, edGround{0x11, 0x13, 0x18}, edDialog{0x16, 0x18, 0x1c}, edPanel{0x1a, 0x1c, 0x20},
 	kept{0xd5, 0xe3, 0xff}, wave{0x5c, 0x5f, 0x66}, skipBar{0x7a, 0x52, 0x54}, edBand{0x3c, 0x47, 0x58, 140},
 	personBg{0x3a, 0x2f, 0x55}, cardEdge{0x34, 0x37, 0x3c};
+/* the PC editor: the clip's band on the sound, the picture's black and words over it (both looks) */
+inline QColor edClip{0x12, 0x2b, 0x4c}, edPicture{0x00, 0x00, 0x00}, onPicture{0xc4, 0xc6, 0xd0};
 /* one colour for each level: session (blue), clip (lavender), video (teal) */
 inline QColor lvSession{0x00, 0x31, 0x5f}, lvSessionInk{0xa6, 0xc8, 0xff}, lvClip{0x4f, 0x37, 0x8b},
 	lvClipInk{0xea, 0xdd, 0xff}, lvVideoTop{0x1f, 0x5a, 0x54}, lvVideoEnd{0x0c, 0x1f, 0x1d},
@@ -113,9 +117,37 @@ QFrame *cardRow(QWidget *parent, bool selected = false);
 /* the round person (or list) picture */
 QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int size, QWidget *parent);
 /* "● Online" */
-QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2);
+/* [px]: its text's size, 0 for the label's own */
+QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2, int px = 0);
 /* removes and deletes everything in a layout, nested layouts too */
 void clear(QLayout *layout);
+/* the round initial of a person ("A" for Ama), in one of five colour pairs chosen by [key], so a
+ * person keeps the same colour everywhere */
+QLabel *initialAvatar(const QString &name, const QString &key, int size, QWidget *parent);
+/* a page's search field: the magnifier in front, a clear key, rounded */
+QLineEdit *searchField(const QString &placeholder, QWidget *parent);
+/* lights [w] for [ms] (the row a notification or a link leads to): its "lit" role in the sheet */
+void flash(QWidget *w, int ms = 2000);
+/* the style sheet reads a role again after it changed */
+void repolish(QWidget *w);
+
+/* 2 to 4 short choices side by side, one chosen (Settings' Quality, Appearance) */
+class Segmented : public QWidget {
+	Q_OBJECT
+
+public:
+	Segmented(const QStringList &labels, QWidget *parent = nullptr);
+	void setChosen(int i);
+	int chosen() const;
+	QPushButton *key(int i) const { return keys.value(i); }
+
+signals:
+	/* chosen by a click or the keys, not by setChosen */
+	void picked(int i);
+
+private:
+	QList<QPushButton *> keys;
+};
 
 /* the Material switch */
 class Toggle : public QAbstractButton {
@@ -129,6 +161,11 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 	void enterEvent(QEnterEvent *) override { update(); }
 	void leaveEvent(QEvent *) override { update(); }
+	/* the ring shows when the keys brought the focus, not after a click */
+	void focusInEvent(QFocusEvent *e) override;
+
+private:
+	bool keyFocus = false;
 };
 
 /* a side bar entry: icon, name and a count on the right */
@@ -138,7 +175,40 @@ class NavItem : public QAbstractButton {
 public:
 	NavItem(const QString &glyphName, const QString &text, QWidget *parent = nullptr);
 	void setCount(int n);
-	QSize sizeHint() const override { return {200, 44}; }
+	int countShown() const { return count; }
+	/* the icon alone (a narrow window): the name becomes its tip */
+	void setCompact(bool on);
+	bool isCompact() const { return compact; }
+	QSize sizeHint() const override { return {compact ? 52 : 200, 44}; }
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void enterEvent(QEnterEvent *) override { update(); }
+	void leaveEvent(QEvent *) override { update(); }
+	void focusInEvent(QFocusEvent *e) override;
+
+private:
+	QString glyphName;
+	int count = 0;
+	bool compact = false;
+	bool keyFocus = false;
+};
+
+/* the ring round whatever has the keyboard, drawn by the parts that paint themselves */
+void focusRing(QPainter &p, const QRectF &r, qreal radius);
+
+/* an editor's tool: icon over its name, and the key that does the same in a small key cap
+ * ("Cut out [X]"); [main] fills it blue (the tool being used) */
+class ToolKey : public QAbstractButton {
+	Q_OBJECT
+
+public:
+	ToolKey(const QString &glyphName, const QString &label, const QString &key = {}, QWidget *parent = nullptr);
+	void setMain(bool on);
+	bool isMain() const { return main; }
+	void setGlyph(const QString &name);
+	void setKey(const QString &key);
+	QSize sizeHint() const override;
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -146,8 +216,29 @@ protected:
 	void leaveEvent(QEvent *) override { update(); }
 
 private:
-	QString glyphName;
-	int count = 0;
+	QString glyphName, key;
+	bool main = false;
+};
+
+/* a round icon key ([name] is what a screen reader and the tip say); [filled] is the one blue Play */
+class RoundKey : public QAbstractButton {
+	Q_OBJECT
+
+public:
+	RoundKey(const QString &glyphName, const QString &name, int size = 40, bool filled = false,
+		 QWidget *parent = nullptr);
+	void setGlyph(const QString &name);
+	void setBadge(const QString &badge);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void enterEvent(QEnterEvent *) override { update(); }
+	void leaveEvent(QEvent *) override { update(); }
+
+private:
+	QString glyphName, badge;
+	int diameter;
+	bool filled;
 };
 
 /* a thin progress bar (4 px, blue on grey) */

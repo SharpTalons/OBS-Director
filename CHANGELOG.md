@@ -22,6 +22,10 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - **"My clips to the booth" in the browser** offers "Only when I send the list" or "Automatically".
 
 ### Fixed
+- **Clips at the end of a recording no longer fail.** The extra seconds added around a clip ran past the recording's end, and the PC then called the recording damaged, or the video the wrong length.
+- **A gap or a damaged stretch in a recording no longer loses the whole video.** What was recorded is made, and it says what is missing and where.
+- When a video can't be extracted, the PC now says exactly why, where in the recording, and what you can do.
+- A clip that OBS is still recording waits and is extracted by itself, while other videos carry on.
 - Phone and browser: if the booth list can't be got, the clip list files are left alone, so other people's accepted clips aren't lost.
 - Phone and browser: removing the last clip on the booth also empties the files beside the recording, when lists are sent automatically.
 - Phone and browser: a change made while the clip list is being sent is sent too, and an older list can't overwrite a newer one.

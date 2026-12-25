@@ -442,6 +442,8 @@ QJsonObject asLost(QJsonObject s)
 	s["error"] = "The video of this clip can't be found. Extract it again.";
 	s["output"] = QJsonValue();
 	s["video"] = QJsonValue();
+	s["missing"] = QJsonValue();
+	s["warning"] = QJsonValue();
 	return s;
 }
 
@@ -474,7 +476,8 @@ QString plainError(const QString &code, qint64 atMs)
 		return "The PC app is missing a part it needs. Install OBS Director again.";
 	if (code == "save_failed")
 		return "The PC couldn't save the video. Check the folder videos are saved in, then extract again.";
-	return "The video didn't work on the PC. Extract it again.";
+	return "The PC's video maker stopped without saying why. Extract it again, and if it happens again, look at "
+	       "Details on the PC.";
 }
 
 QJsonObject plainStatus(QJsonObject s)
@@ -1116,8 +1119,8 @@ static QJsonObject jobView(const QJsonObject &j, const QJsonObject &s)
 			o[k] = j.value(k);
 	o["when"] = BoothFiles::whenOf(j, s);
 	o["state"] = s.value("state").toString("waiting");
-	for (const char *k :
-	     {"progress", "output", "error", "errorCode", "updated", "reason", "margin", "encoder", "length"})
+	for (const char *k : {"progress", "output", "error", "errorCode", "updated", "reason", "margin", "encoder",
+			      "length", "missing", "warning"})
 		if (s.contains(k) && !s.value(k).isNull())
 			o[k] = s.value(k);
 	/* the finished video's picture and size, else the recording's picture (a smaller copy's is
@@ -1332,8 +1335,10 @@ QJsonArray BoothLists::newlyDone()
 	return done;
 }
 
-void BoothLists::writeState(bool recording, bool streaming)
+void BoothLists::writeState(bool recording, bool streaming, std::optional<bool> paused)
 {
-	BoothFiles::writeJson(BoothFiles::stateFile(),
-			      QJsonObject{{"recording", recording}, {"streaming", streaming}, {"at", now()}});
+	QJsonObject state{{"recording", recording}, {"streaming", streaming}, {"at", now()}};
+	if (paused)
+		state["paused"] = *paused;
+	BoothFiles::writeJson(BoothFiles::stateFile(), state);
 }

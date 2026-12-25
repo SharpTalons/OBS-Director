@@ -37,6 +37,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 namespace BoothFiles {
 /* "<generic data>/OBS Director", or the folder a test set */
@@ -115,8 +116,9 @@ QString fileStamp(const QString &path);
 
 /* ---- what went wrong, for people ---- */
 
-/* One plain sentence for a status' "errorCode" (piece_damaged, disk_full, recording_unreadable,
+/* The general sentence for a status' "errorCode" (piece_damaged, disk_full, recording_unreadable,
  * recording_missing, wrong_length, no_sound, save_failed, other): no paths, no program's words.
+ * The PC app writes exact ones itself (cutter-engine.cpp); these are for when it has none.
  * [atMs] is the place in the recording, when one is known. */
 QString plainError(const QString &code, qint64 atMs = -1);
 /* a status written before 0.34.0 has ffmpeg's words or a path in "error": they move to "detail" */
@@ -203,7 +205,8 @@ public:
 	QJsonArray jobs();
 	/* jobs that finished since the last call (for "Videos ready") */
 	QJsonArray newlyDone();
-	void writeState(bool recording, bool streaming);
+	/* [paused]: the recording is paused; left out where the caller doesn't say */
+	void writeState(bool recording, bool streaming, std::optional<bool> paused = {});
 
 	/* the clip's fingerprint: changes when its times, cut-outs or title change */
 	static QString signature(const QJsonObject &clip);

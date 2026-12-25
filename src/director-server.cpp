@@ -1916,7 +1916,8 @@ void DirectorServer::pollBooth()
 	readUserActions();
 	/* tells Clip Cutter whether the service is still on (it waits for "after the service",
 	 * and pauses while streaming); it counts this as gone once it is 15 s old */
-	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active());
+	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active(),
+			 obs_frontend_recording_paused());
 	const QJsonObject videos{{"jobs", booth.jobs()},
 				 {"app", BoothFiles::cutterState(obs_frontend_streaming_active())}};
 	const QString json = QString::fromUtf8(QJsonDocument(videos).toJson(QJsonDocument::Compact));

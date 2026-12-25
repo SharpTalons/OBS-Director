@@ -22,8 +22,12 @@ the Free Software Foundation; either version 2 of the License, or
  *
  * No two runs of ffmpeg ever write one file (each has a name of its own), ffmpeg ends with this
  * app however the app ends, and no piece is used until ffprobe has read it through: a bad one is
- * made again another way. What goes wrong is told in one plain sentence; ffmpeg's own words go
- * to the status' "detail" and to cutter/work/log.txt.
+ * made again another way. What goes wrong is told in one or two plain sentences with the exact
+ * reason, found by looking (never guessed from ffmpeg's words); those go to the status' "detail"
+ * and to cutter/work/log.txt. What was captured is made: a clip that runs past the end of its
+ * recording, or has a gap in it, gets "missing" and "warning" in its status. That is told from a
+ * list of the source's packets which each cut writes beside its piece, so a recording is not read
+ * a second time.
  *
  * A finished video's name is never taken from another clip's: that one gets " (2)". An earlier
  * video of the same clip is renamed " (earlier 1)", and every job that had it follows.
@@ -50,6 +54,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <atomic>
 #include <functional>
+#include <limits>
 #include <memory>
 
 /* [p], not yet started, is ended by Windows when this app ends, also when it crashes or is ended
@@ -100,11 +105,16 @@ public:
 	double pieceSec = 10.0;
 	/* how long before a video that couldn't be read is tried again */
 	qint64 probeRetryMs = 15000;
+	/* how long a recording may stand still, OBS saying it records, before a clip that waits for
+	 * it is made from what there is */
+	qint64 stallMs = 120000;
 	/* the free bytes on the drive of a folder, -1 if not known; tests say otherwise */
 	std::function<qint64(const QString &)> freeBytes;
 	std::function<qint64(const QString &)> totalBytes;
 	/* whether a file can be renamed from one folder to the other; empty: by their drives */
 	std::function<bool(const QString &, const QString &)> sameDrive;
+	/* whether a drive ("E:") is connected; tests say otherwise */
+	std::function<bool(const QString &)> driveThere;
 	/* how long ffprobe may take over a job's file, plus its size at half of 5 MB/s */
 	qint64 probeBaseMs = 60000;
 
@@ -150,11 +160,50 @@ private:
 	struct Range {
 		QString path;
 		double start, end; /* seconds in that file */
+		int part;          /* which of the job's recordings */
 	};
-	QList<Range> ranges(const QJsonObject &job, QString *missing) const;
+	/* the stretches of the recordings the job asks for, [margin] seconds more at its two ends */
+	QList<Range> ranges(const QJsonObject &job, double margin, QString *missing) const;
 	void begin(const QJsonObject &job);
-	/* looks at each recording (length, sound, codec), then cuts */
+	/* looks at each recording (length, sound, codec), then surveys them */
 	void probeSources(QStringList paths);
+	/* cuts the parts to what the files say they hold, and starts; nothing more is read first */
+	void plan();
+	/* where [path] really ends, read from [low] on: only when a cut came out without the end */
+	void readEnd(const QString &path, double low, std::function<void(double reach)> then);
+	QString stops(const QString &path) const;
+	/* something of the clip that isn't there */
+	struct Lack {
+		QString path;
+		double from, to;
+		enum Kind { End, Gap, Damage, Picture, Sound } kind;
+	};
+	/* "missing" and "warning" from [lacks] */
+	bool tell(const QList<Lack> &lacks);
+	/* every piece is made: what they hold against what was asked, then join() */
+	void account();
+	void join();
+	void waitForPieces(const QString &path, double lacking);
+	/* the job ends here, nothing retried */
+	void fail(const QString &state, const QString &code, const QString &words, const QString &detail);
+	/* a recording that is there but can't be read: finds out why */
+	void cantOpen(const QString &path, const QString &said);
+	/* OBS records into [path] now */
+	bool stillRecording(const QString &path) const;
+	/* whether a clip that needs [lacking] seconds more of [path] than are in it should wait */
+	bool keepWaiting(const QString &path, double lacking);
+	void waitForRecording(const QString &path, double lacking, const QString &detail);
+	/* the recordings of the parts, each once */
+	QStringList recordings() const;
+	/* a piece failed every way: finds out why, then ends the job */
+	void whyPiece(const QString &code, const QString &detail);
+	/* why a recording isn't where it was */
+	QString whyGone(const QString &path) const;
+	/* why nothing can be saved in [folder] (the app's [ours], or for videos); empty if it can.
+	 * Looks at the disk: only after a failure */
+	QString whyNoSave(const QString &folder, bool ours) const;
+	QString whySaveFailed() const;
+	void copyMissing();
 	/* whether there is room for this video; if not, the job waits, or fails if it never can */
 	bool roomFor();
 	bool oneDrive(const QString &a, const QString &b) const;
@@ -170,19 +219,30 @@ private:
 	void makePhoneCopy();
 	void nextStep();
 	void runFfmpeg(const QStringList &args, std::function<void(bool ok, const QString &err)> done);
-	/* [code] as in BoothFiles::plainError, [detail] the program's words, [atMs] in the recording */
-	void finishJob(bool ok, const QString &code = {}, const QString &detail = {}, qint64 atMs = -1);
+	/* [detail] the program's words, [words] the sentence; empty: the code's own */
+	void finishJob(bool ok, const QString &code = {}, const QString &detail = {}, const QString &words = {});
 	struct Piece {
 		QString path;
 		double start, len;
-		bool last; /* of its range: the recording may end inside it */
 	};
+	/* what the source had where a piece was cut (empty: nothing), as seconds in that file */
+	struct Made {
+		QList<QPair<double, double>> picture, sound;
+		bool damaged = false; /* no playable piece could be made: left out */
+		bool leadsIn = false; /* a fast copy with a picture from before the clip */
+		qint64 had = 0;       /* the recording's size when the piece was cut */
+		double reach() const
+		{
+			return std::max(picture.isEmpty() ? 0.0 : picture.last().second,
+					sound.isEmpty() ? 0.0 : sound.last().second);
+		}
+	};
+	QHash<int, Made> made;
 	/* how piece [i] may be made, in the order they're tried */
 	QStringList ways();
 	void makePiece();
 	void checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &why)> then);
 	void pieceFailed(const QString &code, const QString &detail);
-	void joinPieces();
 	/* checks every piece again, remakes the bad ones and joins once more; false if done already */
 	bool joinAgain(const QString &why);
 	/* stops the video being made; its ffmpeg is waited for before the job starts again */
@@ -237,10 +297,34 @@ private:
 	QList<Piece> pieces;
 	struct Source {
 		double duration = 0; /* 0: not known */
+		double startTime = 0;
 		qint64 size = 0;
 		bool sound = false, h264 = false;
+		/* where it stops, when the file says that is before the clip does */
+		double end = std::numeric_limits<double>::infinity();
+		bool saidSo = false;  /* the file states that length itself */
+		bool writing = false; /* it ended too soon, and was being written when that was read */
 	};
 	QHash<QString, Source> sources;
+	QList<Range> own; /* the clip itself, without the extra time */
+	QJsonArray missingNow;
+	QString warningNow;
+	QSet<int> recut; /* pieces cut a second time in this run */
+	bool probedAgain = false;
+	struct Held {
+		QString path;
+		qint64 size;
+		double lacking;
+	};
+	QHash<QString, Held> held; /* job -> what it waits for OBS to write */
+	struct Growth {
+		qint64 size = -1, since = 0;
+	};
+	QHash<QString, Growth> growth;  /* recording -> when it last grew */
+	QHash<QString, double> realEnd; /* where a recording was found to end */
+	double allowance = 0;           /* how much shorter than asked the video may come out */
+	qint64 needBytes = 0;           /* free space the job wants, in needFolder */
+	QString needFolder;
 	QSet<int> checkedPieces; /* read through in this run */
 	QHash<int, int> tries;   /* piece -> ways that failed */
 	bool joinedAgain = false;

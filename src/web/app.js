@@ -265,6 +265,7 @@ function applyTextSize() {
 	const own = parseFloat(getComputedStyle(root).fontSize) / 16 || 1;
 	textFactor = Math.min(own * (TextSize.FACTORS[settings.textSize] || 1), Math.max(2, own));
 	if (textFactor !== own) root.style.fontSize = (textFactor / own) * 100 + '%';
+	root.classList.toggle('bigtext', textFactor >= 1.15);
 	/* the stylesheet keeps the page unseen until its text has its size */
 	root.classList.add('sized');
 }
@@ -335,7 +336,8 @@ function applyLook() {
 	const glass = settings.look === 'glass' || (settings.look !== 'material' && appleDevice());
 	document.documentElement.classList.toggle('glass', glass);
 	const theme = document.querySelector('meta[name="theme-color"]');
-	if (theme) theme.setAttribute('content', glass ? '#0a0e1c' : '#111318');
+	/* the browser's own bar takes the page's ground */
+	if (theme) theme.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--ground').trim());
 }
 applyLook();
 
@@ -712,6 +714,8 @@ const state = {
 	obsClosed: false,
 	/** the PIN box's own line when the PC didn't answer a PIN */
 	pinSaid: '',
+	/** a status from OBS has come on this connection */
+	heard: false,
 	/** the marker files this PC takes beside a recording */
 	clipFiles: ['edl', 'csv'],
 };
@@ -880,6 +884,7 @@ function onMessage(m) {
 		view.waitHidden = false;
 		pendingPin = '';
 		state.link = 'connected';
+		state.heard = false;
 		beginSession();
 		state.pc = m.pc || 'OBS PC';
 		audio.measured = false;
@@ -939,6 +944,7 @@ function onMessage(m) {
 function onStatus(m) {
 	const prev = state.status;
 	const rec = m.rec || {}, stream = m.stream || {}, pc = m.pc || {};
+	state.heard = true;
 	state.status = {
 		recActive: !!rec.active, recPaused: !!rec.paused, fileTimeMs: rec.fileTimeMs || 0, file: rec.file || '', nextName: rec.nextName || '',
 		container: rec.container || '', recBytes: rec.bytes || 0, diskFreeMb: rec.diskFreeMB ?? -1,
@@ -1193,6 +1199,8 @@ const audio = {
 	clippedAt: -Infinity,
 	recorder: null,
 	segment: null,
+	/** {file, ms}: the newest moment of the session whose sound was saved */
+	kept: null,
 
 	ensure() {
 		if (this.ctx) return this.ctx;
@@ -1335,7 +1343,10 @@ const audio = {
 		if (this.timeline.length > 200) this.timeline.splice(0, 100);
 		this.nextTime += n / 48000;
 		this.maybeSegment();
+		if (this.segment) this.kept = { file: this.segment.file, ms: sessMs };
 	},
+	/** Whether the sound is being saved now: it arrives, the browser plays it through, and a piece is open. */
+	keeping() { return !!(this.segment && this.ctx.state === 'running' && performance.now() - this.lastPacketAt < 3000); },
 	/** The recording's file time of what's coming out of the speakers now. */
 	fileMsNow() {
 		const now = this.ctx.currentTime;
@@ -1873,6 +1884,24 @@ const canClip = () => state.link === 'connected' && !!session && !state.obsClose
 const freshSaved = () => (state.link === 'connected' ? state.lastSaved : '');
 /** Why Start clip is grey, in the words of the thing to fix: the link to the PC, or OBS not answering yet. */
 const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS');
+/* What a clip started now would hold: the sound saved here, OBS's video, or nothing. Nothing of this is said before OBS's first status. */
+const obsRolling = () => !!(state.status && state.status.recActive && !state.status.recPaused);
+/** Connected, and OBS isn't recording (or is paused): a clip has no video. */
+const noVideo = () => state.heard && state.link === 'connected' && !state.obsClosed && !obsRolling();
+const obsPaused = () => !!(state.status && state.status.recActive && state.status.recPaused);
+const clipEmpty = () => canClip() && noVideo() && !audio.keeping();
+const canStartClip = () => canClip() && !clipEmpty();
+/** Whether turning Listen on would get the sound saved here (it is off, or the browser holds it back until a click). */
+const listenHelps = () => !!window.MediaRecorder && (!state.stream || !audio.ctx || audio.ctx.state !== 'running');
+const emptyWords = () => "OBS isn't recording and " + (listenHelps() ? 'Listen is off' : "this browser isn't saving sound") + ', so a clip would be empty.';
+const soundOnlyWords = () => (obsPaused() ? 'The recording is paused. A clip now is sound only until it goes on.' : "OBS isn't recording. A clip now is sound only, with no video.");
+const runningSoundOnly = () => nextClipName() + ' · sound only, ' + (obsPaused() ? 'the recording is paused' : "OBS isn't recording");
+/** Whether anything of the session from [from] on is kept: sound here, or OBS's video. */
+function keptSince(from) {
+	if (obsRolling() || audio.keeping()) return true;
+	const r = sessionEntry();
+	return !!r && ((!!audio.kept && audio.kept.file === r.file && audio.kept.ms > from + 500) || withOpen(r).obs.some((x) => x.toMs > from + 500));
+}
 let idleName = null; // {name, session}: the name OBS would have given, kept for this session's clips while OBS isn't recording
 function localName() {
 	const d = new Date();
@@ -1894,8 +1923,7 @@ function nextClip() {
 const nextClipName = () => 'Clip ' + (state.clipName || nextClip()).number;
 
 function startClip() {
-	const s = state.status;
-	if (!canClip() || state.clipStart !== null) return;
+	if (!canStartClip() || state.clipStart !== null) return;
 	if (state.noteFor) skipNote(); /* the clip before, still waiting for its note, is let go */
 	state.clipStart = Math.max(0, heardMs());
 	state.clipName = nextClip();
@@ -1940,19 +1968,20 @@ function skipNote() { state.noteFor = null; clearTimeout(noteTimer); }
 function endClipIfRunning(why) { if (state.clipStart !== null) endClip(why, true); }
 /** "Clip that": the last half minute (or as set) saved at once as a finished clip, for a moment already gone by. */
 function clipLast() {
-	if (!canClip() || state.clipStart !== null) return;
+	if (!canClipLast()) return;
 	/* a double tap would save the same moment twice */
 	if (performance.now() - (clipLast.at || -1e9) < 1000) return;
 	clipLast.at = performance.now();
 	const now = heardMs();
-	if (now < 2000) return;
 	if (state.noteFor) skipNote();
 	state.clipStart = Math.max(0, now - settings.clipLastSec * 1000);
 	state.clipName = nextClip();
 	endClip(' · the last ' + clipLength(now - state.clipStart));
 	render();
 }
-const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000;
+const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000 && (!state.heard || keptSince(Math.max(0, heardMs() - settings.clipLastSec * 1000)));
+/** Clip that's name: with the reason when it is off because there would be nothing to save. */
+const clipLastName = () => 'Clip that, last ' + lastSecWords() + (!canClipLast() && clipEmpty() ? '. ' + emptyWords() : ': save the last ' + settings.clipLastSec + ' seconds now');
 /* A clip left running by mistake: after the set minutes it buzzes and asks, and again each time after. */
 const reminder = { next: 0, showing: 0 };
 setInterval(() => {
@@ -2446,7 +2475,7 @@ async function clipStartIn(j) {
 function failMessage() {
 	const notes = [...failNotes.values()];
 	if (!notes.length) return null;
-	return notes.length === 1 ? { title: "Video didn't work: " + notes[0].name, text: notes[0].line }
+	return notes.length === 1 ? { title: (notes[0].job.errorCode === 'nothing_captured' ? 'This clip has no video: ' : "Video didn't work: ") + notes[0].name, text: notes[0].line }
 		: { title: notes.length + " videos didn't work", text: notes.map((n) => n.name).join(', ') };
 }
 /** The message on the page, and with [alert] a notification where the browser allows one. */
@@ -2485,9 +2514,9 @@ function failBox() {
 	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId), controller = state.canSendClipList;
 	const why = failure(j.error || '', j.errorCode || '', j.state === 'missing', on ? on.from : 0);
 	const details = j.detail || why.details;
-	return openBox(box({ id: 'fail-title', title: 'The video didn’t work', sub: jobName(j), closeName: 'Close', onClose: close,
+	return openBox(box({ id: 'fail-title', title: failTitle(j), sub: jobName(j), closeName: 'Close', onClose: close,
 		body: [h('p.box-line', why.line), details ? h('button.cp-btn.text', { type: 'button', 'aria-label': 'Details of what went wrong', onclick: () => { view.failBox = null; view.details = details; render(); } }, 'Details') : null],
-		main: on ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', run: () => {
+		main: on && !noRetry(j) ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', tonal: true, run: () => {
 			view.failBox = null;
 			askWhen({ file: j.file, clipId: j.clipId, fileClip: { id: on.id, startMs: on.from, endMs: on.to, skips: on.skips, note: on.title || '', tags: on.tags, number: on.n }, personal: false, name: on.title || 'Clip ' + on.n, number: 'Clip ' + on.n, lenMs: boothKept(on) });
 		} } : null }));
@@ -2884,7 +2913,7 @@ function videoWords(j, clipSig) {
 	if (j.state === 'done') return ['Video ready', 'good'];
 	if (j.state === 'cutting') return ['Cutting ' + Math.floor((j.progress || 0) * 100) + '%', 'note'];
 	if (j.state === 'checking') return ['Checking the video', 'note'];
-	if (j.state === 'failed') return ["Video didn't work", 'warn'];
+	if (j.state === 'failed') return [j.errorCode === 'nothing_captured' ? 'This clip has no video' : "Video didn't work", 'warn'];
 	if (j.state === 'missing') return ['Recording not found on the PC', 'warn'];
 	if (j.state === 'paused') return ['In the queue · paused', ''];
 	return [j.when === 'after' ? 'In the queue · after the service' : 'In the queue', ''];
@@ -2940,7 +2969,7 @@ function boothSection(file) {
 			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothJoin(file, [c.id, o.other.id]) }, 'Join with Clip ' + o.other.n));
 			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, o.other.id, 'hidden', 'Clip ' + o.other.n + ' put aside. Clip ' + c.n + ' stays.') }, 'Keep only this'));
 		}
-		if (c.state === 'official' && videoAskable(v)) {
+		if (c.state === 'official' && videoAskable(v) && !noRetry(v)) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
 			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
@@ -3204,7 +3233,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 function structureKey() {
 	const s = state.status || {};
 	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', view.vbox ? view.vbox.kind : '', !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
-		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
+		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
 
@@ -3372,14 +3401,18 @@ function renderHead() {
 	const dot = $('#link-dot'), line = $('#link-line');
 	const colour = { connected: 'var(--ok)', pending: 'var(--amber-ink)', lost: 'var(--amber-ink)', connecting: 'var(--muted)', refused: 'var(--rec)', naming: 'var(--muted)' }[state.link];
 	dot.style.background = colour;
-	line.textContent = {
-		connected: 'Connected to ' + state.pc,
+	const words = {
 		pending: (state.pc || location.hostname) + ' · waiting for Allow',
 		lost: (state.pc || 'OBS PC') + ' · reconnecting',
 		connecting: 'Connecting to ' + location.hostname + '…',
 		refused: 'Not connected',
 		naming: 'Not connected',
 	}[state.link];
+	const full = state.link === 'connected' ? 'Connected to ' + state.pc : words;
+	/* rewritten only when it changes, so a reader isn't told it again */
+	if (line.textContent !== full) line.replaceChildren(...(state.link === 'connected' ? [h('span.link-words', 'Connected to '), state.pc] : [full]));
+	fitLink();
+	if (!renderHead.watched && window.ResizeObserver) { renderHead.watched = true; new ResizeObserver(fitLink).observe(line.closest('.head-text')); }
 	$('#browser-name').textContent = 'This browser: ' + settings.deviceName;
 	/* the mark's dot is red only while OBS is recording and we can see it; grey otherwise, never a false REC */
 	document.body.dataset.rec = state.link === 'connected' && !state.obsClosed && state.status && state.status.recActive && !state.status.recPaused ? 'on' : 'off';
@@ -3392,6 +3425,17 @@ function renderHead() {
 	helpBtn.onclick = () => { view.help = true; render(); };
 }
 
+/** Where "Connected to BOOTH-PC" doesn't fit on its line, the name stands alone beside the green dot; the words are still read out. */
+function fitLink() {
+	const line = $('#link-line'), words = line.querySelector('.link-words');
+	if (!words) return;
+	words.classList.remove('sr');
+	line.style.whiteSpace = 'nowrap';
+	const long = line.scrollWidth > line.clientWidth;
+	line.style.whiteSpace = '';
+	words.classList.toggle('sr', long);
+}
+
 /* Alerts don't sit on top of the screens: they notify, and show up in the Desk chat. */
 /** "Video didn't work", until it is opened, closed or no longer true. Rebuilt only when its words change, so it is read out once. */
 function renderBanners() {
@@ -3400,7 +3444,7 @@ function renderBanners() {
 	host.dataset.sig = sig;
 	host.replaceChildren(...(m ? [h('div.fail-msg',
 		h('button.fail-open', { type: 'button', 'aria-label': m.title + '. ' + m.text + (failNotes.size === 1 ? ' Open the clip' : ' Open Recordings'), onclick: openFailures },
-			icon('alert', 22), h('span.grow', h('b', m.title), h('small', m.text))),
+			icon('alert', 22), h('span.grow', h('b', m.title), ' ', h('small', m.text))),
 		h('button.round.fail-x', { type: 'button', 'aria-label': 'Dismiss', onclick: () => { failNotes.clear(); showFailures(false); } }, icon('close', 20)))] : []));
 }
 
@@ -3417,7 +3461,7 @@ function box(o) {
 	const dlg = h('dialog.box' + (o.cls || ''), { 'aria-labelledby': id });
 	const shut = () => { if (!o.stay && o.onClose) o.onClose(); };
 	const k = (x, cls) => x && h('button' + cls, { type: 'button', 'aria-label': x.name, 'data-key': x.key, disabled: !!x.off, onclick: x.run }, x.icon ? icon(x.icon, 22) : null, x.label);
-	const keys = o.main || o.second || o.foot ? h('div.box-keys', k(o.main, o.main && o.main.danger ? '.btn.danger-fill.box-main' : '.btn.primary.box-main'), k(o.second, '.btn.text.box-second'), o.foot) : null;
+	const keys = o.main || o.second || o.foot ? h('div.box-keys', k(o.main, o.main && o.main.danger ? '.btn.danger-fill.box-main' : o.main && o.main.tonal ? '.btn.tonal.box-main' : '.btn.primary.box-main'), k(o.second, '.btn.text.box-second'), o.foot) : null;
 	dlg.append(h('div.box-head', h('div.box-titles', h('h2.box-title#' + id, o.title), o.sub ? h('div.box-sub', o.sub) : null), o.head,
 		o.stay || !o.onClose ? null : h('button.box-x', { type: 'button', 'aria-label': o.closeName || 'Close', 'data-key': 'box-x', onclick: shut }, icon('close', 22))),
 	h('div.box-body' + (keys ? '' : '.box-last'), o.body), keys || '');
@@ -4018,7 +4062,7 @@ function factsRow() {
 	];
 	return h('div.mo-facts', { role: 'group', 'aria-label': 'Stream and PC' }, cells.map(([label, group, value, look, words, pc]) => {
 		const v = h('span.mo-fact-v'), wd = h('span.mo-fact-w');
-		const el = h('button.mo-fact', { type: 'button', 'data-key': 'fact-' + label, onclick: () => openStream(group) }, h('span.mo-fact-l', label), v, wd);
+		const el = h('button.mo-fact', { type: 'button', 'data-key': 'fact-' + label, onclick: () => openStream(group) }, h('span.mo-fact-l', label), ' ', v, ' ', wd);
 		const paint = () => {
 			/* OBS closed: what only OBS knows isn't known */
 			const shut = pc && state.obsClosed && !lost(), q = pc && lost(), t = q || shut ? null : look(), w = q || shut ? null : words();
@@ -4060,12 +4104,12 @@ function latestClips() {
 		const name = shortName(c) + ' · ' + clockAt(x, c.startMs);
 		const info = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
 		return h('div.mo-tile' + (playing ? '.playing' : ''),
-			h('button.mo-tilepic', { type: 'button', 'data-key': 'tile-play:' + cssId(c.id), 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x) + ', ' + clipLength(keptMs(c)),
+			h('button.mo-tilepic', { type: 'button', 'data-key': 'tile-play:' + cssId(c.id), 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x) + '. ' + (c.number ? c.number + ', ' : '') + clipLength(keptMs(c)),
 				onclick: () => (playing ? player.stop() : player.play(key, x.file, c.startMs, c.endMs, c.startMs, c.skips)) },
-			pic, c.number ? h('span.mo-tilenum', String(c.number)) : null, playing ? h('span.mo-tilestop', icon('stop', 26)) : null, h('span.mo-tilelen', clipLength(keptMs(c)))),
+			pic, c.number ? h('span.mo-tilenum', String(c.number)) : null, ' ', playing ? h('span.mo-tilestop', icon('stop', 26)) : null, h('span.mo-tilelen', clipLength(keptMs(c)))),
 			c.note ? h('button.mo-tiletext', { type: 'button', 'aria-label': 'Clip info, ' + clipName(c, x), onclick: info }, h('span.mo-tilenote', c.note))
 				: h('button.mo-tiletext.add', { type: 'button', 'data-key': 'add-note:' + cssId(c.id), 'aria-label': 'Add note to ' + shortName(c), onclick: () => openNote(key, 'monitor', 'add-note:' + cssId(c.id)) }, h('span.mo-tilenote', 'Add note')),
-			h('button.mo-tilemeta', { type: 'button', 'aria-label': 'Clip info, ' + clipName(c, x), onclick: info }, tag ? tagLabel(tag) : name));
+			h('button.mo-tilemeta', { type: 'button', 'aria-label': 'Clip info, ' + (tag ? tagLabel(tag) + ', ' + clipName(c, x) : name), onclick: info }, tag ? tagLabel(tag) : name));
 	};
 	return h('section.mo-latest', { 'aria-labelledby': 'mo-latest-t' },
 		h('div.mo-head', h('h2#mo-latest-t', 'Latest clips'), h('button.mo-textkey', { type: 'button', onclick: () => { view.name = 'recordings'; render(); } }, 'See all')),
@@ -4168,7 +4212,7 @@ const endTap = { at: 0, src: '' };
 /** Start clip or End, from [src] (the dock, Stage mode, Space). */
 function clipKeyPress(src) {
 	if (state.clipStart === null) {
-		if (!canClip() || (endTap.src === src && performance.now() - endTap.at < END_GUARD_MS)) return;
+		if (!canStartClip() || (endTap.src === src && performance.now() - endTap.at < END_GUARD_MS)) return;
 		startClip();
 		startTap.at = performance.now(); startTap.src = src;
 		if (src === 'stage') feedback.buzz([30]);
@@ -4188,18 +4232,22 @@ function dockLine() {
 	const r = sessionEntry(), running = state.clipStart !== null;
 	const lost = state.link === 'lost', connected = state.link === 'connected';
 	if (running && reminder.showing) return { text: () => 'Still clipping? ' + Math.floor(runningClipMs() / 60000) + ' min so far', act: ['Keep going', keepClipping], amber: true, role: 'alert' };
-	if (running) return { text: () => nextClipName() + ' started at ' + clockAt(r, state.clipStart), act: ['Cancel', cancelClip] };
+	if (running) return noVideo() ? { text: runningSoundOnly, act: ['Cancel', cancelClip], amber: true }
+		: { text: () => nextClipName() + ' started at ' + clockAt(r, state.clipStart), act: ['Cancel', cancelClip] };
 	if (cancelUndoable()) return { text: () => 'Clip cancelled', act: ['Undo', runUndo] };
 	if (state.noteFor) {
 		const rec = recordings.find((x) => x.file === state.noteFor.file), c = rec && rec.clips.find((x) => x.id === state.noteFor.id);
 		if (c) return { text: () => shortName(c) + ' saved · ' + clipLength(keptMs(c)), act: ['Add note', () => openNote(clipKey(rec, c), 'monitor', 'add-note')], note: true };
 		state.noteFor = null;
 	}
+	/* why the keys are off stands before the line about the last clip */
+	if (clipEmpty()) return { text: emptyWords, act: listenHelps() ? ['Listen', () => audio.start()] : null, amber: true };
 	if (freshSaved()) return { text: () => freshSaved() };
 	if (lost) return { text: () => 'No connection to ' + (state.pc || 'the PC') + '. Your clips are safe here.', amber: true };
 	if (!connected) return { text: () => 'Not connected. Clips start once this browser is connected.' };
 	if (state.obsClosed) return { text: () => 'OBS is closed. Clipping comes back when OBS opens.' };
 	if (!session) return { text: () => 'Waiting for OBS' };
+	if (noVideo()) return { text: soundOnlyWords, amber: true };
 	return { text: () => nextClipName() + ' starts at your ' + clickWord() + (settings.spaceForClip && hasKeyboard() ? ' · or press Space' : '') };
 }
 /** The clip dock: always there on Monitor, above the tabs, so nothing floats. One line, then Start clip and Clip that, or End across. */
@@ -4212,17 +4260,18 @@ function clipDock() {
 	let keys;
 	if (running) {
 		const end = h('button.mo-end', { type: 'button', 'data-key': 'clip', onclick: () => clipKeyPress('dock') }, icon('stop', 24), bind(h('span'), () => 'End ' + clipLength(runningClipMs())));
-		live.push([end, null, () => end.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long')]);
-		end.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long');
+		const endName = () => end.setAttribute('aria-label', 'End ' + clipLength(runningClipMs()) + ', end the clip');
+		live.push([end, null, endName]);
+		endName();
 		keys = [end];
 	} else {
-		const ok = canClip();
+		const ok = canStartClip();
 		const start = h('button.mo-startclip', { type: 'button', 'data-key': 'clip', disabled: !ok, onclick: () => clipKeyPress('dock'),
-			'aria-label': ok ? 'Start clip' : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting') }, icon('cut', 24), h('span', 'Start clip'));
-		const last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', disabled: !canClipLast(), onclick: clipLast, 'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' },
-			icon('replay', 20), h('span.mo-ct', h('b', 'Clip that'), h('small', 'last ' + lastSecWords())));
+			'aria-label': ok ? 'Start clip' : clipEmpty() ? 'Start clip, ' + emptyWords() : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting') }, icon('cut', 24), h('span', 'Start clip'));
+		const last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', disabled: !canClipLast(), onclick: clipLast, 'aria-label': clipLastName() },
+			icon('replay', 20), h('span.mo-ct', h('b', 'Clip that'), ' ', h('small', 'last ' + lastSecWords())));
 		/* the session needs two seconds of sound first: it looks again each tick until it can act */
-		live.push([last, null, () => { const c = canClipLast(); if (last.disabled === c) last.disabled = !c; }]);
+		live.push([last, null, () => { const c = canClipLast(); if (last.disabled === c) { last.disabled = !c; last.setAttribute('aria-label', clipLastName()); } }]);
 		keys = [start, last];
 	}
 	return h('section.mo-dock', { 'aria-label': 'Clips' }, line, h('div.mo-dockkeys', keys));
@@ -5069,10 +5118,10 @@ function clipItemRow(x, q) {
 	const on = nowPlaying() === key, playing = on && !player.paused;
 	const tid = (hasVideo ? 'still:' : 'snd:') + key;
 	const thumb = lazy(h('button.sp-thumb' + (hasVideo ? '.video' : ''), { type: 'button', 'data-key': 'thumb:' + cssId(c.id), tabindex: selecting ? '-1' : undefined,
-		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c),
+		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c) + '. ' + (x.n || '') + ', ' + clipLength(keptMs(c)),
 		onclick: selecting ? pick : () => (playing ? player.stop() : on ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)) },
 	hasVideo ? null : h('div.sp-tbars.flat', { 'aria-hidden': 'true' }),
-	h('span.sp-tnum', { 'aria-hidden': 'true' }, String(x.n || '·')), h('span.sp-tlen', { 'aria-hidden': 'true' }, clipLength(keptMs(c))),
+	h('span.sp-tnum', { 'aria-hidden': 'true' }, String(x.n || '·')), ' ', h('span.sp-tlen', { 'aria-hidden': 'true' }, clipLength(keptMs(c))),
 	on ? h('span.sp-ton', { 'aria-hidden': 'true' }, icon(playing ? 'stop' : 'play', 22)) : null), tid, (el) => {
 		if (hasVideo) { const u = heroStill(file, x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); el.dataset.still = file + '@' + Math.round(x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); if (u) el.style.backgroundImage = 'url("' + u + '")'; return; }
 		const old = el.querySelector('.sp-tbars');
@@ -5082,20 +5131,23 @@ function clipItemRow(x, q) {
 	/* at most one button: Download, or Try again */
 	const btn = !selecting && s && (s.act === 'download' || (s.step === 'failed' && s.act === 'again')) ? (s.act === 'download'
 		? h('button.sp-rbtn.round-dl', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': s.full, title: s.full, onclick: s.fn }, icon('down', 22))
-		: h('button.sp-rbtn.bad', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
+		: h('button.sp-rbtn.tonal', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
 	const flash = spFlash && spFlash.id === c.id && Date.now() < spFlash.until;
 	const later = s && s.hasWish && (s.step === 'waiting' || s.step === 'extracting') ? s.note : null;
 	const state = !s ? null : s.step === 'extracting' ? queuePill(s.short, s.extracted, later) : s.step === 'waiting' ? queuePill(s.short, null, later)
-		: h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.short, s.short2 ? h('span.sp-missing', s.short2) : null);
-	const tags = settings.showTags !== false && (c.tags || []).length ? h('span.row-tags', c.tags.map((t) => h('span.row-tag', lit(tagLabel(t), q)))) : null;
+		: h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.short, ' ', s.short2 ? h('span.sp-missing', s.short2) : null);
+	const tags = settings.showTags !== false && (c.tags || []).length ? h('span.row-tags', c.tags.map((t) => [h('span.row-tag', lit(tagLabel(t), q)), ' '])) : null;
 	const name = c.note || shortName(c);
+	const when = (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)) + ' · ' + x.by;
 	const open = h('button.sp-open', { type: 'button', 'data-key': 'open:' + cssId(c.id),
 		role: selecting ? 'checkbox' : undefined, 'aria-checked': selecting ? String(picked) : undefined,
-		'aria-label': (selecting ? '' : 'Clip info: ') + clipName(c, r) + (c.fav ? ', starred' : '') + (s ? '. ' + s.short + (s.short2 ? ', ' + s.short2 : '') + (later ? '. ' + later : '') : ''),
+		/* the words as they stand on the row, then what they don't say */
+		'aria-label': (selecting ? '' : 'Clip info: ') + name + ', ' + when + (s ? '. ' + s.short + (s.short2 ? ', ' + s.short2 : '') + (later ? '. ' + later : '') : '')
+			+ (tags ? '. ' + c.tags.map(tagLabel).join(' ') : '') + (name === clipName(c, r) ? '' : '. ' + clipName(c, r)) + (c.fav ? ', starred' : ''),
 		onclick: selecting ? pick : () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); } },
-	h('b', c.fav ? h('span.rl-star', { 'aria-hidden': 'true' }, icon('starOn', 14)) : null, lit(name, q)),
-	h('small', (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)) + ' · ' + x.by),
-	state, tags);
+	h('b', c.fav ? h('span.rl-star', { 'aria-hidden': 'true' }, icon('starOn', 14)) : null, lit(name, q)), ' ',
+	h('small', when), ' ',
+	state, ' ', tags);
 	if (!selecting) holdToSelect(open, key);
 	return h('div.sp-row' + (flash ? '.flash' : '') + (on ? '.playing' : '') + (selecting ? '.selecting' : '') + (picked ? '.picked' : ''), { 'data-clip': cssId(c.id) },
 		selecting ? h('span.rl-check', { 'aria-hidden': 'true', onclick: pick }, picked ? icon('check', 18) : null) : null,
@@ -5250,8 +5302,9 @@ function openSession(file, clipId) {
 /** "Morning", "Afternoon", "Evening", "Night". */
 const partOfDay = (at) => { const hh = new Date(at).getHours(); return hh >= 5 && hh <= 11 ? 'Morning' : hh >= 12 && hh <= 16 ? 'Afternoon' : hh >= 17 && hh <= 21 ? 'Evening' : 'Night'; };
 /** A session's time in a pill of its date's colour; the date shows under it once the date's heading has scrolled away. */
-const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes())),
-	h('small', new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' })));
+const clockMinutes = (at) => pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
+/* (the date is the stylesheet's to show, so the header's name is the same stuck or not) */
+const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
 /**
  * One session in its date's box, as one card: its header (time, part of the day, length and clips, an exception line, open: the OBS
  * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
@@ -5269,11 +5322,12 @@ function sessionSection(o, items, all, found = false, total = 0) {
 	const toggle = found ? () => openSession(file) : () => foldSession(file);
 	/* spoken: the part of the day with its date, so two mornings don't sound alike */
 	const spoken = part + ', ' + sessionDate(o.startedAt);
+	const olderList = state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list';
 	const head = h('div.rl-shead',
-		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + spoken + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', The PC has an older list' : '') + (open ? ', ' + name : '') },
-			timePill(o.startedAt),
-			h('span.rl-words', h('b.rl-title', part), h('small.rl-facts', facts), exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null,
-				behind ? h('small.rl-exc.amber', state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list') : null,
+		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + part + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
+			timePill(o.startedAt), ' ',
+			h('span.rl-words', h('b.rl-title', part), ' ', h('small.rl-facts', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
+				behind ? h('small.rl-exc.amber', olderList) : null, ' ',
 				/* open: the OBS file's own name, to match it with the file on the PC */
 				open ? h('small.rl-file', name) : null)),
 		h('button.round.rl-more', { type: 'button', 'data-key': 'sess-more:' + sid, 'aria-label': 'More about ' + spoken, 'aria-haspopup': 'dialog',
@@ -9095,12 +9149,24 @@ function failure(error, code, missing, startMs) {
 		: missing || code === 'recording_missing' ? "The PC can't find this recording. Check it's in OBS's recordings folder."
 			: code === 'disk_full' ? 'The PC is out of space. Free some there, then try Extract again.'
 				: code === 'tools_missing' ? 'The PC app is missing a part it needs. Install OBS Director again.'
+					: code === 'nothing_captured' ? 'Nothing of this clip was recorded.'
 					: code === 'recording_unreadable' || code === 'piece_damaged' ? "The PC couldn't read part of the recording. Check it plays at " + at + ' on the PC.'
 						: code === 'wrong_length' ? 'The video came out the wrong length. ' + again
 							: code === 'no_sound' ? "The video came out with no sound. Check the recording's sound at " + at + ' on the PC.'
 								: code === 'save_failed' ? "The PC couldn't save the video. Check its videos folder, then try Extract again."
 									: plainWords(error) ? error : "The PC couldn't make this video. " + again;
 	return { line, details: ktTrim(error) && error !== line ? noFolders(error) : null };
+}
+const failTitle = (j) => (j.errorCode === 'nothing_captured' ? 'This clip has no video' : 'The video didn’t work');
+/**
+ * Nothing of the clip was recorded: the same ask fails the same way, so no key offers it, until the start or end that would be
+ * asked for now (the booth list's, else [own]) differs from what that job was asked with.
+ */
+function noRetry(j, own) {
+	if (!j || j.errorCode !== 'nothing_captured' || !videoFailed(j)) return false;
+	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId);
+	const cut = on ? { startMs: on.from, endMs: on.to, skips: on.skips } : own;
+	return !cut || Queue.sameCut(j, Queue.cut(cut));
 }
 const queueLine = (q) => (q.space ? 'Waiting for space on the PC. It starts by itself once there is room.' : q.off ? "The PC app isn't running. It starts it once it is."
 	: q.paused ? 'Paused on the PC.' : q.after ? 'Starts when OBS stops recording and streaming.' : q.ahead === 0 ? 'The PC starts it as soon as it can.'
@@ -9138,8 +9204,9 @@ function videoStand(r, c, x) {
 		act: controller ? 'again' : null, button: controller ? 'Extract again' : null, full: 'Extract video again', fn: extract, short: 'Changed since asked' });
 	else if (failed) {
 		const why = failure(v.error || '', v.errorCode || '', v.state === 'missing', x.fileClip.startMs);
-		s = b({ step: 'failed', tone: 'bad', ic: 'alert', title: 'The video didn’t work', line: why.line, details: why.details, act: controller ? 'again' : 'ask',
-			button: controller ? 'Extract again' : 'Ask again', full: controller ? 'Extract video again' : 'Ask the booth for the video', fn: extract, short: 'Didn’t work' });
+		const again = !noRetry(v, x.fileClip);
+		s = b({ step: 'failed', tone: 'bad', ic: 'alert', title: failTitle(v), line: why.line, details: why.details, act: controller ? 'again' : 'ask',
+			button: !again ? null : controller ? 'Extract again' : 'Ask again', full: controller ? 'Extract video again' : 'Ask the booth for the video', fn: extract, short: 'Didn’t work' });
 	} else if (running) s = b({ step: 'extracting', tone: 'busy', ic: 'sync', title: 'Extracting the video', line: 'The PC is cutting it from the recording', ...(whenReady ? ready() : {}), note: later, quiet: !!later,
 		pct, extracted: v.progress || 0, extractedLabel: 'Extracting', short: 'Extracting ' + pct });
 	else if (pending) {
@@ -9165,7 +9232,7 @@ function videoStand(r, c, x) {
 function videoCard(s) {
 	if (!s) return null;
 	const wide = s.button && !s.quiet && (s.act === 'whenReady' || s.step === 'failed' || !!s.second);
-	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.step === 'failed' ? 'bad' : s.tone === 'warn' ? 'warn' : s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
+	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.tone === 'warn' ? 'warn' : s.step === 'failed' || s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
 	const key = (label, full, fn, k) => h('button.cp-btn.text', { type: 'button', 'data-key': k, 'aria-label': full, onclick: fn }, label);
 	const part = (v, label) => h('div.ci-part' + (v >= 1 ? '.full' : ''), h('div.ci-bar', h('i', { style: { width: Math.round(Math.min(1, v) * 100) + '%' } })), h('span', label));
 	return h('section.ci-video.tone-' + s.tone, { 'aria-label': 'Video' },
@@ -9417,7 +9484,7 @@ function clipPageRows(r, c, key, close) {
 	};
 	const canVideo = hasVideo && controller;
 	const still = hasVideo && x.fileClip ? heroStill(x.file, x.fileClip.startMs + Math.min(3000, lenMs / 3)) : null;
-	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': canVideo ? 'The video. Play it.' : 'The sound. Play it.',
+	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': (canVideo ? 'The video, ' : 'The sound, ') + clipLength(lenMs) + '. Play it.',
 		onclick: canVideo ? playVideo : playAudio, style: still ? { backgroundImage: 'url("' + still + '")' } : undefined },
 		hasVideo ? null : heroWave(r, c),
 		h('span.ci-pic-play', { 'aria-hidden': 'true' }, icon('play', 30)),
@@ -9836,7 +9903,7 @@ function stageView() {
 	const running = state.clipStart !== null;
 	const r = sessionEntry();
 	const lost = state.link !== 'connected', known = !!state.status;
-	const ok = canClip();
+	const ok = canStartClip();
 	/* the screen kept awake while Stage mode is up, whatever Keep the screen on says; Monitor gives it back */
 	if (!lost) wake.hold(true);
 	const top = lost ? bind(h('span.sg-status.lost'), () => 'No connection to ' + (state.pc || 'the PC') + ' · last seen ' + (s.recActive ? 'recording' : 'stopped'))
@@ -9846,21 +9913,26 @@ function stageView() {
 	const clips = r ? r.clips : [];
 	const newest = clips.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
 	const noteC = state.noteFor && r && r.clips.find((c) => c.id === state.noteFor.id);
+	/* a clip now would be sound only (nothing at all is said on the key) */
+	const soundOnly = () => noVideo() && !clipEmpty();
 	const lineText = () => (running && reminder.showing ? 'Still clipping? ' + Math.floor(runningClipMs() / 60000) + ' min so far'
-		: running ? nextClipName() + ' started ' + clockAt(r, state.clipStart)
+		: running ? (noVideo() ? runningSoundOnly() : nextClipName() + ' started ' + clockAt(r, state.clipStart))
 			: cancelUndoable() ? 'Clip cancelled'
 				: noteC ? clipLength(keptMs(noteC)) + ' saved · note it later in Recordings'
-					: freshSaved() || clipsText(clips.length).replace('No clips', '0 clips') + ' so far' + (newest ? ' · last one saved ' + clipLength(keptMs(newest)) : ''));
-	const why = lost ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS';
+					: clipEmpty() ? emptyWords()
+					: freshSaved() || (soundOnly() ? soundOnlyWords() : clipsText(clips.length).replace('No clips', '0 clips') + ' so far' + (newest ? ' · last one saved ' + clipLength(keptMs(newest)) : '')));
+	/* (a clip that would be empty says so on the line above the key, where there is room for the sentence) */
+	const why = lost ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : clipEmpty() ? emptyWords() : 'Waiting for OBS';
+	const amber = running ? reminder.showing || noVideo() : !cancelUndoable() && !noteC && (clipEmpty() || (!freshSaved() && soundOnly()));
 	const key = h('button.sg-key' + (running ? '.running' : ok ? '' : '.off'), { type: 'button', 'data-key': 'clip', disabled: !ok && !running, onclick: () => clipKeyPress('stage'),
 		'aria-label': running ? 'End clip' : ok ? 'Start clip, ' + nextClipName() : 'Start clip, ' + why },
 	running ? [bind(h('span.sg-len'), () => clipLength(runningClipMs())), h('span.sg-word', icon('stop', 24), 'End clip')]
-		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok ? null : h('span.sg-why', why)]);
+		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok || clipEmpty() ? null : h('span.sg-why', why)]);
 	/* under the key: Clip that while idle, Cancel clip while one runs, then Undo for as long as Monitor offers it */
 	const second = running ? h('button.sg-second', { type: 'button', 'data-key': 'stage-cancel', onclick: cancelClip }, 'Cancel clip')
 		: cancelUndoable() ? h('button.sg-second', { type: 'button', 'data-key': 'stage-undo', onclick: runUndo }, icon('undo', 20), 'Undo cancel')
-			: h('button.sg-second', { type: 'button', 'data-key': 'stage-last', onclick: clipLast, disabled: !canClipLast(), 'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' }, icon('replay', 20), 'Clip that · last ' + lastSecWords());
-	if (!running && !cancelUndoable()) live.push([second, null, () => { const c = canClipLast(); if (second.disabled === c) second.disabled = !c; }]);
+			: h('button.sg-second', { type: 'button', 'data-key': 'stage-last', onclick: clipLast, disabled: !canClipLast(), 'aria-label': clipLastName() }, icon('replay', 20), 'Clip that · last ' + lastSecWords());
+	if (!running && !cancelUndoable()) live.push([second, null, () => { const c = canClipLast(); if (second.disabled === c) { second.disabled = !c; second.setAttribute('aria-label', clipLastName()); } }]);
 	return h('main.sg', h('h1.sr', 'Stage mode'),
 		h('div.sg-top', h('span.sg-where', { role: 'status' }, h('span.dot', { style: { background: dotInk } }), top),
 			h('button.sg-exit', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Exit stage mode')),
@@ -9869,7 +9941,7 @@ function stageView() {
 				known ? bind(h('div.sg-time' + (clockOn ? '' : '.muted')), () => tc(nowFileTimeMs())) : h('div.sg-time.muted', '–:–:–'),
 				/* the level only while listening: an empty meter would look like a silent mix */
 				state.listening && !lost ? meterBlock(true) : h('div.sg-hint', 'Level shows while you listen' + (hasKeyboard() ? ' · press L' : '')),
-				bind(h('div.sg-line' + (running && reminder.showing ? '.amber' : ''), { role: 'status' }), lineText),
+				bind(h('div.sg-line' + (amber ? '.amber' : ''), { role: 'status' }), lineText),
 				hasKeyboard() ? h('div.sg-keys-hint', 'Space starts and ends a clip. Esc leaves stage mode.') : null),
 			h('div.sg-act', key, second)));
 }

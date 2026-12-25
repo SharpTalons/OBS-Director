@@ -168,6 +168,10 @@ object SyncManager {
 
     // ---------------------------------------------------------------- the PC's catalog
 
+    private val lengths = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** how long OBS recording [file] really is, as the PC measured it; 0 when it hasn't said */
+    fun trueLength(file: String): Long = lengths[file] ?: 0
+
     private suspend fun reconcile() {
         val r = Director.rpc("recordings.list", emptyMap()) ?: return
         if (!r.ok()) {
@@ -181,6 +185,7 @@ object SyncManager {
         for (el in runCatching { d["recordings"]!!.jsonArray }.getOrDefault(emptyList())) {
             val o = runCatching { el.jsonObject }.getOrNull() ?: continue
             seen += o.str("file")
+            o.long("durationMs").let { if (it > 0) lengths[o.str("file")] = it }
             applyCatalog(o, port)
         }
         // marked here while the PC couldn't be told: tell it now
@@ -192,6 +197,7 @@ object SyncManager {
 
     private fun applyCatalog(o: JsonObject, port: Int = 4470) {
         val f = o.str("file").ifBlank { return }
+        o.long("durationMs").let { if (it > 0) lengths[f] = it }
         val aac = runCatching { o["aac"]!!.jsonObject }.getOrNull() ?: return
         val wantedHere = o.bool("syncWanted")
         val cur = of(f)

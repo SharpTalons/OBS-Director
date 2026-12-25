@@ -203,13 +203,17 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 
 /** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
-                        job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0) = VideoFacts(
+                        job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
+                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0) = VideoFacts(
     canExtract = canExtract, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
     soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
     job = job?.state, progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
-    errorCode = job?.errorCode.orEmpty(), startMs = startMs)
+    errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
+    // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
+    changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
+        job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut)))
 
 /** A state's colour: its words, bar and button. */
 internal fun toneInk(t: VideoTone): Color = when (t) {
@@ -239,6 +243,7 @@ internal fun PagePill(label: String, name: String = label, tone: VideoTone = Vid
  * The video card: the only place on the clip's page that speaks of its video. Its title, one line, at most one button (and
  * "Extract video again" as a text button when that is offered too), and the two-part bar: extracted, then on this phone.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () -> Unit, onSecond: () -> Unit = {}) {
     var details by rememberSaveable { mutableStateOf(false) }
@@ -254,9 +259,9 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
             }
         }
         // a longer key, or one that goes with a second, has a line of its own under the words
-        val wide = card.button != null && (card.act == VideoAct.WHEN_READY || card.step == VideoStep.FAILED || card.second != null)
+        val wide = card.button != null && !card.quiet && (card.act == VideoAct.WHEN_READY || card.step == VideoStep.FAILED || card.second != null)
         val end: @Composable () -> Unit = {
-            if (card.button != null && !wide) PagePill(card.button, card.buttonName ?: card.button, card.tone,
+            if (card.button != null && !wide && !card.quiet) PagePill(card.button, card.buttonName ?: card.button, card.tone,
                 bright = card.act == VideoAct.EXTRACT || card.act == VideoAct.DOWNLOAD, onClick = onButton)
             else if (card.percent != null) Text(card.percent, style = Type.lead.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
         }
@@ -271,7 +276,12 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
         if (wide) Box(Modifier.fillMaxWidth().padding(end = 4.dp), propagateMinConstraints = true) {
             PagePill(card.button!!, card.buttonName ?: card.button, card.tone, bright = card.step != VideoStep.FAILED, onClick = onButton)
         }
-        card.second?.let { QuietKey(it, card.secondName ?: it, onSecond) }
+        // the quiet keys side by side (one under the other where they don't fit)
+        val quiet = card.button != null && card.quiet
+        if (quiet || card.second != null) androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+            if (quiet) QuietKey(card.button!!, card.buttonName ?: card.button, onButton)
+            card.second?.let { QuietKey(it, card.secondName ?: it, onSecond) }
+        }
         // the two-part bar: how far the video is extracted on the PC, and how far it is on this phone
         if (card.step != VideoStep.COMING && card.step != VideoStep.FAILED) Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp).semantics(mergeDescendants = true) {
             stateDescription = "${card.extractedLabel} ${(card.extracted * 100).toInt()}%, ${card.phoneLabel} ${(card.toPhone * 100).toInt()}%"

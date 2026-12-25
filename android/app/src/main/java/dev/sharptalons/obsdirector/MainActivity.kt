@@ -30,6 +30,10 @@ object MainIntents {
      *  "|info" for its Clip info or "|download" for that with the size question. */
     const val ACTION_RECORDINGS = "dev.sharptalons.obsdirector.open.RECORDINGS"
     const val EXTRA_OPEN = "open"
+    /** when a notification was made, so two for the same clip are two */
+    const val EXTRA_AT = "at"
+    /** What tells one intent from another: what it asks and, for a notification, when it was made. */
+    fun key(intent: android.content.Intent?): String = "${intent?.action}|${intent?.getStringExtra(EXTRA_OPEN)}|${intent?.getLongExtra(EXTRA_AT, 0)}"
     var startScreen by androidx.compose.runtime.mutableStateOf<String?>(null)
     /** the session (and clip) Recordings opens with, from a notification */
     var startOpen: String? = null
@@ -42,6 +46,8 @@ object MainIntents {
 }
 
 class MainActivity : ComponentActivity() {
+    private companion object { const val HANDLED = "handled" }
+
     private var closing = false
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -60,8 +66,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        // an app shortcut acts once: not again when the window is made anew (a new text size, a new phone setting)
-        if (savedInstanceState == null && handle(intent)) return
+        // a shortcut or a notification acts once: not again when the window is made anew with the same one (a new text size,
+        // a phone setting). A window Android closed and a tap opens again has another one, and that one is acted on
+        handled = savedInstanceState?.getString(HANDLED)
+        val now = MainIntents.key(intent)
+        if (now != handled) { handled = now; if (handle(intent)) return }
         setContent { DirectorTheme {
             // in Android's small window (left the app while a video played) only the picture shows
             val pip by dev.sharptalons.obsdirector.ui.VideoNow.pip.collectAsState()
@@ -95,7 +104,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        // kept, so a window made anew knows which it last acted on
+        setIntent(intent)
+        handled = MainIntents.key(intent)
         handle(intent)
+    }
+
+    /** the last intent acted on ([MainIntents.key]) */
+    private var handled: String? = null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(HANDLED, handled)
     }
 
     /** Shuts the app down: from Exit on the app icon, or Back pressed twice on Monitor with nothing going on. */
@@ -178,6 +198,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         MainIntents.leavingOnPurpose = false
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
+        dev.sharptalons.obsdirector.core.PhoneVideos.retry()
         if (videoWasOn) {
             videoWasOn = false
             Director.toast("Video stopped with the screen. Turn it on again if you need it.")

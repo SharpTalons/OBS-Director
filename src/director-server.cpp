@@ -2157,7 +2157,9 @@ QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObje
 			      {"skips", o.value("skips")}};
 		clips.append(k);
 	}
-	if (clips.isEmpty())
+	/* none left on the phone: what was kept of this recording goes. A list with nothing usable in it is refused */
+	const bool emptied = args.value("clips").isArray() && args.value("clips").toArray().isEmpty();
+	if (clips.isEmpty() && !emptied)
 		return "empty_list";
 	const QString path = userFile(c.deviceId);
 	QDir().mkpath(QFileInfo(path).absolutePath());
@@ -2167,7 +2169,8 @@ QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObje
 	for (const QJsonValue &v : lists)
 		if (v.toObject().value("file").toString() != file)
 			kept.append(v);
-	kept.prepend(QJsonObject{{"file", file}, {"clips", clips}, {"sent", now}, {"added", false}});
+	if (!emptied)
+		kept.prepend(QJsonObject{{"file", file}, {"clips", clips}, {"sent", now}, {"added", false}});
 	while (kept.size() > 30)
 		kept.removeLast();
 	u["id"] = c.deviceId;
@@ -2176,6 +2179,10 @@ QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObje
 	if (!BoothFiles::writeJson(path, u))
 		return "write_failed";
 	*out = QJsonObject{{"file", file}, {"sent", now}, {"clips", int(clips.size())}};
+	if (emptied) {
+		writeUsers();
+		return {};
+	}
 	dock->addFeed(tr("%1 sent a clip list (%2 clips)").arg(c.device).arg(clips.size()), true);
 	inbox(QJsonObject{{"kind", "list"},
 			  {"id", c.deviceId},

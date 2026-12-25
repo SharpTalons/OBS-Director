@@ -208,19 +208,6 @@ fun startTooSoon(endTapAt: Long, now: Long): Boolean = endTapAt > 0 && now >= en
 
 fun clipThatTooSoon(lastAt: Long, now: Long): Boolean = lastAt > 0 && now >= lastAt && now - lastAt < CLIP_THAT_GUARD_MS
 
-/** What to do with a clip's end marker that couldn't be sent: send it now, wait for the connection, or drop it. */
-enum class MarkerNext { SEND, WAIT, DROP }
-
-/** How late a kept end marker may still go in: later, it would stand at a wrong place in the recording. */
-const val MARKER_LATE_MS = 60_000L
-
-fun markerNext(linkUp: Boolean, recActive: Boolean, sameFile: Boolean, lateMs: Long): MarkerNext = when {
-    lateMs > MARKER_LATE_MS -> MarkerNext.DROP
-    !linkUp -> MarkerNext.WAIT
-    !recActive || !sameFile -> MarkerNext.DROP
-    else -> MarkerNext.SEND
-}
-
 /** Stage mode's line under the meter. */
 fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingLength: String?, saved: String?, clipsSoFar: Int, lastLength: String?): String = when {
     running && stillMin > 0 -> "Still clipping? $stillMin min so far"

@@ -254,7 +254,6 @@ object VideoEdit {
      */
     suspend fun fillIn(context: Context, v: PhoneVideo, ch: Change, r: Recording, inSession: Clip, still: Boolean): List<VideoPart>? {
         var parts = partsOf(v)
-        val small = v.quality.toIntOrNull()?.let { it <= 720 } == true
         for ((i, m) in ch.missing.withIndex()) {
             PhoneVideos.tell(v.key, "Asking the PC for ${secs(m.second - m.first)} (${i + 1} of ${ch.missing.size})")
             val id = "${v.clipId}-p${m.first}"
@@ -289,7 +288,7 @@ object VideoEdit {
                 PhoneVideos.tell(v.key, "Making a still picture for ${secs(ms)}")
                 val edge = if (atStart) parts.first() else parts.last()
                 val from = if (atStart) inSession.startMs else inSession.endMs - ms
-                val piece = stillPart(context, edge, atStart, r, inSession, from, from + ms, small) ?: return null
+                val piece = stillPart(context, edge, atStart, r, inSession, from, from + ms) ?: return null
                 parts = if (atStart) listOf(piece) + parts else parts + piece
             }
         }
@@ -356,7 +355,7 @@ object VideoEdit {
     }
 
     /** A still picture (the video's nearest frame) with the phone's sound from [from] to [to] (session times), as a little video. */
-    private suspend fun stillPart(context: Context, edge: VideoPart, atStart: Boolean, r: Recording, c: Clip, from: Long, to: Long, small: Boolean): VideoPart? {
+    private suspend fun stillPart(context: Context, edge: VideoPart, atStart: Boolean, r: Recording, c: Clip, from: Long, to: Long): VideoPart? {
         val frame = withContext(Dispatchers.IO) {
             runCatching {
                 val m = MediaMetadataRetriever()
@@ -373,8 +372,10 @@ object VideoEdit {
         val ok = pieces.isNotEmpty() && withContext(Dispatchers.IO) { ClipAudio.cut(pieces, from, to, sound, spareMs = 0) }
         if (!ok) { Director.toast("This clip's sound for that part isn't on this phone."); return null }
         val out = PhoneVideos.workFile("still-${c.id}-$from.mp4")
-        val options = StudioExport.Options(listOf(Uri.fromFile(png)), listOf(to - from), StudioExport.Shape.WIDE, whatsApp = small,
-            fill = false, zoom = false, between = StudioExport.Between.CUT)
+        // the frame just taken is the video's own shape and size, upright or wide, 1080 lines or 360
+        val (w, h, rate) = VideoSizes.still(frame.width, frame.height)
+        val options = StudioExport.Options(listOf(Uri.fromFile(png)), listOf(to - from), StudioExport.Shape.WIDE,
+            fill = false, zoom = false, between = StudioExport.Between.CUT, size = StudioExport.Size(w, h, rate))
         val err = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val t = StudioExport.start(context, options, sound, 0, to - from, out, progress = {}) { e -> if (cont.isActive) cont.resume(e) }

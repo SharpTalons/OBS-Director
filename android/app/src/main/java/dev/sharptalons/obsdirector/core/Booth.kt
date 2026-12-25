@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import dev.sharptalons.obsdirector.net.ok
 import dev.sharptalons.obsdirector.service.Notifier
 import kotlinx.coroutines.CoroutineScope
@@ -114,6 +116,10 @@ object Booth {
     /** each asked clip's jobs the PC's list already had when it was asked for: another one there is the answer to it */
     private val before = HashMap<String, Set<String>>()
 
+    private val listedState = MutableStateFlow(false)
+    /** the PC's job list has come on this connection: nothing acts on one from before */
+    val listed: StateFlow<Boolean> get() = listedState
+
     private fun publish() {
         // the list shows what was asked for: the PC's own job takes the mark's place
         asked.entries.removeAll { (key, mark) ->
@@ -122,7 +128,30 @@ object Booth {
         jobsState.value = theirs + asked.values
     }
     private fun setJobs(list: List<VideoJob>) = synchronized(asked) { theirs = list; publish() }
-    private fun forgetAsked() = synchronized(asked) { asked.clear(); sending.clear(); before.clear(); publish() }
+    /**
+     * The PC's whole list. The first of a connection settles what was asked before it: a mark whose request isn't on its way
+     * and whose job isn't there never reached the PC.
+     */
+    private fun list(jobs: List<VideoJob>) = synchronized(asked) {
+        if (!listedState.value) asked.keys.retainAll(sending)
+        theirs = jobs
+        publish()
+        listedState.value = true
+    }
+    /** A new connection or a lost one: the list from before says nothing now. What was asked stays until the new one comes. */
+    private fun stale() = synchronized(asked) { listedState.value = false; theirs = emptyList(); publish() }
+    private suspend fun refresh(): List<VideoJob>? = take(Director.rpc("video.list", emptyMap()))
+
+    /** What video.list answered, taken in; the jobs, or null when it gave none. */
+    private fun take(res: JsonObject?): List<VideoJob>? {
+        val d = res?.takeIf { it.ok() }?.data() ?: return null
+        val jobs = parseJobs(d["jobs"] ?: return null)
+        list(jobs)
+        parseApp(d["app"])?.let { appState.value = it }
+        d["requests"]?.let { requestsState.value = parseRequests(it) }
+        d["approval"]?.jsonPrimitive?.booleanOrNull?.let { approvalState.value = it }
+        return jobs
+    }
     private val requestsState = MutableStateFlow<List<VideoRequest>>(emptyList())
     /** requests waiting for the controller's yes or no */
     val requests: StateFlow<List<VideoRequest>> get() = requestsState
@@ -137,31 +166,30 @@ object Booth {
     private val sentSuggest = HashMap<String, Int>()
 
     fun init() {
+        pictureStore()?.let { f -> runCatching { picturesState.value = Json.decodeFromString<Map<String, VideoInfo>>(f.readText()) } }
         scope.launch { suggestLoop() }
     }
 
+    private val picturesState = MutableStateFlow<Map<String, VideoInfo>>(emptyMap())
+    /** each recording's picture, as the PC measured it; kept, so a clip list shared later has the right frame rate */
+    val pictures: StateFlow<Map<String, VideoInfo>> get() = picturesState
+    private fun pictureStore() = runCatching { java.io.File(Director.appContext().filesDir, "pictures.json") }.getOrNull()
+
     fun onWelcome(info: JsonObject) {
+        // the old list goes before anything is told the booth is there
+        stale()
         availableState.value = info["cutter"]?.jsonPrimitive?.booleanOrNull == true
         onceState.value = info["videoOnce"]?.jsonPrimitive?.booleanOrNull == true
         appState.value = null
-        forgetAsked()
         approvalState.value = info["videoApproval"]?.jsonPrimitive?.booleanOrNull ?: true
         synchronized(sentSuggest) { sentSuggest.clear() }
-        if (!availableState.value) return
-        scope.launch {
-            val res = Director.rpc("video.list", emptyMap()) ?: return@launch
-            if (!res.ok()) return@launch
-            val d = res.data() ?: return@launch
-            d["jobs"]?.let { setJobs(parseJobs(it)) }
-            parseApp(d["app"])?.let { appState.value = it }
-            d["requests"]?.let { requestsState.value = parseRequests(it) }
-            d["approval"]?.jsonPrimitive?.booleanOrNull?.let { approvalState.value = it }
-        }
+        if (!availableState.value) { synchronized(asked) { asked.clear(); publish() }; requestsState.value = emptyList(); return }
+        scope.launch { refresh() }
     }
 
     fun onLost() {
         availableState.value = false
-        forgetAsked()
+        stale()
     }
 
     /** list.changed, video.requests, video.jobs, video.ready, video.settings */
@@ -183,7 +211,7 @@ object Booth {
             }
             "video.jobs" -> {
                 parseApp(d["app"])?.let { appState.value = it }
-                setJobs(parseJobs(d["jobs"] ?: return true))
+                list(parseJobs(d["jobs"] ?: return true))
             }
             "video.settings" -> d["approval"]?.jsonPrimitive?.booleanOrNull?.let { approvalState.value = it }
             "video.ready" -> {
@@ -208,11 +236,14 @@ object Booth {
 
     /** Loads a recording's booth list from the PC (the OBS recording sheet asks when it opens). */
     fun load(file: String) {
+        scope.launch { fetch(file) }
+    }
+
+    /** As [load], waited for. */
+    suspend fun fetch(file: String) {
         if (!availableState.value) return
-        scope.launch {
-            val res = Director.rpc("list.get", mapOf("file" to JsonPrimitive(file))) ?: return@launch
-            if (res.ok()) res.data()?.let { putList(it) }
-        }
+        val res = Director.rpc("list.get", mapOf("file" to JsonPrimitive(file))) ?: return
+        if (res.ok()) res.data()?.let { putList(it) }
     }
 
     /**
@@ -226,26 +257,6 @@ object Booth {
         val d = res.data() ?: return null
         putList(d)
         return listsState.value[file]
-    }
-
-    /** Offers this phone's clip to the booth (Suggest to the booth). From the controller it goes straight on. */
-    fun suggest(file: String, recFile: String, clip: Clip, fileClip: Clip) {
-        scope.launch {
-            if (!availableState.value) { Director.toast("Connect to a PC with OBS Director 0.18 or later to suggest clips."); return@launch }
-            if (sendSuggest(file, fileClip)) {
-                ClipStore.updateClip(recFile, clip.copy(suggested = true))
-                Director.toast(if (Director.canSendClipList.value) "On the booth list." else "Suggested to the booth. The controller decides.")
-            }
-        }
-    }
-
-    private suspend fun sendSuggest(file: String, fileClip: Clip): Boolean {
-        val res = Director.rpc("list.suggest", mapOf("file" to JsonPrimitive(file), "clip" to clipJson(fileClip)))
-        if (res == null) { Director.toast("Connect to the PC to suggest it."); return false }
-        if (!res.ok()) { Director.toast(words(res.err())); return false }
-        res.data()?.let { putList(it) }
-        synchronized(sentSuggest) { sentSuggest["$file:${fileClip.id}"] = sigOf(fileClip) }
-        return true
     }
 
     /**
@@ -296,10 +307,15 @@ object Booth {
         if (Director.link.value != LinkState.CONNECTED) { Director.toast("Connect to the PC first."); return }
         val key = "$file|$clipId"
         val whenToMake = if (now) "now" else "after"
-        val sig = listsState.value[file]?.firstOrNull { it.id == clipId }?.sig?.ifBlank { null } ?: VideoQueue.signature(fileClip)
+        // the cut the PC will make: of a clip on the booth list its own, else this one
+        val onList = listsState.value[file]?.firstOrNull { it.id == clipId }
+        val cut = if (!personal && onList != null) VideoQueue.cut(Clip(onList.id, onList.fromMs, onList.toMs, skips = onList.skips)) else VideoQueue.cut(fileClip)
+        val title = if (!personal && onList != null) onList.title else fileClip.note.trim()
+        // a listener's request waits for the controller: one is enough
+        if (requestsState.value.any { it.file == file && it.clip.id == clipId }) { Director.toast("Asked already. Waiting for the controller."); return }
         synchronized(asked) {
             if (key in sending) return
-            val had = VideoQueue.active(theirs + asked.values, file, clipId, sig)
+            val had = VideoQueue.active(theirs + asked.values, file, clipId, cut)
             // a mark of this phone's own has no job yet that could be changed
             if (had != null && (!onceState.value || had.id == asked[key]?.id || had.whenToMake == whenToMake || VideoQueue.started(had))) {
                 Director.toast("Already in the queue.")
@@ -307,24 +323,43 @@ object Booth {
             }
             sending += key
             before[key] = theirs.filter { it.file == file && it.clipId == clipId }.map { it.id }.toSet()
-            if (had == null) asked[key] = VideoJob("asked:$key", file, clipId, fileClip.number, fileClip.note.trim(), Prefs.settings.value.deviceName, sig,
+            if (had == null) asked[key] = VideoJob("asked:$key", file, clipId, fileClip.number, title, Prefs.settings.value.deviceName, VideoQueue.signature(cut, title),
                 "waiting", 0.0, whenToMake, "", "", System.currentTimeMillis())
             publish()
         }
         val args = mutableMapOf<String, JsonElement>("file" to JsonPrimitive(file), "clipId" to JsonPrimitive(clipId), "when" to JsonPrimitive(whenToMake))
         if (personal) args["clip"] = clipJson(fileClip)
+        PhoneVideos.askedAgain(file, clipId, cut)
         scope.launch {
+            // a PC app that doesn't see to it itself: its own list is read first, for a job another phone, or this one before
+            // a restart, already asked for
+            if (!onceState.value) {
+                val res = Director.rpc("video.list", emptyMap())
+                val jobs = take(res)
+                if (jobs == null || VideoQueue.active(jobs, file, clipId, cut) != null) {
+                    synchronized(asked) { sending -= key; asked -= key; publish() }
+                    Director.toast(when { res == null -> "Connect to the PC first."; jobs == null -> "Couldn't see the PC's queue. Try again."; else -> "Already in the queue." })
+                    return@launch
+                }
+            }
             val res = Director.rpc("video.request", args)
             val d = res?.takeIf { it.ok() }?.data()
             val job = d?.get("job")?.let { parseJob(it) }
+            // no answer at all: the request may have got through, so it stays asked for until a list says
+            val unanswered = res == null || res.err() == "disconnected" || res.err() == "timeout"
+            // waiting for the controller's yes: shown as such from now, not from the next event
+            d?.get("request")?.let { r -> parseRequests(JsonArray(listOf(r))).firstOrNull() }?.let { r ->
+                requestsState.value = requestsState.value.filter { it.rid != r.rid } + r
+            }
             synchronized(asked) {
                 sending -= key
                 // taken, with no job in the answer: it stays asked for until the list shows one (refused, or waiting for
                 // the controller's yes: nothing is queued)
-                if (job != null || d == null || d["state"]?.jsonPrimitive?.content == "waiting_approval") asked -= key
+                if (!unanswered && (job != null || d == null || d["state"]?.jsonPrimitive?.content == "waiting_approval")) asked -= key
                 if (job != null) theirs = theirs.filter { it.id != job.id } + job
                 publish()
             }
+            if (unanswered && Director.link.value == LinkState.CONNECTED) refresh()
             Director.toast(when {
                 res == null -> "Connect to the PC first."
                 d == null -> words(res.err())
@@ -408,6 +443,12 @@ object Booth {
 
     private fun putList(d: JsonObject) {
         val file = d["file"]?.jsonPrimitive?.content ?: return
+        parseVideo(d["video"])?.let { v ->
+            if (picturesState.value[file] != v) {
+                picturesState.value = (picturesState.value - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value }
+                pictureStore()?.let { f -> runCatching { f.writeText(Json.encodeToString(picturesState.value)) } }
+            }
+        }
         val clips = (d["clips"] as? JsonArray)?.mapNotNull { parseClip(it) } ?: return
         listsState.value = listsState.value + (file to clips.sortedBy { it.fromMs })
     }

@@ -116,7 +116,7 @@ object Notifier {
     /** each link its own request code, so an older notification opens its own clip */
     private fun openRecordings(context: Context, open: String): PendingIntent = PendingIntent.getActivity(context, 9000 + (open.hashCode() and 0xfffff),
         Intent(context, MainActivity::class.java).setAction(MainIntents.ACTION_RECORDINGS).putExtra(MainIntents.EXTRA_OPEN, open)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            .putExtra(MainIntents.EXTRA_AT, System.currentTimeMillis()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
     /** [open]: where a tap goes (a Recordings link); [download]: where its Download key goes, when it has one. */
     fun video(context: Context, title: String, text: String, open: String? = null, download: String? = null) {

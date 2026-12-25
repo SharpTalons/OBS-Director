@@ -448,8 +448,9 @@ QJsonObject asLost(QJsonObject s)
 QString plainError(const QString &code, qint64 atMs)
 {
 	const QString at = atMs < 0 ? QString()
+				    /* as the apps' lists write a place in a recording: 01:11:40 */
 				    : QString(" at %1:%2:%3")
-					      .arg(atMs / 3600000)
+					      .arg(atMs / 3600000, 2, 10, QChar('0'))
 					      .arg(atMs / 60000 % 60, 2, 10, QChar('0'))
 					      .arg(atMs / 1000 % 60, 2, 10, QChar('0'));
 	if (code == "piece_damaged")
@@ -1108,7 +1109,7 @@ static QJsonObject jobView(const QJsonObject &j, const QJsonObject &s)
 {
 	QJsonObject o;
 	for (const char *k : {"id", "created", "file", "date", "clipId", "n", "title", "by", "byId", "sig", "note",
-			      "from", "to", "skips", "kind", "of"})
+			      "from", "to", "skips", "kind", "of", "height"})
 		if (j.contains(k))
 			o[k] = j.value(k);
 	o["when"] = BoothFiles::whenOf(j, s);

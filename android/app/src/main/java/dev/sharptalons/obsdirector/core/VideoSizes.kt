@@ -3,6 +3,7 @@ package dev.sharptalons.obsdirector.core
 import kotlin.math.abs
 
 /** A video's picture as the PC measured it: as shown ([w] x [h]), frames a second, and a finished file's true [bytes] (0: not said). */
+@kotlinx.serialization.Serializable
 data class VideoInfo(val w: Int, val h: Int, val fps: Double = 0.0, val bytes: Long = 0) {
     /** what a size is counted on: the shorter side, so a portrait 1080 x 1920 is 1080p */
     val short: Int get() = minOf(w, h)
@@ -94,6 +95,13 @@ object VideoSizes {
 
     /** The choice that stands for [picked] now: itself while offered, else the original it has turned out to be. */
     fun keep(picked: String, choices: List<SizeChoice>): String = if (choices.any { it.quality == picked }) picked else "full"
+
+    /** A still picture that joins a video of [w] x [h]: the same frame (in even numbers), at a rate that suits it. */
+    fun still(w: Int, h: Int): Triple<Int, Int, Int> {
+        val short = minOf(w, h)
+        val rate = when { short >= 1440 -> 12_000_000; short >= 1080 -> 8_000_000; short >= 720 -> 1_500_000; short >= 480 -> 1_000_000; else -> 700_000 }
+        return Triple(w / 2 * 2, h / 2 * 2, rate)
+    }
 
     /** larger is better: the original above every copy */
     fun rank(quality: String): Int = quality.toIntOrNull() ?: Int.MAX_VALUE

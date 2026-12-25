@@ -93,7 +93,6 @@ private sealed class Item(val id: String, val label: String, val value: String, 
 
 private class Page(val id: String, val title: String, val icon: ImageVector, val summary: String, val warn: Boolean, val items: List<Item>)
 
-private val formatLabels = mapOf("Resolve EDL" to "DaVinci Resolve", "CSV" to "Spreadsheet", "Text" to "Plain list")
 
 /** The page each page's Back goes to ("" is the first page). */
 private fun parentOf(page: String) = if (page == "storage") "files" else ""
@@ -199,21 +198,16 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Choice("remind", "Ask \"Still clipping?\" after", null, listOf("Never", "5 min", "10 min", "20 min"), if (s.remindMin == 0) "Never" else "${s.remindMin} min", { v ->
                 set { it.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt()) }
             }, "reminder running"),
-            Item.Choice("export", "Export as", "The clip list's file, for your editor", formatLabels.values.toList(), formatLabels[s.exportFormat] ?: s.exportFormat, { v ->
-                set { it.copy(exportFormat = formatLabels.entries.first { e -> e.value == v }.key) }
-            }, "edl csv text resolve spreadsheet"),
-            // "Clip 2" where it starts, "Clip 2 – Choir intro" where it ends (once the note is in)
-            Item.Toggle("chapters", "Chapter markers in the OBS recording", "A chapter where each clip starts and ends, in MP4 recordings", s.chapters, { v -> set { it.copy(chapters = v) } }, "marker"),
         )),
         Page("booth", "Booth and PC", Icons.Outlined.DesktopWindows,
-            if (canSendClipList) (if (s.sidecar) "Clip list sent automatically" else "Clip list only when you send it") else (if (s.suggestAuto) "Clips suggested to the booth automatically" else "Clips suggested when you tap"), false, listOfNotNull(
+            if (canSendClipList) (if (s.sidecar) "Clip list sent automatically" else "Clip list only when you send it") else (if (s.suggestAuto) "Clips suggested to the booth automatically" else "Clips suggested when you send the list"), false, listOfNotNull(
             // the .edl and .csv beside the recording on the PC: only the controller's list is saved there
             if (canSendClipList) Item.Choice("sidecar", "Clip list on the PC", null, listOf("Automatically", "Only when I send it"), if (s.sidecar) "Automatically" else "Only when I send it", { v ->
                 set { it.copy(sidecar = v == "Automatically") }
             }, "edl csv") else Item.Info("sidecar", "Clip list on the PC", "Controller only"),
             // the booth list on the PC: others suggest, the controller decides
             if (canSendClipList) Item.Info("boothList", "Booth list", "Your clips go straight on it")
-            else Item.Choice("suggest", "Suggest my clips to the booth", null, listOf("Only when I tap", "Automatically"), if (s.suggestAuto) "Automatically" else "Only when I tap", { v ->
+            else Item.Choice("suggest", "My clips to the booth", null, listOf("Only when I send the list", "Automatically"), if (s.suggestAuto) "Automatically" else "Only when I send the list", { v ->
                 set { it.copy(suggestAuto = v == "Automatically") }
             }),
             // the real videos Clip Cutter makes on the PC

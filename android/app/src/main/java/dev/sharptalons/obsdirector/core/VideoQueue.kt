@@ -17,9 +17,9 @@ object VideoQueue {
     /** Whether the PC has begun on it: its "when" can't be changed any more. */
     fun started(j: VideoJob) = running(j) || j.progress > 0
 
-    /** The job that stands for clip [clipId] of [file] as it is now ([sig]): waiting, paused or being made. */
-    fun active(jobs: List<VideoJob>, file: String, clipId: String, sig: String): VideoJob? =
-        jobs.filter { it.file == file && it.clipId == clipId && it.kind.isEmpty() && active(it) && (it.sig.isEmpty() || it.sig == sig) }.maxByOrNull { it.created }
+    /** The job that stands for clip [clipId] of [file] cut as it is now ([cut]): waiting, paused or being made. */
+    fun active(jobs: List<VideoJob>, file: String, clipId: String, cut: String): VideoJob? =
+        jobs.filter { it.file == file && it.clipId == clipId && it.kind.isEmpty() && active(it) && sameCut(it, cut) }.maxByOrNull { it.created }
 
     /** The videos asked for and still to come, the one being made first, then in the order the PC takes them. */
     fun inOrder(jobs: List<VideoJob>): List<VideoJob> = jobs.filter { active(it) }
@@ -40,9 +40,13 @@ object VideoQueue {
     /** A waiting video's words. [held]: the PC app is paused. */
     fun words(job: VideoJob, jobs: List<VideoJob>, live: Boolean, held: Boolean): String = "In the queue · " + when {
         job.state == "paused" || held -> "paused"
+        noSpace(job) -> "waiting for space"
         live && job.whenToMake == "after" -> "after the service"
         else -> place(ahead(job, jobs, live))
     }
+
+    /** Whether it waits for room on the PC's drive (it carries on by itself). */
+    fun noSpace(j: VideoJob) = j.state == "waiting" && j.errorCode == "disk_full"
 
     /** "1 extracting 45% · 2 waiting" for the clips' videos, or null when none is to come. */
     fun summary(jobs: List<VideoJob>): String? {
@@ -53,9 +57,22 @@ object VideoQueue {
         ).joinToString(" · ").ifEmpty { null }
     }
 
+    /** What of a clip a video is cut by: its start, end and cut-outs, as the plugin writes them into a job's signature. */
+    fun cut(c: Clip): String = "${c.startMs},${c.endMs}," + c.cleanSkips().joinToString("") { "${it.fromMs}-${it.toMs}," }
+
+    private fun print(cut: String, title: String): String =
+        java.security.MessageDigest.getInstance("SHA-1").digest((cut + title.trim().take(200)).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(12)
+
     /** The clip's fingerprint as the plugin works it out (BoothLists::signature) for a clip in file times. */
-    fun signature(c: Clip): String {
-        val text = "${c.startMs},${c.endMs}," + c.cleanSkips().joinToString("") { "${it.fromMs}-${it.toMs}," } + c.note.trim().take(200)
-        return MessageDigest.getInstance("SHA-1").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
-    }
+    fun signature(c: Clip): String = print(cut(c), c.note)
+
+    /** The same, from a cut and a title. */
+    fun signature(cut: String, title: String): String = print(cut, title)
+
+    /**
+     * Whether [job] was made of the cut [cut], whatever the clip was called then: its signature is that cut with the job's own
+     * title. A PC that gives no signature is taken at its word.
+     */
+    fun sameCut(job: VideoJob, cut: String): Boolean = job.sig.isEmpty() || job.sig == print(cut, job.title)
 }

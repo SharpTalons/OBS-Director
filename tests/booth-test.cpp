@@ -33,7 +33,10 @@ static QJsonObject find(const QJsonObject &list, const char *id)
 /* what ffprobe says of a video stream, as CutterEngine asks it */
 static QByteArray probed(int w, int h, const char *rate, int turned = 0, const char *average = "0/0")
 {
-	QJsonObject v{{"codec_type", "video"}, {"width", w}, {"height", h}, {"r_frame_rate", rate},
+	QJsonObject v{{"codec_type", "video"},
+		      {"width", w},
+		      {"height", h},
+		      {"r_frame_rate", rate},
 		      {"avg_frame_rate", average}};
 	if (turned)
 		v["side_data_list"] = QJsonArray{QJsonObject{{"rotation", turned}}};
@@ -84,9 +87,12 @@ static void testVideoAndClipFiles()
 	};
 	BoothFiles::PhoneVideo p;
 	// at or above the video's own shorter side: the video, no copy; portrait counts by its width
-	const struct { int w, h; const char *quality; } original[] = {
-		{854, 480, "480"},    {854, 480, "720"},     {854, 480, "1440"},  {1920, 1080, "1080"},
-		{1080, 1920, "1080"}, {1920, 1080, "full"},  {1920, 1080, "original"}, {0, 0, "full"},
+	const struct {
+		int w, h;
+		const char *quality;
+	} original[] = {
+		{854, 480, "480"},    {854, 480, "720"},    {854, 480, "1440"},       {1920, 1080, "1080"},
+		{1080, 1920, "1080"}, {1920, 1080, "full"}, {1920, 1080, "original"}, {0, 0, "full"},
 		{640, 360, "360"},    {1920, 1036, "1080"},
 	};
 	for (const auto &o : original) {
@@ -95,7 +101,10 @@ static void testVideoAndClipFiles()
 		CHECK(p.path == made && p.copyId.isEmpty() && !p.added && p.name == "made.mp4");
 	}
 	CHECK(copies() == 0);
-	const struct { int w, h; const char *quality; } smaller[] = {
+	const struct {
+		int w, h;
+		const char *quality;
+	} smaller[] = {
 		{3840, 2160, "1440"}, {1920, 1080, "720"}, {1080, 1920, "720"},
 		{854, 480, "360"},    {1920, 1036, "720"}, {0, 0, "1080"}, /* not known: the PC app looks */
 	};
@@ -112,6 +121,17 @@ static void testVideoAndClipFiles()
 		CHECK(!p.added && !p.copyId.isEmpty()); /* asked twice: one job */
 	}
 	CHECK(copies() == n);
+	// the phones are told a copy's size, to say "Copy for a phone, 720p"
+	{
+		BoothLists look;
+		int told = 0;
+		for (const QJsonValue &v : look.jobs())
+			if (v.toObject().value("kind").toString() == "phone") {
+				CHECK(v.toObject().value("height").toInt() >= 360);
+				told++;
+			}
+		CHECK(told == n);
+	}
 	// the PC app found it needed no copy: the video, and the job isn't made over and over
 	BoothFiles::writeJson(QDir(BoothFiles::status()).filePath("s5-1080.json"),
 			      QJsonObject{{"state", "done"}, {"original", true}, {"updated", 1000}});
@@ -141,8 +161,8 @@ static void testVideoAndClipFiles()
 				b[i] = char(v >> (24 - 8 * i));
 			return b;
 		};
-		const QByteArray mvhd = be(108) + "mvhd" + be(0) + be(0) + be(0) + be(1000) + be(4000) +
-					QByteArray(80, '\0');
+		const QByteArray mvhd =
+			be(108) + "mvhd" + be(0) + be(0) + be(0) + be(1000) + be(4000) + QByteArray(80, '\0');
 		const QByteArray mp4 = be(16) + "ftypisom" + be(0) + be(8 + mvhd.size()) + "moov" + mvhd;
 		QFile f(shared);
 		CHECK(f.open(QIODevice::WriteOnly) && f.write(mp4) == mp4.size());
@@ -186,7 +206,7 @@ static void testVideoAndClipFiles()
 		const QString words = BoothFiles::plainError(code, 4815000);
 		CHECK(!words.isEmpty() && !words.contains('/') && !words.contains('\\'));
 	}
-	CHECK(BoothFiles::plainError("piece_damaged", 4815000).contains("at 1:20:15 on the PC"));
+	CHECK(BoothFiles::plainError("piece_damaged", 4815000).contains("at 01:20:15 on the PC"));
 	const QString raw = "[concat] Impossible to open 'C:/Users/x/cutter/work/1/p0000.mkv'";
 	QJsonObject old = BoothFiles::plainStatus(QJsonObject{{"state", "failed"}, {"error", raw}});
 	CHECK(old.value("errorCode").toString() == "other" && old.value("detail").toString() == raw);
@@ -200,8 +220,7 @@ static void testVideoAndClipFiles()
 	const QString win = "C:/Users/Ann & Bo/Videos/10 o'clock #1.mkv";
 	CHECK(BoothFiles::fileUrl(win, true) ==
 	      "file://localhost/C%3a/Users/Ann%20%26%20Bo/Videos/10%20o%27clock%20%231.mkv");
-	CHECK(BoothFiles::fileUrl(win, false) ==
-	      "file:///C:/Users/Ann%20%26%20Bo/Videos/10%20o%27clock%20%231.mkv");
+	CHECK(BoothFiles::fileUrl(win, false) == "file:///C:/Users/Ann%20%26%20Bo/Videos/10%20o%27clock%20%231.mkv");
 	CHECK(BoothFiles::fileUrl("D:\\Rec\\é<.mp4", false) == "file:///D:/Rec/%C3%A9%3C.mp4");
 	CHECK(BoothFiles::fileUrl("//nas/video/a b.mkv", false) == "file://nas/video/a%20b.mkv");
 	CHECK(BoothFiles::fileUrl("/home/a b.mkv", true) == "file://localhost/home/a%20b.mkv");
@@ -215,7 +234,8 @@ static void testVideoAndClipFiles()
 	};
 	QJsonObject written;
 	CHECK(BoothFiles::writeClipFiles(rec,
-					 QJsonObject{{"edl", "e {{RECORDING_URL}}"}, {"csv", "c"},
+					 QJsonObject{{"edl", "e {{RECORDING_URL}}"},
+						     {"csv", "c"},
 						     {"xml", "<pathurl>{{RECORDING_URL}}</pathurl>"},
 						     {"fcpxml", "<media-rep src=\"{{RECORDING_URL}}\"/>"}},
 					 &written)
@@ -254,8 +274,7 @@ static void testVideoAndClipFiles()
 	CHECK(!QFileInfo::exists(QDir(BoothFiles::mediaWanted()).filePath("other.mkv.json")));
 	BoothActor booth{"booth-phone-0000001", "Booth", true};
 	QJsonObject out;
-	CHECK(b.request(file, booth, "p", "now", QJsonObject{{"id", "p"}, {"from", 0}, {"to", 5000}}, &out)
-		      .isEmpty());
+	CHECK(b.request(file, booth, "p", "now", QJsonObject{{"id", "p"}, {"from", 0}, {"to", 5000}}, &out).isEmpty());
 	CHECK(!out.value("job").toObject().contains("video"));
 	const QString id = out.value("job").toObject().value("id").toString();
 	const QJsonObject found{{"w", 854}, {"h", 480}, {"fps", 25}, {"fpsNum", 25}, {"fpsDen", 1}};
@@ -305,6 +324,23 @@ int main()
 	CHECK(find(out, "b").value("n").toInt() == 2);
 	CHECK(find(out, "a").value("by").toString() == "Booth");
 	CHECK(b.sync(file, ana, QJsonArray{}, &out) == "not_controller");
+	// all of them deleted on the phone: an empty list takes them off, and files with no marks are written
+	{
+		const QString gone = "2026-12-13 10-00-00.mkv";
+		b.resolve = [&](const QString &) {
+			return rec;
+		};
+		CHECK(b.sync(gone, booth, QJsonArray{clip("z", 1000, 2000)}, &out).isEmpty());
+		CHECK(b.sync(gone, booth, QJsonArray{}, &out).isEmpty());
+		CHECK(out.value("clips").toArray().isEmpty());
+		QJsonObject files;
+		CHECK(BoothFiles::writeClipFiles(rec, QJsonObject{{"edl", "TITLE: x\n"}, {"csv", "number\n"}}, &files)
+			      .isEmpty());
+		CHECK(files.size() == 2);
+		b.resolve = [&](const QString &name) {
+			return name == "2026-12-20 10-00-00.mkv" ? rec : QString();
+		};
+	}
 
 	// a suggestion waits, gets a number when accepted
 	CHECK(b.suggest(file, ana, clip("s1", 90000, 180000, "Ana's"), &out).isEmpty());
@@ -394,7 +430,9 @@ int main()
 
 	// ---- the same video is never queued twice
 	b.setApproval(false);
-	const auto count = [] { return QDir(BoothFiles::jobs()).entryList({"*.json"}, QDir::Files).size(); };
+	const auto count = [] {
+		return QDir(BoothFiles::jobs()).entryList({"*.json"}, QDir::Files).size();
+	};
 	const auto setStatus = [](const QString &id, const QJsonObject &o) {
 		BoothFiles::writeJson(QDir(BoothFiles::status()).filePath(id + ".json"), o);
 	};
@@ -427,16 +465,19 @@ int main()
 	CHECK(out.value("job").toObject().value("when").toString() == "now");
 	// "Start now" at the PC (in the status file), then "after the service" from a phone: the later word wins
 	QThread::msleep(5);
-	setStatus(first, QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
+	setStatus(first,
+		  QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
 	QThread::msleep(5);
 	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
 	CHECK(view(first).value("when").toString() == "after");
 	QThread::msleep(5);
-	setStatus(first, QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
+	setStatus(first,
+		  QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
 	CHECK(view(first).value("when").toString() == "now");
 	// a status written before 0.34 has no time: it was "Start now", and holds until a phone says otherwise
 	CHECK(BoothFiles::whenOf(QJsonObject{{"when", "after"}}, QJsonObject{{"when", "now"}}) == "now");
-	CHECK(BoothFiles::whenOf(QJsonObject{{"when", "after"}, {"whenAt", 5}}, QJsonObject{{"when", "now"}}) == "after");
+	CHECK(BoothFiles::whenOf(QJsonObject{{"when", "after"}, {"whenAt", 5}}, QJsonObject{{"when", "now"}}) ==
+	      "after");
 	// once it has started, "when" is left alone
 	setStatus(first, QJsonObject{{"state", "cutting"}});
 	const QString whenBefore = view(first).value("when").toString();

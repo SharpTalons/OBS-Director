@@ -225,17 +225,6 @@ class GlanceTest {
         assertFalse(clipThatTooSoon(10_000, 11_000)); assertFalse(clipThatTooSoon(0, 300)); assertFalse(clipThatTooSoon(10_000, 9_000))
     }
 
-    @Test fun anUnsentEndMarkerIsSentOnceBackAndOnlyAtTheRightPlace() {
-        assertEquals(MarkerNext.WAIT, markerNext(linkUp = false, recActive = true, sameFile = true, lateMs = 5_000))
-        assertEquals(MarkerNext.SEND, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 20_000))
-        assertEquals(MarkerNext.SEND, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 60_000))
-        // a minute late it would stand at a wrong place; another file or OBS stopped: it has no place at all
-        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = true, sameFile = true, lateMs = 60_001))
-        assertEquals(MarkerNext.DROP, markerNext(linkUp = false, recActive = true, sameFile = true, lateMs = 60_001))
-        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = true, sameFile = false, lateMs = 1_000))
-        assertEquals(MarkerNext.DROP, markerNext(linkUp = true, recActive = false, sameFile = true, lateMs = 1_000))
-    }
-
     @Test fun beforeOBSIsHeardItsFiguresAreUnknown() {
         val f = monitorFacts(FactsIn(false, false, 0, 0, null, 100, 41.0, 2, 18 * gb, 128 * gb, known = false))
         assertEquals(listOf("–", "–", "–", "18 GB"), f.map { it.value })

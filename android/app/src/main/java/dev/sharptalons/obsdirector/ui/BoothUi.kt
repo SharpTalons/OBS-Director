@@ -222,10 +222,9 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
 }
 
 /**
- * On Clip info: where this clip stands with the booth (Put on the list or Suggest to the booth, accepted as
- * Clip 4…). Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * On Clip info: a quiet line saying where this clip stands on the booth list, when it is on one. Nothing to press: a clip
+ * list goes for a whole recording, never for one clip.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ClipBoothRow(r: Recording, c: Clip) {
     val available by Booth.available.collectAsState()
@@ -234,40 +233,28 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
     val fileClip = r.forObsFile(file).clips.first { it.id == c.id }
     LaunchedEffect(file) { Booth.load(file) }
     val lists by Booth.lists.collectAsState()
-    val jobs by Booth.jobs.collectAsState()
     val controller by Director.canSendClipList.collectAsState()
-    val onList = lists[file]?.firstOrNull { it.id == c.id }
-    val video = Booth.latestVideos(file, jobs)[c.id]
-    val status = when {
-        onList == null && controller -> null
-        onList == null -> if (c.suggested) "Suggested. Waiting for the PC to hear of it." else null
-        onList.state == "official" -> "On the booth list as Clip ${onList.n}"
-        onList.state == "suggested" -> "Suggested to the booth as Clip ${onList.n}. The controller decides."
-        onList.state == "dismissed" -> "The controller didn't take it for the booth. It stays here."
-        onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
-        else -> "Put aside on the booth list"
-    }
-    // a row of Clip info: where it stands on the booth list, and while it isn't on it a real button (Put on the list, or Suggest);
-    // its video's state is the video card's alone
-    val canAsk = onList == null && !(c.suggested && !controller)
-    val edited = onList?.state == "official" && onList.edited
-    ActionRow(if (canAsk) "Not on the booth list" else status ?: "Only on this phone",
-        Icons.Outlined.Groups, tone = if (onList?.state == "official") Tints.ok else null,
-        sub = when {
-            edited -> "You changed it after the controller accepted it: the booth has your new times."
-            // the video was made from the clip's own times: the list is only the booth's record for the editors
-            canAsk && video?.done == true -> if (controller) "Not needed for the video. Adds it to the list the editors get." else "Not needed for the video. Asks the controller to add it."
-            canAsk -> if (controller) null else "Only on this phone"
-            onList?.state == "official" -> "The booth can see this clip"
-            else -> null
-        }, trailing = if (canAsk) (if (controller) "Put on the list" else "Suggest") else null, chevron = false,
-        buttonName = if (controller) "Put on the booth list" else "Suggest to the booth",
-        onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
+    val onList = lists[file]?.firstOrNull { it.id == c.id } ?: return
+    val status = boothPlace(onList, fileClip, controller)
+    ActionRow(status, Icons.Outlined.Groups, tone = if (onList.state == "official") Tints.ok else null,
+        sub = if (onList.state == "official" && onList.edited) "You changed it after the controller accepted it: the booth has your new times." else null,
+        chevron = false)
+}
+
+/** Where a clip on the booth list stands, in a line. */
+internal fun boothPlace(onList: BoothClip, mine: Clip, controller: Boolean): String = when {
+    onList.state == "official" && !onList.edited && (onList.fromMs != mine.startMs || onList.toMs != mine.endMs) -> "The booth changed it"
+    onList.state == "official" -> (if (controller) "On the PC's list as Clip " else "On the booth list as Clip ") + onList.n
+    onList.state == "suggested" -> "Suggested to the booth as Clip ${onList.n}. The controller decides."
+    onList.state == "dismissed" -> "The controller didn't take it for the booth. It stays here."
+    onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
+    else -> "Put aside on the booth list"
 }
 
 /** The job that already stands for clip [fileClip] (in file times) of [file] as it is now: asking again would make nothing new. */
 internal fun queuedJob(jobs: List<VideoJob>, lists: Map<String, List<BoothClip>>, file: String, fileClip: Clip): VideoJob? =
-    VideoQueue.active(jobs, file, fileClip.id, lists[file]?.firstOrNull { it.id == fileClip.id }?.sig?.ifBlank { null } ?: VideoQueue.signature(fileClip))
+    VideoQueue.active(jobs, file, fileClip.id, VideoQueue.cut(lists[file]?.firstOrNull { it.id == fileClip.id && it.state == "official" }
+        ?.let { Clip(it.id, it.fromMs, it.toMs, skips = it.skips) } ?: fileClip))
 
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
 internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {

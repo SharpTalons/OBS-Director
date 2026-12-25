@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.VideoQueue
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -332,7 +333,7 @@ private fun TimePill(at: Long, hue: DayHue, date: String? = null) {
  */
 @Composable
 internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String, facts: String, exception: Pair<String, Color>?, file: String?, open: Boolean,
-                         onToggle: () -> Unit, onMore: () -> Unit) {
+                         mark: String? = null, onToggle: () -> Unit, onMore: () -> Unit) {
     val big = bigText()
     val date = if (showDate) remember(at) { SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at)) } else null
     // large text on a narrow phone: the time and the keys on a line of their own, so the words get the card's whole width
@@ -346,6 +347,7 @@ internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String
             Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
             if (exception != null) Text(exception.first, style = Type.body.copy(color = exception.second), maxLines = if (big) 3 else 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (mark != null) Text(mark, style = Type.body.copy(color = T.warning), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
             if (open && file != null) Text(file, style = Type.small.copy(color = T.muted), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -550,45 +552,6 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
     }
 }
 
-/**
- * The clip list's one slim line: every state the clip list button had (send it, new clips since it was sent, sent with Send
- * again, locked with the reason, a listener's wording), and its text key. The controller saves it beside the recording on the
- * PC; a listener, if allowed, sends theirs to the booth under their name.
- */
-@Composable
-internal fun SendLine(file: String, ids: List<String>) {
-    val controller by Director.canSendClipList.collectAsState()
-    val canSend by Director.canSendLists.collectAsState()
-    val hasController by Director.hasController.collectAsState()
-    val link by Director.link.collectAsState()
-    val sentAll by Director.sentLists.collectAsState()
-    val myName = Prefs.settings.collectAsState().value.deviceName
-    val sent = sentAll[file]
-    val st = sendState(ids, link == LinkState.CONNECTED, controller, hasController, canSend, sent?.let { clockText(it.at) }, sent?.clips ?: 0,
-        sent?.ids.orEmpty(), myName)
-    val send = { if (controller) Director.sendClipListNow(file) else Director.submitList(file) }
-    val big = bigText()
-    val hairline = T.border
-    val words: @Composable (Modifier) -> Unit = { m ->
-        Row(m.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(when { st.locked -> Icons.Outlined.Lock; st.sent -> Icons.Outlined.CheckCircle; else -> Icons.AutoMirrored.Outlined.List }, null,
-                tint = when { st.locked -> T.muted; st.sent -> T.positive; else -> T.text2 }, modifier = Modifier.size(22.dp))
-            Text(st.words, style = Type.body.copy(color = T.text2), maxLines = if (big) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
-        }
-    }
-    val key: @Composable () -> Unit = {
-        if (!st.locked) Text(st.key, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1,
-            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { send() }
-                .semantics { contentDescription = st.keyName }.padding(horizontal = 8.dp, vertical = 13.dp))
-    }
-    Column(Modifier.fillMaxWidth().testTag("sendLine").drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
-        .padding(top = 6.dp, bottom = 6.dp)) {
-        if (big) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
-        else Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
-    }
-}
-
 /** A clip's video facts, as its row, its ⋮ and Clip info all see them: the card (null: none) and the video on this phone. */
 @Composable
 internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
@@ -611,7 +574,10 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     }
     val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
     val outdated = job?.done == true && sig != null && job.sig.isNotEmpty() && job.sig != sig
-    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs)) to video
+    val requests by Booth.requests.collectAsState()
+    val room by PhoneVideos.noRoom.collectAsState()
+    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
+        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0)) to video
 }
 
 /**
@@ -632,7 +598,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
         !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
-    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.step == VideoStep.FAILED }
+    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED }
     // in an OBS recording its time in the recording; else the time of day it was made
     val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clockAt(x.r, x.c.startMs)) + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)

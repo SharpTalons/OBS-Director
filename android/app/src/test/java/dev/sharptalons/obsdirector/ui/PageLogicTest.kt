@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.Skip
+import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.core.AudioSeg
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
@@ -73,19 +75,19 @@ class PageLogicTest {
     @Test fun downloadWhenReadyIsTheMainActionWhileItWaits() {
         val w = videoCard(off.copy(job = "waiting"))!!
         assertEquals("Download when ready", w.button); assertEquals(VideoAct.WHEN_READY, w.act)
-        assertEquals("Change", w.second); assertEquals(VideoAct.CHANGE, w.secondAct); assertNull(w.note)
+        assertEquals("Change when", w.second); assertEquals(VideoAct.CHANGE, w.secondAct); assertNull(w.note)
         val chosen = videoCard(off.copy(job = "waiting", wanted = true, wantedSize = "720p"))!!
-        assertEquals("Change size", chosen.button); assertEquals("Downloads when ready · 720p", chosen.note)
+        assertEquals("Change size", chosen.button); assertTrue("two quiet keys once chosen", chosen.quiet && chosen.second == "Change when"); assertEquals("Downloads when ready · 720p", chosen.note)
         val running = videoCard(off.copy(job = "cutting", wanted = true, wantedSize = "480p"))!!
         assertNull("only the download while it is made", running.second); assertEquals("Downloads when ready · 480p", running.note)
         val listener = videoCard(off.copy(job = "waiting", controller = false))!!
-        assertEquals("Change", listener.button); assertEquals(VideoAct.CHANGE, listener.act); assertNull(listener.second)
+        assertEquals("Change when", listener.button); assertEquals(VideoAct.CHANGE, listener.act); assertNull(listener.second)
     }
 
     /** The card a real phone showed after a failed extraction: ffmpeg's own words, many lines of them. */
     private val ffmpeg = "ffmpeg: [matroska,webm @ 000001f4c8a3b2c0] Duplicate element\n" +
         "[matroska,webm @ 000001f4c8a3b2c0] Duplicate element\nC:\\Users\\booth\\Videos\\OBS Director\\.work\\1.mkv: Invalid data found when processing input"
-    private val generic = "The PC couldn't make this video. Try Extract again. If it fails again, check the recording plays at 1:20:15 on the PC."
+    private val generic = "The PC couldn't make this video. Try Extract again. If it fails again, check the recording plays at 01:20:15 on the PC."
     private val at = 4_815_000L
 
     @Test fun aFailedVideoSaysOnePlainSentenceAndKeepsTheRestForDetails() {
@@ -98,15 +100,20 @@ class PageLogicTest {
             assertFalse(technical, plainWords(technical))
         for (plain in listOf("the recording ended early", "The clip starts after the recording ends.", "No space left")) assertTrue(plain, plainWords(plain))
         assertEquals(Failure("the recording ended early", null), failure("the recording ended early", "", false, at))
-        assertEquals("1:20:15", playerTime(at)); assertEquals("20:15", playerTime(1_215_000))
     }
 
     @Test fun thePcsOwnWordForWhyPicksTheAdvice() {
         assertEquals("The PC is out of space. Free some there, then try Extract again.", failure(ffmpeg, "disk_full", false, at).line)
         assertTrue(failure(ffmpeg, "recording_missing", false, at).line.startsWith("The PC can't find this recording"))
-        for (code in listOf("piece_damaged", "recording_unreadable")) assertEquals("The PC couldn't read part of the recording. Check it plays at 1:20:15 on the PC.", failure(ffmpeg, code, false, at).line)
-        for (code in listOf("wrong_length", "no_sound", "save_failed")) assertTrue(code, failure(ffmpeg, code, false, at).line.let { it != generic && plainWords(it) })
+        for (code in listOf("piece_damaged", "recording_unreadable")) assertEquals("The PC couldn't read part of the recording. Check it plays at 01:20:15 on the PC.", failure(ffmpeg, code, false, at).line)
+        for (code in listOf("wrong_length", "no_sound", "save_failed", "tools_missing")) assertTrue(code, failure(ffmpeg, code, false, at).line.let { it != generic && plainWords(it) })
+        assertEquals("a newer PC's own sentence", "This clip is too long for the PC's drive.", failure("This clip is too long for the PC's drive.", "disk_full", false, at).line)
         assertEquals("a word this app doesn't know", generic, failure(ffmpeg, "something_new", false, at).line)
+        // the PC app's own sentence for a damaged recording, longer than an older PC's words are trusted to be
+        val said = "The PC couldn't make a clean copy of this part of the recording. Extract again, and if it fails again, play the recording at 00:01:39 " +
+            "on the PC to see if it's damaged there."
+        assertEquals(said, failure(said, "piece_damaged", false, at).line); assertEquals(said, failure(said, "other", false, at).line)
+        assertEquals(generic, failure(said, "", false, at).line)
     }
 
     @Test fun theRowsStatusLine() {
@@ -450,18 +457,37 @@ class PageLogicTest {
     // ---------------------------------------------------------------- the clip list line
 
     @Test fun everyStateOfTheClipList() {
-        val ids = listOf("a", "b")
-        fun st(connected: Boolean = true, controller: Boolean = true, hasController: Boolean = true, canSend: Boolean = true,
-               at: String? = null, n: Int = 0, sent: List<String> = emptyList(), me: String = "") = sendState(ids, connected, controller, hasController, canSend, at, n, sent, me)
-        assertEquals(SendState("Connect to the PC to send the clip list.", "Send to the PC", "Send clip list to the PC", true, false), st(connected = false))
+        val now = mapOf("a" to "1", "b" to "2")
+        fun st(connected: Boolean = true, controller: Boolean = true, hasController: Boolean = true, canSend: Boolean = true, at: String? = null,
+               sigs: Map<String, String> = emptyMap(), ids: List<String> = emptyList(), sending: Boolean = false, failed: String? = null, list: Map<String, String> = now) =
+            clipListState(list, connected, controller, hasController, canSend, at, sigs, ids, sending, failed)
+        assertEquals(ListState(ListKind.LOCKED, "Connect to the PC to send the clip list.", "", "Send clip list to the PC"), st(connected = false))
         assertTrue(st(controller = false, hasController = false).words.startsWith("Nobody can send clip lists"))
-        assertTrue(st(controller = false, canSend = false).let { it.locked && it.words.startsWith("The booth hasn't let this phone") })
-        assertEquals(SendState("On the PC. Sent at 11:27 with all 2 clips", "Send again", "Send the clip list again", false, true), st(at = "11:27", n = 2, sent = ids))
-        assertEquals("On the booth, under your name. Sent at 11:27 with its 1 clip", st(controller = false, at = "11:27", n = 1, sent = ids).words)
-        assertEquals("1 new clip since you sent it at 11:27", st(at = "11:27", n = 1, sent = listOf("a")).words)
-        assertEquals("2 new clips since you sent it at 11:27", st(at = "11:27", n = 0, sent = emptyList()).words)
-        assertEquals("Not sent yet. It goes beside the recording on the PC", st().words)
-        assertEquals(SendState("The booth sees it under your name, Ama", "Send to the booth", "Send my clip list to the booth", false, false), st(controller = false, me = "Ama"))
+        assertTrue(st(controller = false, canSend = false).let { it.kind == ListKind.LOCKED && it.words.startsWith("The booth hasn't let this phone") })
+        assertEquals(ListState(ListKind.NEW, "Not on the PC yet", "Send", "Send clip list to the PC"), st())
+        assertEquals("The booth doesn't have it yet", st(controller = false).words)
+        assertEquals("Updating…", st(sending = true, at = "12:40").words)
+        assertEquals("Try again", st(failed = "The clip list is too large to send.").key)
+        val latest = st(at = "12:40", sigs = now, ids = now.keys.toList())
+        assertEquals(ListKind.LATEST, latest.kind); assertEquals("The PC has your latest clip list · 12:40", latest.words); assertEquals("Send again", latest.key)
+        // added, deleted and changed all count, one each
+        assertEquals("The PC has an older list · 1 change", st(at = "12:40", sigs = mapOf("a" to "1")).words)
+        assertEquals("a changed", "The PC has an older list · 1 change", st(at = "12:40", sigs = mapOf("a" to "0", "b" to "2")).words)
+        val three = st(at = "12:40", sigs = mapOf("a" to "0", "c" to "3"))
+        assertEquals("The PC has an older list · 3 changes", three.words); assertEquals("Update the PC", three.key)
+        assertEquals("Update the booth", st(controller = false, at = "12:40", sigs = mapOf("a" to "0", "b" to "2")).key)
+        // a note from before each clip was kept tells only which were there
+        assertEquals("the same clips, but what they were isn't known", "Sent before this update", st(at = "12:40", ids = listOf("a", "b")).words)
+        assertEquals("The PC has an older list · 2 changes", st(at = "12:40", ids = listOf("a", "c")).words)
+    }
+
+    /** What makes a list differ from the one sent: times, title, tags, cut-outs and number; not a star or a suggestion. */
+    @Test fun whatCountsAsAChangeOfAClip() {
+        val c = Clip("x", 1_000, 9_000, note = "Sermon", tags = listOf("key"), number = 2)
+        val was = ClipLists.signature(c)
+        for (other in listOf(c.copy(startMs = 2_000), c.copy(endMs = 8_000), c.copy(note = "Sermon 2"), c.copy(tags = emptyList()), c.copy(skips = listOf(Skip(2_000, 3_000))),
+            c.copy(number = 3))) assertFalse("$other", was == ClipLists.signature(other))
+        assertEquals(was, ClipLists.signature(c.copy(favourite = true, suggested = true, note = " Sermon ")))
     }
 
     // ---------------------------------------------------------------- choosing several
@@ -470,5 +496,23 @@ class PageLogicTest {
         val a = clip("x", 1, 0, 1, star = true, tags = listOf("sermon")); val b = clip("y", 2, 0, 1, tags = listOf("Sermon", "worship"))
         assertTrue(starAll(listOf(a, b))); assertFalse(starAll(listOf(a)))
         assertEquals(true, tagOn(listOf(a, b), "SERMON")); assertNull(tagOn(listOf(a, b), "worship")); assertEquals(false, tagOn(listOf(a, b), "youth"))
+    }
+
+    @Test fun aClipListSentBeforeThisUpdateSaysSo() {
+        val st = clipListState(mapOf("a" to "1"), true, true, true, true, "12:40", emptyMap(), listOf("a"), false, null)
+        assertEquals("Sent before this update", st.words); assertEquals("Update the PC", st.key)
+    }
+
+    @Test fun allClipsOfASentListGoneIsStillSomethingToSend() {
+        val old = clipListState(emptyMap(), true, true, true, true, "12:40", mapOf("a" to "1", "b" to "2"), listOf("a", "b"), false, null)
+        assertEquals("The PC has an older list · 2 changes", old.words); assertEquals("Update the PC", old.key)
+        val gone = clipListState(emptyMap(), true, true, true, true, "12:45", emptyMap(), emptyList(), false, null)
+        assertEquals("The PC has your latest clip list · no clips", gone.words)
+    }
+
+    @Test fun aSentRecordingWithNoClipsLeftKeepsItsListLine() {
+        val (sessions, rest) = listSessions(listOf(recA.copy(clips = emptyList())), obs, emptyMap(), "Me")
+        fun has(sent: Set<String>) = listLines(sessions, rest, { true }, ListFilter(), { false }, true, sent = sent).any { it is Line.SendLine && it.s.id == fileA }
+        assertTrue(has(setOf(fileA))); assertFalse("never sent and empty: nothing", has(emptySet()))
     }
 }

@@ -55,6 +55,15 @@ class VideoSizesTest {
         assertEquals("720", c.single { it.suggested }.quality)
     }
 
+    /** A still picture that fills a gap has its video's own frame, whatever size was downloaded. */
+    @Test fun aStillPictureTakesTheVideosShapeAndSize() {
+        assertEquals(Triple(854, 480, 1_000_000), VideoSizes.still(854, 480))
+        assertEquals(Triple(640, 360, 700_000), VideoSizes.still(640, 360))
+        assertEquals(Triple(480, 854, 1_000_000), VideoSizes.still(480, 854))
+        assertEquals(Triple(1280, 720, 1_500_000), VideoSizes.still(1280, 720))
+        assertEquals(Triple(1920, 1036, 1_500_000), VideoSizes.still(1921, 1037))
+    }
+
     @Test fun aSizeAtOrAboveTheVideosOwnIsTheOriginal() {
         val v = VideoInfo(854, 480)
         assertEquals("full", VideoSizes.effective("720", v)); assertEquals("full", VideoSizes.effective("480", v))

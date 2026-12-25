@@ -131,6 +131,8 @@ object StudioExport {
         val focus: List<Pair<Float, Float>> = emptyList(),
         /** the same for [cover] */
         val coverFocus: Pair<Float, Float> = 0f to 0f,
+        /** a frame of its own instead of [shape]'s: a still picture takes its video's */
+        val size: Size? = null,
     )
 
     /** about how big the video will be, in bytes */
@@ -224,7 +226,7 @@ object StudioExport {
         val o = cropped(context, options, File(context.cacheDir, "studio").apply { mkdirs() })
         val lengthMs = if (o.parts.isNotEmpty()) Cuts.total(o.parts) else soundMs
         val last = o.photos.lastIndex
-        val size = o.shape.size(o.whatsApp)
+        val size = o.size ?: o.shape.size(o.whatsApp)
         val items = o.photos.mapIndexed { i, uri ->
             val ms = o.durationsMs.getOrElse(i) { lengthMs / o.photos.size.coerceAtLeast(1) }
             val lenUs = ms * 1000

@@ -12,9 +12,9 @@ OBS Director has three parts:
 
 - **Monitor**: a small OBS recording row (its time and file name, or the name OBS will use next; hold Pause or Stop, tap Start or Resume; after a stop it says how long the recording ran and the file it was saved as; without a connection it says what it last saw instead of looking live), the stream chips, the Clip button, the mix with meters that read like OBS's own (−60 to 0 dB numbered every 10 dB, green, yellow from −20, red from −9, with a peak hold), a volume slider that clicks into place with a vibration at 50% (the mix as set in OBS, also one tap away with **As set in OBS**), listening with about 40 ms of delay on the phone's speaker or wired headphones (about 200 ms on Bluetooth, which needs a bigger cushion to play smoothly), and the live picture when you switch it on (off by default, never in the background). A line under the meter says how the phone's Wi-Fi is holding up. Clips stay whole on a poor Wi-Fi: a stutter you hear is asked for again from the PC (which keeps the last 30 s) and put back in the saved mix that clips are cut from. If the connection drops or the app closes mid-clip, the clip is saved at once and plays without reconnecting; if the phone dies, it is saved from what is on disk when the app next opens.
 - **Listening**: plays through whatever your phone is using (Bluetooth, a wired headset, a USB sound card, the headphone jack or the speaker), or pick one in **Settings, Listening, Play through**. **Play a test sound** checks it without OBS. The volume slider runs from 1 to 100% on a loudness scale: 50% is the mix as OBS sends it, 75% is 12 dB louder and 100% is 24 dB louder, for quiet rooms, with a limiter so loud parts don't distort.
-- **Clips**: one button, which shows the clip's length while it runs. A clip starts a minute before your tap (so the build-up is in) and ends a couple of seconds after the second tap. Add a typed or spoken note. A clip records the mix on the phone from your tap to your next one, any time you're connected, whether or not OBS is recording; starting or stopping the recording never ends it. It's named after the OBS recording (or the name OBS would give the next one), with its number and note: "2026-11-28 19-02-11 clip 2 – Choir intro". While OBS records, chapter markers go in at its start ("Clip 2") and end ("Clip 2 – Choir intro"). Playing a clip lowers the live mix (80% by default, up to 100%, in Settings) so you can hear it.
+- **Clips**: one button, which shows the clip's length while it runs. A clip starts a minute before your tap (so the build-up is in) and ends a couple of seconds after the second tap. Add a typed or spoken note. A clip records the mix on the phone from your tap to your next one, any time you're connected, whether or not OBS is recording; starting or stopping the recording never ends it. It's named after the OBS recording (or the name OBS would give the next one), with its number and note: "2026-11-28 19-02-11 clip 2 – Choir intro". Nothing is written into the recording: the clip list beside it marks your clips for the editor. Playing a clip lowers the live mix (80% by default, up to 100%, in Settings) so you can hear it.
 - **Recordings**: two tabs. **Clips** lists every clip by day, each tagged with whether it's in an OBS recording; tap a heading to open or fold it. Every clip has its own Play button, and a player bar shows above the tabs while one plays; tap it for the full player, with the sound to drag through, 5 s skips, Edit and Share. Tap a clip for one sheet with Play, Edit (a full-screen clip editor with a playhead you can place and play from, pinch to zoom, skip 5 s, and a card for each end with −0.5 s, Here and +0.5 s; drag the ends, and each settles in the nearest pause), Note, Share (its audio as .m4a) and Delete, with Undo. **OBS recordings** lists the recordings OBS made while you were connected: export each one's clip list for the editor, and once it stops, **Save as AAC** to have the PC copy its sound to the phone (an hour takes seconds), with a progress bar, then play it here. Switch on **Sync each recording when it stops** and each recording's sound comes to the phone by itself as soon as it ends (see Syncing recordings). The PC remembers its recordings when OBS restarts, so an older one can still be saved. Delete clips from its ⋯ menu, or all of them from the end of the list or Settings; the files on the PC aren't touched.
-- **Export**: from a recording's ⋯ menu, as a DaVinci Resolve marker EDL, CSV or a plain list, to share or save on the phone. The plugin also saves the EDL and CSV next to the recording on the PC, so the editor finds them there (you can turn this off in Settings).
+- **Clip list** (the phone): from a recording's ⋮ menu, send it to the PC, or share it as a file that marks the video in an editor (DaVinci Resolve, Premiere Pro, Final Cut Pro), as plain text or as a spreadsheet. The plugin saves those files next to the recording on the PC (you can have the phone send it only when you say).
 - **Stream**: tap **Stream and PC details** (or the stream chip) on Monitor for the stream, the PC (processor, frame rate, lag, disk) and the network, each on its own tab.
 - **Clips survive the app closing**: the mix is saved as it comes in, so if the app is closed, killed or the phone switches off in the middle of a clip, the clip is saved the next time the app opens, ending where the saved sound ends (the browser does the same on the next visit). Swiping the app away ends and saves a running clip.
 - **Stage mode**: the Stage button in Monitor's top bar (the other screens have no top bar, just their title). A black, dim screen with the time, the meter and a big Clip button, for a phone propped up during a service or a show.
@@ -70,17 +70,13 @@ It also removes any rule Windows made that **blocks** OBS. Windows makes one whe
 
 Keep these ports on your local network. Don't forward them to the internet.
 
-### 3. Set up recording (for chapter markers)
-
-For clips to be written into the recording as chapters, set OBS to record in **Hybrid MP4**: Settings, Output, Recording, Recording Format. Everything else works with any format.
-
-### 4. Install the app on the phone
+### 3. Install the app on the phone
 
 1. On the phone, open the [latest release](https://github.com/SharpTalons/OBS-Director/releases/latest) and download `OBS-Director-<version>.apk`.
 2. Open it. The first time, Android asks you to allow installs from your browser or file manager; allow it, then install.
 3. After that, the app updates itself.
 
-### 5. Connect the phone (or a browser)
+### 4. Connect the phone (or a browser)
 
 1. Open OBS on the PC.
 2. In the app, tap the **connect icon** at the top right. (The first time you open the app, this pop-up opens by itself.) It scans the network and lists the PCs that answer, by name with each one's IP address. A **yellow dot** means the PC is ready to connect. The list is fresh every time you open it; press **Search** to scan again.
@@ -118,7 +114,6 @@ What a browser keeps (settings, clips and the session audio for playing clips ba
 - **Connects, but no sound or picture**: the firewall is letting the control channel through but not TCP 4468 or the audio. Check step 2.
 - **The browser page doesn't open**: use the exact address from **Tools, OBS Director**, starting with `http://` and ending in `:4470`. If it still doesn't open from another computer, run the installer again with the firewall option ticked (step 2); this adds TCP 4470.
 - **No sound in the browser**: browsers only play sound after a click. Switch **Listen in this browser** on.
-- **No chapters in the recording**: the recording format isn't Hybrid MP4 (step 3).
 - **The plugin doesn't appear in OBS**: check that OBS is version 33 or later (**Help, About**), then run the installer again.
 
 ## Building from source

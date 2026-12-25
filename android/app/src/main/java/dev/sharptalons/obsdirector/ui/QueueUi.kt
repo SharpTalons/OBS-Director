@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.shape.CircleShape
 import dev.sharptalons.obsdirector.core.VideoSizes
@@ -116,7 +117,10 @@ internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?
     val status by Director.status.collectAsState()
     val wanted by PhoneVideos.wanted.collectAsState()
     val live = status.recActive || status.streamActive
-    val coming = VideoQueue.inOrder(jobs).filter { it.kind.isEmpty() || it.kind == "phone" }
+    val room by PhoneVideos.noRoom.collectAsState()
+    // and, after those, the videos that are ready but have no room on this phone
+    val short = room.keys.mapNotNull { key -> jobs.filter { it.done && it.kind.isEmpty() && "${it.file}|${it.clipId}" == key }.maxByOrNull { it.created } }
+    val coming = VideoQueue.inOrder(jobs).filter { it.kind.isEmpty() || it.kind == "phone" } + short
     BoxSheet("Video queue", pcAppWords(app) ?: if (coming.isEmpty()) "Nothing is waiting." else "The PC extracts these one after another.",
         onClose = onDismiss, closeName = "Close the video queue") {
         for ((file, its) in coming.groupBy { it.file }) {
@@ -137,8 +141,15 @@ internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?
                             Text(clip.name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 3, overflow = TextOverflow.Ellipsis)
                             if (copy) Text("Copy for a phone" + (if (j.height > 0) ", ${j.height}p" else ""), style = Type.body.copy(color = T.text2))
                             if (VideoQueue.running(j)) QueuePill((if (copy) "Making " else "Extracting ") + "${(j.progress.coerceIn(0.0, 1.0) * 100).toInt()}%", j.progress.toFloat())
-                            else QueuePill(VideoQueue.words(j, jobs, live, app?.paused == true), null)
-                            if (later != null) Text(later, style = Type.body.copy(color = T.primary))
+                            else if (!j.done) QueuePill(VideoQueue.words(j, jobs, live, app?.paused == true), null)
+                            val needs = if (j.done) room["$file|${j.clipId}"] else null
+                            if (needs != null) {
+                                Text("Not enough room on this phone · needs " + mbText(needs), style = Type.body.copy(color = T.warning))
+                                val context = LocalContext.current
+                                Text("Try again", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+                                    modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { tryRoom(context, needs) }
+                                        .padding(vertical = 14.dp))
+                            } else if (later != null) Text(later, style = Type.body.copy(color = T.primary))
                         }
                         if (!copy && onWhenReady != null && clip.lengthMs > 0) {
                             val name = if (wish != null) "Change the size it downloads in when ready" else "Download when ready"
@@ -152,4 +163,10 @@ internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?
             }
         }
     }
+}
+
+/** Try again for a video there was no room for: looked at now, and said if there still isn't. */
+internal fun tryRoom(context: android.content.Context, bytes: Long) {
+    val space = dev.sharptalons.obsdirector.core.PhoneStorage.read(context)
+    if (!enoughRoom(bytes, space.freeBytes, space.totalBytes)) Director.toast("Still not enough room on this phone.") else PhoneVideos.retry()
 }

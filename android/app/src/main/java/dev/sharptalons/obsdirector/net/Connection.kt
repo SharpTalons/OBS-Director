@@ -110,6 +110,10 @@ class Connection(
         const val SILENT = "silent"
     }
 
+    /** how often the PC has said a message was too long for it (it then closes the connection) */
+    @Volatile var tooLarge = 0
+        private set
+
     private sealed class Result {
         data class Rejected(val message: String, val code: String) : Result()
         data class Lost(val reason: String, val wasConnected: Boolean) : Result()
@@ -139,7 +143,13 @@ class Connection(
                 when (msg["type"]?.jsonPrimitive?.content) {
                     "welcome" -> { connected = true; s.soTimeout = 6000; listener.onWelcome(msg) }
                     "pending" -> listener.onPending(msg["message"]?.jsonPrimitive?.content ?: "Waiting for someone to press Allow in OBS.")
-                    "error" -> return@withContext Result.Rejected(msg["message"]?.jsonPrimitive?.content ?: "Rejected by the PC",
+                    "error" -> if (connected && msg["code"]?.jsonPrimitive?.content == "too_large") {
+                        // not a refusal of this phone: whoever sent it hears why, and the link comes back as after any drop
+                        tooLarge++
+                        pending.values.forEach { it.complete(buildJsonObject { put("ok", false); put("error", "too_large") }) }
+                        pending.clear()
+                        return@withContext Result.Lost("too_large", true)
+                    } else return@withContext Result.Rejected(msg["message"]?.jsonPrimitive?.content ?: "Rejected by the PC",
                         msg["code"]?.jsonPrimitive?.content ?: "")
                     "result" -> {
                         val id = msg["id"]?.jsonPrimitive?.int ?: -1

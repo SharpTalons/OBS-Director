@@ -27,11 +27,9 @@ data class Settings(
     val leadMinutes: Int = 1,
     val padSeconds: Int = 2,
     val askNote: Boolean = true,
-    val chapters: Boolean = true,
     val sidecar: Boolean = true,
     /** offer every clip to the booth list as it's made (else only on Suggest to the booth) */
     val suggestAuto: Boolean = false,
-    val exportFormat: String = "Resolve EDL",
     /** Mark each OBS recording "Sync when it stops" as it starts, so its AAC copy comes here (D4). */
     val syncDefault: Boolean = false,
     /** Which clips take the synced OBS copy's sound: only choppy ones (false), or every clip in a synced recording (D3). */
@@ -107,10 +105,8 @@ object Prefs {
             leadMinutes = sp.getInt("leadMinutes", d.leadMinutes),
             padSeconds = sp.getInt("padSeconds", d.padSeconds),
             askNote = sp.getBoolean("askNote", d.askNote),
-            chapters = sp.getBoolean("chapters", d.chapters),
             sidecar = sp.getBoolean("sidecar", d.sidecar),
             suggestAuto = sp.getBoolean("suggestAuto", d.suggestAuto),
-            exportFormat = sp.getString("exportFormat", d.exportFormat) ?: d.exportFormat,
             silenceSeconds = sp.getInt("silenceSeconds", d.silenceSeconds),
             alertClipping = sp.getBoolean("alertClipping", d.alertClipping),
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
@@ -158,10 +154,8 @@ object Prefs {
             putInt("leadMinutes", s.leadMinutes)
             putInt("padSeconds", s.padSeconds)
             putBoolean("askNote", s.askNote)
-            putBoolean("chapters", s.chapters)
             putBoolean("sidecar", s.sidecar)
             putBoolean("suggestAuto", s.suggestAuto)
-            putString("exportFormat", s.exportFormat)
             putInt("silenceSeconds", s.silenceSeconds)
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)

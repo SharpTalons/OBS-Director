@@ -125,10 +125,17 @@ static void testModel()
 static bool make(const QString &path, const QString &size, const char *rate, int seconds = 6)
 {
 	QProcess p;
-	p.start("ffmpeg", {"-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-			   QString("testsrc2=s=%1:r=%2:d=%3").arg(size, rate).arg(seconds), "-f", "lavfi", "-i",
-			   QString("sine=f=440:d=%1").arg(seconds), "-c:v", "libx264", "-preset", "ultrafast",
-			   "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", path});
+	p.start("ffmpeg", {"-hide_banner", "-loglevel",
+			   "error",        "-y",
+			   "-f",           "lavfi",
+			   "-i",           QString("testsrc2=s=%1:r=%2:d=%3").arg(size, rate).arg(seconds),
+			   "-f",           "lavfi",
+			   "-i",           QString("sine=f=440:d=%1").arg(seconds),
+			   "-c:v",         "libx264",
+			   "-preset",      "ultrafast",
+			   "-pix_fmt",     "yuv420p",
+			   "-c:a",         "aac",
+			   "-shortest",    path});
 	return p.waitForFinished(120000) && p.exitCode() == 0;
 }
 
@@ -217,8 +224,8 @@ static void testSizes()
 		return QJsonObject();
 	};
 	const auto extract = [&](const QString &file) {
-		CHECK(booth.request(file, ctl, "c", "after", QJsonObject{{"id", "c"}, {"from", 500}, {"to", 2000}, {"title", file}},
-				    &out)
+		CHECK(booth.request(file, ctl, "c", "after",
+				    QJsonObject{{"id", "c"}, {"from", 500}, {"to", 2000}, {"title", file}}, &out)
 			      .isEmpty());
 		return out.value("job").toObject().value("id").toString();
 	};
@@ -395,8 +402,8 @@ static void testSameName()
 		CHECK(found);
 	}
 	// stopped half way through such a rename (the second name is there, the job not yet told)
-	const QString half = QFileInfo(plain).absoluteDir().filePath(QFileInfo(plain).completeBaseName() +
-								     " (earlier 2).mp4");
+	const QString half =
+		QFileInfo(plain).absoluteDir().filePath(QFileInfo(plain).completeBaseName() + " (earlier 2).mp4");
 	std::filesystem::create_hard_link(QFileInfo(plain).filesystemAbsoluteFilePath(),
 					  QFileInfo(half).filesystemAbsoluteFilePath());
 	CHECK(about(fetched(b2), 3)); /* still the job's */
@@ -691,7 +698,7 @@ static void testPieces()
 	CHECK(finish(id) == "failed");
 	w.clear("damage-pieces");
 	CHECK(st(id).value("errorCode").toString() == "piece_damaged");
-	CHECK(st(id).value("error").toString().contains("recording at 0:00:02"));
+	CHECK(st(id).value("error").toString().contains("recording at 00:00:02"));
 	CHECK(!st(id).value("error").toString().contains('/') && !st(id).value("detail").toString().isEmpty());
 	CHECK(QFileInfo(QDir(BoothFiles::root()).filePath("cutter/work/log.txt")).size() > 0);
 	// "Extract again" on it works

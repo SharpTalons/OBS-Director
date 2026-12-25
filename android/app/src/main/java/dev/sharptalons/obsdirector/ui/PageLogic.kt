@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
 import dev.sharptalons.obsdirector.core.PcApp
@@ -21,24 +22,25 @@ internal enum class VideoStep { DOWNLOADING, CHANGED, FAILED, EXTRACTING, WAITIN
 internal enum class VideoTone { OK, AMBER, RED, BLUE, PLAIN }
 
 /** What the button of the card does; [VideoCard.buttonName] is its whole name for TalkBack. */
-internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, CHANGE, WHEN_READY }
+internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, CHANGE, WHEN_READY, TRY_ROOM }
 
 /**
  * Where a video waiting on the PC stands: the pill's [words] ("In the queue · next"), how many go [ahead] of it, whether it
  * waits for the service's end ([after]), is [paused], or the PC app isn't running ([off]).
  */
-internal data class QueuePlace(val words: String, val ahead: Int = 0, val after: Boolean = false, val paused: Boolean = false, val off: Boolean = false)
+internal data class QueuePlace(val words: String, val ahead: Int = 0, val after: Boolean = false, val paused: Boolean = false, val off: Boolean = false, val space: Boolean = false)
 
 /** [job]'s place among [jobs], while it waits; null for a job that doesn't. [live]: OBS records or streams. */
 internal fun queuePlace(job: VideoJob?, jobs: List<VideoJob>, live: Boolean, app: PcApp?): QueuePlace? {
     if (job == null || job.state != "waiting" && job.state != "paused") return null
     val paused = job.state == "paused" || app?.paused == true
     val after = live && job.whenToMake == "after"
-    return QueuePlace(VideoQueue.words(job, jobs, live, app?.paused == true), VideoQueue.ahead(job, jobs, live), after, paused, app?.running == false)
+    return QueuePlace(VideoQueue.words(job, jobs, live, app?.paused == true), VideoQueue.ahead(job, jobs, live), after, paused, app?.running == false, VideoQueue.noSpace(job))
 }
 
 /** The waiting video's one line on Clip info. */
 private fun queueLine(q: QueuePlace): String = when {
+    q.space -> "Waiting for space on the PC. It starts by itself once there is room."
     q.off -> "The PC app isn't running. It starts it once it is."
     q.paused -> "Paused on the PC."
     q.after -> "Starts when OBS stops recording and streaming."
@@ -81,6 +83,12 @@ internal data class VideoFacts(
     /** why the PC couldn't make it, in its own words for it, and where the clip begins in the recording */
     val errorCode: String = "",
     val startMs: Long = 0,
+    /** a listener's request for it waits for the controller */
+    val asked: Boolean = false,
+    /** when [wanted]: the clip's start, end or cut-outs changed since, so that video won't come */
+    val changedSince: Boolean = false,
+    /** when [wanted] and it's ready: the bytes it needs, while this phone has no room for it */
+    val noRoom: Long = 0,
 )
 
 /**
@@ -99,6 +107,8 @@ internal data class VideoCard(
     val note: String? = null,
     /** what the PC said, word for word, behind Details */
     val details: String? = null,
+    /** [button] is a quiet text key, not a filled one */
+    val quiet: Boolean = false,
 )
 
 /** Why a video didn't work: the one plain sentence to show, and the PC's own words when they say something else. */
@@ -107,25 +117,22 @@ internal data class Failure(val line: String, val details: String?)
 private val technical = Regex("(?i)ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\\[[^\\]]*@|[a-z]:\\\\|\\\\\\\\|(^|[\\s\"'(])/[^\\s]+/")
 
 /** Whether the PC's words can be shown as they are: one short line with none of its tools' wording, addresses or paths. */
-internal fun plainWords(error: String): Boolean = error.isNotBlank() && error.length <= 160 && '\n' !in error && !technical.containsMatchIn(error)
-
-/** A place in a recording as a video player shows it: 1:20:15. */
-internal fun playerTime(ms: Long): String {
-    val s = (ms / 1000).coerceAtLeast(0)
-    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
-}
+internal fun plainWords(error: String, limit: Int = 160): Boolean = error.isNotBlank() && error.length <= limit && '\n' !in error && !technical.containsMatchIn(error)
 
 /**
  * What to say of a failed video. [code] is the PC's word for why (an older PC sends none), [error] what it wrote; [startMs]
  * where the clip begins, for the advice to look there.
  */
 internal fun failure(error: String, code: String, missing: Boolean, startMs: Long): Failure {
-    val at = playerTime(startMs)
+    val at = BoothClock.hms(startMs)
     val look = "check the recording plays at $at on the PC."
     val again = "Try Extract again. If it fails again, $look"
-    val line = when {
+    // a PC that says why in a word of its own also writes one plain sentence: that is the best there is
+    // (it may run longer than the 160 an older PC's words are trusted to)
+    val line = if (code.isNotEmpty() && plainWords(error, limit = 400)) error else when {
         missing || code == "recording_missing" -> "The PC can't find this recording. Check it's in OBS's recordings folder."
         code == "disk_full" -> "The PC is out of space. Free some there, then try Extract again."
+        code == "tools_missing" -> "The PC app is missing a part it needs. Install OBS Director again."
         code == "recording_unreadable" || code == "piece_damaged" -> "The PC couldn't read part of the recording. Check it plays at $at on the PC."
         code == "wrong_length" -> "The video came out the wrong length. $again"
         code == "no_sound" -> "The video came out with no sound. Check the recording's sound at $at on the PC."
@@ -162,6 +169,8 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
     val later = if (f.wanted && !f.onPhone) "Downloads when ready" + (if (f.wantedSize.isNotEmpty()) " · " + f.wantedSize else "") else null
     // the one key that asks for the download ahead of time, or changes its size
     val whenReady = if (!f.controller) null else if (later != null) "Change size" else "Download when ready"
+    // once the size is chosen the key steps back: nothing filled is left to press
+    val chosen = later != null
     val whenReadyName = if (later != null) "Change the size it downloads in when ready" else "Download when ready"
     val whenReadyAct = whenReady?.let { VideoAct.WHEN_READY }
     return when {
@@ -171,23 +180,32 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
         f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound", changeWords(f.shrankMs, f.grewMs),
             button = "Update", buttonName = "Update the video", act = VideoAct.UPDATE, again = again, extracted = 1f, toPhone = 1f,
             phoneLabel = "On this phone", short = "Sound changed")
+        f.canExtract && f.asked && !running && !pending && !f.onPhone -> VideoCard(VideoStep.WAITING, VideoTone.PLAIN, "Asked. Waiting for the controller",
+            "The video is made once the controller says yes.", extractedLabel = "Extracting", short = "Asked")
+        f.canExtract && f.wanted && f.changedSince && !f.onPhone -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "You changed this clip after asking",
+            "The video asked for has the old start and end, so it won't come by itself.",
+            button = if (f.controller) "Extract again" else null, buttonName = if (f.controller) "Extract video again" else null,
+            act = if (f.controller) VideoAct.EXTRACT_AGAIN else null, short = "Changed since asked")
         f.canExtract && failed -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
             VideoCard(VideoStep.FAILED, VideoTone.RED, "The video didn't work", why.line,
                 button = if (f.controller) "Extract again" else "Ask again", buttonName = if (f.controller) "Extract video again" else "Ask the booth for the video",
                 act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = why.details)
         }
         f.canExtract && running -> VideoCard(VideoStep.EXTRACTING, VideoTone.BLUE, "Extracting the video", "The PC is cutting it from the recording",
-            button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later,
+            button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later, quiet = chosen,
             percent = pct(f.progress), extracted = f.progress.toFloat().coerceIn(0f, 1f), extractedLabel = "Extracting", short = "Extracting " + pct(f.progress))
         f.canExtract && pending -> {
             val q = f.queue ?: QueuePlace("In the queue", after = f.after)
             VideoCard(VideoStep.WAITING, VideoTone.PLAIN, q.words, queueLine(q),
-                button = whenReady ?: "Change", buttonName = if (whenReady != null) whenReadyName else "Change when it starts", act = whenReadyAct ?: VideoAct.CHANGE,
-                second = if (whenReady != null) "Change" else null, secondName = if (whenReady != null) "Change when it starts" else null,
+                button = whenReady ?: "Change when", buttonName = if (whenReady != null) whenReadyName else "Change when it starts", act = whenReadyAct ?: VideoAct.CHANGE,
+                quiet = chosen, second = if (whenReady != null) "Change when" else null, secondName = if (whenReady != null) "Change when it starts" else null,
                 secondAct = if (whenReady != null) VideoAct.CHANGE else null, note = later, extractedLabel = "Extracting", short = q.words)
         }
         f.canExtract && f.wanted && !f.onPhone && f.job != "done" -> VideoCard(VideoStep.COMING, VideoTone.PLAIN, later.orEmpty(),
-            "You don't need to do anything", button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, short = "Downloads when ready")
+            "You don't need to do anything", button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, quiet = true, short = "Downloads when ready")
+        f.canExtract && !f.onPhone && f.job == "done" && f.noRoom > 0 -> VideoCard(VideoStep.READY, VideoTone.AMBER, "Ready on the PC",
+            "Not enough room on this phone · needs " + mbText(f.noRoom), button = "Try again", buttonName = "Try again to download it", act = VideoAct.TRY_ROOM,
+            second = "Choose a size", secondName = "Choose a size to download", secondAct = VideoAct.DOWNLOAD, extracted = 1f, short = "No room for it")
         f.canExtract && !f.onPhone && f.job == "done" -> VideoCard(VideoStep.READY, VideoTone.OK, "Ready on the PC",
             when { !f.controller -> "Only the controller can bring it to a phone"; f.jobOutdated -> "The sound changed since the video was made"; else -> "Download extracted video to this phone" },
             button = if (f.controller) "Download" else null, buttonName = if (f.controller) "Download extracted video to this phone" else null,
@@ -457,7 +475,7 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
  * videos from the PC. [month] names a month, [monthOf] and [date] are its and a day's keys.
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey): List<Line> {
+                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet()): List<Line> {
     fun rows(xs: List<ListClip>, s: ListSession?, open: Boolean) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex, open = open) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
@@ -495,7 +513,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
         if (!o) lines += Line.Strip(s)
         else {
             lines += Line.Sound(s)
-            if (s.obs != null && s.clips.isNotEmpty()) lines += Line.SendLine(s)
+            if (s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sent)) lines += Line.SendLine(s)
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
             lines += rows(s.clips, s, true)
             if (!controller && s.obs != null && s.clips.isNotEmpty()) lines += Line.OnlyController(s)
@@ -592,17 +610,22 @@ internal fun boxHues(days: List<Long>): List<DayHue> {
     return out
 }
 
-/** The clip list's one line: its words, its text key ([key] shown, [keyName] for TalkBack), [locked] with the reason, [sent] once all are on the PC. */
-internal data class SendState(val words: String, val key: String, val keyName: String, val locked: Boolean, val sent: Boolean)
+/** Where a recording's clip list stands with the PC (or, for a listener, the booth). */
+internal enum class ListKind { LOCKED, NEW, CHANGED, SENDING, LATEST, FAILED }
+
+/** [words] say it; [key] is what can be done ("" nothing), [keyName] for TalkBack. */
+internal data class ListState(val kind: ListKind, val words: String, val key: String, val keyName: String)
 
 /**
- * Every state the clip list's button had: not connected, nobody chosen as controller, a listener not allowed (locked, with the
- * reason); sent with nothing new (Send again); new clips since it was sent; not sent yet (the controller's or a listener's
- * words). [sentAt] is when it was sent ("11:27") with [sentClips] and the ids then; null when never.
+ * The one state of a clip list, the same wherever it is spoken of. [now]: each clip as it is on this phone
+ * (ClipLists.signatures); [sentSigs] and [sentIds]: as the PC last answered that it has them, at [sentAt] ("12:40"; null:
+ * never); [sending]; [failed]: why the list as it is now didn't go. Locked, with the reason: not connected, nobody chosen as
+ * controller, or a listener the booth hasn't allowed.
  */
-internal fun sendState(ids: List<String>, connected: Boolean, controller: Boolean, hasController: Boolean, canSend: Boolean,
-                       sentAt: String?, sentClips: Int, sentIds: List<String>, myName: String): SendState {
-    val fresh = ids.count { sentAt == null || it !in sentIds }
+internal fun clipListState(now: Map<String, String>, connected: Boolean, controller: Boolean, hasController: Boolean, canSend: Boolean,
+                           sentAt: String?, sentSigs: Map<String, String>, sentIds: List<String>, sending: Boolean, failed: String?): ListState {
+    val who = if (controller) "PC" else "booth"
+    val full = if (controller) "Send clip list to the PC" else "Send my clip list to the booth"
     val reason = when {
         !connected -> "Connect to the PC to send the clip list."
         controller -> null
@@ -610,15 +633,17 @@ internal fun sendState(ids: List<String>, connected: Boolean, controller: Boolea
         !canSend -> "The booth hasn't let this phone send clip lists. You still hear the service and keep your own clips."
         else -> null
     }
-    val full = if (controller) "Send clip list to the PC" else "Send my clip list to the booth"
-    val short = if (controller) "Send to the PC" else "Send to the booth"
+    val changes = if (sentAt == null) 0 else ClipLists.changes(now, sentSigs, sentIds)
     return when {
-        reason != null -> SendState(reason, short, full, locked = true, sent = false)
-        sentAt != null && fresh == 0 -> SendState((if (controller) "On the PC" else "On the booth, under your name") + ". Sent at $sentAt with " +
-            (if (sentClips == 1) "its 1 clip" else if (controller) "all $sentClips clips" else "$sentClips clips"), "Send again", "Send the clip list again", locked = false, sent = true)
-        sentAt != null -> SendState(if (fresh == 1) "1 new clip since you sent it at $sentAt" else "$fresh new clips since you sent it at $sentAt", short, full, locked = false, sent = false)
-        controller -> SendState("Not sent yet. It goes beside the recording on the PC", short, full, locked = false, sent = false)
-        else -> SendState("The booth sees it under your name" + (myName.ifBlank { null }?.let { ", $it" } ?: ""), short, full, locked = false, sent = false)
+        reason != null -> ListState(ListKind.LOCKED, reason, "", full)
+        sending -> ListState(ListKind.SENDING, "Updating…", "", full)
+        failed != null -> ListState(ListKind.FAILED, failed, "Try again", "Try sending the clip list again")
+        sentAt == null -> ListState(ListKind.NEW, if (controller) "Not on the PC yet" else "The booth doesn't have it yet", "Send", full)
+        changes > 0 -> ListState(ListKind.CHANGED, "The $who has an older list · " + (if (changes == 1) "1 change" else "$changes changes"), "Update the $who",
+            "Update the $who's clip list")
+        // noted by an older version, which didn't keep what each clip was
+        sentSigs.isEmpty() && now.isNotEmpty() -> ListState(ListKind.CHANGED, "Sent before this update", "Update the $who", "Update the $who's clip list")
+        else -> ListState(ListKind.LATEST, "The $who has your latest clip list · " + (if (now.isEmpty()) "no clips" else sentAt), "Send again", "Send the clip list again")
     }
 }
 

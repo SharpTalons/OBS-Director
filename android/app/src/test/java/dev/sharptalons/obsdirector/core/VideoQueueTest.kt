@@ -55,12 +55,14 @@ class VideoQueueTest {
     }
 
     @Test fun theJobThatStandsForAClipAsItIsNow() {
-        val jobs = listOf(job("old", "done", 1, clip = "c", sig = "s"), job("w", created = 2, clip = "c", sig = "s"), job("piece", created = 3, clip = "c", kind = "piece"))
-        assertEquals("w", VideoQueue.active(jobs, "a.mkv", "c", "s")?.id)
-        assertNull("the clip changed since", VideoQueue.active(jobs, "a.mkv", "c", "other"))
-        assertNull(VideoQueue.active(jobs, "b.mkv", "c", "s"))
-        for (state in listOf("waiting", "paused", "cutting", "checking")) assertTrue(state, VideoQueue.active(listOf(job("j", state, clip = "c")), "a.mkv", "c", "s") != null)
-        for (state in listOf("done", "failed", "cancelled", "missing")) assertNull(state, VideoQueue.active(listOf(job("j", state, clip = "c")), "a.mkv", "c", "s"))
+        // a job's signature is its cut and its own title; the job's title here is its id
+        fun of(id: String, state: String = "waiting", created: Long = 0, kind: String = "") = job(id, state, created, kind = kind, clip = "c", sig = VideoQueue.signature("1,9,", id))
+        val jobs = listOf(of("old", "done", 1), of("w", created = 2), of("piece", created = 3, kind = "piece"))
+        assertEquals("w", VideoQueue.active(jobs, "a.mkv", "c", "1,9,")?.id)
+        assertNull("the clip changed since", VideoQueue.active(jobs, "a.mkv", "c", "1,8,"))
+        assertNull(VideoQueue.active(jobs, "b.mkv", "c", "1,9,"))
+        for (state in listOf("waiting", "paused", "cutting", "checking")) assertTrue(state, VideoQueue.active(listOf(of("j", state)), "a.mkv", "c", "1,9,") != null)
+        for (state in listOf("done", "failed", "cancelled", "missing")) assertNull(state, VideoQueue.active(listOf(of("j", state)), "a.mkv", "c", "1,9,"))
         assertFalse(VideoQueue.started(job("j", "waiting"))); assertTrue(VideoQueue.started(job("j", "paused", progress = 0.3))); assertTrue(VideoQueue.started(job("j", "cutting")))
     }
 }

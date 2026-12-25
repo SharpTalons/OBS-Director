@@ -44,7 +44,7 @@ object ShareOut {
         mime.startsWith("audio/") -> SavedFiles.CLIPS
         mime.startsWith("video/") -> SavedFiles.VIDEOS
         name.startsWith("OBS-Director-log-") -> SavedFiles.LOGS
-        name.endsWith(".edl", true) || name.endsWith(".csv", true) || mime.startsWith("text/") -> SavedFiles.LISTS
+        listOf(".edl", ".csv", ".xml", ".fcpxml").any { name.endsWith(it, true) } || mime.startsWith("text/") -> SavedFiles.LISTS
         else -> SavedFiles.CLIPS
     }
 

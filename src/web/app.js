@@ -1893,7 +1893,7 @@ const clipEmpty = () => canClip() && noVideo() && !audio.keeping();
 const canStartClip = () => canClip() && !clipEmpty();
 /** Whether turning Listen on would get the sound saved here (it is off, or the browser holds it back until a click). */
 const listenHelps = () => !!window.MediaRecorder && (!state.stream || !audio.ctx || audio.ctx.state !== 'running');
-const emptyWords = () => "OBS isn't recording and " + (listenHelps() ? 'Listen is off' : "this browser isn't saving sound") + ', so a clip would be empty.';
+const emptyWords = () => "OBS isn't recording and " + (!listenHelps() ? "this browser isn't saving sound" : state.listening ? 'this browser has paused the sound' : 'Listen is off') + ', so a clip would be empty.';
 const soundOnlyWords = () => (obsPaused() ? 'The recording is paused. A clip now is sound only until it goes on.' : "OBS isn't recording. A clip now is sound only, with no video.");
 const runningSoundOnly = () => nextClipName() + ' · sound only, ' + (obsPaused() ? 'the recording is paused' : "OBS isn't recording");
 /** Whether anything of the session from [from] on is kept: sound here, or OBS's video. */

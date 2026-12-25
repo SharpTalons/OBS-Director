@@ -1702,7 +1702,7 @@ html.glass .pl-mini .mini-play { background: transparent; color: var(--glass-ink
 .mo-ct { display: flex; flex-direction: column; text-align: left; line-height: 1.2; min-width: 0; }
 .mo-ct b { font-weight: 600; }
 .mo-ct small { font-size: .8125rem; }
-.mo-end { flex: 1; background: var(--blue); color: var(--on-blue); font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mo-end { flex: 1; background: var(--blue); color: var(--on-blue); font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mo-startclip:disabled, .mo-clipthat:disabled { opacity: .45; }
 /* none of "Start clip", "Clip that" and "last 30 s" breaks: each key is at least as wide as its words */
 .mo-startclip, .mo-clipthat { white-space: nowrap; min-width: max-content; }

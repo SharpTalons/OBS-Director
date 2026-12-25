@@ -9052,12 +9052,16 @@ async function playSessionAt(file, ms) {
 }
 
 /** Why a video didn't work: one plain sentence, and the PC's own words when they say something else (ui/PageLogic.kt). */
-const TECHNICAL = /ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\[[^\]]*@|[a-z]:\\|\\\\|(^|[\s"'(])\/[^\s]+\//i;
+const TECHNICAL = /ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\[[^\]]*@|(^|[^a-z])[a-z]:[\\/]|\\|(^|[\s"'(:=])\/[^\s/]|[\\/][^\s\\/]*\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/i;
 const plainWords = (e, limit = 160) => !!ktTrim(e) && e.length <= limit && !e.includes('\n') && !TECHNICAL.test(e);
+/** A video's file name on its own, with no folder, isn't a tool's wording: a person knows their recording by it. (No lookbehind: older Safari has none.) */
+const plainNames = (e) => e.replace(/(^|[^\\/\w()-])[\w()-]+\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/gi, '$1the file');
+/** Each folder path cut down to its file name: folders don't belong on a screen others can see. */
+const noFolders = (e) => e.replace(/(^|[^a-z\w.)])(?:[a-z]:[\\/]|\\+|\/(?=\S))(?:[^\\/:*?"'<>|\n]*[\\/]+)*/gi, '$1').replace(/(?:[^\s\\/"':]+[\\/])+(?=[^\s\\/]+\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\b)/gi, '');
 function failure(error, code, missing, startMs) {
 	const at = tc(startMs);
 	const again = 'Try Extract again. If it fails again, check the recording plays at ' + at + ' on the PC.';
-	const line = code && plainWords(error, 400) ? error
+	const line = code && plainWords(plainNames(error), 400) ? error
 		: missing || code === 'recording_missing' ? "The PC can't find this recording. Check it's in OBS's recordings folder."
 			: code === 'disk_full' ? 'The PC is out of space. Free some there, then try Extract again.'
 				: code === 'tools_missing' ? 'The PC app is missing a part it needs. Install OBS Director again.'
@@ -9066,7 +9070,7 @@ function failure(error, code, missing, startMs) {
 							: code === 'no_sound' ? "The video came out with no sound. Check the recording's sound at " + at + ' on the PC.'
 								: code === 'save_failed' ? "The PC couldn't save the video. Check its videos folder, then try Extract again."
 									: plainWords(error) ? error : "The PC couldn't make this video. " + again;
-	return { line, details: ktTrim(error) && error !== line ? error : null };
+	return { line, details: ktTrim(error) && error !== line ? noFolders(error) : null };
 }
 const queueLine = (q) => (q.space ? 'Waiting for space on the PC. It starts by itself once there is room.' : q.off ? "The PC app isn't running. It starts it once it is."
 	: q.paused ? 'Paused on the PC.' : q.after ? 'Starts when OBS stops recording and streaming.' : q.ahead === 0 ? 'The PC starts it as soon as it can.'

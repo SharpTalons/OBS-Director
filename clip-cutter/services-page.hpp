@@ -12,8 +12,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 /*
  * Services (27-rest-pc-app, 23): every OBS recording with its official booth list, newest first,
- * by day. A day folds open and shut; its clips are rows with their picture, name, time and who,
- * ONE state in words in a fixed column and ONE matching key, the rest in ⋮; a double click opens
+ * in one box per date (the phone's). A service folds open and shut; its clips are rows with their picture, name, time and who,
+ * ONE state in words under the name and ONE matching key, the rest in ⋮; a double click opens
  * the editor. Rows change in place as videos move on: a day is built again only when its list
  * changed, so the place, the open days and the keyboard's place stay while videos are made.
  */
@@ -22,6 +22,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QHash>
 #include <QJsonArray>
+#include <QPair>
 
 class CutterEngine;
 class ClipRow;
@@ -48,6 +49,8 @@ public:
 signals:
 	void editClip(const QString &file, const QString &path, const QString &clipId);
 	void goToUsers();
+	/* a queued video's key: to the Waiting list */
+	void goToWaiting(const QString &jobId);
 	/* a list came, went or changed in a way that changes a service's name */
 	void namesChanged();
 
@@ -55,6 +58,13 @@ private:
 	friend class ClipRow;
 	friend class DayHead;
 	struct Day;
+	struct DateBox;
+	void regroup();
+	void sayBox(DateBox *b);
+	QList<QPair<QString, QString>> listFiles(const Day *d) const;
+	QString listWords(Day *d);
+	qint64 folderStamp(const QString &folder);
+	QHash<QString, qint64> folders; /* each folder's stamp, for this refresh */
 	void readLists();
 	void build(Day *d);
 	void setOpen(Day *d, bool on);
@@ -66,6 +76,8 @@ private:
 
 	CutterEngine *engine;
 	QList<Day *> days;
+	QHash<QString, DateBox *> boxes;
+	QJsonArray jobs;
 	QHash<QString, bool> open; /* list file -> unfolded */
 	QHash<QString, QJsonObject> latest;
 	QString selected; /* "file|clipId" */

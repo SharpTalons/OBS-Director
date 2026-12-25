@@ -126,6 +126,9 @@ private:
 	 * the same place, with the clip it showed last in view */
 	void backFromEditor(const QString &file, const QString &clipId, bool extracting);
 	void videoReady(const QJsonObject &job);
+	/* "Video didn't work", once for each failure, learned from the job list */
+	void checkFailures(const QJsonArray &jobs);
+	void showFailureNotice(const QJsonArray &jobs);
 	void usersChanged();
 	void showConnectNotice();
 	void showListNotice();
@@ -134,6 +137,7 @@ private:
 	void updateTray();
 	void updateBadge();
 	void foldRail(bool on);
+	static int railNeeds();
 
 	CutterEngine *engine;
 	QSystemTrayIcon tray;
@@ -170,7 +174,7 @@ private:
 	QDate shownDay; /* the day the words on the pages were made for */
 
 	/* notices waiting for an answer, joined by kind */
-	QStringList connectIds, readyJobs;
+	QStringList connectIds, readyJobs, failedJobs;
 	QHash<QString, QString> connectNames;
 	QList<QJsonObject> listNotes;
 

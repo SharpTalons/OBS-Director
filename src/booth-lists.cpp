@@ -1050,6 +1050,8 @@ QString BoothLists::request(const QString &file, const BoothActor &who, const QS
 	req["file"] = file;
 	req["clip"] = clip;
 	req["when"] = when == "now" ? "now" : "after";
+	if (when != "now" && when != "after")
+		req["whenUnsaid"] = true; /* a video it replaces keeps its own */
 	req["by"] = who.name;
 	req["byId"] = who.id;
 	req["at"] = now();
@@ -1164,6 +1166,8 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 					   {"to", part.value("to")},
 					   {"skips", part.value("skips")}});
 	}
+	/* a waiting video of this clip that the new one takes the place of */
+	QJsonObject replaced, replacedStatus;
 	/* the same video still to come, or being made: that one job */
 	const QString sig = signature(clip), kind = req.value("kind").toString();
 	QDir jobDir(BoothFiles::jobs());
@@ -1180,7 +1184,8 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 			continue; /* done, failed, cancelled or gone: none of them stands in the way */
 		const bool started = working || s.value("progress").toDouble() > 0;
 		if (j.value("sig").toString() == sig && j.value("sources").toArray() == sources) {
-			if (!started && BoothFiles::whenOf(j, s) != req.value("when").toString()) {
+			if (!started && !req.value("whenUnsaid").toBool() &&
+			    BoothFiles::whenOf(j, s) != req.value("when").toString()) {
 				/* only the job file is this program's to write; the status is the PC app's */
 				j["when"] = req.value("when");
 				j["whenAt"] = now();
@@ -1194,6 +1199,8 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 		/* the clip changed since (pieces with other times are simply other videos): the one not
 		 * yet started would be made for nothing */
 		if (kind.isEmpty() && !started) {
+			replaced = j;
+			replacedStatus = s;
 			QFile::remove(jobDir.filePath(name));
 			QFile::remove(statusPath);
 		}
@@ -1238,10 +1245,38 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 		j["align"] = clip.value("align");
 	if (!notes.isEmpty())
 		j["note"] = notes.join(". ");
-	if (!BoothFiles::writeJson(jobDir.filePath(j.value("id").toString() + ".json"), j))
+	const QString id = j.value("id").toString();
+	QString state = QStringLiteral("waiting");
+	if (!replaced.isEmpty()) {
+		/* in the old one's place: among the oldest first, in the order the person gave the list,
+		 * with its "when" unless this request says one, and still paused if that was */
+		j["created"] = replaced.value("created");
+		if (req.value("whenUnsaid").toBool())
+			j["when"] = BoothFiles::whenOf(replaced, replacedStatus);
+		if (replacedStatus.value("state").toString() == "paused") {
+			state = QStringLiteral("paused");
+			/* before the job file: the PC app must not see it unpaused */
+			if (!BoothFiles::writeJson(QDir(BoothFiles::status()).filePath(id + ".json"),
+						   QJsonObject{{"state", state}, {"updated", now()}}))
+				return "write_failed";
+		}
+	}
+	if (!BoothFiles::writeJson(jobDir.filePath(id + ".json"), j))
 		return "write_failed";
+	if (!replaced.isEmpty()) {
+		const QString settingsFile = QDir(BoothFiles::root()).filePath("cutter/settings.json");
+		QJsonObject settings = BoothFiles::readJson(settingsFile);
+		QJsonArray order = settings.value("order").toArray();
+		for (int i = 0; i < order.size(); i++)
+			if (order[i] == replaced.value("id")) {
+				order[i] = id;
+				settings["order"] = order;
+				BoothFiles::writeJson(settingsFile, settings); /* if not: it keeps its age's place */
+				break;
+			}
+	}
 	*job = j;
-	job->insert("state", "waiting");
+	job->insert("state", state);
 	const QJsonObject video = BoothFiles::recordingVideo(file);
 	if (!video.isEmpty())
 		job->insert("video", video);

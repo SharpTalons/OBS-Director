@@ -112,7 +112,7 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 		auto *b = key(sections[i], "cat", widget());
 		b->setCheckable(true);
 		b->setAutoExclusive(true);
-		b->setFixedWidth(170);
+		Kit::fixedSize(b, 170, 0);
 		connect(b, &QPushButton::clicked, this, [this, i] { showCategory(i); });
 		cats << b;
 		catBox->addWidget(b);
@@ -143,6 +143,23 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 		Kit::applySavedTheme();
 		loadSettings();
 		emit themeChanged();
+	});
+	/* the phone's five steps: an "A" of each size */
+	textSize = new Kit::Segmented({tr("A"), tr("A"), tr("A"), tr("A"), tr("A")});
+	const QStringList names = {tr("Smallest"), tr("Smaller"), tr("Normal"), tr("Larger"), tr("Largest")};
+	const double factors[] = {0.8, 0.9, 1.0, 1.15, 1.3};
+	for (int i = 0; i < names.size(); i++) {
+		QPushButton *k = textSize->key(i);
+		k->setStyleSheet(QStringLiteral("padding: 0; font-size: %1px;").arg(qRound(16 * factors[i])));
+		k->setAccessibleName(names[i]);
+		Kit::fixedSize(k, 40, 0);
+		k->setToolTip(names[i]);
+	}
+	textSub = row(0, tr("Text size"), textSize);
+	connect(textSize, &Kit::Segmented::picked, this, [this](int i) {
+		Kit::setTextStep(i);
+		loadSettings();
+		emit textSizeChanged();
 	});
 
 	/* Extracting videos */
@@ -362,6 +379,9 @@ void SettingsPage::setObsState(const QString &text, bool open)
 
 void SettingsPage::loadSettings()
 {
+	const QStringList sizes = {tr("Smallest"), tr("Smaller"), tr("Normal"), tr("Larger"), tr("Largest")};
+	textSize->setChosen(Kit::textStep());
+	textSub->setText(tr("On top of Windows' own scaling · %1").arg(sizes.value(Kit::textStep())));
 	const CutterSettings &s = engine->settings;
 	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
 		t->blockSignals(true);

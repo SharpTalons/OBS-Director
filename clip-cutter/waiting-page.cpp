@@ -78,7 +78,7 @@ public:
 	{
 		setObjectName("clipRow");
 		setFocusPolicy(Qt::StrongFocus);
-		setFixedHeight(64);
+		Kit::minSize(this, 0, 64);
 	}
 	QPushButton *act = nullptr;
 
@@ -144,7 +144,7 @@ WaitingPage::WaitingPage(CutterEngine *e, Clock *c, QWidget *parent)
 	h->setContentsMargins(16, 16, 16, 16);
 	h->setSpacing(18);
 	nowPicture = new Picture(0, QString(), making);
-	nowPicture->setFixedSize(192, 108);
+	Kit::fixedSize(nowPicture, 192, 108);
 	nowPicture->setRadius(12);
 	h->addWidget(nowPicture);
 	auto *mid = new QVBoxLayout;
@@ -250,7 +250,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 					       shortLen(jobLength(now)));
 		const int pct = qRound(now.value("progress").toDouble() * 100);
 		nowBar->setValue(now.value("progress").toDouble());
-		nowLeft->setText(left.isEmpty() ? tr("%1%").arg(pct) : tr("%1% · %2").arg(pct).arg(left));
+		nowLeft->setText(left.isEmpty() ? tr("Extracting %1%").arg(pct)
+						: tr("Extracting %1% · %2").arg(pct).arg(left));
 		const QString enc = now.value("encoder").toString(engine->usedEncoder());
 		nowWith->setText(enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf")
 					 ? tr("with the graphics card")
@@ -278,7 +279,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	for (const auto *list : {&next, &after, &needs}) {
 		sig << "|";
 		for (const QJsonObject &j : *list)
-			sig << j.value("id").toString() + j.value("state").toString() + j.value("when").toString();
+			sig << j.value("id").toString() + j.value("state").toString() + j.value("when").toString() +
+					j.value("errorCode").toString() + (engine->settings.pausedAll ? "h" : "");
 	}
 	const QString signature2 = sig.join('/');
 	/* the guesses of when each one starts change in place */
@@ -290,11 +292,12 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			QLabel *l = etas.value(j.value("id").toString());
 			if (!l)
 				continue;
+			const QString words = queueWords(j, jobs, live, engine->settings.pausedAll);
 			if (j.value("state").toString() == "paused" || speed <= 0) {
-				l->clear();
+				l->setText(words);
 				continue;
 			}
-			l->setText(aboutText(ahead / speed));
+			l->setText(words + " · " + aboutText(ahead / speed));
 			ahead += jobLength(j);
 		}
 	};
@@ -307,6 +310,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	for (const QJsonObject &j : next)
 		nextOrder << j.value("id").toString();
 	const PlaceKeeper place(rowsBox);
+	QWidget *const holder = rowsBox->parentWidget();
+	const KeyFocus focused(holder);
 	Kit::clear(rowsBox);
 	etas.clear();
 
@@ -343,7 +348,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			h->addWidget(gap);
 		}
 		auto *pic = new Picture(j.value("n").toInt(), shortLen(jobLength(j)), r);
-		pic->setFixedSize(80, 45);
+		Kit::fixedSize(pic, 80, 45);
 		h->addWidget(pic);
 		auto *words = new QVBoxLayout;
 		words->setSpacing(1);
@@ -351,10 +356,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		/* the service's name (written again past midnight), then the rest */
 		auto *line = new ElideLabel(QString(), "sub", r);
 		const QString file = j.value("file").toString();
-		if (st == "failed") {
-			line->setFullText(j.value("error").toString());
-			line->setToolTip(j.value("error").toString());
-		} else if (st == "missing") {
+		if (st == "missing") {
 			MainWindow::sayService(line, file,
 					       " · " + (j.value("reason").toString() == "video"
 								? tr("its video can't be found")
@@ -367,38 +369,55 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			MainWindow::sayService(line, file, rest);
 		}
 		words->addWidget(line);
+		/* the state stands under the name, as on the phone and on Services */
+		auto *sl = new QHBoxLayout;
+		sl->setContentsMargins(0, 2, 0, 0);
+		words->addLayout(sl);
+		if (st == "missing" && !j.value("error").toString().isEmpty()) {
+			auto *why = Kit::label(failureWords(j), "sub", r);
+			why->setWordWrap(true);
+			words->addWidget(why);
+		}
 		h->addLayout(words, 1);
-		QHBoxLayout *sl = nullptr, *kl = nullptr;
-		h->addWidget(column(170, r, &sl, Qt::AlignHCenter));
+		QHBoxLayout *kl = nullptr;
 		h->addWidget(column(130, r, &kl, Qt::AlignRight));
 		QLabel *say = nullptr;
 		QPushButton *act = nullptr;
 		if (st == "missing" && j.value("reason").toString() == "video") {
 			say = Kit::pill(tr("Video not found"), "sayRed", r);
-			act = key(tr("Try again"), "amber", r);
+			act = key(tr("Extract again"), "amber", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
 		} else if (st == "missing") {
 			say = Kit::pill(tr("Recording not found"), "sayRed", r);
 			act = key(tr("Find recording…"), "amber", r);
 			connect(act, &QPushButton::clicked, this, [this, j] { findRecording(engine, this, j); });
 		} else if (st == "failed") {
-			say = Kit::pill(tr("Didn't work"), "sayRed", r);
-			say->setToolTip(j.value("error").toString());
-			act = key(tr("Try again"), "amber", r);
+			say = Kit::pill(tr("The video didn't work"), "sayRed", r);
+			auto *why = Kit::label(failureWords(j), "sub", r);
+			why->setWordWrap(true);
+			words->addWidget(why);
+			if (!j.value("detail").toString().isEmpty()) {
+				auto *details = key(tr("Details"), "text", r);
+				connect(details, &QPushButton::clicked, this,
+					[this, j] { Pages::showDetails(this, j); });
+				words->addWidget(details, 0, Qt::AlignLeft);
+			}
+			act = key(tr("Extract again"), "amber", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
 		} else if (st == "paused") {
-			say = Kit::pill(tr("Paused"), "say", r);
+			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "say", r);
 			act = key(tr("Resume"), "", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->setPaused(id, false); });
 		} else if (j.value("errorCode").toString() == "disk_full") {
-			say = Kit::pill(tr("Waiting for space on the PC"), "sayRed", r);
+			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "sayRed", r);
 			say->setToolTip(j.value("error").toString());
 		} else if (!draggable) {
-			say = Kit::pill(tr("Waits until OBS stops"), "say", r);
+			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "say", r);
 			act = key(tr("Start now"), "", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->startNow(id); });
 		} else {
-			say = Kit::pill(QString(), "say", r);
+			say = Kit::label(queueWords(j, jobs, live, engine->settings.pausedAll), "sub", r);
+			say->setProperty("words", say->text());
 			etas[id] = say;
 			if (index > 0) {
 				act = key(tr("Make next"), "", r);
@@ -456,6 +475,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	}
 	nothing->setVisible(now.isEmpty() && next.isEmpty() && after.isEmpty() && needs.isEmpty());
 	etaUpdate();
+	focused.restore(holder);
 }
 
 void WaitingPage::refreshNow()

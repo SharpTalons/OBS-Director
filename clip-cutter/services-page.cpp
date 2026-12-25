@@ -15,6 +15,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "booth-lists.hpp"
 
+#include <QApplication>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -45,13 +46,15 @@ bool keyReason(Qt::FocusReason r)
 }
 } // namespace
 
-/* the day's number and month, in the day's hue; today's is filled with the bright tone */
+/* the date's number and month, in its box's hue; today's is filled with the bright tone. It grows
+ * with the text rather than cutting */
 class DateTile : public QWidget {
 public:
-	explicit DateTile(QWidget *parent) : QWidget(parent) { setFixedSize(44, 46); }
-	void setDay(const QDate &d)
+	explicit DateTile(QWidget *parent) : QWidget(parent) { Kit::fixedSize(this, 52, 56); }
+	void set(const QDate &d, const Kit::DayTone &t)
 	{
 		day = d;
+		tone = t;
 		setVisible(d.isValid()); /* a recording with no known date has no tile */
 		update();
 	}
@@ -61,37 +64,107 @@ protected:
 	{
 		if (!day.isValid())
 			return;
-		const Kit::DayTone tone = Kit::dayTone(day);
 		const bool today = day == MainWindow::now().date();
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
 		p.setPen(Qt::NoPen);
 		p.setBrush(today ? tone.bright : tone.fill);
-		p.drawRoundedRect(QRectF(rect()), 12, 12);
+		p.drawRoundedRect(QRectF(rect()), 16, 16);
 		p.setPen(today ? tone.onBright : tone.onFill);
 		QFont f = font();
-		f.setPixelSize(19);
+		f.setPixelSize(Kit::px(22));
 		f.setWeight(QFont::Bold);
 		p.setFont(f);
-		p.drawText(QRect(0, 4, width(), 24), Qt::AlignCenter, QString::number(day.day()));
-		f.setPixelSize(10);
+		p.drawText(QRectF(0, height() * 0.08, width(), height() * 0.55), Qt::AlignCenter,
+			   QString::number(day.day()));
+		f.setPixelSize(Kit::px(11));
+		f.setWeight(QFont::DemiBold);
 		p.setFont(f);
-		p.drawText(QRect(0, 27, width(), 14), Qt::AlignCenter,
+		p.drawText(QRectF(0, height() * 0.6, width(), height() * 0.3), Qt::AlignCenter,
 			   QLocale().standaloneMonthName(day.month(), QLocale::ShortFormat).toUpper().left(3));
 	}
 
 private:
 	QDate day;
+	Kit::DayTone tone;
 };
 
-/* one service: its head, then its clips; while open the head is tinted with the day's hue and a
- * rail runs down beside the clips */
+/* a service's start time in a pill of its date's colour */
+class TimePill : public QWidget {
+public:
+	explicit TimePill(QWidget *parent) : QWidget(parent) { setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed); }
+	void set(const QString &t, const Kit::DayTone &of)
+	{
+		text = t;
+		tone = of;
+		setAccessibleName(t);
+		setVisible(!t.isEmpty());
+		updateGeometry();
+		update();
+	}
+	QSize sizeHint() const override
+	{
+		return {std::max(Kit::px(60), QFontMetrics(bold()).horizontalAdvance(text) + 18), Kit::px(36)};
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(tone.fill);
+		p.drawRoundedRect(QRectF(rect()), 14, 14);
+		p.setPen(tone.onFill);
+		p.setFont(bold());
+		p.drawText(rect(), Qt::AlignCenter, text);
+	}
+
+private:
+	QFont bold() const
+	{
+		QFont f = font();
+		f.setPixelSize(Kit::px(15));
+		f.setWeight(QFont::Bold);
+		return f;
+	}
+	QString text;
+	Kit::DayTone tone;
+};
+
+/* a date's box: its colour softly over the page, holding the heading and its services */
+class DateFrame : public QFrame {
+public:
+	using QFrame::QFrame;
+	void setTone(const Kit::DayTone &t)
+	{
+		tone = t;
+		update();
+	}
+
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing);
+		p.setPen(Qt::NoPen);
+		p.setBrush(tone.fill.isValid() ? Kit::mix(Kit::ground, tone.fill, Kit::isLight() ? 0.14 : 0.22)
+					       : Kit::surface2);
+		p.drawRoundedRect(QRectF(rect()), 22, 22);
+	}
+
+private:
+	Kit::DayTone tone;
+};
+
+/* one service: its head, then its clips; open, it is bordered in its date's colour and the head is
+ * softly tinted */
 class ServiceCard : public QFrame {
 public:
 	using QFrame::QFrame;
-	void setDay(const QDate &d)
+	void setTone(const Kit::DayTone &t)
 	{
-		day = d;
+		tone = t;
 		update();
 	}
 	QWidget *head = nullptr, *rows = nullptr;
@@ -100,25 +173,32 @@ protected:
 	void paintEvent(QPaintEvent *e) override
 	{
 		QFrame::paintEvent(e);
-		if (rows->isHidden() || !day.isValid())
+		if (rows->isHidden())
 			return;
-		const Kit::DayTone tone = Kit::dayTone(day);
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
-		QPainterPath inside;
-		inside.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
-		p.setClipPath(inside);
-		p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1),
-			   Kit::mix(Kit::serviceCard, tone.fill, 0.14));
-		p.fillRect(QRect(1, rows->y(), 4, rows->height()), tone.bright);
+		const QColor edge = tone.bright.isValid() ? tone.bright : Kit::blue;
+		if (tone.fill.isValid()) {
+			QPainterPath inside;
+			inside.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
+			p.save();
+			p.setClipPath(inside);
+			QColor tint = tone.fill;
+			tint.setAlphaF(0.14f);
+			p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1), tint);
+			p.restore();
+		}
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(edge, 2));
+		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
 	}
 
 private:
-	QDate day;
+	Kit::DayTone tone;
 };
 
-/* a day's head: the arrow, the date tile, "Today, 09:30", "5 clips · 2 videos made", its one bright
- * key and ⋮; a click (or Enter, Space, ← →) folds it */
+/* a service's head: its time, the part of the day, "4 clips · 2 videos", ⋮ and the chevron; a
+ * click (or Enter, Space, ← →) folds it */
 class DayHead : public QFrame {
 public:
 	DayHead(QWidget *parent, std::function<void(int)> fold) : QFrame(parent), fold(std::move(fold))
@@ -169,7 +249,7 @@ private:
 class ClipRow : public QFrame {
 public:
 	ClipRow(ServicesPage *owner, const QString &recording, const QString &recordingPath, const QJsonObject &c,
-		const QDate &day, QWidget *parent)
+		const Kit::DayTone &tone, QWidget *parent)
 		: QFrame(parent),
 		  file(recording),
 		  path(recordingPath),
@@ -184,13 +264,13 @@ public:
 		setProperty("clipPath", path);
 		setProperty("clipId", id);
 		setFocusPolicy(Qt::StrongFocus);
-		setFixedHeight(66);
+		Kit::minSize(this, 0, 66);
 		auto *h = new QHBoxLayout(this);
 		h->setContentsMargins(8, 7, 4, 7);
 		h->setSpacing(14);
 		pic = new Picture(c.value("n").toInt(), shortLen(lengthOf(c)), this);
-		pic->setFixedSize(88, 50);
-		pic->setDay(day);
+		Kit::fixedSize(pic, 96, 54);
+		pic->setTone(tone);
 		h->addWidget(pic);
 		auto *words = new QVBoxLayout;
 		words->setSpacing(1);
@@ -203,8 +283,22 @@ public:
 		words->addWidget(t);
 		words->addWidget(
 			new ElideLabel(BoothLists::hms(c.value("from").toInteger()) + " · " + who, "sub", this));
+		/* the video's state under the name, as on the phone; a failed one says why, with Details */
+		stateLay = new QHBoxLayout;
+		stateLay->setContentsMargins(0, 2, 0, 0);
+		stateLay->setSpacing(8);
+		words->addLayout(stateLay);
+		why = new QLabel(this);
+		why->setProperty("r", "sub");
+		why->setTextFormat(Qt::PlainText);
+		why->setWordWrap(true);
+		why->hide();
+		words->addWidget(why);
+		details = Pages::key(MainWindow::tr("Details"), "text", this);
+		details->hide();
+		connect(details, &QPushButton::clicked, this, [this] { Pages::showDetails(page, job); });
+		words->addWidget(details, 0, Qt::AlignLeft);
 		h->addLayout(words, 1);
-		h->addWidget(column(200, this, &stateLay, Qt::AlignHCenter));
 		h->addWidget(column(150, this, &keyLay, Qt::AlignRight));
 		h->addWidget(
 			more(this, MainWindow::tr("More for %1").arg(clipTitle(c)), [this](QMenu &m) { fillMore(m); }));
@@ -213,29 +307,51 @@ public:
 	}
 
 	/* the clip's video: its state in words and its one key, built again only when the state changes */
-	void setJob(const QJsonObject &j, bool live)
+	void setJob(const QJsonObject &j, const QJsonArray &jobs, bool live, bool held)
 	{
 		const QString st = j.value("state").toString();
-		const bool changed = st == "done" && j.value("sig").toString() != BoothLists::signature(clip);
+		/* made, or asked for, of other times than the clip has now (the title alone doesn't
+		 * count while it waits) */
+		QJsonObject asJob = clip;
+		asJob["title"] = j.value("title");
+		const QString warning = Pages::warningWords(j), missing = Pages::missingWords(j);
+		const bool gone = st == "done" && !there(j.value("output").toString());
+		const bool changed = (st == "done" && j.value("sig").toString() != BoothLists::signature(clip)) ||
+				     ((st == "waiting" || st == "paused") && !j.value("sig").toString().isEmpty() &&
+				      j.value("progress").toDouble() <= 0 &&
+				      j.value("sig").toString() != BoothLists::signature(asJob));
+		const QString words = Pages::queued(j) ? Pages::queueWords(j, jobs, live, held) : QString();
+		const bool running = st == "cutting" || st == "checking";
 		const QString sig = j.isEmpty() ? QStringLiteral("none")
 						: st + "|" + j.value("when").toString() + "|" + (changed ? "c" : "") +
-							  "|" + j.value("id").toString() + (live ? "|live" : "");
+							  "|" + j.value("id").toString() + (live ? "|live|" : "|") +
+							  (running ? QString() : words) + j.value("error").toString() +
+							  warning + missing + (gone ? "|gone" : "");
 		job = j;
 		isLive = live;
-		const int pct = qRound(j.value("progress").toDouble() * 100);
+		isHeld = held;
 		if (sig == shown) {
 			if (bar) {
 				bar->setValue(j.value("progress").toDouble());
-				state->setText(QStringLiteral("%1%").arg(pct));
-				state->setAccessibleName(MainWindow::tr("Extracting %1%").arg(pct));
+				state->setText(words);
+				state->setAccessibleName(words);
 			}
 			return;
 		}
 		shown = sig;
-		clearColumn(stateLay);
-		clearColumn(keyLay);
+		/* the keyboard stays on the same kind of key when they are made again */
+		QWidget *const on = QApplication::focusWidget();
+		const bool onKey = on && on == act, onDetails = on && on == details;
+		Kit::clear(stateLay);
+		Kit::clear(keyLay);
+		keyLay->addStretch(1);
+		why->hide();
+		why->setProperty("r", "sub");
+		Kit::repolish(why);
+		details->hide();
 		bar = nullptr;
 		act = nullptr;
+		state = nullptr;
 		const QString out = j.value("output").toString(), jid = j.value("id").toString();
 		ServicesPage *p = page;
 		const QString f = file, pa = path, cid = id;
@@ -249,51 +365,79 @@ public:
 			connect(act, &QPushButton::clicked, this, fn);
 			keyLay->addWidget(act);
 		};
+		/* a queued video's own key: never Extract */
+		auto toList = [&] {
+			keyOf(MainWindow::tr("Waiting list"), "o", [p, jid] { emit p->goToWaiting(jid); });
+			act->setAccessibleName(MainWindow::tr("Go to the Waiting list"));
+		};
+		auto extractAgain = [&] {
+			keyOf(MainWindow::tr("Extract again"), "amber",
+			      [p, f, pa, cid, live] { Pages::makeVideo(p->engine, p, f, pa, cid, !live); });
+		};
 		if (j.isEmpty() || st == "cancelled") {
 			say(MainWindow::tr("No video yet"), "say");
 			keyOf(MainWindow::tr("Extract video"), "",
 			      [p, f, pa, cid, live] { Pages::makeVideo(p->engine, p, f, pa, cid, !live); });
 			act->setAccessibleName(MainWindow::tr("Extract video using clip"));
+		} else if (gone) {
+			say(MainWindow::tr("Video not found"), "sayRed");
+			extractAgain();
 		} else if (st == "done" && changed) {
 			say(MainWindow::tr("Changed since the video"), "sayWait");
-			keyOf(MainWindow::tr("Extract again"), "amber",
-			      [p, f, pa, cid, live] { Pages::makeVideo(p->engine, p, f, pa, cid, !live); });
+			extractAgain();
 		} else if (st == "done") {
 			say(MainWindow::tr("Video ready"), "sayOk");
-			keyOf(MainWindow::tr("Open"), "", [out] { openFile(out); });
+			keyOf(MainWindow::tr("Open"), "", [p, out] {
+				if (!openFile(out)) /* gone since it was shown: said so */
+					p->refresh(p->engine->jobs());
+			});
 			act->setAccessibleName(MainWindow::tr("Open the video"));
-		} else if (st == "cutting" || st == "checking") {
+		} else if (running) {
+			say(words, "blue");
 			bar = new Kit::Progress(this);
-			bar->setFixedWidth(90);
+			Kit::fixedSize(bar, 120, 0);
 			bar->setValue(j.value("progress").toDouble());
 			stateLay->addWidget(bar);
-			say(QStringLiteral("%1%").arg(pct), "sayBlue");
-			state->setAccessibleName(MainWindow::tr("Extracting %1%").arg(pct));
 			keyOf(MainWindow::tr("Pause"), "", [p, jid] { p->engine->setPaused(jid, true); });
-		} else if (st == "failed") {
-			say(MainWindow::tr("Didn't work"), "sayRed");
-			state->setToolTip(j.value("error").toString());
-			keyOf(MainWindow::tr("Try again"), "amber", [p, jid] { p->engine->retry(jid); });
-		} else if (st == "missing" && j.value("reason").toString() == "video") {
-			say(MainWindow::tr("Video not found"), "sayRed");
-			keyOf(MainWindow::tr("Try again"), "amber", [p, jid] { p->engine->retry(jid); });
-		} else if (st == "missing") {
-			say(MainWindow::tr("Recording not found"), "sayRed");
-			keyOf(MainWindow::tr("Find recording…"), "amber",
-			      [p, j] { Pages::findRecording(p->engine, p, j); });
-		} else if (st == "paused") {
-			say(MainWindow::tr("Paused"), "say");
-			keyOf(MainWindow::tr("Resume"), "", [p, jid] { p->engine->setPaused(jid, false); });
-		} else if (j.value("errorCode").toString() == "disk_full") {
-			say(MainWindow::tr("Waiting for space on the PC"), "sayRed");
-			state->setToolTip(j.value("error").toString());
-		} else if (j.value("when").toString() == "after") {
-			say(MainWindow::tr("Starts after the service"), "say");
-			keyOf(MainWindow::tr("Start now"), "", [p, jid] { p->engine->startNow(jid); });
+		} else if (st == "failed" || st == "missing") {
+			const bool video = st == "missing" && j.value("reason").toString() == "video";
+			say(st == "failed" ? MainWindow::tr("The video didn't work")
+			    : video        ? MainWindow::tr("Video not found")
+					   : MainWindow::tr("Recording not found"),
+			    "sayRed");
+			why->setText(Pages::failureWords(j));
+			why->show();
+			details->setVisible(!j.value("detail").toString().isEmpty());
+			if (st == "missing" && !video)
+				keyOf(MainWindow::tr("Find recording…"), "amber",
+				      [p, j] { Pages::findRecording(p->engine, p, j); });
+			else
+				keyOf(MainWindow::tr("Extract again"), "amber", [p, jid] { p->engine->retry(jid); });
 		} else {
-			say(MainWindow::tr("Waiting"), "say");
+			say(words, j.value("errorCode").toString() == "disk_full" ? "sayRed" : "grey");
+			if (changed)
+				extractAgain();
+			else if (st == "paused")
+				keyOf(MainWindow::tr("Resume"), "", [p, jid] { p->engine->setPaused(jid, false); });
+			else if (live && j.value("when").toString() == "after")
+				keyOf(MainWindow::tr("Start now"), "", [p, jid] { p->engine->startNow(jid); });
+			else
+				toList();
 		}
-		stateLay->addStretch(1); /* the state stands in the middle of its column */
+		/* made, but part of the clip isn't in it: said in amber, never as a failure */
+		if (!missing.isEmpty())
+			say(missing, "sayWait");
+		if (!warning.isEmpty()) {
+			why->setText(warning);
+			why->setProperty("r", "warn");
+			Kit::repolish(why);
+			why->show();
+		}
+		stateLay->addStretch(1);
+		if (onKey || onDetails) {
+			QWidget *to = onDetails && !details->isHidden() ? details : static_cast<QWidget *>(act);
+			Pages::focusBuilt(to ? to : this);
+		}
 		if (st == "done" && !out.isEmpty() && out != pictureOf && QFileInfo::exists(out)) {
 			pictureOf = out;
 			Thumbs::get().ask(out, std::min<qint64>(1000, jobLength(j) / 2), this,
@@ -301,6 +445,19 @@ public:
 		}
 	}
 
+	void setTone(const Kit::DayTone &t) { pic->setTone(t); }
+	bool there(const QString &out)
+	{
+		if (out.isEmpty())
+			return false;
+		const qint64 stamp = page->folderStamp(QFileInfo(out).absolutePath());
+		if (out != seen || stamp != seenAt) {
+			seen = out;
+			seenAt = stamp;
+			isThere = QFileInfo::exists(out);
+		}
+		return isThere;
+	}
 	bool matches(const QString &q) const { return search.contains(q); }
 
 	QString key, file, path, id;
@@ -365,11 +522,6 @@ protected:
 	}
 
 private:
-	static void clearColumn(QHBoxLayout *l)
-	{
-		Kit::clear(l);
-		l->addStretch(1);
-	}
 	void fillMore(QMenu &m)
 	{
 		ServicesPage *p = page;
@@ -377,11 +529,18 @@ private:
 		const QJsonObject j = job;
 		const bool live = isLive;
 		m.addAction(MainWindow::tr("Edit clip…"), p, [p, f, pa, cid] { emit p->editClip(f, pa, cid); });
-		m.addAction(MainWindow::tr("Extract video using clip now"), p,
-			    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, true); });
-		if (live)
-			m.addAction(MainWindow::tr("Extract it after the service"), p,
-				    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, false); });
+		if (!Pages::queued(j)) {
+			m.addAction(MainWindow::tr("Extract video using clip now"), p,
+				    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, true); });
+			if (live)
+				m.addAction(MainWindow::tr("Extract it after the service"), p,
+					    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, false); });
+		} else {
+			const QString jid = j.value("id").toString();
+			if (j.value("state").toString() == "waiting" && live && j.value("when").toString() == "after")
+				m.addAction(MainWindow::tr("Start now"), p, [p, jid] { p->engine->startNow(jid); });
+			m.addAction(MainWindow::tr("Waiting list"), p, [p, jid] { emit p->goToWaiting(jid); });
+		}
 		if (!out.isEmpty() && QFileInfo::exists(out)) {
 			m.addSeparator();
 			m.addAction(MainWindow::tr("Open the video"), p, [out] { openFile(out); });
@@ -399,7 +558,11 @@ private:
 	ServicesPage *page;
 	Picture *pic = nullptr;
 	QHBoxLayout *stateLay = nullptr, *keyLay = nullptr;
-	QLabel *state = nullptr;
+	QLabel *state = nullptr, *why = nullptr;
+	QPushButton *details = nullptr;
+	bool isHeld = false, isThere = false;
+	QString seen;
+	qint64 seenAt = 0;
 	Kit::Progress *bar = nullptr;
 	QPushButton *act = nullptr;
 	QString shown, pictureOf, search;
@@ -407,19 +570,34 @@ private:
 	bool isLive = false, keyFocus = false;
 };
 
+struct ServicesPage::DateBox {
+	QWidget *outer = nullptr;
+	QLabel *month = nullptr;
+	DateFrame *frame = nullptr;
+	DateTile *tile = nullptr;
+	ElideLabel *name = nullptr, *facts = nullptr;
+	QVBoxLayout *cards = nullptr;
+	QList<Day *> list;
+	QDate date;
+	Kit::DayTone tone;
+};
+
 struct ServicesPage::Day {
 	QString name, file, path;
 	qint64 stamp = -1, began = 0;
 	QDate date; /* the service's, not valid when nothing says it */
 	QList<QJsonObject> clips;
-	QWidget *box = nullptr, *rows = nullptr;
+	QWidget *box = nullptr, *rows = nullptr; /* box: the card */
 	ServiceCard *card = nullptr;
-	DateTile *tile = nullptr;
-	QLabel *month = nullptr;
-	ElideLabel *fileName = nullptr;
+	TimePill *time = nullptr;
+	Kit::DayTone tone;
+	ElideLabel *fileName = nullptr, *listLine = nullptr, *mark = nullptr;
+	QString listFrom; /* "Clip list saved 10:42", empty when no files stand beside the recording */
+	QString folder;   /* where the recording is, as last found */
+	qint64 lookedAt = -1, folderAt = -1, savedAt = 0;
 	QVBoxLayout *rowsLay = nullptr;
 	DayHead *head = nullptr;
-	QLabel *chev = nullptr, *recPill = nullptr;
+	QLabel *chev = nullptr;
 	ElideLabel *title = nullptr, *sub = nullptr;
 	QPushButton *all = nullptr, *more = nullptr;
 	QList<ClipRow *> list;
@@ -458,6 +636,7 @@ ServicesPage::ServicesPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 
 ServicesPage::~ServicesPage()
 {
+	qDeleteAll(boxes);
 	qDeleteAll(days);
 }
 
@@ -479,7 +658,8 @@ void ServicesPage::readLists()
 		if (!names.contains(days[i]->name)) {
 			MainWindow::dropService(days[i]->file);
 			renamed = true;
-			body()->removeWidget(days[i]->box);
+			days[i]->box->hide();
+			days[i]->box->setParent(widget()); /* its date box may go with it */
 			days[i]->box->deleteLater();
 			delete days.takeAt(i);
 		}
@@ -515,18 +695,11 @@ void ServicesPage::readLists()
 				   ? QDateTime(at.date, at.time.isValid() ? at.time : QTime(0, 0)).toMSecsSinceEpoch()
 				   : 0;
 		if (!d->box) {
-			d->box = new QWidget(widget());
-			auto *bv = new QVBoxLayout(d->box);
-			bv->setContentsMargins(0, 0, 0, 12);
-			bv->setSpacing(0);
-			d->month = Kit::label(QString(), "section", d->box);
-			d->month->setContentsMargins(0, 4, 0, 8);
-			bv->addWidget(d->month);
-			d->card = new ServiceCard(d->box);
+			d->card = new ServiceCard(widget());
 			d->card->setObjectName("serviceCard");
-			bv->addWidget(d->card);
+			d->box = d->card;
 			auto *v = new QVBoxLayout(d->card);
-			v->setContentsMargins(1, 1, 1, 1);
+			v->setContentsMargins(2, 2, 2, 2);
 			v->setSpacing(0);
 			d->head = new DayHead(d->card, [this, d](int how) {
 				setOpen(d, how == 0 ? !open.value(d->name) : how > 0);
@@ -535,23 +708,19 @@ void ServicesPage::readLists()
 			auto *hh = new QHBoxLayout(d->head);
 			hh->setContentsMargins(10, 8, 6, 8);
 			hh->setSpacing(10);
-			d->chev = new QLabel(d->head);
-			d->chev->setFixedSize(24, 24);
-			hh->addWidget(d->chev);
-			d->tile = new DateTile(d->head);
-			hh->addWidget(d->tile);
+			d->time = new TimePill(d->head);
+			hh->addWidget(d->time);
 			auto *words = new QVBoxLayout;
 			words->setSpacing(2);
 			d->title = new ElideLabel(QString(), "b15", d->head);
 			d->sub = new ElideLabel(QString(), "sub", d->head);
+			d->mark = new ElideLabel(QStringLiteral("● ") + tr("Recording now"), "sub", d->head);
+			Kit::style(d->mark, "color: {rec}; font-weight: 600;");
+			d->listLine = new ElideLabel(QString(), "sub", d->head);
 			d->fileName = new ElideLabel(QString(), "muted", d->head);
-			words->addWidget(d->title);
-			words->addWidget(d->sub);
-			words->addWidget(d->fileName);
-			hh->addLayout(words);
-			d->recPill = Kit::pill(QStringLiteral("● ") + tr("Recording now"), "red", d->head);
-			hh->addWidget(d->recPill);
-			hh->addStretch(1);
+			for (QWidget *w : {d->title, d->sub, d->mark, d->listLine, d->fileName})
+				words->addWidget(w);
+			hh->addLayout(words, 1);
 			d->all = key(QString(), "p", d->head);
 			connect(d->all, &QPushButton::clicked, this, [this, d] {
 				for (const QJsonObject &cl : d->clips) {
@@ -581,16 +750,28 @@ void ServicesPage::readLists()
 					});
 				m.addAction(open.value(d->name) ? tr("Fold the clips") : tr("Show the clips"), this,
 					    [this, d] { setOpen(d, !open.value(d->name)); });
+				/* the files the phone had saved beside the recording for video editors */
+				const QList<QPair<QString, QString>> files = listFiles(d);
+				if (!files.isEmpty()) {
+					QMenu *sub = m.addMenu(tr("Show the clip list files"));
+					for (const auto &one : files) {
+						const QString at = one.second;
+						sub->addAction(one.first, this, [at] { showInFolder(at); });
+					}
+				}
 				if (QFileInfo::exists(d->path))
 					m.addAction(tr("Show the recording in its folder"), this,
 						    [d] { showInFolder(d->path); });
 				m.addAction(tr("Open videos folder"), this, [this] { openVideosFolder(engine); });
 			});
 			hh->addWidget(d->more);
+			d->chev = new QLabel(d->head);
+			d->chev->setFixedSize(24, 24);
+			hh->addWidget(d->chev);
 			v->addWidget(d->head);
 			d->rows = new QWidget(d->card);
 			d->rowsLay = new QVBoxLayout(d->rows);
-			d->rowsLay->setContentsMargins(10, 0, 8, 12); /* clear of the rail; a little under the last */
+			d->rowsLay->setContentsMargins(10, 0, 8, 10);
 			d->rowsLay->setSpacing(0);
 			d->rows->hide();
 			v->addWidget(d->rows);
@@ -600,10 +781,12 @@ void ServicesPage::readLists()
 		if (d->built) {
 			/* its list changed: its rows again, the page staying where it was */
 			const PlaceKeeper place(d->rowsLay);
+			const Pages::KeyFocus at(d->rows);
 			Kit::clear(d->rowsLay);
 			d->list.clear();
 			d->built = false;
 			build(d);
+			at.restore(d->rows);
 		}
 	}
 	std::stable_sort(days.begin(), days.end(), [](const Day *a, const Day *b) {
@@ -611,11 +794,7 @@ void ServicesPage::readLists()
 			return a->began > b->began;
 		return a->name > b->name;
 	});
-	for (int i = 0; i < days.size(); i++)
-		if (body()->indexOf(days[i]->box) != i) {
-			body()->removeWidget(days[i]->box);
-			body()->insertWidget(i, days[i]->box);
-		}
+	regroup();
 	for (Day *d : days)
 		if (!d->clips.isEmpty()) {
 			if (!open.contains(d->name))
@@ -626,16 +805,195 @@ void ServicesPage::readLists()
 		emit namesChanged();
 }
 
+/* the cards into their date boxes, newest first, each box in its colour. A card already in its
+ * place isn't touched, so the keyboard's place stays */
+void ServicesPage::regroup()
+{
+	QList<QDate> dates;
+	QList<QString> keys;
+	QHash<QString, QList<Day *>> in;
+	for (Day *d : days) {
+		if (d->clips.isEmpty()) {
+			/* out of its date box, which may go with this */
+			d->box->hide();
+			d->box->setParent(widget());
+			continue;
+		}
+		const QString k = d->date.isValid() ? d->date.toString(Qt::ISODate) : "?" + d->name;
+		if (!in.contains(k)) {
+			keys << k;
+			if (d->date.isValid())
+				dates << d->date;
+		}
+		in[k] << d;
+	}
+	const QList<Kit::Hue> hues = Kit::boxHues(dates);
+	int dated = 0, at = 0;
+	for (const QString &k : keys) {
+		DateBox *&b = boxes[k];
+		if (!b) {
+			b = new DateBox;
+			b->outer = new QWidget(widget());
+			auto *o = new QVBoxLayout(b->outer);
+			o->setContentsMargins(0, 0, 0, 14);
+			o->setSpacing(0);
+			b->month = Kit::label(QString(), "section", b->outer);
+			b->month->setContentsMargins(0, 4, 0, 8);
+			o->addWidget(b->month);
+			b->frame = new DateFrame(b->outer);
+			o->addWidget(b->frame);
+			auto *v = new QVBoxLayout(b->frame);
+			v->setContentsMargins(8, 12, 8, 8);
+			v->setSpacing(8);
+			auto *head = new QHBoxLayout;
+			head->setContentsMargins(8, 0, 8, 4);
+			head->setSpacing(14);
+			b->tile = new DateTile(b->frame);
+			head->addWidget(b->tile);
+			auto *words = new QVBoxLayout;
+			words->setSpacing(1);
+			b->name = new ElideLabel(QString(), "h2", b->frame);
+			b->facts = new ElideLabel(QString(), "sub13", b->frame);
+			words->addWidget(b->name);
+			words->addWidget(b->facts);
+			head->addLayout(words, 1);
+			v->addLayout(head);
+			b->cards = new QVBoxLayout;
+			b->cards->setSpacing(6);
+			v->addLayout(b->cards);
+		}
+		b->list = in.value(k);
+		b->date = b->list.first()->date;
+		const Kit::Hue hue = b->date.isValid() ? hues.value(dated++) : Kit::Hue::Weekday;
+		b->tone = b->date.isValid() ? Kit::hueTone(hue) : Kit::DayTone();
+		for (int i = 0; i < b->list.size(); i++) {
+			Day *d = b->list[i];
+			if (b->cards->indexOf(d->box) != i) {
+				b->cards->insertWidget(i, d->box);
+				d->box->show();
+			}
+			const bool recoloured = d->tone.fill != b->tone.fill;
+			d->tone = b->tone;
+			if (recoloured && d->built)
+				for (ClipRow *r : d->list)
+					r->setTone(d->tone);
+		}
+		if (body()->indexOf(b->outer) != at) {
+			body()->removeWidget(b->outer);
+			body()->insertWidget(at, b->outer);
+		}
+		at++;
+	}
+	for (auto it = boxes.begin(); it != boxes.end();) {
+		if (keys.contains(it.key())) {
+			++it;
+			continue;
+		}
+		body()->removeWidget(it.value()->outer);
+		it.value()->outer->hide();
+		it.value()->outer->deleteLater();
+		delete it.value();
+		it = boxes.erase(it);
+	}
+}
+
+/* "Today", "2 services · 6 clips" and the date tile */
+void ServicesPage::sayBox(DateBox *b)
+{
+	int clips = 0;
+	for (const Day *d : b->list)
+		clips += int(d->clips.size());
+	const QDate today = MainWindow::now().date();
+	QString name;
+	if (!b->date.isValid())
+		name = tr("Date not known");
+	else if (b->date == today)
+		name = tr("Today");
+	else if (b->date == today.addDays(-1))
+		name = tr("Yesterday");
+	else
+		name = QLocale().toString(b->date, "dddd") +
+		       (b->date.year() != today.year() ? " · " + QString::number(b->date.year()) : QString());
+	b->name->setFullText(name);
+	const int n = int(b->list.size());
+	b->facts->setFullText((n == 1 ? tr("1 service") : tr("%1 services").arg(n)) + " · " +
+			      (clips == 1 ? tr("1 clip") : tr("%1 clips").arg(clips)));
+	const QString ink = b->tone.bright.isValid() ? "color: " + b->tone.bright.name() + ";"
+						     : QStringLiteral("color: {text2};");
+	if (b->facts->property("textStyle").toString() != ink) /* refreshed with every step of a video */
+		Kit::style(b->facts, ink);
+	b->tile->set(b->date, b->tone);
+	b->frame->setTone(b->tone);
+	b->month->setText(b->date.isValid() ? QLocale().standaloneMonthName(b->date.month()) + " " +
+						      QString::number(b->date.year())
+					    : QString());
+}
+
+/* the files for video editors that are beside the recording: (editor, path) */
+QList<QPair<QString, QString>> ServicesPage::listFiles(const Day *d) const
+{
+	QList<QPair<QString, QString>> out;
+	const QFileInfo rec(engine->locate(d->path));
+	if (rec.filePath().isEmpty() || d->path.isEmpty())
+		return out;
+	for (const auto &kind :
+	     {QPair<QString, QString>{tr("DaVinci Resolve"), "edl"}, QPair<QString, QString>{tr("Premiere Pro"), "xml"},
+	      QPair<QString, QString>{tr("Final Cut Pro"), "fcpxml"}}) {
+		const QString at = rec.absolutePath() + "/" + rec.completeBaseName() + "." + kind.second;
+		if (QFileInfo::exists(at))
+			out << qMakePair(kind.first, at);
+	}
+	return out;
+}
+
+/* one look at each folder a refresh: what is in it is asked for again only when it changed */
+qint64 ServicesPage::folderStamp(const QString &folder)
+{
+	auto it = folders.constFind(folder);
+	if (it == folders.constEnd())
+		it = folders.insert(folder, QFileInfo(folder).lastModified().toMSecsSinceEpoch());
+	return it.value();
+}
+
+/* "Clip list saved 10:42" (with the date when it isn't today), from the files beside the
+ * recording; empty when there are none. Looked for only when the booth list or the recording's
+ * folder changed */
+QString ServicesPage::listWords(Day *d)
+{
+	const QString folder = d->folder.isEmpty() ? QFileInfo(d->path).absolutePath() : d->folder;
+	if (d->path.isEmpty())
+		return QString();
+	if (d->lookedAt != d->stamp || d->folderAt != folderStamp(folder)) {
+		const QFileInfo rec(engine->locate(d->path));
+		d->folder = rec.filePath().isEmpty() ? folder : rec.absolutePath();
+		d->lookedAt = d->stamp;
+		d->folderAt = folderStamp(d->folder);
+		d->savedAt = 0;
+		if (!rec.filePath().isEmpty())
+			for (const char *kind : {"edl", "xml", "fcpxml", "csv"}) {
+				const QFileInfo f(rec.absolutePath() + "/" + rec.completeBaseName() + "." + kind);
+				if (f.exists())
+					d->savedAt = std::max(d->savedAt, f.lastModified().toMSecsSinceEpoch());
+			}
+	}
+	if (d->savedAt <= 0)
+		return QString();
+	const QDateTime at = QDateTime::fromMSecsSinceEpoch(d->savedAt);
+	return tr("Clip list saved %1")
+		.arg(at.date() == MainWindow::now().date() ? at.toString("HH:mm")
+							   : QLocale().toString(at, "d MMM, HH:mm"));
+}
+
 void ServicesPage::build(Day *d)
 {
 	if (d->built)
 		return;
 	d->built = true;
 	for (const QJsonObject &cl : d->clips) {
-		auto *row = new ClipRow(this, d->file, d->path, cl, d->date, d->rows);
+		auto *row = new ClipRow(this, d->file, d->path, cl, d->tone, d->rows);
 		if (row->key == selected)
 			row->setProperty("sel", true);
-		row->setJob(latest.value(row->key), live);
+		row->setJob(latest.value(row->key), jobs, live, engine->settings.pausedAll);
 		d->rowsLay->addWidget(row);
 		d->list << row;
 	}
@@ -653,7 +1011,7 @@ void ServicesPage::setOpen(Day *d, bool on)
 /* how a card looks with its clips showing or not (a search shows them in folded days too) */
 void ServicesPage::showUnfolded(Day *d, bool on)
 {
-	d->chev->setPixmap(Kit::glyph(on ? "expand" : "chev", Kit::blue, 24));
+	d->chev->setPixmap(Kit::glyph(on ? "expand" : "chev", Kit::text2, 24));
 	/* OBS's own file name, small and quiet, while open (unless it is the title already) */
 	const QString base = QFileInfo(d->file).completeBaseName();
 	d->fileName->setFullText(base);
@@ -675,29 +1033,48 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	}
 	const int n = int(d->clips.size());
 	QString sub = n == 1 ? tr("1 clip") : tr("%1 clips").arg(n);
-	sub += " · " + (made == n && n > 0 ? tr("all videos made")
-			: made == 1        ? tr("1 video made")
-					   : tr("%1 videos made").arg(made));
+	if (made > 0)
+		sub += " · " + (made == 1 ? tr("1 video") : tr("%1 videos").arg(made));
 	d->sub->setFullText(sub);
-	d->recPill->setVisible(recording);
-	/* the words follow the day the app is in now */
-	d->title->setFullText(MainWindow::serviceTitle(d->file));
-	d->tile->setDay(d->date);
-	d->card->setDay(d->date);
-	d->month->setText(d->date.isValid() ? QLocale().standaloneMonthName(d->date.month()) + " " +
-						      QString::number(d->date.year())
-					    : QString());
+	d->mark->setVisible(recording);
+	d->listFrom = listWords(d);
+	d->listLine->setFullText(d->listFrom);
+	d->listLine->setVisible(!d->listFrom.isEmpty());
+	/* the time in its pill (with seconds when two would read the same) and the part of the day */
+	const MainWindow::Start at = MainWindow::serviceStart(d->file);
+	QString time, title;
+	if (at.time.isValid()) {
+		const bool seconds = MainWindow::serviceName(d->file).contains(at.time.toString("HH:mm:ss"));
+		time = at.time.toString(seconds ? "HH:mm:ss" : "HH:mm");
+		const int h = at.time.hour();
+		title = h >= 5 && h <= 11    ? tr("Morning")
+			: h >= 12 && h <= 16 ? tr("Afternoon")
+			: h >= 17 && h <= 21 ? tr("Evening")
+					     : tr("Night");
+	}
+	if (!at.date.isValid())
+		title = QFileInfo(d->file).completeBaseName();
+	else if (title.isEmpty())
+		title = tr("Service");
+	if (at.date.isValid() && !at.rest.isEmpty())
+		title += " · " + at.rest;
+	d->title->setFullText(title);
+	d->time->set(time, d->tone);
+	d->card->setTone(d->tone);
 	const bool isOpen = open.value(d->name);
 	d->head->setAccessibleName(MainWindow::serviceName(d->file) + ", " + sub +
+				   (d->listFrom.isEmpty() ? QString() : ", " + d->listFrom) +
 				   (isOpen ? tr(", open") : tr(", folded")));
 	d->all->setText(live ? tr("Extract all after the service") : tr("Extract all now"));
 	d->all->setVisible(isOpen && without > 0);
 	for (ClipRow *r : d->list)
-		r->setJob(latest.value(r->key), live);
+		r->setJob(latest.value(r->key), jobs, live, engine->settings.pausedAll);
 }
 
-void ServicesPage::refresh(const QJsonArray &jobs)
+void ServicesPage::refresh(const QJsonArray &all)
 {
+	jobs = all;
+	folders.clear();
 	latest = latestJobs(jobs);
 	live = engine->serviceLive();
 	readLists();
@@ -715,6 +1092,8 @@ void ServicesPage::refresh(const QJsonArray &jobs)
 		}
 		updateDay(d, recording);
 	}
+	for (DateBox *b : boxes)
+		sayBox(b);
 	filter();
 }
 
@@ -759,13 +1138,25 @@ void ServicesPage::filter()
 		d->box->show();
 		shown++;
 	}
-	/* a month heads its first card shown; the last clip shown in a card has no hairline */
+	/* a date box shows while one of its services does; a month heads its first one shown; the last
+	 * clip shown in a card has no hairline */
 	QString month;
+	for (int i = 0; i < body()->count(); i++) {
+		QWidget *w = body()->itemAt(i)->widget();
+		for (DateBox *b : boxes) {
+			if (b->outer != w)
+				continue;
+			bool any = false;
+			for (const Day *d : b->list)
+				any = any || !d->box->isHidden();
+			b->outer->setVisible(any);
+			if (!any)
+				continue;
+			b->month->setVisible(!b->month->text().isEmpty() && b->month->text() != month);
+			month = b->month->text();
+		}
+	}
 	for (Day *d : days) {
-		if (d->box->isHidden())
-			continue;
-		d->month->setVisible(!d->month->text().isEmpty() && d->month->text() != month);
-		month = d->month->text();
 		ClipRow *last = nullptr;
 		for (ClipRow *r : d->list)
 			if (!r->isHidden())
@@ -841,7 +1232,12 @@ void ServicesPage::revealDay(const QString &file)
 		return;
 	setOpen(d, true);
 	widget()->layout()->activate();
-	verticalScrollBar()->setValue(d->box->mapTo(widget(), QPoint(0, 0)).y());
+	int y = d->box->mapTo(widget(), QPoint(0, 0)).y();
+	/* the newest of its date: its date's heading comes too */
+	for (DateBox *b : boxes)
+		if (b->list.value(0) == d)
+			y = b->outer->mapTo(widget(), QPoint(0, 0)).y();
+	verticalScrollBar()->setValue(y);
 	Kit::flash(d->head);
 }
 

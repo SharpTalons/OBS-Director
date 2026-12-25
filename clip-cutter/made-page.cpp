@@ -22,6 +22,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QPainter>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -44,12 +45,23 @@ public:
 		setSizePolicy(sp);
 	}
 	bool hasHeightForWidth() const override { return true; }
-	int heightForWidth(int w) const override { return (w - 12) * 9 / 16 + 62; }
+	int heightForWidth(int w) const override
+	{
+		int h = (w - 12) * 9 / 16 + Kit::px(62);
+		/* what says that part is missing takes its own room */
+		if (missing)
+			h += missing->sizeHint().height();
+		if (warning)
+			h += warning->heightForWidth(std::max(80, w - 52));
+		return h;
+	}
+	QLabel *missing = nullptr, *warning = nullptr;
+	std::function<void()> gone; /* its file went since the page was made */
 	QSize sizeHint() const override { return {220, heightForWidth(220)}; }
 	QString video;
 
 protected:
-	void mouseDoubleClickEvent(QMouseEvent *) override { openFile(video); }
+	void mouseDoubleClickEvent(QMouseEvent *) override { open(); }
 	void mousePressEvent(QMouseEvent *e) override
 	{
 		setFocus(Qt::MouseFocusReason);
@@ -58,7 +70,7 @@ protected:
 	void keyPressEvent(QKeyEvent *e) override
 	{
 		if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter)
-			openFile(video);
+			open();
 		else
 			QFrame::keyPressEvent(e);
 	}
@@ -78,6 +90,11 @@ protected:
 	}
 
 private:
+	void open()
+	{
+		if (!openFile(video) && gone)
+			gone();
+	}
 	bool keyFocus = false;
 };
 } // namespace
@@ -123,7 +140,8 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 		if (!fi.exists())
 			continue;
 		done << j;
-		sig << j.value("id").toString() + QString::number(fi.lastModified().toMSecsSinceEpoch());
+		sig << j.value("id").toString() + QString::number(fi.lastModified().toMSecsSinceEpoch()) +
+				missingWords(j) + warningWords(j);
 	}
 	if (!force && sig.join('/') == signature) {
 		filter();
@@ -167,6 +185,9 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 			const QString p = fi.absoluteFilePath();
 			auto *t = new Tile(grid, p);
 			t->setProperty("placeKey", j.value("id").toString());
+			t->gone = [this] {
+				QTimer::singleShot(0, this, [this] { refresh(engine->jobs()); });
+			};
 			const QString vf = j.value("file").toString(), vid = j.value("clipId").toString(),
 				      vpath = j.value("sources").toArray().at(0).toObject().value("path").toString();
 			t->setProperty("clipKey", vf + "|" + vid);
@@ -186,10 +207,20 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 				bytes(fi.size()) + " · " +
 					tr("made %1").arg(QLocale().toString(fi.lastModified(), "d MMM HH:mm")),
 				"sub", t));
+			if (!missingWords(j).isEmpty())
+				words->addWidget(t->missing = new ElideLabel(missingWords(j), "warn", t));
+			if (const QString warning = warningWords(j); !warning.isEmpty()) {
+				auto *all = Kit::label(warning, "warn", t);
+				all->setWordWrap(true);
+				words->addWidget(t->warning = all);
+			}
 			line->addLayout(words, 1);
 			line->addWidget(more(t, tr("More for %1").arg(clipTitle(j)),
 					     [this, p, vf, vid, vpath](QMenu &m) {
-						     m.addAction(tr("Open"), this, [p] { openFile(p); });
+						     m.addAction(tr("Open"), this, [this, p] {
+							     if (!openFile(p)) /* gone since: it leaves the page */
+								     refresh(engine->jobs());
+						     });
 						     m.addAction(tr("Show in folder"), this, [p] { showInFolder(p); });
 						     if (!vid.isEmpty())
 							     m.addAction(tr("Edit clip…"), this,

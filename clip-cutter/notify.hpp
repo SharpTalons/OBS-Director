@@ -37,7 +37,7 @@ public:
 		bool main = false;
 	};
 	/* shows it at once; it closes itself after [ms] (0: stays until a button is pressed) */
-	/* glyph: the picture in the round on the left ("phone", "list", "movie"); [open]: a click on
+	/* glyph: the picture in the round on the left ("phone", "list", "movie", "failed"); [open]: a click on
 	 * the card, away from its keys */
 	static Notice *show(const QString &key, const QString &glyph, const QString &title, const QString &text,
 			    const QList<Button> &buttons, int ms = 0, std::function<void()> open = {});
@@ -53,6 +53,7 @@ public:
 	static bool showing(const QString &key);
 
 protected:
+	bool event(QEvent *e) override;
 	void paintEvent(QPaintEvent *e) override;
 	void closeEvent(QCloseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;

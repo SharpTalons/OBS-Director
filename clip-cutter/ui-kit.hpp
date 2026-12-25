@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <functional>
 #include <QFrame>
 #include <QIcon>
+#include <QList>
 #include <QLabel>
 #include <QPushButton>
 
@@ -82,6 +83,30 @@ struct DayTone {
 	QColor fill, onFill, bright, onBright;
 };
 DayTone dayTone(const QDate &day);
+/* a day's hue; Other (rose) is only a neighbour's way out */
+enum class Hue { Sunday, Saturday, Weekday, Other };
+Hue dayHue(const QDate &day);
+DayTone hueTone(Hue hue);
+/* a colour for each date box, [days] newest first: the day's own, unless that would sit by a box
+ * of the same or a look-alike colour (the phone's rule, chosen from the oldest up) */
+QList<Hue> boxHues(const QList<QDate> &days);
+
+/* sent to every widget after the text size changed, for those that size themselves */
+constexpr int TextSizeChanged = 1000 + 41; /* QEvent::User + 41 */
+
+/* Settings, Text size: the phone's five steps (core/TextSize.kt), 0 Smallest … 2 Normal … 4
+ * Largest. The style sheet's sizes, what is painted and what is given through the helpers below
+ * follow it at once */
+int textStep();
+void setTextStep(int step);
+double textScale();
+/* [n] pixels at the chosen text size (words never drawn under 10 because of it) */
+int px(int n);
+/* a size at Normal that grows and shrinks with the text; 0 leaves that side free */
+void fixedSize(QWidget *w, int width, int height);
+void minSize(QWidget *w, int width, int height);
+/* an inline style sheet whose sizes follow the text size and whose {colours} follow the look */
+void style(QWidget *w, const QString &withNames);
 /* [over] on [under], [share] of it */
 QColor mix(const QColor &under, const QColor &over, double share);
 /* the text colour, see-through: hover and faint lines on either background */
@@ -127,8 +152,9 @@ QFrame *cardRow(QWidget *parent, bool selected = false);
 /* the round person (or list) picture */
 QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int size, QWidget *parent);
 /* "● Online" */
-/* [px]: its text's size, 0 for the label's own */
-QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2, int px = 0);
+/* [size]: its text's size, 0 for the label's own */
+QWidget *dotLabel(const QString &text, const QColor &dot, QWidget *parent, const QColor &textColor = text2,
+		  int size = 0);
 /* removes and deletes everything in a layout, nested layouts too */
 void clear(QLayout *layout);
 /* the round initial of a person ("A" for Ama), in one of five colour pairs chosen by [key], so a
@@ -189,7 +215,7 @@ public:
 	/* the icon alone (a narrow window): the name becomes its tip */
 	void setCompact(bool on);
 	bool isCompact() const { return compact; }
-	QSize sizeHint() const override { return {compact ? 52 : 200, 44}; }
+	QSize sizeHint() const override { return {compact ? 52 : px(200), px(44)}; }
 
 protected:
 	void paintEvent(QPaintEvent *) override;
@@ -218,6 +244,12 @@ public:
 	bool isMain() const { return main; }
 	void setGlyph(const QString &name);
 	void setKey(const QString &key);
+	/* one of the editor's three main keys: large and filled, blue or red */
+	enum class Tint { None, Blue, Red };
+	void setTint(Tint t);
+	/* greyed, though still pressable: it then says why it can't */
+	void setCan(bool on);
+	bool can() const { return possible; }
 	QSize sizeHint() const override;
 
 protected:
@@ -227,7 +259,8 @@ protected:
 
 private:
 	QString glyphName, key;
-	bool main = false;
+	bool main = false, possible = true;
+	Tint tint = Tint::None;
 };
 
 /* a round icon key ([name] is what a screen reader and the tip say); [filled] is the one blue Play */

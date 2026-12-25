@@ -498,6 +498,53 @@ int main()
 	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
 	const QString second = out.value("job").toObject().value("id").toString();
 	CHECK(second != first && !out.value("already").toBool() && count() == one);
+	// ... in the list, too: its place in the order the person gave, its "when" and its pause
+	{
+		const auto ask = [&](const char *when, qint64 to) {
+			CHECK(b.suggest(file, booth, clip("r", 500000, to, "Reading"), &out).isEmpty());
+			CHECK(b.request(file, booth, "r", when, {}, &out).isEmpty());
+			return out.value("job").toObject().value("id").toString();
+		};
+		const QString orderFile = QDir(BoothFiles::root()).filePath("cutter/settings.json");
+		const QJsonObject kept = BoothFiles::readJson(orderFile);
+		const qsizetype had = count();
+		const QString old = ask("now", 510000);
+		const qint64 created = view(old).value("created").toInteger();
+		QJsonObject withOrder = kept;
+		withOrder["order"] = QJsonArray{"x1", old, "x2"};
+		BoothFiles::writeJson(orderFile, withOrder);
+		setStatus(old, QJsonObject{{"state", "paused"}});
+		QThread::msleep(5);
+		// asked again without saying when: as it was
+		const QString changed = ask("", 520000);
+		CHECK(changed != old && count() == had + 1 && view(old).isEmpty());
+		CHECK(view(changed).value("state").toString() == "paused");
+		CHECK(out.value("job").toObject().value("state").toString() == "paused");
+		CHECK(view(changed).value("when").toString() == "now");
+		CHECK(view(changed).value("order").toInt(-1) == 1);
+		CHECK(view(changed).value("created").toInteger() == created);
+		CHECK(BoothFiles::readJson(orderFile).value("order").toArray() == (QJsonArray{"x1", changed, "x2"}));
+		// saying when: that is what it gets
+		const QString later = ask("after", 530000);
+		CHECK(view(later).value("when").toString() == "after" &&
+		      view(later).value("state").toString() == "paused");
+		CHECK(view(later).value("order").toInt(-1) == 1 && count() == had + 1);
+		// "Start now" at the PC is carried over as well
+		QThread::msleep(5);
+		setStatus(later, QJsonObject{{"state", "waiting"},
+					     {"when", "now"},
+					     {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
+		const QString started = ask("", 540000);
+		CHECK(view(started).value("when").toString() == "now" &&
+		      view(started).value("state").toString() == "waiting");
+		// nothing said and nothing to replace: after the service, as before
+		QFile::remove(QDir(BoothFiles::jobs()).filePath(started + ".json"));
+		const QString fresh = ask("", 540000);
+		CHECK(view(fresh).value("when").toString() == "after");
+		QFile::remove(QDir(BoothFiles::jobs()).filePath(fresh + ".json"));
+		BoothFiles::writeJson(orderFile, kept);
+		CHECK(count() == had);
+	}
 	// but one being made is finished; the new one is a job of its own
 	setStatus(second, QJsonObject{{"state", "cutting"}});
 	CHECK(b.suggest(file, booth, clip("q", 400000, 480000, "Testimony"), &out).isEmpty());

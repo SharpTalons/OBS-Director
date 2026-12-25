@@ -17,8 +17,9 @@ the Free Software Foundation; either version 2 of the License, or
  * time left; and the booth's actions every page offers (make a video, find a moved recording).
  */
 
+#include "ui-kit.hpp"
+
 #include <QCache>
-#include <QDate>
 #include <QFrame>
 #include <QHash>
 #include <QImage>
@@ -51,10 +52,23 @@ QString clipName(const QJsonObject &job);
 /* the clip's own name: its title, else "Clip 2" */
 QString clipTitle(const QJsonObject &job);
 QString bytes(qint64 b);
+/* asked for and still to come: waiting, paused or being made */
+bool queued(const QJsonObject &job);
+/* a video's state in the phone's words while it is on the list (core/VideoQueue.kt): "Extracting
+ * 45%", "In the queue · next", "In the queue · 3rd", "Starts after the service", … [live]: OBS
+ * records or streams; [held]: Pause all */
+QString queueWords(const QJsonObject &job, const QJsonArray &jobs, bool live, bool held);
+/* one plain sentence for a video that didn't work (the phone's, ui/PageLogic.kt failure) */
+QString failureWords(const QJsonObject &job);
+/* a finished video that lacks part of its clip ("missing": [{from, to}] and "warning" on the job):
+ * "0:45 missing" for lists and the PC's whole sentence; both empty when nothing is missing */
+QString missingWords(const QJsonObject &job);
+QString warningWords(const QJsonObject &job);
 /* the newest video of each clip, by "file|clipId" (not the phone copies and missing parts) */
 QHash<QString, QJsonObject> latestJobs(const QJsonArray &jobs);
 
-void openFile(const QString &path);
+/* false when the file isn't there */
+bool openFile(const QString &path);
 void showInFolder(const QString &path);
 void openVideosFolder(CutterEngine *engine);
 /* asks for the clip's video as the booth would, now or after the service; says why it can't */
@@ -135,8 +149,12 @@ public:
 	void setImage(const QImage &img);
 	bool hasImage() const { return !image.isNull(); }
 	void setRadius(int r) { radius = r; }
-	/* a service's clip: its number takes the day's bright tone */
-	void setDay(const QDate &d) { day = d; }
+	/* a service's clip: its number takes its date box's bright tone */
+	void setTone(const Kit::DayTone &t)
+	{
+		tone = t;
+		update();
+	}
 	/* tiles: as wide as they are given, 16:9 */
 	bool hasHeightForWidth() const override { return fluid; }
 	int heightForWidth(int w) const override { return w * 9 / 16; }
@@ -150,8 +168,21 @@ private:
 	int number;
 	QString length;
 	int radius = 8;
-	QDate day;
+	Kit::DayTone tone;
 	bool fluid = false;
+};
+
+/* gives the keyboard to a key just built */
+void focusBuilt(QWidget *to);
+
+/* which key of which row had the keyboard, to give it back after the rows are built again */
+class KeyFocus {
+public:
+	explicit KeyFocus(const QWidget *rows);
+	void restore(QWidget *rows) const;
+
+private:
+	QString row, kind;
 };
 
 /* keeps a page's place while some of its rows are built again: the row at the top stays at the top.
@@ -186,7 +217,7 @@ public:
 	bool hasHeightForWidth() const override { return true; }
 	int heightForWidth(int w) const override;
 	void setGeometry(const QRect &r) override;
-	static int columns(int width) { return width >= 760 ? 4 : width >= 540 ? 3 : 2; }
+	static int columns(int width) { return width >= Kit::px(760) ? 4 : width >= Kit::px(540) ? 3 : 2; }
 
 private:
 	QList<QLayoutItem *> items;

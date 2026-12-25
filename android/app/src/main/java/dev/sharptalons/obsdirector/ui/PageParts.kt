@@ -3,6 +3,7 @@ package dev.sharptalons.obsdirector.ui
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -204,16 +205,21 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 /** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
                         job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
-                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0) = VideoFacts(
+                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null) = VideoFacts(
     canExtract = canExtract, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
     soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
-    job = job?.state, progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
+    job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
     errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
+    warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded,
     // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
     changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
         job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut)))
+
+/** "0:40 of this clip wasn't recorded…" for clip [c] of entry [r], by the stretches OBS was recording (the live ones while it goes on). */
+internal fun notRecordedNow(r: Recording, c: Clip): String? =
+    notRecordedWords(notRecordedMs(c, dev.sharptalons.obsdirector.core.Director.liveSpans(r.file) ?: r.obsSpans()))
 
 /** A state's colour: its words, bar and button. */
 internal fun toneInk(t: VideoTone): Color = when (t) {
@@ -267,6 +273,7 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
         }
         if (big) { text(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { end() } }
         else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) { text(Modifier.weight(1f)); end() }
+        card.warn?.let { WarnLine(it) }
         card.note?.takeIf { card.step != VideoStep.COMING }?.let {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.FileDownload, null, tint = T.primary, modifier = Modifier.size(18.dp))
@@ -294,6 +301,15 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
         if (card.details != null) QuietKey("Details", "Details of what went wrong") { details = true }
     }
     if (details && card.details != null) FailureDetails(card.details) { details = false }
+}
+
+/** What a video lacks, or will lack, in amber. */
+@Composable
+internal fun WarnLine(words: String) {
+    Row(Modifier.semantics(mergeDescendants = true) { }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Icons.Outlined.WarningAmber, null, tint = T.warning, modifier = Modifier.padding(top = 1.dp).size(18.dp))
+        Text(words, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.warning))
+    }
 }
 
 /** A card's quiet text key, 48 dp to touch. */

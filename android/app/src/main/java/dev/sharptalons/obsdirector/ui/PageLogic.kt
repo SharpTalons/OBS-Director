@@ -3,6 +3,8 @@ package dev.sharptalons.obsdirector.ui
 import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
+import dev.sharptalons.obsdirector.core.ObsSpan
+import dev.sharptalons.obsdirector.core.Skip
 import dev.sharptalons.obsdirector.core.PcApp
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.VideoJob
@@ -53,6 +55,10 @@ private fun queueLine(q: QueuePlace): String = when {
 internal data class VideoFacts(
     /** the clip is in an OBS recording the PC can cut it from (a PC with booth lists): else there is no card unless the phone has a video */
     val canExtract: Boolean,
+    /** the finished video's "warning" from the PC, its short words, and, before there is one, what of the clip wasn't recorded */
+    val warning: String = "",
+    val missing: String? = null,
+    val notRecorded: String? = null,
     val controller: Boolean,
     /** the video on this phone: its picture's size in words ("480p"), its bytes, and whether Clip Studio added to it */
     val onPhone: Boolean = false,
@@ -72,6 +78,7 @@ internal data class VideoFacts(
     val progress: Double = 0.0,
     val after: Boolean = false,
     val error: String = "",
+    val detail: String = "",
     /** the clip changed since the PC's video was made (its booth list signature differs) */
     val jobOutdated: Boolean = false,
     /** asked to come to this phone by itself once it's ready */
@@ -109,15 +116,28 @@ internal data class VideoCard(
     val details: String? = null,
     /** [button] is a quiet text key, not a filled one */
     val quiet: Boolean = false,
+    /** in amber under the words: what the video lacks, or will lack */
+    val warn: String? = null,
+    /** "0:45 missing", for a clip's row */
+    val missing: String? = null,
 )
 
 /** Why a video didn't work: the one plain sentence to show, and the PC's own words when they say something else. */
 internal data class Failure(val line: String, val details: String?)
 
-private val technical = Regex("(?i)ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\\[[^\\]]*@|[a-z]:\\\\|\\\\\\\\|(^|[\\s\"'(])/[^\\s]+/")
+private val technical = Regex("(?i)ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\\[[^\\]]*@|(?<![a-z])[a-z]:[\\\\/]|\\\\|(^|[\\s\"'(:=])/[^\\s/]|[\\\\/][^\\s\\\\/]*\\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\\b")
 
 /** Whether the PC's words can be shown as they are: one short line with none of its tools' wording, addresses or paths. */
 internal fun plainWords(error: String, limit: Int = 160): Boolean = error.isNotBlank() && error.length <= limit && '\n' !in error && !technical.containsMatchIn(error)
+
+/** A video's file name on its own, with no folder: a person knows their recording by it, so it isn't a tool's wording. */
+private val fileName = Regex("(?i)(?<![\\\\/])\\b[\\w()-]+\\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\\b")
+
+private val folders = Regex("(?i)(?:(?<![a-z])[a-z]:[\\\\/]|\\\\+|(?<![\\w.)])/(?=\\S))(?:[^\\\\/:*?\"'<>|\\n]*[\\\\/]+)*" +
+    "|(?:[^\\s\\\\/\"':]+[\\\\/])+(?=[^\\s\\\\/]+\\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\\b)")
+
+/** [text] with each folder path cut down to its file name: folders don't belong on a phone's screen. */
+internal fun noFolders(text: String): String = folders.replace(text, "")
 
 /**
  * What to say of a failed video. [code] is the PC's word for why (an older PC sends none), [error] what it wrote; [startMs]
@@ -129,7 +149,7 @@ internal fun failure(error: String, code: String, missing: Boolean, startMs: Lon
     val again = "Try Extract again. If it fails again, $look"
     // a PC that says why in a word of its own also writes one plain sentence: that is the best there is
     // (it may run longer than the 160 an older PC's words are trusted to)
-    val line = if (code.isNotEmpty() && plainWords(error, limit = 400)) error else when {
+    val line = if (code.isNotEmpty() && plainWords(fileName.replace(error, "the file"), limit = 400)) error else when {
         missing || code == "recording_missing" -> "The PC can't find this recording. Check it's in OBS's recordings folder."
         code == "disk_full" -> "The PC is out of space. Free some there, then try Extract again."
         code == "tools_missing" -> "The PC app is missing a part it needs. Install OBS Director again."
@@ -140,7 +160,7 @@ internal fun failure(error: String, code: String, missing: Boolean, startMs: Lon
         plainWords(error) -> error
         else -> "The PC couldn't make this video. $again"
     }
-    return Failure(line, error.takeIf { it.isNotBlank() && it != line })
+    return Failure(line, error.takeIf { it.isNotBlank() && it != line }?.let(::noFolders))
 }
 
 private fun pct(f: Double) = "${(f.coerceIn(0.0, 1.0) * 100).toInt()}%"
@@ -159,6 +179,12 @@ internal fun changeWords(shrankMs: Long, grewMs: Long): String =
  * the ones the clip page had before as separate rows.
  */
 internal fun videoCard(f: VideoFacts): VideoCard? {
+    val card = videoState(f) ?: return null
+    val done = f.job == "done"
+    return card.copy(warn = if (done) f.warning.ifBlank { null } else f.notRecorded?.takeIf { f.canExtract }, missing = f.missing?.takeIf { done })
+}
+
+private fun videoState(f: VideoFacts): VideoCard? {
     if (!f.canExtract && !f.onPhone && !f.downloading) return null
     val failed = f.job == "failed" || f.job == "missing"
     val running = f.job == "cutting" || f.job == "checking"
@@ -189,7 +215,7 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
         f.canExtract && failed -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
             VideoCard(VideoStep.FAILED, VideoTone.RED, "The video didn't work", why.line,
                 button = if (f.controller) "Extract again" else "Ask again", buttonName = if (f.controller) "Extract video again" else "Ask the booth for the video",
-                act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = why.details)
+                act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = noFolders(f.detail).ifBlank { why.details.orEmpty() }.ifBlank { null })
         }
         f.canExtract && running -> VideoCard(VideoStep.EXTRACTING, VideoTone.BLUE, "Extracting the video", "The PC is cutting it from the recording",
             button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later, quiet = chosen,
@@ -658,3 +684,30 @@ internal fun tagOn(selected: List<Clip>, tag: String): Boolean? {
 
 /** A day as a key: "2026-12-20". */
 internal fun dateKey(at: Long): String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(at))
+
+/** "0:45 missing": the short words for a finished video that lacks part of its clip; null when nothing is. */
+internal fun missingWords(warning: String, missing: List<Skip>): String? {
+    val ms = if (warning.isBlank()) 0L else missing.sumOf { (it.toMs - it.fromMs).coerceAtLeast(0) }
+    return if (ms > 0) clipLength(((ms + 500) / 1000 * 1000).coerceAtLeast(1000)) + " missing" else null
+}
+
+/**
+ * How much of [c] (its cut-outs aside) no stretch of any OBS recording covers: pauses and an early stop included. [spans] are
+ * the entry's, in its own time. Under a second is only the seams between status messages. The browser has the same rule.
+ */
+internal fun notRecordedMs(c: Clip, spans: List<ObsSpan>): Long {
+    var missing = 0L
+    for ((from, to) in c.keptParts()) {
+        var at = from
+        for (x in spans.sortedBy { it.fromMs }) {
+            if (x.toMs <= at || x.fromMs >= to) continue
+            missing += (x.fromMs - at).coerceAtLeast(0)
+            at = maxOf(at, x.toMs)
+        }
+        missing += (to - at).coerceAtLeast(0)
+    }
+    return if (missing < 1000) 0 else missing
+}
+
+internal fun notRecordedWords(ms: Long): String? =
+    if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip wasn't recorded, so it won't be in the video." else null

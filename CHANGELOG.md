@@ -7,7 +7,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ### Added
 - **The browser version catches up with the phone app:** the Video queue on Recordings, Download when ready, one Clip list for each recording with marker files for DaVinci Resolve, Premiere Pro and Final Cut Pro, and five text sizes in Settings.
-- **"Video didn't work" in the browser:** it tells you when a video failed, with the reason, and takes you to the clip. A video that lacks part of its clip says how much and why, and before you ask for one it says if part of the clip was never recorded.
+- **"Video didn't work", on the phone and in the browser:** when a clip's video fails on the PC, you are told once, with the exact reason and where in the recording, and taken to the clip. It reaches whoever asked for the video, and the controller.
+- **A video that lacks part of its clip says so,** with how much is missing and why. Before you ask for a video, the app tells you if part of the clip was never recorded.
 
 ### Changed
 - **Recordings in the browser** has a coloured box for each date, with each session as a card inside it. A clip's start is shown as its place in the recording.
@@ -16,9 +17,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - **"My clips to the booth" in the browser** offers "Only when I send the list" or "Automatically".
 
 ### Fixed
-- Browser: if the booth list can't be got, the clip list files are left alone, so other people's accepted clips aren't lost.
-- Browser: removing the last clip on the booth also empties the files beside the recording, when lists are sent automatically.
-- Browser: a change made while the clip list is being sent is sent too, and an older list can't overwrite a newer one.
+- Phone and browser: if the booth list can't be got, the clip list files are left alone, so other people's accepted clips aren't lost.
+- Phone and browser: removing the last clip on the booth also empties the files beside the recording, when lists are sent automatically.
+- Phone and browser: a change made while the clip list is being sent is sent too, and an older list can't overwrite a newer one.
 - Browser: clip list files use the recording's real frame rate.
 - Browser: Recordings responds faster when there are many sessions.
 

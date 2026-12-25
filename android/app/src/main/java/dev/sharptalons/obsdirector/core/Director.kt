@@ -140,7 +140,7 @@ object Director {
         sentState.value = runCatching {
             savedJson.decodeFromString<Map<String, SentList>>(File(app.filesDir, "sent-lists.json").readText())
         }.getOrDefault(emptyMap())
-    }
+        }
 
     private fun markSent(file: String, clips: List<Clip>) {
         val m = (sentState.value + (file to SentList(System.currentTimeMillis(), clips.size, clips.map { it.id }, ClipLists.signatures(clips)))).entries
@@ -379,32 +379,49 @@ object Director {
         }
     }
 
+    /** how many sends of each recording's list are under way or waiting their turn */
+    private val senders = HashMap<String, Int>()
+
     /** One recording's list to the PC. It counts as sent only once the PC has answered that it has it. */
     private suspend fun sendList(file: String, byHand: Boolean) {
-        val recs = ClipStore.recordings.value
-        val clips = ClipLists.of(recs, file)
         // nothing to say about a recording that never had a list
-        if (clips.isEmpty() && file !in sentState.value) return
-        val conn = connection ?: return
+        if (ClipLists.of(ClipStore.recordings.value, file).isEmpty() && file !in sentState.value) return
+        if (connection == null) return
         synchronized(sendingState) {
-            // a tap is never silent
-            if (file in sendingState.value) { if (byHand) toast("The clip list is on its way."); return }
+            // a tap is never silent. The loop's own send waits its turn: there may be a change since
+            if (byHand && file in sendingState.value) { toast("The clip list is on its way."); return }
+            senders[file] = (senders[file] ?: 0) + 1
             sendingState.value = sendingState.value + file
         }
-        val sigs = ClipLists.signatures(clips)
-        sentClipLists[file] = sigs
+        var clips: List<Clip>? = null
+        var sigs: Map<String, String> = emptyMap()
+        // taken when this send's turn comes, so it is the newest
+        val take: () -> List<Clip>? = {
+            val now = ClipLists.of(ClipStore.recordings.value, file)
+            sigs = ClipLists.signatures(now)
+            if (!byHand && sentClipLists[file] == sigs) null else now.also { clips = it; sentClipLists[file] = sigs }
+        }
         try {
-            var res = if (canSendClipListState.value) writeClipList(conn, file, clips, recs) else submitList(conn, file, clips)
+            var sent = if (canSendClipListState.value) clipFilesOnPc.send(file, take) else clipFilesOnPc.inTurn(file) {
+                val own = take() ?: return@inTurn ListSent(null)
+                val res = connection?.let { submitList(it, file, own) }
+                ListSent(if (res?.ok() == true) null else res?.get("error")?.jsonPrimitive?.content ?: "not_connected")
+            }
             // the PC takes this phone for its controller after all
-            if (!res.ok() && res["error"]?.jsonPrimitive?.content == "use_sync") res = writeClipList(conn, file, clips, recs)
-            val error = if (res.ok()) null else res["error"]?.jsonPrimitive?.content ?: "failed"
-            // lost on the way: tried again on the next change or reconnect
-            if (error == "not_connected" || error == "timeout" || error == "disconnected") sentClipLists.remove(file)
+            if (sent.error == "use_sync") sent = clipFilesOnPc.send(file) { clips ?: take() }
+            val going = clips ?: return
+            val error = sent.error
+            // lost on the way, or no booth list to be had: tried again on the next change or reconnect
+            if (sent.booth && error != "too_large" || error == "not_connected" || error == "timeout" || error == "disconnected") sentClipLists.remove(file)
             if (error == "too_large") tooLarge[file] = sigs
             if (error == null) {
                 tooLarge.remove(file)
-                markSent(file, clips)
+                markSent(file, going)
                 failedState.value = failedState.value - file
+                if (canSendClipListState.value) {
+                    val pcName = pcState.value?.name ?: "the PC"
+                    for (r in ClipStore.recordings.value) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
+                }
                 if (byHand) toast(if (canSendClipListState.value) "Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}." else "On the booth, under your name.")
             } else {
                 val words = ClipLists.why(error, controller = canSendClipListState.value)
@@ -412,7 +429,10 @@ object Director {
                 if (byHand) toast(words)
             }
         } finally {
-            synchronized(sendingState) { sendingState.value = sendingState.value - file }
+            synchronized(sendingState) {
+                val left = (senders[file] ?: 1) - 1
+                if (left > 0) senders[file] = left else { senders.remove(file); sendingState.value = sendingState.value - file }
+            }
         }
     }
 
@@ -431,31 +451,34 @@ object Director {
         return conn.command("clips.write", mapOf("file" to JsonPrimitive(file)) + files.mapValues { JsonPrimitive(it.value) })
     }
 
-    private suspend fun writeClipList(conn: Connection, file: String, clips: List<Clip>, recs: List<Recording>): JsonObject {
-        val refused = conn.tooLarge
-        // the recording's frame rate, if it isn't known yet: the files count their times in it
-        if (Booth.pictures.value[file] == null) Booth.fetch(file)
-        // the booth list first (0.18 on): the controller's clips go on it, and the files beside the
-        // recording then hold the whole official list, with others' accepted clips
-        val official = Booth.sync(file, clips)
-        if (conn.tooLarge != refused) return buildJsonObject { put("ok", false); put("error", "too_large") }
-        val view = official?.let { officialView(it) } ?: clips
-        if (official != null) writtenOfficial[file] = officialSig(file, view)
-        val res = writeFiles(conn, file, view, recs)
-        if (!res.ok()) writtenOfficial.remove(file)
-        if (res.ok()) {
-            val pcName = pcState.value?.name ?: "the PC"
-            for (r in recs) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
-        }
-        return res
-    }
+    /** recordings whose files were last written with clips in them */
+    private val listsWritten = WrittenLists { File(app.filesDir, "written-lists.json") }
 
-    /** the official list last saved beside each recording, so a change to it is saved again */
-    private val writtenOfficial = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private fun officialSig(file: String, view: List<Clip>) = 31 * view.hashCode() + (Booth.pictures.value[file]?.hashCode() ?: 0)
+    private val clipFilesOnPc = ClipFiles(object : ListPc {
+        override suspend fun sync(file: String, clips: List<Clip>): BoothAnswer {
+            val conn = connection
+            if (conn == null || linkState.value != LinkState.CONNECTED) return BoothAnswer.Failed("disconnected")
+            val refused = conn.tooLarge
+            // the recording's frame rate, if it isn't known yet: the files count their times in it
+            if (Booth.pictures.value[file] == null) Booth.fetch(file)
+            if (!linked()) return BoothAnswer.Failed("disconnected")
+            // the booth list first (0.18 on): the controller's clips go on it, and the files beside the
+            // recording then hold the whole official list, with others' accepted clips
+            val answer = Booth.sync(file, clips)
+            return if (conn.tooLarge != refused) BoothAnswer.Failed("too_large") else answer
+        }
+
+        override suspend fun write(file: String, view: List<Clip>): String? {
+            val res = writeFiles(connection ?: return "not_connected", file, view, ClipStore.recordings.value)
+            return if (res.ok()) null else res["error"]?.jsonPrimitive?.content ?: "failed"
+        }
+
+        override fun stamp(file: String): Any? = Booth.pictures.value[file]
+        override fun linked() = linkState.value == LinkState.CONNECTED && Booth.welcomed
+    }, had = { it in listsWritten || (sentState.value[it]?.clips ?: 0) > 0 }, keep = listsWritten::set)
 
     /** The booth list's official clips, as the editor's files take them. */
-    private fun officialView(list: List<BoothClip>) = list.filter { it.state == "official" }.map { b ->
+    internal fun officialView(list: List<BoothClip>) = list.filter { it.state == "official" }.map { b ->
         Clip(id = b.id, startMs = b.fromMs, endMs = b.toMs, note = b.title, tags = b.tags, number = b.n, skips = b.skips)
     }
 
@@ -465,17 +488,11 @@ object Director {
      * That is the booth's doing: this phone's own list is as up to date as it was.
      */
     fun writeOfficial(file: String, list: List<BoothClip>) {
-        if (!canSendClipListState.value || !Prefs.settings.value.sidecar || linkState.value != LinkState.CONNECTED) return
-        val conn = connection ?: return
-        val view = officialView(list)
-        val sig = officialSig(file, view)
+        fun now() = canSendClipListState.value && Prefs.settings.value.sidecar && linkState.value == LinkState.CONNECTED
+        if (!now() || connection == null) return
         // too large once: not tried again while this phone's list of it is the same
         tooLarge[file]?.let { if (it == ClipLists.signatures(ClipLists.of(ClipStore.recordings.value, file))) return else tooLarge.remove(file) }
-        if (view.isEmpty() || writtenOfficial[file] == sig) return
-        writtenOfficial[file] = sig
-        scope.launch {
-            if (!writeFiles(conn, file, view, ClipStore.recordings.value).ok()) writtenOfficial.remove(file)
-        }
+        scope.launch { clipFilesOnPc.official(file) { if (now()) officialView(Booth.lists.value[file] ?: list) else null } }
     }
 
     /** The PC's address, for downloads from its web port. */
@@ -501,7 +518,7 @@ object Director {
         linkError.value = null
         linkState.value = LinkState.CONNECTING
         welcomed = false
-        sentClipLists.clear(); writtenOfficial.clear()
+        sentClipLists.clear(); clipFilesOnPc.forgetWritten()
         failedState.value = emptyMap(); tooLarge.clear()
         clipFiles = setOf("edl", "csv")
         listenState.value = s.autoListen
@@ -676,7 +693,7 @@ object Director {
                 val list = d["canSendClipList"]?.jsonPrimitive?.content?.let { it == "true" } ?: can
                 canControlState.value = can
                 // the new controller sends its whole list again; one that lost control stops sending
-                if (list && !canSendClipListState.value) { sentClipLists.clear(); writtenOfficial.clear() }
+                if (list && !canSendClipListState.value) { sentClipLists.clear(); clipFilesOnPc.forgetWritten() }
                 canSendClipListState.value = list
                 d["canSendLists"]?.jsonPrimitive?.content?.let { canSendListsState.value = it == "true" }
                 d["hasController"]?.jsonPrimitive?.content?.let { hasControllerState.value = it == "true" }
@@ -929,6 +946,9 @@ object Director {
 
     /** The live session's loudness values [range] only (see [envelopeRange]), or null if [file] isn't the live session. */
     fun liveEnvelopePart(file: String, range: IntRange): List<Float>? = capture?.takeIf { it.id == file }?.envelope(range.first, range.last + 1)
+
+    /** The live session's OBS stretches as they are now (the one still recording runs on), or null if [file] isn't it. */
+    fun liveSpans(file: String): List<ObsSpan>? = capture?.takeIf { it.id == file }?.spansRunningOn()
 
     /** How long the live session [file] is so far, or null if it isn't the live one. */
     fun liveLengthMs(file: String): Long? = capture?.takeIf { it.id == file }?.posMs

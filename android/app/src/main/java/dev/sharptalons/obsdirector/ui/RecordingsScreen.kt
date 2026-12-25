@@ -346,7 +346,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     // a link (Monitor, a notification, a clip's page) opens its session at the top; a clip in it is lit
     LaunchedEffect(focus) {
         // "file|clip#mark": the mark only makes each link new
-        val f = focus?.substringBefore('#')?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val f = focus?.substringBefore('#')?.takeIf { it.isNotBlank() }
+        // a link to Recordings itself ("3 videos didn't work"): the list, with no clip's info over it
+        if (f == null) {
+            if (focus?.startsWith('#') == true && RecordingsMemory.asked != focus) { RecordingsMemory.asked = focus; info = null }
+            return@LaunchedEffect
+        }
         val parts = f.split('|')
         val file = parts[0]; val clip = parts.getOrNull(1)?.ifBlank { null }; val ask = parts.getOrNull(2)
         val s = sessions.firstOrNull { it.id == file } ?: sessions.firstOrNull { s -> s.clips.any { it.r.file == file && (clip == null || it.c.id == clip) } }

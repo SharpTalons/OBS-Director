@@ -154,7 +154,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
         pv?.let { wanted["${it.file}|${c.id}"] }, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
         pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
-        pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0))
+        pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0, notRecorded = notRecordedNow(r, c)))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
     val session = r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } }?.substringBeforeLast('.')
 

@@ -148,20 +148,16 @@ object PhoneVideos {
 
     private fun mineOf(recs: List<Recording>, obsFile: String, clipId: String) = ClipLists.of(recs, obsFile).firstOrNull { it.id == clipId }
 
-    /** the failed jobs already spoken of */
-    private val toldFailed = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-
     /** What [w]'s clip's job on the PC means for it. */
     private fun follow(key: String, w: Wanted, jobs: List<VideoJob>) {
         if (w.cut.isEmpty()) return
         val (next, job) = Wishes.next(w, mineOf(ClipStore.recordings.value, w.obsFile, w.clipId)?.let(VideoQueue::cut), jobs)
         if (next != Wishes.Next.FETCH) roomState.update { it - key }
         when (next) {
-            Wishes.Next.WAIT, Wishes.Next.CHANGED -> {}
+            // a failed one is told by [FailedNews], with the wish's own words added; the wish stays for another try
+            Wishes.Next.WAIT, Wishes.Next.CHANGED, Wishes.Next.FAILED -> {}
             // taken from the queue on the PC
             Wishes.Next.DROP -> forget(key)
-            Wishes.Next.FAILED ->
-                if (toldFailed.put(job!!.id, true) == null) Director.toast("The video didn't work on the PC. It still downloads when it's ready, if you extract it again.")
             Wishes.Next.FETCH -> {
                 job!!
                 if (running[key]?.isActive == true) return
@@ -337,7 +333,7 @@ object PhoneVideos {
                     when {
                         j == null -> say(key, "The PC is making a phone copy")
                         j.state == "done" -> break
-                        j.state == "failed" || j.state == "cancelled" -> { Director.toast("The PC couldn't make the phone copy."); return false }
+                        j.state == "failed" || j.state == "cancelled" -> { Director.toast(Booth.failedWords(j, "The PC couldn't make the phone copy.", key.substringBeforeLast('|'), key.substringAfterLast('|'))); return false }
                         j.state == "cutting" -> say(key, "Phone copy ${(j.progress * 100).toInt()}%", j.progress.toFloat())
                         else -> say(key, "The PC is making a phone copy")
                     }

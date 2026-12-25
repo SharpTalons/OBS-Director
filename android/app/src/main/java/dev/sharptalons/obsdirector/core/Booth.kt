@@ -78,6 +78,13 @@ data class VideoJob(
     val height: Int = 0,
     /** why it failed, in one of the PC's words (disk_full, …); "" from an older PC */
     val errorCode: String = "",
+    /** what of the clip is not in the recording (its place in the recording), and the PC's plain sentence about it; empty when nothing is */
+    val missing: List<Skip> = emptyList(),
+    val warning: String = "",
+    /** the technical words about a failure */
+    val detail: String = "",
+    /** why it is "missing": "video" when a video that was made has been deleted or moved since; else "" */
+    val reason: String = "",
 ) {
     val done: Boolean get() = state == "done"
 }
@@ -116,6 +123,8 @@ object Booth {
     /** each asked clip's jobs the PC's list already had when it was asked for: another one there is the answer to it */
     private val before = HashMap<String, Set<String>>()
 
+    private val failedNews = FailedNews(scope)
+
     private val listedState = MutableStateFlow(false)
     /** the PC's job list has come on this connection: nothing acts on one from before */
     val listed: StateFlow<Boolean> get() = listedState
@@ -137,6 +146,7 @@ object Booth {
         theirs = jobs
         publish()
         listedState.value = true
+        failedNews.look(jobs)
     }
     /** A new connection or a lost one: the list from before says nothing now. What was asked stays until the new one comes. */
     private fun stale() = synchronized(asked) { listedState.value = false; theirs = emptyList(); publish() }
@@ -159,6 +169,9 @@ object Booth {
     /** others' requests for a video wait for the controller (on by default) */
     val approval: StateFlow<Boolean> get() = approvalState
     private val availableState = MutableStateFlow(false)
+    /** what this connection's welcome said of the booth list; null while there is none: lost, or not yet welcomed */
+    @Volatile private var cutterSaid: Boolean? = null
+    val welcomed: Boolean get() = cutterSaid != null
     /** the PC's plugin has the booth list and Clip Cutter (0.18 on) */
     val available: StateFlow<Boolean> get() = availableState
 
@@ -179,6 +192,7 @@ object Booth {
         // the old list goes before anything is told the booth is there
         stale()
         availableState.value = info["cutter"]?.jsonPrimitive?.booleanOrNull == true
+        cutterSaid = availableState.value
         onceState.value = info["videoOnce"]?.jsonPrimitive?.booleanOrNull == true
         appState.value = null
         approvalState.value = info["videoApproval"]?.jsonPrimitive?.booleanOrNull ?: true
@@ -188,6 +202,7 @@ object Booth {
     }
 
     fun onLost() {
+        cutterSaid = null
         availableState.value = false
         stale()
     }
@@ -217,6 +232,7 @@ object Booth {
             "video.ready" -> {
                 val job = parseJob(d) ?: return true
                 synchronized(asked) { setJobs(theirs.filter { it.id != job.id } + job) }
+                failedNews.seen(job)
                 // everyone hears of videos: the one who asked, and the controller who looks after them
                 val mine = job.by == Prefs.settings.value.deviceName
                 // a clip's own video only: a phone copy or a missing piece is on its way to somewhere already
@@ -224,8 +240,11 @@ object Booth {
                     val what = "Video ready: " + job.title.ifBlank { "Clip ${job.n}" }
                     // both lead to the clip's info, where Download is
                     val clip = job.file + "|" + job.clipId
-                    Director.toast("$what · on ${Director.pc.value?.name ?: "the PC"}", open = "$clip|info")
-                    Notifier.video(Director.appContext(), what, "Saved on ${Director.pc.value?.name ?: "the PC"} in Videos › OBS Director.", open = "$clip|info",
+                    // what of the clip the video lacks, in the PC's words
+                    val lacks = if (job.warning.isBlank()) "" else " ${job.warning}"
+                    val on = Director.pc.value?.name ?: "the PC"
+                    Director.toast("$what · on $on" + if (lacks.isEmpty()) "" else ".$lacks", open = "$clip|info")
+                    Notifier.video(Director.appContext(), what, "Saved on $on in Videos › OBS Director.$lacks", open = "$clip|info",
                         download = if (Director.canSendClipList.value) "$clip|download" else null)
                 }
             }
@@ -246,17 +265,16 @@ object Booth {
         if (res.ok()) res.data()?.let { putList(it) }
     }
 
-    /**
-     * The controller's own clips of [file] go onto its booth list, all of them (the PC takes off
-     * the ones it no longer has). Answers the official list, or null when the PC can't keep one.
-     */
-    suspend fun sync(file: String, clips: List<Clip>): List<BoothClip>? {
-        if (!availableState.value) return null
-        val res = Director.rpc("list.sync", mapOf("file" to JsonPrimitive(file), "clips" to JsonArray(clips.map { clipJson(it) }))) ?: return null
-        if (!res.ok()) return null
-        val d = res.data() ?: return null
-        putList(d)
-        return listsState.value[file]
+    /** The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the ones it no longer has). */
+    suspend fun sync(file: String, clips: List<Clip>): BoothAnswer {
+        // "no booth list" only when this PC has said so: a lost link says nothing about it
+        when (cutterSaid) { null -> return BoothAnswer.Failed("disconnected"); false -> return BoothAnswer.NoBooth; true -> {} }
+        val res = Director.rpc("list.sync", mapOf("file" to JsonPrimitive(file), "clips" to JsonArray(clips.map { clipJson(it) })))
+        return boothAnswer(res) { d ->
+            if (d["clips"] !is JsonArray) return@boothAnswer null
+            putList(d)
+            listsState.value[file]?.let(Director::officialView)
+        }
     }
 
     /**
@@ -359,6 +377,7 @@ object Booth {
                 if (job != null) theirs = theirs.filter { it.id != job.id } + job
                 publish()
             }
+            job?.let { failedNews.seen(it) }
             if (unanswered && Director.link.value == LinkState.CONNECTED) refresh()
             Director.toast(when {
                 res == null -> "Connect to the PC first."
@@ -387,6 +406,17 @@ object Booth {
             then(res.data() ?: JsonObject(emptyMap()))
             if (done != null) Director.toast(done)
         }
+    }
+
+    /**
+     * The PC's exact sentence about failed job [j] (it writes one when it says why in a word), else [other]. [clipId] of
+     * [file] is the clip it was for: the sentence may say where that begins.
+     */
+    suspend fun failedWords(j: VideoJob, other: String, file: String, clipId: String): String {
+        if (j.state == "cancelled" || j.errorCode.isEmpty()) return other
+        fun start() = clipStartIn(ClipStore.recordings.value, listsState.value[file], file, clipId)
+        if (start() == null) fetch(file)
+        return dev.sharptalons.obsdirector.ui.failure(j.error, j.errorCode, j.state == "missing", start() ?: 0).line
     }
 
     /** the newest video of each clip of [file] */
@@ -475,8 +505,13 @@ object Booth {
         VideoJob(o.str("id"), o.str("file"), o.str("clipId"), o.long("n").toInt(), o.str("title"), o.str("by"), o.str("sig"),
             o.str("state").ifBlank { "waiting" }, o["progress"]?.jsonPrimitive?.doubleOrNull ?: 0.0, o.str("when").ifBlank { "now" },
             o.str("output"), o.str("error"), o.long("created"), o.str("kind"), o["order"]?.jsonPrimitive?.longOrNull?.toInt(),
-            parseVideo(o["video"]), o.long("height").toInt(), o.str("errorCode"))
+            parseVideo(o["video"]), o.long("height").toInt(), o.str("errorCode"), parseMissing(o["missing"]), o.str("warning"), o.str("detail"), o.str("reason"))
     }.getOrNull()?.takeIf { it.id.isNotBlank() }
+
+    private fun parseMissing(e: JsonElement?): List<Skip> = (e as? JsonArray)?.mapNotNull { p ->
+        val o = p as? JsonObject ?: return@mapNotNull null
+        Skip(o.long("from"), o.long("to")).takeIf { it.toMs > it.fromMs }
+    }.orEmpty()
 
     private fun parseVideo(e: JsonElement?): VideoInfo? = runCatching {
         val o = e!!.jsonObject
@@ -488,7 +523,7 @@ object Booth {
         PcApp(o["running"]!!.jsonPrimitive.booleanOrNull != false, o["paused"]?.jsonPrimitive?.booleanOrNull == true)
     }.getOrNull()
 
-    private fun parseJobs(e: JsonElement): List<VideoJob> = runCatching { e.jsonArray.mapNotNull { parseJob(it) } }.getOrDefault(emptyList())
+    internal fun parseJobs(e: JsonElement): List<VideoJob> = runCatching { e.jsonArray.mapNotNull { parseJob(it) } }.getOrDefault(emptyList())
 
     private fun parseRequests(e: JsonElement): List<VideoRequest> = runCatching {
         e.jsonArray.mapNotNull { v ->

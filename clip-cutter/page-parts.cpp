@@ -92,8 +92,11 @@ QString clipName(const QJsonObject &o)
 QString clipTitle(const QJsonObject &o)
 {
 	QString t = o.value("title").toString();
+	/* only the clips on the booth list have a number */
 	if (t.isEmpty())
-		t = QCoreApplication::translate("MainWindow", "Clip %1").arg(o.value("n").toInt());
+		t = o.value("n").toInt() > 0
+			    ? QCoreApplication::translate("MainWindow", "Clip %1").arg(o.value("n").toInt())
+			    : QCoreApplication::translate("MainWindow", "Clip");
 	const QString kind = o.value("kind").toString();
 	if (kind == "phone")
 		t = QCoreApplication::translate("MainWindow", "Phone copy · %1").arg(t);

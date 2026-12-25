@@ -48,7 +48,7 @@ internal class FailedNews(private val scope: CoroutineScope) {
             Wishes.next(wish, mine?.let(VideoQueue::cut), jobs).let { (next, j) -> next == Wishes.Next.FAILED && j?.id == job.id }
         fun listed() = job?.let { j -> Booth.lists.value[j.file]?.firstOrNull { it.id == j.clipId }?.fromMs }
         fun show() {
-            val m = failedMessage(n, mine?.startMs ?: listed() ?: 0, downloads)
+            val m = failedMessage(n, mine?.startMs ?: listed() ?: 0, downloads) { ownNumber(ClipStore.recordings.value, it.clipId) }
             val words = "${m.title} · ${m.text}"
             said[n.tag] = words
             Director.toast(words, open = m.open)

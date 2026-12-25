@@ -59,6 +59,8 @@ internal data class VideoFacts(
     val warning: String = "",
     val missing: String? = null,
     val notRecorded: String? = null,
+    /** ms of the clip a finished video lacks because it was never recorded ([unrecordedInVideo]) */
+    val unrecorded: Long = 0,
     val controller: Boolean,
     /** the video on this phone: its picture's size in words ("480p"), its bytes, and whether Clip Studio added to it */
     val onPhone: Boolean = false,
@@ -139,6 +141,12 @@ private val folders = Regex("(?i)(?:(?<![a-z])[a-z]:[\\\\/]|\\\\+|(?<![\\w.)])/(
 /** [text] with each folder path cut down to its file name: folders don't belong on a phone's screen. */
 internal fun noFolders(text: String): String = folders.replace(text, "")
 
+/** The name the PC gives after "recording" or "recording file": it may have spaces and brackets, or be cut short with "…". */
+private val recordingName = Regex("(?i)\\b(recording (?:file )?)[^\\\\/:\\n]*?(?:\\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\\b|…)")
+
+/** [error] with the file names in it put aside: a person's name for a recording isn't a tool's wording. */
+private fun withoutNames(error: String) = fileName.replace(recordingName.replace(error, "$1the file"), "the file")
+
 /**
  * What to say of a failed video. [code] is the PC's word for why (an older PC sends none), [error] what it wrote; [startMs]
  * where the clip begins, for the advice to look there.
@@ -149,7 +157,7 @@ internal fun failure(error: String, code: String, missing: Boolean, startMs: Lon
     val again = "Try Extract again. If it fails again, $look"
     // a PC that says why in a word of its own also writes one plain sentence: that is the best there is
     // (it may run longer than the 160 an older PC's words are trusted to)
-    val line = if (code.isNotEmpty() && plainWords(fileName.replace(error, "the file"), limit = 400)) error else when {
+    val line = if (code.isNotEmpty() && plainWords(withoutNames(error), limit = 400)) error else when {
         missing || code == "recording_missing" -> "The PC can't find this recording. Check it's in OBS's recordings folder."
         code == "disk_full" -> "The PC is out of space. Free some there, then try Extract again."
         code == "tools_missing" -> "The PC app is missing a part it needs. Install OBS Director again."
@@ -178,10 +186,34 @@ internal fun changeWords(shrankMs: Long, grewMs: Long): String =
  * Null: no card (the clip isn't in an OBS recording the PC can cut, and no video is on the phone). The conditions are
  * the ones the clip page had before as separate rows.
  */
+/**
+ * How much of clip [clipId] a finished video of recording [file] lacks because it was never recorded: the app asked only for
+ * the recorded part, so the PC has nothing to warn about. [madeOf] says whether the video was cut as a given cut. 0 when it
+ * was made of anything but that part as it is now (an older cut of the clip): better nothing than something wrong.
+ */
+internal fun unrecordedInVideo(recs: List<Recording>, file: String, clipId: String, spans: (Recording) -> List<ObsSpan>, madeOf: (String) -> Boolean): Long {
+    val r = recs.firstOrNull { r -> r.clips.any { it.id == clipId } } ?: return 0
+    val ms = notRecordedMs(r.clips.first { it.id == clipId }, spans(r))
+    if (ms == 0L) return 0
+    // what is asked for: the clip's part in the file, or as it stands on the booth list, with the holes cut out
+    val asked = listOfNotNull(r.copy(obs = spans(r)).forObsFile(file).clips.firstOrNull { it.id == clipId },
+        ClipLists.of(recs, file).firstOrNull { it.id == clipId })
+    return if (asked.any { madeOf(VideoQueue.cut(it)) }) ms else 0
+}
+
+private fun wholeSeconds(ms: Long) = clipLength((ms + 500) / 1000 * 1000)
+internal fun unrecordedWords(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it wasn't recorded." else null
+internal fun unrecordedShort(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " missing" else null
+
 internal fun videoCard(f: VideoFacts): VideoCard? {
     val card = videoState(f) ?: return null
     val done = f.job == "done"
-    return card.copy(warn = if (done) f.warning.ifBlank { null } else f.notRecorded?.takeIf { f.canExtract }, missing = f.missing?.takeIf { done })
+    // there is a video to speak of: ready on the PC, or on this phone with no other being made. The PC's own warning wins
+    if (done || f.onPhone && (f.job == null || f.job == "cancelled")) {
+        val pc = f.warning.takeIf { done && it.isNotBlank() }
+        return card.copy(warn = pc ?: unrecordedWords(f.unrecorded), missing = if (pc != null) f.missing else unrecordedShort(f.unrecorded))
+    }
+    return card.copy(warn = f.notRecorded?.takeIf { f.canExtract })
 }
 
 private fun videoState(f: VideoFacts): VideoCard? {

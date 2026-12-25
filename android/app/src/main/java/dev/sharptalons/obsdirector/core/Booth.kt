@@ -237,11 +237,15 @@ object Booth {
                 val mine = job.by == Prefs.settings.value.deviceName
                 // a clip's own video only: a phone copy or a missing piece is on its way to somewhere already
                 if (job.kind.isEmpty() && (mine || Director.canSendClipList.value)) {
-                    val what = "Video ready: " + job.title.ifBlank { "Clip ${job.n}" }
+                    val what = "Video ready: " + videoName(job, ownNumber(ClipStore.recordings.value, job.clipId))
                     // both lead to the clip's info, where Download is
                     val clip = job.file + "|" + job.clipId
                     // what of the clip the video lacks, in the PC's words
-                    val lacks = if (job.warning.isBlank()) "" else " ${job.warning}"
+                    val gap = job.warning.ifBlank {
+                        // nothing from the PC, but it may only have been asked for the recorded part
+                        dev.sharptalons.obsdirector.ui.unrecordedWords(dev.sharptalons.obsdirector.ui.unrecordedNow(job.file, job.clipId, job)).orEmpty()
+                    }
+                    val lacks = if (gap.isBlank()) "" else " $gap"
                     val on = Director.pc.value?.name ?: "the PC"
                     Director.toast("$what · on $on" + if (lacks.isEmpty()) "" else ".$lacks", open = "$clip|info")
                     Notifier.video(Director.appContext(), what, "Saved on $on in Videos › OBS Director.$lacks", open = "$clip|info",

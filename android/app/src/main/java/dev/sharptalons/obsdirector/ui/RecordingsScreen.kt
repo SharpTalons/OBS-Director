@@ -669,7 +669,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     if (queueOpen) QueueSheet(
         clipOf = { j ->
             val x = mine(j)
-            QueueClip(x?.let { it.c.note.ifBlank { clipTitle(it.r, it.c) } } ?: j.title.ifBlank { "Clip ${j.n}" },
+            QueueClip(x?.let { it.c.note.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
                 x?.inFile?.keptMs ?: boothLists[j.file]?.firstOrNull { it.id == j.clipId }?.keptMs ?: 0L, x?.let { { info = it.id } })
         },
         atOf = { f -> sessions.firstOrNull { it.id == f }?.at },

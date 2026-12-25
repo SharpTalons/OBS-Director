@@ -127,4 +127,13 @@ class FailedVideosTest {
         val look = FailedVideos(old).look((1..500).map { job("j$it") }, "Me", false)
         assertEquals(setOf("gone"), look.takeAway)
     }
+
+    @Test fun `a clip the PC gave no number is never Clip 0`() {
+        val j = job("1").copy(n = 0)
+        assertEquals("Clip 7", videoName(j, 7))
+        assertEquals("A clip", videoName(j, 0))
+        assertEquals("Clip 3", videoName(job("1"), 7))
+        assertEquals("Sermon", videoName(job("1", title = "Sermon").copy(n = 0), 7))
+        assertEquals("Video didn't work: Clip 7", failedMessage(FailedNotice("t", listOf(j)), 0, false) { 7 }.title)
+    }
 }

@@ -245,8 +245,9 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	if (!now.isEmpty()) {
 		nowId = now.value("id").toString();
 		nowTitle->setText(clipTitle(now));
+		const int n = now.value("n").toInt(); /* 0: not on the booth list */
 		MainWindow::sayService(nowSub, now.value("file").toString(),
-				       " · " + tr("clip %1").arg(now.value("n").toInt()) + " · " +
+				       (n > 0 ? " · " + tr("clip %1").arg(n) : QString()) + " · " +
 					       shortLen(jobLength(now)));
 		const int pct = qRound(now.value("progress").toDouble() * 100);
 		nowBar->setValue(now.value("progress").toDouble());
@@ -362,7 +363,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 								? tr("its video can't be found")
 								: tr("the recording was moved")));
 		} else {
-			QString rest = " · " + tr("clip %1").arg(j.value("n").toInt());
+			const int n = j.value("n").toInt(); /* 0: not on the booth list */
+			QString rest = n > 0 ? " · " + tr("clip %1").arg(n) : QString();
 			const QString by = j.value("by").toString();
 			if (!by.isEmpty() && j.value("byId").toString() != "clip-cutter")
 				rest += " · " + tr("asked by %1").arg(by);

@@ -74,10 +74,19 @@ data class FailedMessage(val title: String, val text: String, val open: String)
  * For one video, the sentence its clip's page shows ([startMs]: where the clip begins, as the page has it), and its clip's
  * info; [stillDownloads] when the clip has Download when ready. For several, their names and Recordings itself.
  */
-internal fun failedMessage(n: FailedNotice, startMs: Long, stillDownloads: Boolean): FailedMessage {
-    fun name(j: VideoJob) = j.title.ifBlank { "Clip ${j.n}" }
+internal fun failedMessage(n: FailedNotice, startMs: Long, stillDownloads: Boolean, ownNumber: (VideoJob) -> Int = { 0 }): FailedMessage {
+    fun name(j: VideoJob) = videoName(j, ownNumber(j))
     val j = n.jobs.singleOrNull() ?: return FailedMessage("${n.jobs.size} videos didn't work", n.jobs.joinToString { name(it) }, "")
     val why = failure(j.error, j.errorCode, j.state == "missing", startMs).line
     return FailedMessage("Video didn't work: ${name(j)}", if (stillDownloads) "$why It still downloads if you extract it again." else why,
         "${j.file}|${j.clipId}|info")
 }
+
+/** A video's clip in a message's title; [ownNumber] is this phone's own number for it, 0 when it has none. */
+fun videoName(j: VideoJob, ownNumber: Int): String = j.title.ifBlank {
+    // the PC numbers only the clips on the booth list
+    val n = if (j.n > 0) j.n else ownNumber
+    if (n > 0) "Clip $n" else "A clip"
+}
+
+fun ownNumber(recs: List<Recording>, clipId: String): Int = recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId } }?.number ?: 0

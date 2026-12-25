@@ -67,6 +67,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.core.VideoQueue
+import dev.sharptalons.obsdirector.core.ClipStore
+import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.PhoneVideo
@@ -205,14 +208,14 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 /** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
                         job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
-                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null) = VideoFacts(
+                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0) = VideoFacts(
     canExtract = canExtract, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
     soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
     job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
     errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
-    warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded,
+    warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded, unrecorded = unrecorded,
     // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
     changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
         job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut)))
@@ -220,6 +223,25 @@ internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: Phone
 /** "0:40 of this clip wasn't recorded…" for clip [c] of entry [r], by the stretches OBS was recording (the live ones while it goes on). */
 internal fun notRecordedNow(r: Recording, c: Clip): String? =
     notRecordedWords(notRecordedMs(c, dev.sharptalons.obsdirector.core.Director.liveSpans(r.file) ?: r.obsSpans()))
+
+/**
+ * [unrecordedInVideo] for the video of clip [clipId]: the one on this phone, else the PC's finished [job]. A downloaded video
+ * whose job the PC no longer lists is known by the cut kept with it.
+ */
+internal fun unrecordedNow(file: String, clipId: String, job: VideoJob?, onPhone: PhoneVideo? = null): Long {
+    val made = if (onPhone == null) job?.takeIf { it.done } else Booth.jobs.value.firstOrNull { it.id == onPhone.job }
+    if (made == null && onPhone == null) return 0
+    val recs = ClipStore.recordings.value
+    val note = recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId } }?.note.orEmpty()
+    return unrecordedInVideo(recs, file, clipId, { Director.liveSpans(it.file) ?: it.obsSpans() }) { cut ->
+        if (made != null) VideoQueue.sameCut(made, cut)
+        else onPhone!!.let { v -> cut == VideoQueue.cut(Clip(clipId, v.fromMs, v.toMs, skips = v.skips)) && (v.sig.isEmpty() || v.sig == VideoQueue.signature(cut, note)) }
+    }
+}
+
+/** "0:45 missing" of a finished video: by the PC's warning, else by what of the clip was never recorded. */
+internal fun missingNow(job: VideoJob): String? =
+    if (job.warning.isNotBlank()) missingWords(job.warning, job.missing) else unrecordedShort(unrecordedNow(job.file, job.clipId, job))
 
 /** A state's colour: its words, bar and button. */
 internal fun toneInk(t: VideoTone): Color = when (t) {

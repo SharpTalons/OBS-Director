@@ -2386,7 +2386,7 @@ function boothEvent(name, d) {
 		if (!d.kind) forgetFailure(d.id);
 		/* the one who asked hears of it, and the controller who looks after the videos */
 		if (d.by === settings.deviceName || state.canSendClipList) {
-			const what = 'Video ready: ' + (d.title || 'Clip ' + d.n), more = !d.kind && d.warning ? ' ' + d.warning : '';
+			const what = 'Video ready: ' + jobName(d), lacks = d.kind ? null : lackSentence(d), more = lacks ? ' ' + lacks : '';
 			toast(what + ' · on ' + (state.pc || 'the PC') + (more ? '.' + more : ''));
 			notify(what, 'Saved on ' + (state.pc || 'the PC') + ' in Videos › OBS Director.' + more);
 		}
@@ -2407,6 +2407,11 @@ function forgetFailure(id) {
 	if (told && told.includes(id)) store.set('failedTold', told.filter((x) => x !== id));
 	if (failNotes.delete(id)) showFailures(false);
 }
+/** A video's clip in a message. The PC numbers only the clips on the booth list: else this browser's own number, never "Clip 0". */
+function jobName(j) {
+	const n = j.n || (recordings.flatMap((r) => r.clips).find((c) => c.id === j.clipId) || {}).number;
+	return j.title || (n ? 'Clip ' + n : 'A clip');
+}
 /** After each full list of jobs (on connecting and on every change), so what failed while away is told on reconnecting. */
 async function learnFailures() {
 	const jobs = booth.jobs, before = store.get('failedTold', null);
@@ -2425,7 +2430,7 @@ async function learnFailures() {
 	/* the very first time, what is in the list already is old news */
 	const mine = before === null ? [] : fresh.filter((j) => j.by === settings.deviceName || state.canSendClipList);
 	if (!mine.length) return;
-	const notes = await Promise.all(mine.map(async (j) => ({ job: j, name: j.title || 'Clip ' + j.n, line: failure(j.error || '', j.errorCode || '', j.state === 'missing', await clipStartIn(j)).line })));
+	const notes = await Promise.all(mine.map(async (j) => ({ job: j, name: jobName(j), line: failure(j.error || '', j.errorCode || '', j.state === 'missing', await clipStartIn(j)).line })));
 	/* it may have moved on while its start was asked for */
 	for (const n of notes) if (booth.jobs.some((x) => x.id === n.job.id && failNews(x))) failNotes.set(n.job.id, n);
 	showFailures(true);
@@ -2480,16 +2485,35 @@ function failBox() {
 	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId), controller = state.canSendClipList;
 	const why = failure(j.error || '', j.errorCode || '', j.state === 'missing', on ? on.from : 0);
 	const details = j.detail || why.details;
-	return openBox(box({ id: 'fail-title', title: 'The video didn’t work', sub: j.title || 'Clip ' + j.n, closeName: 'Close', onClose: close,
+	return openBox(box({ id: 'fail-title', title: 'The video didn’t work', sub: jobName(j), closeName: 'Close', onClose: close,
 		body: [h('p.box-line', why.line), details ? h('button.cp-btn.text', { type: 'button', 'aria-label': 'Details of what went wrong', onclick: () => { view.failBox = null; view.details = details; render(); } }, 'Details') : null],
 		main: on ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', run: () => {
 			view.failBox = null;
 			askWhen({ file: j.file, clipId: j.clipId, fileClip: { id: on.id, startMs: on.from, endMs: on.to, skips: on.skips, note: on.title || '', tags: on.tags, number: on.n }, personal: false, name: on.title || 'Clip ' + on.n, number: 'Clip ' + on.n, lenMs: boothKept(on) });
 		} } : null }));
 }
+/**
+ * How much of its clip the finished video [j] lacks because it was never recorded: this browser asked only for the recorded
+ * part, so the PC has nothing to warn about. 0 when the video was made of anything but that part as it is now (an older cut
+ * of the clip): better nothing than something wrong.
+ */
+function unrecordedMs(j) {
+	const r = recordings.map(withOpen).find((x) => x.clips.some((c) => c.id === j.clipId));
+	const ms = r ? notRecordedMs(r.clips.find((c) => c.id === j.clipId), obsSpans(r)) : 0;
+	if (!ms) return 0;
+	/* what is asked for: the clip's part in the file, or as it stands on the booth list, with the holes cut out */
+	const asked = [forObsFile(r, j.file).clips, ClipLists.of(j.file, recordings.map(withOpen))].map((l) => l.find((c) => c.id === j.clipId));
+	return asked.some((c) => c && Queue.sameCut(j, Queue.cut(c))) ? ms : 0;
+}
+const unrecordedWords = (ms) => (ms ? clipLength(Math.round(ms / 1000) * 1000) + " of this clip isn't in the video: it wasn't recorded." : null);
+/** What a finished video lacks, in a sentence: the PC's warning, else what was never recorded. Never both. */
+function lackSentence(j) {
+	return j && j.state === 'done' ? j.warning || unrecordedWords(unrecordedMs(j)) : null;
+}
 /** "0:45 missing": the short words for a finished video that lacks part of its clip; null when nothing is. */
 function missingWords(j) {
-	const ms = j && j.state === 'done' && j.warning ? (j.missing || []).reduce((sum, m) => sum + Math.max(0, m.to - m.from), 0) : 0;
+	if (!j || j.state !== 'done') return null;
+	const ms = j.warning ? (j.missing || []).reduce((sum, m) => sum + Math.max(0, m.to - m.from), 0) : unrecordedMs(j);
 	return ms > 0 ? clipLength(Math.max(1000, Math.round(ms / 1000) * 1000)) + ' missing' : null;
 }
 /**
@@ -2928,7 +2952,7 @@ function boothSection(file) {
 			h('div.small', (mine ? 'You' : c.by || 'Someone') + ' · ' + spanText(c.from, c.to) + ' · ' + hms(boothKept(c)) + ((c.skips || []).length ? ' · ' + c.skips.length + ' cut out' : '')),
 			badges.length ? h('div.booth-badges', { 'aria-live': 'polite' }, badges.map(badge)) : null,
 			v && videoFailed(v) ? h('div.small', failure(v.error || '', v.errorCode || '', v.state === 'missing', c.from).line) : null,
-			v && v.state === 'done' && v.warning ? h('div.small.ci-warn', v.warning) : null,
+			lackSentence(v) ? h('div.small.ci-warn', lackSentence(v)) : null,
 			actions.length ? h('div.booth-actions', actions) : null);
 	};
 	return h('div.booth',
@@ -9055,7 +9079,10 @@ async function playSessionAt(file, ms) {
 const TECHNICAL = /ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\[[^\]]*@|(^|[^a-z])[a-z]:[\\/]|\\|(^|[\s"'(:=])\/[^\s/]|[\\/][^\s\\/]*\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/i;
 const plainWords = (e, limit = 160) => !!ktTrim(e) && e.length <= limit && !e.includes('\n') && !TECHNICAL.test(e);
 /** A video's file name on its own, with no folder, isn't a tool's wording: a person knows their recording by it. (No lookbehind: older Safari has none.) */
-const plainNames = (e) => e.replace(/(^|[^\\/\w()-])[\w()-]+\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/gi, '$1the file');
+const plainNames = (e) => e
+	/* the name after "recording" may have spaces and brackets, or be cut short with "…" */
+	.replace(/\b(recording (?:file )?)[^\\/:\n]*?(?:\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\b|…)/gi, '$1the file')
+	.replace(/(^|[^\\/\w()-])[\w()-]+\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/gi, '$1the file');
 /** Each folder path cut down to its file name: folders don't belong on a screen others can see. */
 const noFolders = (e) => e.replace(/(^|[^a-z\w.)])(?:[a-z]:[\\/]|\\+|\/(?=\S))(?:[^\\/:*?"'<>|\n]*[\\/]+)*/gi, '$1').replace(/(?:[^\s\\/"':]+[\\/])+(?=[^\s\\/]+\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\b)/gi, '');
 function failure(error, code, missing, startMs) {
@@ -9099,7 +9126,7 @@ function videoStand(r, c, x) {
 	const asked = !controller && booth.requests.some((q) => q.file === file && q.clip.id === c.id);
 	const pct = v ? Math.floor(Math.min(1, Math.max(0, v.progress || 0)) * 100) + '%' : '';
 	const gap = v && v.state === 'done' ? null : notRecordedWords(notRecordedMs(c, obsSpans(withOpen(r))));
-	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? v.warning || null : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, second: null, secondFn: null, note: null, again: false, details: null, quiet: false }, o);
+	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? lackSentence(v) : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, second: null, secondFn: null, note: null, again: false, details: null, quiet: false }, o);
 	const ready = () => ({ act: 'whenReady', button: whenReady, full: whenReadyFull, fn: download });
 	let s;
 	if (coming) s = b({ step: 'downloading', tone: 'busy', ic: 'down', title: 'Downloading to this device', line: coming, extracted: 1, short: 'Downloading' });
@@ -9218,7 +9245,7 @@ function queueBox() {
 			its.map((j) => {
 				const mine = clipIn(file, j.clipId), on = (booth.lists[file] || []).find((b) => b.id === j.clipId);
 				const fc = mine ? ClipLists.of(file).find((y) => y.id === j.clipId) : null;
-				const name = mine ? mine[1].note || clipName(mine[1], mine[0]) : j.title || 'Clip ' + j.n;
+				const name = mine ? mine[1].note || clipName(mine[1], mine[0]) : jobName(j);
 				const lenMs = fc ? keptMs(fc) : on ? boothKept(on) : 0;
 				const copy = j.kind === 'phone', wish = copy ? null : wishFor(file, j.clipId);
 				const later = wish ? 'Downloads when ready · ' + Sizes.label(Sizes.effective(wish.quality, j.video)) : null;

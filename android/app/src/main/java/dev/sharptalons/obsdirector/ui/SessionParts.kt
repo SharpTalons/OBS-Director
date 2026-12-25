@@ -577,7 +577,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c))) to video
+        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video))) to video
 }
 
 /**

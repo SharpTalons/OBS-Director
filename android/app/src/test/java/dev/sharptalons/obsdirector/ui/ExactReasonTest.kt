@@ -2,6 +2,8 @@ package dev.sharptalons.obsdirector.ui
 
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsSpan
+import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.Skip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,6 +20,17 @@ class ExactReasonTest {
             "recording_missing" to "The PC can't find 2026-12-24 19-00-00.mkv. It was in drive E: when OBS recorded it.",
             "recording_unreadable" to "The recording 2026-12-24 19-00-00.webm is damaged between 01:20:15 and 01:20:45.",
         )) assertEquals(said, failure(said, code, false, 0).line)
+    }
+
+    @Test fun `a recording's name never hides the PC's sentence`() {
+        for (name in listOf("Service [HD].webm", "codec test.mkv", "Christmas! .webm", "Webm and ffmpeg tips.mp4", "codec notes for the service…")) {
+            for (said in listOf("The recording $name was moved, renamed or deleted.", "The recording file $name is empty: nothing was written into it.",
+                "The PC can't read the recording $name. Try playing it on the PC to see if it's damaged."))
+                assertEquals(said, failure(said, "recording_unreadable", false, 0).line)
+        }
+        // a path or a tool's words after "recording" are still held back
+        for (said in listOf("The recording C:\\Videos\\x.mkv was moved.", "Lost the recording: moov atom not found in x.mp4", "The recording had invalid data."))
+            assertEquals("The PC couldn't read part of the recording. Check it plays at 00:00:00 on the PC.", failure(said, "piece_damaged", false, 0).line)
     }
 
     @Test fun `technical words still don't`() {
@@ -89,5 +102,34 @@ class ExactReasonTest {
     @Test fun `its words`() {
         assertEquals("0:40 of this clip wasn't recorded, so it won't be in the video.", notRecordedWords(40_200))
         assertNull(notRecordedWords(0))
+    }
+
+    private val said = "0:40 of this clip isn't in the video: it wasn't recorded."
+
+    @Test fun `a finished video of the recorded part only says what isn't in it`() {
+        val ready = videoCard(facts("done").copy(unrecorded = 40_200))!!
+        assertEquals(said, ready.warn); assertEquals("0:40 missing", ready.missing)
+        // downloaded, also with the job gone from the PC's list
+        for (job in listOf(null, "done")) {
+            val here = videoCard(facts(job).copy(onPhone = true, canExtract = job != null, unrecorded = 40_000))!!
+            assertEquals(said, here.warn); assertEquals("0:40 missing", here.missing)
+        }
+        // the PC's own warning wins: never both
+        val pc = videoCard(facts("done", warning).copy(unrecorded = 40_000))!!
+        assertEquals(warning, pc.warn); assertEquals("0:45 missing", pc.missing)
+        // while another is being made, the line about what will be
+        assertEquals("gap", videoCard(facts("cutting", gap = "gap").copy(onPhone = true, unrecorded = 40_000))!!.warn)
+        assertNull(videoCard(facts("done"))!!.warn)
+    }
+
+    @Test fun `what of the clip a video lacks, only when it was made of the recorded part`() {
+        val clip = Clip("c", 30_000, 90_000)
+        val recs = listOf(Recording("s", 0, session = true, obs = listOf(ObsSpan("a.mkv", 0, 50_000, 0)), clips = listOf(clip)))
+        fun lacks(made: Clip, id: String = "c") = unrecordedInVideo(recs, "a.mkv", id, { it.obsSpans() }) { it == VideoQueue.cut(made) }
+        assertEquals(40_000, lacks(Clip("c", 30_000, 50_000)))
+        // an older cut of the clip, or one that was never trimmed: nothing is said of it
+        assertEquals(0, lacks(Clip("c", 30_000, 45_000)))
+        assertEquals(0, lacks(clip))
+        assertEquals(0, lacks(Clip("c", 30_000, 50_000), "someone else's"))
     }
 }

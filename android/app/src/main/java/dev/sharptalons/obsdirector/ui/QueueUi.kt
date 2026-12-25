@@ -143,7 +143,7 @@ internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?
                             if (VideoQueue.running(j)) QueuePill((if (copy) "Making " else "Extracting ") + "${(j.progress.coerceIn(0.0, 1.0) * 100).toInt()}%", j.progress.toFloat())
                             else if (!j.done) QueuePill(VideoQueue.words(j, jobs, live, app?.paused == true), null)
                             val needs = if (j.done) room["$file|${j.clipId}"] else null
-                            if (j.done) missingWords(j.warning, j.missing)?.let { Text(it, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.warning)) }
+                            if (j.done) missingNow(j)?.let { Text(it, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.warning)) }
                             if (needs != null) {
                                 Text("Not enough room on this phone · needs " + mbText(needs), style = Type.body.copy(color = T.warning))
                                 val context = LocalContext.current

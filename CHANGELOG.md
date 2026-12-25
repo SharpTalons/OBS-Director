@@ -5,6 +5,26 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **The browser version catches up with the phone app:** the Video queue on Recordings, Download when ready, one Clip list for each recording with marker files for DaVinci Resolve, Premiere Pro and Final Cut Pro, and five text sizes in Settings.
+- **"Video didn't work" in the browser:** it tells you when a video failed, with the reason, and takes you to the clip. A video that lacks part of its clip says how much and why, and before you ask for one it says if part of the clip was never recorded.
+
+### Changed
+- **Recordings in the browser** has a coloured box for each date, with each session as a card inside it. A clip's start is shown as its place in the recording.
+- **Extract in the browser** asks only when to start; Download asks which size, with real sizes.
+- **Edit audio in the browser** is redesigned like the phone's: Start here, End here and Cut out at the playhead, drag the ends, fine-tune by a second or a tenth, hear the join, and undo. The sound is drawn with finer bars.
+- **"My clips to the booth" in the browser** offers "Only when I send the list" or "Automatically".
+
+### Fixed
+- Browser: if the booth list can't be got, the clip list files are left alone, so other people's accepted clips aren't lost.
+- Browser: removing the last clip on the booth also empties the files beside the recording, when lists are sent automatically.
+- Browser: a change made while the clip list is being sent is sent too, and an older list can't overwrite a newer one.
+- Browser: clip list files use the recording's real frame rate.
+- Browser: Recordings responds faster when there are many sessions.
+
+### Removed
+- Browser: "Export as" in Settings, and sending a single clip to the booth: a clip list goes for a whole recording.
+
 ## [0.34.0] - 2026-12-25
 
 ### Added

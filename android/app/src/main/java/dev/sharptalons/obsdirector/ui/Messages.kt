@@ -53,6 +53,7 @@ internal fun SayMessages(host: SnackbarHostState, window: Any?, onOpen: ((String
         }
         val answer = if (open == null) host.showSnackbar(t) else host.showSnackbar(t, actionLabel = "Open", duration = SnackbarDuration.Long)
         Director.clearToast()
+        MessageWindows.shown = null
         if (open != null && answer == SnackbarResult.ActionPerformed) onOpen?.invoke(open)
     }
 }

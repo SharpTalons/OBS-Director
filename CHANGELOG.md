@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-25
+
 ### Added
 - **Text size on the phone:** five sizes under Settings › This phone, from Smallest to Largest, on top of the phone's own.
 - **Video queue on the phone:** a line at the top of Recordings shows what the PC is extracting and what waits, and a clip in the queue says where it stands.

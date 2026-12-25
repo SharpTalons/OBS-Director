@@ -270,7 +270,7 @@ object VideoEdit {
             while (true) {
                 val j = Booth.jobs.value.firstOrNull { it.id == job }
                 if (j?.state == "done") break
-                if (j?.state == "failed" || j?.state == "missing" || j?.state == "cancelled") { Director.toast("The PC couldn't cut the missing part."); return null }
+                if (j?.state == "failed" || j?.state == "missing" || j?.state == "cancelled") { Director.toast(Booth.failedWords(j, "The PC couldn't cut the missing part.", v.obsFile, v.clipId)); return null }
                 if (System.currentTimeMillis() > deadline) { Director.toast("The missing part is taking too long. Try again later."); return null }
                 PhoneVideos.tell(v.key, "The PC is cutting the missing part" + (j?.takeIf { it.state == "cutting" }?.let { " · ${(it.progress * 100).toInt()}%" } ?: ""),
                     j?.progress?.toFloat()?.takeIf { j.state == "cutting" })

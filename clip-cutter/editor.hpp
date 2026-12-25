@@ -21,8 +21,9 @@ the Free Software Foundation; either version 2 of the License, or
  *
  * Laid out as the phone's Edit audio, for mouse and keys: the top bar (close, the way back, the
  * clip's name, ‹ Clip 2 of 4 ›, Save and extract video with its menu), the picture with the times
- * and lists on its right, the transport, the overview of the read sound, the timeline, and the
- * tool row with the one status line.
+ * and lists on its right; then in the phone's order the clip's length (with Reset, undo, redo and
+ * Whole recording), the overview of the read sound, the timeline, the transport, and Start here,
+ * Cut out, End here with the one status line.
  */
 
 #include "clip-model.hpp"
@@ -66,7 +67,7 @@ public:
 	/* a button shown under the note (Find recording…) */
 	void setAction(QPushButton *button);
 	QSize sizeHint() const override { return {960, 540}; }
-	QSize minimumSizeHint() const override { return {280, 160}; }
+	QSize minimumSizeHint() const override { return {280, 96}; }
 
 signals:
 	void clicked();
@@ -100,11 +101,6 @@ public:
 	}
 	void setPlayhead(qint64 ms);
 	void setLimits(qint64 a, qint64 b); /* what may be shown: the read sound */
-	void setCutFrom(qint64 ms)
-	{
-		cutFrom = ms;
-		update();
-	}
 	void setChosen(int cut)
 	{
 		chosen = cut;
@@ -117,6 +113,8 @@ public:
 		update();
 	}
 	void showWhole(); /* the clip with some room either side */
+	/* that is what is shown */
+	bool atClip() const;
 	/* shows [factor] times as much, keeping [anchor] where it is on the screen */
 	void zoomAbout(double factor, qint64 anchor);
 	void setView(qint64 a, qint64 b);
@@ -141,6 +139,8 @@ signals:
 	void edgesMoved(qint64 from, qint64 to, bool done);
 	/* a cut-out was clicked (-1: somewhere else) */
 	void cutChosen(int index);
+	/* a side of the chosen cut-out is dragged; [done] when it was let go */
+	void cutDragged(bool start, qint64 ms, bool done);
 	void viewChanged();
 
 protected:
@@ -163,10 +163,11 @@ private:
 	bool keyFocus = false;
 	ClipEdit edit;
 	QString soundNote;
-	qint64 playhead = 0, cutFrom = -1;
+	qint64 playhead = 0;
 	int chosen = -1;
 	qint64 limitA = 0, limitB = 1000, viewA = 0, viewB = 1000;
-	enum class Drag { None, Start, End, Playhead, Maybe, Pan } drag = Drag::None;
+	QPair<qint64, qint64> clipView() const;
+	enum class Drag { None, Start, End, CutFrom, CutTo, Playhead, Maybe, Pan } drag = Drag::None;
 	double pressX = 0;
 	qint64 pressViewA = 0;
 };
@@ -245,6 +246,7 @@ signals:
 protected:
 	void keyPressEvent(QKeyEvent *e) override;
 	void resizeEvent(QResizeEvent *e) override;
+	bool event(QEvent *e) override;
 	bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
@@ -271,10 +273,15 @@ private:
 	void startHere();
 	void endHere();
 	void cutKey();
-	void cancelCut();
+	void dragCut(bool start, qint64 ms, bool done);
+	void nudgeCut(bool start, int frames);
+	void stepHistory(bool on);
 	void bringBack();
 	void tighten();
 	void zoomBy(double factor);
+	void sayView();
+	void toggleWhole();
+	void sayKeys();
 	void typed(QLineEdit *which);
 	/* Save, Discard or Cancel (stay) when there are changes; Discard when there are none */
 	int askToSave(const QString &question);
@@ -312,8 +319,8 @@ private:
 	int srcW = 1920, srcH = 1080;
 	bool hasSound = true, hasPicture = true, growing = false;
 	qint64 playhead = 0;
-	qint64 loadA = 0, loadB = 0; /* the part of the recording whose sound is read */
-	qint64 cutFrom = -1;
+	qint64 loadA = 0, loadB = 0;                   /* the part of the recording whose sound is read */
+	std::unique_ptr<QPair<ClipEdit, int>> dragged; /* a cut-out's side in the hand */
 	int chosenCut = -1;
 	QList<QPair<qint64, qint64>> silenceList;
 	QString listsSignature;
@@ -355,12 +362,14 @@ private:
 	QBoxLayout *quietHead = nullptr;
 	QVBoxLayout *cutList = nullptr, *quietList = nullptr;
 	QLineEdit *titleEdit = nullptr, *startEdit = nullptr, *lengthEdit = nullptr, *endEdit = nullptr;
+	QPushButton *wholeButton = nullptr;
+	QLabel *keptLabel = nullptr, *wasLabel = nullptr;
 	QLabel *numberLabel = nullptr, *placeLabel = nullptr, *timeLabel = nullptr, *whereLabel = nullptr,
 	       *status = nullptr, *cutCount = nullptr;
 	QPushButton *crumbButton = nullptr, *findButton = nullptr, *saveButton = nullptr, *moreButton = nullptr,
 		    *resetButton = nullptr, *tightenLink = nullptr, *cutAllLink = nullptr;
 	Kit::RoundKey *closeKey = nullptr, *prevKey = nullptr, *nextKey = nullptr, *playKey = nullptr,
 		      *undoKey = nullptr, *redoKey = nullptr;
-	Kit::ToolKey *startKey = nullptr, *endKey = nullptr, *cutKeyB = nullptr, *cancelKey = nullptr,
-		     *backKey = nullptr, *tightenKey = nullptr;
+	Kit::ToolKey *startKey = nullptr, *endKey = nullptr, *cutKeyB = nullptr, *backKey = nullptr,
+		     *tightenKey = nullptr;
 };

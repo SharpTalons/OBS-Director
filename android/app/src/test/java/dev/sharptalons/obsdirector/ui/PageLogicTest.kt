@@ -91,10 +91,13 @@ class PageLogicTest {
     private val at = 4_815_000L
 
     @Test fun aFailedVideoSaysOnePlainSentenceAndKeepsTheRestForDetails() {
-        assertEquals(Failure(generic, ffmpeg), failure(ffmpeg, "", false, at))
-        assertEquals(Failure(generic, ffmpeg), failure(ffmpeg, "other", false, at))
+        // Details keeps the PC's words, with folders cut off the file names
+        val kept = ffmpeg.replace("C:\\Users\\booth\\Videos\\OBS Director\\.work\\", "")
+        assertFalse('\\' in kept)
+        assertEquals(Failure(generic, kept), failure(ffmpeg, "", false, at))
+        assertEquals(Failure(generic, kept), failure(ffmpeg, "other", false, at))
         val card = videoCard(off.copy(job = "failed", error = ffmpeg, startMs = at))!!
-        assertEquals("The video didn't work", card.title); assertEquals(generic, card.line); assertEquals(ffmpeg, card.details)
+        assertEquals("The video didn't work", card.title); assertEquals(generic, card.line); assertEquals(kept, card.details)
         assertEquals("Extract again", card.button); assertNull(card.note)
         for (technical in listOf("Duplicate element", "Error opening /home/booth/rec.mkv", "C:\\rec\\a.mkv: no", "[mov,mp4 @ 0x55d1] moov atom not found", "x".repeat(161), "two\nlines"))
             assertFalse(technical, plainWords(technical))

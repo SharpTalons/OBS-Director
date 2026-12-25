@@ -42,7 +42,7 @@ object Notifier {
             setShowBadge(false)
         })
         nm.createNotificationChannel(NotificationChannel(CH_VIDEOS, "Videos", NotificationManager.IMPORTANCE_DEFAULT).apply {
-            description = "A clip's video is ready on the PC, or someone asks for one"
+            description = "A clip's video is ready on the PC or didn't work, or someone asks for one"
         })
         nm.createNotificationChannel(NotificationChannel(CH_UPDATES, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "A new version of OBS Director is ready"
@@ -117,6 +117,30 @@ object Notifier {
     private fun openRecordings(context: Context, open: String): PendingIntent = PendingIntent.getActivity(context, 9000 + (open.hashCode() and 0xfffff),
         Intent(context, MainActivity::class.java).setAction(MainIntents.ACTION_RECORDINGS).putExtra(MainIntents.EXTRA_OPEN, open)
             .putExtra(MainIntents.EXTRA_AT, System.currentTimeMillis()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+    private const val ID_VIDEO_FAILED = 6
+
+    /** A video didn't work. No key: the page's Extract again asks when to start, which a key here couldn't. [tag] takes it away. */
+    fun videoFailed(context: Context, tag: String, title: String, text: String, open: String) {
+        if (!allowed(context)) return
+        val n = NotificationCompat.Builder(context, CH_VIDEOS)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(openRecordings(context, open))
+            .setAutoCancel(true)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(tag, ID_VIDEO_FAILED, n)
+        } catch (_: SecurityException) {
+            // notifications were switched off between the check and now
+        }
+    }
+
+    fun cancelVideoFailed(context: Context, tag: String) {
+        NotificationManagerCompat.from(context).cancel(tag, ID_VIDEO_FAILED)
+    }
 
     /** [open]: where a tap goes (a Recordings link); [download]: where its Download key goes, when it has one. */
     fun video(context: Context, title: String, text: String, open: String? = null, download: String? = null) {

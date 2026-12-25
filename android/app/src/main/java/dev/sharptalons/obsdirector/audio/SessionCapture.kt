@@ -143,6 +143,8 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     /** Only values [from] until [to] of the loudness (clamped), so a screen showing a part doesn't copy the whole session. */
     fun envelope(from: Int, to: Int): List<Float> = synchronized(lock) { val a = from.coerceIn(0, envelope.size); ArrayList(envelope.subList(a, to.coerceIn(a, envelope.size))) }
     fun spans(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open) }
+    /** As [spans], with the stretch OBS is still recording running on: a clip may reach a moment past what is written. */
+    fun spansRunningOn(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open?.copy(toMs = Long.MAX_VALUE / 4)) }
     fun segments(): List<AudioSeg> = synchronized(lock) { ArrayList(segments) }
     fun sessionGaps(): List<dev.sharptalons.obsdirector.core.Gap> = synchronized(lock) { gapLog.snapshot() }
 

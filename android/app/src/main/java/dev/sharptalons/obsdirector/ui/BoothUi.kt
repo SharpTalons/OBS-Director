@@ -195,6 +195,7 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             overlaps.forEach { o -> add((if (o.duplicate) "Same as Clip ${o.other.n}" else "Overlaps Clip ${o.other.n} by ${clipLength(o.ms)}") to
                 if (o.duplicate) Tints.orange else Tints.neutral) }
             videoWords(video, c.sig)?.let { add(it) }
+            video?.takeIf { it.done }?.let { missingNow(it) }?.let { add(it to Tints.amber) }
         }
         if (labels.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
             horizontalArrangement = Arrangement.spacedBy(6.dp)) { labels.forEach { (t, tint) -> SmallLabel(t, tint) } }

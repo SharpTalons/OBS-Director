@@ -177,6 +177,9 @@ internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, 
         second = if (queued != null) BoxKey("Close", onClick = onDismiss) else null) {
         // the name, and under it the number (when the name isn't already it) and the length
         ClipCard(name, listOfNotNull(num?.let { "Clip $it" }?.takeIf { it != name }, clipLength(lengthMs)).joinToString(" · "))
+        // this phone's own clip says what of it OBS wasn't recording, before the video is asked for
+        val recs by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
+        recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clip.id }?.let { notRecordedNow(r, it) } }?.let { WarnLine(it) }
         if (whenOpen) ChoiceCards("When", listOf(
             Triple("now", "Now", if (queued != null) "As soon as the videos ahead of it are done."
                 else "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")),

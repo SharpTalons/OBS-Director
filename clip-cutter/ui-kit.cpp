@@ -12,6 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QApplication>
 #include <QBoxLayout>
+#include <QCoreApplication>
 #include <QDialog>
 #include <QLineEdit>
 #include <QRegularExpressionValidator>
@@ -85,6 +86,8 @@ const QHash<QString, const char *> &glyphPaths()
 		{"list", "M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"},
 		{"down", "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"},
 		{"pause", "M6 19h4V5H6v14zm8-14v14h4V5h-4z"},
+		{"startHere", "M12.41 7.41 8.83 11H23v2H8.83l3.59 3.59L11 18l-6-6 6-6 1.41 1.41zM4 6v12H2V6h2z"},
+		{"endHere", "M11.59 7.41 15.17 11H1v2h14.17l-3.59 3.59L13 18l6-6-6-6-1.41 1.41zM20 6v12h2V6h-2z"},
 		{"between", "M3 6h7v12H3zM14 6h7v12h-7z"},
 		{"add", "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"},
 		{"vol", "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"},
@@ -391,6 +394,39 @@ QList<Swatch> &swatches()
 }
 
 bool lightNow = false;
+int stepNow = 2;
+constexpr double kTextFactors[] = {0.8, 0.9, 1.0, 1.15, 1.3};
+
+int scaled(int n, bool down = false)
+{
+	if (n <= 0)
+		return n;
+	const double v = n * kTextFactors[stepNow];
+	return std::max(1, int(down ? std::floor(v) : std::lround(v)));
+}
+
+/* every size in a style sheet, at the chosen text size */
+QString sized(const QString &in)
+{
+	if (stepNow == 2)
+		return in;
+	static const QRegularExpression re(
+		QStringLiteral("(font-size|min-height|max-height|min-width|max-width|border-radius|"
+			       "border-top-left-radius|border-top-right-radius|border-bottom-left-radius|"
+			       "border-bottom-right-radius): (\\d+)px"));
+	QString out;
+	qsizetype from = 0;
+	for (auto it = re.globalMatch(in); it.hasNext();) {
+		const auto m = it.next();
+		const QString what = m.captured(1);
+		const int n = m.captured(2).toInt();
+		/* a corner rounder than half its box would be drawn square */
+		const int to = what == "font-size" ? Kit::px(n) : scaled(n, what.endsWith("radius"));
+		out += in.mid(from, m.capturedStart(2) - from) + QString::number(to);
+		from = m.capturedEnd(2);
+	}
+	return out + in.mid(from);
+}
 
 const char *kSheet = R"(
 QWidget { color: {text}; }
@@ -483,7 +519,7 @@ QLabel[pill="sayRed"] { background: transparent; color: {rec}; font-weight: 500;
 QLabel[pill="sayBlue"] { background: transparent; color: {blue}; font-weight: 600; padding: 0; }
 QWidget#pageHead { background: {ground}; }
 QFrame#banner { background: {surface2}; border-radius: 12px; }
-QFrame#serviceCard { background: {serviceCard}; border: 1px solid {cardEdge}; border-radius: 16px; }
+QFrame#serviceCard { background: {surface}; border: 1px solid {cardEdge}; border-radius: 16px; }
 QFrame#dayHead { background: transparent; border: none; border-radius: 15px; }
 QFrame#clipRow { background: transparent; border-bottom: 1px solid {divider}; }
 QFrame#clipRow[last="true"] { border-bottom: none; }
@@ -504,6 +540,7 @@ QPushButton[k="cat"]:hover { background: {oHover}; }
 QPushButton[k="cat"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
 QLabel[r="section"] { font-size: 13px; font-weight: 600; color: {text2}; }
 QLabel[r="h2"] { font-size: 18px; font-weight: 600; }
+QLabel[r="warn"] { font-size: 12px; color: {amber}; }
 QLabel[r="role"] { font-size: 12px; font-weight: 600; color: {muted}; }
 QLabel[r="roleCtl"] { font-size: 12px; font-weight: 700; color: {blue}; }
 QFrame[lit="true"], QFrame#clipRow[lit="true"], QFrame#tile[lit="true"], QFrame#personRow[lit="true"],
@@ -542,17 +579,51 @@ void saveTheme(Theme t)
 	QSettings().setValue("appearance", t == Theme::Light ? "light" : t == Theme::Dark ? "dark" : "system");
 }
 
-DayTone dayTone(const QDate &day)
+Hue dayHue(const QDate &day)
+{
+	return day.dayOfWeek() == Qt::Sunday     ? Hue::Sunday
+	       : day.dayOfWeek() == Qt::Saturday ? Hue::Saturday
+						 : Hue::Weekday;
+}
+
+DayTone hueTone(Hue hue)
 {
 	/* dark: the phone's tones; light: the same hues, its bright one the deeper */
 	static const DayTone dark[] = {{{0x3f, 0x75, 0xc0}, Qt::white, {0xa6, 0xc8, 0xff}, {0x00, 0x31, 0x5f}},
 				       {{0x32, 0x7e, 0x90}, Qt::white, {0x7f, 0xd6, 0xe8}, {0x00, 0x36, 0x3f}},
-				       {{0x7c, 0x66, 0xbf}, Qt::white, {0xcd, 0xb8, 0xff}, {0x2a, 0x18, 0x60}}};
+				       {{0x7c, 0x66, 0xbf}, Qt::white, {0xcd, 0xb8, 0xff}, {0x2a, 0x18, 0x60}},
+				       {{0xad, 0x5a, 0x8a}, Qt::white, {0xff, 0xb0, 0xd2}, {0x4a, 0x0e, 0x30}}};
 	static const DayTone light[] = {{{0x33, 0x69, 0xb4}, Qt::white, {0x0b, 0x3a, 0x75}, Qt::white},
 					{{0x21, 0x70, 0x82}, Qt::white, {0x06, 0x3e, 0x49}, Qt::white},
-					{{0x6c, 0x56, 0xb0}, Qt::white, {0x35, 0x22, 0x7a}, Qt::white}};
-	const int hue = day.dayOfWeek() == Qt::Sunday ? 0 : day.dayOfWeek() == Qt::Saturday ? 1 : 2;
-	return isLight() ? light[hue] : dark[hue];
+					{{0x6c, 0x56, 0xb0}, Qt::white, {0x35, 0x22, 0x7a}, Qt::white},
+					{{0x9c, 0x45, 0x76}, Qt::white, {0x6b, 0x1a, 0x48}, Qt::white}};
+	return isLight() ? light[int(hue)] : dark[int(hue)];
+}
+
+DayTone dayTone(const QDate &day)
+{
+	return hueTone(dayHue(day));
+}
+
+QList<Hue> boxHues(const QList<QDate> &days)
+{
+	/* colours a glance could take for one another: the same, blue by violet, violet by rose */
+	auto alike = [](Hue a, Hue b) {
+		auto pair = [&](Hue x, Hue y) {
+			return (a == x && b == y) || (a == y && b == x);
+		};
+		return a == b || pair(Hue::Sunday, Hue::Weekday) || pair(Hue::Weekday, Hue::Other);
+	};
+	QList<Hue> out(days.size(), Hue::Weekday);
+	for (qsizetype i = days.size() - 1; i >= 0; i--) {
+		const QList<Hue> tries = {dayHue(days[i]), Hue::Sunday, Hue::Saturday, Hue::Weekday, Hue::Other};
+		for (Hue h : tries)
+			if (i == days.size() - 1 || !alike(h, out[i + 1])) {
+				out[i] = h;
+				break;
+			}
+	}
+	return out;
 }
 
 QColor mix(const QColor &under, const QColor &over, double share)
@@ -599,9 +670,14 @@ void applyTheme(bool light)
 	p.setColor(QPalette::Disabled, QPalette::ButtonText, muted);
 	QApplication::setPalette(p);
 	qApp->setStyleSheet(sheet(kSheet));
-	for (QWidget *w : QApplication::allWidgets())
+	for (QWidget *w : QApplication::allWidgets()) {
 		if (auto *b = qobject_cast<QPushButton *>(w); b && b->property("glyph").isValid())
 			reIcon(b);
+		/* inline styles name colours too */
+		const QVariant own = w->property("textStyle");
+		if (own.isValid())
+			w->setStyleSheet(sheet(own.toString().toUtf8().constData()));
+	}
 	for (QWidget *w : QApplication::topLevelWidgets())
 		if (w->isWindow() && w->testAttribute(Qt::WA_WState_Created))
 			darkTitleBar(w);
@@ -612,7 +688,78 @@ QString sheet(const char *withNames)
 	QString out = QString::fromUtf8(withNames);
 	for (const Swatch &s : swatches())
 		out.replace(QStringLiteral("{%1}").arg(QLatin1String(s.name)), css(*s.color));
-	return out;
+	return sized(out);
+}
+
+int textStep()
+{
+	return stepNow;
+}
+
+double textScale()
+{
+	return kTextFactors[stepNow];
+}
+
+int px(int n)
+{
+	return n >= 10 ? std::max(10, scaled(n)) : scaled(n);
+}
+
+namespace {
+void resize(QWidget *w)
+{
+	const QVariant fixed = w->property("textFixed"), least = w->property("textMin");
+	if (fixed.isValid()) {
+		const QSize s = fixed.toSize();
+		if (s.width() > 0)
+			w->setFixedWidth(scaled(s.width()));
+		if (s.height() > 0)
+			w->setFixedHeight(scaled(s.height()));
+	}
+	if (least.isValid()) {
+		const QSize s = least.toSize();
+		if (s.width() > 0)
+			w->setMinimumWidth(scaled(s.width()));
+		if (s.height() > 0)
+			w->setMinimumHeight(scaled(s.height()));
+	}
+}
+} // namespace
+
+void fixedSize(QWidget *w, int width, int height)
+{
+	w->setProperty("textFixed", QSize(width, height));
+	resize(w);
+}
+
+void minSize(QWidget *w, int width, int height)
+{
+	w->setProperty("textMin", QSize(width, height));
+	resize(w);
+}
+
+void style(QWidget *w, const QString &withNames)
+{
+	w->setProperty("textStyle", withNames);
+	w->setStyleSheet(sheet(withNames.toUtf8().constData()));
+}
+
+void setTextStep(int step)
+{
+	stepNow = std::clamp(step, 0, 4);
+	QSettings().setValue("textSize", stepNow);
+	QFont f = QApplication::font();
+	f.setPixelSize(px(14));
+	QApplication::setFont(f);
+	applyTheme(lightNow);
+	for (QWidget *w : QApplication::allWidgets()) {
+		resize(w);
+		w->updateGeometry();
+		w->update();
+		QEvent changed{static_cast<QEvent::Type>(TextSizeChanged)};
+		QCoreApplication::sendEvent(w, &changed);
+	}
 }
 
 QString appSheet()
@@ -625,7 +772,8 @@ void install(QApplication &app)
 	for (const char *w : {"regular", "medium", "semibold", "bold"})
 		QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/roboto-flex-%1.ttf").arg(w));
 	QFont f(QStringLiteral("Roboto Flex"));
-	f.setPixelSize(14);
+	stepNow = std::clamp(QSettings().value("textSize", 2).toInt(), 0, 4);
+	f.setPixelSize(px(14));
 	f.setStyleStrategy(QFont::PreferAntialias);
 	app.setFont(f);
 	app.setStyle(QStyleFactory::create("Fusion"));
@@ -754,7 +902,7 @@ QString askNewPin(QWidget *parent)
 		e->setMaxLength(4);
 		e->setPlaceholderText(placeholder);
 		e->setAccessibleName(placeholder);
-		e->setStyleSheet("font-size: 22px; letter-spacing: 8px; padding: 8px 12px;");
+		style(e, "font-size: 22px; letter-spacing: 8px; padding: 8px 12px;");
 		return e;
 	};
 	QLineEdit *first = field(tr("New PIN"));
@@ -880,7 +1028,7 @@ QLabel *avatar(const QString &glyphName, const QColor &bg, const QColor &fg, int
 	return l;
 }
 
-QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor, int px)
+QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QColor &textColor, int size)
 {
 	auto *w = new QWidget(parent);
 	auto *h = new QHBoxLayout(w);
@@ -890,8 +1038,8 @@ QWidget *dotLabel(const QString &t, const QColor &dot, QWidget *parent, const QC
 	d->setFixedSize(10, 10);
 	d->setStyleSheet(QStringLiteral("background: %1; border-radius: 5px;").arg(css(dot)));
 	auto *l = new QLabel(t, w);
-	l->setStyleSheet(px > 0 ? QStringLiteral("color: %1; font-size: %2px;").arg(css(textColor)).arg(px)
-				: QStringLiteral("color: %1;").arg(css(textColor)));
+	style(l, size > 0 ? QStringLiteral("color: %1; font-size: %2px;").arg(css(textColor)).arg(size)
+			  : QStringLiteral("color: %1;").arg(css(textColor)));
 	h->addWidget(d);
 	h->addWidget(l);
 	return w;
@@ -1063,7 +1211,7 @@ NavItem::NavItem(const QString &g, const QString &t, QWidget *parent) : QAbstrac
 	setCheckable(true);
 	setAutoExclusive(true);
 	setCursor(Qt::PointingHandCursor);
-	setFixedHeight(44);
+	fixedSize(this, 0, 44);
 }
 
 void NavItem::setCount(int n)
@@ -1096,7 +1244,7 @@ void NavItem::paintEvent(QPaintEvent *)
 		p.drawPixmap((width() - 20) / 2, (height() - 20) / 2, glyph(glyphName, fg, 20, devicePixelRatioF()));
 		if (count > 0) {
 			QFont cf = font();
-			cf.setPixelSize(10);
+			cf.setPixelSize(px(10));
 			cf.setWeight(QFont::Bold);
 			p.setFont(cf);
 			const QRectF c(width() / 2.0 + 4, 4, 16, 16);
@@ -1113,19 +1261,20 @@ void NavItem::paintEvent(QPaintEvent *)
 	p.drawPixmap(14, (height() - 20) / 2,
 		     glyph(glyphName, fg, 20, devicePixelRatioF())); // the mock-up's .nv: 20 px icon, 12 px gap
 	QFont f = font();
-	f.setPixelSize(14);
+	f.setPixelSize(px(14));
 	f.setWeight(on ? QFont::Bold : QFont::Medium);
 	p.setFont(f);
 	p.setPen(fg);
-	p.drawText(QRect(46, 0, width() - 96, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+	p.drawText(QRect(46, 0, width() - 46 - (count > 0 ? px(50) : 8), height()), Qt::AlignVCenter | Qt::AlignLeft,
+		   text());
 	if (count > 0) {
 		QFont cf = font();
-		cf.setPixelSize(12);
+		cf.setPixelSize(px(12));
 		cf.setWeight(QFont::Bold);
 		p.setFont(cf);
 		const QString n = QString::number(count);
-		const int w = std::max(24, QFontMetrics(cf).horizontalAdvance(n) + 16);
-		const QRectF c(width() - 14 - w, (height() - 18) / 2.0, w, 18);
+		const int w = std::max(px(24), QFontMetrics(cf).horizontalAdvance(n) + 16);
+		const QRectF c(width() - 14 - w, (height() - px(18)) / 2.0, w, px(18));
 		p.setPen(Qt::NoPen);
 		p.setBrush(on ? bt : Kit::control);
 		p.drawRoundedRect(c, 10, 10);
@@ -1177,14 +1326,33 @@ void ToolKey::setKey(const QString &k)
 	update();
 }
 
+void ToolKey::setTint(Tint t)
+{
+	tint = t;
+	updateGeometry();
+	update();
+}
+
+void ToolKey::setCan(bool on)
+{
+	if (possible == on)
+		return;
+	possible = on;
+	setAccessibleDescription(on ? QString() : QCoreApplication::translate("Kit", "Not possible here"));
+	update();
+}
+
 QSize ToolKey::sizeHint() const
 {
 	QFont f = font();
-	f.setPixelSize(13);
+	f.setPixelSize(px(13));
 	f.setWeight(QFont::Medium); /* as it is drawn */
 	const QFontMetrics fm(f);
 	const int capW = key.isEmpty() ? 0 : fm.horizontalAdvance(key) + 10;
-	return {std::max(64, fm.horizontalAdvance(text()) + capW + 28), 56};
+	const int w = std::max(64, fm.horizontalAdvance(text()) + capW + 24);
+	if (tint != Tint::None)
+		return {std::max(px(132), w + 16), 46 + px(18)};
+	return {w, 38 + px(18)};
 }
 
 void ToolKey::paintEvent(QPaintEvent *)
@@ -1193,15 +1361,23 @@ void ToolKey::paintEvent(QPaintEvent *)
 	p.setRenderHint(QPainter::Antialiasing);
 	const QRectF r = QRectF(rect()).adjusted(1, 1, -1, -1);
 	const bool on = isEnabled();
-	if (main || isDown() || (on && underMouse())) {
+	const bool big = tint != Tint::None;
+	if (big) {
+		const QColor ground = tint == Tint::Blue ? bt : redBg;
+		p.setOpacity(on && possible ? 1.0 : 0.45);
+		p.setPen(main ? QPen(rec, 2) : Qt::NoPen);
+		p.setBrush(isDown() || (on && underMouse()) ? mix(ground, Kit::text, 0.1) : ground);
+		p.drawRoundedRect(r, 18, 18);
+	} else if (main || isDown() || (on && underMouse())) {
 		p.setPen(Qt::NoPen);
 		p.setBrush(main ? (isDown() || underMouse() ? blueHover : blue) : wash(isDown() ? 24 : 14));
 		p.drawRoundedRect(r, 14, 14);
 	}
-	const QColor fg = !on ? muted : main ? onBlue : Kit::text;
-	p.drawPixmap(QPointF((width() - 22) / 2.0, 6), glyph(glyphName, fg, 22, devicePixelRatioF()));
+	const QColor fg = tint == Tint::Blue ? onBt : tint == Tint::Red ? rec : !on ? muted : main ? onBlue : Kit::text;
+	const int icon = big ? 26 : 22, down = big ? 10 : 6;
+	p.drawPixmap(QPointF((width() - icon) / 2.0, down), glyph(glyphName, fg, icon, devicePixelRatioF()));
 	QFont f = font();
-	f.setPixelSize(13);
+	f.setPixelSize(px(13));
 	f.setWeight(QFont::Medium);
 	p.setFont(f);
 	const QFontMetrics fm(f);
@@ -1209,23 +1385,24 @@ void ToolKey::paintEvent(QPaintEvent *)
 	const int tw = std::min(fm.horizontalAdvance(text()), width() - capW - 8);
 	const qreal x = (width() - tw - capW) / 2.0;
 	p.setPen(fg);
-	p.drawText(QRectF(x, 32, tw + 2, 18), Qt::AlignLeft | Qt::AlignVCenter,
+	p.drawText(QRectF(x, down + icon + 4, tw + 2, px(18)), Qt::AlignLeft | Qt::AlignVCenter,
 		   fm.elidedText(text(), Qt::ElideRight, tw + 2)); /* + 2: the advance is rounded down */
 	if (!key.isEmpty()) {
 		/* the key that does the same, in a small key cap */
-		const QRectF cap(x + tw + 4, 33, capW - 4, 16);
+		const QRectF cap(x + tw + 4, down + icon + 5, capW - 4, px(16));
 		QColor edge = fg;
 		edge.setAlpha(140);
 		p.setPen(QPen(edge, 1));
 		p.setBrush(Qt::NoBrush);
 		p.drawRoundedRect(cap.adjusted(0.5, 0.5, -0.5, -0.5), 3, 3);
 		QFont kf = f;
-		kf.setPixelSize(11);
+		kf.setPixelSize(px(11));
 		p.setFont(kf);
 		p.drawText(cap, Qt::AlignCenter, key);
 	}
+	p.setOpacity(1);
 	if (hasFocus())
-		focusRing(p, QRectF(rect()), 15);
+		focusRing(p, QRectF(rect()), big ? 19 : 15);
 }
 
 RoundKey::RoundKey(const QString &glyphOf, const QString &name, int size, bool isFilled, QWidget *parent)

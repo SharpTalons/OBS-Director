@@ -41,6 +41,7 @@ public:
 
 signals:
 	void themeChanged();
+	void textSizeChanged();
 	void saved();
 	/* a backup was put back: the app starts again */
 	void restart();
@@ -69,6 +70,8 @@ private:
 	int current = 1;
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
 		    *shutdown = nullptr;
+	Kit::Segmented *textSize = nullptr;
+	QLabel *textSub = nullptr;
 	Kit::Segmented *look = nullptr, *quality = nullptr, *start = nullptr;
 	QPushButton *margin = nullptr;
 	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr,

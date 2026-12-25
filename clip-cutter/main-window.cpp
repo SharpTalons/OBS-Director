@@ -42,6 +42,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QSettings>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QStackedWidget>
@@ -247,7 +248,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	auto *side = new QWidget(central);
 	side->setObjectName("side");
 	side->setAttribute(Qt::WA_StyledBackground);
-	side->setFixedWidth(220);
+	Kit::fixedSize(side, 220, 0);
 	auto *sv = new QVBoxLayout(side);
 	sv->setContentsMargins(10, 14, 10, 14);
 	sv->setSpacing(4);
@@ -284,7 +285,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	fv->setSpacing(3);
 	footOver = Kit::label(tr("Making now"), "muted", foot);
 	footTitle = new Pages::ElideLabel(QString(), "b", foot);
-	footTitle->setStyleSheet("font-size: 12px;");
+	Kit::style(footTitle, "font-size: 12px;");
 	footBar = new Kit::Progress(foot);
 	footLine = Kit::label(QString(), "muted", foot);
 	footLine->setWordWrap(false);
@@ -344,11 +345,20 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	connect(services, &ServicesPage::editClip, this,
 		[this](const QString &f, const QString &p, const QString &id) { editClip(f, p, id, Services); });
 	connect(services, &ServicesPage::goToUsers, this, [this] { showPage(Users); });
+	connect(services, &ServicesPage::goToWaiting, this, [this](const QString &job) {
+		showPage(Waiting);
+		waiting->reveal(job);
+	});
 	connect(made, &MadePage::editClip, this,
 		[this](const QString &f, const QString &p, const QString &id) { editClip(f, p, id, Made); });
 	connect(made, &MadePage::goToServices, this, [this] { showPage(Services); });
 	connect(waiting, &WaitingPage::goToServices, this, [this] { showPage(Services); });
 	connect(settings, &SettingsPage::themeChanged, this, &MainWindow::retheme);
+	/* a new text size: every widget follows by itself; the rail and what is painted anew */
+	connect(settings, &SettingsPage::textSizeChanged, this, [this] {
+		foldRail(width() < railNeeds());
+		retheme();
+	});
 	connect(settings, &SettingsPage::saved, this, [this] { refreshSide(engine->jobs()); });
 	connect(settings, &SettingsPage::restart, this, [this] {
 		quitting = true;
@@ -359,7 +369,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	auto *sys = new QFrame(central);
 	sysBar = sys;
 	sys->setObjectName("sysbar");
-	sys->setFixedHeight(26);
+	Kit::minSize(sys, 0, 26);
 	auto *bh = new QHBoxLayout(sys);
 	bh->setContentsMargins(14, 0, 14, 0);
 	bh->setSpacing(8);
@@ -373,7 +383,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	};
 	auto dot = [&](QLabel *&l) {
 		l = new QLabel(sys);
-		l->setFixedSize(8, 8);
+		Kit::fixedSize(l, 8, 8);
 		l->setObjectName("dot"); /* green, or grey when off: the app's style sheet */
 		bh->addWidget(l);
 	};
@@ -506,15 +516,24 @@ void MainWindow::showEvent(QShowEvent *e)
 void MainWindow::resizeEvent(QResizeEvent *e)
 {
 	QMainWindow::resizeEvent(e);
-	foldRail(width() < 1000);
+	foldRail(width() < railNeeds());
+	showStrip();
+}
+
+/* the window narrower than this folds the rail: more with larger text */
+int MainWindow::railNeeds()
+{
+	return std::max(1000, Kit::px(1000));
 }
 
 void MainWindow::foldRail(bool on)
 {
-	if (on == folded && sideBar->width() == (on ? 72 : 220))
+	const int wide = on ? 72 : Kit::px(220);
+	if (on == folded && sideBar->width() == wide)
 		return;
 	folded = on;
-	sideBar->setFixedWidth(on ? 72 : 220);
+	sideBar->setProperty("textFixed", on ? QVariant() : QVariant(QSize(220, 0)));
+	sideBar->setFixedWidth(wide);
 	appTitle->setVisible(!on);
 	for (Kit::NavItem *n : nav)
 		n->setCompact(on);
@@ -578,6 +597,9 @@ void MainWindow::showPage(int page)
 
 void MainWindow::refreshAll()
 {
+	/* the booth list moves a replaced video's place in the order; the engine itself reads it
+	 * again only between videos */
+	engine->settings.order = CutterSettings::load().order;
 	const QJsonArray jobs = engine->jobs();
 	refreshTop();
 	/* rows change in place: nothing is built again while a video is made */
@@ -588,6 +610,7 @@ void MainWindow::refreshAll()
 	refreshSide(jobs);
 	updateBadge();
 	updateTray();
+	checkFailures(jobs);
 }
 
 void MainWindow::updateTray()
@@ -795,25 +818,109 @@ void MainWindow::videoReady(const QJsonObject &job)
 	/* several join: "2 videos are ready" */
 	readyJobs << job.value("id").toString();
 	QStringList names;
+	QString warning;
 	for (const QJsonValue &v : engine->jobs())
-		if (readyJobs.contains(v.toObject().value("id").toString()))
+		if (readyJobs.contains(v.toObject().value("id").toString())) {
 			names << Pages::clipTitle(v.toObject());
+			/* part of a clip that isn't in its video is said with it */
+			if (const QString w = Pages::warningWords(v.toObject()); !w.isEmpty())
+				warning += "\n" + (readyJobs.size() > 1 ? names.last() + ": " + w : w);
+		}
 	if (names.isEmpty())
 		names << QFileInfo(job.value("output").toString()).completeBaseName();
 	const int n = int(readyJobs.size());
 	const QString last = readyJobs.last();
-	Notice *note = Notice::show("ready", "movie",
-				    n == 1 ? tr("A video is ready") : tr("%1 videos are ready").arg(n),
-				    n == 1 ? names.first() : tr("%1, and %n more", nullptr, n - 1).arg(names.first()),
-				    {{tr("Open the folder"), [this] { Pages::openVideosFolder(engine); }, true},
-				     {tr("Later"), nullptr, false}},
-				    15000, [this, last] {
-					    showFront();
-					    showPage(Made);
-					    made->reveal(last);
-				    });
+	Notice *note = Notice::show(
+		"ready", "movie", n == 1 ? tr("A video is ready") : tr("%1 videos are ready").arg(n),
+		(n == 1 ? names.first() : tr("%1, and %n more", nullptr, n - 1).arg(names.first())) + warning,
+		{{tr("Open the folder"), [this] { Pages::openVideosFolder(engine); }, true},
+		 {tr("Later"), nullptr, false}},
+		15000, [this, last] {
+			showFront();
+			showPage(Made);
+			made->reveal(last);
+		});
 	note->gone = [this] {
 		readyJobs.clear();
+	};
+}
+
+void MainWindow::checkFailures(const QJsonArray &jobs)
+{
+	/* a clip's own video, the latest asked for, that has come to rest as failed or missing */
+	QStringList now;
+	const QHash<QString, QJsonObject> latest = Pages::latestJobs(jobs);
+	for (const QJsonObject &j : latest) {
+		const QString st = j.value("state").toString();
+		/* a made video that has since been deleted or moved is no news: its rows say it */
+		if (st == "failed" || (st == "missing" && j.value("reason").toString() != "video"))
+			now << j.value("id").toString();
+	}
+	QSettings settings;
+	const bool first = !settings.contains("failedTold");
+	const QStringList before = settings.value("failedTold").toStringList();
+	/* one seen any other way is forgotten: failing again is a new failure */
+	QStringList told, fresh;
+	for (const QString &id : before)
+		if (now.contains(id))
+			told << id;
+	for (const QString &id : now)
+		if (!told.contains(id)) {
+			told << id;
+			if (!first) /* the first time with this version: old news stays quiet */
+				fresh << id;
+		}
+	if (first || told != before)
+		settings.setValue("failedTold", told);
+	/* the message follows: what no longer fails leaves it */
+	const qsizetype shown = failedJobs.size();
+	failedJobs.removeIf([&now](const QString &id) { return !now.contains(id); });
+	const bool changed = failedJobs.size() != shown || !fresh.isEmpty();
+	failedJobs << fresh;
+	if (changed)
+		showFailureNotice(jobs);
+}
+
+void MainWindow::showFailureNotice(const QJsonArray &jobs)
+{
+	QList<QJsonObject> failed;
+	for (const QString &id : failedJobs)
+		for (const QJsonValue &v : jobs)
+			if (v.toObject().value("id").toString() == id)
+				failed << v.toObject();
+	if (failed.isEmpty()) {
+		Notice::dismiss("failed");
+		return;
+	}
+	const int n = int(failed.size());
+	QStringList names;
+	for (const QJsonObject &j : failed)
+		names << Pages::clipTitle(j);
+	const QJsonObject one = failed.first();
+	/* one: the clip, where the reason and Extract again stand; several: the Waiting list */
+	auto look = [this, n, one] {
+		showFront();
+		const QString file = one.value("file").toString(), clip = one.value("clipId").toString();
+		bool onList = false;
+		for (const QJsonValue &c :
+		     BoothFiles::readJson(BoothFiles::lists() + "/" + file + ".json").value("clips").toArray())
+			onList = onList || (c.toObject().value("id").toString() == clip &&
+					    c.toObject().value("state").toString() == "official");
+		if (n == 1 && onList) {
+			showPage(Services);
+			services->reveal(file, clip, true);
+		} else {
+			showPage(Waiting);
+			waiting->reveal(one.value("id").toString());
+		}
+	};
+	Notice *note = Notice::show("failed", "failed",
+				    n == 1 ? tr("Video didn't work: %1").arg(names.first())
+					   : tr("%1 videos didn't work").arg(n),
+				    n == 1 ? Pages::failureWords(one) : names.join(", "),
+				    {{tr("Show"), look, true}, {tr("Later"), nullptr, false}}, 0, look);
+	note->gone = [this] {
+		failedJobs.clear();
 	};
 }
 
@@ -970,9 +1077,25 @@ void MainWindow::showStrip()
 	/* its use when its process is seen, nothing more while it is open, "not open" only when closed */
 	obsUse->setText(u.obs.running ? useOf(u.obs, false) : o.open ? QString() : tr("not open"));
 	appUse->setText(useOf(u.app, engine->busy()));
+	devicesUse->setText(devicesUse->text().replace('\n', QStringLiteral(" · ")));
 	diskUse->setText(u.diskFree < 0 ? QString() : tr("%1 free").arg(Pages::bytes(u.diskFree)));
 	const bool low = u.diskFree >= 0 && u.diskFree < 5LL * 1024 * 1024 * 1024;
 	diskUse->setStyleSheet(low ? QString("color:%1;font-weight:600").arg(Kit::rec.name()) : QString());
+	/* too long for one line (large text, a narrow window): each use takes two, nothing is cut */
+	auto tooLong = [this] {
+		sysBar->layout()->invalidate();
+		return sysBar->layout()->sizeHint().width() > width();
+	};
+	if (tooLong())
+		for (QLabel *l : {obsUse, appUse}) {
+			QString t = l->text();
+			const qsizetype at = t.lastIndexOf(QStringLiteral(" · "));
+			if (at >= 0)
+				l->setText(t.replace(at, 3, QStringLiteral("\n")));
+		}
+	if (tooLong())
+		for (QLabel *l : {obsUse, appUse, devicesUse})
+			l->setText(l->text().replace(QStringLiteral(" · "), QStringLiteral("\n")));
 }
 
 void MainWindow::updateBadge()

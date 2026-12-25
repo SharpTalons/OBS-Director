@@ -37,6 +37,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStringList>
 
 #include <functional>
+#include <optional>
 
 namespace BoothFiles {
 /* "<generic data>/OBS Director", or the folder a test set */
@@ -108,6 +109,8 @@ QString pathKey(const QString &path);
 QSet<QString> lostVideos();
 /* the length an .mp4 says it has, in seconds; 0 if it doesn't say */
 double mp4Seconds(const QString &path);
+/* [jobs] without those another of them names in "replaces": their files are about to go */
+void dropReplaced(QList<QJsonObject> &jobs);
 /* [status] of such a job: "missing", with no video */
 QJsonObject asLost(QJsonObject status);
 /* a file's size and time: a video.fetch token is for that file only */
@@ -115,8 +118,9 @@ QString fileStamp(const QString &path);
 
 /* ---- what went wrong, for people ---- */
 
-/* One plain sentence for a status' "errorCode" (piece_damaged, disk_full, recording_unreadable,
+/* The general sentence for a status' "errorCode" (piece_damaged, disk_full, recording_unreadable,
  * recording_missing, wrong_length, no_sound, save_failed, other): no paths, no program's words.
+ * The PC app writes exact ones itself (cutter-engine.cpp); these are for when it has none.
  * [atMs] is the place in the recording, when one is known. */
 QString plainError(const QString &code, qint64 atMs = -1);
 /* a status written before 0.34.0 has ffmpeg's words or a path in "error": they move to "detail" */
@@ -203,7 +207,8 @@ public:
 	QJsonArray jobs();
 	/* jobs that finished since the last call (for "Videos ready") */
 	QJsonArray newlyDone();
-	void writeState(bool recording, bool streaming);
+	/* [paused]: the recording is paused; left out where the caller doesn't say */
+	void writeState(bool recording, bool streaming, std::optional<bool> paused = {});
 
 	/* the clip's fingerprint: changes when its times, cut-outs or title change */
 	static QString signature(const QJsonObject &clip);

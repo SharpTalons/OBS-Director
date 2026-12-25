@@ -14,6 +14,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "booth-lists.hpp"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -91,8 +92,11 @@ QString clipName(const QJsonObject &o)
 QString clipTitle(const QJsonObject &o)
 {
 	QString t = o.value("title").toString();
+	/* only the clips on the booth list have a number */
 	if (t.isEmpty())
-		t = QCoreApplication::translate("MainWindow", "Clip %1").arg(o.value("n").toInt());
+		t = o.value("n").toInt() > 0
+			    ? QCoreApplication::translate("MainWindow", "Clip %1").arg(o.value("n").toInt())
+			    : QCoreApplication::translate("MainWindow", "Clip");
 	const QString kind = o.value("kind").toString();
 	if (kind == "phone")
 		t = QCoreApplication::translate("MainWindow", "Phone copy · %1").arg(t);
@@ -104,6 +108,92 @@ QString clipTitle(const QJsonObject &o)
 QString bytes(qint64 b)
 {
 	return QLocale().formattedDataSize(b, b >= 1024LL * 1024 * 1024 ? 1 : 0, QLocale::DataSizeTraditionalFormat);
+}
+
+bool queued(const QJsonObject &j)
+{
+	const QString st = j.value("state").toString();
+	return st == "waiting" || st == "paused" || st == "cutting" || st == "checking";
+}
+
+QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool held)
+{
+	auto tr = [](const char *s) {
+		return QCoreApplication::translate("MainWindow", s);
+	};
+	auto running = [](const QJsonObject &o) {
+		const QString st = o.value("state").toString();
+		return st == "cutting" || st == "checking";
+	};
+	const QString st = j.value("state").toString();
+	if (running(j))
+		return tr("Extracting %1%").arg(int(std::clamp(j.value("progress").toDouble(), 0.0, 1.0) * 100));
+	if (st == "paused" || held)
+		return tr("In the queue · paused");
+	if (j.value("errorCode").toString() == "disk_full")
+		return tr("In the queue · waiting for space");
+	if (live && j.value("when").toString() == "after")
+		return tr("Starts after the service");
+	/* how many go before it: being made, or waiting and taken earlier ([jobs] is in the engine's
+	 * order: those moved, then the oldest) */
+	int ahead = 0;
+	bool passed = false;
+	for (const QJsonValue &v : jobs) {
+		const QJsonObject o = v.toObject();
+		if (o.value("id") == j.value("id")) {
+			passed = true;
+			continue;
+		}
+		if (running(o) || (!passed && o.value("state").toString() == "waiting" &&
+				   !(live && o.value("when").toString() == "after")))
+			ahead++;
+	}
+	if (ahead <= 1)
+		return tr("In the queue · next");
+	const int n = ahead + 1;
+	const QString place = n % 100 >= 11 && n % 100 <= 13 ? tr("%1th")
+			      : n % 10 == 1                  ? tr("%1st")
+			      : n % 10 == 2                  ? tr("%1nd")
+			      : n % 10 == 3                  ? tr("%1rd")
+							     : tr("%1th");
+	return tr("In the queue · %1").arg(place.arg(n));
+}
+
+QString failureWords(const QJsonObject &j)
+{
+	auto tr = [](const char *s) {
+		return QCoreApplication::translate("MainWindow", s);
+	};
+	const QString code = j.value("errorCode").toString(), error = j.value("error").toString().trimmed();
+	/* a PC that names what went wrong also wrote one plain sentence */
+	const bool plain = !error.isEmpty() && !error.contains('\n') && error.size() <= (code.isEmpty() ? 160 : 400);
+	if (!code.isEmpty() && plain)
+		return error;
+	if (code == "recording_missing" || j.value("state").toString() == "missing")
+		return tr("The PC can't find this recording. Check it's in OBS's recordings folder.");
+	if (code == "disk_full")
+		return tr("The PC is out of space. Free some there, then try Extract again.");
+	if (code == "tools_missing")
+		return tr("The PC app is missing a part it needs. Install OBS Director again.");
+	if (plain)
+		return error;
+	return tr("The PC couldn't make this video. Try Extract again.");
+}
+
+QString missingWords(const QJsonObject &j)
+{
+	if (j.value("state").toString() != "done")
+		return {};
+	qint64 gone = 0;
+	for (const QJsonValue &v : j.value("missing").toArray())
+		gone += std::max<qint64>(0,
+					 v.toObject().value("to").toInteger() - v.toObject().value("from").toInteger());
+	return gone > 0 ? QCoreApplication::translate("MainWindow", "%1 missing").arg(shortLen(gone)) : QString();
+}
+
+QString warningWords(const QJsonObject &j)
+{
+	return j.value("state").toString() == "done" ? j.value("warning").toString().trimmed() : QString();
 }
 
 QHash<QString, QJsonObject> latestJobs(const QJsonArray &jobs)
@@ -121,10 +211,12 @@ QHash<QString, QJsonObject> latestJobs(const QJsonArray &jobs)
 	return latest;
 }
 
-void openFile(const QString &path)
+bool openFile(const QString &path)
 {
-	if (!path.isEmpty() && QFileInfo::exists(path))
-		QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	if (path.isEmpty() || !QFileInfo::exists(path))
+		return false;
+	QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+	return true;
 }
 
 void showInFolder(const QString &path)
@@ -148,9 +240,17 @@ void makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const
 	booth.resolve = [&](const QString &) {
 		return engine->locate(path);
 	};
+	/* asked again for a video that waits (the clip changed): no word on "when", which the new
+	 * one takes over with its place (BoothLists::createJob) */
+	const QJsonObject old = latestJobs(engine->jobs()).value(file + "|" + clipId);
+	const bool again = (old.value("state").toString() == "waiting" || old.value("state").toString() == "paused") &&
+			   old.value("progress").toDouble() <= 0;
 	QJsonObject out;
 	const QString err = booth.request(file, BoothActor{"clip-cutter", tr("The booth PC"), true}, clipId,
-					  now ? "now" : "after", {}, &out);
+					  again ? ""
+					  : now ? "now"
+						: "after",
+					  {}, &out);
 	if (err == "unknown_recording")
 		QMessageBox::warning(parent, tr("Recording not found"),
 				     tr("%1 isn't where OBS saved it. Extract the video, then use Find recording… in "
@@ -243,7 +343,7 @@ QFrame *empty(const QString &title, const QString &line, QWidget *parent, QPushB
 QWidget *column(int width, QWidget *parent, QHBoxLayout **inner, Qt::Alignment align)
 {
 	auto *box = new QWidget(parent);
-	box->setFixedWidth(width);
+	Kit::fixedSize(box, width, 0);
 	auto *h = new QHBoxLayout(box);
 	h->setContentsMargins(0, 0, 0, 0);
 	h->setSpacing(8);
@@ -430,7 +530,7 @@ void Picture::paintEvent(QPaintEvent *)
 			     Kit::glyph("movie", ink, g, devicePixelRatioF()));
 	}
 	QFont f = font();
-	f.setPixelSize(r.height() >= 90 ? 12 : 10);
+	f.setPixelSize(Kit::px(r.height() >= Kit::px(90) ? 12 : 10));
 	f.setWeight(QFont::Bold);
 	p.setFont(f);
 	const QFontMetrics fm(f);
@@ -439,9 +539,9 @@ void Picture::paintEvent(QPaintEvent *)
 		const qreal d = std::max<qreal>(fm.height() + 2, fm.horizontalAdvance(n) + 8);
 		const QRectF c(4, 4, d, d);
 		p.setPen(Qt::NoPen);
-		p.setBrush(day.isValid() ? Kit::dayTone(day).bright : Kit::blue);
+		p.setBrush(tone.bright.isValid() ? tone.bright : Kit::blue);
 		p.drawEllipse(c);
-		p.setPen(day.isValid() ? Kit::dayTone(day).onBright : Kit::onBlue);
+		p.setPen(tone.onBright.isValid() ? tone.onBright : Kit::onBlue);
 		p.drawText(c, Qt::AlignCenter, n);
 	}
 	if (!length.isEmpty()) {
@@ -527,6 +627,74 @@ void PlaceKeeper::showAll(QLayout *l)
 			w->show();
 		else if (it->layout())
 			showAll(it->layout());
+	}
+}
+
+/* ---- the keyboard's place ---- */
+
+namespace {
+QString rowName(const QWidget *w)
+{
+	const QString clip = w->property("clipKey").toString();
+	return clip.isEmpty() ? w->property("placeKey").toString() : clip;
+}
+/* the row itself, its ⋮, its Details, or its one key */
+QString keyKind(const QWidget *w, const QWidget *row)
+{
+	if (w == row)
+		return QStringLiteral("row");
+	const QString k = w->property("k").toString();
+	return k == "kb" ? QStringLiteral("kb") : k == "text" ? QStringLiteral("text") : QStringLiteral("key");
+}
+/* meant to be seen: not hidden on purpose (one just built isn't shown yet) */
+bool wanted(const QWidget *w, const QWidget *top)
+{
+	for (; w && w != top; w = w->parentWidget())
+		if (w->isHidden() && w->testAttribute(Qt::WA_WState_ExplicitShowHide))
+			return false;
+	return true;
+}
+} // namespace
+
+void focusBuilt(QWidget *to)
+{
+	/* shown now, from the outside in: a key not yet shown can't take the keyboard */
+	QList<QWidget *> chain;
+	for (QWidget *w = to; w && !w->isVisible(); w = w->parentWidget())
+		chain.prepend(w);
+	for (QWidget *w : chain)
+		w->show();
+	to->setFocus(Qt::TabFocusReason);
+}
+
+KeyFocus::KeyFocus(const QWidget *rows)
+{
+	const QWidget *on = QApplication::focusWidget();
+	if (!on || !rows->isAncestorOf(on))
+		return;
+	for (const QWidget *w = on; w && w != rows; w = w->parentWidget())
+		if (!rowName(w).isEmpty()) {
+			row = rowName(w);
+			kind = keyKind(on, w);
+			return;
+		}
+}
+
+void KeyFocus::restore(QWidget *rows) const
+{
+	if (row.isEmpty())
+		return;
+	for (QWidget *w : rows->findChildren<QWidget *>()) {
+		if (rowName(w) != row || !wanted(w, rows))
+			continue;
+		QWidget *to = w;
+		for (QPushButton *b : w->findChildren<QPushButton *>())
+			if (wanted(b, rows) && keyKind(b, w) == kind) {
+				to = b;
+				break;
+			}
+		focusBuilt(to);
+		return;
 	}
 }
 
@@ -669,7 +837,7 @@ PageScroll::PageScroll(const QString &title, QWidget *parent) : QScrollArea(pare
 	auto *titles = new QVBoxLayout;
 	titles->setSpacing(0);
 	auto *t = Kit::label(title, "h1", headBox);
-	t->setStyleSheet("font-size: 22px;");
+	Kit::style(t, "font-size: 22px;");
 	t->setAccessibleName(title);
 	titles->addWidget(t);
 	sub = Kit::label(QString(), "sub13", headBox);
@@ -684,7 +852,7 @@ PageScroll::PageScroll(const QString &title, QWidget *parent) : QScrollArea(pare
 QLineEdit *PageScroll::addSearch(const QString &placeholder)
 {
 	search = Kit::searchField(placeholder, headBox);
-	search->setFixedWidth(240);
+	Kit::fixedSize(search, 240, 0);
 	headRow->addWidget(search);
 	search->installEventFilter(this);
 	return search;

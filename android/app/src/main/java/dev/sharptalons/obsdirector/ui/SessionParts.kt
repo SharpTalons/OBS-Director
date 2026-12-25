@@ -577,7 +577,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0)) to video
+        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video))) to video
 }
 
 /**
@@ -639,6 +639,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
                     Icon(card?.let { stepIcon(it.step) } ?: Icons.Outlined.WarningAmber, null, tint = ink, modifier = Modifier.padding(top = 1.dp).size(18.dp))
                     Text(status.first, style = Type.body.copy(fontWeight = FontWeight.Medium, color = ink))
                 }
+                card?.missing?.let { Text(it, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.warning)) }
                 if (tags && x.c.tags.isNotEmpty()) Row(Modifier.padding(top = 3.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     x.c.tags.take(3).forEach { SmallLabel(tagLabel(it)) }
                 }

@@ -38,7 +38,7 @@ Notice::Notice(const QString &k) : QWidget(nullptr), key(k)
 	setAttribute(Qt::WA_ShowWithoutActivating);
 	setAttribute(Qt::WA_TranslucentBackground);
 	setAttribute(Qt::WA_DeleteOnClose);
-	setFixedWidth(380);
+	Kit::fixedSize(this, 380, 0);
 	setCursor(Qt::PointingHandCursor);
 	timer = new QTimer(this);
 	timer->setSingleShot(true);
@@ -103,24 +103,30 @@ void Notice::fill(const QString &glyph, const QList<Button> &buttons)
 	if (glyph == "list") {
 		bg = &Kit::lvClip;
 		fg = &Kit::lvClipInk;
+	} else if (glyph == "failed") {
+		bg = &Kit::redBg;
+		fg = &Kit::rec;
 	} else if (glyph == "movie") {
 		bg = &Kit::okBg;
 		fg = &Kit::ok;
 	}
-	top->addWidget(Kit::avatar(glyph.isEmpty() ? QStringLiteral("bell") : glyph, *bg, *fg, 40, this), 0,
-		       Qt::AlignTop);
+	top->addWidget(Kit::avatar(glyph.isEmpty()     ? QStringLiteral("bell")
+				   : glyph == "failed" ? QStringLiteral("movie")
+						       : glyph,
+				   *bg, *fg, 40, this),
+		       0, Qt::AlignTop);
 	auto *words = new QVBoxLayout;
 	words->setSpacing(2);
 	auto *t = new QLabel(titleText, this);
 	t->setTextFormat(Qt::PlainText);
 	t->setWordWrap(true);
-	t->setStyleSheet(QString("color:%1;font-size:15px;font-weight:700").arg(Kit::text.name()));
+	Kit::style(t, QString("color:%1;font-size: 15px;font-weight:700").arg(Kit::text.name()));
 	words->addWidget(t);
 	if (!lineText.isEmpty()) {
 		auto *b = new QLabel(lineText, this);
 		b->setTextFormat(Qt::PlainText);
 		b->setWordWrap(true);
-		b->setStyleSheet(QString("color:%1;font-size:13px").arg(Kit::text2.name()));
+		Kit::style(b, QString("color:%1;font-size: 13px").arg(Kit::text2.name()));
 		words->addWidget(b);
 	}
 	words->addStretch(1); /* the words stay at the top, beside the round icon */
@@ -146,7 +152,7 @@ void Notice::fill(const QString &glyph, const QList<Button> &buttons)
 		for (const Button &bt : buttons) {
 			/* the Kit's keys: the main one blue, the other tonal */
 			auto *b = Kit::button(bt.text, bt.main ? "p" : "", this);
-			b->setStyleSheet("min-height: 34px; max-height: 34px; border-radius: 17px;");
+			Kit::style(b, "min-height: 34px; max-height: 34px; border-radius: 17px;");
 			auto act = bt.act;
 			connect(b, &QPushButton::clicked, this, [this, act] {
 				if (act)
@@ -157,6 +163,19 @@ void Notice::fill(const QString &glyph, const QList<Button> &buttons)
 		}
 		v->addLayout(row);
 	}
+}
+
+bool Notice::event(QEvent *e)
+{
+	/* open while the text size changes: as tall as its words are now */
+	if (e->type() == static_cast<QEvent::Type>(Kit::TextSizeChanged))
+		QTimer::singleShot(0, this, [this] {
+			if (layout()) {
+				resize(width(), layout()->totalHeightForWidth(width()));
+				place();
+			}
+		});
+	return QWidget::event(e);
 }
 
 void Notice::mouseReleaseEvent(QMouseEvent *e)

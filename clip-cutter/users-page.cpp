@@ -169,7 +169,7 @@ UsersPage::UsersPage(QWidget *parent) : QWidget(parent)
 	auto *head = new QHBoxLayout;
 	head->setSpacing(10);
 	auto *title = Kit::label(tr("Users"), "h1", this);
-	title->setStyleSheet("font-size: 22px;");
+	Kit::style(title, "font-size: 22px;");
 	head->addWidget(title, 1);
 	auto *rolesButton = Pages::key(tr("What each role can do"), "o", this);
 	connect(rolesButton, &QPushButton::clicked, this, &UsersPage::roles);
@@ -263,14 +263,14 @@ void UsersPage::resizeEvent(QResizeEvent *e)
 
 bool UsersPage::isWide() const
 {
-	return !window() || window()->width() >= 1100;
+	return !window() || window()->width() >= std::max(1100, Kit::px(1100));
 }
 
 void UsersPage::layoutSides()
 {
 	/* wide: the list and the person side by side; narrow: the person slides over the list */
 	const bool wide = isWide();
-	listSide->setFixedWidth(wide ? std::clamp(width() / 2 - 40, 320, 420) : QWIDGETSIZE_MAX);
+	listSide->setFixedWidth(wide ? std::clamp(width() / 2 - 40, Kit::px(320), Kit::px(420)) : QWIDGETSIZE_MAX);
 	if (!wide)
 		listSide->setMinimumWidth(0);
 	listSide->setVisible(wide || current.isEmpty());
@@ -572,7 +572,7 @@ void UsersPage::fillPerson()
 	auto *words = new QVBoxLayout;
 	words->setSpacing(2);
 	auto *big = Kit::label(name, "", page);
-	big->setStyleSheet("font-size: 22px; font-weight: 600;");
+	Kit::style(big, "font-size: 22px; font-weight: 600;");
 	big->setWordWrap(true);
 	words->addWidget(big);
 	QString kind;
@@ -837,7 +837,7 @@ void UsersPage::roles()
 {
 	QDialog d(this);
 	d.setWindowTitle(tr("What each role can do"));
-	d.setMinimumWidth(520);
+	d.setMinimumWidth(Kit::px(520));
 	auto *v = new QVBoxLayout(&d);
 	v->setContentsMargins(20, 18, 20, 18);
 	v->setSpacing(12);
@@ -907,10 +907,10 @@ void UsersPage::openList(const QJsonObject &list, const QString &name)
 		h->setContentsMargins(16, 10, 16, 10);
 		h->setSpacing(14);
 		auto *num = new QLabel(QString::number(i + 1), r);
-		num->setFixedSize(34, 34);
+		Kit::fixedSize(num, 34, 34);
 		num->setAlignment(Qt::AlignCenter);
-		num->setStyleSheet(QString("background:%1;color:%2;border-radius:10px;font-weight:700;font-size:13px;")
-					   .arg(Kit::lvClip.name(), Kit::lvClipInk.name()));
+		Kit::style(num, QString("background:%1;color:%2;border-radius: 10px;font-weight:700;font-size: 13px;")
+					.arg(Kit::lvClip.name(), Kit::lvClipInk.name()));
 		h->addWidget(num);
 		const qint64 from = cl.value("from").toInteger(), to = cl.value("to").toInteger();
 		qint64 len = to - from;

@@ -82,6 +82,39 @@ bool ClipEdit::cutOut(qint64 a, qint64 b)
 	return true;
 }
 
+int ClipEdit::newCut(qint64 head, qint64 span)
+{
+	if (head < from || head >= to)
+		return -1;
+	const qint64 length = std::clamp<qint64>(span / 10, 1000, 20000);
+	const qint64 b = std::min(to, head + length), a = std::max(from, b - length);
+	ClipEdit next = *this;
+	next.skips.append({a, b});
+	next.tidy();
+	if (next.kept() < 1000)
+		return -2;
+	skips = next.skips;
+	return skipAt((a + b) / 2);
+}
+
+int ClipEdit::moveCut(int i, bool start, qint64 at)
+{
+	if (i < 0 || i >= skips.size())
+		return -1;
+	const auto cut = skips[i];
+	ClipEdit next = *this;
+	auto &side = start ? next.skips[i].first : next.skips[i].second;
+	side = start ? std::clamp(at, from, std::max(from, cut.second - 300))
+		     : std::clamp(at, std::min(to, cut.first + 300), to);
+	const qint64 inside = (next.skips[i].first + next.skips[i].second) / 2;
+	std::sort(next.skips.begin(), next.skips.end());
+	next.tidy();
+	if (next.kept() < 1000)
+		return -2;
+	skips = next.skips;
+	return skipAt(inside);
+}
+
 int ClipEdit::skipAt(qint64 at) const
 {
 	for (int i = 0; i < skips.size(); i++)

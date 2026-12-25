@@ -5,6 +5,40 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **The browser version catches up with the phone app:** the Video queue on Recordings, Download when ready, one Clip list for each recording with marker files for DaVinci Resolve, Premiere Pro and Final Cut Pro, and five text sizes in Settings.
+- **"Video didn't work", on the phone, in the browser and on the PC:** when a clip's video fails on the PC, you are told once, with the exact reason and where in the recording, and taken to the clip. It reaches whoever asked for the video, and the controller.
+- **A video that lacks part of its clip says so,** with how much is missing and why. Before you ask for a video, the app tells you if part of the clip was never recorded.
+- **Text size in the PC app:** five steps in Settings, from Smallest to Largest, applied at once.
+- **The PC app shows a service's clip list files:** it says when they were saved, and the ⋮ menu goes straight to the one for DaVinci Resolve, Premiere Pro or Final Cut Pro.
+
+### Changed
+- **Services in the PC app** groups each date in its own coloured box, with every service as a card inside, and describes videos in the same words as the phone, such as "Extracting 45%", "In the queue · 3rd" and "Video ready". "Try again" is now "Extract again".
+- **The PC app's editor** has three large keys, Start here, Cut out and End here. Cut out takes a part out with one press, and you drag its ends to fit. The clip's length stands large, Whole recording and Whole clip switch the view, the sound is drawn with finer bars, and "Bring back" is now "Put back".
+- **Recordings in the browser** has a coloured box for each date, with each session as a card inside it. A clip's start is shown as its place in the recording.
+- **Extract in the browser** asks only when to start; Download asks which size, with real sizes.
+- **Edit audio in the browser** is redesigned like the phone's: Start here, End here and Cut out at the playhead, drag the ends, fine-tune by a second or a tenth, hear the join, and undo. The sound is drawn with finer bars.
+- **"My clips to the booth" in the browser** offers "Only when I send the list" or "Automatically".
+
+### Fixed
+- **Clips at the end of a recording no longer fail.** The extra seconds added around a clip ran past the recording's end, and the PC then called the recording damaged, or the video the wrong length.
+- **A gap or a damaged stretch in a recording no longer loses the whole video.** What was recorded is made, and it says what is missing and where.
+- When a video can't be extracted, the PC now says exactly why, where in the recording, and what you can do.
+- **Sound no longer runs ahead of the picture** when a recording has short drop-outs in its sound.
+- A clip that OBS is still recording waits and is extracted by itself, while other videos carry on.
+- Phone and browser: if the booth list can't be got, the clip list files are left alone, so other people's accepted clips aren't lost.
+- Phone and browser: removing the last clip on the booth also empties the files beside the recording, when lists are sent automatically.
+- Phone and browser: a change made while the clip list is being sent is sent too, and an older list can't overwrite a newer one.
+- PC app: a clip already in the queue no longer offers to extract it again. A clip changed while its video waits keeps its place in the queue, and stays paused if it was, wherever you ask from.
+- PC app: a finished video whose file is gone says "Video not found" instead of doing nothing on Open.
+- PC app: a full disk can no longer wipe the waiting list or settings files.
+- PC app: the keyboard stays on its row when the row's buttons change.
+- Browser: clip list files use the recording's real frame rate.
+- Browser: Recordings responds faster when there are many sessions.
+
+### Removed
+- Browser: "Export as" in Settings, and sending a single clip to the booth: a clip list goes for a whole recording.
+
 ## [0.34.0] - 2026-12-25
 
 ### Added

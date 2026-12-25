@@ -69,6 +69,8 @@ const newId = () => {
 
 function icon(name, size = 20) {
 	const paths = {
+		startHere: '<path d="M4 6v12M20 12H8M13 7l-5 5 5 5"/>',
+		endHere: '<path d="M20 6v12M4 12h12M11 7l5 5-5 5"/>',
 		moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
 		play: '<path d="M7 4l13 8-13 8z"/>',
 		replay: '<path d="M4 4v5h5"/><path d="M4.6 14a8 8 0 1 0 1.9-8.3L4 9"/>',
@@ -165,6 +167,8 @@ function icon(name, size = 20) {
 }
 
 /** localStorage, quietly: a private window or blocked storage just means nothing is kept. */
+/** How many times the recordings have been kept anew: what is worked out from them is good until the next. */
+let recordingChanges = 0;
 const store = {
 	get(key, fallback) {
 		try {
@@ -175,6 +179,7 @@ const store = {
 		}
 	},
 	set(key, value) {
+		if (key === 'recordings') recordingChanges++;
 		try {
 			localStorage.setItem('obsdirector.' + key, JSON.stringify(value));
 		} catch { /* full or blocked */ }
@@ -248,7 +253,24 @@ const Loudness = {
 	},
 };
 
+/* Text size, the same five steps as the app's core/TextSize.kt, on top of the browser's own. */
+const TextSize = { NAMES: ['Smallest', 'Smaller', 'Normal', 'Larger', 'Largest'], FACTORS: [0.8, 0.9, 1, 1.15, 1.3], NORMAL: 2 };
+/** How large text is drawn, times the usual 16 px: what canvas lettering is multiplied by. */
+let textFactor = 1;
+const textScale = () => textFactor;
+/** Every size in the stylesheet is in rem, so this one root size carries all the text: no more than twice the usual, unless the browser's own already is. */
+function applyTextSize() {
+	const root = document.documentElement;
+	root.style.fontSize = '';
+	const own = parseFloat(getComputedStyle(root).fontSize) / 16 || 1;
+	textFactor = Math.min(own * (TextSize.FACTORS[settings.textSize] || 1), Math.max(2, own));
+	if (textFactor !== own) root.style.fontSize = (textFactor / own) * 100 + '%';
+	/* the stylesheet keeps the page unseen until its text has its size */
+	root.classList.add('sized');
+}
 const settings = Object.assign({
+	/** Settings, This browser, Text size: 0 Smallest … 4 Largest */
+	textSize: TextSize.NORMAL,
 	deviceName: defaultName(),
 	autoListen: true,
 	/** the volume slider, 1-100% on the loudness scale; 50 = as OBS sends it */
@@ -256,9 +278,8 @@ const settings = Object.assign({
 	saveAudio: true,
 	keepDays: 30,
 	pcClipLists: true,
-	/* clips go to the booth list without a tap on Suggest to the booth (not the controller's: its own go straight on) */
+	/* clips go to the booth list without sending the list (not the controller's: its own go straight on) */
 	suggestAuto: false,
-	exportFormat: 'Resolve EDL',
 	silenceSeconds: 10,
 	alertClipping: true,
 	alertRecStop: true,
@@ -302,6 +323,7 @@ if (settings.volumePct == null) settings.volumePct = 'volume' in settings ? Loud
 if (settings.holdMs < 1000) settings.holdMs = 1000;
 delete settings.volume;
 function saveSettings() { store.set('settings', settings); }
+applyTextSize();
 
 /**
  * The look. Material You everywhere, as in the app, except on Apple's own devices, which get Liquid
@@ -338,6 +360,7 @@ let recordings = store.get('recordings', []);
 for (const r of recordings) r.live = false;
 function saveRecordings() {
 	store.set('recordings', recordings);
+	checkWishes();
 	scheduleClipLists();
 	render();
 }
@@ -390,8 +413,10 @@ function keptParts(from, to, skips) {
 }
 /** An entry with the OBS stretch still being recorded, for the session now. */
 const withOpen = (r) => (session && session.open && r.file === session.id ? Object.assign({}, r, { obs: r.obs.concat([session.open]) }) : r);
-/** A time in an entry: the clock time for a session, the file time for an old recording. */
+/** Where a moment of an entry is: its place in the OBS recording that holds it; in none, the time of day of a session, else the entry's own time. */
 function clockAt(r, ms) {
+	const at = r && toObsFile(r, ms);
+	if (at) return tc(at[1]);
 	if (!r || !r.session) return tc(ms);
 	const d = new Date(r.startedAt + ms);
 	return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
@@ -469,47 +494,178 @@ setInterval(() => {
 }, 5000);
 const clipsText = (n) => (n === 0 ? 'No clips' : n === 1 ? '1 clip' : n + ' clips');
 
-/* ---------- export: the same formats as the phone (core/Exporter.kt) ---------- */
+/* ---------- the clip list of one OBS recording and its files, byte for byte as the phone's (core/Exporter.kt, core/ClipLists.kt) ---------- */
+/** The tags the files name and colour; anything else is named as typed. */
+const FILE_TAGS = { key: ['Key point', 'Yellow'], funny: ['Funny', 'Pink'], story: ['Story', 'Sky'], qa: ['Q&A', 'Cyan'] };
+/* what the phone's trim takes off (Kotlin's idea of white space) */
+const KT_SPACE = '[\\t-\\r\\x1c-\\x20\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+const ktTrim = (t) => String(t || '').replace(new RegExp('^' + KT_SPACE + '+|' + KT_SPACE + '+$', 'g'), '');
+/** The frame rates editors use: [num]/[den] frames a second, the timecode counting [nominal] a second. */
+const FRAME_RATES = [[24000, 1001, 24], [24, 1, 24], [25, 1, 25], [30000, 1001, 30], [30, 1, 30], [50, 1, 50], [60000, 1001, 60], [60, 1, 60]].map(([num, den, nominal]) => ({ num, den, nominal }));
+/** The rate nearest [fps]; 30 when the PC hasn't told it. */
+function frameRate(fps) {
+	if (!(fps > 0)) return FRAME_RATES[4];
+	return FRAME_RATES.reduce((a, b) => (Math.abs(b.num / b.den - fps) < Math.abs(a.num / a.den - fps) ? b : a));
+}
+/** The frame at [ms] of real time, so nothing drifts over a long recording. */
+const frameAt = (r, ms) => Math.floor((Math.max(0, Math.round(ms)) * r.num + r.den * 500) / (r.den * 1000));
+function timecode(r, frame) {
+	const t = Math.floor(frame / r.nominal);
+	return pad2(Math.floor(t / 3600)) + ':' + pad2(Math.floor(t / 60) % 60) + ':' + pad2(t % 60) + ':' + pad2(frame % r.nominal);
+}
+/** The clip list of ONE recording: its [clips] in the file's times, [lengthMs] how long it is, [video] its picture (null: not known). */
+function clipListData(recording, clips, lengthMs, video, trueLengthMs = 0) {
+	const t = trueLengthMs;
+	const list = t <= 0 ? clips : clips.filter((c) => c.startMs < t).map((c) => (c.endMs <= t ? c
+		: Object.assign({}, c, { endMs: t, skips: (c.skips || []).filter((k) => k[0] < t).map((k) => [k[0], Math.min(k[1], t)]) })));
+	const dot = recording.lastIndexOf('.');
+	return { recording, clips: list, video: video || null, rate: frameRate(video && video.fps), lengthMs: t > 0 ? t : Math.max(lengthMs, ...list.map((c) => c.endMs), 0), base: dot < 0 ? recording : recording.slice(0, dot) };
+}
+/** Without halves of a character, which no file can hold. */
+const whole = (t) => String(t).replace(/[\ud800-\udbff](?![\udc00-\udfff])|(^|[^\ud800-\udbff])[\udc00-\udfff]/g, (m, before) => before || '');
 const Exporter = {
-	FPS: 30,
-	formats: [
-		{ id: 'Resolve EDL', badge: 'EDL', label: 'DaVinci Resolve', hint: 'Markers spanning each clip', ext: 'edl' },
-		{ id: 'CSV', badge: 'CSV', label: 'Spreadsheet', hint: 'Start, end, length and note', ext: 'csv' },
-		{ id: 'Text', badge: 'TXT', label: 'Plain list', hint: 'To paste into a message', ext: 'txt' },
-	],
-	tcf(ms) {
-		const s = Math.floor(ms / 1000);
-		const f = Math.floor(((ms % 1000) * this.FPS) / 1000);
-		return pad2(Math.floor(s / 3600)) + ':' + pad2(Math.floor(s / 60) % 60) + ':' + pad2(s % 60) + ':' + pad2(f);
+	URL_TOKEN: '{{RECORDING_URL}}',
+	tagNames: (c) => (c.tags || []).map((t) => whole(FILE_TAGS[t] ? FILE_TAGS[t][0] : t)),
+	nameOf: (c, i) => { const n = ktTrim(whole(c.note || '')).replace(/[ \t\n\x0b\f\r]+/g, ' '); return ktTrim(n) ? n : 'Clip ' + (c.number > 0 ? c.number : i + 1); },
+	markers(d) {
+		return d.clips.flatMap((c, i) => {
+			const mark = (from, to, name, tags, colour, cut) => { const a = frameAt(d.rate, from); return { from: a, frames: Math.max(1, frameAt(d.rate, to) - a), name, tags, colour, cut }; };
+			const name = this.nameOf(c, i), first = (c.tags || [])[0];
+			return [mark(c.startMs, c.endMs, name, this.tagNames(c).join(', '), (FILE_TAGS[first] || [])[1] || 'Green', false),
+				...cleanSkips(c).map(([a, b]) => mark(a, b, 'Leave out', 'Cut out of ' + name, 'Red', true))];
+		}).sort((a, b) => a.from - b.from || (a.cut ? 1 : 0) - (b.cut ? 1 : 0));
 	},
-	edl(r) {
-		let out = 'TITLE: ' + r.file.replace(/\.[^.]*$/, '') + '\nFCM: NON-DROP FRAME\n';
-		r.clips.forEach((c, i) => {
-			const durFrames = Math.max(1, Math.floor(((c.endMs - c.startMs) * this.FPS + 500) / 1000));
-			const a = this.tcf(c.startMs);
-			const b = this.tcf(c.startMs + Math.floor((durFrames * 1000) / this.FPS));
-			const cuts = cleanSkips(c).length;
-			const name = (((c.note || '').trim() ? c.note : 'Clip ' + (i + 1)) + (cuts ? ' (' + cuts + (cuts === 1 ? ' part' : ' parts') + ' cut out)' : '')).replace(/\|/g, '/');
+	edl(d) {
+		let out = 'TITLE: ' + d.base + '\nFCM: NON-DROP FRAME\n';
+		this.markers(d).forEach((m, i) => {
+			const a = timecode(d.rate, m.from), b = timecode(d.rate, m.from + m.frames);
+			const name = (m.cut || !m.tags ? m.name : m.name + ' (' + m.tags + ')').replace(/\|/g, '/');
 			out += '\n' + String(i + 1).padStart(3, '0') + '  001      V     C        ' + a + ' ' + b + ' ' + a + ' ' + b + '  \n';
-			out += ' |C:ResolveColorGreen |M:' + name + ' |D:' + durFrames + '\n';
+			out += ' |C:ResolveColor' + m.colour + ' |M:' + name + ' |D:' + m.frames + '\n';
 		});
 		return out;
 	},
-	csv(r) {
+	/** XML text and attribute values: the five escaped, and no control characters XML can't hold. */
+	x: (t) => String(t).replace(/[\x00-\x08\x0b-\x1f\ufffe\uffff]/g, '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]),
+	/** A file name as a relative URL (Java's URLEncoder, spaces as %20). */
+	fileUrl: (name) => encodeURIComponent(whole(name)).replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()),
+	xml(d, url = this.fileUrl(d.recording)) {
+		const x = this.x, r = d.rate;
+		const rate = '<rate><timebase>' + r.nominal + '</timebase><ntsc>' + (r.den !== 1 ? 'TRUE' : 'FALSE') + '</ntsc></rate>';
+		const length = Math.max(1, frameAt(r, d.lengthMs));
+		const w = d.video ? d.video.w : 1920, hgt = d.video ? d.video.h : 1080;
+		const picture = '<samplecharacteristics>' + rate + '<width>' + w + '</width><height>' + hgt + '</height><pixelaspectratio>square</pixelaspectratio></samplecharacteristics>';
+		const name = x(d.recording);
+		const file = '<file id="file-1"><name>' + name + '</name><pathurl>' + x(url) + '</pathurl>' + rate + '<duration>' + length + '</duration>' +
+			'<media><video>' + picture + '</video><audio><channelcount>2</channelcount></audio></media></file>';
+		const links = '<link><linkclipref>clipitem-1</linkclipref><mediatype>video</mediatype><trackindex>1</trackindex><clipindex>1</clipindex></link>' +
+			'<link><linkclipref>clipitem-2</linkclipref><mediatype>audio</mediatype><trackindex>1</trackindex><clipindex>1</clipindex></link>';
+		const item = (id, inner) => '<clipitem id="clipitem-' + id + '"><name>' + name + '</name><duration>' + length + '</duration>' + rate +
+			'<start>0</start><end>' + length + '</end><in>0</in><out>' + length + '</out>' + inner + links + '</clipitem>';
+		let out = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">\n<sequence id="sequence-1">\n';
+		out += '<name>' + x(d.base + ' – marked') + '</name>\n<duration>' + length + '</duration>\n' + rate + '\n';
+		out += '<timecode>' + rate + '<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>\n';
+		out += '<media>\n<video><format>' + picture + '</format><track>' + item(1, file) + '</track></video>\n';
+		out += '<audio><track>' + item(2, '<file id="file-1"/><sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>') + '</track></audio>\n</media>\n';
+		for (const m of this.markers(d)) out += '<marker><name>' + x(m.name) + '</name><comment>' + x(m.tags) + '</comment><in>' + m.from + '</in><out>' + (m.from + m.frames) + '</out></marker>\n';
+		return out + '</sequence>\n</xmeml>\n';
+	},
+	fcpxml(d, url = this.fileUrl(d.recording)) {
+		const x = this.x, r = d.rate;
+		const time = (frames) => (frames === 0 ? '0s' : frames * r.den + '/' + r.num + 's');
+		const length = Math.max(1, frameAt(r, d.lengthMs));
+		const w = d.video ? d.video.w : 1920, hgt = d.video ? d.video.h : 1080;
+		const name = x(d.base);
+		let out = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n<fcpxml version="1.9">\n<resources>\n';
+		out += '<format id="r1" frameDuration="' + r.den + '/' + r.num + 's" width="' + w + '" height="' + hgt + '"/>\n';
+		out += '<asset id="r2" name="' + name + '" start="0s" duration="' + time(length) + '" hasVideo="1" format="r1" hasAudio="1" audioSources="1" audioChannels="2">';
+		out += '<media-rep kind="original-media" src="' + x(url) + '"/></asset>\n</resources>\n';
+		out += '<library><event name="OBS Director"><project name="' + x(d.base + ' – marked') + '">\n';
+		out += '<sequence format="r1" duration="' + time(length) + '" tcStart="0s" tcFormat="NDF"><spine>\n';
+		out += '<asset-clip ref="r2" offset="0s" name="' + name + '" start="0s" duration="' + time(length) + '" format="r1" tcFormat="NDF">\n';
+		for (const m of this.markers(d)) out += '<marker start="' + time(m.from) + '" duration="' + time(m.frames) + '" value="' + x(m.name) + '"' + (m.tags ? ' note="' + x(m.tags) + '"' : '') + '/>\n';
+		return out + '</asset-clip>\n</spine></sequence>\n</project></event></library>\n</fcpxml>\n';
+	},
+	csv(d) {
+		const at = (ms) => timecode(d.rate, frameAt(d.rate, ms));
+		const q = (t) => '"' + t.replace(/"/g, '""') + '"';
 		let out = 'number,start,end,duration_s,tags,note,cut_out\n';
-		r.clips.forEach((c, i) => {
-			/* the length kept, and the parts cut out of the middle, which the video leaves out */
-			const cuts = cleanSkips(c).map(([a, b]) => this.tcf(a) + '-' + this.tcf(b)).join('; ');
-			out += (i + 1) + ',' + this.tcf(c.startMs) + ',' + this.tcf(c.endMs) + ',' + (keptMs(c) / 1000).toFixed(1) + ',"' + (c.tags || []).join(' ').replace(/"/g, '""') + '","' + (c.note || '').replace(/"/g, '""') + '","' + cuts + '"\n';
+		d.clips.forEach((c, i) => {
+			const tenths = Math.floor((keptMs(c) + 50) / 100);
+			out += (c.number > 0 ? c.number : i + 1) + ',' + at(c.startMs) + ',' + at(c.endMs) + ',' + Math.floor(tenths / 10) + '.' + (tenths % 10) + ',' +
+				q(this.tagNames(c).join('; ')) + ',' + q(whole(c.note || '')) + ',"' + cleanSkips(c).map(([a, b]) => at(a) + '-' + at(b)).join('; ') + '"\n';
 		});
 		return out;
 	},
-	text(r) {
-		return r.clips.map((c) => tc(c.startMs) + ' - ' + tc(c.endMs) + '  (' + len(keptMs(c)) + ')  ' + ((c.note || '').trim() || 'Clip')).join('\n');
+	text(d) {
+		return d.base + '\n' + d.clips.map((c, i) => {
+			const tags = this.tagNames(c);
+			return tc(c.startMs) + ' - ' + tc(c.endMs) + '  (' + len(c.endMs - c.startMs) + ')  ' + this.nameOf(c, i) + (tags.length ? ' [' + tags.join(', ') + ']' : '');
+		}).join('\n');
 	},
-	export(r, id) { return id === 'Resolve EDL' ? this.edl(r) : id === 'CSV' ? this.csv(r) : this.text(r); },
-	ext(id) { return (this.formats.find((f) => f.id === id) || this.formats[2]).ext; },
 };
+/** [c], in [file]'s times, with what the entry doesn't hold of the file inside it cut out: not one unbroken range. */
+function withGaps(r, file, c) {
+	const own = r.clips.find((x) => x.id === c.id);
+	if (!own) return c;
+	const parts = obsSpans(r).filter((s) => s.file === file).map((s) => {
+		const a = Math.max(own.startMs, s.fromMs), b = Math.min(own.endMs, s.toMs);
+		return b > a ? [s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs] : null;
+	}).filter(Boolean).sort((a, b) => a[0] - b[0]);
+	if (!parts.length) return c;
+	let end = parts[0][1];
+	const gaps = [];
+	for (const [a, b] of parts.slice(1)) { if (a > end) gaps.push([end, a]); end = Math.max(end, b); }
+	return gaps.length ? Object.assign({}, c, { skips: (c.skips || []).concat(gaps) }) : c;
+}
+const ClipLists = {
+	/** OBS recording [file]'s clips in its own times, from every entry that overlaps it, in time order. */
+	of: (file, recs = recordings.map(withOpen)) => recs.flatMap((r) => (obsFiles(r).includes(file) ? forObsFile(r, file).clips.map((c) => withGaps(r, file, c)) : [])).sort((a, b) => a.startMs - b.startMs),
+	/** How long the recording is, as far as this browser saw it. */
+	length: (file, recs = recordings.map(withOpen)) => Math.max(0, ...recs.flatMap((r) => obsSpans(r).filter((s) => s.file === file)
+		.map((s) => s.fileStartMs + (Math.min(s.toMs, Math.max(r.durationMs || 0, s.fromMs)) - s.fromMs)))),
+	/** Everything about a clip that is in the list: its times, title, tags and cut-outs. */
+	signature: (c) => Math.round(c.startMs) + ',' + Math.round(c.endMs) + ',' + cleanSkips(c).map(([a, b]) => Math.round(a) + '-' + Math.round(b) + ',').join('') +
+		'|' + (c.number || 0) + '|' + ktTrim(c.note) + '|' + (c.tags || []).join(','),
+	signatures(clips) { return Object.fromEntries(clips.map((c) => [c.id, this.signature(c)])); },
+	/** How many clips differ between the list now and the one sent: added, deleted or changed. An older note only says which were there. */
+	changes(now, sigs, ids) {
+		const kept = Object.keys(sigs || {});
+		const had = new Set(kept.length ? kept : ids || []);
+		const here = Object.keys(now);
+		const changed = kept.length ? here.filter((id) => had.has(id) && sigs[id] !== now[id]).length : 0;
+		return here.filter((id) => !had.has(id)).length + [...had].filter((id) => !(id in now)).length + changed;
+	},
+	why(error, controller) {
+		switch (error) {
+		case 'too_large': return 'The clip list is too large to send.';
+		case 'not_controller': return NOT_CONTROLLER_CLIP_LIST;
+		case 'no_controller': return 'Nobody can send clip lists until the booth chooses a controller.';
+		case 'not_allowed': return "The booth hasn't let this browser send clip lists.";
+		case 'unknown_recording': return controller ? "The PC doesn't know this recording, so it can't save the clip list beside it." : "The PC doesn't know this recording.";
+		case 'timeout': case 'disconnected': case 'not_connected': return "The PC didn't answer.";
+		default: return "Couldn't send the clip list.";
+		}
+	},
+};
+/** Where a list stands with the PC (for a listener, the booth): the one state, the same wherever it is spoken of. */
+function clipListState(o) {
+	const who = o.controller ? 'PC' : 'booth';
+	const full = o.controller ? 'Send clip list to the PC' : 'Send my clip list to the booth';
+	const reason = !o.connected ? 'Connect to the PC to send the clip list.' : o.controller ? null
+		: !o.hasController ? 'Nobody can send clip lists until the booth chooses a controller.'
+			: !o.canSend ? "The booth hasn't let this browser send clip lists. You still hear the service and keep your own clips." : null;
+	const st = (kind, words, key, keyName) => ({ kind, words, key, keyName });
+	if (reason) return st('locked', reason, '', full);
+	if (o.sending) return st('sending', 'Updating…', '', full);
+	if (o.failed) return st('failed', o.failed, 'Try again', 'Try sending the clip list again');
+	if (o.sentAt == null) return st('new', o.controller ? 'Not on the PC yet' : "The booth doesn't have it yet", 'Send', full);
+	const changes = ClipLists.changes(o.now, o.sigs, o.ids);
+	if (changes > 0) return st('changed', 'The ' + who + ' has an older list · ' + (changes === 1 ? '1 change' : changes + ' changes'), 'Update the ' + who, 'Update the ' + who + '’s clip list');
+	/* noted by an older version, which didn't keep what each clip was */
+	if (!Object.keys(o.sigs || {}).length && Object.keys(o.now).length) return st('changed', 'Sent before this update', 'Update the ' + who, 'Update the ' + who + '’s clip list');
+	return st('latest', 'The ' + who + ' has your latest clip list · ' + (Object.keys(o.now).length ? o.sentAt : 'no clips'), 'Send again', 'Send the clip list again');
+}
 
 function download(name, blob) {
 	const url = URL.createObjectURL(blob);
@@ -556,6 +712,8 @@ const state = {
 	obsClosed: false,
 	/** the PIN box's own line when the PC didn't answer a PIN */
 	pinSaid: '',
+	/** the marker files this PC takes beside a recording */
+	clipFiles: ['edl', 'csv'],
 };
 
 let ws = null;
@@ -756,7 +914,7 @@ function onMessage(m) {
 			if (state.video) video.start();
 			loadDesk();
 		}
-		sentClipLists.clear();
+		sentClipLists.clear(); tooLargeLists.clear(); failedLists.clear();
 		scheduleClipLists();
 		render();
 		break;
@@ -824,6 +982,7 @@ function onEvent(name, d) {
 		/* Sync when it stops: its sound comes to this browser once OBS has finished the file */
 		if (file && syncWanted(file)) { settings.syncWant = Object.assign({}, settings.syncWant, { [file]: true }); saveSettings(); autoSaveAac(file); }
 		render();
+		if (booth.available) setTimeout(loadLengths, 3000);
 	} else if (name === 'record.started') {
 		clearAlert('recstop');
 		state.lastStop = null;
@@ -834,6 +993,7 @@ function onEvent(name, d) {
 		/* the new controller sends its whole list again; one that lost control stops sending */
 		if (list && !state.canSendClipList) { sentClipLists.clear(); booth.written.clear(); scheduleClipLists(); }
 		state.canSendClipList = list;
+		if (list) setTimeout(followWishes, 0);
 		if ('canSendLists' in d) state.canSendLists = d.canSendLists === true;
 		if ('hasController' in d) state.hasController = d.hasController !== false;
 		applog.add('I', state.canControl ? 'This browser may start and stop the recording.' : 'Another device now controls the recording.');
@@ -1999,66 +2159,143 @@ async function downloadAac(file, d) {
 	render();
 }
 
-/* the clip lists, saved next to the recording on the PC as .edl and .csv */
+/* the clip lists, saved next to the recording on the PC: .edl, .csv and, for a PC from 0.34, .xml and .fcpxml */
 const sentClipLists = new Map();
+const tooLargeLists = new Map();
+const sendingLists = new Set();
+/** recording -> {sigs, words}: why the list as it is now didn't go */
+const failedLists = new Map();
 let clipListTimer = 0;
 function scheduleClipLists() {
 	clearTimeout(clipListTimer);
 	clipListTimer = setTimeout(writeClipLists, 1500);
 }
 const NOT_CONTROLLER_CLIP_LIST = 'Only the device that controls OBS can send the clip list.';
-/** Each OBS recording with the clips of every entry that overlaps it, in its own times. */
-function clipListsByFile() {
-	const all = recordings.map(withOpen);
-	const files = [...new Set(all.filter((r) => r.clips.length).flatMap(obsFiles))];
-	const out = [];
-	for (const file of files) {
-		const parts = all.map((r) => [r, forObsFile(r, file)]).filter(([, m]) => m.clips.length);
-		if (!parts.length) continue;
-		const merged = { file, clips: parts.flatMap(([, m]) => m.clips).sort((a, b) => a.startMs - b.startMs) };
-		out.push({ file, parts, merged, sig: JSON.stringify(merged.clips.map((c) => [c.startMs, c.endMs, c.note, c.tags || [], cleanSkips(c)])) });
-	}
-	return out;
+const listPicture = (file) => booth.pictures[file] || null;
+const listData = (file, clips) => clipListData(file, clips, ClipLists.length(file), listPicture(file), booth.trueLength.get(file) || 0);
+/* the browser's channel to the PC takes one message of 64 KB at most */
+const WS_MOST = 64000;
+const cmdBytes = (args) => new TextEncoder().encode(JSON.stringify({ type: 'cmd', id: 999999999, cmd: 'clips.write', args })).length;
+/** The files beside the recording from [view], in one message, or one each when together they are too big for one. */
+async function writeFiles(file, view) {
+	const data = listData(file, view);
+	const files = { edl: Exporter.edl(data), csv: Exporter.csv(data) };
+	if (state.clipFiles.includes('xml')) files.xml = Exporter.xml(data, Exporter.URL_TOKEN);
+	if (state.clipFiles.includes('fcpxml')) files.fcpxml = Exporter.fcpxml(data, Exporter.URL_TOKEN);
+	const together = { file, ...files };
+	const messages = cmdBytes(together) <= WS_MOST ? [together] : Object.entries(files).map(([k, text]) => ({ file, [k]: text }));
+	if (messages.some((m) => cmdBytes(m) > WS_MOST)) return { ok: false, error: 'too_large' };
+	let res = { ok: true };
+	for (const m of messages) { res = await command('clips.write', m); if (!res.ok) break; }
+	if (res.ok) store.set('listsWritten', { ...store.get('listsWritten', {}), [file]: view.length > 0 });
+	return res;
 }
-async function writeClipList(one) {
-	/* with a booth list on the PC: this browser's clips go onto it, and the lists saved beside the
-	 * recording are the official list, with the clips accepted from other devices */
-	let v = one.merged;
-	const official = await boothSync(one.file, one.merged.clips);
-	if (official) { v = officialView(one.file, official); booth.written.set(one.file, JSON.stringify(v.clips)); }
-	const res = await command('clips.write', { file: one.file, edl: Exporter.edl(v), csv: Exporter.csv(v) });
-	if (!res.ok) booth.written.delete(one.file);
+/* a recording's files have one writer at a time, so the newest content is written last */
+const fileTurns = new Map();
+function inTurn(file, fn) {
+	const p = (fileTurns.get(file) || Promise.resolve()).then(fn);
+	fileTurns.set(file, p.catch(() => {}));
+	return p;
+}
+/** Whether a list with clips in it was last written beside [file] (by this browser): only then is an empty one needed. */
+const hadList = (file) => { const w = store.get('listsWritten', {}); return file in w ? w[file] : (sentList(file) || {}).clips > 0; };
+async function writeClipList(file, clips) {
+	/* the recording's frame rate, if it isn't known yet: the files count their times in it */
+	if (booth.available && !listPicture(file)) { const got = await command('list.get', { file }); if (got.ok && got.data) putBoothList(got.data); }
+	/* with a booth list on the PC: this browser's clips go onto it, and the files beside the recording are the official list */
+	const sync = await boothSync(file, clips);
+	/* this PC keeps a booth list and it can't be got: this browser's clips alone would take others' out of the files */
+	if (sync && sync.error) return { ok: false, error: sync.error, unsent: true };
+	const official = sync && sync.list;
+	const view = official ? officialView(official) : clips;
+	if (official) booth.written.set(file, officialSig(file, view));
+	const res = await writeFiles(file, view);
+	if (!res.ok) booth.written.delete(file);
 	if (res.ok) {
 		let changed = false;
-		for (const [e] of one.parts) { const r = recordings.find((x) => x.file === e.file); if (r && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; } }
-		if (changed) { store.set('recordings', recordings); render(); }
+		for (const r of recordings) if (obsFiles(withOpen(r)).includes(file) && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; }
+		if (changed) store.set('recordings', recordings);
 	}
 	return res;
+}
+/** One recording's list to the PC. It counts as sent only once the PC has answered that it has it. */
+async function sendList(file, byHand) {
+	/* nothing to say about a recording that never had a list */
+	if (!ClipLists.of(file).length && !sentList(file) && !hadList(file)) return;
+	/* a tap is never silent */
+	if (sendingLists.has(file)) { if (byHand) toast('The clip list is on its way.'); return; }
+	sendingLists.add(file);
+	render();
+	let sig = null;
+	try { await inTurn(file, async () => {
+		const clips = ClipLists.of(file);
+		sig = JSON.stringify(ClipLists.signatures(clips));
+		sentClipLists.set(file, sig);
+		const submit = () => command('list.submit', { file, clips: clips.map(boothClipJson) });
+		let res = state.canSendClipList ? await writeClipList(file, clips) : await submit();
+		/* the PC takes this browser for its controller after all */
+		if (!res.ok && res.error === 'use_sync') res = await writeClipList(file, clips);
+		const error = res.ok ? null : res.error || 'failed';
+		/* lost on the way: tried again on the next change or reconnect */
+		if (res.unsent || error === 'not_connected' || error === 'timeout' || error === 'disconnected') sentClipLists.delete(file);
+		if (error === 'too_large') tooLargeLists.set(file, sig);
+		if (!error) {
+			tooLargeLists.delete(file);
+			failedLists.delete(file);
+			markSent(file, clips);
+			if (byHand) toast(state.canSendClipList ? 'Clip list saved beside the recording on ' + (state.pc || 'the PC') + '.' : 'On the booth, under your name.');
+		} else {
+			const words = ClipLists.why(error, state.canSendClipList);
+			failedLists.set(file, { sig, words });
+			if (byHand) toast(words);
+		}
+	}); } finally {
+		sendingLists.delete(file);
+		/* changed while it was going: the automatic way sends it again */
+		if (sig !== null && sig !== JSON.stringify(ClipLists.signatures(ClipLists.of(file)))) scheduleClipLists();
+		render();
+	}
 }
 /* only the PC's chosen controller sends, and only when Settings say Automatically, so
  * browsers and phones don't overwrite each other's lists */
 async function writeClipLists() {
 	suggestChanged();
 	if (!settings.pcClipLists || !state.canSendClipList || state.link !== 'connected') return;
-	for (const one of clipListsByFile()) {
-		if (sentClipLists.get(one.file) === one.sig) continue;
-		sentClipLists.set(one.file, one.sig);
-		const res = await writeClipList(one);
-		if (res.ok) markSent(one.file, one.merged.clips.map((c) => c.id));
-		if (!res.ok && (res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout')) sentClipLists.delete(one.file);
+	const all = recordings.map(withOpen);
+	for (const file of new Set(all.flatMap(obsFiles))) {
+		const clips = ClipLists.of(file, all);
+		/* a sent recording whose clips are all gone: the PC's old list is replaced by an empty one */
+		if (!clips.length && !hadList(file)) continue;
+		const sig = JSON.stringify(ClipLists.signatures(clips));
+		if (sentClipLists.get(file) === sig || tooLargeLists.get(file) === sig) continue;
+		await sendList(file, false);
 	}
 }
-/** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
-async function sendClipListNow(file) {
+/** Send or Update on a clip list: the controller saves it beside the recording; a listener sends theirs to the booth. */
+function sendClipList(file) {
 	if (state.link !== 'connected') return toast('Connect to the PC first.');
-	if (!state.canSendClipList) return toast(NOT_CONTROLLER_CLIP_LIST);
-	const one = clipListsByFile().find((x) => x.file === file);
-	if (!one) return toast('This recording has no clips to send.');
-	const res = await writeClipList(one);
-	if (res.ok) { sentClipLists.set(file, one.sig); markSent(file, one.merged.clips.map((c) => c.id)); toast('Clip list saved beside the recording on ' + state.pc + '.'); }
-	else if (res.error === 'not_controller' || res.error === 'no_controller') toast(NOT_CONTROLLER_CLIP_LIST);
-	else if (res.error === 'unknown_recording') toast("The PC doesn't know this recording, so it can't save the clip list beside it.");
-	else toast("Couldn't send the clip list. Try again.");
+	return sendList(file, true);
+}
+const sentList = (file) => (settings.sentLists || {})[file] || null;
+function markSent(file, clips) {
+	settings.sentLists = { ...(settings.sentLists || {}), [file]: { at: Date.now(), clips: clips.length, ids: clips.map((c) => c.id), sigs: ClipLists.signatures(clips) } };
+	saveSettings();
+}
+/** Each recording's list as it is, worked out once per change (for showing; a send works from the clips themselves). */
+const shownLists = { key: '', files: new Map() };
+function listShown(file) {
+	const o = session && session.open, key = recordingChanges + (o ? '|' + o.file + '|' + o.fromMs + '|' + o.toMs : '');
+	if (key !== shownLists.key) { shownLists.key = key; shownLists.files.clear(); }
+	if (!shownLists.files.has(file)) shownLists.files.set(file, ClipLists.signatures(ClipLists.of(file)));
+	return shownLists.files.get(file);
+}
+/** Where [file]'s list stands now. */
+function listStateFor(file) {
+	const now = listShown(file), sent = sentList(file), failed = failedLists.get(file);
+	const at = sent ? new Date(sent.at) : null;
+	return clipListState({ now, connected: state.link === 'connected', controller: state.canSendClipList, hasController: state.hasController, canSend: state.canSendLists,
+		sentAt: at ? pad2(at.getHours()) + ':' + pad2(at.getMinutes()) : null, sigs: sent ? sent.sigs : {}, ids: sent ? sent.ids : [],
+		sending: sendingLists.has(file), failed: failed && failed.sig === JSON.stringify(now) ? failed.words : null });
 }
 
 /* =============================================================== the booth list and videos */
@@ -2084,8 +2321,24 @@ const booth = {
 	/** the official list last saved beside each recording, so a change to it is saved again */
 	written: new Map(),
 	asked: new Set(),
+	/** the PC app: {running, paused}, or null when it hasn't said */
+	app: null,
+	/** this PC never makes the same video twice, and can change when one starts (0.34) */
+	once: false,
+	/** the PC's list of videos has come on this connection */
+	listed: false,
+	/** recording -> its picture {w, h, fps}, kept */
+	pictures: store.get('pictures', {}),
+	/** recording -> how long it really is, as the PC measured it */
+	trueLength: new Map(),
+	/** 'file|clip' -> this browser's mark for a video asked for and not answered yet */
+	pending: new Map(),
 };
 function boothWelcome(m) {
+	booth.app = null; booth.listed = false; booth.pending.clear();
+	booth.once = m.videoOnce === true;
+	state.clipFiles = Array.isArray(m.clipFiles) ? m.clipFiles : ['edl', 'csv'];
+	loadLengths();
 	booth.available = m.cutter === true;
 	booth.approval = m.videoApproval !== false;
 	booth.sent.clear(); booth.written.clear(); booth.asked.clear();
@@ -2095,8 +2348,16 @@ function boothWelcome(m) {
 		if (Array.isArray(res.data.jobs)) booth.jobs = res.data.jobs;
 		if (Array.isArray(res.data.requests)) booth.requests = res.data.requests;
 		if (typeof res.data.approval === 'boolean') booth.approval = res.data.approval;
+		booth.app = res.data.app || booth.app;
+		booth.listed = true;
+		followWishes();
+		learnFailures();
 		render();
 	});
+}
+async function loadLengths() {
+	const res = await command('recordings.list', {});
+	if (res.ok && res.data && Array.isArray(res.data.recordings)) for (const x of res.data.recordings) if (x.durationMs > 0) booth.trueLength.set(x.file, x.durationMs);
 }
 /** list.changed, video.requests, video.jobs, video.ready, video.settings */
 function boothEvent(name, d) {
@@ -2114,24 +2375,174 @@ function boothEvent(name, d) {
 		}
 	} else if (name === 'video.jobs') {
 		booth.jobs = Array.isArray(d.jobs) ? d.jobs : booth.jobs;
-		autoDownloadReady();
+		booth.app = d.app || booth.app;
+		followWishes();
+		learnFailures();
 	} else if (name === 'video.settings') {
 		if (typeof d.approval === 'boolean') booth.approval = d.approval;
 	} else if (name === 'video.ready') {
 		booth.jobs = booth.jobs.filter((j) => j.id !== d.id).concat([d]);
-		autoDownloadReady();
+		followWishes();
+		if (!d.kind) forgetFailure(d.id);
 		/* the one who asked hears of it, and the controller who looks after the videos */
 		if (d.by === settings.deviceName || state.canSendClipList) {
-			const what = 'Video ready: ' + (d.title || 'Clip ' + d.n);
-			toast(what + ' · on ' + (state.pc || 'the PC'));
-			notify(what, 'Saved on ' + (state.pc || 'the PC') + ' in Videos › OBS Director.');
+			const what = 'Video ready: ' + jobName(d), lacks = d.kind ? null : lackSentence(d), more = lacks ? ' ' + lacks : '';
+			toast(what + ' · on ' + (state.pc || 'the PC') + (more ? '.' + more : ''));
+			notify(what, 'Saved on ' + (state.pc || 'the PC') + ' in Videos › OBS Director.' + more);
 		}
 	} else return false;
 	render();
 	return true;
 }
+/* ---------- "Video didn't work": said once, to the one who asked and the controller, as "Video ready" is ---------- */
+const videoFailed = (j) => !j.kind && (j.state === 'failed' || j.state === 'missing');
+/** News: not a made video that was deleted or moved since (reason "video"), which the clip itself says. */
+const failNews = (j) => videoFailed(j) && !(j.state === 'missing' && j.reason === 'video');
+/** job id -> what the message now showing says of it: {job, name, line} */
+const failNotes = new Map();
+let failNotice = null;
+/** A job seen in another state: it is forgotten, so failing again is news, and its old message goes. */
+function forgetFailure(id) {
+	const told = store.get('failedTold', null);
+	if (told && told.includes(id)) store.set('failedTold', told.filter((x) => x !== id));
+	if (failNotes.delete(id)) showFailures(false);
+}
+/** A video's clip in a message. The PC numbers only the clips on the booth list: else this browser's own number, never "Clip 0". */
+function jobName(j) {
+	const n = j.n || (recordings.flatMap((r) => r.clips).find((c) => c.id === j.clipId) || {}).number;
+	return j.title || (n ? 'Clip ' + n : 'A clip');
+}
+/** After each full list of jobs (on connecting and on every change), so what failed while away is told on reconnecting. */
+async function learnFailures() {
+	const jobs = booth.jobs, before = store.get('failedTold', null);
+	const told = new Set(before || []);
+	for (const j of jobs) if (!failNews(j)) told.delete(j.id);
+	/* a message goes when its job is no longer failed, has left the list, or the clip has been asked for again */
+	let gone = false;
+	for (const id of [...failNotes.keys()]) {
+		const j = jobs.find((x) => x.id === id);
+		if (!j || !failNews(j) || jobs.some((x) => !x.kind && x.file === j.file && x.clipId === j.clipId && x.created > j.created)) { failNotes.delete(id); gone = true; }
+	}
+	const fresh = jobs.filter((j) => failNews(j) && !told.has(j.id));
+	for (const j of fresh) told.add(j.id);
+	store.set('failedTold', [...told].slice(-500));
+	if (gone) showFailures(false);
+	/* the very first time, what is in the list already is old news */
+	const mine = before === null ? [] : fresh.filter((j) => j.by === settings.deviceName || state.canSendClipList);
+	if (!mine.length) return;
+	const notes = await Promise.all(mine.map(async (j) => ({ job: j, name: jobName(j), line: failure(j.error || '', j.errorCode || '', j.state === 'missing', await clipStartIn(j)).line })));
+	/* it may have moved on while its start was asked for */
+	for (const n of notes) if (booth.jobs.some((x) => x.id === n.job.id && failNews(x))) failNotes.set(n.job.id, n);
+	showFailures(true);
+}
+/** Where a job's clip begins in the recording, for the advice to look there. */
+async function clipStartIn(j) {
+	const mine = ClipLists.of(j.file).find((c) => c.id === j.clipId);
+	if (mine) return mine.startMs;
+	if (!(booth.lists[j.file] || []).some((b) => b.id === j.clipId)) { const res = await command('list.get', { file: j.file }); if (res.ok) putBoothList(res.data); }
+	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId);
+	return on ? on.from : 0;
+}
+function failMessage() {
+	const notes = [...failNotes.values()];
+	if (!notes.length) return null;
+	return notes.length === 1 ? { title: "Video didn't work: " + notes[0].name, text: notes[0].line }
+		: { title: notes.length + " videos didn't work", text: notes.map((n) => n.name).join(', ') };
+}
+/** The message on the page, and with [alert] a notification where the browser allows one. */
+function showFailures(alert) {
+	const m = failMessage();
+	if (failNotice) { failNotice.close(); failNotice = null; }
+	if (m && alert) {
+		try {
+			if ('Notification' in window && window.isSecureContext) {
+				if (Notification.permission === 'granted') {
+					failNotice = new Notification(m.title, { body: m.text, icon: 'icon.svg', tag: 'video-failed' });
+					failNotice.onclick = () => { window.focus(); openFailures(); };
+				} else if (Notification.permission === 'default') Notification.requestPermission();
+			}
+		} catch { /* the message on the page says it */ }
+	}
+	render();
+}
+/** Opens the clip where the reason and Extract again stand; several: Recordings. */
+function openFailures() {
+	const notes = [...failNotes.values()];
+	if (!notes.length) return;
+	failNotes.clear();
+	view.queueOpen = false; view.listFor = null; view.vbox = null; view.spMenu = null; view.sheet = null; view.details = null;
+	view.name = 'recordings';
+	if (notes.length === 1) {
+		const { job } = notes[0], mine = clipIn(job.file, job.clipId);
+		if (mine) { view.sheet = { clip: clipKey(mine[0], mine[1]) }; view.sheetMode = 'clip'; } else view.failBox = job.id;
+	}
+	showFailures(false);
+}
+/** A clip this browser doesn't hold (another device's): the reason and Extract again, in a box. */
+function failBox() {
+	const j = booth.jobs.find((x) => x.id === view.failBox), close = () => { view.failBox = null; render(); };
+	if (!j || !videoFailed(j)) { view.failBox = null; return null; }
+	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId), controller = state.canSendClipList;
+	const why = failure(j.error || '', j.errorCode || '', j.state === 'missing', on ? on.from : 0);
+	const details = j.detail || why.details;
+	return openBox(box({ id: 'fail-title', title: 'The video didn’t work', sub: jobName(j), closeName: 'Close', onClose: close,
+		body: [h('p.box-line', why.line), details ? h('button.cp-btn.text', { type: 'button', 'aria-label': 'Details of what went wrong', onclick: () => { view.failBox = null; view.details = details; render(); } }, 'Details') : null],
+		main: on ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', run: () => {
+			view.failBox = null;
+			askWhen({ file: j.file, clipId: j.clipId, fileClip: { id: on.id, startMs: on.from, endMs: on.to, skips: on.skips, note: on.title || '', tags: on.tags, number: on.n }, personal: false, name: on.title || 'Clip ' + on.n, number: 'Clip ' + on.n, lenMs: boothKept(on) });
+		} } : null }));
+}
+/**
+ * How much of its clip the finished video [j] lacks because it was never recorded: this browser asked only for the recorded
+ * part, so the PC has nothing to warn about. 0 when the video was made of anything but that part as it is now (an older cut
+ * of the clip): better nothing than something wrong.
+ */
+function unrecordedMs(j) {
+	const r = recordings.map(withOpen).find((x) => x.clips.some((c) => c.id === j.clipId));
+	const ms = r ? notRecordedMs(r.clips.find((c) => c.id === j.clipId), obsSpans(r)) : 0;
+	if (!ms) return 0;
+	/* what is asked for: the clip's part in the file, or as it stands on the booth list, with the holes cut out */
+	const asked = [forObsFile(r, j.file).clips, ClipLists.of(j.file, recordings.map(withOpen))].map((l) => l.find((c) => c.id === j.clipId));
+	return asked.some((c) => c && Queue.sameCut(j, Queue.cut(c))) ? ms : 0;
+}
+const unrecordedWords = (ms) => (ms ? clipLength(Math.round(ms / 1000) * 1000) + " of this clip isn't in the video: it wasn't recorded." : null);
+/** What a finished video lacks, in a sentence: the PC's warning, else what was never recorded. Never both. */
+function lackSentence(j) {
+	return j && j.state === 'done' ? j.warning || unrecordedWords(unrecordedMs(j)) : null;
+}
+/** "0:45 missing": the short words for a finished video that lacks part of its clip; null when nothing is. */
+function missingWords(j) {
+	if (!j || j.state !== 'done') return null;
+	const ms = j.warning ? (j.missing || []).reduce((sum, m) => sum + Math.max(0, m.to - m.from), 0) : unrecordedMs(j);
+	return ms > 0 ? clipLength(Math.max(1000, Math.round(ms / 1000) * 1000)) + ' missing' : null;
+}
+/**
+ * How much of a clip (its cut-outs aside) OBS wasn't recording: the time no stretch of any recording covers. [spans] are the
+ * entry's {fromMs, toMs}. Under a second is only the seams between status messages.
+ */
+function notRecordedMs(c, spans) {
+	let missing = 0;
+	for (const [from, to] of keptParts(c.startMs, c.endMs, c.skips)) {
+		let at = from;
+		for (const x of spans.slice().sort((a, b) => a.fromMs - b.fromMs)) {
+			if (x.toMs <= at || x.fromMs >= to) continue;
+			missing += Math.max(0, x.fromMs - at);
+			at = Math.max(at, x.toMs);
+		}
+		missing += Math.max(0, to - at);
+	}
+	return missing < 1000 ? 0 : missing;
+}
+const notRecordedWords = (ms) => (ms ? clipLength(Math.round(ms / 1000) * 1000) + " of this clip wasn't recorded, so it won't be in the video." : null);
 function putBoothList(d) {
-	if (!d || !d.file || !Array.isArray(d.clips)) return;
+	if (!d || !d.file) return;
+	const v = d.video;
+	if (v && v.w > 0 && v.h > 0 && JSON.stringify(booth.pictures[d.file]) !== JSON.stringify(v)) {
+		delete booth.pictures[d.file];
+		booth.pictures = Object.fromEntries(Object.entries(booth.pictures).concat([[d.file, v]]).slice(-200));
+		store.set('pictures', booth.pictures);
+	}
+	if (!Array.isArray(d.clips)) return;
 	booth.lists[d.file] = d.clips.filter((c) => c && c.id).map((c) => Object.assign({ state: 'official', skips: [], tags: [] }, c)).sort((a, b) => a.from - b.from);
 }
 /** A recording's booth list from the PC, once per connection (the OBS recording and clip sheets ask). */
@@ -2177,47 +2588,37 @@ async function boothCall(cmd, args, done, then) {
 
 /**
  * The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the
- * ones it no longer has). Answers the official list, or null when the PC can't keep one.
+ * ones it no longer has). Answers {list} with the list as it now stands, {error} when it couldn't
+ * be got, or null when the PC has no booth list at all (older).
  */
 async function boothSync(file, clips) {
-	if (!booth.available) return null;
+	/* the connection went meanwhile: that is no older PC */
+	if (!booth.available) return state.link === 'connected' ? null : { error: 'disconnected' };
 	const res = await command('list.sync', { file, clips: clips.map(boothClipJson) });
-	if (!res.ok || !res.data) return null;
+	if (!res.ok || !res.data || !Array.isArray(res.data.clips)) return { error: res.error || 'failed' };
 	putBoothList(res.data);
-	return booth.lists[file] || null;
+	return { list: booth.lists[file] };
 }
 /** The official list as the editor's .edl and .csv take it. */
-const officialView = (file, list) => ({ file, clips: list.filter((b) => b.state === 'official').map((b) => ({ id: b.id, startMs: b.from, endMs: b.to, note: b.title || '', tags: b.tags || [], skips: b.skips || [] })) });
+const officialView = (list) => list.filter((b) => b.state === 'official').map((b) => ({ id: b.id, startMs: b.from, endMs: b.to, note: b.title || '', tags: b.tags || [], skips: b.skips || [], number: b.n }));
+const officialSig = (file, view) => JSON.stringify([view, listPicture(file)]);
 /**
  * The controller saves the official list beside the recording again whenever it changes, also when
  * it accepts or joins others' clips (without syncing, which would change it once more).
  */
-async function writeOfficial(file) {
-	if (!booth.available || !state.canSendClipList || !settings.pcClipLists || state.link !== 'connected') return;
-	const list = booth.lists[file];
-	if (!list) return;
-	const v = officialView(file, list);
-	const sig = JSON.stringify(v.clips);
-	if (!v.clips.length || booth.written.get(file) === sig) return;
-	booth.written.set(file, sig);
-	const res = await command('clips.write', { file, edl: Exporter.edl(v), csv: Exporter.csv(v) });
-	if (!res.ok) booth.written.delete(file);
-}
-/** Offers this browser's clip to the booth (Suggest to the booth). From the controller it goes straight on. */
-async function boothSuggest(file, c, fileClip) {
-	if (!booth.available) return toast('Connect to a PC with OBS Director 0.18 or later to suggest clips.');
-	if (await sendSuggest(file, fileClip)) {
-		c.suggested = true;
-		saveRecordings();
-		toast(state.canSendClipList ? 'On the booth list.' : 'Suggested to the booth. The controller decides.');
-	}
-}
-async function sendSuggest(file, fileClip) {
-	const res = await command('list.suggest', { file, clip: boothClipJson(fileClip) });
-	if (!res.ok) { toast(res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout' ? 'Connect to the PC to suggest it.' : boothWords(res.error)); return false; }
-	putBoothList(res.data);
-	booth.sent.set(file + ':' + fileClip.id, boothSig(fileClip));
-	return true;
+function writeOfficial(file) {
+	return inTurn(file, async () => {
+		if (!booth.available || !state.canSendClipList || !settings.pcClipLists || state.link !== 'connected') return;
+		const list = booth.lists[file];
+		if (!list) return;
+		const v = officialView(list);
+		const sig = officialSig(file, v);
+		/* nothing left on it: the old files are replaced by empty ones, if a list with clips was written */
+		if ((!v.length && !hadList(file)) || booth.written.get(file) === sig) return;
+		booth.written.set(file, sig);
+		const res = await writeFiles(file, v);
+		if (!res.ok) booth.written.delete(file);
+	});
 }
 /**
  * Clips offered before (or every clip, when Settings say Automatically) go again when they change,
@@ -2247,52 +2648,220 @@ async function suggestChanged() {
 const boothSet = (file, id, st, done) => boothCall('list.set', { file, id, state: st }, done, putBoothList);
 /** controller: one clip from the first's start to the last's end */
 const boothJoin = (file, ids) => boothCall('list.join', { file, ids }, 'Joined into one clip.', putBoothList);
-/**
- * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this browser's own
- * clip ([personal], in file times) that isn't on it: now, or after the service.
- */
-function requestVideo(file, clipId, now, personal) {
-	const args = { file, clipId, when: now ? 'now' : 'after' };
-	if (personal) args.clip = boothClipJson(personal);
-	boothCall('video.request', args, null, (d) => toast(d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
-		: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.'));
+/* ---------- the PC's video queue (core/VideoQueue.kt) ---------- */
+/** SHA-1 as hex: a page on the booth's network has no crypto.subtle. */
+function sha1(text) {
+	const b = Array.from(new TextEncoder().encode(text)), bits = b.length * 8;
+	b.push(0x80);
+	while (b.length % 64 !== 56) b.push(0);
+	for (let i = 7; i >= 0; i--) b.push(Math.floor(bits / 2 ** (i * 8)) & 255);
+	const hh = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0], w = new Array(80);
+	const rol = (x, n) => (x << n) | (x >>> (32 - n));
+	for (let at = 0; at < b.length; at += 64) {
+		for (let i = 0; i < 16; i++) w[i] = (b[at + i * 4] << 24) | (b[at + i * 4 + 1] << 16) | (b[at + i * 4 + 2] << 8) | b[at + i * 4 + 3];
+		for (let i = 16; i < 80; i++) w[i] = rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+		let [a, c, d, e, f] = [hh[0], hh[1], hh[2], hh[3], hh[4]];
+		for (let i = 0; i < 80; i++) {
+			const [x, k] = i < 20 ? [(c & d) | (~c & e), 0x5a827999] : i < 40 ? [c ^ d ^ e, 0x6ed9eba1] : i < 60 ? [(c & d) | (c & e) | (d & e), 0x8f1bbcdc] : [c ^ d ^ e, 0xca62c1d6];
+			const t = (rol(a, 5) + x + f + k + w[i]) | 0;
+			f = e; e = d; d = rol(c, 30); c = a; a = t;
+		}
+		[a, c, d, e, f].forEach((v, i) => { hh[i] = (hh[i] + v) | 0; });
+	}
+	return hh.map((v) => (v >>> 0).toString(16).padStart(8, '0')).join('');
+}
+const Queue = {
+	running: (j) => j.state === 'cutting' || j.state === 'checking',
+	active: (j) => j.state === 'cutting' || j.state === 'checking' || j.state === 'waiting' || j.state === 'paused',
+	started(j) { return this.running(j) || (j.progress || 0) > 0; },
+	/** what of a clip a video is cut by, as the plugin writes it into a job's signature */
+	cut: (c) => Math.round(c.startMs) + ',' + Math.round(c.endMs) + ',' + cleanSkips(c).map(([a, b]) => Math.round(a) + '-' + Math.round(b) + ',').join(''),
+	signature: (cut, title) => sha1(cut + ktTrim(title).slice(0, 200)).slice(0, 12),
+	sameCut(j, cut) { return !j.sig || j.sig === this.signature(cut, j.title || ''); },
+	/** the job that stands for the clip cut as it is now: waiting, paused or being made */
+	standing(jobs, file, clipId, cut) {
+		return jobs.filter((j) => j.file === file && j.clipId === clipId && !j.kind && this.active(j) && this.sameCut(j, cut)).sort((a, b) => b.created - a.created)[0] || null;
+	},
+	inOrder(jobs) {
+		const n = (v) => (typeof v === 'number' ? v : 2147483647);
+		return jobs.filter((j) => this.active(j)).sort((a, b) => !this.running(a) - !this.running(b) || n(a.order) - n(b.order) || a.created - b.created);
+	},
+	ahead(job, jobs, live) {
+		const list = this.inOrder(jobs), at = list.findIndex((j) => j.id === job.id);
+		return list.slice(0, at < 0 ? list.length : at).filter((j) => this.running(j) || (j.state === 'waiting' && !(live && j.when === 'after'))).length;
+	},
+	place(ahead) {
+		if (ahead <= 1) return 'next';
+		const n = ahead + 1;
+		return n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : n % 10 === 1 ? 'st' : n % 10 === 2 ? 'nd' : n % 10 === 3 ? 'rd' : 'th');
+	},
+	noSpace: (j) => j.state === 'waiting' && j.errorCode === 'disk_full',
+	words(job, jobs, live, held) {
+		return 'In the queue · ' + (job.state === 'paused' || held ? 'paused' : this.noSpace(job) ? 'waiting for space' : live && job.when === 'after' ? 'after the service' : this.place(this.ahead(job, jobs, live)));
+	},
+	summary(jobs) {
+		const list = jobs.filter((j) => !j.kind && this.active(j));
+		const making = list.filter((j) => this.running(j)), waiting = list.length - making.length;
+		return [making.length ? making.length + ' extracting ' + Math.floor(Math.min(1, Math.max(0, making[0].progress || 0)) * 100) + '%' : null,
+			waiting ? waiting + ' waiting' : null].filter(Boolean).join(' · ') || null;
+	},
+};
+/** The PC's jobs, and this browser's marks for what it has asked and not heard of yet. */
+const allJobs = () => (booth.pending.size ? booth.jobs.concat([...booth.pending.values()]) : booth.jobs);
+const pcLive = () => !!(state.status && (state.status.recActive || state.status.streamActive));
+const pcAppWords = () => (booth.app && booth.app.running === false ? "The PC app isn't running." : booth.app && booth.app.paused ? 'The PC app is paused.' : null);
+/** a waiting job's place, or null for a job that doesn't wait */
+function queuePlace(j) {
+	if (!j || (j.state !== 'waiting' && j.state !== 'paused')) return null;
+	const jobs = allJobs(), live = pcLive(), held = !!(booth.app && booth.app.paused);
+	return { words: Queue.words(j, jobs, live, held), ahead: Queue.ahead(j, jobs, live), after: live && j.when === 'after', paused: j.state === 'paused' || held, off: !!(booth.app && booth.app.running === false), space: Queue.noSpace(j) };
+}
+/** The job that already stands for [fileClip] of [file] as it is now: asking again would make nothing new. */
+function queuedJob(file, fileClip) {
+	const on = (booth.lists[file] || []).find((b) => b.id === fileClip.id && b.state === 'official');
+	return Queue.standing(allJobs(), file, fileClip.id, Queue.cut(on ? { startMs: on.from, endMs: on.to, skips: on.skips } : fileClip));
 }
 /**
- * Extract video using clip (or, for a listener, Ask for the video): its box, with the clip's [later] = { file, clipId, name, lenMs }
- * for "send to this device when it's ready". [go] gets now (true) or after the service. [title] stays for the callers' sake.
+ * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this browser's own clip that isn't on it
+ * ([personal]); [fileClip] is the clip in file times either way. One video is one job: a second tap sends nothing, and while
+ * it is still to come only a change of when it starts goes to the PC, and only to one that can change it.
  */
-function askWhen(title, go, later) {
-	const busy = state.status && state.status.recActive;
-	const c = later && recordings.flatMap((r) => r.clips).find((x) => x.id === later.clipId);
-	view.vbox = { kind: 'extract', go, later: later || null, name: (later && later.name) || title.replace(/^.* · /, ''), number: c && c.number ? 'Clip ' + c.number : '', lenMs: (later && later.lenMs) || 0,
-		when: busy ? 'after' : 'now', send: 'later', quality: '720' };
+async function requestVideo(file, clipId, now, fileClip, personal) {
+	if (state.link !== 'connected') return toast('Connect to the PC first.');
+	const key = file + '|' + clipId, when = now ? 'now' : 'after';
+	const onList = (booth.lists[file] || []).find((b) => b.id === clipId);
+	const cut = !personal && onList ? Queue.cut({ startMs: onList.from, endMs: onList.to, skips: onList.skips }) : Queue.cut(fileClip);
+	const title = !personal && onList ? onList.title || '' : ktTrim(fileClip.note);
+	/* a listener's request waits for the controller: one is enough */
+	if (booth.requests.some((q) => q.file === file && q.clip.id === clipId)) return toast('Asked already. Waiting for the controller.');
+	if (booth.sending && booth.sending.has(key)) return;
+	const had = Queue.standing(allJobs(), file, clipId, cut);
+	if (had && (!booth.once || String(had.id).startsWith('asked:') || had.when === when || Queue.started(had))) return toast('Already in the queue.');
+	booth.sending = booth.sending || new Set();
+	booth.sending.add(key);
+	if (!had) booth.pending.set(key, { id: 'asked:' + key, file, clipId, n: fileClip.number || 0, title, by: settings.deviceName, sig: Queue.signature(cut, title), state: 'waiting', progress: 0, when, created: Date.now() });
+	wishAskedAgain(file, clipId, cut);
+	render();
+	const done = (words) => { booth.sending.delete(key); booth.pending.delete(key); if (words) toast(words); render(); };
+	/* a PC app that doesn't see to it itself: its own list is read first, for a job already asked for */
+	if (!booth.once) {
+		const res = await command('video.list', {});
+		const jobs = res.ok && res.data && Array.isArray(res.data.jobs) ? res.data.jobs : null;
+		if (jobs) booth.jobs = jobs;
+		if (!jobs || Queue.standing(jobs, file, clipId, cut)) return done(!jobs ? (res.error === 'not_connected' || res.error === 'disconnected' ? 'Connect to the PC first.' : "Couldn't see the PC's queue. Try again.") : 'Already in the queue.');
+	}
+	const args = { file, clipId, when };
+	if (personal) args.clip = boothClipJson(fileClip);
+	const res = await command('video.request', args);
+	const d = res.ok ? res.data || {} : null;
+	if (d && d.job) booth.jobs = booth.jobs.filter((j) => j.id !== d.job.id).concat([d.job]);
+	if (d && d.request) booth.requests = booth.requests.filter((q) => q.rid !== d.request.rid).concat([d.request]);
+	done(!d ? (leftOnPurpose(res) ? null : boothWords(res.error)) : d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
+		: d.already ? (d.job && d.job.when === 'after' ? 'It starts after the service.' : "It's in the queue.")
+			: now ? 'The PC is extracting the video.' : 'The PC makes the video after the service.');
+}
+/** Extract video using clip (or, for a listener, Ask for the video): its box, which only asks when. [o]: { file, clipId, fileClip, name, number, lenMs, personal } */
+function askWhen(o) {
+	const had = queuedJob(o.file, o.fileClip);
+	view.queueOpen = false;
+	view.vbox = { kind: 'extract', ...o, when: had ? had.when || 'now' : state.status && state.status.recActive ? 'after' : 'now' };
 	render();
 }
-const autoDownloads = [];
-/** a video asked for "when it's ready" is done: download it once */
-function autoDownloadReady() {
-	for (let i = autoDownloads.length - 1; i >= 0; i--) {
-		const a = autoDownloads[i];
-		const j = booth.jobs.find((x) => x.file === a.file && x.clipId === a.clipId && x.state === 'done' && (x.created || 0) >= a.since - 60000);
-		if (!j) continue;
-		autoDownloads.splice(i, 1);
-		downloadVideo(j, a.quality || '720', a.name);
+
+/* ---------- the sizes a video can come in (core/VideoSizes.kt) ---------- */
+/** A size of a video, in true millions of bytes. */
+const mbText = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n >= 1e6 ? Math.floor(n / 1e6) + ' MB' : Math.max(1, Math.floor(n / 1000)) + ' kB');
+const Sizes = {
+	COPIES: [1440, 1080, 720, 480, 360],
+	short: (info) => Math.min(info.w, info.h),
+	name(short) { return short < 300 ? short + 'p' : [2160, ...this.COPIES].reduce((a, b) => (Math.abs(b - short) < Math.abs(a - short) ? b : a)) + 'p'; },
+	label: (q) => (/^\d+$/.test(q) ? q + 'p' : 'Original'),
+	copyRate: (s) => (s >= 1440 ? 875000 : s >= 1080 ? 500000 : s >= 720 ? 190000 : s >= 480 ? 112000 : 65000),
+	recordingRate: (s) => (s >= 2000 ? 3500000 : s >= 1300 ? 2000000 : s >= 1000 ? 1000000 : s >= 700 ? 560000 : 310000),
+	original(info, lenMs) {
+		return info && info.bytes > 0 ? [info.bytes, true] : [Math.floor(lenMs / 1000 * this.recordingRate(info ? this.short(info) : 1080)), false];
+	},
+	bytes(info, lenMs, q) {
+		const all = this.original(info, lenMs)[0];
+		return /^\d+$/.test(q) ? Math.min(Math.floor(lenMs / 1000 * this.copyRate(Number(q))), all) : all;
+	},
+	/** what the PC gives for [q]: a size at or above the video's own is the original */
+	effective(q, info) { return !/^\d+$/.test(q) || (info && Number(q) >= this.short(info)) ? 'full' : q; },
+	choices(info, lenMs) {
+		const [size, exact] = this.original(info, lenMs);
+		if (!info || !(this.short(info) > 0)) return [{ q: 'full', title: 'Original', line: "The PC hasn't told its size yet", bytes: size, exact: false, suggested: false },
+			{ q: '720', title: '720p', line: 'Good for WhatsApp, Status and Reels', bytes: this.bytes(null, lenMs, '720'), exact: false, suggested: true }];
+		const short = this.short(info);
+		const below = this.COPIES.filter((c) => c < short).filter((c) => this.bytes(info, lenMs, String(c)) <= size * 0.85).slice(0, 3);
+		const suggested = short > 720 && below.includes(720) ? '720' : 'full';
+		const fps = info.fps > 0 ? ', ' + (Math.abs(info.fps - Math.round(info.fps)) < 0.005 ? Math.round(info.fps) : info.fps.toFixed(2)) + ' frames a second' : '';
+		return [{ q: 'full', title: 'Original · ' + this.name(short), line: info.w + ' × ' + info.h + fps, bytes: size, exact, suggested: suggested === 'full' },
+			...below.map((c) => {
+				const q = String(c);
+				return { q, title: c + 'p', line: q === suggested ? 'Good for WhatsApp, Status and Reels' : c >= 1440 ? 'Very sharp' : c >= 1080 ? 'Sharp, for YouTube and Facebook' : 'Smaller and quicker to send',
+					bytes: this.bytes(info, lenMs, q), exact: false, suggested: q === suggested };
+			})];
+	},
+	first: (choices) => (choices.find((c) => c.suggested) || choices[0]).q,
+	keep: (picked, choices) => (choices.some((c) => c.q === picked) ? picked : 'full'),
+};
+
+/* ---------- Download when ready (core/Wishes.kt): kept in this browser, so a reload doesn't lose it ---------- */
+const ANY_CUT = '*';
+let wishes = store.get('wanted', {});
+const saveWishes = () => store.set('wanted', wishes);
+const wishFor = (file, clipId) => wishes[file + '|' + clipId] || null;
+const ownCut = (file, clipId) => { const c = ClipLists.of(file).find((x) => x.id === clipId); return c ? Queue.cut(c) : null; };
+function forgetWish(key) { delete wishes[key]; saveWishes(); }
+function fetchWhenReady(file, clipId, quality, name, lenMs) {
+	const mine = ownCut(file, clipId);
+	const listed = (booth.lists[file] || []).find((b) => b.id === clipId);
+	const theirs = listed ? Queue.cut({ startMs: listed.from, endMs: listed.to, skips: listed.skips }) : null;
+	const job = allJobs().filter((j) => j.file === file && j.clipId === clipId && !j.kind).sort((a, b) => b.created - a.created)[0];
+	/* the cut of the job that is there, else the one the PC would make */
+	const cut = [theirs, mine].filter(Boolean).find((x) => job && Queue.sameCut(job, x)) || (listed && listed.state === 'official' ? theirs : null) || mine || theirs || ANY_CUT;
+	wishes[file + '|' + clipId] = { file, clipId, quality, name, lenMs, cut, mine: mine || '' };
+	saveWishes();
+	followWishes();
+}
+/** The clip was asked of the PC again, cut as [cut]: a wish for it goes on, with its size, for this one. */
+function wishAskedAgain(file, clipId, cut) {
+	const w = wishFor(file, clipId);
+	if (w) { Object.assign(w, { cut, mine: ownCut(file, clipId) || '' }); saveWishes(); }
+}
+/** A clip deleted (in any way) takes its wish with it. */
+function checkWishes() {
+	for (const [key, w] of Object.entries(wishes)) if (w.mine && ownCut(w.file, w.clipId) === null) forgetWish(key);
+}
+/** What a wish does now: [next, job]. Only a job of the cut asked for counts. */
+function wishNext(w, mineNow, jobs) {
+	if (w.mine && mineNow !== null && mineNow !== w.mine) return ['changed', null];
+	const job = jobs.filter((j) => j.file === w.file && j.clipId === w.clipId && !j.kind && (w.cut === ANY_CUT || Queue.sameCut(j, w.cut))).sort((a, b) => b.created - a.created)[0];
+	if (!job) return ['wait', null];
+	return [job.state === 'cancelled' ? 'drop' : job.state === 'failed' || job.state === 'missing' ? 'failed' : job.state === 'done' ? 'fetch' : 'wait', job];
+}
+/** A wanted video sets off once its job is done, this browser is connected and the controller, and the PC's list has come. */
+function followWishes() {
+	if (state.link !== 'connected' || !booth.available || !booth.listed || !state.canSendClipList) return;
+	for (const [key, w] of Object.entries(wishes)) {
+		const [next, job] = wishNext(w, ownCut(w.file, w.clipId), booth.jobs);
+		if (next === 'drop') forgetWish(key);
+		else if (next === 'fetch' && !fetching.has(key)) downloadVideo(job, Sizes.effective(w.quality, job.video), w.name, key);
 	}
 }
-/** the height of a video the PC made, as people say it: 1080p, 720p… */
-const qualityName = (job, q) => (q === '720' || q === true ? '720p' : q === '1080' ? '1080p' : (job && job.height ? job.height + 'p' : 'original'));
 const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes }, yes ? 'Approved. The PC makes the video.' : 'Declined.');
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
-/** Download: 720p, 1080p or the original, in its box */
-function askDownload(j, name, lenMs) {
-	view.vbox = { kind: 'download', job: j, name, number: j && j.n ? 'Clip ' + j.n : '', lenMs: lenMs || 0, quality: '720' };
+/** Download, or while the video is still on the queue "Download when ready": the box that asks the size. */
+function askDownload(file, clipId, name, number, lenMs) {
+	view.queueOpen = false;
+	view.vbox = { kind: 'download', file, clipId, name, number: number || '', lenMs: lenMs || 0, picked: null };
 	render();
 }
 /** the newest video of each clip of [file] */
 function latestVideos(file) {
 	const out = {};
-	for (const j of booth.jobs) if (j.file === file && j.state !== 'cancelled' && (!out[j.clipId] || j.created > out[j.clipId].created)) out[j.clipId] = j;
+	for (const j of allJobs()) if (j.file === file && !j.kind && j.state !== 'cancelled' && (!out[j.clipId] || j.created > out[j.clipId].created)) out[j.clipId] = j;
 	return out;
 }
 /** Overlaps among the clips still on the list; a duplicate shares 80% or more of the shorter one. */
@@ -2317,8 +2886,8 @@ function videoWords(j, clipSig) {
 	if (j.state === 'checking') return ['Checking the video', 'note'];
 	if (j.state === 'failed') return ["Video didn't work", 'warn'];
 	if (j.state === 'missing') return ['Recording not found on the PC', 'warn'];
-	if (j.state === 'paused') return ['Video paused', ''];
-	return [j.when === 'after' ? 'Video after the service' : 'Video waiting', ''];
+	if (j.state === 'paused') return ['In the queue · paused', ''];
+	return [j.when === 'after' ? 'In the queue · after the service' : 'In the queue', ''];
 }
 const badge = ([text, kind]) => h('span.booth-badge' + (kind ? '.' + kind : ''), text);
 const videoAskable = (v) => !v || v.state === 'done' || v.state === 'failed' || v.state === 'missing';
@@ -2359,6 +2928,8 @@ function boothSection(file) {
 		for (const o of ov) badges.push([o.duplicate ? 'Same as Clip ' + o.other.n : 'Overlaps Clip ' + o.other.n + ' by ' + hms(o.ms), o.duplicate ? 'warn' : '']);
 		const vw = videoWords(v, c.sig);
 		if (vw) badges.push(vw);
+		const lacks = missingWords(v);
+		if (lacks) badges.push([lacks, 'amber']);
 		const actions = [];
 		if (controller && c.state === 'suggested') {
 			actions.push(h('button.btn.primary.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'official', 'Accepted as Clip ' + c.n + '.') }, icon('check', 16), 'Accept'));
@@ -2373,13 +2944,15 @@ function boothSection(file) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
 			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
-				onclick: () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + boothName(c), (now) => requestVideo(file, c.id, now), { file, clipId: c.id, name: boothName(c), lenMs: boothKept(c) }) }, icon('cut', 16), label));
+				onclick: () => askWhen({ file, clipId: c.id, fileClip: { id: c.id, startMs: c.from, endMs: c.to, skips: c.skips, note: c.title || '', tags: c.tags, number: c.n }, name: boothName(c), number: 'Clip ' + c.n, lenMs: boothKept(c) }) }, icon('cut', 16), label));
 		}
 		if (controller && c.state === 'official' && !mine) actions.push(h('button.btn.text.small-btn', { type: 'button', onclick: () => boothSet(file, c.id, 'hidden', boothName(c) + ' put aside.') }, 'Put aside'));
 		return h('div.booth-clip',
 			h('div', h('strong', 'Clip ' + c.n), (c.title || '').trim() ? ' – ' + c.title.trim() : ''),
 			h('div.small', (mine ? 'You' : c.by || 'Someone') + ' · ' + spanText(c.from, c.to) + ' · ' + hms(boothKept(c)) + ((c.skips || []).length ? ' · ' + c.skips.length + ' cut out' : '')),
 			badges.length ? h('div.booth-badges', { 'aria-live': 'polite' }, badges.map(badge)) : null,
+			v && videoFailed(v) ? h('div.small', failure(v.error || '', v.errorCode || '', v.state === 'missing', c.from).line) : null,
+			lackSentence(v) ? h('div.small.ci-warn', lackSentence(v)) : null,
 			actions.length ? h('div.booth-actions', actions) : null);
 	};
 	return h('div.booth',
@@ -2395,8 +2968,8 @@ function boothSection(file) {
 }
 
 /**
- * On Clip info: where this clip stands with the booth (Put on the list or Suggest to the booth,
- * accepted as Clip 4…). Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * On Clip info: a quiet line saying where this clip stands on the booth list, when it is on one. Nothing to press: a clip list
+ * goes for a whole recording, never for one clip.
  */
 function clipBoothRow(r, c) {
 	if (!booth.available) return null;
@@ -2404,27 +2977,18 @@ function clipBoothRow(r, c) {
 	const file = obsFiles(full).find((f) => forObsFile(full, f).clips.some((x) => x.id === c.id));
 	if (!file) return null;
 	boothLoad(file);
-	const fileClip = forObsFile(full, file).clips.find((x) => x.id === c.id);
-	const controller = state.canSendClipList;
+	const mine = forObsFile(full, file).clips.find((x) => x.id === c.id);
 	const onList = (booth.lists[file] || []).find((b) => b.id === c.id);
-	const v = latestVideos(file)[c.id];
-	const canAsk = !onList && !(c.suggested && !controller);
-	const status = !onList ? (controller ? 'Not on the booth list yet' : c.suggested ? 'Suggested. Waiting for the PC to hear of it.' : 'Only in this browser')
-		: onList.state === 'official' ? 'On the booth list as Clip ' + onList.n
-			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n
-				: onList.state === 'dismissed' ? 'The controller didn’t take it for the booth'
+	if (!onList) return null;
+	const official = onList.state === 'official';
+	const status = official && !onList.edited && (onList.from !== mine.startMs || onList.to !== mine.endMs) ? 'The booth changed it'
+		: official ? (state.canSendClipList ? "On the PC's list as Clip " : 'On the booth list as Clip ') + onList.n
+			: onList.state === 'suggested' ? 'Suggested to the booth as Clip ' + onList.n + '. The controller decides.'
+				: onList.state === 'dismissed' ? "The controller didn't take it for the booth. It stays here."
 					: onList.joinedInto ? 'Joined into another clip on the booth list' : 'Put aside on the booth list';
-	/* the video was made from the clip's own times: the list is only the booth's record for the editors */
-	const made = v && v.state === 'done';
-	const sub = canAsk && made ? (controller ? 'Not needed for the video. Adds it to the list the editors get.' : 'Not needed for the video. Asks the controller to add it.')
-		: canAsk ? status : onList && onList.state === 'official' && onList.edited ? 'You changed it after the controller accepted it: the booth has your new times.'
-		: onList && onList.state === 'suggested' ? 'The controller decides' : null;
-	/* one plain row on Clip info, as the phone's: where it stands, and the step to take as a real button */
-	const official = onList && onList.state === 'official';
 	return h('div.ci-row' + (official ? '.ok' : ''), h('span.ci-row-ic', { 'aria-hidden': 'true' }, icon('list', 22)),
-		h('span.grow', h('b', status), sub && sub !== status ? h('small', sub) : null),
-		canAsk ? h('button.cp-btn.tonal', { type: 'button', 'aria-label': controller ? 'Put on the booth list' : 'Suggest to the booth', onclick: () => boothSuggest(file, c, fileClip) }, controller ? 'Put on the list' : 'Suggest')
-			: official ? h('span.ci-ok', { role: 'img', 'aria-label': 'On the list' }, icon('check', 22)) : null);
+		h('span.grow', h('b', status), official && onList.edited ? h('small', 'You changed it after the controller accepted it: the booth has your new times.') : null),
+		official ? h('span.ci-ok', { role: 'img', 'aria-label': 'On the list' }, icon('check', 22)) : null);
 }
 
 /* =============================================================== alerts */
@@ -2548,8 +3112,6 @@ const feedback = {
 	},
 	/** A slider reached a set point (the volume at "as set in OBS"): a vibration only, no sound. */
 	detent() { if (settings.haptics > 0) this.buzz([[18, 28, 40][settings.haptics - 1]], true); },
-	/** The editor's playhead was dragged past a labelled mark of the ruler: the shortest tick there is. */
-	mark() { if (settings.haptics > 0 && navigator.vibrate) navigator.vibrate(6); },
 	/* Browsers can't set vibration strength, only length, so stronger settings buzz longer. A tap
 	 * is already sized for its level; patterns are scaled. */
 	buzz(pattern, sized) {
@@ -2616,14 +3178,18 @@ async function postDesk(m) {
 }
 
 let toastTimer = 0;
+/** The editor's message, gone at once. */
+function clearMessage() { if (view.edit) view.edit.msg = ''; const el = $('#toast'); if (el) el.hidden = true; }
 function toast(text) {
+	/* Edit audio lies over the page: what is said is shown (and read out) there */
+	if (view.edit) { view.edit.msg = text; view.edit.msgUntil = Date.now() + 4000; if (view.edit.paint) view.edit.paint(); return; }
 	const el = $('#toast');
 	if (!el) return;
 	el.textContent = text;
 	el.hidden = false;
 	toast.at = Date.now();
 	clearTimeout(toastTimer);
-	toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+	toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(3500, String(text).length * 60));
 }
 
 /* =============================================================== views */
@@ -2637,7 +3203,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', view.vbox ? view.vbox.kind : '', !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', view.vbox ? view.vbox.kind : '', !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -2707,6 +3273,7 @@ function render() {
 	for (const el of root.querySelectorAll('input[type=range]')) fillRange(el);
 	rovingTabs(root);
 	boxGone(root);
+	letGoBars();
 	startFrames();
 	tick();
 }
@@ -2826,8 +3393,15 @@ function renderHead() {
 }
 
 /* Alerts don't sit on top of the screens: they notify, and show up in the Desk chat. */
+/** "Video didn't work", until it is opened, closed or no longer true. Rebuilt only when its words change, so it is read out once. */
 function renderBanners() {
-	$('#banners').replaceChildren();
+	const host = $('#banners'), m = failMessage(), sig = m ? m.title + '|' + m.text : '';
+	if (host.dataset.sig === sig) return;
+	host.dataset.sig = sig;
+	host.replaceChildren(...(m ? [h('div.fail-msg',
+		h('button.fail-open', { type: 'button', 'aria-label': m.title + '. ' + m.text + (failNotes.size === 1 ? ' Open the clip' : ' Open Recordings'), onclick: openFailures },
+			icon('alert', 22), h('span.grow', h('b', m.title), h('small', m.text))),
+		h('button.round.fail-x', { type: 'button', 'aria-label': 'Dismiss', onclick: () => { failNotes.clear(); showFailures(false); } }, icon('close', 20)))] : []));
 }
 
 /* ---------- every small box (0.30, S): one sheet ---------- */
@@ -2921,53 +3495,63 @@ function choiceCards(label, options, current, pick) {
 			h('button.box-card' + (current === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(current === id), 'data-key': 'card-' + id, onclick: () => pick(id) },
 				h('b', title), h('small', line)))));
 }
-/** The three sizes a video comes in, as radio rows with about how big each is (today's estimate from the clip's length). */
-const QUALITIES = [['720', '720p', 'Good for WhatsApp, Status and Reels'], ['1080', '1080p', 'Sharp, for YouTube and Facebook'], ['full', 'Original', 'As the PC extracted it, full camera quality. For editing']];
-const aboutSize = (lenMs, q) => mb(lenMs / 1000 * (q === '720' ? 190000 : q === '1080' ? 500000 : 1000000));
-const qualityLabel = (q) => (QUALITIES.find((x) => x[0] === q) || QUALITIES[0])[1];
-function qualityRows(lenMs, current, pick) {
-	return h('div.box-radios', { role: 'radiogroup', 'aria-label': 'Size' }, QUALITIES.map(([id, title, line]) =>
-		h('button.box-radio' + (current === id ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(current === id), 'data-key': 'q-' + id, onclick: () => pick(id) },
-			h('span.box-ring', { 'aria-hidden': 'true' }), h('span.grow', h('b', title), h('small', line)), h('span.box-size', 'about ' + aboutSize(lenMs, id)))));
-}
-
 /**
- * Extract video using clip (box 14): the clip's card, when (now or after the service), and for the controller whether it comes
- * to this device by itself once it's ready, and in which size. A listener asks the controller instead. Kept in view.vbox.
+ * Extract video using clip (box 14): the clip's card and when (now or after the service). The PC keeps the video in full camera
+ * quality; the size is asked when it is downloaded. A listener asks the controller for it instead. Kept in view.vbox.
  */
 function extractBox(b) {
-	const controller = state.canSendClipList, lenMs = b.lenMs || 0;
-	const busy = !!(state.status && state.status.recActive);
+	const controller = state.canSendClipList, lenMs = b.lenMs || 0, recording = !!(state.status && state.status.recActive);
 	const close = () => { view.vbox = null; render(); };
+	/* already on the PC's queue: the box changes when that one job starts, it never adds one */
+	const queued = queuedJob(b.file, b.fileClip);
+	const whenFirst = queued ? queued.when || 'now' : recording ? 'after' : 'now';
+	/* only a video the PC hasn't begun can start at another time, and only a PC that knows how can change it */
+	const whenOpen = !queued || (booth.once && !Queue.started(queued));
+	const title = queued ? 'Already in the queue' : controller ? 'Extract video using clip' : 'Ask for the video';
+	const sub = !queued ? (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC.'
+		: whenOpen ? 'The PC extracts this video once. You can change when it starts.' : 'The PC extracts this video once.';
+	const go = () => { view.vbox = null; requestVideo(b.file, b.clipId, b.when === 'now', b.fileClip, b.personal); render(); };
 	const body = [clipCard(b.name, [b.number && b.name.indexOf(b.number) !== 0 ? b.number : null, lenMs ? clipLength(lenMs) : null].filter(Boolean).join(' · ')),
-		choiceCards('When', [['now', 'Now', (lenMs ? 'Ready in about ' + Math.max(1, Math.round(lenMs / 60000)) + ' min. ' : '') + 'The PC works harder' + (busy ? ' while OBS records.' : '.')],
-			['after', 'After the service', 'Starts when OBS stops recording and streaming.']], b.when, (v) => { b.when = v; render(); })];
-	if (controller && b.later) {
-		body.push(choiceCards('Send to this device', [['later', 'Later', 'Stays on the PC until you tap Download.'],
-			['ready', 'When it’s ready', qualityLabel(b.quality) + ', about ' + aboutSize(lenMs, b.quality) + '. It downloads here by itself. Keep this page open.']], b.send, (v) => { b.send = v; render(); }));
-		if (b.send === 'ready') body.push(h('div.box-group', h('div.box-label', 'Size'), qualityRows(lenMs, b.quality, (v) => { b.quality = v; render(); })));
-	}
-	return openBox(box({ cls: '.vbox', id: 'vbox-title', title: controller ? 'Extract video using clip' : 'Ask for the video',
-		sub: (controller ? '' : 'The controller approves it. ') + 'Cut from the OBS recording on the PC, full camera quality.',
-		closeName: controller ? 'Close Extract video' : 'Close Ask for the video', onClose: close, body,
-		main: { label: controller ? 'Extract video using clip' : 'Ask for it', icon: 'pc', key: 'vbox-go', run: () => {
-			view.vbox = null;
-			b.go(b.when === 'now');
-			if (controller && b.later && b.send === 'ready') { autoDownloads.push({ ...b.later, quality: b.quality, since: Date.now() }); toast('It downloads here as soon as the PC has it.'); }
-			render();
-		} } }));
+		whenOpen ? choiceCards('When', [['now', 'Now', queued ? 'As soon as the videos ahead of it are done.'
+			: 'Ready in about ' + Math.max(1, Math.floor(lenMs / 60000)) + ' min. The PC works harder' + (recording ? ' while OBS records.' : '.')],
+		['after', 'After the service', 'Starts when OBS stops recording and streaming.']], b.when, (v) => { b.when = v; render(); })
+			: queued && !booth.once ? h('p.box-line', 'The PC app needs the update to change when it starts.') : null,
+		controller ? h('p.box-line', 'The PC keeps it in full camera quality. You choose the size when you download it to this device.') : null];
+	return openBox(box({ cls: '.vbox', id: 'vbox-title', title, sub, closeName: queued ? 'Close' : controller ? 'Close Extract video' : 'Close Ask for the video', onClose: close, body,
+		main: queued ? { label: 'Save change', key: 'vbox-go', off: !whenOpen || b.when === whenFirst, run: go }
+			: { label: controller ? 'Extract video using clip' : 'Ask for it', icon: 'pc', key: 'vbox-go', run: go },
+		second: queued ? { label: 'Close', key: 'vbox-close', run: close } : null }));
 }
-/** Download to this device (box 15): the same card, the three sizes, and the main key saying about how big it is. */
+/**
+ * The one place that asks the size (box 15): the video's own, then smaller ones, each with about how big it is and one of
+ * them suggested. For a video the PC has made it downloads it now; while it is on the queue it is "Download when ready".
+ */
 function downloadBox(b) {
 	const close = () => { view.vbox = null; render(); };
-	const size = aboutSize(b.lenMs, b.quality);
-	return openBox(box({ cls: '.vbox', id: 'vbox-title', title: 'Download to this device', closeName: 'Close Download to this device', onClose: close,
-		body: [clipCard(b.name, [b.number && b.name.indexOf(b.number) !== 0 ? b.number : null, b.lenMs ? clipLength(b.lenMs) : null].filter(Boolean).join(' · ')),
-			qualityRows(b.lenMs, b.quality, (v) => { b.quality = v; render(); }),
-			/* the browser can't see how much room its downloads have, so no size is ever said not to fit */
-			h('p.box-line', 'A 720p or 1080p copy is made by the PC first, then comes over the Wi-Fi. Your browser saves it with its other downloads; it stays on the PC too.')],
-		main: { label: 'Download · about ' + size, icon: 'down', key: 'vbox-go', name: 'Download to this device, ' + qualityLabel(b.quality) + ', about ' + size,
-			run: () => { view.vbox = null; downloadVideo(b.job, b.quality, b.name); render(); } } }));
+	const job = latestVideos(b.file)[b.clipId];
+	if (!job) { view.vbox = null; return null; }
+	const ahead = job.state !== 'done', wish = wishFor(b.file, b.clipId);
+	const choices = Sizes.choices(job.video, b.lenMs);
+	const want = b.picked || (wish && wish.quality);
+	const picked = want ? Sizes.keep(want, choices) : Sizes.first(choices);
+	const choice = choices.find((c) => c.q === picked);
+	const size = (c) => (c.exact ? '' : 'about ') + mbText(c.bytes);
+	const words = ahead ? 'Download when ready' : 'Download to this device';
+	const rows = h('div.box-radios', { role: 'radiogroup', 'aria-label': 'Size' }, choices.map((c) =>
+		h('button.box-radio' + (picked === c.q ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(picked === c.q), 'data-key': 'q-' + c.q, onclick: () => { b.picked = c.q; render(); } },
+			h('span.box-ring', { 'aria-hidden': 'true' }), h('span.grow', h('b', c.title, c.suggested ? h('span.box-mark', 'Suggested') : null), h('small', c.line)), h('span.box-size', size(c)))));
+	return openBox(box({ cls: '.vbox', id: 'vbox-title', title: words, sub: ahead ? 'It downloads here by itself once the PC has extracted it. Keep this page open.' : null,
+		closeName: 'Close ' + words, onClose: close,
+		body: [clipCard(b.name, [b.number && b.name.indexOf(b.number) !== 0 ? b.number : null, b.lenMs ? clipLength(b.lenMs) : null].filter(Boolean).join(' · ')), rows,
+			h('p.box-line', 'Your browser saves it with its other downloads; it stays on the PC too.')],
+		main: { label: (ahead ? 'Download when ready' : 'Download') + ' · ' + size(choice), icon: 'down', key: 'vbox-go', name: words + ', ' + Sizes.label(picked) + ', ' + size(choice),
+			run: () => {
+				view.vbox = null;
+				if (ahead) fetchWhenReady(b.file, b.clipId, picked, b.name, b.lenMs);
+				else { forgetWish(b.file + '|' + b.clipId); downloadVideo(job, Sizes.effective(picked, job.video), b.name); }
+				render();
+			} },
+		second: ahead && wish ? { label: "Don't download", key: 'vbox-dont', run: () => { view.vbox = null; forgetWish(b.file + '|' + b.clipId); render(); } } : null }));
 }
 
 /* ---------- connecting: Name this browser, Waiting for Allow, Booth PIN, Connected; the page under them is Monitor's Not connected ---------- */
@@ -3369,7 +3953,7 @@ function soundStrip() {
 		marks = stripMarks(x, now);
 		const pen = canvasPen(canvas);
 		if (!pen) return;
-		const { g, w, h: hh } = pen, mid = hh / 2, step = 4, bw = 2, n = Math.max(1, Math.floor(w / step)), start = now - STRIP_MS;
+		const { g, w, h: hh } = pen, mid = hh / 2, bar = barMeasure(), step = bar.pitch, n = bar.count(w), start = now - STRIP_MS;
 		const vals = new Array(n).fill(null);
 		let liveTop = 0;
 		if (x && now > 0) for (let k = 0; k < n; k++) {
@@ -3390,9 +3974,8 @@ function soundStrip() {
 			if (!v) continue;
 			const a = v.live != null ? v.live / Math.max(0.1, liveTop) : v.v;
 			const fx = (k * step) / w, m = marks.find((q) => fx >= q.from && fx <= q.to);
-			const bh = Math.max(0.04, Math.min(1, a)) * hh;
 			g.fillStyle = ink(!m ? '--waveform' : m.running ? '--text' : '--blue');
-			g.fillRect(k * step, mid - bh / 2, bw, bh);
+			soundBar(g, k * step, mid, Math.max(0.04, Math.min(1, a)) * hh, bar);
 		}
 		left.textContent = has ? '10 min ago' : 'No sound yet';
 		right.textContent = has ? 'now' : '';
@@ -3461,15 +4044,14 @@ function latestClips() {
 		requestAnimationFrame(() => {
 			const pen = canvasPen(pic);
 			if (!pen) return;
-			const { g, w, h: hh } = pen, n = Math.max(4, Math.floor(w / 5)), span = Math.max(1, c.endMs - c.startMs);
+			const { g, w, h: hh } = pen, bar = barMeasure(), n = bar.count(w), left = bar.left(w, n), span = Math.max(1, c.endMs - c.startMs);
 			g.fillStyle = tokenColour(playing ? '--on-blue' : '--on-blue-tint');
 			let any = false;
 			for (let k = 0; k < n; k++) {
 				const v = Wave.bar(x.file, c.startMs + (span * k) / n, c.startMs + (span * (k + 1)) / n);
 				if (v == null) continue;
 				any = true;
-				const bh = Math.max(0.1, Math.min(1, v / Wave.scale(x.file))) * hh;
-				g.fillRect(k * 5, (hh - bh) / 2, 2.5, bh);
+				soundBar(g, left + k * bar.pitch, hh / 2, Math.max(0.1, Math.min(1, v / Wave.scale(x.file))) * hh, bar);
 			}
 			/* no sound known: a quiet line, never made-up bars */
 			if (!any) { g.globalAlpha = 0.5; g.fillRect(0, hh / 2 - 1, w, 2); }
@@ -4223,27 +4805,26 @@ function nearDay(at, now = Date.now()) {
 	return d === n.toDateString() ? 'Yesterday' : null;
 }
 const otherYear = (at, now) => new Date(at).getFullYear() !== new Date(now).getFullYear();
-/** "Today, 09:30", "Yesterday, 19:00", "Sunday, 10:00", "Sunday, 10:00 · 2025"; [dayOnly]: "Today", "Sunday". The date tile beside it has the day and month. */
-function sessionTitle(at, now = Date.now(), dayOnly = false) {
-	const d = new Date(at);
-	return (nearDay(at, now) || d.toLocaleDateString(undefined, { weekday: 'long' })) + (dayOnly ? '' : ', ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()))
-		+ (otherYear(at, now) ? ' · ' + d.getFullYear() : '');
-}
 /** A session named with its date, where no tile stands beside it: "Sunday 13 Dec, 10:00" (and the year when it isn't this one). */
 const sessionDate = (at, now = Date.now()) => dayDate(at, now) + ', ' + pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
 /** "Sunday 13 Dec", and the year when it isn't this one. */
 function dayDate(at, now = Date.now()) {
 	const d = new Date(at);
-	return d.toLocaleDateString(undefined, { weekday: 'long' }) + ' ' + d.getDate() + ' ' + d.toLocaleDateString(undefined, { month: 'short' }) + (otherYear(at, now) ? ' ' + d.getFullYear() : '');
+	return dateSaid(d, { weekday: 'long' }) + ' ' + d.getDate() + ' ' + dateSaid(d, { month: 'short' }) + (otherYear(at, now) ? ' ' + d.getFullYear() : '');
 }
 /** A moment's day: "Today", "Yesterday", "Sunday 13 Dec". */
 const dayLabel = (at) => nearDay(at) || dayDate(at);
-const monthName = (at) => new Date(at).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-/** The day's colour in the list: Sunday blue, Saturday teal, Monday to Friday violet (never a state's green, amber or red). */
+const dateFormats = new Map();
+/** A date said as [options] ask, by one formatter kept for each way of asking. */
+function dateSaid(at, options) {
+	const key = JSON.stringify(options);
+	let f = dateFormats.get(key);
+	if (!f) dateFormats.set(key, f = new Intl.DateTimeFormat(undefined, options));
+	return f.format(at);
+}
+const monthName = (at) => dateSaid(at, { month: 'long', year: 'numeric' });
+/** The day's own colour: Sunday blue, Saturday teal, Monday to Friday violet; rose is only a neighbour's way out (boxHues). */
 const dayHue = (at) => ['sun', 'week', 'week', 'week', 'week', 'week', 'sat'][new Date(at).getDay()];
-/** The date tile: the day number big, the short month under it; today's filled. */
-const dateTile = (at) => h('span.rl-tile.day-' + dayHue(at) + (nearDay(at) === 'Today' ? '.today' : ''), { 'aria-hidden': 'true' },
-	h('b', String(new Date(at).getDate())), h('small', new Date(at).toLocaleDateString(undefined, { month: 'short' }).toUpperCase()));
 /**
  * The order of the list, newest first: a heading before the first card of each month, each session ({ at, o }) as its card, and
  * clips no OBS recording holds ({ at, x }) next to each other on the same day sharing one card ({ at, loose: [...] }).
@@ -4495,19 +5076,22 @@ function clipItemRow(x, q) {
 	on ? h('span.sp-ton', { 'aria-hidden': 'true' }, icon(playing ? 'stop' : 'play', 22)) : null), tid, (el) => {
 		if (hasVideo) { const u = heroStill(file, x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); el.dataset.still = file + '@' + Math.round(x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); if (u) el.style.backgroundImage = 'url("' + u + '")'; return; }
 		const old = el.querySelector('.sp-tbars');
-		if (old) old.replaceWith(soundBars(22, clipLoud(r, c, 22), 'sp-tbars'));
+		if (old) soundBars(22, clipLoud(r, c, 22), 'sp-tbars', old); // drawn into its own place, again as the sound comes
 		rlLoad(r.file);
 	}, [r.file]);
-	const btn = !selecting && s && s.rowAct ? (s.rowAct.ic === 'down'
-		? h('button.sp-rbtn.round-dl', { type: 'button', 'aria-label': s.rowAct.full, title: s.rowAct.full, onclick: s.rowAct.fn }, icon('down', 22))
-		: h('button.sp-rbtn.' + s.rowAct.kind, { type: 'button', 'aria-label': (s.rowLabel || s.rowAct.label) + ': ' + s.rowAct.full, onclick: s.rowAct.fn }, s.rowLabel || s.rowAct.label)) : null;
+	/* at most one button: Download, or Try again */
+	const btn = !selecting && s && (s.act === 'download' || (s.step === 'failed' && s.act === 'again')) ? (s.act === 'download'
+		? h('button.sp-rbtn.round-dl', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': s.full, title: s.full, onclick: s.fn }, icon('down', 22))
+		: h('button.sp-rbtn.bad', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
 	const flash = spFlash && spFlash.id === c.id && Date.now() < spFlash.until;
-	const state = s ? h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.row) : null;
+	const later = s && s.hasWish && (s.step === 'waiting' || s.step === 'extracting') ? s.note : null;
+	const state = !s ? null : s.step === 'extracting' ? queuePill(s.short, s.extracted, later) : s.step === 'waiting' ? queuePill(s.short, null, later)
+		: h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.short, s.short2 ? h('span.sp-missing', s.short2) : null);
 	const tags = settings.showTags !== false && (c.tags || []).length ? h('span.row-tags', c.tags.map((t) => h('span.row-tag', lit(tagLabel(t), q)))) : null;
 	const name = c.note || shortName(c);
 	const open = h('button.sp-open', { type: 'button', 'data-key': 'open:' + cssId(c.id),
 		role: selecting ? 'checkbox' : undefined, 'aria-checked': selecting ? String(picked) : undefined,
-		'aria-label': (selecting ? '' : 'Clip info: ') + clipName(c, r) + (c.fav ? ', starred' : '') + (s ? '. ' + s.row : ''),
+		'aria-label': (selecting ? '' : 'Clip info: ') + clipName(c, r) + (c.fav ? ', starred' : '') + (s ? '. ' + s.short + (s.short2 ? ', ' + s.short2 : '') + (later ? '. ' + later : '') : ''),
 		onclick: selecting ? pick : () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); } },
 	h('b', c.fav ? h('span.rl-star', { 'aria-hidden': 'true' }, icon('starOn', 14)) : null, lit(name, q)),
 	h('small', (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)) + ' · ' + x.by),
@@ -4539,8 +5123,7 @@ function sessionSound(o, items, loud) {
 		'aria-valuemin': '0', 'aria-valuemax': String(Math.round(total / 1000)) },
 	items.map((x) => h('span.sp-lit', { style: { left: (x.fc.startMs / total * 100) + '%', width: Math.max(0.6, (x.fc.endMs - x.fc.startMs) / total * 100) + '%' } })),
 	lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'wave:' + file, (el) => {
-		const b = soundBars(N, (k) => loud.loud(total * k / N, total * (k + 1) / N), 'sp-bars');
-		el.className = b.className; el.replaceChildren(...b.childNodes);
+		soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
 		for (const rf of loud.files) rlLoad(rf);
 	}, loud.files),
 	h('i.sp-line'), h('span.sp-bubble'));
@@ -4621,28 +5204,6 @@ function showClip(id) {
 	const open = row.querySelector('.sp-open');
 	if (open) open.focus({ preventScroll: true });
 }
-/** The clip list in one slim line: every state it had (send, new clips since, sent with Send again, locked with its reason). */
-function clipListLine(file, items) {
-	if (!items.length) return null;
-	const controller = state.canSendClipList;
-	const sent = sentList(file), ids = items.map((x) => x.c.id);
-	const fresh = ids.filter((id) => !sent || !sent.ids.includes(id)).length;
-	const at = sent ? new Date(sent.at) : null, atText = at ? pad2(at.getHours()) + ':' + pad2(at.getMinutes()) : '';
-	const send = () => (controller ? sendClipListNow(file).then(render) : submitList(file));
-	const reason = state.link !== 'connected' ? 'Connect to the PC to send the clip list.' : controller ? null
-		: !state.hasController ? 'Nobody can send clip lists until the booth chooses a controller.'
-			: !state.canSendLists ? "The booth hasn't let this browser send clip lists. You still hear the service and keep your own clips." : null;
-	const fullSend = controller ? 'Send clip list to the PC' : 'Send my clip list to the booth';
-	if (reason) return h('div.sp-list.off', h('span.sp-list-ic', icon('lock', 20)), h('div.grow', h('b', fullSend), h('small', reason)));
-	if (sent && !fresh) return h('div.sp-list.done', { role: 'status' }, h('span.sp-list-ic', icon('check', 20)),
-		h('div.grow', h('b', controller ? 'Clip list is on the PC' : 'On the booth, under your name'), h('small', 'Sent at ' + atText + ' with ' + (sent.clips === 1 ? 'its 1 clip' : controller ? 'all ' + sent.clips + ' clips' : sent.clips + ' clips'))),
-		h('button.cp-btn.text', { type: 'button', onclick: send }, 'Send again'));
-	return h('div.sp-list', h('span.sp-list-ic', icon('list', 20)), h('div.grow', h('b', 'Clip list'),
-		h('small', sent ? (fresh === 1 ? '1 new clip since it was sent at ' : fresh + ' new clips since it was sent at ') + atText
-			: controller ? 'Not on the PC yet' : 'The booth sees it under your name' + (settings.deviceName ? ', ' + settings.deviceName : ''))),
-	h('button.cp-btn.text', { type: 'button', 'aria-label': fullSend, onclick: send }, controller ? 'Send to the PC' : 'Send to the booth'));
-}
-
 /** Opens or folds a session in place: its header stays where it was on the screen. */
 function foldSession(file) {
 	const sid = cssId(file), main = $('.main');
@@ -4686,38 +5247,45 @@ function openSession(file, clipId) {
 	if (clipId) setTimeout(() => showClip(clipId), 60);
 }
 
+/** "Morning", "Afternoon", "Evening", "Night". */
+const partOfDay = (at) => { const hh = new Date(at).getHours(); return hh >= 5 && hh <= 11 ? 'Morning' : hh >= 12 && hh <= 16 ? 'Afternoon' : hh >= 17 && hh <= 21 ? 'Evening' : 'Night'; };
+/** A session's time in a pill of its date's colour; the date shows under it once the date's heading has scrolled away. */
+const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes())),
+	h('small', new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' })));
 /**
- * One session in the list, as one card: its header (date tile, when, length and clips, an exception line, open: the OBS file's name;
- * ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip matched, of
- * [total]; the header then opens the session.
+ * One session in its date's box, as one card: its header (time, part of the day, length and clips, an exception line, open: the OBS
+ * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
+ * matched, of [total]; the header then opens the session.
  */
 function sessionSection(o, items, all, found = false, total = 0) {
-	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file), title = sessionTitle(o.startedAt);
+	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file), part = partOfDay(o.startedAt);
 	const st = obsState(o);
 	const vids = booth.available ? rlVideos(file) : {}, videos = items.filter((x) => vids[x.c.id] && vids[x.c.id].state === 'done').length;
-	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), found ? items.length + ' of ' + clipsText(total) : clipsText(items.length), videos ? (videos === 1 ? '1 video' : videos + ' videos') : null].filter(Boolean).join(' · ');
+	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), found ? items.length + ' of ' + clipsText(total) : items.length ? clipsText(items.length) : 'no clips', videos ? (videos === 1 ? '1 video' : videos + ' videos') : null].filter(Boolean).join(' · ');
 	/* a second line only for an exception: recording now, saving, a save that didn't work */
 	const exc = o.live ? ['Recording now', 'rec'] : st.action === 'stop' ? [st.line, 'blue'] : st.action === 'retry' ? [st.line, 'amber'] : null;
+	/* a folded card says when the PC's list is behind (the open one has its line) */
+	const behind = !open && !found && (items.length || sentList(file)) && listStateFor(file).kind === 'changed';
 	const toggle = found ? () => openSession(file) : () => foldSession(file);
-	/* spoken: the words seen, then the tile's date, so two Sundays don't sound alike */
-	const spoken = title + ', ' + new Date(o.startedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+	/* spoken: the part of the day with its date, so two mornings don't sound alike */
+	const spoken = part + ', ' + sessionDate(o.startedAt);
 	const head = h('div.rl-shead',
-		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + spoken + ', ' + facts + (exc ? ', ' + exc[0] : '') + (open ? ', ' + name : '') },
-			dateTile(o.startedAt),
-			h('span.rl-words', h('b.rl-title', title), h('small.rl-facts', facts), exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null,
+		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + spoken + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', The PC has an older list' : '') + (open ? ', ' + name : '') },
+			timePill(o.startedAt),
+			h('span.rl-words', h('b.rl-title', part), h('small.rl-facts', facts), exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null,
+				behind ? h('small.rl-exc.amber', state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list') : null,
 				/* open: the OBS file's own name, to match it with the file on the PC */
 				open ? h('small.rl-file', name) : null)),
 		h('button.round.rl-more', { type: 'button', 'data-key': 'sess-more:' + sid, 'aria-label': 'More about ' + spoken, 'aria-haspopup': 'dialog',
 			onclick: () => { view.pgFocus = 'sess-more:' + sid; view.sheet = { obs: file }; view.sheetMode = 'clip'; render(); } }, icon('moreV', 22)),
 		found ? null : h('button.round.rl-chev' + (open ? '.up' : ''), { type: 'button', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Open ') + spoken, onclick: toggle }, icon('chevDown', 24)));
-	const card = 'section.rl-card.rl-sess.day-' + dayHue(o.startedAt);
+	const card = 'section.rl-card.rl-sess';
 	if (found) return h(card + '.found', { 'data-sess': sid }, head, h('div.sp-rows', items.map((x) => clipItemRow(x, (view.q || '').trim().toLowerCase()))));
 	const loud = sessionLoud(file, all);
 	if (!open) {
 		const total = Math.max(1, o.durationMs || 0, ...items.map((x) => x.fc.endMs)), N = 72;
 		const bars = lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'strip:' + file, (el) => {
-			const b = soundBars(N, (k) => loud.loud(total * k / N, total * (k + 1) / N), 'sp-bars');
-			el.className = b.className; el.replaceChildren(...b.childNodes);
+			soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
 			for (const rf of loud.files) rlLoad(rf);
 		}, loud.files);
 		return h(card, { 'data-sess': sid }, head,
@@ -4734,11 +5302,47 @@ function sessionSection(o, items, all, found = false, total = 0) {
 		h('div.rl-rows', rows, !controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
 	return h(card + '.open', { 'data-sess': sid }, head, body);
 }
-/** Clips no OBS recording holds, of one day, in a card of the same look: tile, "Today" / "Sunday", and what they are, said once. */
-function looseCard(at, rows, of = rows.length) {
-	return h('section.rl-card.loose.day-' + dayHue(at), h('div.rl-shead', h('div.rl-name', dateTile(at),
-		h('span.rl-words', h('b.rl-title', sessionTitle(at, Date.now(), true)), h('small.rl-facts', (of === rows.length ? clipsText(of) : rows.length + ' of ' + clipsText(of)) + ' · not in an OBS recording')))),
-	h('div.sp-rows', rows));
+/** "1 clip · not in an OBS recording": a card of clips no OBS recording holds, of one day. */
+function looseCard(rows, of = rows.length) {
+	const facts = (of === rows.length ? clipsText(of) : rows.length + ' of ' + clipsText(of)) + ' · not in an OBS recording';
+	return h('section.rl-card.loose', h('div.rl-shead', h('div.rl-name', h('span.rl-words', h('h4.rl-title', 'No recording'), h('small.rl-facts', facts)))), h('div.sp-rows', rows));
+}
+/** Colours a glance could take for one another: the same, blue by violet, violet by rose. */
+const alikeHues = (a, b) => a === b || [a, b].sort().join() === 'sun,week' || [a, b].sort().join() === 'other,week';
+/**
+ * A colour for each date box, [days] newest first: the day's own, unless that would sit by a box of the same or a look-alike
+ * colour. Chosen from the oldest up, so a new day on top never recolours the ones under it.
+ */
+function boxHues(days) {
+	const out = new Array(days.length);
+	let below = null;
+	for (let i = days.length - 1; i >= 0; i--) {
+		out[i] = [dayHue(days[i]), 'sun', 'sat', 'week', 'other'].find((x) => below === null || !alikeHues(x, below));
+		below = out[i];
+	}
+	return out;
+}
+/** Each date's colour over the whole list, by its day: the OBS recordings' and the loose clips' days. */
+function dayHues(obs, looseAts = []) {
+	const days = new Map();
+	for (const at of obs.map((o) => o.startedAt).concat(looseAts).sort((a, b) => b - a)) { const d = new Date(at).toDateString(); if (!days.has(d)) days.set(d, at); }
+	const hues = boxHues([...days.values()]);
+	return new Map([...days.keys()].map((d, i) => [d, hues[i]]));
+}
+/** A date box's heading stays where it is; a session header stuck with that heading scrolled away shows the date too. */
+function rlStuck() {
+	const main = $('.main');
+	if (!main) return;
+	const look = () => {
+		const top = main.getBoundingClientRect().top;
+		for (const head of main.querySelectorAll('.day-box .rl-shead')) {
+			const day = head.closest('.day-box').querySelector('.day-head'), r = head.getBoundingClientRect();
+			head.classList.toggle('stuck', day.getBoundingClientRect().bottom <= r.top + 1 && r.top > top && day.getBoundingClientRect().bottom < top + ($('#view .rl-head') ? $('#view .rl-head').offsetHeight : 0));
+		}
+	};
+	if (!main.rlStuckWatch) { main.rlStuckWatch = true; main.addEventListener('scroll', () => main.rlStuck(), { passive: true }); }
+	main.rlStuck = look;
+	look();
 }
 
 function recordingsPage() {
@@ -4797,6 +5401,9 @@ function recordingsPage() {
 			(showTags ? top : view.tag ? [view.tag] : []).map((t) => chip(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
 			showTags && tagsInUse.length > top.length ? chip('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null]));
 
+	/* the PC's video queue, while anything is on it */
+	const queued = queueTop();
+	if (queued) out.push(queued);
 	/* videos others asked for: one slim line, opening today's card */
 	const asks = videoRequestsCard();
 	if (asks) out.push(view.reqOpen ? asks : h('button.rl-asks', { type: 'button', onclick: () => { view.reqOpen = true; render(); } }, icon('pc', 18),
@@ -4805,9 +5412,31 @@ function recordingsPage() {
 
 	const atOf = (r, c) => c.createdAt || r.startedAt;
 	const looseRow = ([r, c]) => clipItemRow({ r, c, fc: null, n: c.number, by: settings.deviceName || 'This browser', file: null }, q);
-	/* the cards in the list's order: a month heading before each month's first; sessions, and the loose clips of a day together */
-	const cards = (entries) => listPlan(entries.sort((a, b) => b.at - a.at)).map((p) => p.month ? h('h2.rl-month', p.month)
-		: p.loose ? looseCard(p.at, p.loose.map((e) => looseRow(e.x)), p.of) : p.items ? sessionSection(p.o, p.items, all, true, p.total) : sessionSection(p.o, sessionItems(p.o.file, all), all));
+	const hues = dayHues(obs, allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
+	/* the cards in the list's order: a month heading before each month's first; the cards of one date in a box of that date's colour */
+	const cards = (entries) => {
+		const out = [];
+		let box = null;
+		for (const p of listPlan(entries.sort((a, b) => b.at - a.at))) {
+			if (p.month) { out.push(h('h2.rl-month', p.month)); box = null; continue; }
+			const day = new Date(p.at).toDateString();
+			if (!box || box.day !== day) { box = { day, at: p.at, sessions: 0, clips: 0, cards: [], el: h('div.day-box') }; out.push(box); }
+			const items = p.loose ? p.loose : p.items || sessionItems(p.o.file, all);
+			if (p.o) box.sessions++;
+			box.clips += items.length;
+			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, items, all, !!p.items, p.total));
+		}
+		return out.map((b) => (b.cards ? dayBox(b, hues.get(b.day)) : b));
+	};
+	const dayBox = (b, hue) => {
+		const d = new Date(b.at), now = Date.now(), near = nearDay(b.at, now);
+		const name = (near || dateSaid(d, { weekday: 'long' })) + (otherYear(b.at, now) ? ' · ' + d.getFullYear() : '');
+		const facts = [b.sessions ? (b.sessions === 1 ? '1 session' : b.sessions + ' sessions') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
+		return h('section.day-box.day-' + hue, { 'aria-label': (near ? near + ', ' : '') + dayDate(b.at, now) + ', ' + facts },
+			h('div.day-head', h('span.rl-tile' + (near === 'Today' ? '.today' : ''), { 'aria-hidden': 'true' }, h('b', String(d.getDate())), h('small', dateSaid(d, { month: 'short' }).toUpperCase())),
+				h('span.rl-words', h('h3', name), h('small', facts))),
+			h('div.day-cards', b.cards));
+	};
 	if (!obs.length && !allClips.length) {
 		out.push(h('section.sp-empty.rl-none', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No recordings yet'),
 			h('p', 'Recordings OBS makes while this browser is connected show up here, with the clips marked in them. They stay on the PC. Press Start clip on Monitor to mark one.'),
@@ -4849,7 +5478,7 @@ function recordingsPage() {
 	rl.anim = null;
 	if (filtering) rl.pad = 0;
 	out.push(h('div.rl-pad', { 'aria-hidden': 'true', style: { height: rl.pad + 'px' } }));
-	setTimeout(() => { rlWatch(); rlPad(); }, 0);
+	setTimeout(() => { rlWatch(); rlPad(); rlStuck(); }, 0);
 	/* the head's height, for the session headers that stick under it */
 	setTimeout(() => { const hd = $('#view .rl-head'), pg = hd && hd.closest('.page'); if (!pg) return; pg.style.setProperty('--rl-head', hd.offsetHeight + 'px'); const sh = Math.max(0, ...[...pg.querySelectorAll('.rl-shead')].map((x) => x.offsetHeight)); if (sh) pg.style.setProperty('--rl-shead', sh + 'px'); }, 0);
 	/* back from a sheet opened here: to the control that opened it */
@@ -5159,6 +5788,7 @@ const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.ST
  * channel) in every 10 ms, so its peaks and pauses are the ones you hear. Kept per recording. */
 const Wave = {
 	BIN: 10, CHUNK: 10000,
+	version: 0, // goes up as more sound is read
 	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Set(), read: new Set(),
 	/**
 	 * Reads the whole of [file]'s saved sound quietly in the background, so the strip of the whole
@@ -5214,26 +5844,33 @@ const Wave = {
 			if (v > bins[at]) bins[at] = v;
 		}
 		this.scales.delete(file);
+		this.version++;
 	},
-	/** One bar's height for [t0]..[t1] of [file] (0..1, linear): mostly its average, with some of its loudest moment. Null if not read. */
-	bar(file, t0, t1) {
+	/** The loudest moment and the average of [t0]..[t1], walked a 10 s chunk at a time. Null if none of it is read. */
+	read10(file, t0, t1) {
 		let top = 0, sum = 0, n = 0;
-		for (let t = Math.max(0, Math.floor(t0)); t < t1; t += this.BIN) {
-			const c = this.chunks.get(file + ':' + Math.floor(t / this.CHUNK));
-			if (!c) continue;
-			const v = c[Math.floor((t % this.CHUNK) / this.BIN)];
-			if (v > top) top = v;
-			sum += v; n++;
+		for (let t = Math.max(0, Math.floor(t0)); t < t1;) {
+			const k = Math.floor(t / this.CHUNK), c = this.chunks.get(file + ':' + k), stop = Math.min(t1, (k + 1) * this.CHUNK);
+			if (!c) { t += Math.ceil((stop - t) / this.BIN) * this.BIN; continue; }
+			for (let i = Math.floor((t % this.CHUNK) / this.BIN); t < stop; t += this.BIN, i++) {
+				const v = c[Math.min(i, c.length - 1)];
+				if (v > top) top = v;
+				sum += v; n++;
+			}
 		}
-		return n ? 0.35 * top + 0.65 * sum / n : null;
+		return n ? [top, sum / n] : null;
 	},
+	/** The loudest moment of [t0]..[t1] (0..1, linear), or null if not read. */
+	peak(file, t0, t1) { const v = this.read10(file, t0, t1); return v && v[0]; },
+	/** One bar's height for [t0]..[t1] of [file] (0..1, linear): mostly its average, with some of its loudest moment. Null if not read. */
+	bar(file, t0, t1) { const v = this.read10(file, t0, t1); return v && 0.35 * v[0] + 0.65 * v[1]; },
 	/** What the loudest bars are scaled to: nearly the loudest read, so one bang doesn't flatten the rest. */
 	scale(file) {
 		if (this.scales.has(file)) return this.scales.get(file);
 		const all = [];
 		for (const [k, c] of this.chunks) if (k.startsWith(file + ':')) for (let i = 0; i < c.length; i += 5) all.push(c[i]);
-		all.sort((a, b) => a - b);
-		const v = all.length ? Math.max(0.02, all[Math.floor((all.length - 1) * 0.995)]) : 1;
+		const sorted = Float32Array.from(all).sort(); // numbers, sorted natively: hours of sound take no time to speak of
+		const v = sorted.length ? Math.max(0.02, sorted[Math.floor((sorted.length - 1) * 0.995)]) : 1;
 		this.scales.set(file, v);
 		return v;
 	},
@@ -5252,20 +5889,25 @@ const Wave = {
 	},
 };
 
-/**
- * The marks of a time ruler for [span] ms across [width] px: a label every `major` ms, at least
- * [labelPx] and [spreadPx] apart, and small marks every `minor` ms, at least [tickPx] apart.
- * kind(t): 2 for a labelled mark, 1 halfway, 0 a small one. The same as the app's Ruler.
- */
-function ruler(span, width, labelPx, spreadPx, tickPx) {
-	const steps = [[1000, [10, 5, 2]], [2000, [20, 10, 4, 2]], [5000, [10, 5]], [10000, [10, 5, 2]], [15000, [15, 3]], [30000, [30, 6, 3]],
-		[60000, [12, 6, 4, 2]], [120000, [8, 4, 2]], [300000, [10, 5]], [600000, [10, 5, 2]], [900000, [15, 3]], [1800000, [6, 3]],
-		[3600000, [12, 6, 4, 2]], [7200000, [8, 4, 2]]];
-	const px = (ms) => width * ms / Math.max(1, span);
-	const [major, splits] = steps.find((x) => px(x[0]) >= Math.max(labelPx, spreadPx)) || steps[steps.length - 1];
-	const parts = splits.find((n) => px(major / n) >= tickPx) || 1, minor = major / parts;
-	const mod = (a, b) => ((a % b) + b) % b;
-	return { major, minor, kind: (t) => (mod(t, major) === 0 ? 2 : parts % 2 === 0 && mod(t, major / 2) === 0 ? 1 : 0) };
+/* ---------- the sound's bars ----------
+ * The one measure and the one drawing of the sound's bars, everywhere sound is drawn (the app's ui/Bars.kt): 1.5 px wide,
+ * one every 2.5; the thin strips (a whole recording at a glance) 1 every 2. In whole screen pixels, so edges stay crisp. */
+function barMeasure(thin) {
+	const d = window.devicePixelRatio || 1;
+	const w = Math.max(1, Math.round((thin ? 1 : 1.5) * d)), p = Math.max(w + 1, Math.round((thin ? 2 : 2.5) * d));
+	const width = w / d, pitch = p / d;
+	return {
+		width, pitch, dpr: d,
+		/** how many bars fit [across], at least one */
+		count: (across) => Math.max(1, Math.floor(across / pitch)),
+		/** where the first starts so that [n] sit in the middle of [across] */
+		left: (across, n) => Math.floor(Math.max(0, (across - (n - 1) * pitch - width) / 2) * d) / d,
+	};
+}
+/** One bar of sound from [x], [high] tall about [mid] and no shorter than it is wide, in the pen's fill colour. */
+function soundBar(g, x, mid, high, m) {
+	const d = m.dpr, tall = Math.max(m.width, Math.round(high * d) / d);
+	roundRect(g, Math.round(x * d) / d, Math.round((mid - tall / 2) * d) / d, m.width, tall, m.width / 2);
 }
 
 /** A canvas sized to its box at the screen's density, ready to draw on in CSS pixels. */
@@ -5285,8 +5927,8 @@ function roundRect(g, x, y, w, hgt, r) {
 }
 /** A time in a white bubble at [y], kept inside the width. */
 function timeBubble(g, w, x, y, text) {
-	g.font = '500 12px ' + getComputedStyle(document.body).fontFamily;
-	const tw = g.measureText(text).width, bw = tw + 14, bh = 20, bx = Math.max(0, Math.min(w - bw, x - bw / 2));
+	g.font = '500 ' + 12 * textScale() + 'px ' + getComputedStyle(document.body).fontFamily;
+	const tw = g.measureText(text).width, bw = tw + 14, bh = 12 * textScale() + 8, bx = Math.max(0, Math.min(w - bw, x - bw / 2));
 	g.fillStyle = tokenColour('--text'); roundRect(g, bx, y, bw, bh, bh / 2);
 	g.fillStyle = tokenColour('--ground'); g.textBaseline = 'middle'; g.fillText(text, bx + 7, y + bh / 2 + 0.5);
 }
@@ -5408,13 +6050,13 @@ function plSeekBar(m, label) {
 			g.fillStyle = tokenColour('--waveform'); roundRect(g, PAD, y, inner, bh, bh / 2);
 			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, PAD, y, Math.max(bh, px - PAD), bh, bh / 2);
 		} else {
-			const bars = Math.max(24, Math.floor(inner / 6)), bw = inner / bars, room = foot - top;
+			const bar = barMeasure(), bars = bar.count(inner), left = PAD + bar.left(inner, bars), room = foot - top;
 			for (let k = 0; k < bars; k++) {
 				const t = len * (k + 0.5) / bars;
 				const a = Math.max(0.08, Math.min(1, (loudAt(w, m.c ? keptToTime(m.c, t) : t) || 0.04) * 1.6));
-				const x = PAD + k * bw, bh = a * room;
-				g.fillStyle = tokenColour(x + bw / 2 <= px ? '--blue-ink' : '--waveform');
-				roundRect(g, x + bw * 0.25, mid - bh / 2, Math.max(1.5, bw * 0.4), bh, 1);
+				const x = left + k * bar.pitch;
+				g.fillStyle = tokenColour(x + bar.width / 2 <= px ? '--blue-ink' : '--waveform');
+				soundBar(g, x, mid, a * room, bar);
 			}
 		}
 		g.fillStyle = tokenColour('--text');
@@ -5949,39 +6591,36 @@ function backToClip() {
 }
 /** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
 function openEditor(r, c) {
+	/* this clip playing already: the editor takes it over from the same moment */
+	const mine = player.key === clipKey(r, c), at = mine ? player.posMs() : 0, playing = mine && !player.paused;
 	if (player.key && player.key !== 'trim') player.stop();
 	/* the editor plays the clip, so listening stops; back on Monitor it comes on again */
 	if (state.listening) { audio.stop(); view.resumeListen = true; }
-	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
-	const [a, b] = Trim.centred(c.startMs, c.endMs), from = Math.round(c.startMs - (b - a) / 2);
-	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), cutFrom: null, active: 'start', tab: 'start', pick: null, from, to: from + b - a, head: c.startMs, ask: false };
+	const fit = EditView.fit(c.startMs, c.endMs);
+	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), mode: { k: 'clip' }, past: [], future: [], from: fit[0], to: fit[1], aim: fit, back: null,
+		head: mine ? Math.round(Math.max(c.startMs, Math.min(c.endMs, at))) : c.startMs, playNow: playing, hearing: null, ask: false };
 	render();
 }
 
 /**
- * The clip editor, a page of its own so the sound gets the room, in the grammar every editor has (the shared bars above):
+ * The clip editor ("Edit audio"), a page of its own, as the app's ui/ClipEditor.kt. From the top: the bar (Close, Save);
+ * the clip's length with Reset, Undo and Redo; the sound with "Whole clip" / "Whole recording" over it; the whole recording
+ * in a thin strip with the zoom keys; and one panel whose height never changes.
  *
- * - The top bar: Close, the clip's name and Save (faint until something changed).
- * - One line: how long the clip is, from when to when it runs, and Reset once something changed.
- * - The whole recording across the page, slim, its length marked under it, the part shown below as a window
- *   with a handle each side: drag a handle to show more or less, the middle to move along.
- * - The sound, read from the saved audio itself: thick rounded bars, grey outside the clip and blue
- *   inside, a lighter panel behind the kept part, a chunky pill on each end, the ruler on top. The
- *   playhead is a fixed line in the middle with its time in a bubble, and the sound scrolls under it as it plays;
- *   drag the sound to move through it, or tap a moment to bring it to the line. Only the pills move the ends (each
- *   settles in the nearest pause, buzzes and plays a moment there). Played from inside the clip, it
- *   stops at the clip's end. Zooming, by the View keys, two fingers or a trackpad pinch (Ctrl and the
- *   wheel), keeps the playhead in the middle. Cut-outs are red hatched blocks with their length; tap one to choose it.
- * - Every time counts from the start of the OBS recording that holds the clip (or from the start of
- *   the session where OBS wasn't recording), as Clip Cutter and the PC's files count.
- * - The transport: the playhead's time and where it is from the clip, Back 5 s, Play, On 5 s, Undo and Redo.
- * - The tabs, each with its own tool row. Start and End (their time shows in the tab): to the start (or 3 s before the
- *   end), −1 s, −0.1, Set here (to the playhead), +0.1 and +1 s; each nudge plays 3 s at that end, cut-outs left out.
- *   Cut out: from the playhead to where it's moved next (Cut to here); cut-outs are skipped when it plays, and a chip
- *   for each lets you listen across it or bring it back. View: zoom out, zoom in, the clip, the whole recording.
- *   Keys: arrows 1 s (Shift 5 s), Space plays, Home to the start, End to 3 s before the end.
+ * - The view stays still and the playhead moves over it. It opens on the whole clip, both ends showing. Playing turns the
+ *   page when the playhead nears the right side. Pinch, the wheel (Shift and the wheel moves), the strip and the zoom keys
+ *   choose what is shown.
+ * - Times: over the two ends and under the playhead, counted from the start of the OBS recording that holds the clip (or
+ *   from the session's start where OBS wasn't recording), as Clip Cutter and the PC's files count.
+ * - Ends: drag a handle; at a side of the screen the view scrolls on. It settles in the nearest pause, buzzes and plays 3 s
+ *   there, and the view glides close to fine-tune: nudges, "Hear the start" or "Hear the end", Done. A tap on a handle does
+ *   the same without moving it. "Start here" and "End here" move an end to the playhead.
+ * - Cut out: "Cut out" takes a part out at the playhead at once, a red block with two handles of its own; tap one later to
+ *   move its sides, hear the join or put it back. Cut-outs that meet become one.
+ * - Keys, with the sound focused: arrows 1 s (Shift 5 s), Space plays, Home to the start, End to 3 s before the end.
+ *   Ctrl+Z undoes. Escape leaves fine-tuning, then closes.
  *
- * Nothing changes until Save or Share. Close or Escape with changes asks first.
+ * Nothing changes until Save. Close or Escape with changes asks first.
  */
 /** A length or a time, only as long as it needs to be: "0:42", "12:09", "1:04:32". */
 function hms(ms) {
@@ -5989,568 +6628,729 @@ function hms(ms) {
 	const two = (n) => String(n).padStart(2, '0');
 	return hh > 0 ? hh + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
 }
-/**
- * A ruler's label at [t] ms, as short as its step [major] allows: seconds on a ruler of seconds
- * ("15s", with the clock on whole minutes), minutes on one of minutes ("20m", "1h05"), hours on one of hours.
- */
-function rulerLabel(t, major) {
-	const x = Math.max(0, Math.floor(t / 1000)), hh = Math.floor(x / 3600), m = Math.floor(x / 60) % 60, s = x % 60;
-	if (major < 60000) return s === 0 ? hms(t) : s + 's';
-	if (major < 3600000) return x === 0 ? '0:00' : m === 0 ? hh + 'h' : hh > 0 ? hh + 'h' + String(m).padStart(2, '0') : m + 'm';
-	return x === 0 ? '0:00' : hh + 'h';
-}
+/** A short length as people say it: "0.4 s", "12 s", then "1:05". */
+const secs = (ms) => (ms < 9950 ? (ms / 1000).toFixed(1) + ' s' : ms < 59500 ? Math.floor((ms + 500) / 1000) + ' s' : hms(ms + 500));
+/** "32:30.4": a moment to the tenth, as a chosen end shows it. */
+const hmsTenth = (ms) => hms(ms) + '.' + (Math.floor(Math.max(0, ms) / 100) % 10);
+
+/* The editor's arithmetic, the same as the app's ui/EditView.kt. A view is [first, last]: the stretch of the recording on screen, in ms. */
+const EditView = {
+	MIN_SPAN: 4000, FINE_SPAN: 20000, MARGIN: 0.09,
+	of: (from, span) => [from, from + span],
+	/** the clip with a small margin each side: where the editor opens, and "Whole clip" */
+	fit(start, end) { const s = Math.max(this.MIN_SPAN, Math.floor((end - start) / (1 - 2 * this.MARGIN))); return this.of(Math.floor((start + end) / 2) - Math.floor(s / 2), s); },
+	whole(dur) { return this.fit(0, dur); },
+	/** kept by the recording: no more than the margin past either end of it */
+	clamp(from, span, dur) {
+		if (dur <= 0) return this.of(Math.max(from, 0), Math.max(span, this.MIN_SPAN));
+		const w = this.whole(dur), s = Math.round(Math.max(this.MIN_SPAN, Math.min(w[1] - w[0], span)));
+		const margin = Math.floor(s * this.MARGIN), last = dur + margin - s;
+		return this.of(Math.round(last < -margin ? dur / 2 - s / 2 : Math.max(-margin, Math.min(last, from))), s);
+	},
+	around(middle, span, dur) { return this.clamp(middle - span / 2, span, dur); },
+	/** [factor] times as wide with [anchor] staying where it is on screen; out of sight, it is brought to the middle */
+	zoom(v, factor, anchor, dur) {
+		const s = Math.floor((v[1] - v[0]) * factor);
+		if (anchor < v[0] || anchor > v[1]) return this.around(anchor, s, dur);
+		const at = (anchor - v[0]) / Math.max(1, v[1] - v[0]);
+		const c = this.clamp(v[0], s, dur), wide = c[1] - c[0];
+		return this.clamp(anchor - Math.floor(at * wide), wide, dur);
+	},
+	fine(edge, dur) { return this.around(edge, this.FINE_SPAN, dur); },
+	cut(k, dur) { return this.around((k[0] + k[1]) / 2, 2 * (k[1] - k[0]), dur); },
+	show(v, ms, dur) { return ms >= v[0] && ms <= v[1] ? v : this.around(ms, v[1] - v[0], dur); },
+	/** a page on as the playhead nears the right side or leaves; null to stay. A view scrolled away to look is left alone. */
+	follow(v, was, head, dur) {
+		if (was < v[0] || was > v[1]) return null;
+		const s = v[1] - v[0];
+		if (head >= v[0] && head <= v[0] + s * 85 / 100) return null;
+		const to = this.clamp(head - Math.floor(s * 15 / 100), s, dur);
+		return to[0] === v[0] && to[1] === v[1] ? null : to;
+	},
+	/** how far the view scrolls in [dt] ms with a dragging finger at [x]: up to the view's width in a second and a half */
+	edgeShift(x, width, zone, span, dt) {
+		const deep = x < zone ? -(zone - x) / zone : x > width - zone ? (x - (width - zone)) / zone : 0;
+		return Math.trunc(Math.max(-1, Math.min(1, deep)) * span * dt / 1500);
+	},
+	/** a new cut-out at the playhead: a tenth of what is shown but 1 to 20 s, kept inside the clip; null outside it */
+	newCut(head, span, start, end) {
+		if (head < start || head >= end) return null;
+		const length = Math.max(1000, Math.min(20000, Math.floor(span / 10))), to = Math.min(end, head + length);
+		return [Math.max(start, to - length), to];
+	},
+	/** [skips] with one side of the cut-out shown as [shown] moved to [to], and how it then shows */
+	moveCut(skips, shown, fromSide, to, start, end) {
+		const moved = fromSide ? Math.max(start, Math.min(Math.max(start, shown[1] - Trim.CUT_MIN), to)) : Math.max(Math.min(end, shown[0] + Trim.CUT_MIN), Math.min(end, to));
+		if (moved === (fromSide ? shown[0] : shown[1])) return [skips, shown];
+		const mine = skips.filter((k) => k[0] < shown[1] && k[1] > shown[0]), others = skips.filter((k) => !mine.includes(k));
+		const from = fromSide ? moved : Math.min(shown[0], ...mine.map((k) => k[0]));
+		const until = !fromSide ? moved : Math.max(shown[1], ...mine.map((k) => k[1]));
+		return [others.concat([[from, until]]), [Math.max(from, start), Math.min(until, end)]];
+	},
+	/** the left sides of the two ends' labels over handles at [a] and [b] (null: off screen): inside the screen and [gap] apart */
+	labelPlaces(a, aw, b, bw, width, gap) {
+		const inside = (x, w) => Math.max(0, Math.min(Math.max(0, width - w), x));
+		let left = a == null ? null : inside(a - aw / 2, aw), right = b == null ? null : inside(b - bw / 2, bw);
+		if (left != null && right != null && right - (left + aw) < gap) {
+			const middle = (left + aw + right) / 2;
+			left = inside(middle - gap / 2 - aw, aw);
+			right = inside(left + aw + gap, bw);
+			left = inside(right - gap - aw, aw);
+		}
+		return [left, right];
+	},
+	/** the middle of a label on the stretch from [a] to [b]: of the part that shows, null when it doesn't fit */
+	labelMiddle(a, b, width, label) { const from = Math.max(a, 0), to = Math.min(b, width); return to - from >= label ? (from + to) / 2 : null; },
+};
+
+const NOTHING_LEFT = 'That would leave almost nothing of the clip.';
+const GLIDE_MS = 250;
 
 function editorPage() {
 	const t = view.edit;
 	const r = recordings.find((x) => t.key.startsWith(x.file + ':'));
 	const c = r && r.clips.find((x) => clipKey(r, x) === t.key);
 	if (!c) { view.edit = null; return null; }
-	const dur = r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0;
+	const length = () => (r.live ? (r.session ? heardMs() : nowFileTimeMs()) : r.durationMs || 0);
+	const dur = length();
 	const trimPlaying = player.key === 'trim', sounding = trimPlaying && !player.paused;
-	t.skips = t.skips || [];
-	t.tab = t.tab || t.active || 'start'; // the tab on show: start, end, cut or view
 	const ownSkips = () => cleanSkips({ startMs: t.start, endMs: t.end }, t.skips);
-	/** the cut-out chosen (opens the Cut out tab), as it is now, or null */
-	const picked = () => (t.pick && ownSkips().find((k) => k[0] === t.pick[0] && k[1] === t.pick[1])) || null;
-	const setTab = (id) => { t.tab = id; if (id === 'start' || id === 'end') t.active = id; render(); };
-	const changed = () => t.start !== c.startMs || t.end !== c.endMs || JSON.stringify(ownSkips()) !== JSON.stringify(cleanSkips(c));
+	const clipNow = () => ({ startMs: t.start, endMs: t.end, skips: ownSkips() });
+	const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+	const shownAs = (part, among = ownSkips()) => among.find((k) => k[0] < part[1] && k[1] > part[0]) || null;
+	const pick = () => (t.mode.k === 'cut' ? shownAs(t.mode.part) : null);
+	/* a chosen cut-out that is gone (undone, or left behind by an end) leaves the clip as a whole */
+	const mode = () => (t.mode.k === 'cut' && !pick() ? { k: 'clip' } : t.mode);
+	const changed = () => t.start !== c.startMs || t.end !== c.endMs || !same(ownSkips(), cleanSkips(c));
 	const keptNow = () => keptMs({ startMs: t.start, endMs: t.end }, t.skips);
-	const copySkips = () => t.skips.map((k) => k.slice());
-	/* every time in the editor counts from the start of the OBS recording that holds the clip */
 	const off = obsOffset(r, c.startMs), lab = (ms) => hms(ms + off);
-	/** how far into what the clip keeps [ms] is: 0 before its start, all of it after its end */
 	const keptTo = (ms) => (ms <= t.start ? 0 : keptMs({ startMs: t.start, endMs: Math.min(t.end, ms) }, t.skips));
-	/** the moment [ms] before the end of what the clip keeps, cut-outs left out */
 	const beforeEnd = (ms) => keptToTime({ startMs: t.start, endMs: t.end, skips: t.skips }, Math.max(0, keptNow() - ms));
-	/** the middle of a view [sp] wide round the playhead, kept inside the recording (the whole of it once it fits) */
-	const midFor = (sp) => (dur <= 0 ? t.head : sp >= dur ? dur / 2 : Math.max(sp / 2, Math.min(dur - sp / 2, t.head)));
-	/** the view follows the playhead: the line in the middle, except near the recording's ends, where the line moves instead */
-	const follow = () => { const sp = t.to - t.from; t.from = Math.round(midFor(sp) - sp / 2); t.to = t.from + sp; };
-	const GRAB = 24, PILL_W = 16; // only the pill (and a finger's edge round it) grabs an end
-	const marks = { major: 10000, shift: 0 }; // the ruler's labelled step, as last drawn
-	/* every change to the ends, to step back and forward through (Reset is one too); kept on the edit, so a redraw keeps it */
-	t.past = t.past || []; t.future = t.future || [];
-	/** the ends (and cut-outs) were [before] until a moment ago: remember that for Undo (nothing if they didn't change) */
-	const noteChange = (before) => {
-		const k = before[2] || copySkips();
-		if (before[0] === t.start && before[1] === t.end && JSON.stringify(k) === JSON.stringify(t.skips)) return;
-		t.past.push([before[0], before[1], k]); if (t.past.length > 100) t.past.shift();
+	const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const touch = () => t.pointers && Object.keys(t.pointers).length > 0;
+
+	/* ---- the view: still, unless asked to move; t.aim is where it is going */
+	const jump = (to) => { cancelAnimationFrame(t.gliding); t.aim = to; [t.from, t.to] = to; repaint(); };
+	const glide = (to) => {
+		if (same(to, t.aim)) return;
+		if (still) return jump(to);
+		cancelAnimationFrame(t.gliding);
+		t.aim = to;
+		const a = t.from, b = t.to, t0 = performance.now();
+		const step = () => {
+			const p = Math.max(0, Math.min(1, (performance.now() - t0) / GLIDE_MS)), q = p * p * (3 - 2 * p);
+			t.from = Math.round(a + (to[0] - a) * q); t.to = Math.round(b + (to[1] - b) * q);
+			repaint();
+			if (p < 1 && view.edit === t) t.gliding = requestAnimationFrame(step);
+		};
+		t.gliding = requestAnimationFrame(step);
+	};
+
+	const edit = () => ({ start: t.start, end: t.end, skips: t.skips.map((k) => k.slice()) });
+	const restore = (e) => { t.start = e.start; t.end = e.end; t.skips = e.skips.map((k) => k.slice()); };
+	const noteChange = (was) => {
+		if (same(was, edit())) return;
+		t.past.push(was); if (t.past.length > 100) t.past.shift();
 		t.future = [];
 	};
+	const stopTrim = () => { t.stopAt = null; if (player.key === 'trim') player.stop(); };
 	const restoreEnds = (to, word) => {
-		[t.start, t.end] = to;
-		if (to[2]) t.skips = to[2].map((k) => k.slice());
-		t.cutFrom = null;
+		stopTrim(); t.announced = '';
+		restore(to);
 		feedback.detent();
 		toast(word + ' · ' + hms(keptNow()) + ', ' + lab(t.start) + ' → ' + lab(t.end));
 		render();
 	};
-	const undo = () => { if (!t.past.length) return; t.future.push([t.start, t.end, copySkips()]); restoreEnds(t.past.pop(), 'Undone'); };
-	const redo = () => { if (!t.future.length) return; t.past.push([t.start, t.end, copySkips()]); restoreEnds(t.future.pop(), 'Redone'); };
-	/**
-	 * Cut out: the first tap marks where the part to leave out begins (the playhead), the second
-	 * (To here) where it ends, whichever way the playhead moved. The clip keeps at least a second.
-	 */
-	const cutHere = () => {
-		if (t.cutFrom == null) {
-			if (t.head <= t.start || t.head >= t.end) return;
-			t.cutFrom = Math.round(t.head); t.pick = null;
-			feedback.detent();
-			return render();
-		}
-		const a = Math.max(t.start, Math.min(t.cutFrom, t.head)), b = Math.min(t.end, Math.max(t.cutFrom, t.head));
-		if (b - a < Trim.CUT_MIN) return toast('Move the playhead to where the part to leave out ends, then tap To here.');
-		const before = [t.start, t.end, copySkips()];
-		const next = cleanSkips({ startMs: t.start, endMs: t.end }, t.skips.concat([[a, b]]));
-		if (keptMs({ startMs: t.start, endMs: t.end }, next) < Trim.MIN) return toast('That would leave almost nothing of the clip.');
-		t.skips = next; t.cutFrom = null; t.pick = null;
-		noteChange(before);
-		feedback.detent();
-		toast('Cut out ' + hms(b - a) + ' · the clip is now ' + hms(keptNow()));
-		render();
-	};
-	const bringBack = (k) => {
-		const before = [t.start, t.end, copySkips()];
-		t.skips = t.skips.filter((x) => x[0] !== k[0] || x[1] !== k[1]); t.pick = null;
-		noteChange(before);
-		toast('Brought back · the clip is now ' + hms(keptNow()));
-		render();
-	};
-	/* the sound of what's on screen, read from the saved audio (the clip first); drawn as it arrives */
-	/* the whole recording's sound, read in the background, what's on screen first */
-	Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
+	const undo = () => { if (!t.past.length) return; t.future.push(edit()); restoreEnds(t.past.pop(), 'Undone'); };
+	const redo = () => { if (!t.future.length) return; t.past.push(edit()); restoreEnds(t.future.pop(), 'Redone'); };
 
-	const dlg = h('dialog.editor', { 'aria-labelledby': 'editor-title' });
-	const leave = () => { if (player.key === 'trim') player.stop(); view.edit = null; backToClip(); dlg.close(); render(); };
-	const askOrLeave = () => { if (changed()) { t.ask = true; render(); } else leave(); };
+	/** fine-tuning or a cut-out is over: the view goes back to what it was */
+	const leaveMode = () => {
+		if (t.mode.k === 'clip') return;
+		t.mode = { k: 'clip' }; t.hearing = null;
+		if (t.back) glide(t.back);
+		t.back = null;
+	};
+	const done = () => { leaveMode(); render(); };
+	const open = (to, look) => { if (mode().k === 'clip') t.back = t.aim; t.mode = to; t.hearing = null; glide(look); };
+	const fineTune = (which) => open({ k: 'end', which }, EditView.fine(which === 'start' ? t.start : t.end, length()));
+	const openCut = (k, fromSide = true) => { feedback.detent(); open({ k: 'cut', part: k.slice(), fromSide }, EditView.cut(k, length())); };
+
+	const play = (from, to, at) => {
+		t.stopAt = null;
+		return player.play('trim', r.file, from, to, at, ownSkips());
+	};
 	/** the first or the last 3 s of what the clip keeps, as it will sound (cut-outs left out) */
 	const hear = (edge) => {
-		const k = ownSkips(), a = edge === 'start' ? t.start : beforeEnd(Trim.EDGE);
-		const b = edge === 'start' ? keptToTime({ startMs: t.start, endMs: t.end, skips: k }, Trim.EDGE) + 1 : t.end;
-		t.stopAt = null;
-		player.play('trim', r.file, a, Math.min(t.end, Math.max(a + 100, b)), a, k);
+		t.hearing = edge;
+		if (edge === 'start') play(t.start, Math.min(t.end, Math.max(t.start + 100, keptToTime(clipNow(), Trim.EDGE) + 1)), t.start);
+		else { const a = beforeEnd(Trim.EDGE); play(a, t.end, a); }
 	};
-	const settle = (edge) => {
-		const near = (ms) => { const from = Math.max(0, ms - 1000); return [Wave.env(r.file, from, ms + 1000), from]; };
-		if (edge === 'start') t.start = Trim.moveStart(t.start, t.end, Trim.snap(t.start, ...near(t.start)));
-		if (edge === 'end') t.end = Trim.moveEnd(t.start, t.end, Trim.snap(t.end, ...near(t.end)), dur);
-		feedback.detent();
+	/** 3 s either side of the cut-out, across the join */
+	const hearJoin = (k) => {
+		const from = Math.max(t.start, k[0] - Trim.EDGE);
+		t.head = from; t.hearing = 'join';
+		play(from, Math.min(t.end, k[1] + Trim.EDGE), from);
 	};
-	/**
-	 * Plays from the playhead. From inside the clip it stops at the clip's end, with the playhead there;
-	 * from there, Play starts the clip again. From outside the clip it plays on across the clip's margins
-	 * and whatever is on screen; never past the recording.
-	 */
+	/** from inside the clip it stops at the clip's end; from there, Play starts the clip again; from outside it plays on */
 	const playFromHead = () => {
-		const [pf, pt] = Trim.window(t.start, t.end, dur);
-		const from = Math.max(0, Math.min(pf, t.from)), far = dur > 0 ? Math.min(dur, Math.max(pt, t.to)) : Math.max(pt, t.to);
-		if (Math.abs(t.head - t.end) <= 50) t.head = t.start; // stopped at the end: hear the clip again
-		else if (t.head < from || t.head > far) t.head = t.start;
+		const d = length(), pad = Trim.window(t.start, t.end, d);
+		const from = Math.max(0, Math.min(pad[0], t.aim[0]));
+		let far = Math.max(pad[1], t.aim[1]); if (d > 0) far = Math.min(far, d);
+		if (Math.abs(t.head - t.end) <= 50 || t.head < from || t.head > far) t.head = t.start;
 		const inside = t.head >= t.start && t.head < t.end;
-		t.stopAt = null;
-		player.play('trim', r.file, from, inside ? t.end : far, t.head, ownSkips()).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
+		t.hearing = null;
+		play(from, inside ? t.end : far, t.head).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
 	};
-	/** the playhead to [ms]: if it's playing, it plays on from there; if paused, Play starts there */
-	const placeHead = (ms) => {
-		t.head = Math.max(0, dur > 0 ? Math.min(dur, ms) : ms);
-		if (sounding) playFromHead(); else if (trimPlaying) { t.stopAt = null; player.stop(); }
-		paint();
+	const playPause = () => { if (sounding) player.pause(); else if (trimPlaying && !t.hearing) player.resume(); else playFromHead(); };
+	/** the playhead to [ms], brought into view; playing, it plays on from there */
+	const place = (ms) => {
+		const d = length();
+		t.head = Math.round(Math.max(0, d > 0 ? Math.min(d, ms) : ms));
+		glide(EditView.show(t.aim, t.head, d));
+		if (sounding) playFromHead(); else if (trimPlaying) stopTrim();
+		render();
 	};
-	/** shows [span] ms with the playhead in the middle */
-	const zoomTo = (span) => {
-		const sp = Math.round(Math.max(4000, Math.min(Math.max(4000, dur > 0 ? dur : 600000), span)));
-		t.from = Math.round(midFor(sp) - sp / 2); t.to = t.from + sp;
-	};
-	const zoom = (factor) => { zoomTo((t.to - t.from) * factor); render(); };
 
-	/* the top bar: Close, what's being edited, and Save (faint until something changed, then the one blue button) */
+	const enough = (s, e, k = t.skips) => keptMs({ startMs: s, endMs: e }, k) >= Trim.MIN;
+	const moveEnd = (which, to) => {
+		const s = which === 'start' ? Math.round(Trim.moveStart(t.start, t.end, to)) : t.start;
+		const e = which === 'end' ? Math.round(Trim.moveEnd(t.start, t.end, to, length())) : t.end;
+		if (!enough(s, e)) return false;
+		t.start = s; t.end = e;
+		return true;
+	};
+	const endHere = (which) => {
+		const problem = which === 'start' && t.head > t.end - Trim.MIN ? 'The playhead is after the end. Move it before the end first.'
+			: which === 'end' && t.head < t.start + Trim.MIN ? 'The playhead is before the start. Move it after the start first.'
+				: !enough(which === 'start' ? t.head : t.start, which === 'end' ? t.head : t.end) ? NOTHING_LEFT : null;
+		if (problem) return toast(problem);
+		const b = edit();
+		moveEnd(which, t.head);
+		noteChange(b);
+		feedback.detent();
+		render();
+	};
+	const cutOut = () => {
+		const part = EditView.newCut(Math.round(t.head), t.aim[1] - t.aim[0], t.start, t.end);
+		if (!part) return toast('The playhead is outside the clip. Move it into the clip first.');
+		if (!enough(t.start, t.end, t.skips.concat([part]))) return toast(NOTHING_LEFT);
+		const b = edit();
+		t.skips.push(part);
+		noteChange(b);
+		/* the panel and the length say it on screen; a message still up is out of date */
+		clearMessage();
+		t.announced = 'Cut out ' + secs(part[1] - part[0]) + ' · the clip is now ' + hms(keptNow());
+		const shown = shownAs(part);
+		if (shown) openCut(shown);
+		render();
+	};
+	const moveCut = (from, part, fromSide, to) => {
+		const [next, shown] = EditView.moveCut(from, part, fromSide, Math.round(to), t.start, t.end);
+		if (!enough(t.start, t.end, next)) return false;
+		t.skips = next.map((k) => k.slice());
+		t.mode = { k: 'cut', part: shown.slice(), fromSide };
+		return true;
+	};
+	const putBack = (k) => {
+		const b = edit();
+		t.skips = t.skips.filter((x) => x[1] <= k[0] || x[0] >= k[1]);
+		noteChange(b);
+		feedback.detent(); toast('Put back · the clip is now ' + hms(keptNow()));
+		done();
+	};
+	const snapped = (ms) => { const from = Math.max(0, ms - 1000); return Math.round(Trim.snap(ms, Wave.env(r.file, from, ms + 1000), from)); };
+
+	/* ---- the page */
+	const dlg = h('dialog.editor.ea', { 'aria-labelledby': 'editor-title' });
+	const leave = () => { stopTrim(); view.edit = null; backToClip(); dlg.close(); render(); };
+	const askOrLeave = () => { if (changed()) { t.ask = true; render(); } else leave(); };
 	const doSave = () => {
-		const k = ownSkips();
+		if (t.saved) return; // Save acts once, however often it is tapped on the way out
+		t.saved = true;
+		const k = ownSkips(), kept = keptNow();
+		player.stop();
 		c.startMs = t.start; c.endMs = t.end;
 		if (k.length) c.skips = k; else delete c.skips;
 		r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
+		view.edit = null; backToClip(); toast('Clip saved · ' + hms(kept)); render();
 	};
-	const top = edTop({ small: 'Edit audio', title: clipName(c, r), titleId: 'editor-title', closeName: 'Close the editor', onclose: askOrLeave, action: 'Save', actionOff: !changed(),
-		onaction: () => { player.stop(); doSave(); view.edit = null; backToClip(); toast('Clip saved · ' + hms(keptNow())); render(); } });
+	const top = edTop({ small: 'Edit audio', title: clipName(c, r), titleId: 'editor-title', closeName: 'Close the editor', onclose: askOrLeave, action: 'Save', actionOff: !changed(), onaction: doSave });
 	const save = top.querySelector('.ex-action');
-	/* Reset puts both ends and the cut-outs back as the clip was (one step of Undo) */
-	const doReset = () => { const b = [t.start, t.end, copySkips()]; t.start = c.startMs; t.end = c.endMs; t.skips = cleanSkips(c); t.cutFrom = null; t.pick = null; noteChange(b); render(); };
-	const cutting = t.cutFrom != null;
-	const cutStatus = h('div.sr', { role: 'status' }); // what a screen reader hears while a part is being marked
-	/* under the top bar, one line: how long the clip is, where it runs in the recording, and Reset once something changed */
-	const lenT = h('b.ex-len'), lenLabel = h('small'), rangeT = h('span.ex-range');
-	const reset = h('button.btn.text.ex-reset', { type: 'button', 'data-key': 'reset', 'aria-label': 'Reset: put both ends and any cut-outs back', hidden: !changed(), onclick: doReset }, 'Reset'); // as it is now, not only once painted
-	const lenLine = h('div.ex-info', h('div.ex-lenbox', lenT, lenLabel), rangeT, reset);
-	/* where the playhead is, always, even outside the clip: its time in the recording, and where that is from the clip */
-	const headT = h('b.ex-head'), whereT = h('span.ex-where');
 
-	/* the whole recording across the page, its length marked under it: the clip, the playhead, and the
-	 * part shown below as a window with a handle each side (drag one to show more or less, the middle
-	 * to move along, or tap elsewhere to move the window there) */
-	const total = () => Math.max(dur, t.end, 1);
-	const STRIP = 28, BR = 18, HANDLE_ZONE = 18, MIN_W = 40; // BR: room above the strip for the bracket over the clip
-	const over = h('canvas.ex-canvas', { 'aria-hidden': 'true' });
-	const overview = h('div.ex-over', { role: 'group', tabindex: '0', 'data-key': 'ex-over' }, over);
-	/** where the window is drawn: at least MIN_W wide, so its handles can be held */
-	const shown = (W) => {
+	const key = (name, label, glyph, onclick, o = {}) => h('button.' + name, { type: 'button', 'data-key': o.key || label, 'aria-label': o.name || label, disabled: !!o.off, onclick }, glyph ? icon(glyph, o.size || 24) : null, o.text === false ? null : h('span', label));
+	const round = (label, glyph, onclick, o = {}) => h('button.ex-icon' + (o.cls || ''), { type: 'button', 'data-key': o.key || label, 'aria-label': label, title: o.title, disabled: !!o.off, onclick }, icon(glyph, o.size || 24));
+
+	/* the clip's length, with Reset, Undo and Redo */
+	const lenNum = h('b.ea-len'), lenWords = h('span.ea-was');
+	const lenBox = h('div.ea-lenbox', { role: 'group' }, lenNum, lenWords);
+	const doReset = () => { stopTrim(); const b = edit(); restore({ start: c.startMs, end: c.endMs, skips: cleanSkips(c) }); noteChange(b); feedback.detent(); render(); };
+	const reset = h('button.btn.text.ea-reset', { type: 'button', 'data-key': 'reset', 'aria-label': 'Reset: put the clip back as it was', hidden: !changed(), onclick: doReset }, 'Reset');
+	const undoBtn = round('Undo', 'undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !t.past.length }), redoBtn = round('Redo', 'redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !t.future.length });
+	const lenLine = h('div.ea-top', lenBox, reset, undoBtn, redoBtn);
+
+	/* over the sound: one small key to the other view worth a jump; a message lies over its row */
+	const chip = h('button.ea-chip', { type: 'button', 'data-key': 'ea-chip', onclick: () => {
+		const fit = EditView.fit(t.start, t.end), atClip = Math.abs(t.aim[0] - fit[0]) < 100 && Math.abs(t.aim[1] - fit[1]) < 100;
+		t.mode = { k: 'clip' }; t.back = null; t.hearing = null;
+		glide(atClip ? EditView.whole(length()) : fit);
+		render();
+	} }, h('span'));
+	const msg = h('div.ea-msg', { role: 'status', hidden: true });
+	const said = h('div.sr', { role: 'status' }, t.announced || '');
+
+	/* the sound */
+	const wave = h('canvas.ex-canvas', { 'aria-hidden': 'true' }), headCanvas = h('canvas.ex-canvas', { 'aria-hidden': 'true' });
+	/* the handles and cut-outs as keyboards and screen readers meet them (they take no touches: the sound handles those) */
+	const nudgeEnd = (which, by) => { const b = edit(); if (moveEnd(which, (which === 'start' ? t.start : t.end) + by)) noteChange(b); else toast(NOTHING_LEFT); render(); };
+	const spot = (which) => h('div.ea-spot', { role: 'slider', tabindex: '0', 'data-key': 'ea-' + which, 'aria-label': 'The ' + which + ' of the clip', 'aria-valuemin': '0',
+		onkeydown: (e) => {
+			const d = { ArrowLeft: -1000, ArrowDown: -1000, ArrowRight: 1000, ArrowUp: 1000 }[e.key];
+			if (d) { e.preventDefault(); e.stopPropagation(); nudgeEnd(which, d); } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); fineTune(which); render(); }
+		}, onclick: (e) => { if (e.detail === 0) { fineTune(which); render(); } } });
+	const startSpot = spot('start'), endSpot = spot('end');
+	const cutSpots = ownSkips().map((k, i) => h('button.ea-spot', { type: 'button', 'data-key': 'ea-cut-' + i, 'aria-label': 'Cut out ' + secs(k[1] - k[0]) + ' at ' + lab(k[0]),
+		onclick: () => { openCut(k); render(); } }));
+	const sound = h('div.ex-sound.ea-sound', { tabindex: '0', role: 'group', 'data-key': 'ex-sound' }, wave, headCanvas, startSpot, endSpot, cutSpots);
+
+	/* the whole recording in a thin strip, with the zoom keys */
+	const widest = () => EditView.whole(length());
+	const zoom = (factor) => {
+		const m = mode(), k = pick();
+		const anchor = m.k === 'end' ? (m.which === 'start' ? t.start : t.end) : m.k === 'cut' ? k[0] : t.head;
+		glide(EditView.zoom(t.aim, factor, anchor, length()));
+		render();
+	};
+	const zoomOut = round('Zoom out', 'zoomOut', () => zoom(2)), zoomIn = round('Zoom in', 'zoomIn', () => zoom(0.5));
+	const overCanvas = h('canvas.ex-canvas', { 'aria-hidden': 'true' });
+	const over = h('div.ex-over', { role: 'group', tabindex: '0', 'data-key': 'ex-over' }, overCanvas);
+	const strip = h('div.ea-strip', zoomOut, over, zoomIn);
+
+	/* ---- the panel: three faces, one height */
+	const half = (which) => (which === 'start' ? t.start : t.end);
+	const bigKey = (label, glyph, cls, can, run) => h('button.ea-big' + cls + (can ? '' : '.cant'), { type: 'button', 'data-key': label, 'aria-description': can ? null : 'Not possible here', onclick: run }, icon(glyph, 26), h('span', label));
+	const can = () => ({ start: t.head <= t.end - Trim.MIN, cut: t.head >= t.start && t.head < t.end, end: t.head >= t.start + Trim.MIN });
+	const clipFace = () => [
+		h('div.ea-transport', round('Back 5 seconds', 'back5', () => place(t.head - 5000), { key: 'back5', size: 34 }),
+			h('button.ea-play', { type: 'button', 'data-key': 'ex-play', 'aria-label': sounding ? 'Pause' : 'Play', onclick: playPause }, icon(sounding ? 'pause' : 'play', 36)),
+			round('On 5 seconds', 'fwd5', () => place(t.head + 5000), { key: 'fwd5', size: 34 })),
+		h('div.ea-bigs', bigKey('Start here', 'startHere', '', can().start, () => endHere('start')), bigKey('Cut out', 'cut', '.red', can().cut, cutOut), bigKey('End here', 'endHere', '', can().end, () => endHere('end')))];
+	const panelHead = (cls, words) => h('div.ea-head', h('span.ea-dot' + cls), h('b', { 'aria-live': 'polite' }, words), h('button.ea-done', { type: 'button', 'data-key': 'done', onclick: done }, 'Done'));
+	const nudges = (what, run) => h('div.ea-nudges', [[-1000, '−1', 'second', '1 second earlier'], [-100, '−0.1', 'tenth', 'a tenth of a second earlier'],
+		[100, '+0.1', 'tenth', 'a tenth of a second later'], [1000, '+1', 'second', '1 second later']].map(([by, fig, unit, name]) =>
+		h('button.ea-nudge', { type: 'button', 'data-key': 'nudge' + by, 'aria-label': 'Move the ' + what + ' ' + name, onclick: () => run(by) }, h('b', fig), h('small', unit))));
+	const wide = (label, glyph, cls, run) => h('button.ea-wide' + cls, { type: 'button', 'data-key': label.startsWith('Hear') || label === 'Stop' ? 'hear' : label, onclick: run }, icon(glyph, 22), h('span', label));
+	const stop = () => { stopTrim(); render(); };
+	const endFace = (which) => {
+		const playing = sounding && t.hearing === which;
+		return [panelHead('', (which === 'start' ? 'Start ' : 'End ') + hmsTenth(half(which) + off)),
+			nudges(which, (by) => {
+				const b = edit();
+				if (moveEnd(which, half(which) + by)) noteChange(b); else toast(NOTHING_LEFT);
+				glide(EditView.show(t.aim, half(which), length()));
+				hear(which); render();
+			}),
+			h('div.ea-row', wide(playing ? 'Stop' : 'Hear the ' + which, playing ? 'stop' : 'play', '.blue', () => (playing ? stop() : hear(which)))),
+			/* the playhead to this end, without playing (also the Home and End keys) */
+			h('button.ea-jump', { type: 'button', 'data-key': 'jump', onclick: () => place(which === 'start' ? t.start : beforeEnd(Trim.EDGE)) },
+				which === 'start' ? 'Playhead to the start of the clip' : 'Playhead to 3 seconds before the end')];
+	};
+	const cutFace = (part, fromSide) => {
+		const playing = sounding && t.hearing === 'join';
+		return [panelHead('.red', 'Cut out ' + secs(part[1] - part[0])),
+			h('div.ea-sides', { role: 'radiogroup', 'aria-label': 'Which side to move' }, [[true, 'Move its start'], [false, 'Move its end']].map(([side, label]) =>
+				h('button' + (side === fromSide ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(side === fromSide), 'data-key': 'side-' + side, onclick: () => { const k = pick(); if (k) t.mode = { k: 'cut', part: k.slice(), fromSide: side }; render(); } }, label))),
+			nudges(fromSide ? 'start of the cut-out' : 'end of the cut-out', (by) => {
+				const k = pick(); if (!k) return;
+				const b = edit();
+				if (!moveCut(t.skips, k, fromSide, (fromSide ? k[0] : k[1]) + by)) return toast(NOTHING_LEFT);
+				noteChange(b);
+				const n = shownAs(t.mode.part);
+				if (n) { t.mode = { k: 'cut', part: n.slice(), fromSide }; glide(EditView.show(t.aim, fromSide ? n[0] : n[1], length())); hearJoin(n); }
+				render();
+			}),
+			h('div.ea-row', wide(playing ? 'Stop' : 'Hear the join', playing ? 'stop' : 'play', '.red', () => { if (playing) return stop(); const k = pick(); if (k) hearJoin(k); }),
+				wide('Put back', 'undo', '', () => { const k = pick(); if (k) putBack(k); }))];
+	};
+	const panel = h('div.ea-panel');
+	const fillPanel = () => {
+		const m = mode(), k = pick();
+		/* all three are laid in the same place, so the panel is always as tall as the tallest; the others are not seen, touched or read */
+		const faces = [['clip', clipFace], ['end', () => endFace(m.k === 'end' ? m.which : 'start')], ['cut', () => cutFace(k || [0, 0], m.k === 'cut' ? m.fromSide : true)]];
+		panel.replaceChildren(...faces.map(([id, make]) => h('div.ea-face' + (id === m.k ? '.on' : ''), { 'data-face': id, inert: id !== m.k, 'aria-hidden': id !== m.k ? 'true' : null }, make())));
+	};
+
+	/* ---- drawing */
+	const labelH = () => Math.max(36, 14 * textScale() * 1.45 + 16);
+	const PILL = 22;
+	const font = (px, weight) => weight + ' ' + px * textScale() + 'px ' + getComputedStyle(document.body).fontFamily;
+	const pill = (g, x, y, w, hh, fill) => { g.fillStyle = fill; roundRect(g, x, y, w, hh, hh / 2); };
+	const words = (g, W) => {
+		const m = mode();
+		g.font = font(14, '600');
+		const ws = [['Start ', t.start, 'start'], ['End ', t.end, 'end']].map(([w, at, id]) => w + (m.k === 'end' && m.which === id ? hmsTenth(at + off) : hms(at + off)));
+		const sizes = ws.map((w) => g.measureText(w).width + 24), x = (ms) => (ms - t.from) / Math.max(1, t.to - t.from) * W;
+		const inSight = (ms) => x(ms) >= -PILL / 2 && x(ms) <= W + PILL / 2;
+		const [a, b] = EditView.labelPlaces(inSight(t.start) ? x(t.start) - 8 : null, sizes[0], inSight(t.end) ? x(t.end) - 8 : null, sizes[1], W - 16, 6);
+		return { ws, sizes, places: [a == null ? null : a + 8, b == null ? null : b + 8] };
+	};
+	const draw = () => {
+		const p = canvasPen(wave);
+		if (!p) return;
+		const { g, w: W, h: H } = p, span = Math.max(1, t.to - t.from), x = (ms) => (ms - t.from) / span * W, d = length();
+		const lh = labelH(), top = lh, bottom = H - lh, mid = (top + bottom) / 2, hh = Math.max(0, bottom - top);
+		const m = mode(), cuts = ownSkips(), chosen = pick();
+		const sx = x(t.start), ex = x(t.end);
+		g.globalAlpha = 0.55; g.fillStyle = tokenColour('--blue-tint'); g.fillRect(sx, top, Math.max(0, ex - sx), hh);
+		g.globalAlpha = 1; g.fillStyle = tokenColour('--rec-tint');
+		for (const k of cuts) g.fillRect(x(k[0]), top, Math.max(2, x(k[1]) - x(k[0])), hh);
+		/* the sound: each bar the loudest moment of its slice, mirrored about the middle: grey outside the clip, lit inside, faint red where cut */
+		const bar = barMeasure(), n = Math.max(12, bar.count(W)), sc = Wave.scale(r.file);
+		for (let i = 0; i < n; i++) {
+			const t0 = t.from + span * i / n, t1 = t.from + span * (i + 1) / n;
+			if (t1 <= 0 || (d > 0 && t0 >= d)) continue;
+			const v = Wave.peak(r.file, Math.max(0, t0), t1);
+			const at = t.from + span * (2 * i + 1) / (2 * n), inClip = at >= t.start && at <= t.end, out = inClip && cuts.some((k) => at >= k[0] && at < k[1]);
+			g.globalAlpha = out ? 0.45 : 1;
+			g.fillStyle = tokenColour(out ? '--rec-ink' : inClip ? '--blue' : '--waveform');
+			soundBar(g, (i + 0.5) * W / n - bar.width / 2, mid, v == null ? 0 : Math.min(1, v / sc) * hh * 0.92, bar);
+		}
+		g.globalAlpha = 1;
+		const handle = (at, fill, grip, alpha) => {
+			if (at < -PILL || at > W + PILL) return;
+			g.globalAlpha = alpha; g.fillStyle = tokenColour(fill); roundRect(g, at - PILL / 2, top - 4, PILL, hh + 8, PILL / 2);
+			g.fillStyle = tokenColour(grip);
+			for (const gx of [-2.5, 2.5]) roundRect(g, at + gx - 0.75, mid - 10, 1.5, 20, 0.75);
+			g.globalAlpha = 1;
+		};
+		g.textBaseline = 'middle';
+		for (const k of cuts) {
+			const a = x(k[0]), b = x(k[1]);
+			if (chosen && same(k, chosen)) { handle(a - PILL / 2, '--rec-ink', '--rec-tint', 1); handle(b + PILL / 2, '--rec-ink', '--rec-tint', 1); }
+			else { g.fillStyle = tokenColour('--rec-ink'); g.fillRect(a - 1, top, 2, hh); g.fillRect(b - 1, top, 2, hh); }
+			g.font = font(14, '600');
+			const label = secs(k[1] - k[0]) + ' out', tw = g.measureText(label).width, pw = tw + 16, ph = 14 * textScale() * 1.45 + 6;
+			const at = EditView.labelMiddle(a, b, W, pw);
+			if (at != null) { pill(g, at - pw / 2, mid - ph / 2, pw, ph, tokenColour('--rec-tint')); g.fillStyle = tokenColour('--rec-ink'); g.fillText(label, at - tw / 2, mid + 0.5); }
+		}
+		for (const [at, which] of [[sx, 'start'], [ex, 'end']]) handle(at, '--blue', '--on-blue', m.k !== 'end' || m.which === which ? 1 : 0.55);
+		const l = words(g, W), bh = 14 * textScale() * 1.45 + 8;
+		g.font = font(14, '600');
+		l.places.forEach((left, i) => {
+			if (left == null) return;
+			const on = m.k === 'end' && m.which === (i ? 'end' : 'start'), y = (lh - bh) / 2 - 2;
+			pill(g, left, y, l.sizes[i], bh, tokenColour(on ? '--blue' : '--blue-tint'));
+			g.fillStyle = tokenColour(on ? '--on-blue' : '--on-blue-tint');
+			g.fillText(l.ws[i], left + 12, y + bh / 2 + 0.5);
+		});
+	};
+	/* the playhead on its own layer, so moving it draws nothing else again */
+	const drawHead = () => {
+		const p = canvasPen(headCanvas);
+		if (!p) return;
+		const { g, w: W, h: H } = p, px = (t.head - t.from) / Math.max(1, t.to - t.from) * W;
+		if (px < 0 || px > W) return;
+		const top = labelH(), bottom = H - labelH();
+		g.globalAlpha = 0.85; g.fillStyle = tokenColour('--ground'); g.fillRect(px - 2.25, top - 6, 4.5, bottom - top + 14);
+		g.globalAlpha = 1; g.fillStyle = tokenColour('--text'); g.fillRect(px - 1, top - 6, 2, bottom - top + 14);
+		g.font = font(14, '600'); g.textBaseline = 'middle';
+		const time = hms(t.head + off), tw = g.measureText(time).width, bw = tw + 20, bh = 14 * textScale() * 1.45 + 8;
+		const bx = Math.max(8, Math.min(Math.max(8, W - bw - 8), px - bw / 2));
+		pill(g, bx, bottom + 8, bw, Math.min(bh, H - bottom - 8), tokenColour('--text'));
+		g.fillStyle = tokenColour('--ground'); g.fillText(time, bx + 10, bottom + 8 + Math.min(bh, H - bottom - 8) / 2 + 0.5);
+	};
+	const total = () => Math.max(length(), t.end, 1);
+	const shownWindow = (W) => {
 		const T = total();
 		let a = Math.max(0, t.from) / T * W, b = Math.min(T, t.to) / T * W;
-		if (b - a < MIN_W) { const c = (a + b) / 2; a = Math.max(0, Math.min(W - MIN_W, c - MIN_W / 2)); b = a + MIN_W; }
+		if (b - a < 12) { const m = (a + b) / 2; a = Math.max(0, Math.min(Math.max(0, W - 12), m - 6)); b = a + 12; }
 		return [a, b];
 	};
 	const drawOver = () => {
-		const p = canvasPen(over);
+		const p = canvasPen(overCanvas);
 		if (!p) return;
 		const { g, w: W, h: H } = p, T = total(), x = (ms) => ms / T * W;
-		const font = getComputedStyle(document.body).fontFamily;
-		const [vx, vx2] = shown(W);
-		/* the strip, and the part shown below as a faint panel with a short grip each side */
-		g.fillStyle = tokenColour('--surface'); roundRect(g, 0, BR, W, STRIP, 10);
-		g.fillStyle = 'rgba(255,255,255,.07)'; roundRect(g, vx, BR, vx2 - vx, STRIP, 8);
-		/* the sound where it's been read, otherwise a line: the clip lit, the part shown grey, the rest fainter */
-		const bars = Math.max(20, Math.floor(W / 4)), bw = W / bars, sc = Wave.scale(r.file);
-		for (let k = 0; k < bars; k++) {
-			const t0 = T * k / bars, t1 = T * (k + 1) / bars, v = Wave.bar(r.file, t0, t1), m = (t0 + t1) / 2;
-			const hh = v == null ? 2 : Math.max(2, Math.min(1, v / sc) * STRIP * 0.78);
-			const lit = m >= t.start && m <= t.end && !t.skips.some(([a, b]) => m >= a && m <= b);
-			g.fillStyle = tokenColour(lit ? '--blue' : '--waveform');
-			g.globalAlpha = lit || (m >= t.from && m <= t.to) ? 1 : 0.55;
-			roundRect(g, k * bw + bw * 0.25, BR + (STRIP - hh) / 2, bw * 0.5, hh, bw * 0.25);
+		g.fillStyle = tokenColour('--surface-2'); roundRect(g, 0, 0, W, H, 10);
+		const cx0 = Math.max(0, Math.min(W, x(t.start))), cx1 = Math.max(cx0, Math.min(W, x(t.end)));
+		g.fillStyle = tokenColour('--blue-tint'); g.globalAlpha = 0.6; g.fillRect(cx0, 0, cx1 - cx0, H); g.globalAlpha = 1;
+		/* the whole recording's bars, worked out once for a size and its sound: the playhead moving over them walks nothing */
+		const bar = barMeasure(true), n = Math.max(20, bar.count(W)), cache = [n, Math.floor(T / 1000), Wave.version, r.file].join();
+		if (t.overKey !== cache) {
+			const sc = Wave.scale(r.file);
+			t.overKey = cache;
+			t.overBars = Array.from({ length: n }, (_, i) => { const v = Wave.peak(r.file, T * i / n, T * (i + 1) / n); return v == null ? 0 : Math.min(1, v / sc); });
 		}
-		g.globalAlpha = 0.7; g.fillStyle = tokenColour('--text-2');
-		for (const hx of [vx + 4, vx2 - 4]) roundRect(g, hx - 1.5, BR + (STRIP - 12) / 2, 3, 12, 1.5);
-		g.globalAlpha = 1;
-		/* a bracket over the clip, with a dot on the end the keys move */
-		const bx0 = x(t.start), bx1 = Math.max(x(t.end), bx0 + 4), by = BR - 4, bt = by - 6;
-		g.strokeStyle = tokenColour('--blue'); g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
-		g.beginPath(); g.moveTo(bx0, by); g.lineTo(bx0, bt); g.lineTo(bx1, bt); g.lineTo(bx1, by); g.stroke();
-		const dot = t.active === 'end' ? bx1 : bx0;
-		g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.25; g.beginPath(); g.arc(dot, bt, 8, 0, 2 * Math.PI); g.fill();
-		g.globalAlpha = 1; g.beginPath(); g.arc(dot, bt, 5, 0, 2 * Math.PI); g.fill();
-		g.fillStyle = tokenColour('--tertiary'); g.fillRect(x(t.head) - 1, BR, 2, STRIP);
-		/* the ruler: the session's length from 00:00:00, the end marked with its whole length (the
-		 * sound's ruler below counts from the OBS recording instead) */
-		g.font = '11px ' + font; g.textBaseline = 'top';
-		const endLabel = hms(T), endW = g.measureText(endLabel).width;
-		const rl = ruler(T, W, g.measureText('1:04:00').width + 18, W / 5, 5), y0 = BR + STRIP + 4;
-		const ink = tokenColour('--text-2');
-		for (let at = 0; at <= T; at += rl.minor) {
-			const kind = rl.kind(at), len = kind === 2 ? 7 : kind === 1 ? 5 : 3, mx = Math.min(W - 1, x(at));
-			g.globalAlpha = kind === 2 ? 1 : 0.5; g.fillStyle = ink; g.fillRect(mx, y0, 1, len); g.globalAlpha = 1;
-			if (kind === 2) {
-				const label = rulerLabel(at, rl.major), lw = g.measureText(label).width, lx = Math.max(0, mx - lw / 2);
-				if (lx + lw < W - endW - 8) g.fillText(label, lx, y0 + 9);
-			}
+		const cuts = ownSkips(), left = bar.left(W, n);
+		for (let i = 0; i < n; i++) {
+			const at = T * (i + 0.5) / n;
+			g.fillStyle = tokenColour(at >= t.start && at <= t.end && !cuts.some((k) => at >= k[0] && at < k[1]) ? '--blue' : '--waveform');
+			soundBar(g, left + i * bar.pitch, H / 2, Math.max(2, t.overBars[i] * H * 0.72), bar);
 		}
-		g.fillStyle = ink; g.fillRect(W - 1, y0, 1, 7); g.fillText(endLabel, W - endW, y0 + 9);
+		g.fillStyle = tokenColour('--rec-ink');
+		for (const k of cuts) g.fillRect(x(k[0]), 4, Math.max(2, x(k[1]) - x(k[0])), H - 8);
+		g.fillStyle = tokenColour('--text'); g.globalAlpha = 0.8; g.fillRect(x(t.head) - 0.75, 0, 1.5, H); g.globalAlpha = 1;
+		const [vx, vx2] = shownWindow(W);
+		g.strokeStyle = tokenColour('--text'); g.lineWidth = 2.5;
+		g.beginPath(); if (g.roundRect) g.roundRect(vx + 1.25, 1.25, Math.max(0, vx2 - vx - 2.5), H - 2.5, 10); else g.rect(vx + 1.25, 1.25, Math.max(0, vx2 - vx - 2.5), H - 2.5); g.stroke();
 	};
-	/* the window's drag lives on the edit (t.og), so a rebuild of the page while it moves doesn't drop it */
-	overview.addEventListener('pointerdown', (e) => {
-		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		if (t.g) return; // the sound is being dragged
-		const rect = overview.getBoundingClientRect(), W = rect.width, T = total(), x0 = e.clientX - rect.left;
-		const [a, b] = shown(W), span = t.to - t.from;
-		let mode = Math.abs(x0 - a) <= HANDLE_ZONE && (x0 < (a + b) / 2 || Math.abs(x0 - a) < Math.abs(x0 - b)) ? 'left'
-			: Math.abs(x0 - b) <= HANDLE_ZONE ? 'right' : x0 > a && x0 < b ? 'pan' : 'jump';
-		t.og = { id: e.pointerId, mode, left: rect.left, W, T, span, grabbed: 0 };
-		if (mode === 'jump') { overPan(overAt(e.clientX) - span / 2); t.og.mode = 'pan'; }
-		t.og.grabbed = overAt(e.clientX) - t.from;
-		Drag.start('edit-over', e);
-		paint(); e.preventDefault();
-	});
-	const overAt = (cx) => Math.round(Math.max(0, Math.min(1, (cx - t.og.left) / t.og.W)) * t.og.T);
-	const overPan = (first) => { const { span, T } = t.og, f = span >= T ? -Math.round((span - T) / 2) : Math.max(0, Math.min(T - span, first)); t.from = f; t.to = f + span; };
-	Drag.on('edit-over', {
-		move: (e) => {
-			const og = t.og;
-			if (view.edit !== t || !og) return Drag.stop();
-			if (e.pointerId !== og.id) return;
-			const ms = overAt(e.clientX);
-			if (og.mode === 'left') t.from = Math.max(0, Math.min(t.to - 4000, ms));
-			else if (og.mode === 'right') t.to = Math.max(t.from + 4000, Math.min(Math.max(og.T, t.from + 4000), ms));
-			else overPan(ms - og.grabbed);
-			/* the playhead is the middle of what's shown */
-			t.head = Math.max(0, Math.round((t.from + t.to) / 2));
-			paint();
-		},
-		up: (e) => {
-			if (view.edit !== t || !t.og) return Drag.stop();
-			if (e.pointerId !== t.og.id) return;
-			t.og = null; Drag.stop(); placeHead(t.head); render();
-		},
-	});
-	overview.addEventListener('keydown', (e) => {
-		const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
-		if (!d) return;
-		e.preventDefault();
-		const sp = t.to - t.from, T = total(), f = Math.max(0, Math.min(Math.max(0, T - sp), t.from + d * sp / 4));
-		t.from = Math.round(f); t.to = t.from + sp; placeHead(Math.round(f + sp / 2)); render();
-	});
-
-	/* the sound: as tall as the screen allows, up to 320 px */
-	const canvas = h('canvas.ex-canvas', { 'aria-hidden': 'true' });
-	const sound = h('div.ex-sound', { tabindex: '0', role: 'group', 'data-key': 'ex-sound' }, canvas); // data-key: keeps focus through a rebuild
-	const RUL = 24, BUB = 26; // from the top: the ruler, then the playhead's time in a bubble, then the sound
-	/** the sound's own area under the ruler, and the middle of it where the pills sit */
-	const zone = (H) => { const top = RUL + BUB, bottom = H - 8; return { top, bottom, mid: (top + bottom) / 2, pillH: Math.max(40, Math.min(88, bottom - top - 12)) }; };
-	const draw = () => {
-		const p = canvasPen(canvas);
-		if (!p) return;
-		const { g, w: W, h: H } = p, sp = Math.max(1, t.to - t.from), font = getComputedStyle(document.body).fontFamily;
-		const dragging = t.g ? t.g.drag : null; // what a pointer moves now: start, end or head
-		const xAt = (ms) => (ms - t.from) / sp * W;
-		const sx = xAt(t.start), ex = xAt(t.end);
-		/* the ruler is on top; under it the sound, the kept part's panel a little inside the area, the bars inside the panel */
-		const { top, bottom, mid, pillH } = zone(H), inset = 6;
-		g.fillStyle = tokenColour('--panel'); roundRect(g, sx, top + inset, Math.max(0, ex - sx), bottom - top - 2 * inset, 16);
-		/* thick bars with round ends, mirrored about the middle: the saved audio itself, to scale, so
-		 * pauses are low and words tall (a faint stub where it hasn't been read yet) */
-		const pitch = 7, bw = 3.5, maxH = (bottom - top - 2 * inset) * 0.92, sc = Wave.scale(r.file);
-		const bars = Math.max(12, Math.floor(W / pitch)), step = W / bars;
-		g.lineCap = 'round'; g.lineWidth = bw;
-		for (let k = 0; k < bars; k++) {
-			const t0 = t.from + sp * k / bars, t1 = t.from + sp * (k + 1) / bars;
-			if (t1 <= 0 || (dur > 0 && t0 >= dur)) continue; // past the ends of the recording: no sound
-			const v = Wave.bar(r.file, t0, t1), a = v == null ? 0.08 : Math.min(1, v / sc);
-			const bh = Math.max(bw, a * maxH), cx = k * step + step / 2;
-			const m = (t0 + t1) / 2, kept = m >= t.start && m <= t.end && !t.skips.some(([a, b]) => m >= a && m <= b);
-			g.strokeStyle = tokenColour(kept ? '--blue' : '--waveform');
-			g.beginPath(); g.moveTo(cx, mid - bh / 2 + bw / 2); g.lineTo(cx, mid + bh / 2 - bw / 2); g.stroke();
-		}
-		/* the cut-outs, hatched red blocks over the sound with their length; the one chosen is outlined, and the
-		 * one being marked runs from where it began to the playhead */
-		const region = (a, b, chosen) => {
-			const x0 = Math.max(0, xAt(a)), x1 = Math.min(W, xAt(b)), y0 = top + inset, hh = bottom - top - 2 * inset;
-			if (x1 <= x0) return;
-			g.save();
-			g.beginPath(); g.rect(x0, y0, x1 - x0, hh); g.clip();
-			g.fillStyle = tokenColour('--rec'); g.globalAlpha = 0.2; g.fillRect(x0, y0, x1 - x0, hh);
-			g.globalAlpha = 0.55; g.strokeStyle = tokenColour('--rec'); g.lineWidth = 1.5;
-			for (let hx = x0 - hh; hx < x1; hx += 10) { g.beginPath(); g.moveTo(hx, y0 + hh); g.lineTo(hx + hh, y0); g.stroke(); }
-			g.globalAlpha = 1; g.strokeStyle = tokenColour(chosen ? '--text' : '--rec'); g.lineWidth = chosen ? 4 : 1.5;
-			g.strokeRect(xAt(a) + g.lineWidth / 2, y0 + g.lineWidth / 2, xAt(b) - xAt(a) - g.lineWidth, hh - g.lineWidth);
-			g.restore();
-			/* its length in the middle of it, on a little plate so it reads over the bars (left out where it doesn't fit) */
-			g.font = '600 14px ' + font;
-			const label = [len(b - a) + ' cut out', len(b - a)].find((x) => g.measureText(x).width + 20 <= x1 - x0) || '', tw = g.measureText(label).width;
-			if (label) {
-				g.fillStyle = tokenColour('--rec-tint'); roundRect(g, (x0 + x1) / 2 - tw / 2 - 8, mid - 13, tw + 16, 26, 13);
-				g.fillStyle = tokenColour('--rec-ink'); g.textBaseline = 'middle'; g.fillText(label, (x0 + x1) / 2 - tw / 2, mid + 0.5);
-			}
-		};
-		for (const k of ownSkips()) region(k[0], k[1], !!picked() && picked()[0] === k[0] && picked()[1] === k[1]);
-		if (t.cutFrom != null) region(Math.min(t.cutFrom, t.head), Math.max(t.cutFrom, t.head), false);
-		/* the ruler, on top: a mark at every small step, a longer one halfway, and the longest with its clock time
-		 * (on round times of day); a time that wouldn't fit whole at an edge is left out */
-		g.font = '12px ' + font; g.textBaseline = 'top';
-		/* labels as close as they fit, each only as long as the step needs ("15s", "20m", "1h"): zoom in and the times get finer */
-		const fullW = g.measureText('1:04:30').width;
-		const rl = ruler(sp, W, fullW + 20, 0, 6);
-		const mod = (a, b) => ((a % b) + b) % b;
-		marks.major = rl.major; marks.shift = mod(off, rl.major);
-		const shift = mod(off, rl.minor), clockShift = mod(off, rl.major);
-		const ink = tokenColour('--text-2'), base = RUL - 2;
-		g.fillStyle = ink;
-		for (let at = Math.floor((t.from + shift) / rl.minor) * rl.minor - shift; at <= t.to; at += rl.minor) {
-			if (at < t.from || at < 0 || at + off < 0 || (dur > 0 && at > dur)) continue;
-			const kind = rl.kind(at + clockShift), mx = xAt(at), len = kind === 2 ? 9 : kind === 1 ? 6 : 4;
-			g.globalAlpha = kind === 2 ? 1 : 0.55;
-			g.fillRect(mx - (kind === 2 ? 0.75 : 0.5), base - len, kind === 2 ? 1.5 : 1, len);
-			g.globalAlpha = 1;
-			if (kind !== 2) continue;
-			/* a label with the clock in it (a whole minute or hour) stands out; the rest are quieter */
-			const label = rulerLabel(at + off, rl.major), strong = label.includes(':') || label.endsWith('h');
-			const lw = g.measureText(label).width, lx = mx - lw / 2;
-			g.fillStyle = strong ? tokenColour('--text') : ink;
-			if (lx >= 6 && lx + lw <= W - 6) g.fillText(label, lx, 1);
-			g.fillStyle = ink;
-		}
-		/* the playhead: a white line with round ends from under its bubble to the bottom, the time in the bubble on top */
-		const px = xAt(t.head), headIn = t.head >= t.from && t.head <= t.to;
-		if (headIn) {
-			g.strokeStyle = tokenColour('--text'); g.lineWidth = 2.5; g.lineCap = 'round';
-			g.beginPath(); g.moveTo(px, RUL + 20); g.lineTo(px, bottom - 1.5); g.stroke();
-		}
-		/* the two ends, over the playhead so it never hides one: a chunky pill on each edge of the kept part with a
-		 * grip; the one the tab moves is ringed, the other fainter */
-		for (const [x, which] of [[sx, 'start'], [ex, 'end']]) {
-			if (x < -PILL_W || x > W + PILL_W) continue;
-			const on = t.active === which || dragging === which;
-			g.globalAlpha = on ? 1 : 0.6;
-			g.fillStyle = tokenColour('--blue'); roundRect(g, x - PILL_W / 2, mid - pillH / 2, PILL_W, pillH, PILL_W / 2);
-			g.fillStyle = tokenColour('--on-blue');
-			for (const gx of [-2.25, 2.25]) roundRect(g, x + gx - 0.75, mid - 9, 1.5, 18, 0.75);
-			g.globalAlpha = 1;
-			if (on) {
-				g.strokeStyle = tokenColour('--blue'); g.lineWidth = 1.5; g.globalAlpha = 0.6;
-				g.beginPath(); if (g.roundRect) g.roundRect(x - PILL_W / 2 - 3.5, mid - pillH / 2 - 3.5, PILL_W + 7, pillH + 7, PILL_W / 2 + 3.5); g.stroke();
-				g.globalAlpha = 1;
-			}
-		}
-		/* the time in a white bubble at the top: the playhead's, or the end being dragged */
-		if (dragging === 'start') timeBubble(g, W, sx, RUL + 2, 'Start ' + lab(t.start));
-		else if (dragging === 'end') timeBubble(g, W, ex, RUL + 2, 'End ' + lab(t.end));
-		else if (headIn) timeBubble(g, W, px, RUL + 2, lab(t.head) + '.' + Math.floor((Math.max(0, t.head + off) % 1000) / 100));
-	};
-
-	/* the tabs, and the tool row of the one on show: Start and End move their own end (the ringed pill is the tab's end) */
-	const which = t.active;
-	const nudge = (d) => { const b = [t.start, t.end]; if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.start + d); else t.end = Trim.moveEnd(t.start, t.end, t.end + d, dur); noteChange(b); hear(which); render(); };
-	const step = (big, text, word, d) => edKey(text, '', () => nudge(d), { big, key: 'nudge' + d, name: 'Move the ' + which + ' ' + word });
-	const here = edKey('Set here', '', () => {
-		const b = [t.start, t.end];
-		if (which === 'start') t.start = Trim.moveStart(t.start, t.end, t.head); else t.end = Trim.moveEnd(t.start, t.end, t.head, dur);
-		noteChange(b); render();
-		feedback.detent(); paint();
-	}, { main: true, big: lab(t[which]), key: 'set-here', name: 'Move the ' + which + ' to the playhead' });
-	const endTools = [
-		which === 'start' ? edKey('To start', 'first', () => placeHead(t.start), { key: 'jump', name: 'Playhead to the start of the clip' })
-			: edKey('3 s before the end', 'last', () => placeHead(beforeEnd(3000)), { key: 'jump', name: 'Playhead to 3 seconds before the end' }),
-		step('−1', 'second', '1 second earlier', -1000), step('−0.1', 'tenth', 'a tenth of a second earlier', -100), here,
-		step('+0.1', 'tenth', 'a tenth of a second later', 100), step('+1', 'second', '1 second later', 1000)];
-	/* Cut out: "Cut out from here" marks where the part to leave out begins (the playhead), "Cut to here" (whichever way the
-	 * playhead moved) where it ends; each cut-out then has a chip, and a chosen one Listen across it and Bring back */
-	const cutKey = edKey(cutting ? 'Cut to here' : 'Cut out from here', cutting ? 'check' : 'cut', cutHere, { main: true, key: 'cut',
-		name: cutting ? 'To here: end the part to leave out at the playhead' : 'Cut out: leave out a part of the middle, starting at the playhead' });
-	/** the first or last 3 s round a cut-out, with it left out, to hear if the join is clean */
-	const listenAcross = (k) => { t.stopAt = null; const from = Math.max(t.start, k[0] - 3000); player.play('trim', r.file, from, Math.min(t.end, k[1] + 3000), from, ownSkips()); };
-	const pk = picked(), word = (k) => 'the ' + hms(k[1] - k[0]) + ' cut out at ' + lab(k[0]);
-	/* the row stays one row, as drawn: the scissors, a chip per cut-out (tap one to choose it, again to let go), then
-	 * for the one chosen Listen across it and Bring back */
-	const cutTools = cutting ? [cutKey, edKey('Cancel', 'close', () => { t.cutFrom = null; render(); }, { key: 'cancel-cut', name: 'Cancel cutting' })]
-		: [cutKey, ...ownSkips().map((k) => { const on = !!pk && pk[0] === k[0] && pk[1] === k[1];
-			return edChip(len(k[1] - k[0]) + ' at ' + lab(k[0]), () => { t.pick = on ? null : k.slice(); feedback.detent(); render(); }, { on, name: (on ? 'Let go of ' : 'Choose ') + word(k), key: 'chip-' + k[0] }); }),
-		pk ? edKey('Listen', 'play', () => listenAcross(pk), { key: 'listen-across', name: 'Listen across ' + word(pk) }) : null,
-		pk ? edKey('Bring back', 'restore', () => bringBack(pk), { key: 'bring-back', name: 'Bring back ' + word(pk) }) : null];
-	/* View: the sound is always centred on the playhead, so showing the clip puts the playhead in the middle of it */
-	const showClip = () => { const [a, b] = Trim.centred(t.start, t.end); placeHead(Math.round((t.start + t.end) / 2)); zoomTo(b - a); render(); };
-	const showAll = () => { zoomTo(dur > 0 ? dur : 600000); render(); };
-	const viewTools = [edKey('Zoom out', 'zoomOut', () => zoom(2), { key: 'zoom-out', off: dur > 0 && t.to - t.from >= dur, name: 'Zoom out. Showing ' + hms(t.to - t.from) }),
-		edKey('Zoom in', 'zoomIn', () => zoom(0.5), { key: 'zoom-in', off: t.to - t.from <= 4000 }),
-		edKey('The clip', 'peak', showClip, { key: 'show-clip', name: 'Show the clip' }), edKey('The whole recording', 'chart', showAll, { key: 'show-all', name: 'Show the whole recording' })];
-	const tools = edTools(t.tab === 'cut' ? cutTools : t.tab === 'view' ? viewTools : endTools, { fit: t.tab === 'start' || t.tab === 'end', label: { start: 'Move the start', end: 'Move the end', cut: 'Cut out', view: 'View' }[t.tab] });
-	const tabs = edTabs([['start', 'Start', 'setStart', lab(t.start)], ['end', 'End', 'setEnd', lab(t.end)], ['cut', 'Cut out', 'cut', ownSkips().length ? ownSkips().length + (ownSkips().length === 1 ? ' part' : ' parts') : 'None'], ['view', 'View', 'zoomIn']], t.tab, setTab);
-	/* the transport: the playhead's time, Back 5 s, Play, On 5 s, Undo and Redo */
-	const undoBtn = edIcon('undo', 'Undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !t.past.length }), redoBtn = edIcon('redo', 'Redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !t.future.length });
-	const transport = edTransport({ left: [headT, whereT], playing: sounding, playName: sounding ? 'Pause' : 'Play from the playhead',
-		onplay: () => (sounding ? player.pause() : trimPlaying ? player.resume() : playFromHead()),
-		near: [edIcon('back5', 'Back 5 seconds', () => placeHead(Math.max(0, t.head - 5000)), { key: 'back5', size: 26 }), edIcon('fwd5', 'On 5 seconds', () => placeHead(dur > 0 ? Math.min(dur, t.head + 5000) : t.head + 5000), { key: 'fwd5', size: 26 })],
-		right: [undoBtn, redoBtn] });
-
-	const paint = () => {
-		follow();
-		const ch = changed(), kept = keptNow();
-		lenT.textContent = hms(kept);
-		lenLabel.textContent = ch ? 'was ' + hms(keptMs(c)) : '';
-		rangeT.textContent = lab(t.start) + ' – ' + lab(t.end);
+	/** words, names and the small states that follow the view and the playhead */
+	const labels = () => {
+		const ch = changed(), kept = keptNow(), cuts = ownSkips(), d = length();
+		lenNum.textContent = hms(kept);
+		lenWords.textContent = ch ? 'was ' + hms(keptMs(c)) : 'length of the clip';
+		lenBox.setAttribute('aria-label', 'Clip length ' + hms(kept) + (cuts.length ? ', with parts cut out' : '') + (ch ? ', was ' + hms(keptMs(c)) : ''));
 		save.disabled = !ch; reset.hidden = !ch;
 		undoBtn.disabled = !t.past.length; redoBtn.disabled = !t.future.length;
-		for (const w of ['start', 'end']) { const el = tabs.querySelector('[data-sub=' + w + ']'); if (el) el.textContent = lab(t[w]); }
-		const hb = here.querySelector('.ex-key-big'); if (hb) hb.textContent = lab(t[which]);
-		here.disabled = which === 'start' ? t.head > t.end - Trim.MIN : t.head < t.start + Trim.MIN;
-		const inClip = t.head > t.start && t.head < t.end;
-		if (!cutting) { cutKey.disabled = !inClip; cutKey.title = inClip ? '' : 'Move the playhead into the clip to cut a part out.'; }
-		cutStatus.textContent = cutting ? 'Cutting from ' + lab(t.cutFrom) + ', ' + hms(Math.abs(t.head - t.cutFrom)) + ' so far' : '';
-		const at = keptTo(t.head);
-		const outside = t.head < t.start || t.head > t.end;
-		headT.textContent = lab(t.head); headT.classList.toggle('out', outside);
-		whereT.textContent = t.head < t.start ? hms(t.start - t.head) + ' before the clip' : t.head > t.end ? hms(t.head - t.end) + ' after the clip' : hms(Math.min(at, kept)) + ' into the clip';
-		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + lab(t.start) + ' to ' + lab(t.end) + ', ' + hms(kept) +
-			'. Playhead at ' + lab(t.head) + ', ' + hms(at) + ' into the clip. Arrow keys move the playhead; use the buttons below to move the ends.');
-		overview.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) +
-			'. Drag the window’s handles to show more or less, or its middle to move along; arrow keys move it.');
-		draw(); drawOver();
+		const fit = EditView.fit(t.start, t.end), whole = widest();
+		chip.hidden = !(d > 0 && whole[1] - whole[0] > fit[1] - fit[0]);
+		chip.firstChild.textContent = Math.abs(t.aim[0] - fit[0]) < 100 && Math.abs(t.aim[1] - fit[1]) < 100 ? 'Whole recording' : 'Whole clip';
+		zoomOut.disabled = d > 0 && t.aim[1] - t.aim[0] >= whole[1] - whole[0];
+		zoomIn.disabled = t.aim[1] - t.aim[0] <= EditView.MIN_SPAN;
+		const head = t.head < t.start ? 'before the clip' : t.head > t.end ? 'after the clip' : hms(keptTo(t.head)) + ' into the clip';
+		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + hmsTenth(t.start + off) + ' to ' + hmsTenth(t.end + off) + ', ' + hms(kept) + (cuts.length ? ', ' + cuts.length + ' cut out' : '') +
+			'. Playhead at ' + hmsTenth(t.head + off) + ', ' + head + '. Showing ' + hmsTenth(t.to - t.from) + ' from ' + (t.from < 0 ? '-' : '') + hmsTenth(Math.abs(t.from + off)) + '. Arrow keys move the playhead.');
+		over.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) + '. Arrow keys move it.');
+		/* the big keys look off when they can't be done, and still take the tap to say why */
+		const ok = can();
+		[...panel.querySelectorAll('[data-face=clip] .ea-big')].forEach((b, i) => {
+			const yes = [ok.start, ok.cut, ok.end][i];
+			b.classList.toggle('cant', !yes);
+			if (yes) b.removeAttribute('aria-description'); else b.setAttribute('aria-description', 'Not possible here');
+		});
+		for (const [el, which] of [[startSpot, 'start'], [endSpot, 'end']]) {
+			el.setAttribute('aria-valuemax', String(Math.round(total() / 1000)));
+			el.setAttribute('aria-valuenow', String(Math.round(half(which) / 1000)));
+			el.setAttribute('aria-valuetext', hmsTenth(half(which) + off));
+		}
+		const W = sound.clientWidth, x = (ms) => Math.max(0, Math.min(W, (ms - t.from) / Math.max(1, t.to - t.from) * W));
+		startSpot.style.left = x(t.start) - 24 + 'px'; endSpot.style.left = x(t.end) - 24 + 'px';
+		cutSpots.forEach((el, i) => { if (cuts[i]) el.style.left = x((cuts[i][0] + cuts[i][1]) / 2) - 24 + 'px'; });
+		const showing = !!t.msg && Date.now() < t.msgUntil;
+		msg.hidden = !showing; if (showing && msg.textContent !== t.msg) msg.textContent = t.msg;
+		chip.style.visibility = showing ? 'hidden' : '';
 	};
+	const paint = () => { labels(); draw(); drawHead(); drawOver(); };
+	const repaint = () => { if (view.edit === t && t.paint) t.paint(); };
+	t.paint = paint;
 	Wave.repaint = paint; // sound read later is drawn by the editor on screen now
+	/* the sound of the whole recording, read in the background, what's on screen first */
+	const read = () => Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
+	read();
 
-	/* one pointer: a pill moves its end; anywhere else (the sound or the ruler) drags the sound under the playhead's
-	 * line, and a tap brings that moment to the line (or chooses the cut-out tapped). Two pointers: pinch to zoom,
-	 * keeping the playhead in the middle; what the first had moved goes back. The fingers (t.ptr) and the gesture (t.g)
-	 * live on the edit and the moves come through Drag, so a rebuild of the page mid-drag carries on; one drag is one Undo. */
+	/* ---- a finger or the mouse on the sound: drag a handle or tap it; tap a cut-out; anywhere else a tap puts the playhead
+	 * there and a drag takes it along. Two fingers zoom around the fingers and move the view. The fingers and the gesture
+	 * live on the edit, and the moves come through Drag, so a rebuild of the page mid-drag carries on. */
+	const momentAt = (px, width) => t.from + Math.max(0, Math.min(1, px / Math.max(1, width))) * (t.to - t.from);
+	const released = (g, ms) => {
+		if (g.target === 'start' || g.target === 'end') {
+			const which = g.target;
+			if (g.moved) { moveEnd(which, snapped(half(which))); feedback.detent(); noteChange(g.before); }
+			const m = mode();
+			if (!(m.k === 'end' && m.which === which)) fineTune(which);
+			if (g.moved) hear(which);
+		} else if (g.target === 'cutFrom' || g.target === 'cutTo') {
+			const fromSide = g.target === 'cutFrom';
+			if (t.mode.k !== 'cut') return;
+			const part = t.mode.part;
+			if (!g.moved) { t.mode = { k: 'cut', part, fromSide }; return; }
+			const edge = fromSide ? part[0] : part[1];
+			if (edge !== (fromSide ? g.part[0] : g.part[1])) moveCut(t.skips, part, fromSide, snapped(edge));
+			feedback.detent();
+			noteChange(g.before);
+			/* two that met are one now, and it stays chosen */
+			const n = t.mode.k === 'cut' ? shownAs(t.mode.part) : null;
+			if (n) { t.mode = { k: 'cut', part: n.slice(), fromSide }; hearJoin(n); }
+		} else {
+			const cut = g.moved ? null : ownSkips().find((k) => ms >= k[0] && ms < k[1]);
+			if (cut) return openCut(cut);
+			const d = length();
+			t.head = Math.round(Math.max(0, d > 0 ? Math.min(d, ms) : ms));
+			leaveMode(); // a tap or a drag of the playhead ends fine-tuning
+			if (sounding) playFromHead(); else if (trimPlaying) stopTrim();
+		}
+	};
+	const dragged = (g, ms) => {
+		if (g.target === 'start' || g.target === 'end') moveEnd(g.target, ms);
+		else if (g.target === 'cutFrom' || g.target === 'cutTo') moveCut(g.before.skips, g.part, g.target === 'cutFrom', ms);
+		else { const d = length(); t.head = Math.round(Math.max(0, d > 0 ? Math.min(d, ms) : ms)); }
+	};
+	const SIDE = 32;
+	const sideScroll = () => {
+		if (t.scrolling) return;
+		let last = performance.now();
+		const loop = (now) => {
+			const g = t.g;
+			if (view.edit !== t || !g || g.target === 'zoom' || g.finger == null || !(g.finger < SIDE || g.finger > g.width - SIDE)) { t.scrolling = 0; return; }
+			const by = EditView.edgeShift(g.finger, g.width, SIDE, t.to - t.from, now - last);
+			last = now;
+			if (by) { jump(EditView.clamp(t.from + by, t.to - t.from, length())); dragged(g, momentAt(g.finger, g.width) + g.offset); repaint(); }
+			t.scrolling = requestAnimationFrame(loop);
+		};
+		t.scrolling = requestAnimationFrame(loop);
+	};
 	sound.addEventListener('pointerdown', (e) => {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
-		if (t.og) return; // the window above is being dragged
-		const ptr = t.ptr = t.g ? t.ptr || {} : {};
-		ptr[e.pointerId] = e.clientX;
+		if (t.og) return; // the strip is being dragged
+		if (!t.g) t.pointers = {};
+		t.pointers[e.pointerId] = [e.clientX, e.clientY];
 		Drag.start('edit-sound', e);
-		const ids = Object.keys(ptr), rect = sound.getBoundingClientRect();
+		cancelAnimationFrame(t.gliding); t.aim = [t.from, t.to];
+		const rect = sound.getBoundingClientRect(), W = rect.width;
+		const ids = Object.keys(t.pointers);
 		if (ids.length === 2) {
-			/* a second finger: this is a zoom */
-			const g0 = t.g;
-			if (g0 && g0.moved && (g0.target === 'start' || g0.target === 'end')) { t.start = g0.s0; t.end = g0.e0; }
-			const [a, b] = ids.map((k) => ptr[k]);
-			t.g = { target: 'zoom', gap: Math.max(1, Math.abs(a - b)), span: t.to - t.from };
-			paint(); e.preventDefault(); return;
+			/* a second finger: this is a zoom, so whatever the first one did goes back */
+			const g = t.g;
+			if (g && g.target !== 'zoom') { restore(g.before); t.head = g.head0; t.mode = g.mode0; }
+			const [a, b] = ids.map((k) => t.pointers[k]);
+			const middle = (a[0] + b[0]) / 2 - rect.left;
+			t.g = { target: 'zoom', gap: Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])), moment: momentAt(middle, W), span: t.to - t.from, left: rect.left, width: W };
+			repaint(); e.preventDefault(); return;
 		}
 		if (ids.length > 2) return;
-		const sp = t.to - t.from, x0 = e.clientX - rect.left;
-		const sx = (t.start - t.from) / sp * rect.width, ex = (t.end - t.from) / sp * rect.width;
-		let target;
-		const { mid: soundMid, pillH } = zone(rect.height), y = e.clientY - rect.top;
-		/* only a pill moves its end; the line of the kept part above and below it moves the playhead */
-		if (Math.abs(y - soundMid) > pillH / 2 + 8) target = 'head';
-		else if (Math.abs(x0 - sx) <= GRAB && Math.abs(x0 - sx) <= Math.abs(x0 - ex)) target = 'start';
-		else if (Math.abs(x0 - ex) <= GRAB) target = 'end';
-		else target = 'head';
-		const g1 = t.g = { target, x0, y0: y, s0: t.start, e0: t.end, moved: false, left: rect.left, width: rect.width, sp, from: t.from, drag: target };
-		/* near an end of the recording the view can't move: there the line follows the finger instead */
-		g1.atEdge = Math.abs((t.from + t.to) / 2 - t.head) > sp / 50;
-		if (target === 'start' || target === 'end') {
-			if (t.active !== target || t.tab !== target) { t.active = target; t.tab = target; render(); } // the tab of the end held
-			if (player.key === 'trim' && !player.paused) player.stop();
+		const x0 = e.clientX - rect.left, y0 = e.clientY - rect.top;
+		const lh = labelH(), x = (ms) => (ms - t.from) / Math.max(1, t.to - t.from) * W, near = (ms) => Math.abs(x0 - x(ms));
+		const inSound = y0 >= lh - 8 && y0 <= rect.height - lh + 8;
+		const cut = pick(), cuts = ownSkips();
+		/* on a cut-out beside an end, only the handle itself takes the end */
+		const onBlock = inSound && cuts.some((k) => x0 > x(k[0]) && x0 < x(k[1])) && Math.min(near(t.start), near(t.end)) > PILL / 2;
+		let target = 'head';
+		if (y0 < lh) {
+			const g = wave.getContext('2d'); g.save();
+			const l = words(g, W); g.restore();
+			const i = l.places.findIndex((left, k) => left != null && x0 >= left && x0 <= left + l.sizes[k]);
+			if (i >= 0) target = i ? 'end' : 'start';
+		} else if (inSound) {
+			if (cut && Math.min(near(cut[0]), near(cut[1])) <= 24) target = near(cut[0]) < near(cut[1]) || (near(cut[0]) === near(cut[1]) && x0 < x(cut[0])) ? 'cutFrom' : 'cutTo';
+			else if (!onBlock && Math.min(near(t.start), near(t.end)) <= 24) target = near(t.start) < near(t.end) || (near(t.start) === near(t.end) && x0 < x(t.start)) ? 'start' : 'end';
 		}
-		if (target === 'head') g1.h0 = t.head;
-		paint(); e.preventDefault();
+		const held = target === 'start' ? t.start : target === 'end' ? t.end : target === 'cutFrom' ? cut[0] : target === 'cutTo' ? cut[1] : null;
+		/* a handle keeps its place under the finger; the playhead goes to the finger */
+		t.g = { target, x0, left: rect.left, width: W, moved: false, offset: held == null ? 0 : held - momentAt(x0, W), before: edit(), head0: t.head, mode0: t.mode, part: cut && cut.slice(), slop: e.pointerType === 'mouse' ? 3 : 8, finger: null };
+		if (target !== 'head' && sounding) stopTrim();
+		repaint(); e.preventDefault();
+		sound.focus({ preventScroll: true });
 	});
 	Drag.on('edit-sound', {
 		move: (e) => {
-			const g1 = t.g, ptr = t.ptr || {};
-			if (view.edit !== t || !g1) return Drag.stop();
-			if (!(e.pointerId in ptr)) return;
-			ptr[e.pointerId] = e.clientX;
-			if (g1.target === 'zoom') {
-				const ids = Object.keys(ptr);
-				if (ids.length < 2) return;
-				const [a, b] = ids.map((k) => ptr[k]);
-				zoomTo(g1.span * g1.gap / Math.max(1, Math.abs(a - b)));
-				draw(); drawOver(); return;
+			const g = t.g;
+			if (view.edit !== t || !g) return Drag.stop();
+			if (!(e.pointerId in t.pointers)) return;
+			t.pointers[e.pointerId] = [e.clientX, e.clientY];
+			if (g.target === 'zoom') {
+				const ids = Object.keys(t.pointers);
+				if (ids.length < 2 || g.over) return;
+				const [a, b] = ids.map((k) => t.pointers[k]);
+				const wide = Math.max(EditView.MIN_SPAN, g.span * g.gap / Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])));
+				jump(EditView.clamp(g.moment - ((a[0] + b[0]) / 2 - g.left) / g.width * wide, wide, length()));
+				return;
 			}
-			const x = e.clientX - g1.left;
-			if (Math.abs(x - g1.x0) > 4) g1.moved = true;
-			if (!g1.moved) return;
-			const msAt = (px) => Math.round(g1.from + Math.max(0, Math.min(1, px / g1.width)) * g1.sp);
-			if (g1.target === 'start') t.start = Trim.moveStart(t.start, t.end, msAt(x));
-			else if (g1.target === 'end') t.end = Trim.moveEnd(t.start, t.end, msAt(x), dur);
-			else if (g1.target === 'head') {
-				/* the sound follows the finger: drag it left to go on, right to go back */
-				const to = g1.atEdge ? msAt(x) : Math.round(g1.h0 - (x - g1.x0) / g1.width * g1.sp);
-				t.head = Math.max(0, dur > 0 ? Math.min(dur, to) : to);
-				/* past a labelled mark of the ruler: a light tick */
-				const m = Math.floor((t.head + marks.shift) / marks.major);
-				if (g1.mark != null && m !== g1.mark) feedback.mark();
-				g1.mark = m;
-			}
-			paint();
+			const x = Math.max(0, Math.min(g.width, e.clientX - g.left));
+			if (Math.abs(x - g.x0) > g.slop) g.moved = true;
+			if (!g.moved) return;
+			g.finger = x;
+			dragged(g, momentAt(x, g.width) + g.offset);
+			repaint();
+			sideScroll();
 		},
 		up: (e) => {
-			const ptr = t.ptr || {};
-			if (view.edit !== t || !t.g) { t.ptr = null; return Drag.stop(); }
-			if (!(e.pointerId in ptr)) return;
-			delete ptr[e.pointerId];
-			if (t.g.target === 'zoom') { if (!Object.keys(ptr).length) { t.g = null; t.ptr = null; Drag.stop(); render(); } return; }
-			const g0 = t.g; t.g = null; t.ptr = null; Drag.stop();
-			const end = g0.target === 'start' || g0.target === 'end';
-			/* a lost drag of an end puts it back: nothing changed that Undo doesn't know of */
-			if (e.type === 'pointercancel') { if (end) { t.start = g0.s0; t.end = g0.e0; } render(); return; }
-			if (end && g0.moved) { settle(g0.target); noteChange([g0.s0, g0.e0]); hear(g0.target); render(); return; }
-			if (g0.target === 'head') {
-				/* a tap: that moment comes to the line, unless it's on a cut-out: that one is chosen, in the Cut out tab */
-				if (!g0.moved) {
-					const ms = Math.max(0, Math.round(g0.from + Math.max(0, Math.min(1, g0.x0 / g0.width)) * g0.sp)), hit = ownSkips().find((k) => ms >= k[0] && ms <= k[1]);
-					if (hit) { t.pick = hit.slice(); t.tab = 'cut'; feedback.detent(); render(); return; }
-					t.head = ms;
-				}
-				placeHead(dur > 0 ? Math.min(dur, t.head) : t.head);
-			}
+			const g = t.g;
+			if (view.edit !== t || !g) { t.pointers = null; return Drag.stop(); }
+			if (!(e.pointerId in t.pointers)) return;
+			delete t.pointers[e.pointerId];
+			if (g.target === 'zoom') { g.over = true; if (!Object.keys(t.pointers).length) { t.g = null; Drag.stop(); render(); } return; }
+			t.g = null; t.pointers = null; Drag.stop();
+			/* a lost drag puts things back: nothing changed that Undo doesn't know of */
+			if (e.type === 'pointercancel') { restore(g.before); t.head = g.head0; t.mode = g.mode0; render(); return; }
+			released(g, momentAt(g.moved ? g.finger : g.x0, g.width) + (g.moved ? g.offset : 0));
 			render();
 		},
 	});
-	/* a trackpad pinch arrives as the wheel with Ctrl held */
+	/* the wheel zooms about the pointer; with Shift (or a sideways swipe) it moves. A trackpad pinch arrives as Ctrl and the wheel. */
 	sound.addEventListener('wheel', (e) => {
-		if (!e.ctrlKey) return;
 		e.preventDefault();
-		zoomTo((t.to - t.from) * Math.exp(e.deltaY * 0.01));
-		draw(); drawOver();
-		clearTimeout(sound.wheelEnd); sound.wheelEnd = setTimeout(render, 250);
+		const rect = sound.getBoundingClientRect(), span = t.aim[1] - t.aim[0], unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.width : 1;
+		const dx = e.deltaX * unit, dy = e.deltaY * unit;
+		if (!e.ctrlKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy))) jump(EditView.clamp(t.aim[0] + (Math.abs(dx) > Math.abs(dy) ? dx : dy) / Math.max(1, rect.width) * span, span, length()));
+		else jump(EditView.zoom(t.aim, Math.exp(dy * (e.ctrlKey ? 0.01 : 0.002)), momentAt(e.clientX - rect.left, rect.width), length()));
 	}, { passive: false });
+
+	/* the strip: drag the window's sides to show more or less, its middle to move along, or tap elsewhere to move it there */
+	const overAt = (cx) => Math.max(0, Math.min(1, (cx - t.og.left) / Math.max(1, t.og.width))) * t.og.total;
+	const overMove = (e) => {
+		const og = t.og, ms = overAt(e.clientX);
+		let v;
+		if (og.mode === 'left') { const a = Math.max(0, Math.min(Math.max(0, og.v[1] - EditView.MIN_SPAN), ms)); v = [a, og.v[1]]; }
+		else if (og.mode === 'right') { const b = Math.max(og.v[0] + EditView.MIN_SPAN, Math.min(Math.max(og.total, og.v[0] + EditView.MIN_SPAN), ms)); v = [og.v[0], b]; }
+		else v = [ms - og.grabbed, ms - og.grabbed + og.v[1] - og.v[0]];
+		jump(EditView.clamp(v[0], v[1] - v[0], length()));
+	};
+	over.addEventListener('pointerdown', (e) => {
+		if ((e.pointerType === 'mouse' && e.button !== 0) || t.g || t.og) return;
+		const rect = over.getBoundingClientRect(), W = rect.width, x0 = e.clientX - rect.left, [a, b] = shownWindow(W), zone = 18, sides = b - a > 2 * zone;
+		const m = sides && Math.abs(x0 - a) <= zone && (x0 < (a + b) / 2 || Math.abs(x0 - a) < Math.abs(x0 - b)) ? 'left'
+			: sides && Math.abs(x0 - b) <= zone ? 'right' : x0 > a - zone && x0 < b + zone ? 'pan' : 'jump';
+		cancelAnimationFrame(t.gliding);
+		t.og = { id: e.pointerId, mode: m, left: rect.left, width: W, total: total(), v: [t.from, t.to], grabbed: 0 };
+		const span = t.to - t.from;
+		if (m === 'jump') { const first = overAt(e.clientX) - span / 2; t.og.v = [first, first + span]; t.og.mode = 'pan'; jump(EditView.clamp(first, span, length())); }
+		t.og.grabbed = overAt(e.clientX) - (m === 'jump' ? t.from : t.og.v[0]);
+		Drag.start('edit-over', e);
+		e.preventDefault();
+	});
+	Drag.on('edit-over', {
+		move: (e) => { if (view.edit !== t || !t.og) return Drag.stop(); if (e.pointerId === t.og.id) overMove(e); },
+		up: (e) => { if (view.edit !== t || !t.og) return Drag.stop(); if (e.pointerId !== t.og.id) return; t.og = null; Drag.stop(); render(); },
+	});
+	over.addEventListener('wheel', (e) => {
+		e.preventDefault();
+		const span = t.aim[1] - t.aim[0], d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+		if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) jump(EditView.clamp(t.aim[0] + Math.sign(d) * span / 10, span, length()));
+		else jump(EditView.zoom(t.aim, Math.exp(d * 0.002), t.head, length()));
+	}, { passive: false });
+	over.addEventListener('keydown', (e) => {
+		const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+		if (!d) return;
+		e.preventDefault();
+		const span = t.aim[1] - t.aim[0];
+		jump(EditView.clamp(t.aim[0] + d * span / 4, span, length())); render();
+	});
+
 	dlg.addEventListener('keydown', (e) => {
 		if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' && e.key.toLowerCase() !== 'y') return;
 		e.preventDefault();
 		if (e.key.toLowerCase() === 'y' || e.shiftKey) redo(); else undo();
 	});
 	sound.addEventListener('keydown', (e) => {
+		if (e.ctrlKey || e.metaKey) return;
 		const d = { ArrowLeft: -1000, ArrowRight: 1000 }[e.key];
-		if (d) { e.preventDefault(); placeHead(t.head + d * (e.shiftKey ? 5 : 1)); }
-		else if (e.key === 'Home') { e.preventDefault(); placeHead(t.start); }
-		else if (e.key === 'End') { e.preventDefault(); placeHead(beforeEnd(3000)); }
+		if (d) { e.preventDefault(); place(t.head + d * (e.shiftKey ? 5 : 1)); }
+		else if (e.key === 'Home') { e.preventDefault(); place(t.start); }
+		else if (e.key === 'End') { e.preventDefault(); place(beforeEnd(3000)); }
 		else if (e.key === ' ') { e.preventDefault(); if (sounding) player.pause(); else if (trimPlaying) player.resume(); else playFromHead(); }
 	});
 
-	/* the playhead follows the sound while it plays, and the view pages along to keep it in sight */
+	/* the playhead follows the sound while it plays, and the view turns its page (never under a finger) */
+	let lastRead = Date.now(), msgShown = false;
 	whileShown(dlg, () => {
+		if (r.live && Date.now() - lastRead > 15000) { lastRead = Date.now(); read(); }
+		/* a message going away brings the key over the sound back */
+		const showing = !!t.msg && Date.now() < t.msgUntil;
+		if (showing !== msgShown) { msgShown = showing; labels(); }
 		/* played from inside the clip, it stopped at the clip's end: the playhead stays exactly there */
 		if (player.key !== 'trim' && t.stopAt != null) { t.head = t.stopAt; t.stopAt = null; render(); return; }
-		if (player.key !== 'trim' || player.paused || t.g) return;
-		t.head = Math.round(player.posMs()); // the sound scrolls under the line (whole ms: Set here saves it)
-		paint();
+		if (player.key !== 'trim' || player.paused || (t.g && t.g.target === 'head')) return;
+		const was = t.head, now = Math.round(player.posMs());
+		if (now === was) return;
+		t.head = now;
+		if (!player.paused && !touch() && !t.og) { const to = EditView.follow(t.aim, was, now, length()); if (to) glide(to); }
+		labels(); drawHead(); drawOver();
 	});
 
+	fillPanel();
 	const keys = h('div.ex-keys', { 'aria-hidden': 'true' }, h('kbd', 'Space'), ' play · ', h('kbd', '←'), ' ', h('kbd', '→'), ' 1 s · ', h('kbd', 'Shift'), ' 5 s · ',
-		h('kbd', 'Home'), ' start · ', h('kbd', 'End'), ' 3 s before the end · ', h('kbd', 'Ctrl'), '+', h('kbd', 'Z'), ' undo');
-
+		h('kbd', 'Home'), ' start · ', h('kbd', 'End'), ' 3 s before the end · ', h('kbd', 'Ctrl'), '+', h('kbd', 'Z'), ' undo · wheel zooms · ', h('kbd', 'Shift'), ' and wheel moves');
 	dlg.append(h('div.ex-col', top,
-		h('div.ex-body', lenLine, overview, sound, keys, cutStatus),
-		transport, tools, tabs));
+		h('div.ea-body', lenLine, h('div.ea-stage', h('div.ea-chiprow', chip), sound, msg), strip, panel, keys, said)));
 
 	let ask = null;
 	if (t.ask) {
@@ -6560,16 +7360,24 @@ function editorPage() {
 			second: { label: 'Keep editing', key: 'keep-editing', run: () => { t.ask = false; render(); } } });
 		dlg.append(ask);
 	}
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!t.ask) askOrLeave(); });
+	dlg.addEventListener('cancel', (e) => {
+		if (e.target !== dlg) return;
+		e.preventDefault();
+		if (t.ask) return;
+		if (mode().k !== 'clip') done(); else askOrLeave();
+	});
 	setTimeout(() => {
 		openModal(dlg);
 		/* the question goes over the editor, so it opens after it */
 		openModal(ask);
 		if (ask) ask.querySelector('.box-second').focus();
 		paint();
+		if (t.playNow) { t.playNow = false; playFromHead(); }
 	}, 0);
 	return dlg;
 }
+/* a turned phone or a resized window draws the editor again at its new size */
+addEventListener('resize', () => { if (view.edit && view.edit.paint) requestAnimationFrame(() => view.edit && view.edit.paint()); });
 
 /* =============================================================== Clip Studio */
 
@@ -7238,20 +8046,21 @@ function clipStudio(r, c, o, saved, cat) {
 		const rr = (x, y, w, hh, rad) => { g.beginPath(); if (g.roundRect) g.roundRect(x, y, Math.max(0, w), hh, rad); else g.rect(x, y, Math.max(0, w), hh); };
 		/* the ruler: a mark each step, a time on the longer ones */
 		const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600], major = steps.find((s) => s * S.pps >= 64) || 1200, minor = major / 5;
-		g.font = '12px ' + font; g.textBaseline = 'top';
+		g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'top';
 		for (let s = Math.max(0, Math.floor(tOf(0) / 1000 / minor) * minor); s * 1000 <= Math.min(L, tOf(W)); s += minor) {
 			const x = xOf(s * 1000), big = Math.abs(s / major - Math.round(s / major)) < 1e-6;
 			g.fillStyle = tokenColour(big ? '--text-2' : '--line-strong'); g.fillRect(Math.round(x), big ? 18 : 21, 1, big ? 7 : 4);
 			if (big && s > 0) { const lab = s < 60 ? (major < 1 ? s.toFixed(1) : Math.round(s)) + 's' : clipLength(s * 1000), lw = g.measureText(lab).width; g.fillStyle = tokenColour('--text-2'); g.fillText(lab, x - lw / 2, 2); }
 		}
 		const peaks = projPeaks(), m = E.p.music;
-		const wave = (y, hh, colour, value) => { g.fillStyle = colour; for (let x = Math.max(0, x0) + 2; x < Math.min(W, x1) - 2; x += 3) { const v = value(tOf(x)), bh = Math.max(1.5, Math.min(1, v) * (hh - 8)); g.fillRect(x, y + (hh - bh) / 2, 2, bh); } };
+		const fine = barMeasure(true);
+		const wave = (y, hh, colour, value) => { g.fillStyle = colour; for (let x = Math.max(0, x0) + 2; x < Math.min(W, x1) - 2; x += fine.pitch) soundBar(g, x, y + hh / 2, Math.min(1, value(tOf(x))) * (hh - 8), fine); };
 		const peakAt = (arr, t) => { const a = Math.max(0, Math.floor(t / 10)), b = Math.min(arr.length, a + Math.max(1, Math.ceil(300 / S.pps))); let mx = 0; for (let i = a; i < b; i++) if (arr[i] > mx) mx = arr[i]; return Math.sqrt(mx); };
 		for (const l of E.p.layers) {
 			const y = tops[l.id], hh = LAYERS[l.kind].h;
 			if (l.kind === 'VIDEO' && !video) {
 				g.save(); g.setLineDash([5, 4]); g.strokeStyle = tokenColour('--line-strong'); rr(Math.max(1, x0), y + 0.5, Math.min(W - 1, x1) - Math.max(1, x0), hh - 1, 8); g.stroke(); g.restore();
-				g.fillStyle = tokenColour('--text-2'); g.font = '12px ' + font; g.textBaseline = 'middle'; g.fillText('No video in this clip', Math.max(1, x0) + 12, y + hh / 2);
+				g.fillStyle = tokenColour('--text-2'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'middle'; g.fillText('No video in this clip', Math.max(1, x0) + 12, y + hh / 2);
 			}
 		}
 		for (const b of blocks()) {
@@ -7260,7 +8069,7 @@ function clipStudio(r, c, o, saved, cat) {
 			if (bx + bw < -20 || bx > W + 20) continue;
 			const on = isSel(b), inset = b.type === 'part' || b.type === 'shot' ? 1.5 : 0;
 			g.save(); rr(bx + inset, y, bw - 2 * inset, hh, 8); g.clip();
-			if (b.type === 'words') { const w = E.p.words.find((x) => x.id === b.id); g.fillStyle = tokenColour('--lv-words'); g.fillRect(bx, y, bw, hh); g.fillStyle = tokenColour('--lv-words-ink'); g.font = '600 13px ' + font; g.textBaseline = 'middle'; g.fillText(String(w.text || '').trim() || 'Words', Math.max(bx, 0) + 12, y + hh / 2); }
+			if (b.type === 'words') { const w = E.p.words.find((x) => x.id === b.id); g.fillStyle = tokenColour('--lv-words'); g.fillRect(bx, y, bw, hh); g.fillStyle = tokenColour('--lv-words-ink'); g.font = '600 ' + 13 * textScale() + 'px ' + font; g.textBaseline = 'middle'; g.fillText(String(w.text || '').trim() || 'Words', Math.max(bx, 0) + 12, y + hh / 2); }
 			else if (b.type === 'shot' || b.type === 'photo') {
 				const it = b.type === 'shot' ? E.p.shots[b.i] : E.p.photos.find((x) => x.id === b.id), img = it && imgOf(it.blob);
 				g.fillStyle = tokenColour('--surface-2'); g.fillRect(bx, y, bw, hh);
@@ -7272,12 +8081,12 @@ function clipStudio(r, c, o, saved, cat) {
 			} else if (b.type === 'part') {
 				g.fillStyle = tokenColour('--blue-tint'); g.fillRect(bx, y, bw, hh);
 				if (!video) wave(y, hh, tokenColour(m && m.only ? '--waveform' : '--blue'), (t) => (t >= b.from && t < b.to ? peakAt(peaks, t) : 0));
-				else { g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.5; for (let x = bx + 3; x < bx + bw - 2; x += 3) { const v = 0.35 + 0.3 * Math.abs(Math.sin(x * 0.37) * Math.cos(x * 0.11)); g.fillRect(x, y + hh / 2 - v * (hh - 8) / 2, 2, v * (hh - 8)); } g.globalAlpha = 1; }
+				else { g.fillStyle = tokenColour('--blue'); g.globalAlpha = 0.5; for (let x = bx + 3; x < bx + bw - 2; x += fine.pitch) { const v = 0.35 + 0.3 * Math.abs(Math.sin(x * 0.37) * Math.cos(x * 0.11)); soundBar(g, x, y + hh / 2, v * (hh - 8), fine); } g.globalAlpha = 1; }
 			} else if (b.type === 'music') {
 				g.fillStyle = tokenColour('--purple-tint'); g.fillRect(bx, y, bw, hh);
 				const mp = S.musicPeaks;
 				if (mp) wave(y, hh, tokenColour('--purple-ink'), (t) => peakAt(mp, m.startMs + t) * Math.min(1, Studio.musicGain(m, duck, t, L) / Math.max(0.05, m.volume)));
-				g.fillStyle = tokenColour('--purple-ink'); g.font = '12px ' + font; g.textBaseline = 'top'; g.fillText(m.name, Math.max(bx, 0) + 8, y + 3);
+				g.fillStyle = tokenColour('--purple-ink'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'top'; g.fillText(m.name, Math.max(bx, 0) + 8, y + 3);
 			}
 			g.restore();
 			if (on) {
@@ -7293,7 +8102,7 @@ function clipStudio(r, c, o, saved, cat) {
 			g.fillStyle = tokenColour('--rec'); g.globalAlpha = 0.25; g.fillRect(xa, y, xb - xa, hh); g.globalAlpha = 0.6; g.strokeStyle = tokenColour('--rec'); g.lineWidth = 2;
 			for (let x = xa - hh; x < xb; x += 12) { g.beginPath(); g.moveTo(x, y + hh); g.lineTo(x + hh, y); g.stroke(); }
 			g.restore(); g.strokeStyle = tokenColour('--rec'); g.lineWidth = 2; g.strokeRect(xa, y, xb - xa, hh);
-			const lab = (Math.round((b2 - a) / 100) / 10).toFixed(1) + ' s'; g.font = '600 13px ' + font; const lw = g.measureText(lab).width;
+			const lab = (Math.round((b2 - a) / 100) / 10).toFixed(1) + ' s'; g.font = '600 ' + 13 * textScale() + 'px ' + font; const lw = g.measureText(lab).width;
 			if (xb - xa > lw + 12) { g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(lab, (xa + xb) / 2 - lw / 2, y + hh / 2); }
 		}
 		/* while an edge is dragged, its time in a bubble on the ruler */
@@ -8038,41 +8847,34 @@ async function openStudio(r, c, cat) {
  * list button), then the numbered clips, each with Edit audio, Send to Clip Studio, Extract video and Download.
  * Only the controller asks the PC for video; listeners send their clip list to the booth.
  */
-const sentList = (file) => (settings.sentLists || {})[file] || null;
-function markSent(file, ids) {
-	settings.sentLists = { ...(settings.sentLists || {}), [file]: { at: Date.now(), clips: ids.length, ids } };
-	saveSettings();
-}
-/** A listener's own clip list for [file], to the booth: it shows on the PC under this browser's name. */
-async function submitList(file) {
-	if (state.link !== 'connected') return toast('Connect to the PC first.');
-	const one = clipListsByFile().find((x) => x.file === file);
-	if (!one) return toast('This recording has no clips to send.');
-	const res = await command('list.submit', { file, clips: one.merged.clips.map(boothClipJson) });
-	if (res.ok) { markSent(file, one.merged.clips.map((c) => c.id)); toast('On the booth, under your name.'); render(); }
-	else if (res.error === 'not_allowed') toast("The booth hasn't let this browser send clip lists.");
-	else if (res.error === 'no_controller') toast('Nobody can send clip lists until the booth chooses a controller.');
-	else if (res.error === 'use_sync') sendClipListNow(file);
-	else toast("Couldn't send the clip list. Try again.");
-}
+/** the height of a video the PC made, as people say it: 1080p, 720p… */
+const qualityName = (job, q) => (/^\d+$/.test(q) ? q + 'p' : job && job.video && job.video.w ? Sizes.name(Sizes.short(job.video)) : job && job.height ? job.height + 'p' : 'original');
+/** 'file|clip' -> what is being done about its download, in words */
+const fetching = new Map();
 /** Brings a clip's finished video from the PC as a download: 720p (made on the PC first) or full size. */
-async function downloadVideo(job, quality, name) {
-	const small = quality === '720' || quality === '1080';
+async function downloadVideo(job, quality, name, key = job.file + '|' + job.clipId) {
+	if (fetching.has(key)) return;
+	const small = /^\d+$/.test(quality);
+	fetching.set(key, 'Coming from the PC');
 	toast(small ? 'Asking the PC for the ' + quality + 'p copy…' : 'Asking the PC for the video…');
+	render();
+	/* the box of a wish is spent once the video is on its way; a lost connection keeps it for next time */
+	const end = (words, keep) => { fetching.delete(key); if (!keep) forgetWish(key); toast(words); render(); };
 	for (let tries = 0; tries < 2400; tries++) {
 		const res = await command('video.fetch', { job: job.id, quality: small ? quality : 'full' });
 		if (!res.ok) {
-			return toast(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
-				: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't get the video. Try again.");
+			const lost = res.error === 'not_connected' || res.error === 'disconnected' || res.error === 'timeout';
+			return end(res.error === 'not_controller' || res.error === 'no_controller' ? 'Only the controller can get video from the PC.'
+				: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't get the video. Try again.", lost);
 		}
 		const d = res.data || {};
-		if (d.state === 'making') { await new Promise((ok) => setTimeout(ok, 1500)); continue; }
+		if (d.state === 'making') { if (fetching.get(key) !== 'The PC is making the ' + quality + 'p copy') { fetching.set(key, 'The PC is making the ' + quality + 'p copy'); render(); } await new Promise((ok) => setTimeout(ok, 1500)); continue; }
 		const called = ((name || (d.name || 'Clip').replace(/\.mp4$/i, '')) + ' · ' + qualityName(job, quality) + '.mp4').replace(/[\\/:*?"<>|]/g, '_');
 		const a = h('a', { href: '/video/' + encodeURIComponent(d.token), download: called });
-		document.body.append(a); a.click(); a.remove();
-		return toast('Downloading ' + called + '.');
+		(document.querySelector('dialog[open]:last-of-type') || document.body).append(a); a.click(); a.remove();
+		return end('Downloading ' + called + '.');
 	}
-	toast('The phone copy is taking too long. Try again later.');
+	end('The phone copy is taking too long. Try again later.', true);
 }
 /* =============================================================== Clip Studio on the extracted video
  * The clip's real video from the PC, with words (Title, Lower third, Text) and photos over it
@@ -8232,18 +9034,34 @@ function showOver(dlg, places, refocus) {
 	if (back) { view.pgFocus = null; back.focus({ preventScroll: true }); }
 }
 /** A sound as bars: at(k) gives bar k's loudness (0..1), or null where nothing is known, drawn as a quiet flat line, never made up. */
-function soundBars(n, at, cls) {
-	const bars = [];
+function soundBars(n, at, cls, into) {
 	let any = false;
-	for (let k = 0; k < n; k++) {
-		const v = at(k);
-		if (v != null) any = true;
-		bars.push(h('i', { style: { height: (v == null ? 4 : Math.max(6, Math.round(Math.min(1, v) * 100))) + '%' } }));
-	}
-	return h('div.' + (cls || 'sound-bars') + (any ? '' : '.flat'), { 'aria-hidden': 'true' }, bars);
+	for (let k = 0; k < n && !any; k++) any = at(k, n) != null;
+	const el = into || h('div.' + (cls || 'sound-bars'), { 'aria-hidden': 'true' });
+	el.classList.toggle('flat', !any);
+	if (!el.firstElementChild) el.append(h('canvas'));
+	/* drawn once it has a size, and again whenever that changes: as many bars as fit, [at](k, of) giving each its height */
+	el._bars = () => {
+		const pen = canvasPen(el.firstChild);
+		if (!pen) return;
+		const { g, w, h: hh } = pen, m = barMeasure(cls === 'sp-bars'), count = m.count(w), left = m.left(w, count);
+		g.fillStyle = getComputedStyle(el).color;
+		for (let k = 0; k < count; k++) {
+			const v = at(k, count);
+			soundBar(g, left + k * m.pitch, hh / 2, hh * (v == null ? 0.04 : Math.max(0.06, Math.min(1, v))), m);
+		}
+	};
+	if (barSizes) { barSizes.observe(el); barHeld.add(el); }
+	/* filled again with more sound: its size hasn't changed, so it is drawn now */
+	if (el.isConnected) el._bars();
+	return el;
 }
+const barHeld = new Set();
+/** After a rebuild: the drawings that left the page are no longer watched. */
+function letGoBars() { for (const el of barHeld) if (!el.isConnected) { barSizes.unobserve(el); barHeld.delete(el); } }
+const barSizes = window.ResizeObserver ? new ResizeObserver((list) => { for (const e of list) if (e.target.isConnected) e.target._bars(); }) : null;
 /** A clip's sound from the editor's waveform, read from what this browser saved; null bars till it's read. */
-const clipLoud = (r, c, n) => (k) => { const span = c.endMs - c.startMs, v = Wave.bar(r.file, c.startMs + span * k / n, c.startMs + span * (k + 1) / n); return v == null ? null : v / Wave.scale(r.file); };
+const clipLoud = (r, c, n) => (k, of = n) => { const span = c.endMs - c.startMs, v = Wave.bar(r.file, c.startMs + span * k / of, c.startMs + span * (k + 1) / of); return v == null ? null : v / Wave.scale(r.file); };
 
 /** Plays the session's sound (its AAC file in this browser) from [ms]: one seek, then it plays on. */
 async function playSessionAt(file, ms) {
@@ -8257,57 +9075,107 @@ async function playSessionAt(file, ms) {
 	if (player.paused) player.resume();
 }
 
+/** Why a video didn't work: one plain sentence, and the PC's own words when they say something else (ui/PageLogic.kt). */
+const TECHNICAL = /ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\[[^\]]*@|(^|[^a-z])[a-z]:[\\/]|\\|(^|[\s"'(:=])\/[^\s/]|[\\/][^\s\\/]*\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/i;
+const plainWords = (e, limit = 160) => !!ktTrim(e) && e.length <= limit && !e.includes('\n') && !TECHNICAL.test(e);
+/** A video's file name on its own, with no folder, isn't a tool's wording: a person knows their recording by it. (No lookbehind: older Safari has none.) */
+const plainNames = (e) => e
+	/* the name after "recording" may have spaces and brackets, or be cut short with "…" */
+	.replace(/\b(recording (?:file )?)[^\\/:\n]*?(?:\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\b|…)/gi, '$1the file')
+	.replace(/(^|[^\\/\w()-])[\w()-]+\.(mkv|mp4|mov|m4v|webm|flv|ts|avi)\b/gi, '$1the file');
+/** Each folder path cut down to its file name: folders don't belong on a screen others can see. */
+const noFolders = (e) => e.replace(/(^|[^a-z\w.)])(?:[a-z]:[\\/]|\\+|\/(?=\S))(?:[^\\/:*?"'<>|\n]*[\\/]+)*/gi, '$1').replace(/(?:[^\s\\/"':]+[\\/])+(?=[^\s\\/]+\.(?:mkv|mp4|mov|m4v|webm|flv|ts|avi)\b)/gi, '');
+function failure(error, code, missing, startMs) {
+	const at = tc(startMs);
+	const again = 'Try Extract again. If it fails again, check the recording plays at ' + at + ' on the PC.';
+	const line = code && plainWords(plainNames(error), 400) ? error
+		: missing || code === 'recording_missing' ? "The PC can't find this recording. Check it's in OBS's recordings folder."
+			: code === 'disk_full' ? 'The PC is out of space. Free some there, then try Extract again.'
+				: code === 'tools_missing' ? 'The PC app is missing a part it needs. Install OBS Director again.'
+					: code === 'recording_unreadable' || code === 'piece_damaged' ? "The PC couldn't read part of the recording. Check it plays at " + at + ' on the PC.'
+						: code === 'wrong_length' ? 'The video came out the wrong length. ' + again
+							: code === 'no_sound' ? "The video came out with no sound. Check the recording's sound at " + at + ' on the PC.'
+								: code === 'save_failed' ? "The PC couldn't save the video. Check its videos folder, then try Extract again."
+									: plainWords(error) ? error : "The PC couldn't make this video. " + again;
+	return { line, details: ktTrim(error) && error !== line ? noFolders(error) : null };
+}
+const queueLine = (q) => (q.space ? 'Waiting for space on the PC. It starts by itself once there is room.' : q.off ? "The PC app isn't running. It starts it once it is."
+	: q.paused ? 'Paused on the PC.' : q.after ? 'Starts when OBS stops recording and streaming.' : q.ahead === 0 ? 'The PC starts it as soon as it can.'
+		: q.ahead === 1 ? '1 video is ahead of it.' : q.ahead + ' videos are ahead of it.');
 /**
- * Where a clip's video stands, for the video card, the session's rows and their ⋮: the first state that
- * fits (the sound changed, it failed, extracting, waiting, ready on the PC, none), in words, with its bar
- * (0–1, null for none), at most one button, a text button, and every video action that applies now.
- * The browser can't know a download finished, so there is no "on this device" state.
+ * The one state of a clip's video, the first that fits, as the phone's card: coming to this device; changed since asked; didn't
+ * work; extracting; in the queue; ready on the PC; none yet. [title] and [line], at most one button ([button], [full] for a
+ * screen reader, [fn]), a quiet second one, the size it downloads in when ready ([note]), the two-part bar and [short], the
+ * row's one line. A browser can't know a download finished, so there is no "on this device" state.
  */
 function videoStand(r, c, x) {
 	if (!x) return null;
-	const v = x.v, controller = x.controller, name = shortName(c), lenMs = keptMs(x.fileClip);
-	const extract = () => askWhen((controller ? 'Extract video using clip · ' : 'Ask for the video · ') + name,
-		(now) => requestVideo(x.file, c.id, now, x.onList && x.onList.state === 'official' ? null : x.fileClip), { file: x.file, clipId: c.id, name, lenMs });
-	const download = () => askDownload(v, name, lenMs);
-	/* label on the card, its full name for a screen reader and the ⋮ sheet */
-	const key = (label, ic, fn, full, kind) => ({ label, ic, fn, full, aria: full.startsWith(label) ? full : label + ': ' + full, kind: kind || 'main' });
-	const extractName = controller ? 'Extract video using clip' : 'Ask for the video';
-	const pct = v ? Math.floor((v.progress || 0) * 100) : 0;
-	const coming = autoDownloads.some((a) => a.file === x.file && a.clipId === c.id) ? ' · comes to this device when it’s ready' : '';
+	const v = x.v, controller = x.controller, name = c.note || shortName(c), lenMs = keptMs(x.fileClip), file = x.file, key = file + '|' + c.id;
+	const number = c.number ? 'Clip ' + c.number : '';
+	const official = x.onList && x.onList.state === 'official';
+	const extract = () => askWhen({ file, clipId: c.id, fileClip: x.fileClip, personal: !official, name, number, lenMs });
+	const download = () => askDownload(file, c.id, name, number, lenMs);
+	const wish = wishFor(file, c.id), coming = fetching.get(key);
+	const outdated = !!(v && v.state === 'done' && x.onList && x.onList.sig && v.sig && v.sig !== x.onList.sig);
+	const changedSince = !!(wish && wishNext(wish, ownCut(file, c.id), allJobs())[0] === 'changed');
+	const later = wish ? 'Downloads when ready · ' + Sizes.label(Sizes.effective(wish.quality, v && v.video)) : null;
+	const whenReady = !controller ? null : later ? 'Change size' : 'Download when ready';
+	const whenReadyFull = later ? 'Change the size it downloads in when ready' : 'Download when ready';
+	const failed = !!(v && (v.state === 'failed' || v.state === 'missing')), running = !!(v && Queue.running(v));
+	const pending = !!(v && !failed && !running && v.state !== 'done');
+	const asked = !controller && booth.requests.some((q) => q.file === file && q.clip.id === c.id);
+	const pct = v ? Math.floor(Math.min(1, Math.max(0, v.progress || 0)) * 100) + '%' : '';
+	const gap = v && v.state === 'done' ? null : notRecordedWords(notRecordedMs(c, obsSpans(withOpen(r))));
+	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? lackSentence(v) : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, second: null, secondFn: null, note: null, again: false, details: null, quiet: false }, o);
+	const ready = () => ({ act: 'whenReady', button: whenReady, full: whenReadyFull, fn: download });
 	let s;
-	if (v && v.state === 'done' && x.changed) s = { tone: 'warn', ic: 'alert', title: 'Doesn’t match the sound', line: 'The sound was edited after the video was made' + (controller ? '' : ' · the controller can update it'), bar: 1, part: 'Extracted', row: 'Sound changed',
-		act: controller ? key('Update', 'sync', extract, 'Extract video again using clip', 'warn') : null,
-		text: controller ? key('Download the old video', 'down', download, 'Download extracted video to this device') : null };
-	else if (v && (v.state === 'failed' || v.state === 'missing')) s = { tone: 'bad', ic: 'alert', title: 'The video didn’t work', line: v.state === 'missing' ? 'The PC can’t find this recording' : v.error || 'The last try didn’t work', bar: 1, part: 'Extracting', row: 'Video didn’t work',
-		act: key(controller ? 'Extract again' : 'Ask again', 'replay', extract, controller ? 'Extract video again using clip' : 'Ask for the video again', 'bad'), rowLabel: 'Try again' };
-	else if (v && (v.state === 'cutting' || v.state === 'checking')) s = { tone: 'busy', ic: 'pc', title: v.state === 'checking' ? 'Checking the video' : 'Extracting the video', line: 'The PC is cutting it from the recording' + coming,
-		pct: pct + '%', bar: v.progress || 0, part: 'Extracting', row: (v.state === 'checking' ? 'Checking ' : 'Extracting ') + pct + '%' };
-	else if (v && v.state === 'waiting_approval') s = { tone: 'wait', ic: 'clock', title: 'Waiting for the controller', line: 'The video is extracted once they say yes', bar: 0, part: 'Extracting', row: 'Waiting for the controller' };
-	else if (v && v.state !== 'done') s = { tone: 'wait', ic: 'clock', title: v.when === 'after' ? 'Extracts after the service' : 'Waiting on the PC', line: (v.when === 'after' ? 'Once OBS stops recording and streaming' : 'Next in the PC’s list') + coming,
-		bar: 0, part: 'Extracting', row: v.when === 'after' ? 'Extracts after the service' : 'Waiting on the PC',
-		/* asked for after the service: asking again can make it now */
-		text: controller && v.when === 'after' ? key('Change when', 'clock', extract, extractName) : null };
-	else if (v) s = { tone: 'ok', ic: 'check', title: 'Ready on the PC' + (v.height ? ' · ' + v.height + 'p' : ''), line: controller ? 'Download extracted video to this device' : 'Only the controller can get video from the PC', bar: 1, part: 'Extracted', row: 'Ready on the PC',
-		act: controller ? key('Download', 'down', download, 'Download extracted video to this device') : null,
-		more: controller ? [key('Extract again', 'pc', extract, 'Extract video again using clip')] : [] };
-	else s = { tone: 'none', ic: 'pc', title: 'No video yet', line: controller ? 'The PC cuts it from the OBS recording' : 'Only the booth can extract it. Ask, and the controller decides', bar: null, row: 'No video yet',
-		act: controller ? key('Extract video', 'pc', extract, extractName) : key('Ask the booth', 'pc', extract, 'Ask the booth for the video', 'tonal') };
-	s.acts = [s.act, s.text, ...(s.more || [])].filter(Boolean);
-	/* a session's row carries one button at most, and only these three */
-	s.rowAct = s.act && (s.tone === 'warn' || s.tone === 'bad' || s.tone === 'ok') ? s.act : null;
+	if (coming) s = b({ step: 'downloading', tone: 'busy', ic: 'down', title: 'Downloading to this device', line: coming, extracted: 1, short: 'Downloading' });
+	else if (asked && !running && !pending) s = b({ step: 'waiting', tone: 'wait', ic: 'clock', title: 'Asked. Waiting for the controller', line: 'The video is made once the controller says yes.', extractedLabel: 'Extracting', short: 'Asked' });
+	else if (changedSince) s = b({ step: 'changed', tone: 'warn', ic: 'alert', title: 'You changed this clip after asking', line: 'The video asked for has the old start and end, so it won’t come by itself.',
+		act: controller ? 'again' : null, button: controller ? 'Extract again' : null, full: 'Extract video again', fn: extract, short: 'Changed since asked' });
+	else if (failed) {
+		const why = failure(v.error || '', v.errorCode || '', v.state === 'missing', x.fileClip.startMs);
+		s = b({ step: 'failed', tone: 'bad', ic: 'alert', title: 'The video didn’t work', line: why.line, details: why.details, act: controller ? 'again' : 'ask',
+			button: controller ? 'Extract again' : 'Ask again', full: controller ? 'Extract video again' : 'Ask the booth for the video', fn: extract, short: 'Didn’t work' });
+	} else if (running) s = b({ step: 'extracting', tone: 'busy', ic: 'sync', title: 'Extracting the video', line: 'The PC is cutting it from the recording', ...(whenReady ? ready() : {}), note: later, quiet: !!later,
+		pct, extracted: v.progress || 0, extractedLabel: 'Extracting', short: 'Extracting ' + pct });
+	else if (pending) {
+		const q = queuePlace(v) || { words: 'In the queue', ahead: 0, after: false };
+		const change = { act: 'change', button: 'Change when', full: 'Change when it starts', fn: extract };
+		s = b({ step: 'waiting', tone: 'wait', ic: 'clock', title: q.words, line: queueLine(q), ...(whenReady ? ready() : change), quiet: !!later,
+			second: whenReady ? 'Change when' : null, secondFn: extract, note: later, extractedLabel: 'Extracting', short: q.words });
+	} else if (wish && !(v && v.state === 'done')) s = b({ step: 'coming', ic: 'down', title: later, line: 'You don’t need to do anything but keep this page open.', ...(whenReady ? ready() : {}), quiet: true, short: 'Downloads when ready' });
+	else if (v && v.state === 'done') s = b({ step: 'ready', tone: 'ok', ic: 'check', title: 'Ready on the PC', line: !controller ? 'Only the controller can bring it to a device' : outdated ? 'The sound changed since the video was made' : 'Download extracted video to this device',
+		act: controller ? 'download' : null, button: controller ? 'Download' : null, full: 'Download extracted video to this device', fn: download, again: controller && outdated, extracted: 1, short: 'Ready on the PC' });
+	else s = b({ step: 'none', title: 'No video yet', line: controller ? 'The PC cuts it from the OBS recording' : 'Only the booth can extract it', act: controller ? 'extract' : 'ask',
+		button: controller ? 'Extract video' : 'Ask the booth', full: controller ? 'Extract video using clip' : 'Ask the booth for the video', fn: extract, short: 'No video yet' });
+	if (!s.button) s.act = null;
+	if (s.step === 'failed' && v.detail) s.details = v.detail;
+	s.extract = extract;
+	s.download = download;
+	s.hasWish = !!wish;
+	s.done = !!(v && v.state === 'done' && !coming);
 	return s;
 }
 
 /** The video card on Clip info: the only place that speaks of the video. */
 function videoCard(s) {
 	if (!s) return null;
+	const wide = s.button && !s.quiet && (s.act === 'whenReady' || s.step === 'failed' || !!s.second);
+	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.step === 'failed' ? 'bad' : s.tone === 'warn' ? 'warn' : s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
+	const key = (label, full, fn, k) => h('button.cp-btn.text', { type: 'button', 'data-key': k, 'aria-label': full, onclick: fn }, label);
+	const part = (v, label) => h('div.ci-part' + (v >= 1 ? '.full' : ''), h('div.ci-bar', h('i', { style: { width: Math.round(Math.min(1, v) * 100) + '%' } })), h('span', label));
 	return h('section.ci-video.tone-' + s.tone, { 'aria-label': 'Video' },
-		h('div.ci-video-top', h('div.grow', h('b', s.title), h('small', s.line)),
-			s.pct ? h('span.ci-pct', s.pct) : null,
-			s.act ? h('button.cp-btn.' + s.act.kind, { type: 'button', 'aria-label': s.act.aria, onclick: s.act.fn }, s.act.label) : null),
-		s.bar != null ? h('div.ci-bar', { role: 'progressbar', 'aria-label': s.part, 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(s.bar * 100)) }, h('i', { style: { width: Math.round(s.bar * 100) + '%' } })) : null,
-		s.bar != null ? h('div.ci-part', { 'aria-hidden': 'true' }, s.part) : null,
-		s.text ? h('button.btn.text.ci-textbtn', { type: 'button', 'aria-label': s.text.aria, onclick: s.text.fn }, icon(s.text.ic, 18), s.text.label) : null);
+		h('div.ci-video-top', h('div.grow', { role: 'status' }, h('b', s.title), h('small', s.line)),
+			wide ? null : main || (s.pct ? h('span.ci-pct', s.pct) : null)),
+		s.warn ? h('p.ci-warn', s.warn) : null,
+		s.note && s.step !== 'coming' ? h('div.ci-note', icon('down', 18), h('span', s.note + ' · keep this page open')) : null,
+		wide ? main : null,
+		s.quiet && s.button || s.second ? h('div.ci-quiet', s.quiet && s.button ? key(s.button, s.full, s.fn, 'ci-act') : null, s.second ? key(s.second, 'Change when it starts', s.secondFn, 'ci-second') : null) : null,
+		s.step !== 'coming' && s.step !== 'failed' ? h('div.ci-parts', { role: 'img', 'aria-label': s.extractedLabel + ' ' + Math.round(s.extracted * 100) + '%, to this device ' + Math.round(s.toDevice * 100) + '%' },
+			part(s.extracted, s.extractedLabel), part(s.toDevice, 'To this device')) : null,
+		s.again ? h('div.ci-quiet', key('Extract video again', 'Extract video again', s.extract, 'ci-again')) : null,
+		s.details ? h('div.ci-quiet', key('Details', 'Details of what went wrong', () => { view.details = s.details; render(); }, 'ci-details')) : null);
 }
 
 /** A session row's ⋮ sheet: Play audio, Play video, Edit audio, Send to Clip Studio, the video's actions now, Share, Clip info. */
@@ -8318,6 +9186,14 @@ function clipMenu(x, file) {
 	const go = (fn) => () => { view.spMenu = null; fn(); render(); };
 	const item = (label, ic, fn) => h('button.sp-menu-item', { type: 'button', onclick: go(fn) }, icon(ic, 22), h('span', label));
 	const share = async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } };
+	/* already asked for: the menu opens the queue instead of offering it again */
+	const queued = s && (s.step === 'waiting' || s.step === 'extracting');
+	const acts = [];
+	if (queued) {
+		acts.push(item('In the queue', 'clock', () => { view.queueOpen = true; }));
+		if (s.act === 'whenReady') acts.push(item(s.full, 'down', s.fn));
+	} else if (s && s.act) acts.push(item(s.full, s.act === 'download' || s.act === 'whenReady' ? 'down' : 'pc', s.fn));
+	if (s && s.done && vi.controller && !queued) acts.push(item('Extract video again', 'pc', s.extract));
 	const md = box({ cls: '.sp-menu', id: 'sp-menu-title', title: shortName(c), sub: clipLength(keptMs(c)) + ' · ' + (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)), onClose: shut,
 		body: h('div.sp-menu-list',
 			item('Play audio', 'play', () => player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)),
@@ -8325,11 +9201,136 @@ function clipMenu(x, file) {
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
 			item('Edit audio', 'cut', () => openEditor(r, c)),
 			item('Send to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, file) : openStudio(r, c))),
-			(s ? s.acts : []).map((k) => item(k.full, k.ic, k.fn)),
+			acts,
 			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; if (video) { view.pgFocus = 'more:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'share'; } else share(); }),
 			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
 	setTimeout(() => showOver(md, [], false), 0);
 	return md;
+}
+
+/* ---------- the video queue: the line over Recordings, a clip's pill, and the box listing what is to come ---------- */
+/** A clip's place in the queue, or with [progress] how far it is made, with a thin bar; [later]: it comes here by itself. */
+function queuePill(words, progress, later) {
+	return h('span.q-wrap', h('span.q-pill' + (progress != null ? '.making' : ''), icon(progress != null ? 'sync' : 'clock', 16), h('span', words),
+		later ? h('span.q-later', { role: 'img', 'aria-label': later, title: later }, icon('down', 16)) : null),
+	progress != null ? h('span.q-bar', { 'aria-hidden': 'true' }, h('i', { style: { width: Math.round(Math.min(1, progress) * 100) + '%' } })) : null);
+}
+function queueTop() {
+	if (!booth.available || state.link !== 'connected') return null;
+	const summary = Queue.summary(allJobs());
+	if (!summary) return null;
+	const line = [summary, pcAppWords()].filter(Boolean).join(' · ');
+	return h('button.q-line', { type: 'button', 'data-key': 'q-line', 'aria-haspopup': 'dialog', 'aria-label': 'Video queue, ' + line + '. Open the queue', onclick: () => { view.queueOpen = true; render(); } },
+		icon('video', 24), h('span.grow', h('b', 'Video queue'), h('small', { 'aria-live': 'polite' }, line)), h('span.q-go', { 'aria-hidden': 'true' }, icon('chevDown', 22)));
+}
+/** This browser's clip [clipId] of [file], or null. */
+function clipIn(file, clipId) {
+	for (const r of recordings) {
+		const c = r.clips.find((y) => y.id === clipId);
+		if (c && obsFiles(withOpen(r)).includes(file)) return [r, c];
+	}
+	return null;
+}
+function queueBox() {
+	const close = () => { view.queueOpen = false; render(); };
+	const jobs = allJobs(), coming = Queue.inOrder(jobs).filter((j) => !j.kind || j.kind === 'phone');
+	const obs = obsRecordings(), hues = dayHues(obs);
+	const files = [...new Set(coming.map((j) => j.file))];
+	const body = files.map((file) => {
+		const o = obs.find((x) => x.file === file), its = coming.filter((j) => j.file === file);
+		const at = o ? o.startedAt : its[0].created;
+		const d = new Date(at);
+		return h('section.q-day.day-' + ((o && hues.get(d.toDateString())) || dayHue(at)),
+			h('h3', o ? d.toLocaleDateString(undefined, { weekday: 'long' }) + ' ' + d.getDate() + ' ' + d.toLocaleDateString(undefined, { month: 'long' }) + ' · ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) : fileBase(file)),
+			its.map((j) => {
+				const mine = clipIn(file, j.clipId), on = (booth.lists[file] || []).find((b) => b.id === j.clipId);
+				const fc = mine ? ClipLists.of(file).find((y) => y.id === j.clipId) : null;
+				const name = mine ? mine[1].note || clipName(mine[1], mine[0]) : jobName(j);
+				const lenMs = fc ? keptMs(fc) : on ? boothKept(on) : 0;
+				const copy = j.kind === 'phone', wish = copy ? null : wishFor(file, j.clipId);
+				const later = wish ? 'Downloads when ready · ' + Sizes.label(Sizes.effective(wish.quality, j.video)) : null;
+				const words = [h('b', name), copy ? h('small', 'Copy for a phone' + (j.height > 0 ? ', ' + j.height + 'p' : '')) : null,
+					Queue.running(j) ? queuePill((copy ? 'Making ' : 'Extracting ') + Math.floor(Math.min(1, j.progress || 0) * 100) + '%', j.progress || 0)
+						: queuePill(Queue.words(j, jobs, pcLive(), !!(booth.app && booth.app.paused)), null),
+					later ? h('small.q-wish', later) : null];
+				const ahead = wish ? 'Change the size it downloads in when ready' : 'Download when ready';
+				return h('div.q-row',
+					mine ? h('button.q-clip', { type: 'button', 'data-key': 'q-open:' + cssId(j.id), 'aria-label': name + '. Open Clip info', onclick: () => { view.queueOpen = false; view.sheet = { clip: clipKey(mine[0], mine[1]) }; view.sheetMode = 'clip'; render(); } }, words)
+						: h('div.q-clip', words),
+					!copy && state.canSendClipList && lenMs > 0 ? h('button.round.q-dl', { type: 'button', 'data-key': 'q-dl:' + cssId(j.id), 'aria-label': ahead + ', ' + name, title: ahead,
+						onclick: () => askDownload(file, j.clipId, name, j.n ? 'Clip ' + j.n : '', lenMs) }, icon('down', 22)) : null);
+			}));
+	});
+	return openBox(box({ cls: '.q-box', id: 'queue-title', title: 'Video queue', sub: pcAppWords() || (coming.length ? 'The PC extracts these one after another.' : 'Nothing is waiting.'),
+		closeName: 'Close the video queue', onClose: close, body }));
+}
+function detailsBox() {
+	const text = view.details, close = () => { view.details = null; render(); };
+	return openBox(box({ id: 'details-title', title: 'Details', sub: 'What the PC wrote.', closeName: 'Close Details', onClose: close, body: h('pre.details-text', text),
+		main: { label: 'Copy', key: 'details-copy', run: async () => { try { await navigator.clipboard.writeText(text); toast('Copied.'); close(); } catch { toast("This browser didn't allow copying."); } } } }));
+}
+
+/* ---------- the one Clip list of an OBS recording (ui/ClipListUi.kt) ---------- */
+const LIST_ICON = { locked: 'lock', latest: 'check', sending: 'sync', changed: 'alert', failed: 'alert', new: 'list' };
+const listWords = (st) => h('span.cl-words', { role: 'status' }, icon(LIST_ICON[st.kind], 22), h('span', st.words));
+function openClipList(file) { view.listFor = file; view.listShare = false; view.listMore = false; if (booth.available) command('list.get', { file }).then((res) => { if (res.ok && res.data) { putBoothList(res.data); render(); } }); render(); }
+const LIST_FILES = [
+	['edl', 'DaVinci Resolve', 'Put the video on a timeline, then Timeline › Import › Timeline Markers from EDL', 'application/octet-stream', (d) => Exporter.edl(d)],
+	['xml', 'Premiere Pro', 'File › Import. It opens as a timeline with the video marked', 'application/xml', (d) => Exporter.xml(d)],
+	['fcpxml', 'Final Cut Pro', 'File › Import › XML', 'application/xml', (d) => Exporter.fcpxml(d)],
+	['txt', 'Plain text', 'Names, times and lengths, to paste in a message', 'text/plain', (d) => Exporter.text(d)],
+	['csv', 'Spreadsheet (CSV)', 'One row for each clip', 'text/csv', (d) => Exporter.csv(d)],
+];
+const saveListFile = (d, f) => download(d.base + '.' + f[0], new Blob([f[4](d)], { type: f[3] }));
+/** Shares a list: the browser's share sheet where it has one; else plain text is copied and a file saved. */
+async function shareListFile(d, f) {
+	const text = f[4](d);
+	try {
+		if (f[0] === 'txt') {
+			if (navigator.share) return await navigator.share({ text });
+			await navigator.clipboard.writeText(text);
+			return toast('Copied');
+		}
+		const file = new File([text], d.base + '.' + f[0], { type: f[3] });
+		if (navigator.canShare && navigator.canShare({ files: [file] })) return await navigator.share({ files: [file] });
+	} catch (e) { if (e && e.name === 'AbortError') return; }
+	saveListFile(d, f);
+}
+function clipListBox() {
+	const file = view.listFor, clips = ClipLists.of(file);
+	/* no clips left of a list that was sent: the box still says so and can send that */
+	if (!clips.length && !sentList(file)) { view.listFor = null; return null; }
+	const close = () => { view.listFor = null; render(); };
+	const data = listData(file, clips), st = listStateFor(file), controller = state.canSendClipList;
+	const rows = clips.map((c, i) => h('li', h('span.cl-n', String(c.number > 0 ? c.number : i + 1)), h('span.grow', ktTrim(c.note) ? c.note : 'Clip ' + (c.number > 0 ? c.number : i + 1)), h('span.cl-len', clipLength(keptMs(c)))));
+	const big = (ic, title, line) => [icon(ic, 24), h('span.grow', h('b', title), h('small', line))];
+	const fileRow = (f) => h('div.cl-file',
+		h('button.cl-share', { type: 'button', 'data-key': 'cl-share-' + f[0], 'aria-label': 'Share ' + f[1] + '. ' + f[2], onclick: () => shareListFile(data, f) }, h('b', f[1]), h('small', f[2])),
+		h('button.round', { type: 'button', 'data-key': 'cl-save-' + f[0], 'aria-label': 'Save the ' + f[1] + ' file to this device', title: 'Save', onclick: () => saveListFile(data, f) }, icon('down', 22)));
+	const body = [h('div', h('div.cl-name', file), h('ol.cl-clips', { tabindex: '0', 'aria-label': 'Its clips' }, rows)),
+		h('section.cl-big', { 'aria-label': controller ? 'Send clip list to PC' : 'Send my clip list to the booth' },
+			h('div.cl-head', big('list', controller ? 'Send clip list to PC' : 'Send my clip list to the booth',
+				controller ? 'The PC app gets the clips, and files for the editor are saved beside the recording.' : 'The booth sees it under your name' + (settings.deviceName ? ', ' + settings.deviceName : '') + '.')),
+			h('div.cl-state.' + st.kind, listWords(st), st.key ? h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-send', 'aria-label': st.keyName, onclick: () => sendClipList(file) }, st.key) : null)),
+		clips.length ? h('section.cl-big',
+			h('button.cl-head', { type: 'button', 'data-key': 'cl-open', 'aria-expanded': String(!!view.listShare), onclick: () => { view.listShare = !view.listShare; render(); } },
+				big('share', 'Share clip list', 'A file that marks the video in an editor, or plain text'), h('span.cl-chev' + (view.listShare ? '.up' : ''), { 'aria-hidden': 'true' }, icon('chevDown', 22))),
+			view.listShare ? h('div.cl-files', LIST_FILES.slice(0, 4).map(fileRow),
+				view.listMore ? fileRow(LIST_FILES[4]) : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-more', onclick: () => { view.listMore = true; render(); } }, 'More: Spreadsheet (CSV)'),
+				listPicture(file) ? null : h('p.cl-note.warn', 'The PC hasn’t told the recording’s frame rate, so the files use 30 frames a second.'),
+				/\.mkv$/i.test(file) ? h('p.cl-note', 'Premiere and Final Cut can’t open .mkv video. In OBS, File › Remux Recordings makes an .mp4.') : null,
+				h('p.cl-note', 'TikTok and CapCut can’t read marker files. Use Plain text, or the extracted videos.')) : null) : null];
+	const n = clips.length;
+	return openBox(box({ cls: '.cl-box', id: 'cliplist-title', title: 'Clip list', sub: sessionName(file) + ' · ' + (n === 0 ? 'no clips' : n === 1 ? '1 clip' : n + ' clips'), closeName: 'Close the clip list', onClose: close, body }));
+}
+/** The open session's one line about its clip list: how it stands, and the key for what's to do; else "Clip list". */
+function clipListLine(file, items) {
+	if (!items.length && !sentList(file)) return null;
+	const st = listStateFor(file), sid = cssId(file);
+	const act = st.kind === 'new' || st.kind === 'changed' || st.kind === 'failed';
+	return h('div.cl-line.' + st.kind,
+		h('button.cl-open', { type: 'button', 'data-key': 'cl-line:' + sid, 'aria-haspopup': 'dialog', 'aria-label': st.words + '. Open the clip list', onclick: () => openClipList(file) }, listWords(st)),
+		st.kind === 'sending' ? null : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-key:' + sid, 'aria-label': act ? st.keyName : 'Open the clip list', onclick: () => (act ? sendClipList(file) : openClipList(file)) }, act ? st.key : 'Clip list'));
 }
 
 /** The player and the clip editor, over every page while they're open. */
@@ -8337,6 +9338,7 @@ function overlays() {
 	const key = nowPlaying();
 	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
 	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null,
+		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.listFor ? clipListBox() : null, view.details ? detailsBox() : null,
 		view.vbox ? (view.vbox.kind === 'extract' ? extractBox(view.vbox) : downloadBox(view.vbox)) : null, view.pcBox ? pcBox() : null, connectBox(), walkthroughDialog()];
 }
 
@@ -8377,7 +9379,7 @@ function heroStill(file, ms) {
 /** The clip's sound as bars, for its picture: the real loudness once it's read, a quiet flat line till then. */
 function heroWave(r, c) {
 	const w = waveFor(r.file, c.startMs, c.endMs), n = 56, span = Math.max(1, c.endMs - c.startMs);
-	return soundBars(n, (k) => { const v = w && w.env ? loudAt(w, c.startMs + span * (k + 0.5) / n) : null; return v == null ? null : Math.max(0.08, v * 1.6); }, 'ci-wave');
+	return soundBars(n, (k, of) => { const v = w && w.env ? loudAt(w, c.startMs + span * (k + 0.5) / of) : null; return v == null ? null : Math.max(0.08, v * 1.6); }, 'ci-wave');
 }
 
 /**
@@ -8423,7 +9425,7 @@ function clipPageRows(r, c, key, close) {
 	const edit = () => openNote(key, 'clip', 'cp-edit');
 	const tags = c.tags || [];
 	const cuts = cleanSkips(c).length;
-	const meta = [clipLength(keptMs(c)) + ' · starts ' + (r.session ? clockAt(r, c.startMs).slice(0, 5) : clockAt(r, c.startMs)),
+	const meta = [clipLength(keptMs(c)) + (toObsFile(r, c.startMs) || !r.session ? ' · at ' : ' · made at ') + clockAt(r, c.startMs),
 		cuts ? cuts + ' cut out' : null, c.recovered ? 'saved after the page closed' : null].filter(Boolean).join(' · ');
 	return [
 		pic,
@@ -8522,18 +9524,6 @@ function recordingSheet() {
 		const v = obsClips(o.file);
 		title = sessionDate(o.startedAt) + ' · ' + durationText(o.durationMs);
 		sub = clipsText(v.clips.length) + ' · ' + fileBase(o.file);
-		const exportRow = (f) => h('div.export-row',
-			h('button.export-main', { type: 'button', 'aria-label': 'Download the ' + f.label + ' list', onclick: () => {
-				settings.exportFormat = f.id; saveSettings();
-				download(fileBase(o.file) + '.' + Exporter.ext(f.id), new Blob([Exporter.export(v, f.id)], { type: 'text/plain' }));
-				close();
-			} },
-				h('span.format-badge', f.badge),
-				h('span.grow', h('div', f.label), h('div.small', f.hint)),
-				h('span.export-down', { 'aria-hidden': 'true' }, icon('down', 18), h('span', 'Download'))),
-			h('button.copy', { type: 'button', 'aria-label': 'Copy the ' + f.label + ' list', onclick: async () => {
-				try { await navigator.clipboard.writeText(Exporter.export(v, f.id)); toast('Copied'); } catch { toast("This browser didn't allow copying."); }
-			} }, 'Copy'));
 		const st = obsState(o);
 		sub += ' · ' + st.line;
 		/* its sound, as in the app: Play once it's here (with Share), Save while it's on the PC, the
@@ -8549,9 +9539,6 @@ function recordingSheet() {
 					? syncRowFor(o.file)
 					: h('button.btn.primary.big', { type: 'button', disabled: !st.enabled, onclick: () => saveAac(o.file) }, icon(st.action === 'retry' ? 'sync' : 'down', 18),
 						st.action === 'retry' ? 'Try saving again' : st.enabled ? 'Save sound to this browser' : 'Connect to save its sound');
-		/* one export: the format chosen in Settings, with the others a step away */
-		const main = Exporter.formats.find((f) => f.id === settings.exportFormat) || Exporter.formats[0];
-		const others = Exporter.formats.filter((f) => f !== main);
 		body = [
 			v.clips.length ? obsTimeline(o, v.clips) : null,
 			boothSection(o.file),
@@ -8561,13 +9548,8 @@ function recordingSheet() {
 				const first = sessionItems(o.file, recordings.map(withOpen)).find((x) => !(x.c.note || '').trim());
 				return first ? h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.sheet = null; openNote(clipKey(first.r, first.c), 'session', 'sess-more:' + cssId(o.file)); } }, icon('edit', 18), 'Add notes to its clips')) : null;
 			})(),
-			v.clips.length ? h('div.small', 'Export its clip list, in the recording’s own times.') : h('div.small', 'No clips in this recording.'),
-			v.clips.length ? h('div.export-list', exportRow(main)) : null,
-			v.clips.length ? h('details.other-formats', h('summary', 'Other formats'), h('div.export-list', others.map(exportRow))) : null,
-			/* the controller saves this recording's clip list beside it on the PC, now */
-			v.clips.length && state.canSendClipList && state.link === 'connected'
-				? h('div.row', h('button.btn.outline', { type: 'button', onclick: () => sendClipListNow(o.file) }, icon('upload', 18), 'Send clip list to the PC'))
-				: v.clips.length && !state.canSendClipList ? h('div.small', NOT_CONTROLLER_CLIP_LIST) : null,
+			v.clips.length || sentList(o.file) ? h('button.btn.tonal.big', { type: 'button', 'data-key': 'obs-list', onclick: () => { view.sheet = null; view.pgFocus = 'sess-more:' + cssId(o.file); openClipList(o.file); } }, icon('list', 18), 'Clip list') : null,
+			v.clips.length ? null : h('div.small', 'No clips in this recording.'),
 			o.live ? null : h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list')),
 			h('div.small', { style: { textAlign: 'center' } }, 'The recording itself stays on the PC.')];
 	}
@@ -8593,7 +9575,6 @@ function settingsPages() {
 	const s = settings;
 	const ctl = state.canSendClipList;
 	const duck = { 80: 'By 80%', 90: 'By 90%', 100: 'All the way' };
-	const fmt = (f) => (Exporter.formats.find((x) => x.id === f) || Exporter.formats[0]).label;
 	const vib = ['Off', 'Light', 'Medium', 'Strong'];
 	const differ = state.plugin && state.plugin !== VERSION;
 	return [
@@ -8605,16 +9586,15 @@ function settingsPages() {
 			{ kind: 'group', id: 'clipLastSec', label: 'Clip that saves the last', sub: 'One tap, for a moment already gone by', options: [[15, '15 s'], [30, '30 s'], [60, '1 min']], words: 'clip that last seconds' },
 			{ kind: 'group', id: 'remindMin', label: 'Ask “Still clipping?” after', options: [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']], words: 'reminder running' },
 			{ kind: 'switch', id: 'spaceForClip', label: 'Space starts and ends a clip', words: 'keyboard key' },
-			{ kind: 'group', id: 'exportFormat', label: 'Export as', sub: 'The clip list’s file, for your editor', options: Exporter.formats.map((f) => [f.id, f.label]), value: fmt(s.exportFormat), words: 'edl csv text resolve spreadsheet' },
 		] },
-		{ id: 'booth', title: 'Booth and PC', icon: 'pc', summary: ctl ? (s.pcClipLists ? 'Clip list sent automatically' : 'Clip list only when you send it') : (s.suggestAuto ? 'Clips suggested to the booth automatically' : 'Clips suggested when you tap'), items: [
+		{ id: 'booth', title: 'Booth and PC', icon: 'pc', summary: ctl ? (s.pcClipLists ? 'Clip list sent automatically' : 'Clip list only when you send it') : (s.suggestAuto ? 'Clips suggested to the booth automatically' : 'Clips suggested when you send the list'), items: [
 			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */
 			ctl ? { kind: 'group', id: 'pcClipLists', label: 'Clip list on the PC', sub: 'Saved beside the recording for the editor', options: [[true, 'Automatically'], [false, 'Only when I send it']], words: 'edl csv' }
 				: { kind: 'info', id: 'pcClipLists', label: 'Clip list on the PC', value: 'Controller only', sub: NOT_CONTROLLER_CLIP_LIST, words: 'edl csv' },
 			...(booth.available ? (ctl
 				? [{ kind: 'info', id: 'boothList', label: 'Booth list', value: 'Your clips go straight on it' },
 					{ kind: 'group', id: 'videoApproval', label: 'Videos others ask for', sub: 'The OBS Director app on the PC extracts them', options: [[true, 'Wait for my approval'], [false, 'Extracted straight away']], current: booth.approval, set: (v) => setVideoApproval(v), words: 'video extract' }]
-				: [{ kind: 'group', id: 'suggestAuto', label: 'Suggest my clips to the booth', options: [[false, 'Only when I tap'], [true, 'Automatically']], words: 'booth list' },
+				: [{ kind: 'group', id: 'suggestAuto', label: 'My clips to the booth', options: [[false, 'Only when I send the list'], [true, 'Automatically']], words: 'booth list' },
 					{ kind: 'info', id: 'approval', label: 'Videos you ask for', value: booth.approval ? 'The controller approves them' : 'Extracted straight away', words: 'video extract' }]) : []),
 		] },
 		{ id: 'rec', title: 'Recording and stream', icon: 'rec', summary: 'Hold Stop for ' + holdWords() + (s.autoSaveAac ? ' · sound saved to this browser' : ''), items: [
@@ -8643,6 +9623,7 @@ function settingsPages() {
 			{ kind: 'select', id: 'touchSound', label: 'Touch sound', options: [[0, 'Off'], [25, '25%'], [50, '50%'], [75, '75%'], [100, '100%']], words: 'tap click' },
 			...(navigator.vibrate ? [{ kind: 'group', id: 'haptics', label: 'Vibration', sub: 'Phones only', options: vib.map((x, i) => [i, x]), words: 'haptic buzz' }] : []),
 			...(navigator.wakeLock ? [{ kind: 'switch', id: 'keepScreenOn', label: 'Keep the screen on while connected', words: 'display awake' }] : []),
+			{ kind: 'textsize', id: 'textSize', label: 'Text size', words: 'font bigger smaller large letters' },
 		] },
 		{ id: 'help', title: 'Help and about', icon: 'info', summary: differ ? 'The plugin on the PC is ' + state.plugin + ': versions differ' : 'Page ' + VERSION, warn: differ, items: [
 			{ kind: 'info', id: 'version', label: 'OBS Director page ' + VERSION, value: !state.plugin ? 'This page comes from the plugin, so it updates when you update the plugin on the PC.'
@@ -8666,6 +9647,7 @@ function setSetting(key, v) {
 	if (key === 'touchSound' || key === 'haptics') feedback.tap();
 	if (key === 'haptics') feedback.buzz([60, 90, 60]);
 	if (key === 'look') { applyLook(); tokenCache.clear(); }
+	if (key === 'textSize') applyTextSize();
 	if (key === 'keepScreenOn') { if (v) wake.hold(); else wake.drop(); }
 	render();
 }
@@ -8677,6 +9659,23 @@ function settingRow(it, q) {
 		const on = !!cur;
 		return h('button.se-row', { type: 'button', role: 'switch', 'aria-checked': String(on), 'data-key': 'set-' + it.id, onclick: () => setSetting(it.id, !on) },
 			h('span.grow.se-text', name, it.sub ? h('span.se-sub', it.sub) : null), h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
+	}
+	if (it.kind === 'textsize') {
+		/* five "A"s growing, the chosen one's name, and a line to judge it by */
+		const n = Math.max(0, Math.min(TextSize.FACTORS.length - 1, settings.textSize));
+		return h('div.se-row.se-col', h('span.se-text', h('span.se-name#se-textsize', lit(it.label, q)), h('span.se-sub', 'On top of this browser\u2019s own text size · ' + TextSize.NAMES[n])),
+			h('div.se-textsize', { role: 'radiogroup', 'aria-labelledby': 'se-textsize' }, TextSize.FACTORS.map((f, i) =>
+				/* the letters show the steps' own sizes, whatever is chosen: px, not rem */
+				h('button' + (i === n ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(i === n), 'aria-label': TextSize.NAMES[i], 'data-key': 'set-textSize-' + i, tabindex: i === n ? '0' : '-1',
+					onclick: () => setSetting(it.id, i), onkeydown: (e) => {
+						const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+						if (!d) return;
+						e.preventDefault();
+						const to = (i + d + 5) % 5;
+						setSetting(it.id, to);
+						document.querySelector('[data-key="set-textSize-' + to + '"]')?.focus();
+					} }, h('span', { 'aria-hidden': 'true', style: { fontSize: 20 * f + 'px' } }, 'A')))),
+			h('span.se-example', '10:00 · Sunday morning, 3 clips'));
 	}
 	if (it.kind === 'group') {
 		const pick = (v) => (it.set ? (it.set(v), render()) : setSetting(it.id, v));
@@ -8970,6 +9969,7 @@ function adoptOtherTab(value) {
 	const mine = session && recordings.find((r) => r.file === session.id);
 	if (mine) { const at = theirs.findIndex((r) => r.file === mine.file); if (at >= 0) theirs[at] = mine; else theirs.unshift(mine); }
 	recordings = theirs;
+	recordingChanges++;
 	render();
 }
 addEventListener('storage', (e) => { if (e.key === 'obsdirector.recordings' && e.newValue != null) adoptOtherTab(e.newValue); });

@@ -46,6 +46,12 @@ struct ClipEdit {
 	void tidy();
 	/* cut [a, b] out; false when it would leave less than a second */
 	bool cutOut(qint64 a, qint64 b);
+	/* the phone's Cut out: from [head], a tenth of what is shown ([span]) but 1 to 20 s, kept
+	 * inside the clip. The cut-out's index; -1 outside the clip, -2 when nothing would be left */
+	int newCut(qint64 head, qint64 span);
+	/* moves one side of cut-out [i] to [to], at least 0.3 s from the other and inside the clip.
+	 * Its index afterwards; -2 when that would leave too little */
+	int moveCut(int i, bool start, qint64 to);
 	/* puts back the cut-out at [at]; false when none is there */
 	bool bringBack(qint64 at);
 	/* the cut-out that holds [at], or -1 */

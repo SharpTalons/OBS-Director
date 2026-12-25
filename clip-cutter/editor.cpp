@@ -19,6 +19,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "editor.hpp"
 #include "cutter-engine.hpp"
+#include "page-parts.hpp"
 #include "booth-lists.hpp"
 #include "ui-kit.hpp"
 
@@ -46,6 +47,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 /* ---- the sound, through Windows' wave player ---- */
 
@@ -152,6 +154,7 @@ QLineEdit#title:focus { border-bottom: 2px solid {blue}; }
 QLabel#clipNumber { font-size: 17px; font-weight: 500; }
 QLabel#place { font-size: 14px; color: {text}; }
 QLabel#now { font-size: 20px; font-weight: 600; }
+QLabel#kept { font-size: 30px; font-weight: 700; }
 QLabel#where { font-size: 13px; color: {text2}; }
 QLabel#status { font-size: 13px; color: {text2}; }
 QLabel#head { font-size: 15px; font-weight: 600; }
@@ -172,6 +175,31 @@ QPushButton[k="p"][splitL="true"] { min-height: 44px; max-height: 44px; font-siz
 QPushButton[k="p"][splitR="true"] { min-height: 44px; max-height: 44px; min-width: 44px; max-width: 44px;
 	padding: 0; border-radius: 22px; border-top-left-radius: 6px; border-bottom-left-radius: 6px; }
 )";
+
+/* the sound's bars, the phone's (ui/Bars.kt): 1.5 wide every 2.5 with round ends, 1 every 2 on the
+ * thin strip, all on whole screen pixels so their edges stay crisp. [level] is 0…1 of the slice
+ * [x0, x1], below 0 where no sound is read; [colour] at its middle */
+template<typename Level, typename Colour>
+void soundBars(QPainter &p, const QRectF &r, double half, bool thin, Level level, Colour colour)
+{
+	const double dpr = p.device()->devicePixelRatioF();
+	const int width = std::max(1, qRound((thin ? 1.0 : 1.5) * dpr));
+	const int pitch = std::max(width + 1, qRound((thin ? 2.0 : 2.5) * dpr));
+	const int count = std::max(1, int(r.width() * dpr / pitch));
+	const double left = std::floor(r.left() * dpr + (r.width() * dpr - (count - 1) * pitch - width) / 2);
+	const double mid = r.center().y();
+	p.setPen(Qt::NoPen);
+	for (int i = 0; i < count; i++) {
+		const double x = (left + i * pitch) / dpr, centre = x + width / dpr / 2;
+		const double v = level(centre - pitch / dpr / 2, centre + pitch / dpr / 2);
+		if (v < 0)
+			continue;
+		const double tall = std::max(width, qRound(v * half * 2 * dpr)) / dpr;
+		p.setBrush(colour(centre));
+		p.drawRoundedRect(QRectF(x, std::round((mid - tall / 2) * dpr) / dpr, width / dpr, tall),
+				  width / dpr / 2, width / dpr / 2);
+	}
+}
 
 /* "36:52", "1:02:03" */
 QString shortLen(qint64 ms)
@@ -242,7 +270,7 @@ QPushButton *link(const QString &text, const QString &name, QWidget *parent)
 PictureView::PictureView(QWidget *parent) : QWidget(parent)
 {
 	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-	setMinimumSize(280, 160);
+	setMinimumSize(280, 96);
 	setAccessibleName(tr("Picture"));
 	setCursor(Qt::PointingHandCursor);
 }
@@ -297,7 +325,7 @@ void PictureView::paintEvent(QPaintEvent *)
 	}
 	if (!note.isEmpty()) {
 		QFont f = font();
-		f.setPixelSize(14);
+		f.setPixelSize(Kit::px(14));
 		p.setFont(f);
 		p.setPen(Kit::onPicture);
 		const QRect r = action && action->isVisible() ? QRect(24, 0, width() - 48, height() / 2 + 32)
@@ -349,12 +377,28 @@ void TimelineView::setView(qint64 a, qint64 b)
 	emit viewChanged();
 }
 
-void TimelineView::showWhole()
+QPair<qint64, qint64> TimelineView::clipView() const
 {
 	const qint64 len = edit.to - edit.from;
 	const qint64 span = std::max<qint64>(4000, len + len / 3 + 4000);
 	const qint64 centre = (edit.from + edit.to) / 2;
-	setView(centre - span / 2, centre - span / 2 + span);
+	return {centre - span / 2, centre - span / 2 + span};
+}
+
+bool TimelineView::atClip() const
+{
+	/* as setView would show it, within what is read */
+	const auto want = clipView();
+	const qint64 room = limitB - limitA;
+	const qint64 span = std::clamp<qint64>(want.second - want.first, std::min<qint64>(1500, room), room);
+	const qint64 a = std::clamp(want.first, limitA, limitB - span);
+	return std::llabs(viewA - a) < 50 && std::llabs(viewB - viewA - span) < 50;
+}
+
+void TimelineView::showWhole()
+{
+	const auto want = clipView();
+	setView(want.first, want.second);
 }
 
 void TimelineView::zoomAbout(double factor, qint64 anchor)
@@ -410,7 +454,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 		}
 	const qint64 minor = std::max<qint64>(1, step / 5);
 	QFont f = font();
-	f.setPixelSize(11);
+	f.setPixelSize(Kit::px(11));
 	p.setFont(f);
 	for (qint64 t = (viewA / minor) * minor; t <= viewB; t += minor) {
 		const double x = xOf(t);
@@ -445,27 +489,26 @@ void TimelineView::paintEvent(QPaintEvent *)
 
 	/* the sound */
 	const double mid = r.center().y(), half = r.height() / 2 - 8;
-	p.setPen(Qt::NoPen);
-	if (outline && !outline->peaks.isEmpty()) {
-		for (double x = std::floor(r.left()); x < r.right(); x += 3) {
-			const qint64 a = msAt(x), b = msAt(x + 3);
-			if (b < outline->startMs || a > outline->endMs())
-				continue;
-			const double level = std::sqrt(double(outline->peak(a, b)));
-			const double h = std::max(1.0, level * half);
-			const qint64 m = (a + b) / 2;
-			QColor c = Kit::wave;
-			if (m >= edit.from && m <= edit.to)
-				c = edit.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue;
-			p.setBrush(c);
-			p.drawRoundedRect(QRectF(x, mid - h, 2, h * 2), 1, 1);
-		}
-	}
+	if (outline && !outline->peaks.isEmpty())
+		soundBars(
+			p, r, half, false,
+			[this](double x0, double x1) {
+				const qint64 a = msAt(x0), b = msAt(x1);
+				if (b < outline->startMs || a > outline->endMs())
+					return -1.0;
+				return std::sqrt(double(outline->peak(a, b)));
+			},
+			[this](double x) {
+				const qint64 m = msAt(x);
+				if (m < edit.from || m > edit.to)
+					return Kit::wave;
+				return edit.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue;
+			});
 	p.setPen(QPen(Kit::wash(18), 1));
 	p.drawLine(QPointF(r.left(), mid), QPointF(r.right(), mid));
 	if (!soundNote.isEmpty()) {
 		QFont nf = font();
-		nf.setPixelSize(13);
+		nf.setPixelSize(Kit::px(13));
 		p.setFont(nf);
 		p.setPen(Kit::text2);
 		p.drawText(r.adjusted(12, 0, -12, -r.height() / 2 - 4), Qt::AlignCenter, soundNote);
@@ -473,7 +516,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 
 	/* the cut-outs' edges and their length */
 	QFont lf = font();
-	lf.setPixelSize(13);
+	lf.setPixelSize(Kit::px(13));
 	lf.setWeight(QFont::DemiBold);
 	p.setFont(lf);
 	for (int i = 0; i < edit.skips.size(); i++) {
@@ -500,16 +543,6 @@ void TimelineView::paintEvent(QPaintEvent *)
 		}
 	}
 
-	/* where a cut-out begins, while one is being made */
-	if (cutFrom >= 0) {
-		const double a = std::min(xOf(cutFrom), xOf(playhead)), b = std::max(xOf(cutFrom), xOf(playhead));
-		QColor t = Kit::rec;
-		t.setAlpha(50);
-		p.fillRect(QRectF(a, r.top(), b - a, r.height()), QBrush(t, Qt::BDiagPattern));
-		p.setPen(QPen(Kit::rec, 1.5, Qt::DashLine));
-		p.drawLine(QPointF(xOf(cutFrom), r.top()), QPointF(xOf(cutFrom), r.bottom()));
-	}
-
 	/* the chunky start and end */
 	for (const double x : {x0, x1}) {
 		const QRectF pill(x - 6, r.top() + 4, 12, r.height() - 8);
@@ -520,6 +553,17 @@ void TimelineView::paintEvent(QPaintEvent *)
 		for (int i = -1; i <= 1; i++)
 			p.drawRect(QRectF(x - 2.5, mid + i * 5 - 0.5, 5, 1.2));
 	}
+	/* the chosen cut-out's two ends, to drag */
+	if (chosen >= 0 && chosen < edit.skips.size())
+		for (const double x : {xOf(edit.skips[chosen].first), xOf(edit.skips[chosen].second)}) {
+			const QRectF pill(x - 5, r.top() + 14, 10, r.height() - 28);
+			p.setPen(Qt::NoPen);
+			p.setBrush(Kit::rec);
+			p.drawRoundedRect(pill, 5, 5);
+			p.setBrush(Kit::redBg);
+			for (int i = -1; i <= 1; i++)
+				p.drawRect(QRectF(x - 2, mid + i * 5 - 0.5, 4, 1.2));
+		}
 	p.restore();
 
 	/* the playhead, with its knob on the ruler */
@@ -541,7 +585,12 @@ void TimelineView::mousePressEvent(QMouseEvent *e)
 		return;
 	const double x = e->position().x();
 	const bool onRuler = e->position().y() < kRuler;
-	if (!onRuler && std::abs(x - xOf(edit.to)) <= 10 && x >= xOf(edit.from))
+	const bool cut = !onRuler && chosen >= 0 && chosen < edit.skips.size();
+	if (cut && std::abs(x - xOf(edit.skips[chosen].first)) <= 8)
+		drag = Drag::CutFrom;
+	else if (cut && std::abs(x - xOf(edit.skips[chosen].second)) <= 8)
+		drag = Drag::CutTo;
+	else if (!onRuler && std::abs(x - xOf(edit.to)) <= 10 && x >= xOf(edit.from))
 		drag = Drag::End;
 	else if (!onRuler && std::abs(x - xOf(edit.from)) <= 10)
 		drag = Drag::Start;
@@ -559,8 +608,11 @@ void TimelineView::mouseMoveEvent(QMouseEvent *e)
 {
 	const double x = e->position().x();
 	if (drag == Drag::None) {
+		const bool onCut = chosen >= 0 && chosen < edit.skips.size() &&
+				   (std::abs(x - xOf(edit.skips[chosen].first)) <= 8 ||
+				    std::abs(x - xOf(edit.skips[chosen].second)) <= 8);
 		const bool onHandle = e->position().y() >= kRuler &&
-				      (std::abs(x - xOf(edit.from)) <= 10 || std::abs(x - xOf(edit.to)) <= 10);
+				      (onCut || std::abs(x - xOf(edit.from)) <= 10 || std::abs(x - xOf(edit.to)) <= 10);
 		setCursor(onHandle ? Qt::SizeHorCursor : Qt::ArrowCursor);
 		return;
 	}
@@ -589,6 +641,10 @@ void TimelineView::mouseMoveEvent(QMouseEvent *e)
 			ms = outline->snap(ms, static_cast<qint64>(12.0 * double(viewB - viewA) /
 								   std::max(1.0, waveRect().width())));
 	}
+	if (drag == Drag::CutFrom || drag == Drag::CutTo) {
+		emit cutDragged(drag == Drag::CutFrom, ms, false);
+		return;
+	}
 	if (drag == Drag::Start)
 		edit.from = std::min(ms, edit.to - 1000);
 	else
@@ -602,6 +658,10 @@ void TimelineView::mouseReleaseEvent(QMouseEvent *e)
 	const Drag was = drag;
 	drag = Drag::None;
 	setCursor(Qt::ArrowCursor);
+	if (was == Drag::CutFrom || was == Drag::CutTo) {
+		emit cutDragged(was == Drag::CutFrom, -1, true);
+		return;
+	}
 	if (was == Drag::Start || was == Drag::End)
 		emit edgesMoved(edit.from, edit.to, true);
 	else if (was == Drag::Maybe) {
@@ -665,19 +725,21 @@ void OverviewView::paintEvent(QPaintEvent *)
 	const ClipEdit &e = timeline->shown();
 	p.setBrush(Kit::edClip);
 	p.drawRect(QRectF(xOf(e.from), r.top(), xOf(e.to) - xOf(e.from), r.height()));
-	if (outline && !outline->peaks.isEmpty()) {
-		const double mid = r.center().y(), half = r.height() / 2 - 3;
-		for (double x = 2; x < width() - 2; x += 2) {
-			const qint64 a = msAt(x), b = msAt(x + 2);
-			if (b < outline->startMs || a > outline->endMs())
-				continue;
-			const double h = std::max(0.5, std::sqrt(double(outline->peak(a, b))) * half);
-			const qint64 m = (a + b) / 2;
-			p.setBrush(m >= e.from && m <= e.to ? (e.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue)
-							    : Kit::wave);
-			p.drawRect(QRectF(x, mid - h, 1.2, h * 2));
-		}
-	}
+	if (outline && !outline->peaks.isEmpty())
+		soundBars(
+			p, r.adjusted(2, 0, -2, 0), r.height() / 2 - 3, true,
+			[this](double x0, double x1) {
+				const qint64 a = msAt(x0), b = msAt(x1);
+				if (b < outline->startMs || a > outline->endMs())
+					return -1.0;
+				return std::sqrt(double(outline->peak(a, b)));
+			},
+			[this, &e](double x) {
+				const qint64 m = msAt(x);
+				if (m < e.from || m > e.to)
+					return Kit::wave;
+				return e.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue;
+			});
 	/* the part the timeline shows */
 	const QRectF win(xOf(timeline->viewStart()), r.top() + 1,
 			 std::max(6.0, xOf(timeline->viewEnd()) - xOf(timeline->viewStart())), r.height() - 2);
@@ -716,15 +778,15 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	  path(p)
 {
 	setObjectName("clipEditor");
-	setStyleSheet(Kit::sheet(kStyle));
+	Kit::style(this, QString::fromUtf8(kStyle));
 	setAttribute(Qt::WA_DeleteOnClose);
 	setFocusPolicy(Qt::StrongFocus);
 	resize(1280, 800);
 	sink = std::make_unique<WaveSink>();
 
 	auto *outer = new QVBoxLayout(this);
-	outer->setContentsMargins(16, 6, 16, 8);
-	outer->setSpacing(8);
+	outer->setContentsMargins(16, 4, 16, 4);
+	outer->setSpacing(5);
 	buildTop(outer);
 
 	/* the picture, with the times and lists on its right */
@@ -740,7 +802,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	mid->addWidget(buildPanel());
 	outer->addLayout(mid, 6);
 
-	/* the transport: the time left, the keys in the middle, undo on the right */
+	/* the transport: the time at the playhead on the left, the keys in the middle */
 	auto *transport = new QHBoxLayout;
 	transport->setSpacing(6);
 	auto *left = new QWidget(this);
@@ -753,28 +815,17 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	whereLabel->setObjectName("where");
 	lv->addWidget(timeLabel);
 	lv->addWidget(whereLabel);
-	auto *back5 = new Kit::RoundKey("replay", tr("Back 5 seconds (Shift+←)"), 44, false, this);
+	auto *back5 = new Kit::RoundKey("replay", tr("Back 5 seconds"), 44, false, this);
 	back5->setBadge("5");
 	auto *frameBack = new Kit::RoundKey("frameBack", tr("One frame back (←)"), 44, false, this);
 	playKey = new Kit::RoundKey("play", tr("Play (Space)"), 56, true, this);
 	auto *frameOn = new Kit::RoundKey("frameOn", tr("One frame on (→)"), 44, false, this);
-	auto *on5 = new Kit::RoundKey("onward", tr("On 5 seconds (Shift+→)"), 44, false, this);
+	auto *on5 = new Kit::RoundKey("onward", tr("Forward 5 seconds"), 44, false, this);
 	on5->setBadge("5");
-	auto *right = new QWidget(this);
-	auto *rh = new QHBoxLayout(right);
-	rh->setContentsMargins(0, 0, 0, 0);
-	rh->setSpacing(4);
-	undoKey = new Kit::RoundKey("undo", tr("Undo (Ctrl+Z)"), 40, false, right);
-	redoKey = new Kit::RoundKey("redo", tr("Redo (Ctrl+Y)"), 40, false, right);
-	resetButton = link(tr("Reset"), tr("Reset to the clip as the booth list has it"), right);
-	resetButton->setToolTip(tr("Back to the clip as the booth list has it"));
-	rh->addStretch(1);
-	rh->addWidget(undoKey);
-	rh->addWidget(redoKey);
-	rh->addWidget(resetButton);
 	/* the same width either side, so Play sits in the middle */
-	left->setFixedWidth(220);
-	right->setFixedWidth(220);
+	Kit::fixedSize(left, 220, 0);
+	auto *right = new QWidget(this);
+	Kit::fixedSize(right, 220, 0);
 	transport->addWidget(left);
 	transport->addStretch(1);
 	for (QWidget *w :
@@ -783,29 +834,57 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 		transport->addWidget(w);
 	transport->addStretch(1);
 	transport->addWidget(right);
-	outer->addLayout(transport);
 
-	/* the overview of the read sound and the timeline */
+	/* as on the phone, top to bottom: the clip's length, large, with Reset, undo and redo and
+	 * Whole recording; the sound; the keys that play; Start here, Cut out, End here */
+	auto *kept = new QHBoxLayout;
+	kept->setSpacing(8);
+	keptLabel = new QLabel(this);
+	keptLabel->setObjectName("kept");
+	wasLabel = new QLabel(this);
+	wasLabel->setObjectName("where");
+	resetButton = link(tr("Reset"), tr("Reset to the clip as the booth list has it"), this);
+	resetButton->setToolTip(tr("Back to the clip as the booth list has it"));
+	undoKey = new Kit::RoundKey("undo", tr("Undo (Ctrl+Z)"), 36, false, this);
+	redoKey = new Kit::RoundKey("redo", tr("Redo (Ctrl+Y)"), 36, false, this);
+	wholeButton = Kit::button(tr("Whole recording"), "o", this);
+	wholeButton->setFocusPolicy(Qt::TabFocus);
+	kept->addWidget(keptLabel);
+	kept->addWidget(wasLabel, 0, Qt::AlignVCenter);
+	kept->addStretch(1);
+	kept->addWidget(resetButton);
+	kept->addWidget(undoKey);
+	kept->addWidget(redoKey);
+	kept->addSpacing(12);
+	kept->addWidget(wholeButton);
+	outer->addLayout(kept);
+
+	/* the overview of the read sound, zoom at its ends, and the timeline */
 	timeline = new TimelineView(this);
 	timeline->setOutline(&outline);
 	overview = new OverviewView(timeline, this);
 	overview->setOutline(&outline);
-	outer->addWidget(overview);
+	auto *zoomOut = new Kit::RoundKey("zoomOut", tr("Zoom out (− or Ctrl+−)"), 32, false, this);
+	auto *zoomIn = new Kit::RoundKey("zoomIn", tr("Zoom in (+ or Ctrl++)"), 32, false, this);
+	auto *strip = new QHBoxLayout;
+	strip->setSpacing(6);
+	strip->addWidget(zoomOut);
+	strip->addWidget(overview, 1);
+	strip->addWidget(zoomIn);
+	outer->addLayout(strip);
 	outer->addWidget(timeline, 1);
+	outer->addLayout(transport);
 
 	/* the tool row, with the one status line in the middle */
 	auto *tools = new QHBoxLayout;
-	tools->setSpacing(4);
-	startKey = new Kit::ToolKey("first", tr("Start here"), "I", this);
+	tools->setSpacing(8);
+	startKey = new Kit::ToolKey("startHere", tr("Start here"), "I", this);
 	startKey->setToolTip(tr("The clip starts at the playhead (I)"));
-	endKey = new Kit::ToolKey("last", tr("End here"), "O", this);
+	endKey = new Kit::ToolKey("endHere", tr("End here"), "O", this);
 	endKey->setToolTip(tr("The clip ends at the playhead (O)"));
 	cutKeyB = new Kit::ToolKey("cut", tr("Cut out"), "X", this);
-	cutKeyB->setToolTip(tr("Marks where a part to leave out begins; move on and press To here (X)"));
-	cancelKey = new Kit::ToolKey("close", tr("Cancel"), "Esc", this);
-	cancelKey->setToolTip(tr("Stop making this cut-out (Esc)"));
-	cancelKey->hide();
-	backKey = new Kit::ToolKey("undo", tr("Bring back"), QString(), this);
+	cutKeyB->setToolTip(tr("Cuts out a short part from the playhead on; drag its ends to fit (X)"));
+	backKey = new Kit::ToolKey("undo", tr("Put back"), QString(), this);
 	backKey->setToolTip(tr("Puts back the chosen cut-out, or the one under the playhead"));
 	tightenKey = new Kit::ToolKey("between", tr("Tighten"), QString(), this);
 	tightenKey->setToolTip(tr("Trims the quiet at the start and the end"));
@@ -816,19 +895,23 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	status->setMinimumWidth(80);
 	status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 	status->setAccessibleName(tr("Status"));
-	auto *zoomOut = new Kit::ToolKey("zoomOut", tr("Zoom out"), QStringLiteral("−"), this);
-	zoomOut->setToolTip(tr("Show more of the sound (− or Ctrl+−)"));
-	auto *zoomIn = new Kit::ToolKey("zoomIn", tr("Zoom in"), "+", this);
-	zoomIn->setToolTip(tr("Show less of the sound, larger (+ or Ctrl++)"));
-	auto *fit = new Kit::ToolKey("fit", tr("The clip"), "0", this);
-	fit->setToolTip(tr("Show the whole clip (0 or Ctrl+0)"));
-	for (Kit::ToolKey *k : {startKey, endKey, cutKeyB, cancelKey, backKey, tightenKey})
+	/* the page's three main keys, as on the phone; the others stand quieter beside them */
+	startKey->setTint(Kit::ToolKey::Tint::Blue);
+	cutKeyB->setTint(Kit::ToolKey::Tint::Red);
+	endKey->setTint(Kit::ToolKey::Tint::Blue);
+	tools->addStretch(1);
+	for (Kit::ToolKey *k : {startKey, cutKeyB, endKey})
 		tools->addWidget(k);
-	tools->addWidget(status, 1);
-	for (Kit::ToolKey *k : {zoomOut, zoomIn, fit})
-		tools->addWidget(k);
+	tools->addSpacing(14);
+	for (Kit::ToolKey *k : {backKey, tightenKey})
+		tools->addWidget(k, 0, Qt::AlignVCenter);
+	tools->addStretch(1);
+	/* what each did, said beside the keys that play */
+	auto *said = new QVBoxLayout(right);
+	said->setContentsMargins(0, 0, 4, 0);
+	said->addWidget(status);
 	outer->addLayout(tools);
-	for (Kit::ToolKey *k : {startKey, endKey, cutKeyB, cancelKey, backKey, tightenKey, zoomOut, zoomIn, fit})
+	for (Kit::ToolKey *k : {startKey, cutKeyB, endKey, backKey, tightenKey})
 		k->setAccessibleName(k->text());
 
 	/* what it all does */
@@ -843,11 +926,11 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	});
 	connect(undoKey, &QAbstractButton::clicked, this, [this] {
 		if (history.canUndo())
-			apply(history.undo(), false);
+			stepHistory(false);
 	});
 	connect(redoKey, &QAbstractButton::clicked, this, [this] {
 		if (history.canRedo())
-			apply(history.redo(), false);
+			stepHistory(true);
 	});
 	connect(resetButton, &QPushButton::clicked, this, [this] {
 		apply(original);
@@ -856,24 +939,29 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	connect(startKey, &QAbstractButton::clicked, this, &ClipEditor::startHere);
 	connect(endKey, &QAbstractButton::clicked, this, &ClipEditor::endHere);
 	connect(cutKeyB, &QAbstractButton::clicked, this, &ClipEditor::cutKey);
-	connect(cancelKey, &QAbstractButton::clicked, this, &ClipEditor::cancelCut);
+	connect(timeline, &TimelineView::cutDragged, this, &ClipEditor::dragCut);
 	connect(backKey, &QAbstractButton::clicked, this, &ClipEditor::bringBack);
 	connect(tightenKey, &QAbstractButton::clicked, this, &ClipEditor::tighten);
 	connect(zoomOut, &QAbstractButton::clicked, this, [this] { zoomBy(1.6); });
 	connect(zoomIn, &QAbstractButton::clicked, this, [this] { zoomBy(1 / 1.6); });
-	connect(fit, &QAbstractButton::clicked, this, [this] { timeline->showWhole(); });
+	connect(wholeButton, &QPushButton::clicked, this, &ClipEditor::toggleWhole);
+	connect(timeline, &TimelineView::viewChanged, this, &ClipEditor::sayView);
 	connect(timeline, &TimelineView::seek, this, [this](qint64 ms) { seek(ms); });
 	connect(timeline, &TimelineView::cutChosen, this, [this](int i) {
 		chosenCut = i;
 		if (i >= 0) {
 			const auto s = current().skips.value(i);
-			say(tr("Cut-out of %1 at %2 · Bring back puts it back")
+			say(tr("Cut-out of %1 at %2 · Put back puts it back")
 				    .arg(lenWords(s.second - s.first), hmsMs(s.first).left(8)));
 		}
 		refresh();
 	});
 	connect(timeline, &TimelineView::edgesMoved, this, [this](qint64 from, qint64 to, bool done) {
 		if (!done) {
+			ClipEdit dragged = current();
+			dragged.from = from;
+			dragged.to = to;
+			keptLabel->setText(shortLen(dragged.kept()));
 			startEdit->setText(hmsMs(from));
 			endEdit->setText(hmsMs(to));
 			lengthEdit->setText(shortLen(to - from));
@@ -1025,11 +1113,14 @@ void ClipEditor::buildTop(QVBoxLayout *outer)
 	top->addLayout(names, 1);
 	connect(titleEdit, &QLineEdit::textChanged, this, [this](const QString &t) {
 		QFont f = titleEdit->font();
-		f.setPixelSize(17); /* the style sheet's size, which may not be on it yet */
+		f.setPixelSize(Kit::px(17)); /* the style sheet's size, which may not be on it yet */
 		f.setWeight(QFont::Medium);
 		const int w = QFontMetrics(f).horizontalAdvance(t.isEmpty() ? titleEdit->placeholderText() : t);
-		titleEdit->setMinimumWidth(std::min(w + 24, 460));
+		/* the whole name where there is room, less in a narrow window */
+		titleEdit->setMinimumWidth(std::min(w + 24, std::clamp(width() - Kit::px(1000), 160, 460)));
 		titleEdit->setMaximumWidth(std::max(w + 24, 160));
+		if (!titleEdit->hasFocus())
+			titleEdit->setCursorPosition(0); /* a long name is read from its start */
 	});
 
 	/* ‹ Clip 2 of 4 › */
@@ -1037,7 +1128,7 @@ void ClipEditor::buildTop(QVBoxLayout *outer)
 	placeLabel = new QLabel(this);
 	placeLabel->setObjectName("place");
 	placeLabel->setAlignment(Qt::AlignCenter);
-	placeLabel->setMinimumWidth(84);
+	Kit::minSize(placeLabel, 84, 0);
 	nextKey = new Kit::RoundKey("chev", tr("Next clip of this service"), 40, false, this);
 	top->addWidget(prevKey);
 	top->addWidget(placeLabel);
@@ -1096,7 +1187,7 @@ QWidget *ClipEditor::buildPanel()
 		h->setSpacing(2);
 		auto *l = new QLabel(name, box);
 		l->setObjectName("boxName");
-		l->setFixedWidth(48);
+		Kit::fixedSize(l, 48, 0);
 		edit = new QLineEdit(box);
 		edit->setObjectName("time");
 		edit->setAccessibleName(name);
@@ -1173,13 +1264,24 @@ QWidget *ClipEditor::buildPanel()
 	return card;
 }
 
+bool ClipEditor::event(QEvent *e)
+{
+	if (e->type() == static_cast<QEvent::Type>(Kit::TextSizeChanged)) {
+		QResizeEvent same(size(), size());
+		resizeEvent(&same); /* the panel's width and the title's room */
+	}
+	return QDialog::event(e);
+}
+
 void ClipEditor::resizeEvent(QResizeEvent *e)
 {
 	QDialog::resizeEvent(e);
+	if (titleEdit)
+		emit titleEdit->textChanged(titleEdit->text()); /* its room follows the window */
 	/* the panel narrows on a small window; its lists scroll */
 	const bool narrow = width() < 1200;
 	if (panelScroll)
-		panelScroll->parentWidget()->setFixedWidth(narrow ? 272 : 316);
+		panelScroll->parentWidget()->setFixedWidth(std::max(narrow ? 272 : 316, Kit::px(narrow ? 272 : 316)));
 	if (quietHead)
 		quietHead->setDirection(narrow ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
 }
@@ -1243,7 +1345,6 @@ void ClipEditor::load(const QJsonObject &c)
 	clip = c;
 	original = ClipEdit::fromJson(clip);
 	history.reset(original);
-	cutFrom = -1;
 	chosenCut = -1;
 	nudgeEdge = -1;
 	madeVideo = false;
@@ -1416,7 +1517,7 @@ void ClipEditor::loadOutline(qint64 a, qint64 b)
 		timeline->update();
 		overview->update();
 		refresh();
-		if (status->text().isEmpty() && cutFrom < 0) {
+		if (status->text().isEmpty()) {
 			const qsizetype n = silenceList.size();
 			say(n == 0   ? tr("No quiet parts over 1.5 s inside this clip")
 			    : n == 1 ? tr("1 quiet part over 1.5 s inside this clip")
@@ -1584,13 +1685,21 @@ void ClipEditor::seek(qint64 ms, bool showPicture)
 	timeline->follow(ms);
 	const ClipEdit &e = current();
 	timeLabel->setText(hmsMs(ms));
+	sayKeys();
 	whereLabel->setText(e.skipAt(ms) >= 0 ? tr("in a cut-out")
 			    : ms < e.from     ? tr("%1 before the clip").arg(shortLen(e.from - ms))
 			    : ms > e.to       ? tr("%1 after the clip").arg(shortLen(ms - e.to))
 					      : tr("%1 into the clip").arg(shortLen(keptBefore(e, ms))));
 	backKey->setEnabled(chosenCut >= 0 || e.skipAt(ms) >= 0);
-	if (cutFrom >= 0)
-		timeline->update();
+}
+
+/* which of the three can do something at the playhead (the phone's rule, ui/ClipEditor.kt) */
+void ClipEditor::sayKeys()
+{
+	const ClipEdit &e = current();
+	startKey->setCan(playhead <= e.to - 1000);
+	endKey->setCan(playhead >= e.from + 1000);
+	cutKeyB->setCan(playhead >= e.from && playhead < e.to);
 }
 
 void ClipEditor::step(int n)
@@ -1672,20 +1781,21 @@ void ClipEditor::refresh()
 	nextKey->setEnabled(index + 1 < siblings.size());
 	undoKey->setEnabled(history.canUndo());
 	redoKey->setEnabled(history.canRedo());
-	resetButton->setEnabled(e != original);
-	cutKeyB->setText(cutFrom >= 0 ? tr("To here") : tr("Cut out"));
-	cutKeyB->setAccessibleName(cutKeyB->text());
-	cutKeyB->setMain(cutFrom >= 0);
-	cancelKey->setVisible(cutFrom >= 0);
+	resetButton->setVisible(e != original);
+	keptLabel->setText(shortLen(e.kept()));
+	const bool resized = e.from != original.from || e.to != original.to || e.skips != original.skips;
+	wasLabel->setText(resized ? tr("was %1").arg(shortLen(original.kept())) : tr("length of the clip"));
+	keptLabel->setAccessibleName(tr("Clip length %1").arg(shortLen(e.kept())));
+	sayKeys();
 	backKey->setEnabled(chosenCut >= 0 || e.skipAt(playhead) >= 0);
 	const bool reading = wave && wave->state() != QProcess::NotRunning;
 	tightenKey->setEnabled(hasSound && !recording.isEmpty() && !reading);
 	tightenLink->setEnabled(tightenKey->isEnabled());
 	playKey->setEnabled(!recording.isEmpty());
 	timeline->setEdit(e);
-	timeline->setCutFrom(cutFrom);
 	timeline->setChosen(chosenCut);
 	overview->update();
+	sayView();
 	/* pauses worth cutting out, once the sound is read */
 	if (!reading)
 		silenceList = hasSound && !recording.isEmpty() ? outline.silences(e) : QList<QPair<qint64, qint64>>();
@@ -1695,6 +1805,9 @@ void ClipEditor::refresh()
 
 void ClipEditor::rebuildLists()
 {
+	/* a held or focused fine step stays under the hand when the list is made again */
+	const QWidget *on = QApplication::focusWidget();
+	const QString stepKey = on ? on->property("cutKey").toString() : QString();
 	const ClipEdit &e = current();
 	const bool reading = wave && wave->state() != QProcess::NotRunning;
 	QStringList sig{QString::number(chosenCut), QString::number(quietShown), reading ? "r" : "",
@@ -1729,7 +1842,7 @@ void ClipEditor::rebuildLists()
 		gh->setSpacing(8);
 		auto *l1 = new QLabel(len, go);
 		l1->setObjectName("rowLen");
-		l1->setMinimumWidth(48);
+		Kit::minSize(l1, 48, 0);
 		auto *l2 = new QLabel(at, go);
 		l2->setObjectName("rowAt");
 		for (QLabel *l : {l1, l2})
@@ -1751,17 +1864,17 @@ void ClipEditor::rebuildLists()
 
 	cutCount->setText(e.skips.isEmpty() ? QString() : QString::number(e.skips.size()));
 	if (e.skips.isEmpty())
-		empty(cutList, tr("None. Press Cut out (X) at a part to leave out, then To here (X) where it ends."));
+		empty(cutList, tr("None. Press Cut out (X) at a part to leave out."));
 	for (int i = 0; i < e.skips.size(); i++) {
 		const auto s = e.skips[i];
 		const QString len = shortLen(s.second - s.first), at = tr("at %1").arg(hmsMs(s.first).left(8));
 		auto [r, go] = row(cutList, len, at, tr("Cut-out of %1 %2: go there").arg(len, at), i == chosenCut);
-		auto *bring = link(tr("Bring back"), tr("Bring back the cut-out of %1 %2").arg(len, at), r);
+		auto *bring = link(tr("Put back"), tr("Put back the cut-out of %1 %2").arg(len, at), r);
 		r->layout()->addWidget(bring);
 		connect(go, &QPushButton::clicked, this, [this, i, s] {
 			chosenCut = i;
 			seek(s.first);
-			say(tr("Cut-out of %1 at %2 · Bring back puts it back")
+			say(tr("Cut-out of %1 at %2 · Put back puts it back")
 				    .arg(lenWords(s.second - s.first), hmsMs(s.first).left(8)));
 			refresh();
 		});
@@ -1769,6 +1882,31 @@ void ClipEditor::rebuildLists()
 			chosenCut = i;
 			bringBack();
 		});
+		if (i == chosenCut)
+			for (const bool start : {true, false}) {
+				const QString name = start ? tr("Its start") : tr("Its end");
+				auto *line = new QWidget(cutList->parentWidget());
+				auto *h = new QHBoxLayout(line);
+				h->setContentsMargins(8, 0, 4, 0);
+				h->setSpacing(4);
+				auto *l = new QLabel(name + "  " + hmsMs(start ? s.first : s.second).left(10), line);
+				l->setObjectName("rowAt");
+				h->addWidget(l, 1);
+				for (const int by : {-1, 1}) {
+					auto *k = new Kit::RoundKey(by < 0 ? "minus" : "add",
+								    by < 0 ? tr("%1 one frame earlier").arg(name)
+									   : tr("%1 one frame later").arg(name),
+								    32, false, line);
+					k->setAutoRepeat(true);
+					k->setAutoRepeatDelay(400);
+					k->setAutoRepeatInterval(70);
+					k->setProperty("cutKey", QString::number(start) + QString::number(by));
+					connect(k, &QAbstractButton::clicked, this,
+						[this, start, by] { nudgeCut(start, by); });
+					h->addWidget(k);
+				}
+				cutList->addWidget(line);
+			}
 	}
 
 	if (recording.isEmpty())
@@ -1822,6 +1960,10 @@ void ClipEditor::rebuildLists()
 	tabOnly(body);
 	if (inLists)
 		setFocus();
+	if (!stepKey.isEmpty())
+		for (QWidget *w : cutList->parentWidget()->findChildren<QWidget *>())
+			if (w->property("cutKey").toString() == stepKey && !w->isHidden())
+				w->setFocus(Qt::TabFocusReason);
 }
 
 void ClipEditor::say(const QString &message)
@@ -1856,36 +1998,74 @@ void ClipEditor::endHere()
 
 void ClipEditor::cutKey()
 {
-	if (cutFrom < 0) {
-		if (playhead < current().from || playhead > current().to) {
-			say(tr("Move the playhead inside the clip first"));
-			return;
-		}
-		cutFrom = playhead;
-		chosenCut = -1;
-		say(tr("Cutting from %1 · move on, then press To here (X)").arg(hmsMs(cutFrom)));
-	} else {
-		ClipEdit e = current();
-		const qint64 a = cutFrom;
-		cutFrom = -1;
-		if (std::abs(playhead - a) >= 100 && e.cutOut(a, playhead)) {
-			apply(e);
-			chosenCut = current().skipAt((std::min(a, playhead) + std::max(a, playhead)) / 2);
-			say(tr("Cut out %1").arg(lenWords(std::abs(playhead - a))));
-		} else {
-			say(tr("Nothing to cut there"));
-		}
+	ClipEdit e = current();
+	const int i = e.newCut(playhead, timeline->viewEnd() - timeline->viewStart());
+	if (i < 0) {
+		say(i == -1 ? tr("The playhead is outside the clip. Move it into the clip first.")
+			    : tr("That would leave almost nothing of the clip."));
+		return;
 	}
+	const auto cut = e.skips[i];
+	if (e != current())
+		apply(e);
+	chosenCut = i;
 	refresh();
+	say(tr("Cut out %1 · the clip is now %2").arg(lenWords(cut.second - cut.first), shortLen(current().kept())));
 }
 
-void ClipEditor::cancelCut()
+/* a side of the chosen cut-out dragged to [ms]; let go ([done]), it is one step to undo */
+void ClipEditor::dragCut(bool start, qint64 ms, bool done)
 {
-	if (cutFrom < 0)
+	if (done) {
+		if (dragged && dragged->first != current()) {
+			const ClipEdit e = dragged->first;
+			const int i = dragged->second;
+			dragged.reset();
+			apply(e);
+			chosenCut = i;
+			refresh();
+		}
+		dragged.reset();
 		return;
-	cutFrom = -1;
-	say(tr("No cut-out made"));
+	}
+	ClipEdit e = current();
+	const int i = e.moveCut(chosenCut, start, ms);
+	if (i < 0)
+		return;
+	dragged = std::make_unique<QPair<ClipEdit, int>>(e, i);
+	timeline->setEdit(e);
+	timeline->setChosen(i);
+	keptLabel->setText(shortLen(e.kept()));
+	showFrame(start ? e.skips[i].first : e.skips[i].second);
+}
+
+/* one side of the chosen cut-out, a frame earlier or later */
+void ClipEditor::nudgeCut(bool start, int frames)
+{
+	ClipEdit e = current();
+	if (chosenCut < 0 || chosenCut >= e.skips.size())
+		return;
+	const qint64 was = start ? e.skips[chosenCut].first : e.skips[chosenCut].second;
+	const int i = e.moveCut(chosenCut, start, frameMs(frameOf(was) + frames));
+	if (i < 0 || e == current())
+		return;
+	apply(e);
+	chosenCut = i;
 	refresh();
+	seek(start ? current().skips[i].first : current().skips[i].second);
+}
+
+void ClipEditor::stepHistory(bool on)
+{
+	const auto chosen = current().skips.value(chosenCut, {-1, -1});
+	const bool had = chosenCut >= 0;
+	const ClipEdit e = on ? history.redo() : history.undo();
+	chosenCut = -1;
+	if (had)
+		for (int i = 0; i < e.skips.size(); i++)
+			if (e.skips[i].first < chosen.second && e.skips[i].second > chosen.first)
+				chosenCut = i;
+	apply(e, false);
 }
 
 void ClipEditor::bringBack()
@@ -1903,7 +2083,7 @@ void ClipEditor::bringBack()
 	if (e.bringBack(at)) {
 		chosenCut = -1;
 		apply(e);
-		say(tr("Brought back %1").arg(lenWords(len)));
+		say(tr("Put back · the clip is now %1").arg(shortLen(current().kept())));
 	}
 }
 
@@ -1918,6 +2098,24 @@ void ClipEditor::tighten()
 	apply(e);
 	seek(current().from);
 	say(tr("Trimmed %1 of quiet at the ends").arg(lenWords(cut)));
+}
+
+/* "Whole recording" from the clip, "Whole clip" from anywhere else (the phone's one chip) */
+void ClipEditor::sayView()
+{
+	const bool clipShown = timeline->atClip();
+	wholeButton->setText(clipShown ? tr("Whole recording") : tr("Whole clip"));
+	wholeButton->setEnabled(!clipShown || (!recording.isEmpty() && duration > 0));
+}
+
+void ClipEditor::toggleWhole()
+{
+	if (!timeline->atClip() || recording.isEmpty() || duration <= 0) {
+		timeline->showWhole();
+		return;
+	}
+	readMore(0, duration);
+	timeline->setView(0, duration);
 }
 
 void ClipEditor::zoomBy(double factor)
@@ -2198,15 +2396,13 @@ void ClipEditor::keyPressEvent(QKeyEvent *e)
 		return;
 	}
 	if (e->key() == Qt::Key_Escape) {
-		/* Esc puts a field back, stops a cut-out being made, lets go of a chosen one, then closes */
+		/* Esc puts a field back, lets go of a chosen cut-out, then closes */
 		if (field) {
 			if (field == titleEdit)
 				titleEdit->setText(current().title);
 			field->setModified(false);
 			setFocus();
 			refresh();
-		} else if (cutFrom >= 0) {
-			cancelCut();
 		} else if (chosenCut >= 0) {
 			chosenCut = -1;
 			refresh();
@@ -2375,6 +2571,7 @@ void ClipEditor::tickPlay()
 	timeline->setPlayhead(t);
 	timeline->follow(t, true);
 	timeLabel->setText(hmsMs(t));
+	sayKeys();
 	whereLabel->setText(tr("%1 into the clip").arg(shortLen(keptBefore(e, t))));
 }
 

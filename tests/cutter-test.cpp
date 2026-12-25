@@ -17,7 +17,10 @@ ffprobe on the PATH. Run by CI (.github/workflows/plugin-tests.yaml):
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTemporaryDir>
+#include <cmath>
+#include <optional>
 #include <cstdio>
 #include <filesystem>
 static int fails = 0;
@@ -477,6 +480,18 @@ struct Wrapped {
 		f.write(QString(R"sh(#!/bin/sh
 cd '%1'
 for out; do :; done
+case "$*" in *"-f null"*) [ -e slow-null ] && exec sleep 20 ;; esac
+if [ -e grow ]; then
+  case "$*" in *"-f matroska"*)
+    rm grow; ffmpeg "$@"; rc=$?; cp full.mkv growing.mkv; exit $rc ;;
+  esac
+fi
+if [ -e no-picture-made ]; then case "$*" in *"-f matroska"*) exit 1 ;; esac; fi
+# a stretch of the recording that nothing can be made from, nor decoded
+if [ -e damaged-at ] && echo "$*" | grep -q -- "-ss $(cat damaged-at) "; then
+  echo "Error while decoding stream" >&2
+  exit 1
+fi
 case "$*" in
 *"-f concat"*)
   echo "join $out" >> runs.txt
@@ -492,7 +507,7 @@ case "$*" in
   echo "piece $out" >> runs.txt
   [ -e slow ] && sleep 1
   if [ -e disk-full ]; then echo "$out: No space left on device" >&2; exit 1; fi
-  if [ -e damage-pieces ] || { [ -e damage-copies ] && echo "$*" | grep -q -- "-c copy"; }; then
+  if [ -e damage-pieces ] || { [ -e damage-copies ] && echo "$*" | grep -q -- "make_zero"; }; then
     ffmpeg "$@" || exit 1
     printf '\000\000\000\000\000\000\000\000' | dd of="$out" bs=1 seek=100 conv=notrunc 2>/dev/null
     exit 0
@@ -692,13 +707,29 @@ static void testPieces()
 	e.settings.exact = true;
 	QFile::remove(w.log);
 
+	// a stretch nothing can be made from: left out and said; with nothing else left, it fails
+	id = ask();
+	w.set("damaged-at", "4.000");
+	CHECK(finish(id) == "done");
+	CHECK(st(id).value("warning").toString() ==
+	      "0:02 of this clip isn't in the video: the recording is damaged between 00:00:04 and 00:00:06.");
+	CHECK(st(id).value("missing").toArray().size() == 1);
+	CHECK(duration(st(id).value("output").toString()) > 3.4 && decodes(st(id).value("output").toString()));
+	e.pieceSec = 10;
+	w.set("damaged-at", "2.000");
+	id = ask();
+	CHECK(finish(id) == "failed" && st(id).value("errorCode").toString() == "piece_damaged");
+	CHECK(st(id).value("error").toString() == "The recording is damaged between 00:00:02 and 00:00:08.");
+	w.clear("damaged-at");
+	e.pieceSec = 2;
+
 	// nothing comes out right: the job fails, in words
 	id = ask();
 	w.set("damage-pieces");
 	CHECK(finish(id) == "failed");
 	w.clear("damage-pieces");
 	CHECK(st(id).value("errorCode").toString() == "piece_damaged");
-	CHECK(st(id).value("error").toString().contains("recording at 00:00:02"));
+	CHECK(st(id).value("error").toString().contains("between 00:00:02 and 00:00:04"));
 	CHECK(!st(id).value("error").toString().contains('/') && !st(id).value("detail").toString().isEmpty());
 	CHECK(QFileInfo(QDir(BoothFiles::root()).filePath("cutter/work/log.txt")).size() > 0);
 	// "Extract again" on it works
@@ -982,10 +1013,905 @@ static void testReview()
 	}
 }
 
+/* why, exactly: a clip that runs past the end of its recording is made from what there is */
+static void testEnds()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QDir dir(d.path());
+	const QString file = "2026-12-20 10-00-00.mkv";
+	CHECK(make(dir.filePath(file), "320x180", "30", 20));
+	CutterSettings s;
+	s.outputDir = dir.filePath("videos");
+	s.useGpu = false;
+	s.save();
+	BoothLists booth;
+	booth.load();
+	booth.resolve = [&](const QString &) {
+		return dir.filePath(file);
+	};
+	BoothActor ctl{"booth-phone-0000001", "Booth", true};
+	CutterEngine e;
+	e.pieceSec = 4;
+	QJsonObject out;
+	int n = 0;
+	const auto st = [](const QString &id) {
+		return BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+	};
+	const auto run = [&](int from, int to) {
+		const QString clip = QString("e%1").arg(++n);
+		CHECK(booth.request(file, ctl, clip, "now", QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
+			      .isEmpty());
+		const QString id = out.value("job").toObject().value("id").toString();
+		waitFor(
+			[&] {
+				e.tick();
+				const QString is = st(id).value("state").toString();
+				return is == "done" || is == "failed" || is == "missing";
+			},
+			90000);
+		return st(id);
+	};
+	const auto made = [&](const QJsonObject &o, double want) {
+		const double got = duration(o.value("output").toString());
+		const bool right = o.value("state").toString() == "done" && got > want - 0.6 &&
+				   got < want + (e.settings.exact ? 0.6 : 9.0);
+		if (!right)
+			std::printf("  wanted %.1f s, got %.1f s: %s %s / %s\n", want, got,
+				    qPrintable(o.value("state").toString()), qPrintable(o.value("error").toString()),
+				    qPrintable(o.value("detail").toString()));
+		return right;
+	};
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		e.settings.marginSec = 0;
+		// inside
+		QJsonObject o = run(2000, 8000);
+		CHECK(made(o, 6) && !o.value("warning").isString() && !o.value("missing").isArray());
+		// 0.3 s past the end: nothing to say
+		o = run(14000, 20300);
+		CHECK(made(o, 6) && !o.value("warning").isString());
+		// 3 s and 45 s past the end
+		for (const int past : {3, 45}) {
+			o = run(14000, 20000 + past * 1000);
+			CHECK(made(o, 6));
+			CHECK(o.value("warning").toString() ==
+			      QString("The last 0:%1 of this clip isn't in the video: the recording stopped at 00:00:20.")
+				      .arg(past, 2, 10, QChar('0')));
+			const QJsonObject gap = o.value("missing").toArray().at(0).toObject();
+			CHECK(std::abs(gap.value("from").toInt() - 20000) < 100 &&
+			      gap.value("to").toInt() == 20000 + past * 1000);
+		}
+		// starts past the end
+		o = run(25000, 30000);
+		CHECK(o.value("state").toString() == "failed" && o.value("errorCode").toString() == "nothing_captured");
+		CHECK(o.value("error").toString() == "There is nothing to extract: the recording stopped at 00:00:20, "
+						     "before this clip began at 00:00:25.");
+		// 5 s of extra time at the very end: dropped, and not called missing
+		e.settings.marginSec = 5;
+		o = run(14000, 20000);
+		CHECK(made(o, 11) && !o.value("warning").isString());
+	}
+}
+
+/* why, exactly: each reason told apart */
+static void testReasons()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QDir dir(d.path());
+	QDir().mkpath(dir.filePath("rec"));
+	const auto rec = [&](const QString &name) {
+		return dir.filePath("rec/" + name);
+	};
+	/* 20 s, a key frame every 2 s */
+	const auto record = [&](const QString &name, const QStringList &more = {}) {
+		QStringList a{"-v",
+			      "error",
+			      "-y",
+			      "-f",
+			      "lavfi",
+			      "-i",
+			      "testsrc2=s=320x180:r=30:d=20",
+			      "-f",
+			      "lavfi",
+			      "-i",
+			      "sine=f=440:d=20",
+			      "-c:v",
+			      "libx264",
+			      "-preset",
+			      "ultrafast",
+			      "-g",
+			      "60",
+			      "-c:a",
+			      "aac",
+			      "-shortest"};
+		QProcess p;
+		p.start("ffmpeg", a + more << rec(name));
+		CHECK(p.waitForFinished(120000) && p.exitCode() == 0);
+	};
+	const auto bytes = [](const QString &path) {
+		QFile f(path);
+		CHECK(f.open(QIODevice::ReadOnly));
+		return f.readAll();
+	};
+	const auto write = [](const QString &path, const QByteArray &what) {
+		QFile f(path);
+		CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(what) == what.size());
+	};
+	record("good.mkv");
+	record("index.mp4");
+	record("sound-only.mkv", {"-vn"});
+	const QByteArray good = bytes(rec("good.mkv"));
+	write(rec("cut.mkv"), good.left(good.size() * 55 / 100));
+	QByteArray holed = good;
+	for (qsizetype i = good.size() * 45 / 100; i < good.size() * 60 / 100; i++)
+		holed[i] = 0;
+	write(rec("hole.mkv"), holed);
+	const QByteArray mp4 = bytes(rec("index.mp4"));
+	write(rec("noindex.mp4"), mp4.left(mp4.size() * 70 / 100));
+	write(rec("empty.mkv"), {});
+	{
+		/* as OBS leaves an mkv it never finished: no length in it */
+		QProcess p;
+		/* its Duration element (44 89, 8 bytes) becomes empty space (EC) of the same size */
+		QByteArray live = good;
+		const qsizetype where = live.indexOf(QByteArray("\x44\x89\x88", 3));
+		CHECK(where > 0);
+		live.replace(where, 11, QByteArray("\xec\x89\0\0\0\0\0\0\0\0\0", 11));
+		/* and no tags or index after the last picture */
+		live.truncate(live.lastIndexOf(QByteArray("\x1c\x53\xbb\x6b", 4)));
+		write(rec("live-whole.mkv"), live);
+		CHECK(duration(rec("live-whole.mkv")) == 0);
+		write(rec("live.mkv"), live.left(live.size() * 55 / 100));
+	}
+	{
+		/* the picture stops after 8 s, the sound goes on; and a recording with no sound there */
+		QProcess p;
+		p.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=8", "-f",
+				   "lavfi", "-i", "sine=f=440:d=20", "-c:v", "libx264", "-preset", "ultrafast", "-c:a",
+				   "aac", rec("short-picture.mkv")});
+		CHECK(p.waitForFinished(60000) && p.exitCode() == 0);
+		p.start("ffmpeg", {"-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=20", "-f",
+				   "lavfi", "-i", "sine=f=440:d=8", "-c:v", "libx264", "-preset", "ultrafast", "-c:a",
+				   "aac", rec("short-sound.mkv")});
+		CHECK(p.waitForFinished(60000) && p.exitCode() == 0);
+	}
+
+	CutterSettings s;
+	s.outputDir = dir.filePath("videos");
+	s.useGpu = false;
+	s.marginSec = 0;
+	s.save();
+	BoothLists booth;
+	booth.load();
+	QString recording = "good.mkv";
+	booth.resolve = [&](const QString &f) {
+		return rec(f == "2026-12-20 10-00-00.mkv" ? recording : f);
+	};
+	BoothActor ctl{"booth-phone-0000001", "Booth", true};
+	CutterEngine e;
+	e.pieceSec = 4;
+	e.probeRetryMs = 200;
+	QJsonObject out;
+	int n = 0;
+	const auto st = [](const QString &id) {
+		return BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+	};
+	const auto view = [&](const QString &id) {
+		for (const QJsonValue &j : booth.jobs())
+			if (j.toObject().value("id").toString() == id)
+				return j.toObject();
+		return QJsonObject();
+	};
+	const auto ask = [&](const QString &name, int from, int to, const QJsonArray &skips = {},
+			     const QString &kind = {}) {
+		recording = name;
+		const QString clip = QString("w%1").arg(++n);
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}, {"skips", skips}}, &out, kind)
+			      .isEmpty());
+		return out.value("job").toObject().value("id").toString();
+	};
+	const auto finish = [&](const QString &id) {
+		waitFor(
+			[&] {
+				e.tick();
+				const QString is = st(id).value("state").toString();
+				return is == "done" || is == "failed" || is == "missing";
+			},
+			90000);
+		return st(id);
+	};
+	const auto run = [&](const QString &name, int from, int to, const QJsonArray &skips = {}) {
+		return finish(ask(name, from, to, skips));
+	};
+	static const QRegularExpression unfit("(?i)ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|"
+					      "[a-z]:\\\\|\\\\\\\\|(^|[\\s\"'(])/[^\\s]+/");
+	/* what a phone will show as it stands */
+	const auto says = [&](const QJsonObject &o, const char *code, const QString &words) {
+		const QString error = o.value("error").toString();
+		const bool right = o.value("errorCode").toString() == code && error.contains(words) &&
+				   error.size() < 300 && !unfit.match(error).hasMatch();
+		std::printf("  %s: %s\n", qPrintable(o.value("errorCode").toString()), qPrintable(error));
+		if (!right)
+			std::printf("  (detail: %s)\n", qPrintable(o.value("detail").toString()));
+		return right;
+	};
+	const auto length = [](const QJsonObject &o) {
+		return duration(o.value("output").toString());
+	};
+
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		const double extra = exact ? 0.6 : 3.0;
+		// cut off by truncating: it still states 20 s, its packets say 11
+		QJsonObject o = run("cut.mkv", 6000, 16000);
+		CHECK(o.value("state").toString() == "done" && length(o) > 4.4 && length(o) < 5.6 + extra);
+		CHECK(o.value("warning").toString().contains("the recording stops at 00:00:11."));
+		CHECK(o.value("missing").toArray().size() == 1);
+		// never finished: it states no length
+		o = run("live.mkv", 6000, 16000);
+		CHECK(o.value("state").toString() == "done" && length(o) > 4.4 && length(o) < 5.6 + extra);
+		CHECK(o.value("warning").toString().contains("the recording stops at 00:00:11."));
+		o = run("live.mkv", 15000, 18000);
+		CHECK(says(o, "nothing_captured",
+			   "the recording stops at 00:00:11, before this clip began at 00:00:15."));
+		// damaged in the middle: made from what there is, and said
+		CHECK(!run("hole.mkv", 1000, 7000).value("warning").isString());
+		CHECK(!run("hole.mkv", 15000, 19000).value("warning").isString());
+		o = run("hole.mkv", 4000, 18000);
+		/* a fast copy takes the damaged frames as they are */
+		CHECK(o.value("state").toString() == "done" && (!exact || decodes(o.value("output").toString())));
+		CHECK(o.value("warning").toString().contains("the recording has a gap between 00:00:0"));
+		CHECK(o.value("missing").toArray().size() == 1);
+		std::printf("  hole: %s\n", qPrintable(o.value("warning").toString()));
+	}
+	e.settings.exact = true;
+
+	// no picture, or no sound, for part of the clip: made, and said
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		for (const char *name : {"short-picture.mkv", "short-sound.mkv"}) {
+			const QJsonObject o = run(name, 4000, 15000);
+			CHECK(o.value("state").toString() == "done");
+			CHECK(o.value("warning").toString().contains(
+				QString("has no %1: the recording has none between 00:00:")
+					.arg(QString(name).contains("sound") ? "sound" : "picture")));
+			std::printf("  %s: %s\n", name, qPrintable(o.value("warning").toString()));
+		}
+		/* none of it left: no video */
+		CHECK(says(run("short-picture.mkv", 12000, 16000), "recording_no_picture",
+			   "The recording has no picture between 00:00:12 and 00:00:16."));
+	}
+	e.settings.exact = true;
+
+	CHECK(says(run("sound-only.mkv", 1000, 5000), "recording_no_picture", "has no picture"));
+
+	// can't be opened
+	CHECK(says(run("noindex.mp4", 1000, 5000), "recording_unfinished", "The recording was never finished"));
+	CHECK(says(run("empty.mkv", 1000, 5000), "recording_empty", "empty.mkv is empty"));
+	CHECK(QFile::copy(rec("good.mkv"), rec("locked.mkv")));
+	QFile::setPermissions(rec("locked.mkv"), {});
+	if (!QFile(rec("locked.mkv")).open(QIODevice::ReadOnly))
+		CHECK(says(run("locked.mkv", 1000, 5000), "recording_locked", "isn't allowed to open"));
+	else
+		std::printf("  (as root: no-permission cases not run)\n");
+
+	// not found: the file, its folder, its drive
+	CHECK(says(run("gone.mkv", 1000, 5000), "recording_missing", "gone.mkv was moved, renamed or deleted"));
+	{
+		const QJsonObject o = run("Sunday/gone.mkv", 1000, 5000);
+		CHECK(says(o, "recording_missing", "The folder with this recording is gone"));
+		CHECK(!o.value("error").toString().contains("Sunday") &&
+		      o.value("detail").toString().contains("Sunday"));
+	}
+	{
+		const QString id = ask("good.mkv", 1000, 5000);
+		const QString path = QDir(BoothFiles::jobs()).filePath(id + ".json");
+		QJsonObject j = BoothFiles::readJson(path);
+		QJsonObject src = j.value("sources").toArray().at(0).toObject();
+		src["path"] = "E:/Recordings/x.mkv";
+		j["sources"] = QJsonArray{src};
+		BoothFiles::writeJson(path, j);
+		e.driveThere = [](const QString &) {
+			return false;
+		};
+		CHECK(says(finish(id), "recording_missing", "The drive E: with this recording isn't connected."));
+	}
+
+	// two recordings, the first cut short
+	record("second.mkv");
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		const QString id = ask("good.mkv", 14000, 23000);
+		const QString path = QDir(BoothFiles::jobs()).filePath(id + ".json");
+		QJsonObject j = BoothFiles::readJson(path);
+		QJsonArray sources = j.value("sources").toArray();
+		sources.append(QJsonObject{{"path", rec("second.mkv")}, {"from", 0}, {"to", 4000}});
+		j["sources"] = sources;
+		BoothFiles::writeJson(path, j);
+		const QJsonObject o = finish(id);
+		CHECK(o.value("state").toString() == "done" && length(o) > 9.4 && length(o) < 10.6 + (exact ? 0 : 9));
+		CHECK(o.value("warning").toString() == "In all, 0:03 of this clip isn't in the video: its first "
+						       "recording stopped at 00:00:20.");
+		CHECK(o.value("missing").toArray().size() == 1);
+		CHECK(o.value("missing").toArray().at(0).toObject().value("part").toInt(-1) == 0);
+	}
+	e.settings.exact = true;
+
+	// a part for a phone's video is all there or not at all
+	CHECK(says(finish(ask("good.mkv", 17000, 23000, {}, "piece")), "not_captured",
+		   "The last 0:03 of this part isn't in the recording"));
+	CHECK(finish(ask("good.mkv", 15000, 20000, {}, "piece")).value("state").toString() == "done");
+
+	// missing and warning pass to the devices, survive a restart, and go on a new run
+	{
+		const QString id = ask("good.mkv", 17000, 23000);
+		const QJsonObject o = finish(id);
+		CHECK(view(id).value("warning") == o.value("warning") &&
+		      view(id).value("missing").toArray().size() == 1);
+		CHECK(!view(id).value("missing").toArray().at(0).toObject().contains("part"));
+		CutterEngine again;
+		bool told = false;
+		for (const QJsonValue &v : again.jobs())
+			if (v.toObject().value("id").toString() == id)
+				told = v.toObject().value("warning") == o.value("warning") &&
+				       v.toObject().value("missing") == o.value("missing");
+		CHECK(told);
+		e.retry(id);
+		CHECK(!view(id).contains("warning") && !view(id).contains("missing"));
+		CHECK(finish(id).value("warning") == o.value("warning"));
+		/* and a copy for a phone says the same */
+		BoothFiles::PhoneVideo p;
+		CHECK(BoothFiles::phoneVideo(view(id), "480", "Phone", "id", &p).isEmpty());
+	}
+	{
+		/* half made, the app restarted: the same video, the same words */
+		e.pieceSec = 1;
+		const QString id = ask("good.mkv", 12000, 23000);
+		const QString first = QDir(BoothFiles::root()).filePath("cutter/work/" + id + "/p0001.mkv");
+		{
+			CutterEngine before;
+			before.pieceSec = 1;
+			waitFor(
+				[&] {
+					before.tick();
+					return QFileInfo::exists(first);
+				},
+				60000);
+		}
+		const QJsonObject o = finish(id);
+		CHECK(o.value("state").toString() == "done" && length(o) > 7.4 && length(o) < 8.6);
+		CHECK(o.value("warning").toString().startsWith("The last 0:03"));
+		e.pieceSec = 4;
+	}
+
+	// OBS is still recording it: not a failure, made once it has got there
+	{
+		const QByteArray live = bytes(rec("live-whole.mkv"));
+		write(rec("growing.mkv"), live.left(live.size() * 55 / 100));
+		booth.writeState(true, false);
+		const QString id = ask("growing.mkv", 6000, 16000);
+		waitFor(
+			[&] {
+				e.tick();
+				return st(id).value("errorCode").toString() == "still_recording";
+			},
+			30000);
+		CHECK(st(id).value("state").toString() == "waiting" && !view(id).contains("warning"));
+		CHECK(says(st(id), "still_recording", "OBS is still recording"));
+		write(rec("growing.mkv"), live);
+		booth.writeState(true, false);
+		const QJsonObject o = finish(id);
+		CHECK(o.value("state").toString() == "done" && !o.value("warning").isString());
+		CHECK(length(o) > 9.4 && length(o) < 10.6 && !o.value("error").isString());
+		booth.writeState(false, false);
+	}
+
+	// the videos can't be saved
+	{
+		write(dir.filePath("a-file"), "x");
+		e.settings.outputDir = dir.filePath("a-file/videos");
+		e.settings.save();
+		CHECK(says(run("good.mkv", 1000, 5000), "save_failed", "The videos folder is gone"));
+		e.settings.outputDir = dir.filePath("read-only");
+		QDir().mkpath(e.settings.outputDir);
+		QFile::setPermissions(e.settings.outputDir, QFile::ReadOwner | QFile::ExeOwner);
+		if (!QFile(e.settings.outputDir + "/t").open(QIODevice::WriteOnly))
+			CHECK(says(run("good.mkv", 1000, 5000), "save_failed",
+				   "isn't allowed to save in the videos folder"));
+		QFile::setPermissions(e.settings.outputDir, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+		const QString before = QDir::currentPath();
+		CHECK(QDir::setCurrent(d.path()));
+		write(dir.filePath("E:"), "not a folder");
+		e.settings.outputDir = "E:/Videos";
+		e.driveThere = [](const QString &) {
+			return false;
+		};
+		CHECK(says(run("good.mkv", 1000, 5000), "save_failed", "The drive E: that videos are saved on"));
+		CHECK(QDir::setCurrent(before));
+		e.settings.outputDir = dir.filePath("videos");
+		e.settings.save();
+	}
+
+	// no room: how much is needed and free
+	{
+		const auto real = e.freeBytes;
+		e.freeBytes = [](const QString &) {
+			return 1LL << 29;
+		};
+		const QString id = ask("good.mkv", 1000, 5000);
+		waitFor(
+			[&] {
+				e.tick();
+				return st(id).value("errorCode").toString() == "disk_full";
+			},
+			30000);
+		CHECK(says(st(id), "disk_full", "GB free and there is 0.5 GB") ||
+		      says(st(id), "disk_full", "GB free and there is 0.5 GB"));
+		e.cancel(id);
+		e.freeBytes = real;
+		const auto total = e.totalBytes;
+		e.totalBytes = [](const QString &) {
+			return 50LL << 20;
+		};
+		CHECK(says(run("good.mkv", 1000, 5000), "disk_full", "even when it's empty (0.1 GB)"));
+		e.totalBytes = total;
+	}
+}
+
+/* when the white flash is seen (by its time) and the beep heard (by counting samples, as a player
+ * that pays no heed to gaps in the sound would) */
+static std::pair<double, double> flashAndBeep(const QString &video)
+{
+	QProcess p;
+	p.start("ffmpeg", {"-v", "info", "-i", video, "-vf", "signalstats,metadata=print:key=lavfi.signalstats.YAVG",
+			   "-an", "-f", "null", "-"});
+	p.waitForFinished(60000);
+	double flash = -1, at = -1, beep = -1;
+	static const QRegularExpression time("pts_time:([0-9.]+)"), light("YAVG=([0-9.]+)");
+	for (const QByteArray &line : p.readAllStandardError().split('\n')) {
+		const QString text = QString::fromUtf8(line);
+		if (const auto m = time.match(text); m.hasMatch())
+			at = m.captured(1).toDouble();
+		if (const auto m = light.match(text); m.hasMatch() && m.captured(1).toDouble() > 200 && flash < 0)
+			flash = at;
+	}
+	p.start("ffmpeg", {"-v", "error", "-i", video, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"});
+	p.waitForFinished(60000);
+	const QByteArray pcm = p.readAllStandardOutput();
+	const auto *samples = reinterpret_cast<const qint16 *>(pcm.constData());
+	for (qsizetype i = 0; i < pcm.size() / 2; i++)
+		if (std::abs(samples[i]) > 16000) {
+			beep = i / 48000.0;
+			break;
+		}
+	return {flash, beep};
+}
+
+/* a lagging OBS leaves gaps: the video is made, sound and picture stay together */
+static void testGaps()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QDir dir(d.path());
+	const auto record = [&](const QString &name, const QString &vf, const QString &af) {
+		QStringList a{
+			"-v",
+			"error",
+			"-y",
+			"-f",
+			"lavfi",
+			"-i",
+			"testsrc2=s=320x180:r=30:d=40,drawbox=c=white:t=fill:enable='between(t,30,30.2)'",
+			"-f",
+			"lavfi",
+			"-i",
+			"aevalsrc='if(between(t,30,30.2),0.9*sin(2*PI*1000*t),0.05*sin(2*PI*200*t))':d=40:s=48000"};
+		if (!vf.isEmpty())
+			a << "-vf" << vf;
+		if (!af.isEmpty())
+			a << "-af" << af;
+		a << "-fps_mode" << "passthrough" << "-c:v" << "libx264" << "-preset" << "ultrafast" << "-g" << "60"
+		  << "-pix_fmt" << "yuv420p" << "-c:a" << "aac" << dir.filePath(name);
+		QProcess p;
+		p.start("ffmpeg", a);
+		CHECK(p.waitForFinished(120000) && p.exitCode() == 0);
+	};
+	const auto without = [](const char *filter, int from, int to) {
+		return QString("%1='not(between(t,%2,%3))'").arg(filter).arg(from).arg(to);
+	};
+	record("gap.mkv", without("select", 12, 17), without("aselect", 12, 17));
+	record("picture.mkv", without("select", 12, 17), {});
+	record("sound.mkv", {}, without("aselect", 12, 17));
+	record("long.mkv", without("select", 8, 23), without("aselect", 8, 23));
+	record("two.mkv", without("select", 9, 12) + ",select='not(between(t,20,23))'",
+	       without("aselect", 9, 12) + ",aselect='not(between(t,20,23))'");
+
+	CutterSettings s;
+	s.outputDir = dir.filePath("videos");
+	s.useGpu = false;
+	s.marginSec = 0.5;
+	s.save();
+	BoothLists booth;
+	booth.load();
+	QString recording;
+	booth.resolve = [&](const QString &) {
+		return dir.filePath(recording);
+	};
+	BoothActor ctl{"booth-phone-0000001", "Booth", true};
+	CutterEngine e;
+	QJsonObject out;
+	int n = 0;
+	const auto run = [&](const QString &name, int from, int to, const QString &kind = {}) {
+		recording = name;
+		const QString clip = QString("g%1").arg(++n);
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out, kind)
+			      .isEmpty());
+		const QString id = out.value("job").toObject().value("id").toString();
+		QJsonObject st;
+		waitFor(
+			[&] {
+				e.tick();
+				st = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+				const QString is = st.value("state").toString();
+				return is == "done" || is == "failed" || is == "missing";
+			},
+			90000);
+		return st;
+	};
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		for (const char *name : {"gap.mkv", "picture.mkv", "sound.mkv", "long.mkv", "two.mkv"}) {
+			const QJsonObject o = run(name, 4000, 36000);
+			const QString video = o.value("output").toString(), said = o.value("warning").toString();
+			const auto av = flashAndBeep(video);
+			std::printf("  %s %s: %.2f s, flash %.3f beep %.3f; %s%s\n", exact ? "exact" : "fast", name,
+				    duration(video), av.first, av.second, qPrintable(said),
+				    qPrintable(o.value("error").toString()));
+			CHECK(o.value("state").toString() == "done" && decodes(video));
+			CHECK(av.first > 0 && std::abs(av.first - av.second) < 0.1);
+			const QString which(name);
+			if (which == "gap.mkv")
+				CHECK(said == "0:05 of this clip isn't in the video: the recording has a gap between "
+					      "00:00:12 and 00:00:17.");
+			if (which == "long.mkv") /* a whole piece with nothing in it */
+				CHECK(said.startsWith("0:15 of this clip isn't in the video"));
+			if (which == "two.mkv")
+				CHECK(said == "In all, 0:06 of this clip isn't in the video: the recording has 2 gaps "
+					      "between 00:00:09 and 00:00:23.");
+		}
+		// it ends inside a gap, and the recording goes on: a gap, not the recording's end
+		CHECK(run("long.mkv", 4000, 15000).value("warning").toString().contains("has a gap between"));
+		// the whole clip in a gap: nothing usable
+		QJsonObject o = run("long.mkv", 10000, 20000);
+		CHECK(o.value("errorCode").toString() == "nothing_captured");
+		std::printf("  %s\n", qPrintable(o.value("error").toString()));
+		CHECK(o.value("error").toString() == "There is nothing to extract: the recording has a gap where this "
+						     "clip is, from 00:00:10 to 00:00:20.");
+		// begins in one, ends in one
+		o = run("long.mkv", 15000, 32000);
+		CHECK(o.value("state").toString() == "done" && o.value("warning").isString());
+		const auto av = flashAndBeep(o.value("output").toString());
+		CHECK(av.first > 0 && std::abs(av.first - av.second) < 0.1);
+	}
+
+	// holes in the sound alone, the picture going on: one long, or many small ones that add up
+	const auto missed = [](const QList<double> &at, double length) {
+		QStringList when;
+		for (const double t : at)
+			when << QString("between(t,%1,%2)").arg(t).arg(t + length);
+		return QString("aselect='not(%1)'").arg(when.join('+'));
+	};
+	record("small.mkv", {}, missed({8, 11, 16, 19, 24}, 0.25));
+	record("tiny.mkv", {}, missed({8, 11, 16, 19, 24}, 0.09));
+	record("lead.mkv", {}, missed({2.3, 2.9}, 0.25)); /* in the frames a fast copy leads in with */
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		for (const double length : {10.0, 100.0}) {
+			e.pieceSec = length;
+			for (const char *name : {"sound.mkv", "small.mkv", "tiny.mkv", "lead.mkv"}) {
+				const QJsonObject o = run(name, 4000, 36000);
+				const auto av = flashAndBeep(o.value("output").toString());
+				std::printf("  %s %s, pieces of %.0f s: sound off by %+.3f s\n",
+					    exact ? "exact" : "fast", name, length, av.second - av.first);
+				CHECK(o.value("state").toString() == "done");
+				CHECK(av.first > 0 && std::abs(av.first - av.second) < 0.1);
+			}
+		}
+		e.pieceSec = 10;
+	}
+	e.settings.exact = true;
+
+	// gaps in two recordings: their times are each file's own, so no "between" across them
+	{
+		recording = "gap.mkv";
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, "two-files", "now",
+				    QJsonObject{{"id", "two-files"}, {"from", 4000}, {"to", 20000}}, &out)
+			      .isEmpty());
+		const QString id = out.value("job").toObject().value("id").toString();
+		const QString path = QDir(BoothFiles::jobs()).filePath(id + ".json");
+		QJsonObject j = BoothFiles::readJson(path);
+		QJsonArray sources = j.value("sources").toArray();
+		sources.append(QJsonObject{{"path", dir.filePath("two.mkv")}, {"from", 15000}, {"to", 30000}});
+		j["sources"] = sources;
+		BoothFiles::writeJson(path, j);
+		QJsonObject st;
+		waitFor(
+			[&] {
+				e.tick();
+				st = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+				return st.value("state").toString() == "done" ||
+				       st.value("state").toString() == "failed";
+			},
+			90000);
+		CHECK(st.value("warning").toString() ==
+		      "In all, 0:08 of this clip isn't in the video: its recordings have 2 gaps.");
+		CHECK(st.value("missing").toArray().size() == 2);
+	}
+	// 4: a job another one replaces is not in the PC app's list, even while its file is still there
+	{
+		const QDir jobs(BoothFiles::jobs());
+		BoothFiles::writeJson(jobs.filePath("was.json"), QJsonObject{{"id", "was"}});
+		BoothFiles::writeJson(jobs.filePath("is.json"), QJsonObject{{"id", "is"}, {"replaces", "was"}});
+		int old = 0, fresh = 0;
+		for (const QJsonValue &v : e.jobs()) {
+			old += v.toObject().value("id").toString() == "was";
+			fresh += v.toObject().value("id").toString() == "is";
+		}
+		CHECK(old == 0 && fresh == 1);
+		QFile::remove(jobs.filePath("was.json"));
+		QFile::remove(jobs.filePath("is.json"));
+	}
+	// 5: the order the plugin wrote stays when the app saves anything else
+	{
+		const QString file = CutterSettings::path();
+		CutterSettings mine = CutterSettings::load();
+		mine.order = QStringList{"a", "old"};
+		mine.save(true);
+		QJsonObject o = BoothFiles::readJson(file);
+		o["order"] = QJsonArray{"a", "new"}; /* as createJob does */
+		BoothFiles::writeJson(file, o);
+		mine.pausedAll = false;
+		mine.save();
+		CHECK(CutterSettings::load().order == (QStringList{"a", "new"}));
+		mine.order = QStringList{"new", "a"};
+		mine.save(true); /* the person moved one */
+		CHECK(CutterSettings::load().order == (QStringList{"new", "a"}));
+	}
+}
+
+/* OBS still writing, pausing or hung; sound past the picture; a few other corners */
+static void testLive()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QDir dir(d.path());
+	const auto ffmpeg = [](const QStringList &args) {
+		QProcess p;
+		p.start("ffmpeg", QStringList{"-v", "error", "-y"} + args);
+		CHECK(p.waitForFinished(120000) && p.exitCode() == 0);
+	};
+	const auto record = [&](const QString &name, int picture, int sound, const QStringList &more = {}) {
+		ffmpeg(QStringList{"-f", "lavfi", "-i", QString("testsrc2=s=320x180:r=30:d=%1").arg(picture), "-f",
+				   "lavfi", "-i", QString("sine=f=440:d=%1").arg(sound), "-c:v", "libx264", "-preset",
+				   "ultrafast", "-g", "60", "-pix_fmt", "yuv420p", "-c:a", "aac"} +
+			       more
+		       << dir.filePath(name));
+	};
+	const auto bytes = [&](const QString &name) {
+		QFile f(dir.filePath(name));
+		CHECK(f.open(QIODevice::ReadOnly));
+		return f.readAll();
+	};
+	const auto write = [&](const QString &name, const QByteArray &what) {
+		QFile f(dir.filePath(name));
+		CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(what) == what.size());
+	};
+	record("full.mkv", 20, 20);
+	/* as OBS leaves it while recording: no length, no index; and only the first 11 s of it */
+	QByteArray live = bytes("full.mkv");
+	const qsizetype where = live.indexOf(QByteArray("\x44\x89\x88", 3));
+	CHECK(where > 0);
+	live.replace(where, 11, QByteArray("\xec\x89\0\0\0\0\0\0\0\0\0", 11));
+	live.truncate(live.lastIndexOf(QByteArray("\x1c\x53\xbb\x6b", 4)));
+	write("full.mkv", live);
+	const QByteArray part = live.left(live.size() * 55 / 100);
+
+	CutterSettings s;
+	s.outputDir = dir.filePath("videos");
+	s.useGpu = false;
+	s.marginSec = 0;
+	s.save();
+	BoothLists booth;
+	booth.load();
+	QString recording = "growing.mkv";
+	booth.resolve = [&](const QString &) {
+		return dir.filePath(recording);
+	};
+	BoothActor ctl{"booth-phone-0000001", "Booth", true};
+	Wrapped w(d.path());
+	CutterEngine e;
+	e.ffmpeg = w.script;
+	e.ffprobe = w.probe();
+	e.probeRetryMs = 150;
+	e.stallMs = 2000;
+	QJsonObject out;
+	int n = 0;
+	const auto st = [](const QString &id) {
+		return BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+	};
+	const auto ask = [&](const QString &name, int from, int to) {
+		recording = name;
+		const QString clip = QString("l%1").arg(++n);
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
+			      .isEmpty());
+		return out.value("job").toObject().value("id").toString();
+	};
+	const auto over = [&](const QString &id) {
+		const QString is = st(id).value("state").toString();
+		return is == "done" || is == "failed" || is == "missing";
+	};
+	std::optional<bool> paused = false;
+	bool recordingNow = true;
+	/* runs for [ms], the plugin saying its piece; true once [id] is over */
+	const auto during = [&](const QString &id, int ms) {
+		return waitFor(
+			[&] {
+				booth.writeState(recordingNow, false, paused);
+				e.tick();
+				return over(id);
+			},
+			ms);
+	};
+	const auto made = [&](const QString &id, double want) {
+		const QString video = st(id).value("output").toString();
+		const double got = video.isEmpty() ? 0 : duration(video);
+		if (std::abs(got - want) > 0.8)
+			std::printf("  wanted %.1f, got %.1f: %s\n", want, got,
+				    QJsonDocument(st(id)).toJson(QJsonDocument::Compact).constData());
+		return std::abs(got - want) <= 0.8;
+	};
+
+	// OBS stops between a cut and the end of the job: the piece is cut again, nothing is lost
+	recordingNow = false;
+	write("growing.mkv", part);
+	w.set("grow");
+	QString id = ask("growing.mkv", 6000, 16000);
+	CHECK(during(id, 60000) && made(id, 10));
+	CHECK(!st(id).value("warning").isString());
+
+	// and between reading a stated length and using it
+	record("short.mkv", 20, 20);
+	record("with.mkv", 30, 30);
+	w.set("swap", dir.filePath("short.mkv"));
+	id = ask("short.mkv", 15000, 28000);
+	CHECK(during(id, 60000) && made(id, 13));
+	CHECK(!st(id).value("warning").isString());
+
+	// paused long before the clip's end: waited out, and another video is made meanwhile
+	recordingNow = true;
+	paused = true;
+	write("growing.mkv", part);
+	id = ask("growing.mkv", 6000, 40000);
+	CHECK(!during(id, 5000));
+	CHECK(st(id).value("state").toString() == "waiting" &&
+	      st(id).value("error").toString().startsWith("OBS's recording is paused"));
+	const QString other = ask("short.mkv", 1000, 4000);
+	CHECK(during(other, 60000) && st(other).value("state").toString() == "done");
+	CHECK(!over(id));
+	// recording again, but nothing is written: given up on after a while
+	paused = false;
+	CHECK(during(id, 30000) && made(id, 5));
+	CHECK(st(id).value("warning").toString().contains("the recording stops at 00:00:11."));
+
+	// only its last seconds unwritten: paused, made at once
+	paused = true;
+	write("growing.mkv", part);
+	e.stallMs = 60000;
+	id = ask("growing.mkv", 6000, 16000);
+	CHECK(during(id, 30000) && made(id, 5) && st(id).value("warning").isString());
+	// recording: it waits, then gives up
+	paused = false;
+	e.stallMs = 3000;
+	write("growing.mkv", part);
+	id = ask("growing.mkv", 6000, 16000);
+	CHECK(!during(id, 1500));
+	CHECK(during(id, 30000) && made(id, 5));
+
+	// a plugin that doesn't say whether it is paused: a clip still being recorded waits
+	paused.reset();
+	e.stallMs = 500;
+	write("growing.mkv", part);
+	id = ask("growing.mkv", 6000, 40000);
+	CHECK(!during(id, 4000));
+	recordingNow = false;
+	CHECK(during(id, 30000) && made(id, 5));
+
+	// sound that runs on past the picture, as some recordings end
+	record("tail.mkv", 20, 24);
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		for (const int from : {12000, 15000}) {
+			id = ask("tail.mkv", from, 23000);
+			CHECK(during(id, 60000) && st(id).value("state").toString() == "done");
+		}
+	}
+	// wholly in that tail: a fast copy holds the last picture, as before
+	id = ask("tail.mkv", 21000, 23500);
+	CHECK(during(id, 60000) && st(id).value("state").toString() == "done");
+	std::printf("  tail: %s\n", qPrintable(st(id).value("warning").toString()));
+	e.settings.exact = true;
+
+	// room is reckoned from the length the file states, also when less of it can be read
+	{
+		record("big.mkv", 20, 20,
+		       {"-b:v", "20M", "-minrate", "20M", "-maxrate", "20M", "-bufsize", "20M", "-x264-params",
+			"nal-hrd=cbr"});
+		const QByteArray big = bytes("big.mkv");
+		write("cut-big.mkv", big.left(big.size() / 2));
+		const auto real = e.freeBytes;
+		e.freeBytes = [](const QString &) {
+			return 1LL << 20;
+		};
+		e.settings.exact = false;
+		id = ask("cut-big.mkv", 1000, 9000);
+		CHECK(waitFor(
+			[&] {
+				e.tick();
+				return st(id).value("errorCode").toString() == "disk_full";
+			},
+			30000));
+		const double rate = double(big.size() / 2) / duration(dir.filePath("cut-big.mkv"));
+		const qint64 want = (qint64(8 * rate * 1.2 * 2) + 200LL * 1024 * 1024) >> 20;
+		CHECK(st(id).value("detail").toString().startsWith(QString("%1 MB needed").arg(want)));
+		e.cancel(id);
+		e.freeBytes = real;
+		e.settings.exact = true;
+	}
+
+	// a run that writes nothing leaves a file called "-" alone when it is stopped
+	{
+		const QString before = QDir::currentPath();
+		CHECK(QDir::setCurrent(d.path()));
+		write("-", "keep");
+		w.set("no-picture-made");
+		w.set("slow-null");
+		w.set("runs.txt");
+		id = ask("short.mkv", 1000, 4000);
+		CHECK(waitFor(
+			[&] {
+				e.tick();
+				QProcess *p = nullptr;
+				for (QProcess *c : e.findChildren<QProcess *>())
+					if (c->arguments().contains("null") && c->state() == QProcess::Running)
+						p = c;
+				return p != nullptr;
+			},
+			30000));
+		e.cancel(id);
+		waitFor([] { return false; }, 1000);
+		CHECK(QFileInfo::exists(dir.filePath("-")));
+		w.clear("no-picture-made");
+		w.clear("slow-null");
+		CHECK(QDir::setCurrent(before));
+	}
+}
+
 int main(int argc, char **argv)
 {
-	testModel();
 	QCoreApplication app(argc, argv);
+	if (argc > 1 && QByteArray(argv[1]) == "ends") {
+		testEnds();
+		testReasons();
+		testGaps();
+		testLive();
+		return fails ? 1 : 0;
+	}
+	testModel();
 	QTemporaryDir d;
 	BoothFiles::setRoot(d.path());
 	const QString file = "2026-12-20 10-00-00.mkv";
@@ -1101,6 +2027,10 @@ int main(int argc, char **argv)
 	testSameName();
 	testPieces();
 	testReview();
+	testEnds();
+	testReasons();
+	testGaps();
+	testLive();
 
 	std::printf(fails ? "%d failed\n" : "all passed\n", fails);
 	return fails ? 1 : 0;

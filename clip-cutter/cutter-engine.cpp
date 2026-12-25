@@ -24,7 +24,9 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QUuid>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <iterator>
 #include <memory>
@@ -52,6 +54,288 @@ bool noSpace(const QString &err)
 {
 	return err.contains("No space left") || err.contains("not enough space", Qt::CaseInsensitive);
 }
+
+/* ---- words for what went wrong ---- */
+
+/* a place in a recording, 01:20:15 */
+QString at(double sec)
+{
+	return BoothLists::hms(qint64(sec * 1000));
+}
+/* where a gap is over: up to the next second, but not for a few frames' worth */
+QString upTo(double sec)
+{
+	return at(std::ceil(sec - 0.15));
+}
+/* a length, 0:45 */
+QString lengthOf(double sec)
+{
+	const qint64 s = qRound64(sec);
+	if (s >= 3600)
+		return QString("%1:%2:%3")
+			.arg(s / 3600)
+			.arg(s / 60 % 60, 2, 10, QChar('0'))
+			.arg(s % 60, 2, 10, QChar('0'));
+	return QString("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QChar('0'));
+}
+QString gigabytes(double tenths)
+{
+	return QString::number(std::max(1.0, tenths) / 10.0, 'f', 1) + " GB";
+}
+/* what a video needs, rounded up, and what is free, rounded down */
+QString needed(qint64 bytes)
+{
+	return gigabytes(std::ceil(bytes * 10.0 / (1LL << 30)));
+}
+QString freeWords(qint64 bytes)
+{
+	return bytes < (1LL << 30) / 10 ? QString("less than 0.1 GB")
+					: gigabytes(std::floor(bytes * 10.0 / (1LL << 30)));
+}
+/* a file's or folder's own name, short enough for a sentence */
+QString shortName(const QString &path)
+{
+	QString name = QFileInfo(QDir::cleanPath(path)).fileName();
+	if (name.isEmpty())
+		name = path.left(2);
+	return name.size() > 60 ? name.left(57) + "…" : name;
+}
+/* "E:" of a path on a Windows drive, else empty */
+QString driveOf(const QString &path)
+{
+	return path.size() > 1 && path[1] == ':' && path[0].isLetter() ? path.left(2).toUpper() : QString();
+}
+
+/* ---- real checks on files ---- */
+
+enum class Trouble { None, NotAllowed, InUse, Other };
+
+/* why [path] can't be opened for reading */
+Trouble openTrouble(const QString &path)
+{
+#ifdef Q_OS_WIN
+	/* untested: Windows only */
+	const std::wstring name = QDir::toNativeSeparators(path).toStdWString();
+	HANDLE h = CreateFileW(name.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+			       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h != INVALID_HANDLE_VALUE) {
+		CloseHandle(h);
+		return Trouble::None;
+	}
+	const DWORD e = GetLastError();
+	if (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION)
+		return Trouble::InUse;
+	return e == ERROR_ACCESS_DENIED ? Trouble::NotAllowed : Trouble::Other;
+#else
+	if (FILE *f = std::fopen(QFile::encodeName(path).constData(), "rb")) {
+		std::fclose(f);
+		return Trouble::None;
+	}
+	return errno == EACCES || errno == EPERM ? Trouble::NotAllowed : Trouble::Other;
+#endif
+}
+
+/* whether some program is writing [path] now */
+bool beingWritten(const QString &path)
+{
+#ifdef Q_OS_WIN
+	/* untested: Windows only. Opening it while refusing other writers fails while one has it */
+	const std::wstring name = QDir::toNativeSeparators(path).toStdWString();
+	HANDLE h = CreateFileW(name.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+			       FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE)
+		return GetLastError() == ERROR_SHARING_VIOLATION;
+	CloseHandle(h);
+	return false;
+#else
+	return QFileInfo(path).lastModified().msecsTo(QDateTime::currentDateTime()) < 30000;
+#endif
+}
+
+/* errno of making a file in [folder], 0 if it could be */
+int writeError(const QString &folder)
+{
+	const QString path = QDir(folder).filePath("obs-director-" + token() + ".tmp");
+#ifdef Q_OS_WIN
+	/* untested: Windows only */
+	const std::wstring name = QDir::toNativeSeparators(path).toStdWString();
+	HANDLE h = CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+			       FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+	if (h != INVALID_HANDLE_VALUE) {
+		CloseHandle(h);
+		return 0;
+	}
+	const DWORD e = GetLastError();
+	if (e == ERROR_ACCESS_DENIED)
+		return EACCES;
+	if (e == ERROR_WRITE_PROTECT)
+		return EROFS;
+	return e == ERROR_DISK_FULL ? ENOSPC : EIO;
+#else
+	FILE *f = std::fopen(QFile::encodeName(path).constData(), "wb");
+	if (!f)
+		return errno ? errno : EIO;
+	std::fclose(f);
+	QFile::remove(path);
+	return 0;
+#endif
+}
+
+/* an mp4 or mov has its index ("moov") written when the recording is finished */
+bool hasIndex(const QString &path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+		return false;
+	for (qint64 pos = 0; pos + 8 <= f.size();) {
+		if (!f.seek(pos))
+			break;
+		const QByteArray head = f.read(16);
+		if (head.size() < 8)
+			break;
+		const auto number = [&head](int from, int bytes) {
+			quint64 v = 0;
+			for (int i = from; i < from + bytes; i++)
+				v = v << 8 | quint8(head[i]);
+			return v;
+		};
+		quint64 size = number(0, 4);
+		if (head.mid(4, 4) == "moov")
+			return true;
+		if (size == 1 && head.size() == 16)
+			size = number(8, 8);
+		if (size < 8 || size > quint64(f.size()))
+			break;
+		pos += qint64(size);
+	}
+	return false;
+}
+
+/* the stretches of [from, to] that [have] (sorted by start) leaves out for more than a second */
+QList<QPair<double, double>> gapsIn(const QList<QPair<double, double>> &have, double from, double to)
+{
+	QList<QPair<double, double>> gaps;
+	double reached = from;
+	for (const auto &h : have) {
+		if (h.first - reached > 1.0 && reached < to)
+			gaps.append({reached, std::min(h.first, to)});
+		reached = std::max(reached, h.second);
+	}
+	if (to - reached > 1.0)
+		gaps.append({reached, to});
+	return gaps;
+}
+bool overlap(const QPair<double, double> &a, const QPair<double, double> &b)
+{
+	return a.first < b.second && b.first < a.second;
+}
+
+/* where packets are, sorted, touching ones joined */
+using Spans = QList<QPair<double, double>>;
+Spans joinedUp(Spans spans, double near_enough = 0.1)
+{
+	std::sort(spans.begin(), spans.end());
+	Spans out;
+	for (const auto &s : spans) {
+		if (!out.isEmpty() && s.first <= out.last().second + near_enough)
+			out.last().second = std::max(out.last().second, s.second);
+		else
+			out.append(s);
+	}
+	return out;
+}
+/* a hole in the sound: more than rounded times, less than one missing frame */
+constexpr double kSoundHole = 0.015;
+/* what of [spans] lies in [from, to] */
+Spans within(const Spans &spans, double from, double to)
+{
+	Spans out;
+	for (const auto &s : spans)
+		if (std::min(s.second, to) > std::max(s.first, from))
+			out.append({std::max(s.first, from), std::min(s.second, to)});
+	return out;
+}
+double total(const Spans &spans)
+{
+	double sum = 0;
+	for (const auto &s : spans)
+		sum += s.second - s.first;
+	return sum;
+}
+QString timesOf(const QString &piece)
+{
+	return piece.chopped(4) + ".times";
+}
+
+} // namespace
+
+/* the packets the source had where a piece was cut: the second output of that very run (framecrc:
+ * "stream, dts, pts, duration, ..." from the piece's start, before it for the frames a fast copy
+ * leads in with). Read a slice at a time, so a long clip's list doesn't hold the window */
+struct PacketList {
+	double start = 0, len = 0;
+	qint64 pos = 0, had = 0; /* read so far; the recording's size at the cut */
+	QHash<int, double> base;
+	QHash<int, bool> video;
+	QList<QPair<double, double>> picture, sound; /* joined as they come */
+	double heard = -1e9;                         /* where the sound has got to */
+	bool soundHole = false;                      /* also in what a fast copy leads in with */
+
+	/* 1: more to read; 0: all read; -1: there is no list */
+	int read(const QString &file)
+	{
+		QFile f(file);
+		if (!f.open(QIODevice::ReadOnly) || !f.seek(pos))
+			return -1;
+		for (int i = 0; i < 4000 && !f.atEnd(); i++)
+			line(f.readLine().trimmed());
+		pos = f.pos();
+		if (!f.atEnd())
+			return 1;
+		picture = joinedUp(picture);
+		sound = joinedUp(sound, kSoundHole);
+		return 0;
+	}
+	void line(const QByteArray &line)
+	{
+		if (line.startsWith('#')) {
+			if (line.startsWith("#had "))
+				had = line.mid(5).toLongLong();
+			const QList<QByteArray> w = line.split(' ');
+			if (w.size() < 3)
+				return;
+			const int stream = w[1].chopped(1).toInt();
+			if (w[0] == "#tb")
+				base[stream] = w[2].split('/').value(0).toDouble() /
+					       std::max(1.0, w[2].split('/').value(1).toDouble());
+			else if (w[0] == "#media_type")
+				video[stream] = w[2] == "video";
+			return;
+		}
+		const QList<QByteArray> w = line.split(',');
+		if (w.size() < 4)
+			return;
+		const int stream = w[0].toInt();
+		const double t = w[2].trimmed().toDouble() * base.value(stream);
+		const double d = w[3].trimmed().toDouble() * base.value(stream);
+		if (t >= len - 0.001)
+			return;
+		const bool seen = video.value(stream);
+		if (!seen) {
+			soundHole |= heard > -1e8 && t - heard > kSoundHole;
+			heard = t + d;
+		}
+		if (t + d <= 0)
+			return;
+		auto &spans = seen ? picture : sound;
+		spans.append({start + std::max(0.0, t), start + std::min(len, t + d)});
+		/* pictures aren't stored in the order they are shown: joined now and then */
+		if (spans.size() >= 512)
+			spans = joinedUp(spans, seen ? 0.1 : kSoundHole);
+	}
+};
+
+namespace {
 } // namespace
 
 void endWithApp(QProcess *p)
@@ -113,7 +397,7 @@ CutterSettings CutterSettings::load()
 	return s;
 }
 
-void CutterSettings::save() const
+void CutterSettings::save(bool orderMoved) const
 {
 	QJsonObject o;
 	o["mode"] = exact ? "exact" : "fast";
@@ -130,7 +414,11 @@ void CutterSettings::save() const
 	o["backupDir"] = backupDir;
 	o["lastBackup"] = lastBackup;
 	o["moved"] = moved;
-	o["order"] = QJsonArray::fromStringList(order);
+	/* the plugin writes the order too (a new job in a replaced one's place): the file's stays,
+	 * unless the person has just moved something */
+	const QJsonObject kept = BoothFiles::readJson(path());
+	o["order"] = !orderMoved && kept.contains("order") ? kept.value("order").toArray()
+							   : QJsonArray::fromStringList(order);
 	BoothFiles::writeJson(path(), o);
 }
 
@@ -156,6 +444,9 @@ CutterEngine::CutterEngine(QObject *parent) : QObject(parent)
 	};
 	totalBytes = [](const QString &folder) {
 		return QStorageInfo(folder).bytesTotal();
+	};
+	driveThere = [](const QString &drive) {
+		return QFileInfo::exists(drive + "/");
 	};
 	connect(&timer, &QTimer::timeout, this, &CutterEngine::tick);
 }
@@ -223,9 +514,13 @@ QJsonArray CutterEngine::jobs() const
 		     {"progress", "output", "error", "errorCode", "detail", "reason", "updated", "attempt", "encoder"})
 			if (s.contains(k))
 				j[k] = s.value(k);
+		for (const char *k : {"missing", "warning"}) /* absent when nothing is */
+			if (!s.value(k).isNull() && !s.value(k).isUndefined())
+				j[k] = s.value(k);
 		j["when"] = BoothFiles::whenOf(j, s);
 		all << j;
 	}
+	BoothFiles::dropReplaced(all);
 	for (QJsonObject &j : all)
 		if (!j.value("error").toString().isEmpty())
 			j = BoothFiles::plainStatus(j);
@@ -349,7 +644,7 @@ void CutterEngine::probeEncoders(int i, std::function<void()> then)
 	limit->start(20000);
 }
 
-QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, QString *missing) const
+QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, double margin, QString *missing) const
 {
 	QList<Range> out;
 	const QJsonArray sources = j.value("sources").toArray();
@@ -361,9 +656,7 @@ QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, QString *m
 			return {};
 		}
 		double a = s.value("from").toInteger() / 1000.0, b = s.value("to").toInteger() / 1000.0;
-		/* the extra time goes only on the video's two ends, not where two files join; a missing
-		 * part of a phone's video ("piece") has none, so it fits exactly */
-		const double margin = j.contains("margin") ? j.value("margin").toDouble() : settings.marginSec;
+		/* the extra time goes only on the video's two ends, not where two files join */
 		if (i == 0)
 			a = std::max(0.0, a - margin);
 		if (i == sources.size() - 1)
@@ -376,11 +669,11 @@ QList<CutterEngine::Range> CutterEngine::ranges(const QJsonObject &j, QString *m
 		for (const auto &k : skips) {
 			const double upTo = std::min(k.first, b); /* one may start past the end */
 			if (upTo > at)
-				out.append({path, at, upTo});
+				out.append({path, at, upTo, i});
 			at = std::max(at, k.second);
 		}
 		if (b - at > 0.05)
-			out.append({path, at, b});
+			out.append({path, at, b, i});
 	}
 	return out;
 }
@@ -460,7 +753,7 @@ void CutterEngine::tick()
 		emit changed();
 		return;
 	}
-	bool noSpaceYet = false;
+	bool noSpaceYet = false, notRecordedYet = false;
 	for (const QJsonValue &v : list) {
 		const QJsonObject j = v.toObject();
 		const QString st = j.value("state").toString();
@@ -481,6 +774,7 @@ void CutterEngine::tick()
 		killed.remove(id);
 		if (now() < later.value(id)) {
 			noSpaceYet |= j.value("errorCode").toString() == "disk_full";
+			notRecordedYet |= j.value("errorCode").toString() == "still_recording";
 			continue;
 		}
 		begin(j);
@@ -495,6 +789,8 @@ void CutterEngine::tick()
 						  ? tr("1 video waits for the service to end.")
 						  : tr("%1 videos wait for the service to end.").arg(waitingForService))
 				       : tr("Nothing waiting.");
+	if (notRecordedYet)
+		statusLine = tr("Waiting for OBS to record the end of a clip.");
 	if (noSpaceYet)
 		statusLine = tr("Waiting for space on the PC.");
 	emit changed();
@@ -521,47 +817,586 @@ void CutterEngine::begin(const QJsonObject &j)
 	attempt = j.value("attempt").toInt(0);
 	if (j.value("kind").toString() == "phone")
 		return startPhoneCopy();
-	QString missing;
-	parts = ranges(j, &missing);
-	if (!missing.isEmpty() || parts.isEmpty()) {
-		const QString code = missing.isEmpty() ? "other" : "recording_missing";
-		log(missing.isEmpty() ? QString("nothing left to extract") : "recording not found: " + missing);
-		writeStatus(current, QJsonObject{{"state", "missing"},
-						 {"reason", QJsonValue()},
-						 {"errorCode", code},
-						 {"error", BoothFiles::plainError(code)},
-						 {"detail", missing}});
-		current.clear();
-		return;
-	}
-	expected = 0;
-	pieces.clear();
-	checkedPieces.clear();
-	tries.clear();
+	/* a missing part of a phone's video ("piece") has no extra time, so it fits exactly */
+	const double margin = j.contains("margin") ? j.value("margin").toDouble() : settings.marginSec;
+	QString gone;
+	parts = ranges(j, margin, &gone);
+	own = ranges(j, 0.0, &gone);
+	if (!gone.isEmpty())
+		return fail("missing", "recording_missing", whyGone(gone), "recording not found: " + gone);
+	if (own.isEmpty())
+		return fail("failed", "nothing_left",
+			    "Nothing is left of this clip once its cut-out parts are taken out. Bring some back, "
+			    "then extract again.",
+			    "nothing left to extract");
 	sources.clear();
-	joinedAgain = false;
-	for (const Range &r : parts) {
-		expected += r.end - r.start;
-		if (!exact) {
-			pieces.append({r.path, r.start, r.end - r.start, true});
-			continue;
-		}
-		for (double t = r.start; t < r.end - 0.04; t += pieceSec)
-			pieces.append({r.path, t, std::min(pieceSec, r.end - t), t + pieceSec >= r.end - 0.04});
-	}
-	QDir().mkpath(workDir(current));
 	/* what another run left half written; one still held stays, and is never looked at */
 	const QDir work(workDir(current));
 	for (const QString &name : work.entryList({"*.part", "video*.mp4"}, QDir::Files))
 		QFile::remove(work.filePath(name));
+	/* put off for OBS, and nothing has been written since: not cut again for nothing */
+	if (held.contains(current)) {
+		const Held h = held.take(current);
+		if (QFileInfo(h.path).size() == h.size && keepWaiting(h.path, h.lacking))
+			return waitForRecording(h.path, h.lacking, "nothing more is written: " + h.path);
+	}
 	statusLine = tr("Extracting %1")
 			     .arg(j.value("title").toString().isEmpty() ? tr("a clip") : j.value("title").toString());
 	emit changed(); /* the window shows the new line now, not at the next progress */
+	probedAgain = false;
+	probeSources(recordings());
+}
+
+void CutterEngine::fail(const QString &state, const QString &code, const QString &words, const QString &detail)
+{
+	log(code + ": " + detail);
+	/* a recording that is only missing may come back: the pieces made from it stay */
+	if (state != "missing")
+		QDir(workDir(current)).removeRecursively();
+	writeStatus(current, QJsonObject{{"state", state},
+					 {"reason", QJsonValue()},
+					 {"errorCode", code},
+					 {"error", words},
+					 {"detail", detail},
+					 {"missing", QJsonValue()},
+					 {"warning", QJsonValue()}});
+	unanswered.remove(current);
+	current.clear();
+	QTimer::singleShot(0, this, &CutterEngine::tick);
+}
+
+QString CutterEngine::whyGone(const QString &path) const
+{
+	const QString name = shortName(path), drive = driveOf(path);
+	if (!drive.isEmpty() && !driveThere(drive))
+		return QString("The drive %1 with this recording isn't connected. Connect it, then extract again.")
+			.arg(drive);
+	const QString plain = QDir::fromNativeSeparators(path);
+	/* untested: a Windows network share */
+	if (plain.startsWith("//") && !QFileInfo::exists(plain.section('/', 0, 3)))
+		return "The network folder with this recording can't be reached. Check the network, then extract "
+		       "again.";
+	std::error_code ec;
+	(void)std::filesystem::status(QFileInfo(path).filesystemAbsoluteFilePath(), ec);
+	if (ec == std::errc::permission_denied)
+		return QString("The PC isn't allowed to open the folder with the recording %1. Allow it, then "
+			       "extract again.")
+			.arg(name);
+	const QString folder = QFileInfo(path).absolutePath();
+	if (!QFileInfo(folder).isDir())
+		return QString("The folder with this recording is gone, so the recording %1 can't be found. If it was "
+			       "moved, press Find recording… on the PC.")
+			.arg(name);
+	return QString("The recording %1 was moved, renamed or deleted. If you still have it, press Find "
+		       "recording… on the PC.")
+		.arg(name);
+}
+
+QString CutterEngine::whyNoSave(const QString &folder, bool ours) const
+{
+	/* no folder is named: its name may be a person's. "detail" has the path */
+	const QString drive = driveOf(ours ? folder : settings.videosDir());
+	if (!drive.isEmpty() && !driveThere(drive))
+		return QString("The drive %1 that videos are saved on isn't connected. Connect it, then extract again.")
+			.arg(drive);
+	const bool made = QDir().mkpath(folder);
+	/* the folder itself, or the nearest one that is there */
+	QString there = QDir::cleanPath(folder);
+	while (!QFileInfo::exists(there) && there != QFileInfo(there).absolutePath())
+		there = QFileInfo(there).absolutePath();
+	const int e = QFileInfo(there).isDir() ? writeError(there) : ENOTDIR;
+	if (made && (!e || e == ENOSPC))
+		return {};
+	if (ours)
+		return "The PC app can't write in its own folder. Check that the folder isn't read-only.";
+	if (e == EACCES || e == EPERM || e == EROFS)
+		return "The PC isn't allowed to save in the videos folder. Allow it, or choose another videos folder "
+		       "in the PC app's settings.";
+	if (!made)
+		return "The videos folder is gone and can't be made again. Choose another videos folder in the PC app's "
+		       "settings.";
+	return "The PC can't write anything in the videos folder. Choose another videos folder in the PC app's "
+	       "settings.";
+}
+
+QString CutterEngine::whySaveFailed() const
+{
+	/* a phone's copy or piece is kept in the app's own folder, not among the videos */
+	const bool ours = !job.value("kind").toString().isEmpty();
+	const QString folder = out.isEmpty() ? settings.videosDir() : QFileInfo(out).absolutePath();
+	const QString why = whyNoSave(folder, ours);
+	if (!why.isEmpty())
+		return why;
+	const QString work = workDir(current);
+	if (QFileInfo(work).isDir() && writeError(work) != 0)
+		return "The PC app can't write its own work files. Check that its folder on the PC isn't read-only.";
+	/* untested: Windows only, another program holding the new video */
+	if (!joined.isEmpty() && QFileInfo::exists(joined) && openTrouble(joined) == Trouble::InUse)
+		return "Another program has the new video open, a virus scanner for instance, so it couldn't be saved. "
+		       "Close it, then extract again.";
+	if (ours)
+		return "The PC couldn't save the video in the app's own folder. Extract again, and if it fails again, "
+		       "look at Details on the PC.";
+	return "The PC couldn't save the video in the videos folder. Extract again, and if it fails again, choose "
+	       "another videos folder in the PC app's settings.";
+}
+
+bool CutterEngine::stillRecording(const QString &path) const
+{
+	const QJsonObject s = BoothFiles::readJson(BoothFiles::stateFile());
+	return now() - s.value("at").toInteger() < 15000 && s.value("recording").toBool() && beingWritten(path);
+}
+
+bool CutterEngine::keepWaiting(const QString &path, double lacking)
+{
+	if (!stillRecording(path))
+		return false;
+	const QJsonObject state = BoothFiles::readJson(BoothFiles::stateFile());
+	const qint64 size = QFileInfo(path).size();
+	Growth &g = growth[path];
+	const bool told = state.contains("paused"), paused = state.value("paused").toBool();
+	/* standing still while paused is no stall: the two minutes start when it goes on */
+	if (size != g.size || paused)
+		g = {size, now()};
+	const bool stalled = now() - g.since >= stallMs;
+	/* a plugin that doesn't say whether the recording is paused: a long pause and a hung OBS look
+	 * the same */
+	/* only the last moments aren't in the file: a clip that has ended, its end still on the way */
+	if (lacking <= 15)
+		return !paused && !stalled;
+	/* more than that: the clip goes on past what is recorded, so it hasn't ended. A pause is
+	 * never cut short; a file that stands still while OBS says it records is given up on */
+	return paused || !stalled || !told;
+}
+
+void CutterEngine::waitForRecording(const QString &path, double lacking, const QString &detail)
+{
+	held.insert(current, {path, QFileInfo(path).size(), lacking});
+	writeStatus(current, QJsonObject{{"missing", QJsonValue()}, {"warning", QJsonValue()}});
+	const bool paused = BoothFiles::readJson(BoothFiles::stateFile()).value("paused").toBool();
+	putOff("still_recording",
+	       paused ? "OBS's recording is paused before the end of this clip. It is extracted once the recording "
+			"goes on, or is stopped."
+		      : "OBS is still recording, and the end of this clip isn't in the file yet. It is extracted by "
+			"itself once it is.",
+	       detail, probeRetryMs);
+}
+
+QStringList CutterEngine::recordings() const
+{
 	QStringList paths;
 	for (const Range &r : parts)
 		if (!paths.contains(r.path))
 			paths << r.path;
-	probeSources(paths);
+	return paths;
+}
+
+void CutterEngine::cantOpen(const QString &path, const QString &said)
+{
+	const QString name = shortName(path), detail = path + ": " + said;
+	if (!QFileInfo::exists(path))
+		return fail("missing", "recording_missing", whyGone(path), detail);
+	const Trouble trouble = openTrouble(path);
+	if (trouble == Trouble::NotAllowed)
+		return fail("failed", "recording_locked",
+			    QString("The PC isn't allowed to open the recording %1. Allow it, then extract again.")
+				    .arg(name),
+			    detail);
+	if (trouble == Trouble::InUse)
+		return fail("failed", "recording_locked",
+			    QString("Another program has the recording %1 open and won't share it. Close it, then "
+				    "extract again.")
+				    .arg(name),
+			    detail);
+	if (keepWaiting(path, std::numeric_limits<double>::infinity()))
+		return waitForRecording(path, std::numeric_limits<double>::infinity(), detail);
+	if (QFileInfo(path).size() == 0)
+		return fail("failed", "recording_empty",
+			    QString("The recording file %1 is empty: nothing was written into it.").arg(name), detail);
+	static const QStringList indexed{"mp4", "mov", "m4v"};
+	if (indexed.contains(QFileInfo(path).suffix().toLower()) && !hasIndex(path))
+		return fail("failed", "recording_unfinished",
+			    "The recording was never finished: OBS or the PC stopped suddenly while recording, so its "
+			    "file can't be opened.",
+			    detail);
+	fail("failed", "recording_unreadable",
+	     QString("The PC can't read the recording %1. Try playing it on the PC to see if it's damaged.").arg(name),
+	     detail);
+}
+
+void CutterEngine::readEnd(const QString &path, double low, std::function<void(double)> then)
+{
+	/* the packets from [low] to the file's end; nothing is decoded. It can be hours of them: each
+	 * line is taken as it comes, and only the furthest is kept */
+	const double offset = sources.value(path).startTime;
+	const QString interval = (low > 0 ? num(low + offset) : QString()) + "%";
+	struct End {
+		QByteArray rest; /* a line not yet whole */
+		double reach = -1;
+	};
+	auto end = std::make_shared<End>();
+	const auto take = [end, offset](const QByteArray &out) {
+		const QByteArray all = end->rest + out;
+		const qsizetype whole = all.lastIndexOf('\n') + 1;
+		end->rest = all.mid(whole);
+		for (const QByteArray &line : all.left(whole).split('\n')) {
+			double pts = NAN, dts = NAN, len = 0.04;
+			for (const QByteArray &field : line.trimmed().split('|')) {
+				const int eq = field.indexOf('=');
+				const QByteArray key = field.left(eq);
+				bool ok = false;
+				const double v = field.mid(eq + 1).toDouble(&ok);
+				if (!ok)
+					continue;
+				if (key == "pts_time")
+					pts = v;
+				else if (key == "dts_time")
+					dts = v;
+				else if (key == "duration_time")
+					len = v;
+			}
+			const double t = (std::isnan(pts) ? dts : pts) - offset;
+			if (!std::isnan(t))
+				end->reach = std::max(end->reach, t + len);
+		}
+	};
+	probeJob({"-v", "error", "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time,duration_time",
+		  "-of", "compact=p=0", path},
+		 [this, path, low, then, take, end](bool, const QByteArray &out, const QString &err) {
+			 take(out + '\n');
+			 if (end->reach >= 0)
+				 return then(end->reach);
+			 /* nothing where the seek landed: from the file's start */
+			 if (low > 0)
+				 return readEnd(path, 0, then);
+			 cantOpen(path, "no packets: " + err);
+		 });
+	if (QProcess *p = checkProc)
+		connect(p, &QProcess::readyReadStandardOutput, p, [p, take] { take(p->readAllStandardOutput()); });
+}
+
+void CutterEngine::plan()
+{
+	/* only what the file says of its length is used before cutting: nothing is read for it */
+	double kept = 0;
+	for (const Range &r : own) {
+		const Source &source = sources[r.path];
+		kept += std::max(0.0, std::min(r.end, source.end) - r.start);
+		if (r.end <= source.end + 0.5)
+			continue;
+		/* OBS has not written that far yet */
+		if (keepWaiting(r.path, r.end - source.end))
+			return waitForRecording(r.path, r.end - source.end,
+						QString("written up to %1 s of %2").arg(num(source.end), r.path));
+		/* the length was read while it was being written, or it has grown: read it again */
+		if (!probedAgain &&
+		    (QFileInfo(r.path).size() != source.size || (source.writing && !stillRecording(r.path)))) {
+			probedAgain = true;
+			sources.clear();
+			return probeSources(recordings());
+		}
+	}
+	if (kept < 0.1)
+		return fail("failed", "nothing_captured",
+			    QString("There is nothing to extract: the recording stopped at %1, before this clip began "
+				    "at %2.")
+				    .arg(at(sources[own.first().path].end), at(own.first().start)),
+			    "the recording ends before the clip");
+
+	/* the parts to cut: only up to where the recordings end; extra time past that is left off */
+	QList<Range> cut;
+	for (Range r : parts) {
+		r.end = std::min(r.end, sources[r.path].end);
+		const bool some = std::any_of(own.cbegin(), own.cend(), [&r](const Range &o) {
+			return o.path == r.path && std::max(r.start, o.start) < std::min(r.end, o.end);
+		});
+		if (some && r.end - r.start > 0.05)
+			cut.append(r);
+	}
+	parts = cut;
+
+	expected = 0;
+	pieces.clear();
+	checkedPieces.clear();
+	made.clear();
+	recut.clear();
+	realEnd.clear();
+	tries.clear();
+	joinedAgain = false;
+	joined.clear();
+	missingNow = {};
+	warningNow.clear();
+	for (const Range &r : parts) {
+		expected += r.end - r.start;
+		if (!exact) {
+			pieces.append({r.path, r.start, r.end - r.start});
+			continue;
+		}
+		for (double t = r.start; t < r.end - 0.04; t += pieceSec)
+			pieces.append({r.path, t, std::min(pieceSec, r.end - t)});
+	}
+	/* what the file's length already tells is shown from the start */
+	QList<Lack> past;
+	for (const Range &r : own)
+		if (r.end > sources[r.path].end)
+			past.append({r.path, std::max(r.start, sources[r.path].end), r.end, Lack::End});
+	if (!tell(past))
+		return;
+	/* where it goes is only looked into if saving fails: on a sleeping disk or a network folder
+	 * that would hold the window */
+	out = outputFor(job);
+	QDir().mkpath(workDir(current));
+	if (roomFor())
+		startCutting();
+}
+
+/* "stopped" where the file says so itself, else "stops": it was only found out */
+QString CutterEngine::stops(const QString &path) const
+{
+	const Source source = sources.value(path);
+	const bool stated = source.saidSo && (!realEnd.contains(path) || realEnd.value(path) >= source.duration - 1);
+	return stated ? "stopped" : "stops";
+}
+
+bool CutterEngine::tell(const QList<Lack> &lacks)
+{
+	const bool piece = job.value("kind").toString() == "piece";
+	QStringList inOrder;
+	for (const Range &r : own)
+		if (!inOrder.contains(r.path))
+			inOrder << r.path;
+	double lost = 0, first = -1, last = 0;
+	QStringList ended;
+	bool onlyEnd = true, partly = false;
+	for (const Lack &l : lacks) {
+		lost += l.to - l.from;
+		first = first < 0 ? l.from : std::min(first, l.from);
+		last = std::max(last, l.to);
+		onlyEnd &= l.kind == Lack::End;
+		partly |= l.kind == Lack::Picture || l.kind == Lack::Sound;
+		if (l.kind == Lack::End && !ended.contains(l.path))
+			ended << l.path;
+	}
+	missingNow = {};
+	warningNow.clear();
+	if (lost < 1.0 && !(piece && lost > 0.5))
+		return true;
+	const bool several = job.value("sources").toArray().size() > 1;
+	for (const Lack &l : lacks) {
+		QJsonObject gap{{"from", qRound64(l.from * 1000)}, {"to", qRound64(l.to * 1000)}};
+		/* the places are in that recording's own time */
+		for (const Range &r : own)
+			if (several && r.path == l.path) {
+				gap["part"] = r.part;
+				break;
+			}
+		missingNow.append(gap);
+	}
+
+	const qsizetype many = inOrder.size();
+	const QString length = lengthOf(lost), thing = piece ? "part" : "clip", in = piece ? "recording" : "video";
+	const QString from = at(first), to = upTo(last);
+	const auto endOf = [this](const QString &path) {
+		return at(realEnd.value(path, sources[path].end));
+	};
+	if (onlyEnd) {
+		const auto which = [&inOrder](const QString &path) {
+			static const char *const words[] = {"first", "second", "third", "fourth", "fifth"};
+			const qsizetype i = inOrder.indexOf(path);
+			return i < 5 ? QString(words[i]) : QString("%1th").arg(i + 1);
+		};
+		const bool tail = many == 1 || (ended.size() == 1 && ended.first() == inOrder.last());
+		QString why;
+		if (many == 1)
+			why = QString("the recording %1 at %2").arg(stops(ended.first()), endOf(ended.first()));
+		else if (tail)
+			why = QString("the last of its %1 recordings %2 at %3")
+				      .arg(many)
+				      .arg(stops(ended.first()), endOf(ended.first()));
+		else
+			for (const QString &path : ended)
+				why += why.isEmpty() ? QString("its %1 recording %2 at %3")
+							       .arg(which(path), stops(path), endOf(path))
+						     : QString(" and its %1 at %2").arg(which(path), endOf(path));
+		warningNow = QString("%1 %2 of this %3 isn't in the %4: %5.")
+				     .arg(tail ? "The last" : "In all,", length, thing, in, why);
+		/* a part for a phone's video is never made shorter */
+		if (piece) {
+			fail("failed", "not_captured", warningNow, "part of the piece is past the recording's end");
+			return false;
+		}
+	} else if (lacks.size() == 1) {
+		const Lack::Kind kind = lacks.first().kind;
+		if (kind == Lack::Gap)
+			warningNow = QString("%1 of this %2 isn't in the %3: the recording has a gap between %4 and "
+					     "%5.")
+					     .arg(length, thing, in, from, to);
+		else if (kind == Lack::Damage)
+			warningNow = QString("%1 of this %2 isn't in the %3: the recording is damaged between %4 and "
+					     "%5.")
+					     .arg(length, thing, in, from, to);
+		else
+			warningNow = QString("%1 of this %2 has no %3: the recording has none between %4 and %5.")
+					     .arg(length, thing, kind == Lack::Picture ? "picture" : "sound", from, to);
+	} else if (std::any_of(lacks.cbegin(), lacks.cend(),
+			       [&lacks](const Lack &l) { return l.path != lacks.first().path; })) {
+		/* each recording has its own times: no span across them */
+		warningNow =
+			QString("In all, %1 of this %2 %3: its recordings have %4 gaps.")
+				.arg(length, thing, partly ? QString("lacks picture or sound") : "isn't in the " + in)
+				.arg(lacks.size());
+	} else {
+		warningNow =
+			QString("In all, %1 of this %2 %3: the recording has %4 gaps between %5 and %6.")
+				.arg(length, thing, partly ? QString("lacks picture or sound") : "isn't in the " + in)
+				.arg(lacks.size())
+				.arg(from, to);
+	}
+	return true;
+}
+
+void CutterEngine::account()
+{
+	/* a piece that came out short, of a recording that has grown since and is finished: OBS was
+	 * still writing it. Cut again before it is trusted */
+	bool again = false;
+	for (int i = 0; i < pieces.size(); i++) {
+		const Piece &p = pieces[i];
+		if (made[i].reach() >= p.start + p.len - 0.5 || recut.contains(i) ||
+		    QFileInfo(p.path).size() <= made[i].had || made[i].had <= 0 || stillRecording(p.path))
+			continue;
+		const QString name = QDir(workDir(current)).filePath(QString("p%1.mkv").arg(i, 4, 10, QChar('0')));
+		QFile::remove(name);
+		QFile::remove(timesOf(name));
+		made.remove(i);
+		checkedPieces.remove(i);
+		recut.insert(i);
+		again = true;
+	}
+	if (again) {
+		pieceIndex = 0;
+		return nextStep();
+	}
+	/* what the pieces say the recordings had, against what the clip asked for */
+	QHash<QString, Spans> picture, sound, damaged;
+	for (int i = 0; i < pieces.size(); i++) {
+		const Made &m = made[i];
+		picture[pieces[i].path] += m.picture;
+		sound[pieces[i].path] += m.sound;
+		if (m.damaged)
+			damaged[pieces[i].path].append({pieces[i].start, pieces[i].start + pieces[i].len});
+	}
+	for (auto it = picture.begin(); it != picture.end(); ++it)
+		*it = joinedUp(*it);
+	for (auto it = sound.begin(); it != sound.end(); ++it)
+		*it = joinedUp(*it, kSoundHole);
+
+	QList<Lack> lacks;
+	for (const Range &r : own) {
+		const double stop = std::min(r.end, sources[r.path].end);
+		if (stop > r.start) {
+			const Spans noPicture = gapsIn(picture[r.path], r.start, stop);
+			const Spans noSound = gapsIn(sound[r.path], r.start, stop);
+			QList<Lack> here;
+			for (const auto &g : noPicture) {
+				Lack l{r.path, g.first, g.second, Lack::Picture};
+				for (const auto &q : noSound)
+					if (overlap(g, q))
+						l = {r.path, std::min(l.from, q.first), std::max(l.to, q.second),
+						     Lack::Gap};
+				here.append(l);
+			}
+			for (const auto &q : noSound)
+				if (std::none_of(noPicture.begin(), noPicture.end(),
+						 [&q](const auto &g) { return overlap(g, q); }))
+					here.append({r.path, q.first, q.second, Lack::Sound});
+			std::sort(here.begin(), here.end(),
+				  [](const Lack &a, const Lack &b) { return a.from < b.from; });
+			for (Lack l : here) {
+				for (const auto &d : damaged[r.path])
+					if (l.kind == Lack::Gap && overlap({l.from, l.to}, d))
+						l.kind = Lack::Damage;
+				/* nothing from there to the clip's end: does the recording go on? */
+				if (l.kind == Lack::Gap && l.to >= stop - 0.05) {
+					if (!realEnd.contains(r.path)) {
+						if (keepWaiting(r.path, stop - l.from))
+							return waitForPieces(r.path, stop - l.from);
+						const QString path = r.path;
+						/* near the end the file states, else from where they stopped */
+						const double stated = sources[path].duration;
+						return readEnd(path,
+							       std::max(0.0, stated > 0 ? stated - 5 : l.from - 10),
+							       [this, path](double reach) {
+								       realEnd[path] = reach;
+								       account();
+							       });
+					}
+					if (realEnd[r.path] < stop - 0.5) {
+						l.from = std::max(r.start, std::min(l.from, realEnd[r.path]));
+						l.to = r.end;
+						l.kind = Lack::End;
+					}
+				}
+				lacks.append(l);
+			}
+		}
+		if (r.end > sources[r.path].end) {
+			const double from = std::max(r.start, sources[r.path].end);
+			if (!lacks.isEmpty() && lacks.last().path == r.path && lacks.last().to >= from - 0.05) {
+				lacks.last().to = r.end;
+				lacks.last().kind = Lack::End;
+			} else {
+				lacks.append({r.path, from, r.end, Lack::End});
+			}
+		}
+	}
+
+	bool anyPicture = false, anyPacket = false;
+	for (const Made &m : std::as_const(made)) {
+		anyPicture |= !m.picture.isEmpty() || m.leadsIn;
+		anyPacket |= !m.picture.isEmpty() || !m.sound.isEmpty();
+	}
+	const Range &start = own.first();
+	if (!anyPacket) {
+		/* nothing at all of the clip */
+		if (std::any_of(lacks.cbegin(), lacks.cend(), [](const Lack &l) { return l.kind == Lack::Damage; }))
+			return finishJob(false, "piece_damaged", "no piece of the clip could be made",
+					 QString("The recording is damaged between %1 and %2.")
+						 .arg(at(lacks.first().from), upTo((lacks.last().to))));
+		if (realEnd.contains(start.path) && realEnd[start.path] <= start.start + 0.1)
+			return fail("failed", "nothing_captured",
+				    QString("There is nothing to extract: the recording %1 at %2, before this clip "
+					    "began at %3.")
+					    .arg(stops(start.path), at(realEnd[start.path]), at(start.start)),
+				    "the recording ends before the clip");
+		return fail("failed", "nothing_captured",
+			    QString("There is nothing to extract: the recording has a gap where this clip is, from %1 "
+				    "to %2.")
+				    .arg(at(start.start), upTo((own.last().end))),
+			    "no packets where the clip is");
+	}
+	if (!anyPicture)
+		return fail("failed", "recording_no_picture",
+			    QString("The recording has no picture between %1 and %2.")
+				    .arg(at(start.start), upTo((own.last().end))),
+			    "no picture where the clip is");
+	if (!tell(lacks))
+		return;
+	join();
+}
+
+void CutterEngine::waitForPieces(const QString &path, double lacking)
+{
+	/* what is cut short is cut again once more has been written; whole pieces stay */
+	const QDir work(workDir(current));
+	for (int i = 0; i < pieces.size(); i++) {
+		if (made[i].reach() < pieces[i].start + pieces[i].len - 0.5) {
+			const QString name = work.filePath(QString("p%1.mkv").arg(i, 4, 10, QChar('0')));
+			QFile::remove(name);
+			QFile::remove(timesOf(name));
+		}
+	}
+	waitForRecording(path, lacking, "the clip's end isn't written yet: " + path);
 }
 
 void CutterEngine::startCutting()
@@ -573,7 +1408,9 @@ void CutterEngine::startCutting()
 					 {"encoder", exact ? encoder() : QString("copy")},
 					 {"error", QJsonValue()},
 					 {"errorCode", QJsonValue()},
-					 {"detail", QJsonValue()}});
+					 {"detail", QJsonValue()},
+					 {"missing", missingNow.isEmpty() ? QJsonValue() : QJsonValue(missingNow)},
+					 {"warning", warningNow.isEmpty() ? QJsonValue() : QJsonValue(warningNow)}});
 	pieceIndex = 0;
 	didWork = true;
 	if (settings.keepAwake)
@@ -584,22 +1421,49 @@ void CutterEngine::startCutting()
 void CutterEngine::probeSources(QStringList paths)
 {
 	if (paths.isEmpty()) {
-		if (roomFor())
-			startCutting();
-		return;
+		return plan();
 	}
 	const QString path = paths.takeFirst();
-	probeJob({"-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", path},
-		 [this, path, paths](bool, const QByteArray &out, const QString &) {
+	const qint64 size = QFileInfo(path).size(); /* as it was when read: it may still grow */
+	probeJob({"-v", "error", "-show_entries", "format=duration,start_time:stream=codec_type,codec_name", "-of",
+		  "json", path},
+		 [this, path, paths, size](bool ok, const QByteArray &out, const QString &err) {
 			 const QJsonObject o = QJsonDocument::fromJson(out).object();
+			 const QJsonObject format = o.value("format").toObject();
 			 Source source;
-			 source.duration = o.value("format").toObject().value("duration").toString().toDouble();
-			 source.size = QFileInfo(path).size();
+			 source.duration = format.value("duration").toString().toDouble();
+			 source.startTime = format.value("start_time").toString().toDouble();
+			 source.size = size;
+			 bool picture = false;
 			 for (const QJsonValue &v : o.value("streams").toArray()) {
 				 const QJsonObject st = v.toObject();
-				 source.sound |= st.value("codec_type").toString() == "audio";
+				 const QString type = st.value("codec_type").toString();
+				 source.sound |= type == "audio";
+				 picture |= type == "video";
 				 source.h264 |= st.value("codec_name").toString() == "h264";
 			 }
+			 double needed = 0;
+			 for (const Range &r : std::as_const(parts))
+				 if (r.path == path)
+					 needed = std::max(needed, r.end);
+			 source.saidSo = source.duration > 0;
+			 if (source.saidSo && source.duration < needed)
+				 source.end = source.duration;
+			 source.writing = std::isfinite(source.end) && stillRecording(path);
+			 if (!ok || (!picture && !source.sound))
+				 return cantOpen(path, err);
+			 if (!picture)
+				 return fail("failed", "recording_no_picture",
+					     QString("The recording %1 has no picture, so there is no video to "
+						     "extract.")
+						     .arg(shortName(path)),
+					     path);
+			 if (!source.sound)
+				 return fail("failed", "recording_no_sound",
+					     QString("The recording %1 has no sound at all, so there is no video with "
+						     "sound to extract.")
+						     .arg(shortName(path)),
+					     path);
 			 sources.insert(path, source);
 			 probeSources(paths);
 		 });
@@ -628,16 +1492,12 @@ bool CutterEngine::roomFor()
 
 	const qint64 allWork = totalBytes(folder), allVideos = totalBytes(videos);
 	if ((allWork > 0 && work > allWork) || (!one && allVideos > 0 && video > allVideos)) {
-		const QString said = QString("needs %1 MB; the drive holds %2 MB").arg(work >> 20).arg(allWork >> 20);
-		log(said);
-		writeStatus(current,
-			    QJsonObject{{"state", "failed"},
-					{"errorCode", "disk_full"},
-					{"error", "This clip needs more space than the PC's drive has, even when "
-						  "it's empty. Make the clip shorter, or use a bigger drive."},
-					{"detail", said}});
-		current.clear();
-		QTimer::singleShot(0, this, &CutterEngine::tick);
+		const bool atWork = allWork > 0 && work > allWork;
+		fail("failed", "disk_full",
+		     QString("This clip needs about %1, more than the PC's drive holds even when it's empty (%2). "
+			     "Make the clip shorter, or use a bigger drive.")
+			     .arg(needed(atWork ? work : video), needed(atWork ? allWork : allVideos)),
+		     QString("needs %1 MB; the drive holds %2 MB").arg(work >> 20).arg(allWork >> 20));
 		return false;
 	}
 	/* what is cut already takes no more */
@@ -646,6 +1506,10 @@ bool CutterEngine::roomFor()
 	const qint64 atWork = freeBytes(folder), atVideos = freeBytes(videos);
 	/* and 2 GB stays free where the videos are saved */
 	const qint64 floor = 2LL * 1024 * 1024 * 1024;
+	/* what to say if it runs out: the drive that is short */
+	const bool shortThere = atVideos >= 0 && atVideos < std::max(floor, one ? 0 : video);
+	needBytes = shortThere && (atWork < 0 || atWork >= work) ? std::max(floor, one ? 0 : video) : work;
+	needFolder = needBytes == work ? folder : videos;
 	if ((atWork < 0 || atWork >= work) && (atVideos < 0 || atVideos >= std::max(floor, one ? 0 : video)))
 		return true;
 	waitForSpace(QString("%1 MB needed in the work folder, %2 MB free; %3 MB free where videos are saved")
@@ -669,8 +1533,14 @@ void CutterEngine::putOff(const QString &code, const QString &words, const QStri
 
 void CutterEngine::waitForSpace(const QString &detail)
 {
-	putOff("disk_full", "Waiting for space on the PC. Free some space, and it carries on by itself.", detail,
-	       30000);
+	const qint64 room = needFolder.isEmpty() ? -1 : freeBytes(needFolder);
+	QString words = "Waiting for space on the PC";
+	if (needBytes > 0 && room >= 0 && room < needBytes)
+		words += QString(": this video needs about %1 free and there is %2")
+				 .arg(needed(needBytes), freeWords(room));
+	else if (needBytes > 0)
+		words += QString(": the drive filled up, and this video needs about %1").arg(needed(needBytes));
+	putOff("disk_full", words + ". Free some space, and it carries on by itself.", detail, 30000);
 }
 
 void CutterEngine::runFfmpeg(const QStringList &args, std::function<void(bool, const QString &)> done)
@@ -702,7 +1572,8 @@ void CutterEngine::runFfmpeg(const QStringList &args, std::function<void(bool, c
 			proc = nullptr;
 		if (mine != run) {
 			/* gone now: what it wrote goes, and its job may start again */
-			QFile::remove(output);
+			if (output != "-") /* "-f null -" writes nothing */
+				QFile::remove(output);
 			if (status(owner).value("state").toString() == "cancelled")
 				QDir(workDir(owner)).removeRecursively();
 			QTimer::singleShot(0, this, &CutterEngine::tick);
@@ -734,7 +1605,9 @@ void CutterEngine::nextStep()
 	const QDir work(workDir(current));
 	for (; pieceIndex < pieces.size(); pieceIndex++) {
 		const QString name = work.filePath(QString("p%1.mkv").arg(pieceIndex, 4, 10, QChar('0')));
-		if (!QFileInfo::exists(name))
+		if (made.value(pieceIndex).damaged)
+			continue;
+		if (!QFileInfo::exists(name) || !QFileInfo::exists(timesOf(name)))
 			return makePiece();
 		if (checkedPieces.contains(pieceIndex))
 			continue;
@@ -750,7 +1623,7 @@ void CutterEngine::nextStep()
 			nextStep();
 		});
 	}
-	joinPieces();
+	account();
 }
 
 QStringList CutterEngine::ways()
@@ -773,8 +1646,12 @@ void CutterEngine::makePiece()
 	const QString tmp = name + "." + token() + ".part";
 	const QStringList all = ways();
 	const QString how = all.value(std::min<qsizetype>(tries.value(pieceIndex), all.size() - 1));
-	QStringList a{"-hide_banner", "-nostdin", "-y",       "-loglevel", "error", "-ss",  num(p.start), "-i",
-		      p.path,         "-t",       num(p.len), "-map",      "0:v:0", "-map", "0:a:0?"};
+	const QString times = timesOf(name) + "." + token() + ".part";
+	/* two outputs of one reading: the list of the source's packets (readTimes), and the piece */
+	QStringList a{"-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-ss", num(p.start), "-i", p.path};
+	a << "-map" << "0:v:0" << "-map" << "0:a:0?" << "-c" << "copy" << "-t" << num(p.len) << "-avoid_negative_ts"
+	  << "disabled" << "-f" << "framecrc" << times;
+	a << "-t" << num(p.len) << "-map" << "0:v:0" << "-map" << "0:a:0?";
 	if (how != "copy") {
 		a << "-c:v" << how;
 		if (how == "libx264")
@@ -796,9 +1673,11 @@ void CutterEngine::makePiece()
 		a << "-c" << "copy" << "-avoid_negative_ts" << "make_zero";
 	}
 	a << "-f" << "matroska" << tmp;
-	runFfmpeg(a, [this, p, tmp, name, how](bool ok, const QString &err) {
+	const qint64 had = QFileInfo(p.path).size(); /* the recording's size when it was read */
+	runFfmpeg(a, [this, p, tmp, times, name, how, had](bool ok, const QString &err) {
 		if (!ok) {
 			QFile::remove(tmp);
+			QFile::remove(times);
 			if (noSpace(err))
 				return finishJob(false, "disk_full", err);
 			if (how != "copy" && how != "libx264") {
@@ -815,7 +1694,12 @@ void CutterEngine::makePiece()
 		/* to its name before it is checked: if the check can't finish, it is checked next
 		 * time, like any piece found there */
 		QFile::remove(name);
-		if (!QFile::rename(tmp, name))
+		QFile::remove(timesOf(name));
+		QFile list(times);
+		if (list.open(QIODevice::WriteOnly | QIODevice::Append))
+			list.write("#had " + QByteArray::number(had) + "\n");
+		list.close();
+		if (!QFile::rename(times, timesOf(name)) || !QFile::rename(tmp, name))
 			return finishJob(false, "save_failed", "couldn't rename " + tmp);
 		checkPiece(name, p, [this, name, how](const QString &why) {
 			if (!why.isEmpty()) {
@@ -846,15 +1730,84 @@ void CutterEngine::pieceFailed(const QString &code, const QString &detail)
 		QTimer::singleShot(0, this, &CutterEngine::tick);
 		return;
 	}
-	finishJob(false, code, detail, qint64(pieces[pieceIndex].start * 1000));
+	whyPiece(code, detail);
 }
 
-void CutterEngine::checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &)> then)
+void CutterEngine::whyPiece(const QString &code, const QString &detail)
 {
+	/* every way failed: find out what it is before saying anything */
+	const Piece p = pieces[pieceIndex];
+	if (!QFileInfo::exists(p.path))
+		return fail("missing", "recording_missing", whyGone(p.path), detail);
+	if (openTrouble(p.path) != Trouble::None)
+		return cantOpen(p.path, detail);
+	if (writeError(workDir(current)) != 0)
+		return finishJob(false, "save_failed", detail);
+	if (keepWaiting(p.path, std::numeric_limits<double>::infinity()))
+		return waitForRecording(p.path, std::numeric_limits<double>::infinity(), detail);
+	/* the recording itself, decoded where the piece is */
+	runFfmpeg({"-hide_banner", "-nostdin", "-v", "error", "-ss", num(p.start), "-i", p.path, "-t", num(p.len),
+		   "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"},
+		  [this, p, code, detail](bool ok, const QString &err) {
+			  bool bad = !ok;
+			  for (const QString &line : err.split('\n', Qt::SkipEmptyParts))
+				  bad |= !line.contains("File ended prematurely") && !line.contains("Last message");
+			  const QString from = at(p.start), to = upTo((p.start + p.len));
+			  if (bad) {
+				  /* left out, and said; the video fails only if nothing else is left */
+				  log("damaged, left out: " + err);
+				  made[pieceIndex] = {};
+				  made[pieceIndex].damaged = true;
+				  return nextStep();
+			  }
+			  if (code != "piece_damaged")
+				  return finishJob(false, "other", detail);
+			  finishJob(false, code, detail,
+				    QString("The PC couldn't make a clean copy of the recording between %1 and %2, "
+					    "though that part plays. Extract again, and if it fails again, look at "
+					    "Details on the PC.")
+					    .arg(from, to));
+		  });
+}
+
+void CutterEngine::checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &)> then,
+			      std::shared_ptr<PacketList> list)
+{
+	/* what the source had there: a gap in it is not the piece's fault */
+	if (!list) {
+		list = std::make_shared<PacketList>();
+		list->start = piece.start;
+		list->len = piece.len;
+	}
+	const int more = list->read(timesOf(file));
+	if (more > 0) {
+		QTimer::singleShot(0, this, [this, file, piece, then, list, mine = run] {
+			if (mine == run && !current.isEmpty())
+				checkPiece(file, piece, then, list);
+		});
+		return;
+	}
+	if (more < 0)
+		return then("there is no list of what was there");
+	Made source;
+	source.picture = list->picture;
+	source.sound = list->sound;
+	source.had = list->had;
+	source.soundHole = list->soundHole;
+	double reach = 0;
+	for (const Spans &spans : {source.picture, source.sound})
+		if (!spans.isEmpty())
+			reach = std::max(reach, spans.last().second - piece.start);
+	const int index = pieceIndex;
+	if (total(source.picture) < 0.1 && total(source.sound) < 0.1) {
+		/* nothing was recorded there: no piece to join */
+		made[index] = {};
+		return then({});
+	}
 	/* every packet is read (nothing is decoded), so damage further in shows too */
 	probeJob({"-v", "error", "-count_packets", "-show_entries", "format=duration:stream=codec_type,nb_read_packets",
 		  "-of", "json", file},
-		 [this, piece, then](bool ok, const QByteArray &out, const QString &err) {
+		 [this, piece, source, reach, index, then](bool ok, const QByteArray &out, const QString &err) {
 			 const QJsonObject o = QJsonDocument::fromJson(out).object();
 			 const double got = o.value("format").toObject().value("duration").toString().toDouble();
 			 int frames = 0;
@@ -867,28 +1820,27 @@ void CutterEngine::checkPiece(const QString &file, const Piece &piece, std::func
 				 }
 				 sound |= st.value("codec_type").toString() == "audio";
 			 }
-			 const Source source = sources.value(piece.path);
-			 double want = piece.len;
-			 if (source.duration > 0)
-				 want = std::clamp(source.duration - piece.start, 0.0, piece.len);
 			 const double slack = std::max(0.6, piece.len * 0.02);
 			 /* fast copies start at the key frame before: the slack check() gives them */
 			 const double under = exact ? slack : 1.0, over = exact ? slack : 11.0;
 			 /* "[matroska…" is the container complaining; a decoder's grumbles are not damage */
 			 if (!ok || err.contains("[matroska"))
 				 return then("it can't be read: " + err);
-			 if (!picture || (!frames && want >= 0.5))
+			 if (!picture || (!frames && total(source.picture) >= 0.5))
 				 return then("it has no picture");
-			 if (source.sound && !sound)
+			 if (!source.sound.isEmpty() && !sound)
 				 return then("it has no sound");
-			 /* the last piece may stop where the recording does, when that isn't known */
-			 if ((got < want - under && (source.duration > 0 || !piece.last)) || got > want + over)
-				 return then(QString("it is %1 s long; it should be %2 s").arg(num(got), num(want)));
+			 /* a fast copy with no picture there leads in from however far back the last one was */
+			 if (got < reach - under || (got > piece.len + over && (exact || !source.picture.isEmpty())))
+				 return then(QString("it is %1 s long; it should be %2 s").arg(num(got), num(reach)));
+			 made[index] = source;
+			 /* a fast copy leads in with the last picture there is, and holds it */
+			 made[index].leadsIn = !exact && frames > 0 && got <= piece.len + over;
 			 then({});
 		 });
 }
 
-void CutterEngine::joinPieces()
+void CutterEngine::join()
 {
 	/* every piece is there: join them into the video */
 	const QDir work(workDir(current));
@@ -896,14 +1848,39 @@ void CutterEngine::joinPieces()
 	if (!list.open(QIODevice::WriteOnly | QIODevice::Truncate))
 		return finishJob(false, "save_failed", "couldn't write in " + work.path());
 	for (int i = 0; i < pieces.size(); i++)
-		list.write(QString("file 'p%1.mkv'\n").arg(i, 4, 10, QChar('0')).toUtf8());
+		if (!made[i].picture.isEmpty() || !made[i].sound.isEmpty())
+			list.write(QString("file 'p%1.mkv'\n").arg(i, 4, 10, QChar('0')).toUtf8());
 	list.close();
+	/* the stretches of the parts with nothing in them; a hole in the sound with more after it is
+	 * filled with silence, or a player would run the rest early. Also a short one: they add up */
+	allowance = 0;
+	bool soundGap = std::any_of(made.cbegin(), made.cend(), [](const Made &m) { return m.soundHole; });
+	for (const Range &r : parts) {
+		Spans any, sound;
+		for (int i = 0; i < pieces.size(); i++)
+			if (pieces[i].path == r.path) {
+				any += made[i].picture;
+				any += made[i].sound;
+				sound += made[i].sound;
+			}
+		any = within(joinedUp(any), r.start, r.end);
+		allowance += std::max(0.0, r.end - r.start - total(any) - 0.1);
+		const Spans heard = within(joinedUp(sound, kSoundHole), r.start, r.end);
+		double reached = r.start;
+		for (const auto &h : heard) {
+			/* the sound may start a little after the part does */
+			soundGap |= h.first - reached > (reached == r.start ? 0.1 : kSoundHole);
+			reached = h.second;
+		}
+	}
 	out = outputFor(job);
 	QDir().mkpath(QFileInfo(out).absolutePath());
 	joined = work.filePath("video." + token() + ".mp4");
 	QStringList a{"-hide_banner", "-nostdin",      "-y",   "-loglevel", "error", "-f",     "concat", "-safe", "0",
 		      "-i",           list.fileName(), "-map", "0:v:0",     "-map",  "0:a:0?", "-c:v",   "copy"};
-	if (exact)
+	if (soundGap)
+		a << "-af" << "aresample=async=1:min_hard_comp=0.01:first_pts=0";
+	if (exact || soundGap)
 		a << "-c:a" << "aac" << "-b:a" << "192k";
 	else
 		a << "-c:a" << "copy";
@@ -919,7 +1896,8 @@ void CutterEngine::joinPieces()
 		if (noSpace(err))
 			return finishJob(false, "disk_full", err);
 		if (!joinAgain(err))
-			finishJob(false, "other", "joining failed: " + err);
+			finishJob(false, writeError(workDir(current)) ? "save_failed" : "other",
+				  "joining failed: " + err);
 	});
 }
 
@@ -1009,7 +1987,10 @@ void CutterEngine::probeJob(const QStringList &args,
 			const QString said = "reading took too long, tried again later: " + args.last();
 			if (++unanswered[current] < 3)
 				return putOff({}, {}, said, 60000);
-			return finishJob(false, "other", said);
+			return fail("failed", "too_slow",
+				    "Reading the recording took too long three times, so the PC gave up. Check the "
+				    "drive it is on, then extract again.",
+				    said);
 		}
 		then(how == Probe::Ok, out, err);
 	});
@@ -1137,16 +2118,31 @@ void CutterEngine::checked(const QByteArray &probe)
 	const double over = exact ? std::max(0.6, expected * 0.02) : 10.0 * parts.size() + 1.0;
 	const QString length = QString("the video is %1 s long; it should be %2 s").arg(num(got), num(expected));
 	if (!video)
-		return finishJob(false, "other", "the video has no picture");
+		return finishJob(false, "no_picture", "the video has no picture",
+				 "The video came out without a picture, though the recording has one there. Extract "
+				 "again, and if it happens again, look at Details on the PC.");
 	if (!sound)
-		return finishJob(false, "no_sound", "the video has no sound");
-	if (got < expected - under || got > expected + over) {
+		return finishJob(false, "no_sound", "the video has no sound",
+				 "The video came out without sound, though the recording has sound there. Extract "
+				 "again, and if it happens again, look at Details on the PC.");
+	/* a video may be shorter by what the recording didn't have; a piece for a phone's video must
+	 * be that piece */
+	if (job.value("kind").toString() == "piece" && got < expected - under && allowance > 0)
+		return fail("failed", "not_captured",
+			    warningNow.isEmpty() ? QString("Part of this piece isn't in the recording.") : warningNow,
+			    length);
+	if (got < expected - under - allowance || got > expected + over) {
 		/* ffmpeg may join past a bad piece and only warn */
 		if (!joinAgain(length))
-			finishJob(false, "wrong_length", length);
+			finishJob(false, "wrong_length", length,
+				  QString("The video came out %1 long instead of %2. Extract again, and if it happens "
+					  "again, look at Details on the PC.")
+					  .arg(lengthOf(got), lengthOf(expected)));
 		return;
 	}
 	madeVideo = BoothFiles::videoOf(probe);
+	if (allowance > 0.5)
+		expected = got; /* the length noted is the made video's */
 	const QString folder = QFileInfo(out).absolutePath();
 	if (!oneDrive(workDir(current), folder) && QFileInfo(joined).absolutePath() != folder) {
 		/* a rename can't cross drives, and a copy here would hold the window: it is copied in
@@ -1326,7 +2322,7 @@ void CutterEngine::settleLost()
 	}
 }
 
-void CutterEngine::finishJob(bool ok, const QString &code, const QString &detail, qint64 atMs)
+void CutterEngine::finishJob(bool ok, const QString &code, const QString &detail, const QString &words)
 {
 	const QString id = current;
 	if (ok) {
@@ -1339,6 +2335,8 @@ void CutterEngine::finishJob(bool ok, const QString &code, const QString &detail
 					    {"error", QJsonValue()},
 					    {"errorCode", QJsonValue()},
 					    {"detail", QJsonValue()},
+					    {"missing", missingNow.isEmpty() ? QJsonValue() : QJsonValue(missingNow)},
+					    {"warning", warningNow.isEmpty() ? QJsonValue() : QJsonValue(warningNow)},
 					    {"length", expected},
 					    {"margin", margin},
 					    /* when this video was written; later writes leave it alone */
@@ -1352,14 +2350,19 @@ void CutterEngine::finishJob(bool ok, const QString &code, const QString &detail
 		return waitForSpace(detail);
 	} else {
 		log(code + ": " + detail);
-		/* once more from the start, unless that can't help */
-		const bool again = attempt == 0 && code != "piece_damaged" && code != "recording_unreadable" &&
-				   code != "tools_missing";
+		/* once more from the start, where that can help */
+		static const QStringList mayPass{"save_failed", "wrong_length", "no_sound", "no_picture", "other"};
+		const bool again = attempt == 0 && mayPass.contains(code);
+		const QString said = !words.isEmpty()        ? words
+				     : code == "save_failed" ? whySaveFailed()
+							     : BoothFiles::plainError(code);
 		QDir(workDir(id)).removeRecursively();
 		QJsonObject s{{"state", again ? "waiting" : "failed"},
-			      {"error", BoothFiles::plainError(code, atMs)},
+			      {"error", said},
 			      {"errorCode", code},
-			      {"detail", detail}};
+			      {"detail", detail},
+			      {"missing", QJsonValue()},
+			      {"warning", QJsonValue()}};
 		if (again)
 			s["attempt"] = 1;
 		writeStatus(id, s);
@@ -1417,17 +2420,21 @@ void CutterEngine::retry(const QString &id)
 {
 	later.remove(id);
 	unanswered.remove(id);
+	held.remove(id);
 	writeStatus(id, QJsonObject{{"state", "waiting"},
 				    {"attempt", 0},
 				    {"error", QJsonValue()},
 				    {"errorCode", QJsonValue()},
 				    {"detail", QJsonValue()},
-				    {"reason", QJsonValue()}});
+				    {"reason", QJsonValue()},
+				    {"missing", QJsonValue()},
+				    {"warning", QJsonValue()}});
 	QTimer::singleShot(0, this, &CutterEngine::tick);
 }
 
 void CutterEngine::moveJob(const QString &id, int delta)
 {
+	settings.order = CutterSettings::load().order; /* from where it is now */
 	QStringList order;
 	for (const QJsonValue &v : jobs())
 		order << v.toObject().value("id").toString();
@@ -1437,7 +2444,7 @@ void CutterEngine::moveJob(const QString &id, int delta)
 		return;
 	order.move(i, to);
 	settings.order = order;
-	settings.save();
+	settings.save(true);
 	emit changed();
 }
 
@@ -1479,10 +2486,14 @@ void CutterEngine::startPhoneCopy()
 	out = job.value("output").toString();
 	probeJob(pictureOf(in), [this, in](bool, const QByteArray &probe, const QString &) {
 		const QJsonObject video = BoothFiles::videoOf(probe);
-		const int own = std::min(video.value("w").toInt(), video.value("h").toInt());
-		if (own <= 0 || job.value("height").toInt(720) < own)
+		const int side = std::min(video.value("w").toInt(), video.value("h").toInt());
+		if (side <= 0 && QFileInfo::exists(in))
+			return fail("failed", "video_unreadable",
+				    "The PC can't read the video this copy is made from. Extract the video again.", in);
+		if (side <= 0 || job.value("height").toInt(720) < side)
 			return makePhoneCopy();
 		/* no larger than asked for: the video itself goes to the phone, never an enlarged one */
+		copyMissing();
 		writeStatus(current, QJsonObject{{"state", "done"},
 						 {"progress", 1.0},
 						 {"output", in},
@@ -1498,20 +2509,29 @@ void CutterEngine::startPhoneCopy()
 	});
 }
 
+void CutterEngine::copyMissing()
+{
+	/* a smaller copy lacks what the video it is made from lacks */
+	const QJsonObject of = status(job.value("of").toString());
+	writeStatus(
+		current,
+		QJsonObject{{"missing", of.value("missing").toArray().isEmpty() ? QJsonValue() : of.value("missing")},
+			    {"warning", of.value("warning").isString() ? of.value("warning") : QJsonValue()}});
+}
+
 void CutterEngine::makePhoneCopy()
 {
 	/* a smaller copy of a finished video, for a phone: on the graphics card where it can */
 	const QString in = job.value("input").toString();
 	out = job.value("output").toString();
 	if (in.isEmpty() || !QFileInfo::exists(in) || out.isEmpty()) {
-		writeStatus(current, QJsonObject{{"state", "missing"},
-						 {"errorCode", "other"},
-						 {"error", BoothFiles::plainError("other")},
-						 {"detail", "the video to copy is gone: " + in}});
-		current.clear();
-		return;
+		return fail("missing", "video_missing",
+			    "The video this copy is made from was moved or deleted. Extract the video again.",
+			    "the video to copy is gone: " + in);
 	}
-	QDir().mkpath(QFileInfo(out).absolutePath());
+	needBytes = QFileInfo(in).size();
+	needFolder = QFileInfo(out).absolutePath();
+	copyMissing();
 	didWork = true;
 	const int size = job.value("height").toInt(720); /* the shorter side's length */
 	statusLine = tr("Making a %1p copy of %2").arg(size).arg(job.value("title").toString());
@@ -1561,10 +2581,12 @@ void CutterEngine::makePhoneCopy()
 				return makePhoneCopy();
 			}
 			log("phone copy failed: " + detail);
-			writeStatus(current, QJsonObject{{"state", "failed"},
-							 {"errorCode", code},
-							 {"error", BoothFiles::plainError(code)},
-							 {"detail", detail}});
+			writeStatus(current,
+				    QJsonObject{{"state", "failed"},
+						{"errorCode", code},
+						{"error", code == "save_failed" ? whySaveFailed()
+										: BoothFiles::plainError(code)},
+						{"detail", detail}});
 			current.clear();
 			QTimer::singleShot(0, this, &CutterEngine::tick);
 		};

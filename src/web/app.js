@@ -8505,7 +8505,10 @@ function clipStudio(r, c, o, saved, cat) {
 		if (old && old.dataset.sig === small + S.exporting) return; // the ⋮ menu may be open
 		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = { moment: Math.round(S.t) }; paint(); }, menu: menu() });
 		bar.dataset.sig = small + S.exporting;
+		/* drawn again when "saving…" turns to "saved": its key keeps the focus */
+		const held = old && old.contains(document.activeElement) && document.activeElement.dataset.key;
 		topHost.replaceChildren(bar);
+		if (held) bar.querySelector('[data-key="' + held + '"]')?.focus();
 	}
 	function paintTransport() {
 		const tr = edTransport({ left: timeEl, playing: S.playing, onplay: toggle, playName: S.playing ? 'Pause' : 'Play',
@@ -8687,7 +8690,7 @@ function clipStudio(r, c, o, saved, cat) {
 		});
 		return row;
 	}
-	function exportSheet(moment) {
+	function exportSheet(moment, failed) {
 		const ex = S.exporting, p = E.p;
 		const nameIn = h('input.st-input', { type: 'text', value: p.fileName, maxlength: 100, 'aria-label': 'File name', spellcheck: 'false' });
 		const clear = h('button.st-clear', { type: 'button', 'aria-label': 'Clear the name', onclick: () => { nameIn.value = ''; E.p = Object.assign({}, E.p, { fileName: '' }); nameIn.focus(); clear.hidden = true; keep(); } }, icon('close', 16));
@@ -8702,17 +8705,17 @@ function clipStudio(r, c, o, saved, cat) {
 			h('div.st-field', h('small', 'Thumbnail'), coverRow(moment)),
 			h('div.st-field', h('small', 'What’s in it'), h('div.cs-what', what))];
 		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')), h('button.btn.outline', { type: 'button', 'data-key': 'export-stop', onclick: () => ex.stop() }, 'Stop')));
-		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo() }, icon('export', 18), 'Export video'));
+		else kids.push(failed ? h('p.st-fail', { role: 'alert' }, 'The export didn’t finish, so nothing was saved. Your edits are kept: you can try again.') : null, h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo() }, icon('export', 18), 'Export video'));
 		return sheet('Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
 	function paintSheet() {
 		const s = S.sheet, old = sheetHost.querySelector('.st-sheet'), key = old && old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
 		const top = old && old.scrollTop, row = old && old.querySelector('.cs-covers'), left = row && row.scrollLeft;
 		sheetHost.replaceChildren(!s ? '' : s === 'whatsin' ? whatsInSheet() : s === 'again' ? againSheet() : s === 'clips' ? clipsSheet()
-			: s.word ? wordSheet(s) : s.add ? addSheet(s) : exportSheet(s.moment));
+			: s.word ? wordSheet(s) : s.add ? addSheet(s) : exportSheet(s.moment, s.failed));
 		const now = sheetHost.querySelector('.st-sheet');
 		/* closed: the focus goes back to what opened it, or else to the tools, so the keys (Ctrl+Z) still work */
-		if (old && !now) (dlg.querySelector('[data-key="' + S.from + '"]') || toolsHost.querySelector('button') || dlg).focus();
+		if (old && !now) (dlg.querySelector('[data-key="' + (old.getAttribute('aria-label') === 'Export' ? 'ex-action' : S.from) + '"]') || toolsHost.querySelector('button') || dlg).focus();
 		/* drawn again while open (a choice, the progress): it stays where it was, with the focus */
 		if (!old || !now) return;
 		now.scrollTop = top;
@@ -8754,11 +8757,12 @@ function clipStudio(r, c, o, saved, cat) {
 		let rec;
 		try { rec = new MediaRecorder(stream, Object.assign(kind.mime ? { mimeType: kind.mime } : {}, { videoBitsPerSecond: sz.bitrate, audioBitsPerSecond: 128000 })); } catch { return toast('This browser couldn’t start making the video.'); }
 		const chunks = [];
-		let stopped = false, timer = 0;
+		let stopped = false, failed = false, timer = 0;
 		rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
 		const finish = () => { clearInterval(timer); stopSources(); clock = null; if (vid) { vid.pause(); vidNode.disconnect(); vidNode.connect(soundGain); } S.exporting = null; };
 		rec.onstop = () => {
 			finish();
+			if (failed) { if (S.sheet) S.sheet.failed = true; return paint(); }
 			if (stopped) { paint(); return toast('Stopped. Nothing was saved.'); }
 			const type = (rec.mimeType || kind.mime || 'video/mp4').split(';')[0], blob = new Blob(chunks, { type });
 			const name = Studio.fileName(E.p.fileName) + '.' + (/webm/.test(type) ? 'webm' : 'mp4');
@@ -8768,13 +8772,17 @@ function clipStudio(r, c, o, saved, cat) {
 			S.made = { url: URL.createObjectURL(blob), blob, name, about: (E.p.shape ? Studio.shapes[E.p.shape].label : 'As filmed') + (E.p.small ? ' · WhatsApp' : '') + ' · ' + Studio.sizeLabel(blob.size) };
 			S.sheet = null; paint();
 		};
-		S.exporting = { pct: 0, stop: () => { stopped = true; try { rec.stop(); } catch { finish(); paint(); } } };
+		if (S.sheet) S.sheet.failed = false;
+		const ex = { pct: 0, stop: () => { stopped = true; try { rec.stop(); } catch { finish(); paint(); } } };
+		S.exporting = ex;
+		const fail = () => { if (S.exporting !== ex || stopped) return; failed = true; ex.stop(); };
 		const t0 = ac.currentTime + 0.08;
-		if (video) { S.pi = 0; vid.currentTime = E.p.parts[0].fromMs / 1000; await new Promise((ok) => { vid.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 1500); }); vid.play().catch(() => {}); } else scheduleSound(sg, 0, t0);
+		if (video) { S.pi = 0; vid.currentTime = E.p.parts[0].fromMs / 1000; await new Promise((ok) => { vid.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 1500); }); vid.play().catch(fail); } else scheduleSound(sg, 0, t0);
 		scheduleMusic(dest, 0, t0);
 		clock = { at: t0, base: 0 };
 		rec.start(1000);
 		/* a timer, not frames: it keeps drawing while the window is behind another */
+		let last = -1, since = performance.now();
 		timer = setInterval(() => {
 			let t;
 			if (video) {
@@ -8782,6 +8790,8 @@ function clipStudio(r, c, o, saved, cat) {
 				if (ft >= p.toMs - 15 || vid.ended) { if (S.pi + 1 < parts.length) { S.pi++; vid.currentTime = parts[S.pi].fromMs / 1000; t = Cuts.startOf(parts, S.pi); } else t = total(); }
 				if (t == null) t = Math.min(total(), Cuts.startOf(parts, S.pi) + Math.max(0, ft - p.fromMs));
 			} else t = Math.min(total(), nowT());
+			/* 20 s on screen without moving at all: it won't finish. A slow one that moves is never cut off. */
+			if (t !== last || document.hidden) { last = t; since = performance.now(); } else if (t < total() && performance.now() - since > 20000) return fail();
 			drawFrame(g, sz.w, sz.h, t, t < 100, cover);
 			const pct = Math.floor((t / total()) * 100);
 			if (S.exporting && pct !== S.exporting.pct) { S.exporting.pct = pct; paintSheet(); }
@@ -8796,7 +8806,7 @@ function clipStudio(r, c, o, saved, cat) {
 			if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: m.name }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
 			download(m.name, m.blob); toast('Sharing isn’t available here, so the video was downloaded again.');
 		};
-		const back = () => { v.pause(); S.made = null; paint(); };
+		const back = () => { v.pause(); S.made = null; paint(); dlg.querySelector('.ex-action').focus(); };
 		return [edTop({ small: 'Clip Studio', title: 'Your video', closeName: 'Keep editing', onclose: back }), h('div.st-viewer-stage', v), h('div.st-saved', icon('check', 18), 'Downloaded as ' + m.name + ' · ' + m.about),
 			h('div.row.st-viewer-actions', h('button.btn.primary.big.grow', { type: 'button', 'data-key': 'made-share', onclick: share }, icon('share', 18), 'Share'), h('button.btn.tonal.big.grow', { type: 'button', 'data-key': 'made-back', onclick: back }, icon('edit', 18), 'Keep editing'))];
 	}
@@ -8853,6 +8863,10 @@ function clipStudio(r, c, o, saved, cat) {
 		if (S.exporting) return;
 		if (S.sheet) { S.sheet = null; paint(); } else if (S.full) { S.full = false; paint(); } else if (S.slider || S.mark != null || S.sel) { S.slider = null; S.mark = null; S.sel = null; paint(); } else close();
 	});
+	/* some browsers close it on a repeated Escape or Back whatever 'cancel' says: back up it comes (our own close() takes it away first) */
+	let held = null;
+	dlg.addEventListener('focusin', (e) => { held = e.target; });
+	dlg.addEventListener('close', () => { if (!dlg.isConnected) return; const at = held; dlg.showModal(); (at && at.isConnected ? at : dlg).focus(); });
 	/* Space plays; Ctrl+Z undoes; keys don't reach the page underneath (its Space makes a clip) */
 	dlg.addEventListener('keydown', (e) => {
 		const tg = e.target, typing = tg && /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName) && tg.type !== 'range' && tg.type !== 'checkbox';

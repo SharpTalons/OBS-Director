@@ -18,6 +18,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: "To this device" no longer turns green before anything is downloaded.
 - Browser: the PC's name is no longer cut off at the top of Monitor.
 - Browser: screen readers and voice control hear the words shown on buttons.
+- Browser: Clip Studio no longer disappears when you press Escape several times, and an export that can't finish now says so instead of waiting for ever.
 - Browser: Clip Studio's zoom keys no longer cover the timeline, and Ctrl+Z works straight after adding words.
 - Phone: replacing a video always keeps the full size and includes your latest music, sound and picture changes.
 - Phone: words and photos you only exported as a separate file are still there when you open the clip again.

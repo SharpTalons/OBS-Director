@@ -11,7 +11,7 @@ the Free Software Foundation; either version 2 of the License, or
 #pragma once
 
 /*
- * The Waiting list (27-rest-pc-app, 24): the video being made now in a card with its picture,
+ * The Video queue (27-rest-pc-app, 24): the video being made now in a card with its picture,
  * progress and time left (only once it is known) and Pause; then Next (drag a row by its handle
  * to change the order, Make next, ⋮), After the service (Start now) and Needs you (a moved
  * recording or a video that didn't work, with the fix on the row). Cancel always asks. The card
@@ -49,7 +49,7 @@ private:
 	QStringList order, nextOrder;
 	QFrame *making = nullptr, *nothing = nullptr;
 	QVBoxLayout *rowsBox = nullptr;
-	QPointer<QLabel> nowTitle, nowSub, nowLeft, nowWith;
+	QPointer<QLabel> nowOver, nowTitle, nowSub, nowLeft, nowWith;
 	QPointer<Kit::Progress> nowBar;
 	QPointer<Pages::Picture> nowPicture;
 	QPushButton *pauseAllKey = nullptr, *nowPause = nullptr;

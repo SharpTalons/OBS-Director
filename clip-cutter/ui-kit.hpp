@@ -185,6 +185,13 @@ private:
 	QList<QPushButton *> keys;
 };
 
+/* Screen readers. A row that is opened or chosen says so with its "accRow" property: true makes
+ * it a button (Windows offers to press it, which does what Enter does), false a list item with
+ * nothing to press. "sel" says chosen, "expanded" what folds. Its name is what it shows, unless it
+ * was given one; its own keys stay reachable, its words and pictures aren't read twice */
+void sayRow(QWidget *row); /* the name again from what the row shows now, told only if it changed */
+void installFaces();
+
 /* the Material switch */
 class Toggle : public QAbstractButton {
 	Q_OBJECT
@@ -290,11 +297,7 @@ class Progress : public QWidget {
 
 public:
 	explicit Progress(QWidget *parent = nullptr);
-	void setValue(double v)
-	{
-		value = v;
-		update();
-	}
+	void setValue(double v);
 	QSize sizeHint() const override { return {200, 4}; }
 
 protected:

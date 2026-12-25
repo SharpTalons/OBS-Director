@@ -23,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "booth-lists.hpp"
 #include "ui-kit.hpp"
 
+#include <QAccessible>
 #include <QApplication>
 #include <QBoxLayout>
 #include <QDateTime>
@@ -354,6 +355,13 @@ TimelineView::TimelineView(QWidget *parent) : QWidget(parent)
 void TimelineView::setPlayhead(qint64 ms)
 {
 	playhead = ms;
+	/* for screen readers: whole seconds, told when they change */
+	const qint64 second = ms / 1000;
+	if (second != property("now").toLongLong() || !property("now").isValid()) {
+		setProperty("now", second);
+		QAccessibleValueChangeEvent changed(this, second);
+		QAccessible::updateAccessibility(&changed);
+	}
 	update();
 }
 
@@ -361,6 +369,8 @@ void TimelineView::setLimits(qint64 a, qint64 b)
 {
 	limitA = a;
 	limitB = std::max(a + 1000, b);
+	setProperty("min", limitA / 1000);
+	setProperty("max", limitB / 1000);
 	if (viewA < limitA || viewB > limitB || viewB - viewA < 500)
 		showWhole();
 	else
@@ -1124,12 +1134,12 @@ void ClipEditor::buildTop(QVBoxLayout *outer)
 	});
 
 	/* ‹ Clip 2 of 4 › */
-	prevKey = new Kit::RoundKey("chevL", tr("Previous clip of this service"), 40, false, this);
+	prevKey = new Kit::RoundKey("chevL", tr("Previous clip of this session"), 40, false, this);
 	placeLabel = new QLabel(this);
 	placeLabel->setObjectName("place");
 	placeLabel->setAlignment(Qt::AlignCenter);
 	Kit::minSize(placeLabel, 84, 0);
-	nextKey = new Kit::RoundKey("chev", tr("Next clip of this service"), 40, false, this);
+	nextKey = new Kit::RoundKey("chev", tr("Next clip of this session"), 40, false, this);
 	top->addWidget(prevKey);
 	top->addWidget(placeLabel);
 	top->addWidget(nextKey);
@@ -2319,7 +2329,7 @@ void ClipEditor::saveOnly()
 void ClipEditor::saveAndNext()
 {
 	if (index + 1 >= siblings.size()) {
-		say(tr("This is the service's last clip"));
+		say(tr("This is the session's last clip"));
 		return;
 	}
 	if (changed() && !save(false))

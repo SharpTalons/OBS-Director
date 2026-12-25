@@ -204,6 +204,7 @@ public:
 	DayHead(QWidget *parent, std::function<void(int)> fold) : QFrame(parent), fold(std::move(fold))
 	{
 		setObjectName("dayHead");
+		setProperty("accRow", true);
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::StrongFocus);
 	}
@@ -259,6 +260,7 @@ public:
 	{
 		key = file + "|" + id;
 		setObjectName("clipRow");
+		setProperty("accRow", true);
 		setProperty("clipKey", key);
 		setProperty("clipFile", file);
 		setProperty("clipPath", path);
@@ -302,7 +304,6 @@ public:
 		h->addWidget(column(150, this, &keyLay, Qt::AlignRight));
 		h->addWidget(
 			more(this, MainWindow::tr("More for %1").arg(clipTitle(c)), [this](QMenu &m) { fillMore(m); }));
-		setAccessibleName(clipTitle(c));
 		search = (clipTitle(c) + " " + who).toLower();
 	}
 
@@ -335,6 +336,7 @@ public:
 				bar->setValue(j.value("progress").toDouble());
 				state->setText(words);
 				state->setAccessibleName(words);
+				Kit::sayRow(this);
 			}
 			return;
 		}
@@ -367,8 +369,8 @@ public:
 		};
 		/* a queued video's own key: never Extract */
 		auto toList = [&] {
-			keyOf(MainWindow::tr("Waiting list"), "o", [p, jid] { emit p->goToWaiting(jid); });
-			act->setAccessibleName(MainWindow::tr("Go to the Waiting list"));
+			keyOf(MainWindow::tr("Video queue"), "o", [p, jid] { emit p->goToWaiting(jid); });
+			act->setAccessibleName(MainWindow::tr("Go to the Video queue"));
 		};
 		auto extractAgain = [&] {
 			keyOf(MainWindow::tr("Extract again"), "amber",
@@ -401,9 +403,11 @@ public:
 			keyOf(MainWindow::tr("Pause"), "", [p, jid] { p->engine->setPaused(jid, true); });
 		} else if (st == "failed" || st == "missing") {
 			const bool video = st == "missing" && j.value("reason").toString() == "video";
-			say(st == "failed" ? MainWindow::tr("The video didn't work")
-			    : video        ? MainWindow::tr("Video not found")
-					   : MainWindow::tr("Recording not found"),
+			const bool none = st == "failed" && j.value("errorCode").toString() == "nothing_captured";
+			say(none             ? MainWindow::tr("This clip has no video")
+			    : st == "failed" ? MainWindow::tr("The video didn't work")
+			    : video          ? MainWindow::tr("Video not found")
+					     : MainWindow::tr("Recording not found"),
 			    "sayRed");
 			why->setText(Pages::failureWords(j));
 			why->show();
@@ -411,8 +415,10 @@ public:
 			if (st == "missing" && !video)
 				keyOf(MainWindow::tr("Find recording…"), "amber",
 				      [p, j] { Pages::findRecording(p->engine, p, j); });
-			else
+			else if (!none)
 				keyOf(MainWindow::tr("Extract again"), "amber", [p, jid] { p->engine->retry(jid); });
+			else if (!Pages::hopeless(j, clip))
+				extractAgain(); /* of the start and end it has now */
 		} else {
 			say(words, j.value("errorCode").toString() == "disk_full" ? "sayRed" : "grey");
 			if (changed)
@@ -434,6 +440,7 @@ public:
 			why->show();
 		}
 		stateLay->addStretch(1);
+		Kit::sayRow(this);
 		if (onKey || onDetails) {
 			QWidget *to = onDetails && !details->isHidden() ? details : static_cast<QWidget *>(act);
 			Pages::focusBuilt(to ? to : this);
@@ -529,7 +536,9 @@ private:
 		const QJsonObject j = job;
 		const bool live = isLive;
 		m.addAction(MainWindow::tr("Edit clip…"), p, [p, f, pa, cid] { emit p->editClip(f, pa, cid); });
-		if (!Pages::queued(j)) {
+		if (!Pages::queued(j) && Pages::hopeless(j, clip)) {
+			/* nothing to ask for */
+		} else if (!Pages::queued(j)) {
 			m.addAction(MainWindow::tr("Extract video using clip now"), p,
 				    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, true); });
 			if (live)
@@ -539,7 +548,7 @@ private:
 			const QString jid = j.value("id").toString();
 			if (j.value("state").toString() == "waiting" && live && j.value("when").toString() == "after")
 				m.addAction(MainWindow::tr("Start now"), p, [p, jid] { p->engine->startNow(jid); });
-			m.addAction(MainWindow::tr("Waiting list"), p, [p, jid] { emit p->goToWaiting(jid); });
+			m.addAction(MainWindow::tr("Video queue"), p, [p, jid] { emit p->goToWaiting(jid); });
 		}
 		if (!out.isEmpty() && QFileInfo::exists(out)) {
 			m.addSeparator();
@@ -604,7 +613,7 @@ struct ServicesPage::Day {
 	bool built = false, recording = false;
 };
 
-ServicesPage::ServicesPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Services"), parent), engine(e)
+ServicesPage::ServicesPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Sessions"), parent), engine(e)
 {
 	auto *find = addSearch(tr("Find a clip, person or day"));
 	connect(find, &QLineEdit::textChanged, this, [this] { filter(); });
@@ -619,8 +628,8 @@ ServicesPage::ServicesPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 	addAction(folder);
 
 	QPushButton *toUsers = nullptr;
-	nothing = empty(tr("No services yet"),
-			tr("A service shows here when the controller's phone sends its booth list. Choose a "
+	nothing = empty(tr("No sessions yet"),
+			tr("A session shows here when the controller's phone sends its booth list. Choose a "
 			   "controller on Users."),
 			widget(), &toUsers, tr("Go to Users"));
 	connect(toUsers, &QPushButton::clicked, this, &ServicesPage::goToUsers);
@@ -731,7 +740,7 @@ void ServicesPage::readLists()
 				}
 			});
 			hh->addWidget(d->all);
-			d->more = more(d->head, tr("More for this service"), [this, d](QMenu &m) {
+			d->more = more(d->head, tr("More for this session"), [this, d](QMenu &m) {
 				bool someWithout = false;
 				for (const QJsonObject &cl : d->clips) {
 					const QJsonObject j = latest.value(d->file + "|" + cl.value("id").toString());
@@ -916,7 +925,7 @@ void ServicesPage::sayBox(DateBox *b)
 		       (b->date.year() != today.year() ? " · " + QString::number(b->date.year()) : QString());
 	b->name->setFullText(name);
 	const int n = int(b->list.size());
-	b->facts->setFullText((n == 1 ? tr("1 service") : tr("%1 services").arg(n)) + " · " +
+	b->facts->setFullText((n == 1 ? tr("1 session") : tr("%1 sessions").arg(n)) + " · " +
 			      (clips == 1 ? tr("1 clip") : tr("%1 clips").arg(clips)));
 	const QString ink = b->tone.bright.isValid() ? "color: " + b->tone.bright.name() + ";"
 						     : QStringLiteral("color: {text2};");
@@ -1055,16 +1064,21 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	if (!at.date.isValid())
 		title = QFileInfo(d->file).completeBaseName();
 	else if (title.isEmpty())
-		title = tr("Service");
+		title = tr("Session");
 	if (at.date.isValid() && !at.rest.isEmpty())
 		title += " · " + at.rest;
 	d->title->setFullText(title);
 	d->time->set(time, d->tone);
 	d->card->setTone(d->tone);
 	const bool isOpen = open.value(d->name);
-	d->head->setAccessibleName(MainWindow::serviceName(d->file) + ", " + sub +
-				   (d->listFrom.isEmpty() ? QString() : ", " + d->listFrom) +
-				   (isOpen ? tr(", open") : tr(", folded")));
+	const QString said = MainWindow::serviceName(d->file) + ", " + d->title->text() + ", " +
+			     QString(sub).replace(QStringLiteral(" · "), QStringLiteral(", ")) +
+			     (recording ? ", " + tr("Recording now") : QString()) +
+			     (d->listFrom.isEmpty() ? QString() : ", " + d->listFrom) +
+			     (isOpen ? tr(", open") : tr(", folded"));
+	if (said != d->head->accessibleName())
+		d->head->setAccessibleName(said);
+	d->head->setProperty("expanded", isOpen);
 	d->all->setText(live ? tr("Extract all after the service") : tr("Extract all now"));
 	d->all->setVisible(isOpen && without > 0);
 	for (ClipRow *r : d->list)

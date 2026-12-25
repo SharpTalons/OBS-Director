@@ -58,6 +58,9 @@ bool queued(const QJsonObject &job);
  * 45%", "In the queue · next", "In the queue · 3rd", "Starts after the service", … [live]: OBS
  * records or streams; [held]: Pause all */
 QString queueWords(const QJsonObject &job, const QJsonArray &jobs, bool live, bool held);
+/* nothing of the clip was recorded, and its start and end are as they were asked for: asking
+ * again gives the same, so no key offers it. [clip] as the booth list has it, empty when not on it */
+bool hopeless(const QJsonObject &job, const QJsonObject &clip);
 /* one plain sentence for a video that didn't work (the phone's, ui/PageLogic.kt failure) */
 QString failureWords(const QJsonObject &job);
 /* a finished video that lacks part of its clip ("missing": [{from, to}] and "warning" on the job):
@@ -72,7 +75,7 @@ bool openFile(const QString &path);
 void showInFolder(const QString &path);
 void openVideosFolder(CutterEngine *engine);
 /* asks for the clip's video as the booth would, now or after the service; says why it can't */
-void makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
+bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
 	       bool now);
 /* asks where a moved recording is now and tries its video again */
 void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &job);
@@ -258,7 +261,7 @@ public:
 	explicit PageScroll(const QString &title, QWidget *parent = nullptr);
 	QLineEdit *addSearch(const QString &placeholder);
 	void addAction(QWidget *w);
-	/* the line under the title (the Waiting list's state) */
+	/* the line under the title (the Video queue's state) */
 	void setSub(const QString &text);
 	void setBanner(Banner *b);
 	QVBoxLayout *body() const { return bodyLayout; }

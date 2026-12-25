@@ -99,14 +99,17 @@ internal object TimelineMetrics {
     val HANDLE_TOUCH = 44.dp
     /** ends snap to the playhead, other ends, the start and the end within this */
     val SNAP = 8.dp
+    /** an empty lane's Add tile: what is drawn, and what a finger can hit */
+    val ADD_SHOWN = 36.dp
+    val ADD_TOUCH = 48.dp
     /** the zoom a timeline opens at, and its limits */
     val PER_SECOND = 12.dp
     val MOST_PER_SECOND = 300.dp
 
-    fun laneHeight(kind: StudioLayerKind, video: Boolean): Dp = when (kind) {
+    fun laneHeight(kind: StudioLayerKind): Dp = when (kind) {
         StudioLayerKind.WORDS -> 30.dp
         StudioLayerKind.PHOTOS -> 52.dp
-        StudioLayerKind.VIDEO -> if (video) 52.dp else 24.dp
+        StudioLayerKind.VIDEO -> 52.dp
         StudioLayerKind.VIDEO_SOUND -> 44.dp
         StudioLayerKind.MUSIC -> 36.dp
     }
@@ -204,7 +207,6 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
     val dp = density.density
     val p = ed.project
     val video = p.kind == StudioProject.VIDEO
-    val layers = p.layers.ifEmpty { defaultLayers() }
     val total = Cuts.total(p.parts).coerceAtLeast(1)
     val scope = rememberCoroutineScope()
     var scroll by remember { mutableFloatStateOf(0f) }
@@ -220,9 +222,9 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
         if (ui.pxPerMs <= 0f) ui.pxPerMs = (TimelineMetrics.PER_SECOND.value * dp / 1000f).coerceIn(minOf(minPx, maxPx), maxPx)
         val px = ui.pxPerMs.coerceIn(minOf(minPx, maxPx), maxPx)
         // each lane's top and height, in the scrolled content
-        var y = 0f
-        val lanes = layers.map { l -> val h = TimelineMetrics.laneHeight(l.kind, video).value * dp; Triple(l.kind, y, h).also { y += h + TimelineMetrics.GAP.value * dp } }
-        val contentH = y
+        val placed = studioLanes(p)
+        val lanes = placed.map { Triple(it.kind, it.top.value * dp, it.height.value * dp) }
+        val contentH = lanesEnd(placed).value * dp
         val maxScroll = (contentH - (heightPx - rulerPx)).coerceAtLeast(0f)
         if (scroll > maxScroll) scroll = maxScroll
         val model = TModel(p, widthPx, ui.t, px, rulerPx, gutterPx, scroll, lanes, ui.chosen, dp)
@@ -497,16 +499,10 @@ private fun Lane(kind: StudioLayerKind, m: TModel, side: StudioSide, peaks: Floa
     val w = m.widthPx
     if (blocks.isEmpty()) {
         val label = when (kind) { StudioLayerKind.WORDS -> "Add words"; StudioLayerKind.PHOTOS -> "Add photos"; StudioLayerKind.MUSIC -> "Add music"; else -> null }
-        if (kind == StudioLayerKind.VIDEO && !m.video) {
-            // a sound clip has no video: a slim dashed lane says so
-            val a = maxOf(m.gutterPx + 6 * m.dp, m.x(0)); val z = minOf(w + 20 * m.dp, m.x(m.total))
-            if (z > a) Dashed(Modifier.offset(x = a.toDpX()).width((z - a).toDpX()).fillMaxHeight()) {
-                Text("No video in this clip", style = Type.small.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp))
-            }
-        } else if (label != null) {
+        if (label != null) {
             val (a, z) = m.addTile()
-            Dashed(Modifier.offset(x = a.toDpX()).width((z - a).toDpX()).fillMaxHeight().semantics { contentDescription = label; onClick(label) { false } }) {
+            Dashed(Modifier.offset(x = a.toDpX()).width((z - a).toDpX()).fillMaxHeight().semantics { contentDescription = label; onClick(label) { false } }
+                .padding(vertical = (TimelineMetrics.ADD_TOUCH - TimelineMetrics.ADD_SHOWN) / 2)) {
                 Row(Modifier.align(Alignment.CenterStart).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Add, null, tint = T.text2, modifier = Modifier.size(18.dp))
                     Text(label, style = Type.body.copy(color = T.text2), maxLines = 1, modifier = Modifier.padding(start = 6.dp))

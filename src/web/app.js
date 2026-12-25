@@ -7405,7 +7405,7 @@ const Studio = {
 		music: { label: 'Music', h: 44 },
 	},
 	/* the categories along the bottom; each shows its own tools and add button */
-	cats: [['canvas', 'Canvas', 'aspect'], ['trim', 'Trim', 'cut'], ['picture', 'Picture and video', 'photo'], ['sound', 'Sound', 'music'], ['words', 'Words', 'text'], ['thumbnail', 'Thumbnail', 'cover'], ['export', 'Export', 'export']],
+	cats: [['picture', 'Picture', 'photo'], ['words', 'Words', 'text'], ['sound', 'Sound', 'music'], ['trim', 'Trim', 'cut'], ['canvas', 'Canvas', 'aspect']],
 	MIN_PHOTO_MS: 500,
 	DUCKED: 0.3,
 	size(shape, wa) { const s = this.shapes[shape][wa ? 'small' : 'full']; return { w: s[0], h: s[1], bitrate: s[2] }; },
@@ -7661,6 +7661,9 @@ const Cuts = {
 	},
 };
 
+/** The colours drawn into the exported picture that more than one thing uses. */
+const INK = { white: '#fff', black: '#000', dark: 'rgb(20,20,24)' };
+
 /**
  * Where Clip Studio's words go on a frame and how they wrap, as the app's core/WordsLayout.kt: the preview, the finished
  * video and the finger all use this. A title is a band near the top, a lower third a band (and a lighter one for its
@@ -7673,10 +7676,10 @@ const WordsLayout = {
 	/** [b] laid out on a [w]×[h] frame with the 2D context [g] (for measuring): { box, bands: [{ box, lines: [{ text, x, baseline, size, bold }], bg, ink, radius }] } or null */
 	layout(b, w, h, g) {
 		const u = Math.min(w, h) / 1080, s = Math.max(0.5, Math.min(2, Number.isFinite(b.scale) ? b.scale : 1));
-		const [bg, ink] = b.look === 'white' ? ['#ffffff', 'rgb(20,20,24)'] : b.look === 'plain' ? [null, '#ffffff'] : ['rgb(0,71,135)', '#ffffff'];
+		const [bg, ink] = b.look === 'white' ? [INK.white, INK.dark] : b.look === 'plain' ? [null, INK.white] : ['rgb(0,71,135)', INK.white];
 		const specs = (b.kind === 'lower' ? [
 			{ text: b.text, size: 46 * u, bold: true, pad: 18 * u, bg, ink, center: false },
-			{ text: b.line2 || '', size: 34 * u, bold: false, pad: 18 * u * 0.8, bg: b.look === 'plain' ? null : 'rgba(240,240,240,.92)', ink: b.look === 'plain' ? '#ffffff' : 'rgb(20,20,24)', center: false },
+			{ text: b.line2 || '', size: 34 * u, bold: false, pad: 18 * u * 0.8, bg: b.look === 'plain' ? null : 'rgba(240,240,240,.92)', ink: b.look === 'plain' ? INK.white : INK.dark, center: false },
 		] : b.kind === 'title' ? [{ text: b.text, size: 64 * u, bold: true, pad: 22 * u, bg, ink, center: true }]
 			: [{ text: b.text, size: 52 * u, bold: true, pad: 20 * u, bg, ink, center: true }]).filter((x) => String(x.text || '').trim());
 		if (!specs.length) return null;
@@ -7811,7 +7814,7 @@ const Projects = {
  */
 function clipStudio(r, c, o, saved, cat) {
 	const video = o.kind === 'video', key = video ? o.file + '|' + c.id : r.file + '|' + c.id;
-	const LAYERS = { WORDS: { label: 'Words layer', icon: 'text', h: 30 }, PHOTOS: { label: 'Photos layer', icon: 'photo', h: 52 }, VIDEO: { label: 'Video layer', icon: 'film', h: video ? 52 : 24 }, VIDEO_SOUND: { label: 'Clip sound layer', icon: 'peak', h: 44 }, MUSIC: { label: 'Music layer', icon: 'music', h: 36 } };
+	const LAYERS = { WORDS: { label: 'Words layer', icon: 'text', h: 30 }, PHOTOS: { label: 'Photos layer', icon: 'photo', h: 52 }, VIDEO: { label: 'Video layer', icon: 'film', h: 52 }, VIDEO_SOUND: { label: 'Clip sound layer', icon: 'peak', h: 44 }, MUSIC: { label: 'Music layer', icon: 'music', h: 36 } };
 	const d0 = new Date(r.startedAt || Date.now()), note = (c.note || '').trim();
 	const fresh = (parts) => ({
 		key, kind: o.kind, clipStart: c.startMs, clipEnd: c.endMs, clipSkips: cleanSkips(c).map((k) => k.slice()), parts,
@@ -7976,7 +7979,7 @@ function clipStudio(r, c, o, saved, cat) {
 	const overPhotos = (t) => E.p.photos.filter((p) => t >= p.fromMs && t < p.toMs).map((p) => Object.assign({}, p, { from: p.fromMs, to: p.toMs, img: imgOf(p.blob) }));
 	/** one frame at project time [t]; [cover]: the thumbnail chosen instead (the finished video's first moment) */
 	function drawFrame(g, W, H, t, cover, coverImg) {
-		g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+		g.fillStyle = INK.black; g.fillRect(0, 0, W, H);
 		if (cover && coverImg) { const iw = coverImg.width || coverImg.naturalWidth, ih = coverImg.height || coverImg.naturalHeight, k = Math.max(W / iw, H / ih); g.drawImage(coverImg, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k); }
 		else if (video) {
 			const ph = overPhotos(t), shift = 0.25 * W * VS.beside(ph, t);
@@ -7998,10 +8001,10 @@ function clipStudio(r, c, o, saved, cat) {
 		const g = prev.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		drawFrame(g, W, H, S.t);
 		/* what is chosen, outlined; the centre line while words snap to it */
-		const sel = S.sel;
-		if (sel && sel.type === 'words') { const w = E.p.words.find((x) => x.id === sel.id); const L = w && S.t >= w.fromMs && S.t < w.toMs ? WordsLayout.layout(w, W, H, g) : null; if (L) { g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.roundRect ? g.roundRect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8, 10) : g.rect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8); g.stroke(); } }
-		if (sel && sel.type === 'photo') { const p = overPhotos(S.t).find((x) => x.id === sel.id); if (p && p.look === 'corner' && p.img) { const b = VS.cornerRect(p, W, H, p.img.naturalWidth, p.img.naturalHeight, false); g.strokeStyle = '#fff'; g.lineWidth = 3; g.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12); } }
-		if (S.guide) { g.save(); g.strokeStyle = 'rgba(255,255,255,.8)'; g.setLineDash([4, 4]); g.lineWidth = 1; g.beginPath(); if (S.guide.x) { g.moveTo(W / 2, 0); g.lineTo(W / 2, H); } if (S.guide.y) { g.moveTo(0, H / 2); g.lineTo(W, H / 2); } g.stroke(); g.restore(); }
+		const sel = S.sel, mark = tokenColour('--on-picture');
+		if (sel && sel.type === 'words') { const w = E.p.words.find((x) => x.id === sel.id); const L = w && S.t >= w.fromMs && S.t < w.toMs ? WordsLayout.layout(w, W, H, g) : null; if (L) { g.strokeStyle = mark; g.lineWidth = 3; g.beginPath(); g.roundRect ? g.roundRect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8, 10) : g.rect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8); g.stroke(); } }
+		if (sel && sel.type === 'photo') { const p = overPhotos(S.t).find((x) => x.id === sel.id); if (p && p.look === 'corner' && p.img) { const b = VS.cornerRect(p, W, H, p.img.naturalWidth, p.img.naturalHeight, false); g.strokeStyle = mark; g.lineWidth = 3; g.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12); } }
+		if (S.guide) { g.save(); g.strokeStyle = mark; g.globalAlpha = 0.8; g.setLineDash([4, 4]); g.lineWidth = 1; g.beginPath(); if (S.guide.x) { g.moveTo(W / 2, 0); g.lineTo(W / 2, H); } if (S.guide.y) { g.moveTo(0, H / 2); g.lineTo(W, H / 2); } g.stroke(); g.restore(); }
 		const empty = !video && !E.p.shots.length && !E.p.words.length;
 		emptyNote.hidden = !empty;
 		paintTime();
@@ -8011,13 +8014,16 @@ function clipStudio(r, c, o, saved, cat) {
 
 	/* ---------- the timeline: a gutter of layer icons, the lanes sliding under a fixed playhead in the middle */
 	const RULER = 26, GUT = 44, GAP = 6, HANDLE = 14, GRAB = 22;
-	const tlCanvas = h('canvas.cs-tl-canvas', { 'aria-hidden': 'true' });
+	const tlCanvas = h('canvas.cs-tl-canvas', { tabindex: '0', role: 'slider', 'aria-label': 'Timeline: where the playhead is', 'aria-valuemin': '0', 'data-key': 'cs-tl' });
 	const gutter = h('div.cs-gutter');
 	const addTiles = h('div.cs-adds');
-	const zoomKeys = h('div.cs-zoom', edIcon('zoomOut', 'Zoom the timeline out', () => zoomBy(1 / 1.6), { key: 'tl-zoom-out', size: 20 }), edIcon('zoomIn', 'Zoom the timeline in', () => zoomBy(1.6), { key: 'tl-zoom-in', size: 20 }));
 	const tlBox = h('div.cs-tl-box', tlCanvas, addTiles, h('div.cs-playhead', { 'aria-hidden': 'true' }));
-	const tl = h('div.cs-tl', { tabindex: '0', role: 'slider', 'aria-label': 'Timeline: where the playhead is', 'aria-valuemin': '0', 'data-key': 'cs-tl' }, gutter, tlBox, zoomKeys);
-	const laneTops = () => { const tops = {}; let y = RULER; for (const l of E.p.layers) { tops[l.id] = y; y += LAYERS[l.kind].h + GAP; } return { tops, height: y }; };
+	const tl = h('div.cs-tl', gutter, tlBox);
+	/* a project without a video has no video lane; a lane with nothing in it is low (its Add tile still gives a finger 44) */
+	const lanes = () => E.p.layers.filter((l) => video || l.kind !== 'VIDEO');
+	const empty = (kind) => (kind === 'WORDS' ? !E.p.words.length : kind === 'PHOTOS' ? !(video ? E.p.photos : E.p.shots).length : kind === 'MUSIC' && !E.p.music);
+	const laneH = (kind) => (empty(kind) ? 36 : LAYERS[kind].h);
+	const laneTops = () => { const tops = {}; let y = RULER; for (const l of lanes()) { tops[l.id] = y; y += laneH(l.kind) + (empty(l.kind) ? GAP + 2 : GAP); } return { tops, height: y }; };
 	const tlW = () => tlBox.clientWidth;
 	const fitPps = () => { if ((S.autoFit || !S.pps) && tlW()) { S.pps = Math.max(2, Math.min(200, (tlW() * 0.8) / Math.max(1, total() / 1000))); S.autoFit = true; } };
 	const xOf = (t) => tlW() / 2 - GUT / 2 + ((t - S.t) / 1000) * S.pps; // in the box's own px (the box is right of the gutter)
@@ -8056,16 +8062,9 @@ function clipStudio(r, c, o, saved, cat) {
 		const fine = barMeasure(true);
 		const wave = (y, hh, colour, value) => { g.fillStyle = colour; for (let x = Math.max(0, x0) + 2; x < Math.min(W, x1) - 2; x += fine.pitch) soundBar(g, x, y + hh / 2, Math.min(1, value(tOf(x))) * (hh - 8), fine); };
 		const peakAt = (arr, t) => { const a = Math.max(0, Math.floor(t / 10)), b = Math.min(arr.length, a + Math.max(1, Math.ceil(300 / S.pps))); let mx = 0; for (let i = a; i < b; i++) if (arr[i] > mx) mx = arr[i]; return Math.sqrt(mx); };
-		for (const l of E.p.layers) {
-			const y = tops[l.id], hh = LAYERS[l.kind].h;
-			if (l.kind === 'VIDEO' && !video) {
-				g.save(); g.setLineDash([5, 4]); g.strokeStyle = tokenColour('--line-strong'); rr(Math.max(1, x0), y + 0.5, Math.min(W - 1, x1) - Math.max(1, x0), hh - 1, 8); g.stroke(); g.restore();
-				g.fillStyle = tokenColour('--text-2'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'middle'; g.fillText('No video in this clip', Math.max(1, x0) + 12, y + hh / 2);
-			}
-		}
 		for (const b of blocks()) {
 			const l = layerOf(b.lane); if (!l) continue;
-			const y = tops[l.id], hh = LAYERS[b.lane].h, bx = xOf(b.from), bw = xOf(b.to) - bx;
+			const y = tops[l.id], hh = laneH(b.lane), bx = xOf(b.from), bw = xOf(b.to) - bx;
 			if (bx + bw < -20 || bx > W + 20) continue;
 			const on = isSel(b), inset = b.type === 'part' || b.type === 'shot' ? 1.5 : 0;
 			g.save(); rr(bx + inset, y, bw - 2 * inset, hh, 8); g.clip();
@@ -8091,8 +8090,8 @@ function clipStudio(r, c, o, saved, cat) {
 			g.restore();
 			if (on) {
 				/* chosen: a white outline and a handle at each end */
-				g.strokeStyle = '#fff'; g.lineWidth = 2; rr(bx + inset + 1, y + 1, bw - 2 * inset - 2, hh - 2, 8); g.stroke();
-				if (b.type !== 'music') for (const ex of [bx + inset, bx + bw - inset]) { g.fillStyle = '#fff'; rr(ex - HANDLE / 2, y, HANDLE, hh, 5); g.fill(); g.fillStyle = tokenColour('--ground'); g.fillRect(ex - 1, y + hh / 2 - 6, 2, 12); }
+				g.strokeStyle = tokenColour('--on-picture'); g.lineWidth = 2; rr(bx + inset + 1, y + 1, bw - 2 * inset - 2, hh - 2, 8); g.stroke();
+				if (b.type !== 'music') for (const ex of [bx + inset, bx + bw - inset]) { g.fillStyle = tokenColour('--on-picture'); rr(ex - HANDLE / 2, y, HANDLE, hh, 5); g.fill(); g.fillStyle = tokenColour('--ground'); g.fillRect(ex - 1, y + hh / 2 - 6, 2, 12); }
 			}
 		}
 		/* the stretch being cut out: hatched red from the mark to the playhead */
@@ -8103,29 +8102,29 @@ function clipStudio(r, c, o, saved, cat) {
 			for (let x = xa - hh; x < xb; x += 12) { g.beginPath(); g.moveTo(x, y + hh); g.lineTo(x + hh, y); g.stroke(); }
 			g.restore(); g.strokeStyle = tokenColour('--rec'); g.lineWidth = 2; g.strokeRect(xa, y, xb - xa, hh);
 			const lab = (Math.round((b2 - a) / 100) / 10).toFixed(1) + ' s'; g.font = '600 ' + 13 * textScale() + 'px ' + font; const lw = g.measureText(lab).width;
-			if (xb - xa > lw + 12) { g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(lab, (xa + xb) / 2 - lw / 2, y + hh / 2); }
+			if (xb - xa > lw + 12) { g.fillStyle = tokenColour('--on-picture'); g.textBaseline = 'middle'; g.fillText(lab, (xa + xb) / 2 - lw / 2, y + hh / 2); }
 		}
 		/* while an edge is dragged, its time in a bubble on the ruler */
 		if (S.g && S.g.bubble != null) timeBubble(g, W, xOf(S.g.bubble), 2, (Math.round(S.g.bubbleLen / 100) / 10).toFixed(1) + ' s');
 		/* the gutter's icons, and a dashed tile in each empty lane */
-		const gk = E.p.layers.map((l) => edIcon(LAYERS[l.kind].icon, LAYERS[l.kind].label, () => chooseLayer(l), { key: 'layer-' + l.kind, size: 20 }));
-		gk.forEach((b, n) => { b.style.top = tops[E.p.layers[n].id] + (LAYERS[E.p.layers[n].kind].h - 44) / 2 + 'px'; if (S.sel && S.sel.type === 'layer' && S.sel.id === E.p.layers[n].id) b.classList.add('on'); });
+		const rows = lanes(), gk = rows.map((l) => edIcon(LAYERS[l.kind].icon, LAYERS[l.kind].label, () => chooseLayer(l), { key: 'layer-' + l.kind, size: 20 }));
+		gk.forEach((b, n) => { b.style.top = tops[rows[n].id] + (laneH(rows[n].kind) - 44) / 2 + 'px'; if (S.sel && S.sel.type === 'layer' && S.sel.id === rows[n].id) b.classList.add('on'); });
 		if (gutter.childElementCount !== gk.length || gutter.dataset.sig !== JSON.stringify([tops, S.sel])) { gutter.replaceChildren(...gk); gutter.dataset.sig = JSON.stringify([tops, S.sel]); }
 		const tiles = [];
-		const tile = (kind, label, fn) => { const l = layerOf(kind); if (!l) return; const hh = LAYERS[kind].h, el = h('button.cs-add', { type: 'button', 'data-key': 'add-' + kind, onclick: fn, style: { top: tops[l.id] + 'px', height: hh + 'px', left: Math.max(0, x0) + 'px' } }, icon('plus', 16), label); tiles.push(el); };
+		const tile = (kind, label, fn) => { const l = layerOf(kind); if (!l) return; const hh = laneH(kind), el = h('button.cs-add', { type: 'button', 'data-key': 'add-' + kind, onclick: fn, style: { top: tops[l.id] + 'px', height: hh + 'px', left: Math.max(0, x0) + 'px' } }, icon('plus', 16), label); tiles.push(el); };
 		if (!E.p.words.length) tile('WORDS', 'Add words', () => { S.tab = 'words'; paint(); });
 		if (!(video ? E.p.photos.length : E.p.shots.length)) tile('PHOTOS', 'Add photos', () => addPhotosNow());
 		if (!E.p.music) tile('MUSIC', 'Add music', () => songPicker.click());
 		const sig = JSON.stringify(tiles.map((t) => [t.dataset.key, t.style.top, t.style.left]));
 		if (addTiles.dataset.sig !== sig) { addTiles.replaceChildren(...tiles); addTiles.dataset.sig = sig; }
-		tl.setAttribute('aria-valuemax', String(Math.round(L / 1000))); tl.setAttribute('aria-valuenow', String(Math.round(S.t / 1000))); tl.setAttribute('aria-valuetext', shortTime(S.t) + ' of ' + shortTime(L));
+		tlCanvas.setAttribute('aria-valuemax', String(Math.round(L / 1000))); tlCanvas.setAttribute('aria-valuenow', String(Math.round(S.t / 1000))); tlCanvas.setAttribute('aria-valuetext', shortTime(S.t) + ' of ' + shortTime(L));
 	}
 	const chooseLayer = (l) => { stopPlay(); S.sel = S.sel && S.sel.type === 'layer' && S.sel.id === l.id ? null : { type: 'layer', id: l.id }; S.slider = null; paint(); };
 
 	/** what is under [x], [y] of the timeline box: { b (block), edge: 'from'|'to'|null } or null */
 	function hitTl(x, y) {
 		const { tops } = laneTops();
-		const lane = E.p.layers.find((l) => y >= tops[l.id] && y < tops[l.id] + LAYERS[l.kind].h + GAP / 2);
+		const lane = lanes().find((l) => y >= tops[l.id] && y < tops[l.id] + laneH(l.kind) + GAP / 2);
 		if (!lane) return null;
 		const bs = blocks().filter((b) => b.lane === lane.kind || (lane.kind === 'VIDEO' && b.type === 'part' && video));
 		/* a chosen block's handles reach a finger's width round its ends */
@@ -8258,6 +8257,8 @@ function clipStudio(r, c, o, saved, cat) {
 		},
 	});
 	tl.addEventListener('wheel', (e) => {
+		/* lanes that don't all fit scroll with the wheel; Shift, or a sideways swipe, still moves along */
+		if (!e.ctrlKey && !e.metaKey && !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && tl.scrollHeight > tl.clientHeight + 1) return;
 		e.preventDefault();
 		if (e.ctrlKey || e.metaKey) { S.autoFit = false; S.pps = Math.max(2, Math.min(400, S.pps * Math.exp(-e.deltaY / 300))); paintTl(); }
 		else { stopPlay(); seek(S.t + ((e.deltaX || e.deltaY) / S.pps) * 1000); }
@@ -8436,11 +8437,11 @@ function clipStudio(r, c, o, saved, cat) {
 	const bringBack = () => { stopPlay(); const old = E.p.parts, now = firstParts(); edit((p) => Object.assign({}, p, { parts: now, words: p.words.map((w) => { const a = Cuts.carry(w.fromMs, old, now); return a == null ? w : Object.assign({}, w, { fromMs: a, toMs: a + (w.toMs - w.fromMs) }); }), photos: p.photos.map((x) => { const a = Cuts.carry(x.fromMs, old, now); return a == null ? x : Object.assign({}, x, { fromMs: a, toMs: a + (x.toMs - x.fromMs) }); }) })); toast('Everything cut is back.'); };
 
 	/* ---------- the chrome: top bar, transport, tools, tabs */
-	const dlg = h('dialog.studio.cs', { 'aria-label': 'Clip Studio' });
+	const dlg = h('dialog.studio.cs', { 'aria-label': 'Clip Studio', tabindex: '-1' });
 	const topHost = h('div.cs-top-host'), trHost = h('div.cs-tr-host'), toolsHost = h('div.cs-tools-host'), tabsHost = h('div.cs-tabs-host'), sheetHost = h('div.st-sheet-host'), viewer = h('div.st-viewer');
 	const fullBar = h('div.cs-fullbar');
 	const timeEl = h('div.cs-time');
-	const body = h('div.ex-col.cs-col', topHost, pictureBox, trHost, tl, toolsHost, tabsHost);
+	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, tl), toolsHost, tabsHost);
 	dlg.append(body, fullBar, viewer, sheetHost, picker, songPicker);
 	function paintTime() { timeEl.replaceChildren(h('b', shortTime(S.t)), h('span', ' / ' + clipLength(total()))); }
 	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }], ['Start again', () => { S.sheet = 'again'; paint(); }, true]];
@@ -8448,13 +8449,14 @@ function clipStudio(r, c, o, saved, cat) {
 		const small = 'Clip Studio · ' + (S.saving ? 'saving…' : 'saved');
 		const old = topHost.firstChild;
 		if (old && old.dataset.sig === small + S.exporting) return; // the ⋮ menu may be open
-		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: video ? 'Save' : 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = video ? 'save' : 'export'; paint(); }, menu: menu() });
+		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = { moment: Math.round(S.t) }; paint(); }, menu: menu() });
 		bar.dataset.sig = small + S.exporting;
 		topHost.replaceChildren(bar);
 	}
 	function paintTransport() {
 		const tr = edTransport({ left: timeEl, playing: S.playing, onplay: toggle, playName: S.playing ? 'Pause' : 'Play',
-			right: [edIcon('undo', 'Undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !E.back.length }), edIcon('redo', 'Redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !E.fwd.length }), edIcon('full', 'Full screen', () => { S.full = true; paint(); }, { key: 'full' })] });
+			right: [edIcon('undo', 'Undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !E.back.length }), edIcon('redo', 'Redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !E.fwd.length }),
+				edIcon('zoomOut', 'Zoom the timeline out', () => zoomBy(1 / 1.6), { key: 'tl-zoom-out', size: 20 }), edIcon('zoomIn', 'Zoom the timeline in', () => zoomBy(1.6), { key: 'tl-zoom-in', size: 20 }), edIcon('full', 'Full screen', () => { S.full = true; paint(); }, { key: 'full' })] });
 		trHost.replaceChildren(tr);
 		paintTime();
 	}
@@ -8523,29 +8525,24 @@ function clipStudio(r, c, o, saved, cat) {
 			const what = { WORDS: [edKey('Add words', 'plus', () => newWords('text'), { main: true, key: 'l-add' }), edKey('Delete all words', 'trash', () => { edit((q) => Object.assign({}, q, { words: [] })); S.sel = null; paint(); }, { negative: true, off: !p.words.length, key: 'l-delete' })],
 				PHOTOS: [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'l-add' }), edKey('Delete all photos', 'trash', () => { edit((q) => Object.assign({}, q, { shots: [], photos: [], cover: '' })); S.sel = null; paint(); }, { negative: true, off: !(p.shots.length || p.photos.length), key: 'l-delete' })],
 				MUSIC: [edKey(p.music ? 'Change music' : 'Add music', 'music', () => songPicker.click(), { main: !p.music, key: 'l-add' }), edKey('Delete music', 'trash', () => { edit((q) => Object.assign({}, q, { music: null })); S.sel = null; paint(); }, { negative: true, off: !p.music, key: 'l-delete' })],
-				VIDEO: [h('span.cs-note', video ? 'The video itself: choose a part on it to cut' : 'There’s no video in this clip')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
+				VIDEO: [h('span.cs-note', 'The video itself: choose a part on it to cut')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
 			row = [done(), ...what];
 		} else row = {
-			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey(), ...(video ? [] : [betweenKey(), zoomKey()])],
+			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey()],
 			trim: () => [edKey('Split', 'split', split, { key: 'split', name: 'Split at the line' }), edKey('Cut before', 'cutBefore', cutBefore, { key: 'cut-before', name: 'Cut before the line' }), edKey('Cut after', 'cutAfter', cutAfter, { key: 'cut-after', name: 'Cut after the line' }),
 				edKey('Cut out', 'cut', () => { stopPlay(); S.mark = S.t; S.sel = null; paint(); }, { main: true, key: 'cut-out', name: 'Cut out: marks the line, then move it to where the cut ends' }),
 				isCut() ? edKey('Bring back cuts', 'restore', bringBack, { key: 'bring-back' }) : null],
-			picture: () => [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'add-photos' }), edKey(S.fetching ? 'Taking pictures…' : 'From the recording', 'film', fromRecording, { busy: S.fetching, key: 'from-recording' }), ...(video ? [] : [fillKey(), betweenKey(), zoomKey()])],
+			picture: () => [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'add-photos' }), edKey(S.fetching ? 'Taking pictures…' : 'From the recording', 'film', fromRecording, { busy: S.fetching, key: 'from-recording' }), ...(video ? [] : [betweenKey(), zoomKey()])],
 			sound: () => [edKey(p.music ? 'Music' : 'Add music', p.music ? 'music' : 'plus', () => { if (p.music) { S.sel = { type: 'music', id: 'music' }; paint(); } else songPicker.click(); }, { main: !p.music, busy: S.loadingMusic, key: 'add-music' }),
 				edKey('Clip sound', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'sound-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'edit-audio', name: 'Edit audio: the clip’s own ends and cut-outs' })],
 			words: () => [edKey('Title', 'text', () => newWords('title'), { main: true, key: 'add-title' }), edKey('Lower third', 'list', () => newWords('lower'), { key: 'add-lower' }), edKey('Text', 'edit', () => newWords('text'), { key: 'add-text' })],
-			thumbnail: () => [edKey('First picture', 'cover', () => edit((q) => Object.assign({}, q, { cover: '' })), { on: !p.cover, key: 'cover-first' }),
-				...(video ? p.photos : p.shots).map((x, k) => { const b = edKey('Photo ' + (k + 1), 'photo', () => edit((q) => Object.assign({}, q, { cover: x.id })), { on: p.cover === x.id, key: 'cover-' + x.id, name: 'Photo ' + (k + 1) + ' as the thumbnail' }); b.firstChild.replaceWith(h('span.cs-thumb', { style: { backgroundImage: 'url("' + urlOf(x.blob) + '")' } })); return b; }),
-				video ? edKey('Use this moment', 'film', () => edit((q) => Object.assign({}, q, { cover: 'at:' + Math.round(S.t) })), { on: /^at:/.test(p.cover), key: 'cover-moment', name: 'Use the moment at the line as the thumbnail' }) : null],
-			export: () => [edKey('Export', 'export', () => { stopPlay(); S.sheet = 'export'; paint(); }, { main: true, key: 'export' }), video ? edKey('Save', 'down', () => { stopPlay(); S.sheet = 'save'; paint(); }, { key: 'save' }) : null],
 		}[S.tab]();
 		toolsHost.replaceChildren(edTools(row, { label: 'Tools' }));
 	}
-	const TABS = [['canvas', 'Canvas', 'aspect'], ['trim', 'Trim', 'cut'], ['picture', 'Picture', 'photo'], ['sound', 'Sound', 'music'], ['words', 'Words', 'text'], ['thumbnail', 'Thumbnail', 'cover'], ['export', 'Export', 'export']];
-	function paintTabs() { const t = edTabs(TABS, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
+	function paintTabs() { const t = edTabs(Studio.cats, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
 
 	/* ---------- the sheets: typing words, choosing photos, export, and the ⋮ menu's questions */
-	const seg = (label, options, value, set) => h('div.st-seg', { role: 'radiogroup', 'aria-label': label }, options.map(([v, text]) => h('button' + (v === value ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(v === value), onclick: () => set(v) }, text)));
+	const seg = (label, options, value, set) => h('div.st-seg', { role: 'radiogroup', 'aria-label': label }, options.map(([v, text]) => h('button' + (v === value ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(v === value), 'data-key': label + '-' + v, onclick: () => set(v) }, text)));
 	const sheet = (title, kids, onClose = () => { S.sheet = null; paint(); }) => h('div.st-scrim', { onclick: (e) => { if (e.target === e.currentTarget) onClose(); } },
 		h('div.st-sheet', { role: 'dialog', 'aria-label': title }, h('div.st-sheet-head', h('h3', title), h('button.st-icon.ex-icon', { type: 'button', 'aria-label': 'Close', onclick: onClose }, icon('close', 20))), ...kids));
 	const lowerNames = () => { try { return JSON.parse(localStorage.getItem('od.lowerNames') || '[]'); } catch { return []; } };
@@ -8610,7 +8607,33 @@ function clipStudio(r, c, o, saved, cat) {
 		return sheet('Choose another clip', [h('p.small', 'This one is kept as it is, to carry on later.'),
 			...r.clips.filter((x) => x.id !== c.id).map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); openStudio(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
 	}
-	function exportSheet(save) {
+	/** the thumbnail's choices, one row: the first picture, each photo and, over a video, the moment the line was at */
+	function coverRow(moment) {
+		const p = E.p;
+		const pick = (label, ic, cover, key, on, name) => {
+			const k = edKey(label, ic, () => edit((q) => Object.assign({}, q, { cover })), { key, name, off: !!S.exporting });
+			k.classList.toggle('on', on);
+			k.setAttribute('role', 'radio'); k.setAttribute('aria-checked', String(on)); k.tabIndex = on ? 0 : -1;
+			return k;
+		};
+		const keys = [pick('First picture', 'cover', '', 'cover-first', !p.cover),
+			...(video ? p.photos : p.shots).map((x, i) => { const k = pick('Photo ' + (i + 1), 'photo', x.id, 'cover-' + x.id, p.cover === x.id, 'Photo ' + (i + 1) + ' as the thumbnail'); k.firstChild.replaceWith(h('span.cs-thumb', { style: { backgroundImage: 'url("' + urlOf(x.blob) + '")' } })); return k; }),
+			video ? pick('Use this moment', 'film', 'at:' + moment, 'cover-moment', /^at:/.test(p.cover), 'Use the moment at the line as the thumbnail') : null].filter(Boolean);
+		/* a cover that has gone leaves the row reachable by Tab */
+		if (!keys.some((k) => k.tabIndex === 0)) keys[0].tabIndex = 0;
+		const row = h('div.cs-covers', { role: 'radiogroup', 'aria-label': 'Thumbnail' }, keys);
+		row.addEventListener('keydown', (e) => {
+			const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+			if (!d) return;
+			e.preventDefault();
+			const next = keys[(keys.indexOf(e.target.closest('button')) + d + keys.length) % keys.length];
+			next.click();
+			const now = sheetHost.querySelector('[data-key="' + next.dataset.key + '"]');
+			if (now) now.focus();
+		});
+		return row;
+	}
+	function exportSheet(moment) {
 		const ex = S.exporting, p = E.p;
 		const nameIn = h('input.st-input', { type: 'text', value: p.fileName, maxlength: 100, 'aria-label': 'File name', spellcheck: 'false' });
 		const clear = h('button.st-clear', { type: 'button', 'aria-label': 'Clear the name', onclick: () => { nameIn.value = ''; E.p = Object.assign({}, E.p, { fileName: '' }); nameIn.focus(); clear.hidden = true; keep(); } }, icon('close', 16));
@@ -8618,19 +8641,31 @@ function clipStudio(r, c, o, saved, cat) {
 		nameIn.addEventListener('input', () => { E.p = Object.assign({}, E.p, { fileName: nameIn.value }); clear.hidden = !nameIn.value; keep(); });
 		const px = (small) => { const z = frameSize(small); return Math.min(z.w, z.h) + 'p'; };
 		const mb = (small) => Studio.sizeLabel(((frameSize(small).bitrate + 128000) * total()) / 8000);
-		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + ' words' : null, video && p.photos.length ? p.photos.length + ' photos' : null, p.music ? 'music' : null].filter(Boolean).join(' · ');
+		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + (p.words.length === 1 ? ' word' : ' words') : null, video && p.photos.length ? p.photos.length + (p.photos.length === 1 ? ' photo' : ' photos') : null, p.music ? 'music' : null].filter(Boolean).join(' · ');
 		const kids = [h('div.st-field', h('small', 'File name'), h('div.st-name', nameIn, clear, h('span.st-ext', '.' + recorderType().ext))),
 			h('div.st-field', h('small', 'Size'), seg('Size', [[false, 'Full size · ' + px(false)], [true, 'WhatsApp · ' + px(true)]], p.small, (v) => { if (!ex) { E.p = Object.assign({}, E.p, { small: v }); keep(); paintSheet(); } }),
 				h('small.st-hint-line', 'About ' + mb(p.small) + (p.small ? ', a small file for chats' : ''))),
+			h('div.st-field', h('small', 'Thumbnail'), coverRow(moment)),
 			h('div.st-field', h('small', 'What’s in it'), h('div.cs-what', what))];
 		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')), h('button.btn.outline', { type: 'button', 'data-key': 'export-stop', onclick: () => ex.stop() }, 'Stop')));
-		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo(save) }, icon(save ? 'down' : 'export', 18), save ? 'Save and download' : 'Export video'));
-		return sheet(save ? 'Save the video' : 'Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
+		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo() }, icon('export', 18), 'Export video'));
+		return sheet('Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
 	function paintSheet() {
-		const s = S.sheet;
-		sheetHost.replaceChildren(!s ? '' : s === 'export' ? exportSheet(false) : s === 'save' ? exportSheet(true) : s === 'whatsin' ? whatsInSheet() : s === 'again' ? againSheet() : s === 'clips' ? clipsSheet()
-			: s.word ? wordSheet(s) : s.add ? addSheet(s) : '');
+		const s = S.sheet, old = sheetHost.querySelector('.st-sheet'), key = old && old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+		const top = old && old.scrollTop, row = old && old.querySelector('.cs-covers'), left = row && row.scrollLeft;
+		sheetHost.replaceChildren(!s ? '' : s === 'whatsin' ? whatsInSheet() : s === 'again' ? againSheet() : s === 'clips' ? clipsSheet()
+			: s.word ? wordSheet(s) : s.add ? addSheet(s) : exportSheet(s.moment));
+		const now = sheetHost.querySelector('.st-sheet');
+		/* closed: the focus goes back to what opened it, or else to the tools, so the keys (Ctrl+Z) still work */
+		if (old && !now) (dlg.querySelector('[data-key="' + S.from + '"]') || toolsHost.querySelector('button') || dlg).focus();
+		/* drawn again while open (a choice, the progress): it stays where it was, with the focus */
+		if (!old || !now) return;
+		now.scrollTop = top;
+		const covers = now.querySelector('.cs-covers');
+		if (covers && left != null) covers.scrollLeft = left;
+		const el = key && now.querySelector('[data-key="' + key + '"]');
+		if (el) el.focus();
 	}
 
 	/* ---------- export: the video plays through once while the browser records it, then downloads */
@@ -8652,7 +8687,7 @@ function clipStudio(r, c, o, saved, cat) {
 		const it = (video ? E.p.photos : E.p.shots).find((x) => x.id === cv);
 		return it ? imgOf(it.blob) : null;
 	}
-	async function makeVideo(save) {
+	async function makeVideo() {
 		if (!window.MediaRecorder || !window.HTMLCanvasElement.prototype.captureStream) return toast('This browser can’t make videos. Try Chrome, Edge or Safari 14.1 or later.');
 		stopPlay(); ac.resume();
 		const sz = frameSize(E.p.small), kind = recorderType(), cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
@@ -8690,7 +8725,7 @@ function clipStudio(r, c, o, saved, cat) {
 			let t;
 			if (video) {
 				const parts = E.p.parts, p = parts[S.pi], ft = vid.currentTime * 1000;
-				if (ft >= p.toMs - 15 || vid.ended) { if (S.pi + 1 < parts.length) { S.pi++; vid.currentTime = parts[S.pi].fromMs / 1000; } else t = total(); }
+				if (ft >= p.toMs - 15 || vid.ended) { if (S.pi + 1 < parts.length) { S.pi++; vid.currentTime = parts[S.pi].fromMs / 1000; t = Cuts.startOf(parts, S.pi); } else t = total(); }
 				if (t == null) t = Math.min(total(), Cuts.startOf(parts, S.pi) + Math.max(0, ft - p.fromMs));
 			} else t = Math.min(total(), nowT());
 			drawFrame(g, sz.w, sz.h, t, t < 100, cover);
@@ -8726,7 +8761,12 @@ function clipStudio(r, c, o, saved, cat) {
 		body.hidden = false; viewer.hidden = true;
 		dlg.classList.toggle('full', S.full); fullBar.hidden = !S.full;
 		if (S.full) paintFull();
+		/* what had the focus as a sheet opens, before the keys are drawn again */
+		if (S.sheet && !sheetHost.querySelector('.st-sheet')) S.from = document.activeElement && document.activeElement.dataset.key;
+		const had = dlg.contains(document.activeElement);
 		paintTop(); paintTransport(); paintTools(); paintTabs(); paintSheet();
+		/* a key that had the focus may be gone now: it stays in Clip Studio, or Ctrl+Z and Space would go unheard */
+		if (had && !dlg.contains(document.activeElement)) dlg.focus();
 		requestAnimationFrame(() => { frame(); paintTl(); });
 	}
 
@@ -8918,52 +8958,15 @@ const VS = {
 			g.globalAlpha = a;
 			if (p.look !== 'full') {
 				g.fillStyle = 'rgba(0,0,0,.43)'; VS.roundRect(g, b.x, b.y + 6 * u, b.w, b.h + 4 * u, r); g.fill();
-				if (p.look === 'corner') { g.fillStyle = '#fff'; VS.roundRect(g, b.x - 5 * u, b.y - 5 * u, b.w + 10 * u, b.h + 10 * u, r + 4 * u); g.fill(); }
+				if (p.look === 'corner') { g.fillStyle = INK.white; VS.roundRect(g, b.x - 5 * u, b.y - 5 * u, b.w + 10 * u, b.h + 10 * u, r + 4 * u); g.fill(); }
 			}
 			VS.roundRect(g, b.x, b.y, b.w, b.h, r); g.clip();
-			if (p.look === 'full') { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); }
+			if (p.look === 'full') { g.fillStyle = INK.black; g.fillRect(0, 0, w, h); }
 			const s = Math.max(b.w / p.img.naturalWidth, b.h / p.img.naturalHeight) * grow;
 			const dw = p.img.naturalWidth * s, dh = p.img.naturalHeight * s;
 			g.drawImage(p.img, b.x + b.w / 2 - dw / 2, b.y + b.h / 2 - dh / 2, dw, dh);
 			g.restore();
 		}
-	},
-	band(g, text, x, y, pad, bg, ink, u) {
-		const tw = g.measureText(text).width, asc = parseFloat(g.font) * 0.8, desc = parseFloat(g.font) * 0.25;
-		g.save();
-		if (bg) { g.fillStyle = bg; VS.roundRect(g, x - pad, y - asc - pad * 0.6, tw + pad * 2, asc + desc + pad * 1.2, 8 * u); g.fill(); }
-		else { g.shadowColor = 'rgba(0,0,0,.8)'; g.shadowBlur = 6 * u; g.shadowOffsetY = 2 * u; }
-		g.fillStyle = ink; g.fillText(text, x, y);
-		g.restore();
-	},
-	/** The words showing at t: titles near the top, lower thirds at the lower left, texts in the middle. */
-	drawWords(g, w, h, words) {
-		const u = Math.min(w, h) / 1080, blue = 'rgb(0,71,135)', font = (px, bold) => (bold ? '700 ' : '400 ') + Math.round(px) + 'px "Roboto Flex", system-ui, sans-serif';
-		g.textBaseline = 'alphabetic';
-		for (const b of words) {
-			const bg = b.look === 'white' ? '#fff' : b.look === 'plain' ? null : blue, ink = b.look === 'white' ? 'rgb(20,20,24)' : '#fff';
-			if (b.kind === 'lower') {
-				g.font = font(46 * u, true);
-				const x = 64 * u, y2 = h - 90 * u, y1 = b.line2 ? y2 - 70 * u : y2;
-				VS.band(g, b.text, x, y1, 18 * u, bg, ink, u);
-				if (b.line2) { g.font = font(34 * u, false); VS.band(g, b.line2, x, y2 + 8 * u, 14 * u, b.look === 'plain' ? null : 'rgba(240,240,240,.92)', b.look === 'plain' ? '#fff' : 'rgb(20,20,24)', u); }
-			} else if (b.kind === 'title') {
-				g.font = font(64 * u, true);
-				VS.band(g, b.text, (w - g.measureText(b.text).width) / 2, 150 * u, 22 * u, bg, ink, u);
-			} else {
-				g.font = font(52 * u, true);
-				VS.band(g, b.text, (w - g.measureText(b.text).width) / 2, h / 2 + 20 * u, 20 * u, bg, ink, u);
-			}
-		}
-	},
-	/** One frame: the video (moved left while a photo is beside the speaker), the photos, the words. */
-	drawFrame(g, w, h, video, P, t) {
-		g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
-		const shift = 0.25 * w * VS.beside(P.photos, t);
-		if (video && video.readyState >= 2) g.drawImage(video, -shift, 0, w, h);
-		const words = P.words.filter((b) => t >= b.from && t < b.to);
-		VS.drawPhotos(g, w, h, P.photos.filter((p) => t >= p.from && t < p.to), t, words.some((b) => b.kind === 'lower'));
-		VS.drawWords(g, w, h, words);
 	},
 	/* what was added, kept in this browser per job: words, and photos as their own blobs */
 	async load(job) {

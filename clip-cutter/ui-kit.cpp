@@ -10,6 +10,10 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "ui-kit.hpp"
 
+#include <QAccessible>
+#include <QAccessibleWidget>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QApplication>
 #include <QBoxLayout>
 #include <QCoreApplication>
@@ -772,6 +776,7 @@ void install(QApplication &app)
 	for (const char *w : {"regular", "medium", "semibold", "bold"})
 		QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/roboto-flex-%1.ttf").arg(w));
 	QFont f(QStringLiteral("Roboto Flex"));
+	installFaces();
 	stepNow = std::clamp(QSettings().value("textSize", 2).toInt(), 0, 4);
 	f.setPixelSize(px(14));
 	f.setStyleStrategy(QFont::PreferAntialias);
@@ -1212,11 +1217,16 @@ NavItem::NavItem(const QString &g, const QString &t, QWidget *parent) : QAbstrac
 	setAutoExclusive(true);
 	setCursor(Qt::PointingHandCursor);
 	fixedSize(this, 0, 44);
+	setAccessibleName(t);
 }
 
 void NavItem::setCount(int n)
 {
 	count = n;
+	/* read with its name */
+	const QString said = n > 0 ? QStringLiteral("%1, %2").arg(text()).arg(n) : text();
+	if (said != accessibleName())
+		setAccessibleName(said);
 	update();
 }
 
@@ -1466,6 +1476,22 @@ void RoundKey::paintEvent(QPaintEvent *)
 Progress::Progress(QWidget *parent) : QWidget(parent)
 {
 	setFixedHeight(4);
+	setAccessibleName(QCoreApplication::translate("Kit", "Progress"));
+	setProperty("now", 0);
+	setProperty("min", 0);
+	setProperty("max", 100);
+}
+
+void Progress::setValue(double v)
+{
+	value = v;
+	const int now = qRound(std::clamp(v, 0.0, 1.0) * 100);
+	if (now != property("now").toInt()) {
+		setProperty("now", now);
+		QAccessibleValueChangeEvent changed(this, now);
+		QAccessible::updateAccessibility(&changed);
+	}
+	update();
 }
 
 void Progress::paintEvent(QPaintEvent *)
@@ -1477,5 +1503,148 @@ void Progress::paintEvent(QPaintEvent *)
 	p.drawRoundedRect(QRectF(rect()), 2, 2);
 	p.setBrush(blue);
 	p.drawRoundedRect(QRectF(0, 0, width() * std::clamp(value, 0.0, 1.0), height()), 2, 2);
+}
+
+/* ---- screen readers ---- */
+
+namespace {
+/* shown, or about to be: not hidden on purpose */
+bool shows(const QWidget *w, const QWidget *row)
+{
+	for (; w && w != row; w = w->parentWidget())
+		if (w->isHidden() && w->testAttribute(Qt::WA_WState_ExplicitShowHide))
+			return false;
+	return true;
+}
+
+/* what the row shows in words: its lines ([sentences]: those that wrap, such as why a video
+ * didn't work), with a picture's own words ("said": a clip's length) after the first */
+QString rowWords(const QWidget *row, bool sentences)
+{
+	QStringList lines, pictured;
+	for (const QWidget *w : row->findChildren<QWidget *>()) {
+		if (!shows(w, row))
+			continue;
+		if (const QString said = w->property("said").toString(); !said.isEmpty() && !sentences)
+			pictured << said;
+		const auto *l = qobject_cast<const QLabel *>(w);
+		if (l && l->wordWrap() == sentences && !l->text().isEmpty())
+			lines << QString(l->text()).replace(QStringLiteral(" · "), QStringLiteral(", "));
+	}
+	for (qsizetype i = 0; i < pictured.size(); i++)
+		lines.insert(std::min(lines.size(), i + 1), pictured[i]);
+	return lines.join(QStringLiteral(", "));
+}
+
+class RowFace : public QAccessibleWidget {
+public:
+	explicit RowFace(QWidget *w) : QAccessibleWidget(w, QAccessible::Button) {}
+	QAccessible::Role role() const override { return pressable() ? QAccessible::Button : QAccessible::ListItem; }
+	QAccessible::State state() const override
+	{
+		QAccessible::State s = QAccessibleWidget::state();
+		s.focusable = true;
+		s.selectable = true;
+		s.selected = widget()->property("sel").toBool();
+		if (const QVariant open = widget()->property("expanded"); open.isValid()) {
+			s.expandable = true;
+			s.expanded = open.toBool();
+			s.collapsed = !open.toBool();
+		}
+		return s;
+	}
+	QString text(QAccessible::Text t) const override
+	{
+		if (t == QAccessible::Name && widget()->accessibleName().isEmpty())
+			return rowWords(widget(), false);
+		if (t == QAccessible::Description && widget()->accessibleDescription().isEmpty())
+			return rowWords(widget(), true);
+		return QAccessibleWidget::text(t);
+	}
+	/* only what holds a key: the words are in the row's own name */
+	int childCount() const override { return int(keys().size()); }
+	QAccessibleInterface *child(int i) const override
+	{
+		QWidget *w = keys().value(i);
+		return w ? QAccessible::queryAccessibleInterface(w) : nullptr;
+	}
+	int indexOfChild(const QAccessibleInterface *c) const override
+	{
+		return c ? int(keys().indexOf(qobject_cast<QWidget *>(c->object()))) : -1;
+	}
+	QStringList actionNames() const override
+	{
+		return QStringList{pressAction()} + QAccessibleWidget::actionNames();
+	}
+	void doAction(const QString &name) override
+	{
+		if (name != pressAction())
+			return QAccessibleWidget::doAction(name);
+		/* just what Enter does */
+		QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+		QCoreApplication::sendEvent(widget(), &enter);
+	}
+	void *interface_cast(QAccessible::InterfaceType t) override
+	{
+		if (t == QAccessible::ActionInterface && !pressable())
+			return nullptr;
+		return QAccessibleWidget::interface_cast(t);
+	}
+
+private:
+	bool pressable() const { return widget()->property("accRow").toBool(); }
+	QList<QWidget *> keys() const
+	{
+		QList<QWidget *> out;
+		for (QWidget *c : widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
+			if (!c->isWindow() && (qobject_cast<QAbstractButton *>(c) || c->findChild<QAbstractButton *>()))
+				out << c;
+		return out;
+	}
+};
+
+/* a drawn bar or the timeline: its place is in its "now", "min" and "max" properties */
+class ValueFace : public QAccessibleWidget, public QAccessibleValueInterface {
+public:
+	ValueFace(QWidget *w, QAccessible::Role role) : QAccessibleWidget(w, role) {}
+	void *interface_cast(QAccessible::InterfaceType t) override
+	{
+		if (t == QAccessible::ValueInterface)
+			return static_cast<QAccessibleValueInterface *>(this);
+		return QAccessibleWidget::interface_cast(t);
+	}
+	QVariant currentValue() const override { return widget()->property("now"); }
+	void setCurrentValue(const QVariant &) override {}
+	QVariant maximumValue() const override { return widget()->property("max"); }
+	QVariant minimumValue() const override { return widget()->property("min"); }
+	QVariant minimumStepSize() const override { return 1; }
+};
+
+QAccessibleInterface *faceFor(const QString &className, QObject *o)
+{
+	auto *w = qobject_cast<QWidget *>(o);
+	if (!w)
+		return nullptr;
+	if (w->property("accRow").isValid())
+		return new RowFace(w);
+	if (className == QLatin1String("Kit::Progress"))
+		return new ValueFace(w, QAccessible::ProgressBar);
+	if (className == QLatin1String("TimelineView"))
+		return new ValueFace(w, QAccessible::Slider);
+	return nullptr;
+}
+} // namespace
+
+void sayRow(QWidget *row)
+{
+	const QString words = rowWords(row, false);
+	if (words != row->accessibleName())
+		row->setAccessibleName(words); /* Qt tells the screen reader */
+	row->setAccessibleDescription(rowWords(row, true));
+}
+
+void installFaces()
+{
+	QAccessible::installFactory(faceFor);
 }
 } // namespace Kit

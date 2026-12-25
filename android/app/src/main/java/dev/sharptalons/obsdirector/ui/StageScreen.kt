@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +55,7 @@ import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
+import dev.sharptalons.obsdirector.core.soundOnlyWords
 import dev.sharptalons.obsdirector.core.stageLine
 
 /**
@@ -157,9 +159,13 @@ private fun StageLine() {
     val session = recordings.firstOrNull { it.file == Director.sessionId }
     val clips = session?.clips.orEmpty()
     val running = clipStart != null
-    val text = stageLine(running, stillMin, Director.nextClipName() + " started " + (session?.let { clockAt(it, clipStart ?: 0) } ?: ""),
-        note?.second?.let { clipLength(it.keptMs) }, saved, clips.size, clips.maxByOrNull { it.createdAt }?.let { clipLength(it.keptMs) })
-    Text(text, style = Type.body.copy(fontSize = 20.sp, color = if (running && stillMin > 0) Tints.amber.ink else Stage.hint), textAlign = TextAlign.Center,
+    // only with a session to clip from, as the Start clip key above it
+    val noVideo = remember { Director.noVideoNow }.collectAsState(null).value.takeIf { Director.sessionId != null }
+    val name = Director.nextClipName()
+    val text = stageLine(running, stillMin, "$name started " + (session?.let { clockAt(it, clipStart ?: 0) } ?: ""),
+        note?.second?.let { clipLength(it.keptMs) }, saved, clips.size, clips.maxByOrNull { it.createdAt }?.let { clipLength(it.keptMs) }, noVideo, name)
+    val amber = running && stillMin > 0 || noVideo != null && text == soundOnlyWords(noVideo, name.takeIf { running })
+    Text(text, style = Type.body.copy(fontSize = 20.sp, lineHeight = 27.sp, color = if (amber) Tints.amber.ink else Stage.hint), textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 }
 

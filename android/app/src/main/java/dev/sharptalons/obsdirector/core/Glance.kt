@@ -163,6 +163,23 @@ enum class DockAction(val label: String) { KEEP_GOING("Keep going"), CANCEL("Can
 
 data class DockLine(val text: String, val action: DockAction?, val amber: Boolean = false)
 
+/** Why a clip now would be sound only: OBS isn't recording, or the recording is paused. */
+enum class NoVideo { NOT_RECORDING, PAUSED }
+
+/** Null while the recording runs, and whenever that isn't known: not connected, OBS closed, or no status from OBS yet. */
+fun noVideo(connected: Boolean, obsClosed: Boolean, statusSeen: Boolean, recActive: Boolean, recPaused: Boolean): NoVideo? = when {
+    !connected || obsClosed || !statusSeen -> null
+    !recActive -> NoVideo.NOT_RECORDING
+    recPaused -> NoVideo.PAUSED
+    else -> null
+}
+
+/** What is said of it: before a clip, or with [running] (its name) while one runs. */
+fun soundOnlyWords(why: NoVideo, running: String? = null): String = when (why) {
+    NoVideo.NOT_RECORDING -> if (running != null) "$running · sound only, OBS isn't recording" else "OBS isn't recording. A clip now is sound only, with no video."
+    NoVideo.PAUSED -> if (running != null) "$running · sound only, the recording is paused" else "The recording is paused. A clip now is sound only until it goes on."
+}
+
 data class DockIn(
     val running: Boolean,
     val stillMin: Int,
@@ -176,11 +193,13 @@ data class DockIn(
     val pcName: String,
     val obsClosed: Boolean,
     val hasSession: Boolean,
+    val noVideo: NoVideo? = null,
 )
 
 /** The dock's one line: today's Clipping() lines, first that fits. */
 fun dockLine(d: DockIn): DockLine = when {
     d.running && d.stillMin > 0 -> DockLine("Still clipping? ${d.stillMin} min so far", DockAction.KEEP_GOING, amber = true)
+    d.running && d.noVideo != null -> DockLine(soundOnlyWords(d.noVideo, d.nextName), DockAction.CANCEL, amber = true)
     d.running -> DockLine("${d.nextName} started at ${d.startedAt}", DockAction.CANCEL)
     d.undoable -> DockLine("Clip cancelled", DockAction.UNDO)
     d.notePending -> DockLine(d.saved ?: "Clip saved", DockAction.ADD_NOTE)
@@ -189,6 +208,7 @@ fun dockLine(d: DockIn): DockLine = when {
     !d.connected -> DockLine("Not connected. Clips start once this phone is connected.", null)
     d.obsClosed -> DockLine("OBS is closed. Clipping comes back when OBS opens.", null)
     !d.hasSession -> DockLine("Waiting for OBS", null)
+    d.noVideo != null -> DockLine(soundOnlyWords(d.noVideo), null, amber = true)
     else -> DockLine("${d.nextName} starts at your tap", null)
 }
 
@@ -209,11 +229,12 @@ fun startTooSoon(endTapAt: Long, now: Long): Boolean = endTapAt > 0 && now >= en
 fun clipThatTooSoon(lastAt: Long, now: Long): Boolean = lastAt > 0 && now >= lastAt && now - lastAt < CLIP_THAT_GUARD_MS
 
 /** Stage mode's line under the meter. */
-fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingLength: String?, saved: String?, clipsSoFar: Int, lastLength: String?): String = when {
+fun stageLine(running: Boolean, stillMin: Int, startedLine: String, notePendingLength: String?, saved: String?, clipsSoFar: Int, lastLength: String?, noVideo: NoVideo? = null, name: String = ""): String = when {
     running && stillMin > 0 -> "Still clipping? $stillMin min so far"
-    running -> startedLine
+    running -> if (noVideo != null) soundOnlyWords(noVideo, name) else startedLine
     notePendingLength != null -> "$notePendingLength saved · note it later in Recordings"
     saved != null -> saved
+    noVideo != null -> soundOnlyWords(noVideo)
     else -> (if (clipsSoFar == 1) "1 clip so far" else "$clipsSoFar clips so far") + (lastLength?.let { " · last one saved $it" } ?: "")
 }
 

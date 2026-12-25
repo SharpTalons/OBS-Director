@@ -5,6 +5,20 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **Clip Studio is simpler, on the phone and in the browser:** five tabs instead of seven, one Export button, and slimmer empty rows. The thumbnail is chosen when you export. On the phone, Export asks whether to replace the video on the phone or make a separate file.
+- **The PC app uses the same names as the phone:** Services is now Sessions, Waiting list is Video queue, Made videos is Videos, and Making now is Extracting.
+- **The clip bar and Stage mode on the phone say when a clip would be sound only,** because OBS isn't recording or the recording is paused.
+- **A clip of which nothing was recorded says "This clip has no video"** and no longer offers Extract again, unless you change its start or end. On the phone, that button is no longer red on other failures.
+
+### Fixed
+- Browser: exporting a video that was split, or had a part cut out, no longer stops early.
+- Browser: Clip Studio's zoom keys no longer cover the timeline, and Ctrl+Z works straight after adding words.
+- Phone: replacing a video always keeps the full size and includes your latest music, sound and picture changes.
+- Phone: messages in Clip Studio, such as a failed save, can now be seen.
+- PC app: screen readers now say which rows can be pressed, what they hold and how their video stands.
+- PC app: it no longer tells you to press a button "on the PC".
+
 ## [0.35.0] - 2026-12-25
 
 ### Added

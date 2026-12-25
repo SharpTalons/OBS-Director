@@ -70,6 +70,7 @@ public:
 		  fn(std::move(fn))
 	{
 		setObjectName(name);
+		setProperty("accRow", true);
 		setCursor(Qt::PointingHandCursor);
 		setFocusPolicy(Qt::StrongFocus);
 	}
@@ -498,6 +499,7 @@ void UsersPage::fillList()
 		fold->setAccessibleName(
 			tr("Denied, %1, %2").arg(denied.size()).arg(deniedOpen ? tr("open") : tr("folded")));
 		fold->setProperty("personId", "denied-fold");
+		fold->setProperty("expanded", deniedOpen);
 		v->addSpacing(8);
 		v->addWidget(fold);
 		if (deniedOpen)
@@ -769,7 +771,7 @@ void UsersPage::fillPerson()
 		h->addWidget(openB);
 		if (added) {
 			h->addWidget(Kit::pill(tr("Added"), "sayOk", r));
-			auto *show = Pages::key(tr("Show in Services"), "text", r);
+			auto *show = Pages::key(tr("Show in Sessions"), "text", r);
 			connect(show, &QPushButton::clicked, this, [this, file] { emit showService(file); });
 			h->addWidget(show);
 		} else {

@@ -43,6 +43,28 @@ object T {
     val chatOut = primaryContainer
     val chatOutMuted = Color(0xFFB4CBEE)
     val chatIn = surfaceHigh
+    // a message's ticks: on its way or delivered, and seen
+    val tickSent = Color(0xFF98A0AA)
+    val tickSeen = Color(0xFF3FD8FF)
+    // over pictures and video: what a key or a label on them sits on, so it reads on any picture
+    val overPicture = Color(0x99000000)
+    val playOverPicture = Color(0xB30A0C10)
+    val lengthOverPicture = Color(0xB3000000)
+    val videoVeil = Color(0x66000000)       // the full screen player, behind its controls
+    val scrim = Color(0x99000000)           // behind a sheet
+    // drawings that stand for a picture: a video's still, the speaker in it
+    val stillTop = Color(0xFF55627C)
+    val stillBottom = Color(0xFF1C2433)
+    val stillSpeaker = Color(0xFF2A3242)
+    /** the chosen option card, a faint blue */
+    val chosenCard = Color(0x14A6C8FF)
+    /** the lit stretches of a session's sound */
+    val litStretch = Color(0x2E8AB4F8)
+    /** behind the scissors of a part to be removed */
+    val cutIcon = Color(0xFF3B1E1E)
+    /** the heading of an amber note */
+    val amberTitle = Color(0xFFFFD98F)
+
     // the Adjust waveform and the dropped-frames chart
     val waveform = Color(0xFF5C5F66)
     val waveGap = Color(0x40D9A441)

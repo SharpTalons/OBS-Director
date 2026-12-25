@@ -78,7 +78,8 @@ internal fun failedMessage(n: FailedNotice, startMs: Long, stillDownloads: Boole
     fun name(j: VideoJob) = videoName(j, ownNumber(j))
     val j = n.jobs.singleOrNull() ?: return FailedMessage("${n.jobs.size} videos didn't work", n.jobs.joinToString { name(it) }, "")
     val why = failure(j.error, j.errorCode, j.state == "missing", startMs).line
-    return FailedMessage("Video didn't work: ${name(j)}", if (stillDownloads) "$why It still downloads if you extract it again." else why,
+    return FailedMessage("Video didn't work: ${name(j)}", // with nothing captured there is nothing to extract again
+        if (stillDownloads && j.errorCode != "nothing_captured") "$why It still downloads if you extract it again." else why,
         "${j.file}|${j.clipId}|info")
 }
 

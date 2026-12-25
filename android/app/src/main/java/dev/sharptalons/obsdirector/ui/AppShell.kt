@@ -102,7 +102,6 @@ fun AppShell() {
     val link by Director.link.collectAsState()
     val pc by Director.pc.collectAsState()
     val alerts by Director.alerts.collectAsState()
-    val toast by Director.toast.collectAsState()
     val lostAt by Director.lostAt.collectAsState()
     val retry by Director.retry.collectAsState()
     val reconnected by Director.reconnectedAfterMs.collectAsState()
@@ -130,15 +129,7 @@ fun AppShell() {
     NoteSheetHost()
     // confirmations are Android's own snackbar, which screen readers announce by themselves
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
-    LaunchedEffect(toast) {
-        val t = toast ?: return@LaunchedEffect
-        snackbar.currentSnackbarData?.dismiss()
-        val open = Director.toastOpen
-        val answer = if (open == null) snackbar.showSnackbar(t)
-            else snackbar.showSnackbar(t, actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
-        Director.clearToast()
-        if (open != null && answer == androidx.compose.material3.SnackbarResult.ActionPerformed) openSession(open)
-    }
+    SayMessages(snackbar, window = null, onOpen = ::openSession)
 
     // Back steps out to Monitor from the other tabs. On Monitor, Back is Android's own (with its
     // predictive preview of going home): the app goes to the background and carries on. The one
@@ -233,9 +224,7 @@ fun AppShell() {
                 }
             }
 
-            androidx.compose.material3.SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp).widthIn(max = 560.dp)) { data ->
-                androidx.compose.material3.Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))
-            }
+            MessageHost(snackbar, Modifier.align(Alignment.BottomCenter))
         }
         }
 

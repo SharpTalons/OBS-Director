@@ -3,8 +3,6 @@ package dev.sharptalons.obsdirector.ui
 import kotlin.math.roundToInt
 import androidx.compose.runtime.produceState
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -607,10 +605,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
         BackHandler(enabled = mode != Mode.Clip) { done() }
-        // the app's snackbar is under this window: what the editor has to say is shown, and read out, here
-        val toast by Director.toast.collectAsState()
+        // this window lies over the app's: its messages are said here, over the sound
+        SayMessages(said, window = remember { Any() })
         LaunchedEffect(announced) { if (announced.isNotEmpty()) { delay(4000); announced = "" } } // not left to be read again
-        LaunchedEffect(toast) { toast?.let { said.currentSnackbarData?.dismiss(); said.showSnackbar(it) } }
         BoxWithConstraints(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val wide = maxWidth > maxHeight && maxHeight < 500.dp
             val compact = maxHeight < 720.dp
@@ -676,7 +673,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     sound()
                     // over the sound, so it takes no room from it
                     if (announced.isNotEmpty()) Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = announced })
-                    SnackbarHost(said, Modifier.align(Alignment.TopCenter)) { Snackbar(it, Modifier.padding(horizontal = 8.dp)) }
+                    MessageHost(said, Modifier.align(Alignment.TopCenter))
                 }
             }
             val top: @Composable () -> Unit = {

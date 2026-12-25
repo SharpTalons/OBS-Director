@@ -2534,7 +2534,7 @@ void CutterEngine::makePhoneCopy()
 	copyMissing();
 	didWork = true;
 	const int size = job.value("height").toInt(720); /* the shorter side's length */
-	statusLine = tr("Making a %1p copy of %2").arg(size).arg(job.value("title").toString());
+	statusLine = tr("Making a copy for a phone, %1p: %2").arg(size).arg(job.value("title").toString());
 	const QString enc = encoder();
 	writeStatus(current, QJsonObject{{"state", "cutting"},
 					 {"progress", 0.1},

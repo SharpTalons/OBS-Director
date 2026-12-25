@@ -83,7 +83,7 @@ object ClipStudioing {
 }
 
 /** Clip Studio's categories, along the bottom; each shows its own tools and add key. */
-enum class StudioCat(val label: String) { CANVAS("Canvas"), TRIM("Trim"), PICTURE("Picture and video"), SOUND("Sound"), WORDS("Words"), THUMBNAIL("Thumbnail"), EXPORT("Export") }
+enum class StudioCat(val label: String) { PICTURE("Picture and video"), WORDS("Words"), SOUND("Sound"), TRIM("Trim"), CANVAS("Canvas") }
 
 @Composable
 fun ClipStudioHost() {
@@ -255,8 +255,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     val obsFile = r.obs.firstOrNull { it.fromMs < src.endMs && it.toMs > src.startMs }?.file
     val side = StudioSide(
-        title = clipName, action = "Export", actionEnabled = !loading,
-        onAction = { if (ed.project.fileName.isBlank()) ed.setFileName(suggestedName(r, ed.project, clipName)); ui.tab = StudioCat.EXPORT; ui.exportOpen = true },
+        title = clipName, actionEnabled = !loading,
         menu = {
             EditorMenuItem("Choose another clip", Icons.Outlined.SwapHoriz) { choosing = true }
             EditorMenuItem("Start again", Icons.Outlined.RestartAlt) { ui.askStartAgain = true }

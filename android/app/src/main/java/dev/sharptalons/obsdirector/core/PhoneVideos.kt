@@ -60,6 +60,8 @@ data class PhoneVideo(
     val keptAs: String = "",
     /** stretches of the OBS recording (its own times) the person took out of the video in Clip Studio ([Cuts.dropped]): not a change of the clip's sound */
     val cutOut: List<Skip> = emptyList(),
+    /** the Clip Studio project this video was made into ([dev.sharptalons.obsdirector.ui.madeOf]); "" when it wasn't, or was before this was kept */
+    val madeOf: String = "",
     /** the picture's true size as read from the file ("480p"); "" for videos saved before this was kept */
     val size: String = "",
 ) {

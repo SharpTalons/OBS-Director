@@ -424,7 +424,7 @@ internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<
     Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(48.dp).clickable(role = Role.Button, onClickLabel = "Open", onClick = onOpen)
         .semantics { contentDescription = "The sound of $title" }.padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(SoundGround)) {
         if (lit.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
-            lit.forEach { r -> val x0 = r.start * size.width; drawRect(Color(0x2E8AB4F8), Offset(x0, 0f), Size(maxOf(4.dp.toPx(), r.endInclusive * size.width - x0), size.height)) }
+            lit.forEach { r -> val x0 = r.start * size.width; drawRect(T.litStretch, Offset(x0, 0f), Size(maxOf(4.dp.toPx(), r.endInclusive * size.width - x0), size.height)) }
         }
         SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp), lit = lit)
     }
@@ -577,7 +577,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video))) to video
+        VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video))) to video
 }
 
 /**
@@ -598,7 +598,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
         !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
-    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED }
+    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED && it.act != null }
     // in an OBS recording its time in the recording; else the time of day it was made
     val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clockAt(x.r, x.c.startMs)) + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
@@ -675,7 +675,7 @@ private fun lit(text: String, query: String): AnnotatedString {
     return buildAnnotatedString { append(text); ranges.forEach { addStyle(on, it.first, it.last + 1) } }
 }
 
-/** The row's one button: Download (round), Update (amber) or Try again (red). */
+/** The row's one button: Download (round), Update (amber) or Try again. */
 @Composable
 private fun RowAction(card: VideoCard, onClick: () -> Unit) {
     if (card.act == VideoAct.DOWNLOAD) Box(Modifier.size(48.dp).clip(CircleShape).background(T.primary).clickable(role = Role.Button, onClick = onClick)
@@ -711,7 +711,7 @@ private fun ClipThumb(x: ListClip, video: PhoneVideo?, playing: Boolean, loading
         } else SoundBars(rememberClipPeaks(x.r, x.c), Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp))
         when {
             loading -> CircularProgressIndicator(Modifier.size(24.dp), color = T.primary, strokeWidth = 2.5.dp)
-            playing -> Box(Modifier.size(32.dp).clip(CircleShape).background(Color(0xB30A0C10)), contentAlignment = Alignment.Center) {
+            playing -> Box(Modifier.size(32.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Stop, null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
         }
@@ -719,7 +719,7 @@ private fun ClipThumb(x: ListClip, video: PhoneVideo?, playing: Boolean, loading
             modifier = Modifier.align(Alignment.TopStart).padding(6.dp).widthIn(min = 20.dp).clip(CircleShape).background(tone.bright).padding(horizontal = 4.dp, vertical = 1.dp))
         Text(clipLength(if (video != null && video.lengthMs > 0) video.lengthMs else x.c.keptMs),
             style = Type.small.copy(fontWeight = FontWeight.SemiBold, color = Color.White, fontFeatureSettings = "tnum"),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xB3000000)).padding(horizontal = 5.dp))
+            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).clip(RoundedCornerShape(6.dp)).background(T.lengthOverPicture).padding(horizontal = 5.dp))
     }
 }
 
@@ -766,7 +766,7 @@ internal fun MenuSheet(title: String, sub: String, onDismiss: () -> Unit, conten
             content(onDismiss)
         }
     }
-    if (PickSheetInline.on) Box(Modifier.fillMaxSize().background(Color(0x99000000)).clickable(onClick = onDismiss).testTag("menuSheet"), contentAlignment = Alignment.BottomCenter) {
+    if (PickSheetInline.on) Box(Modifier.fillMaxSize().background(T.scrim).clickable(onClick = onDismiss).testTag("menuSheet"), contentAlignment = Alignment.BottomCenter) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(T.surface).clickable(enabled = false) {}
             .verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
             Box(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp).size(32.dp, 4.dp).clip(CircleShape).background(T.outline))

@@ -26,7 +26,8 @@ object MainIntents {
     const val ACTION_STAGE = "dev.sharptalons.obsdirector.shortcut.STAGE"
     const val ACTION_EXIT = "dev.sharptalons.obsdirector.shortcut.EXIT"
     const val ACTION_DESK = "dev.sharptalons.obsdirector.open.DESK"
-    /** Opens Recordings with a session open at the top: [EXTRA_OPEN] is "obs file" or "obs file|clip id" (the clip is lit). */
+    /** Opens Recordings with a session open at the top: [EXTRA_OPEN] is "obs file" or "obs file|clip id" (the clip is lit), then
+     *  "|info" for its Clip info or "|download" for that with the size question. */
     const val ACTION_RECORDINGS = "dev.sharptalons.obsdirector.open.RECORDINGS"
     const val EXTRA_OPEN = "open"
     var startScreen by androidx.compose.runtime.mutableStateOf<String?>(null)
@@ -45,12 +46,22 @@ class MainActivity : ComponentActivity() {
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var videoWasOn = false
+    /** the text size step this window was made with */
+    private var textSize = 0
+
+    /** The app's text size lies over the phone's for this window and every sheet and dialog opened from it. */
+    override fun attachBaseContext(newBase: android.content.Context) {
+        super.attachBaseContext(newBase)
+        textSize = Prefs.settings.value.textSize
+        dev.sharptalons.obsdirector.core.TextSize.over(newBase.resources.configuration.fontScale, textSize)?.let(::applyOverrideConfiguration)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-        if (handle(intent)) return
+        // an app shortcut acts once: not again when the window is made anew (a new text size, a new phone setting)
+        if (savedInstanceState == null && handle(intent)) return
         setContent { DirectorTheme {
             // in Android's small window (left the app while a video played) only the picture shows
             val pip by dev.sharptalons.obsdirector.ui.VideoNow.pip.collectAsState()
@@ -68,6 +79,9 @@ class MainActivity : ComponentActivity() {
                     .setAspectRatio(android.util.Rational(16, 9)).setAutoEnterEnabled(on).apply { if (rect != null) setSourceRectHint(rect) }.build()) }
             }
         }
+
+        // a new text size: the window is made again with it, on the same page
+        lifecycleScope.launch { Prefs.settings.collect { if (it.textSize != textSize) recreate() } }
 
         // keep the screen on while connected, if the setting says so
         lifecycleScope.launch {

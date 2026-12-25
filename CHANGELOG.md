@@ -5,6 +5,22 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Text size on the phone:** five sizes under Settings › This phone, from Smallest to Largest, on top of the phone's own.
+- **Video queue on the phone:** a line at the top of Recordings shows what the PC is extracting and what waits, and a clip in the queue says where it stands.
+- **Download when ready:** while a video is still waiting or being extracted, choose its size and it comes to the phone by itself.
+
+### Changed
+- **Recordings on the phone tells dates and sessions apart better:** each date is one box in its own colour, with each session as a card inside it, headed by its time and the part of the day. Two dates next to each other never look alike.
+- **The sound is drawn with finer bars** on the phone.
+- **You choose a video's size when you download it, not when you extract it.** The sizes fit the video: its own size first, then only smaller ones, with one suggested.
+- **"Video ready" on the phone opens that clip**, with Download in sight.
+
+### Fixed
+- **The same video can no longer be extracted twice.** Changing when a waiting video starts changes that one job. Update both the phone app and the PC side for this; with an older PC app the phone asks only once and can't change the time.
+- **A video that didn't work says why in one plain sentence** on the phone, instead of pages of the PC's technical wording; that is now behind Details.
+- **Dragging along a session's sound** lands where the finger is, also on narrow phones.
+
 ## [0.33.0] - 2026-12-25
 
 ### Changed

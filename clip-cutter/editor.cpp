@@ -1316,6 +1316,7 @@ void ClipEditor::locateRecording()
 void ClipEditor::probe()
 {
 	QProcess p;
+	endWithApp(&p);
 	p.start(engine->ffprobe,
 		{"-v", "error", "-show_entries", "stream=codec_type,width,height,avg_frame_rate:format=duration", "-of",
 		 "json", recording});
@@ -1422,6 +1423,7 @@ void ClipEditor::loadOutline(qint64 a, qint64 b)
 				     : tr("%1 quiet parts over 1.5 s inside this clip").arg(n));
 		}
 	});
+	endWithApp(wave);
 	wave->start(engine->ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", seconds(a), "-t", seconds(b - a),
 				     "-i", recording, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"});
 }
@@ -1494,6 +1496,7 @@ void ClipEditor::nextPiece()
 		refresh();
 		nextPiece();
 	});
+	endWithApp(more);
 	more->start(engine->ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", seconds(part.first), "-t",
 				     seconds(part.second - part.first), "-i", recording, "-vn", "-ac", "1", "-ar",
 				     "8000", "-f", "s16le", "-"});
@@ -1553,6 +1556,7 @@ void ClipEditor::grabNext()
 		if (!playing())
 			grabNext();
 	});
+	endWithApp(grabber);
 	grabber->start(engine->ffmpeg,
 		       {"-hide_banner", "-loglevel", "error", "-ss", seconds(grabbing), "-i", recording, "-frames:v",
 			"1", "-vf", "scale='min(1280,iw)':-2", "-c:v", "bmp", "-f", "image2pipe", "-"});
@@ -2274,6 +2278,7 @@ void ClipEditor::playFrom(qint64 ms)
 			audio = nullptr;
 			sink->stop(); /* the picture plays on; with none, the time already runs */
 		});
+		endWithApp(audio);
 		audio->start(engine->ffmpeg, {"-hide_banner", "-loglevel", "error", "-re", "-ss", seconds(ms), "-i",
 					      recording, "-vn", "-ac", "2", "-ar", "48000", "-f", "s16le", "-"});
 	} else if (hasSound) {
@@ -2309,6 +2314,7 @@ void ClipEditor::playFrom(qint64 ms)
 			if (error == QProcess::FailedToStart)
 				noPicture();
 		});
+		endWithApp(video);
 		video->start(engine->ffmpeg,
 			     {"-hide_banner", "-loglevel", "error", "-re", "-ss", seconds(ms), "-i", recording, "-an",
 			      "-vf", QString("fps=25,scale=%1:%2").arg(playW).arg(playH), "-pix_fmt", "rgb24", "-f",

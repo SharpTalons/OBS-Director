@@ -304,7 +304,7 @@ void DirectorServer::serveVideo(QTcpSocket *sock, const QByteArray &token, const
 	/* a finished clip video, for the controller's phone that asked with video.fetch; its ETag is
 	 * its size and time, so a video made again isn't joined to an old half */
 	const auto it = videoAsks.constFind(QString::fromLatin1(token));
-	if (it == videoAsks.constEnd() || !QFileInfo::exists(it->path))
+	if (it == videoAsks.constEnd() || !QFileInfo::exists(it->path) || BoothFiles::fileStamp(it->path) != it->stamp)
 		return respond(sock, 404, "text/plain", "Not found\n");
 	const QFileInfo fi(it->path);
 	const QString path = it->path;
@@ -442,10 +442,12 @@ void DirectorServer::readWebSocket(QTcpSocket *sock)
 			len = (qint64(quint8(buf[2])) << 8) | quint8(buf[3]);
 			pos = 4;
 		} else if (len == 127) {
-			return sock->abort(); /* nothing the page sends is that large */
+			len = kMaxFramePayload + 1; /* nothing the page sends is that large */
 		}
-		if (len > kMaxFramePayload)
-			return sock->abort();
+		if (len > kMaxFramePayload) {
+			buf.clear();
+			return tooLarge(sock);
+		}
 		if (buf.size() < pos + 4 + len)
 			return;
 		const QByteArray mask = buf.mid(pos, 4);

@@ -20,20 +20,41 @@ the Free Software Foundation; either version 2 of the License, or
  * the next one. The pieces are then joined, the sound encoded once, and the result checked
  * (length, picture and sound present) before it is called done.
  *
+ * No two runs of ffmpeg ever write one file (each has a name of its own), ffmpeg ends with this
+ * app however the app ends, and no piece is used until ffprobe has read it through: a bad one is
+ * made again another way. What goes wrong is told in one plain sentence; ffmpeg's own words go
+ * to the status' "detail" and to cutter/work/log.txt.
+ *
+ * A finished video's name is never taken from another clip's: that one gets " (2)". An earlier
+ * video of the same clip is renamed " (earlier 1)", and every job that had it follows.
+ *
  * "After the service" videos wait until OBS has stopped both recording and streaming
  * (state.json, which the plugin rewrites every 2 s; older than 15 s means OBS isn't running),
  * and everything pauses while OBS streams, if Settings say so.
+ *
+ * Beside that, one at a time and whatever the list is doing, ffprobe finds the size and frame
+ * rate of each job's recording, of the recordings devices ask about (media/wanted) and of
+ * finished videos. One that can't be read yet (still being written) is tried again.
  */
 
 #include <QJsonArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
+#include <QSet>
 #include <QStringList>
+#include <QThread>
 #include <QTimer>
 
+#include <atomic>
 #include <functional>
+#include <memory>
+
+/* [p], not yet started, is ended by Windows when this app ends, also when it crashes or is ended
+ * from outside: an ffmpeg left behind would write on into files the next app is making */
+void endWithApp(QProcess *p);
 
 struct CutterSettings {
 	bool exact = true;      /* re-encode so the video starts on the exact frame; else copy (Fast) */
@@ -77,6 +98,15 @@ public:
 	QString ffprobe = "ffprobe";
 	/* a piece's length; tests make it short */
 	double pieceSec = 10.0;
+	/* how long before a video that couldn't be read is tried again */
+	qint64 probeRetryMs = 15000;
+	/* the free bytes on the drive of a folder, -1 if not known; tests say otherwise */
+	std::function<qint64(const QString &)> freeBytes;
+	std::function<qint64(const QString &)> totalBytes;
+	/* whether a file can be renamed from one folder to the other; empty: by their drives */
+	std::function<bool(const QString &, const QString &)> sameDrive;
+	/* how long ffprobe may take over a job's file, plus its size at half of 5 MB/s */
+	qint64 probeBaseMs = 60000;
 
 	void start(); /* checks every 2 s */
 	void stop();
@@ -123,11 +153,53 @@ private:
 	};
 	QList<Range> ranges(const QJsonObject &job, QString *missing) const;
 	void begin(const QJsonObject &job);
+	/* looks at each recording (length, sound, codec), then cuts */
+	void probeSources(QStringList paths);
+	/* whether there is room for this video; if not, the job waits, or fails if it never can */
+	bool roomFor();
+	bool oneDrive(const QString &a, const QString &b) const;
+	/* the job goes back to waiting, its pieces kept, and is looked at again later */
+	void putOff(const QString &code, const QString &words, const QString &detail, qint64 ms);
+	void waitForSpace(const QString &detail);
+	/* copies the joined video to the videos' drive in the background, then [then] */
+	void copyAcross(const QString &to, std::function<void()> then);
+	/* writes the job's status as being cut, and cuts */
+	void startCutting();
+	/* reads the video to copy first: one no larger than asked for needs no copy */
+	void startPhoneCopy();
 	void makePhoneCopy();
 	void nextStep();
 	void runFfmpeg(const QStringList &args, std::function<void(bool ok, const QString &err)> done);
-	void finishJob(bool ok, const QString &error);
+	/* [code] as in BoothFiles::plainError, [detail] the program's words, [atMs] in the recording */
+	void finishJob(bool ok, const QString &code = {}, const QString &detail = {}, qint64 atMs = -1);
+	struct Piece {
+		QString path;
+		double start, len;
+		bool last; /* of its range: the recording may end inside it */
+	};
+	/* how piece [i] may be made, in the order they're tried */
+	QStringList ways();
+	void makePiece();
+	void checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &why)> then);
+	void pieceFailed(const QString &code, const QString &detail);
+	void joinPieces();
+	/* checks every piece again, remakes the bad ones and joins once more; false if done already */
+	bool joinAgain(const QString &why);
+	/* stops the video being made; its ffmpeg is waited for before the job starts again */
+	void stopRun();
+	void log(const QString &line);
 	void check();
+	enum class Probe { Ok, Bad, TooLong, Missing };
+	/* ffprobe with [args], the last one the file, in the background */
+	QProcess *runProbe(const QStringList &args,
+			   std::function<void(Probe, const QByteArray &out, const QString &err)> then);
+	/* the same for the job being made: [then] only for this run, and only with an answer. No
+	 * ffprobe fails the job; one that took too long leaves it for later, nothing judged. */
+	void probeJob(const QStringList &args, std::function<void(bool ok, const QByteArray &, const QString &)> then);
+	/* finds one picture still unknown, if none is being looked for */
+	void probeNext();
+	/* the checked video takes its name */
+	void save();
 	/* what check() decides from ffprobe's answer */
 	void checked(const QByteArray &probe);
 	/* tries the graphics card's encoders from [i] on, in the background; then [then] */
@@ -138,11 +210,23 @@ private:
 	quint64 run = 0;
 	/* raised when the encoder is reset: a graphics-card test from before doesn't count */
 	quint64 encoderRun = 0;
-	QPointer<QProcess> checkProc, probeProc;
+	QPointer<QProcess> checkProc, probeProc, mediaProc;
+	struct Unread {
+		int times = 0;
+		qint64 next = 0;
+		QString stamp; /* the file as it was */
+	};
+	QHash<QString, Unread> unread; /* videos ffprobe couldn't read */
+	bool exact = true;             /* the job being made: its own mode, not the setting */
+	QJsonObject madeVideo;         /* the picture of the video just made */
 	QJsonObject status(const QString &id) const;
 	void writeStatus(const QString &id, const QJsonObject &s);
 	QString workDir(const QString &id) const;
 	QString outputFor(const QJsonObject &job) const;
+	/* moves the video just made to its name; where it went, empty if it couldn't */
+	QString place(const QString &made);
+	/* writes down, once, the videos that may be another clip's (BoothFiles::lostVideos) */
+	void settleLost();
 	void keepAwake(bool on);
 
 	QTimer timer;
@@ -150,11 +234,22 @@ private:
 	QString current;
 	QJsonObject job;
 	QList<Range> parts;
-	struct Piece {
-		QString path;
-		double start, len;
-	};
 	QList<Piece> pieces;
+	struct Source {
+		double duration = 0; /* 0: not known */
+		qint64 size = 0;
+		bool sound = false, h264 = false;
+	};
+	QHash<QString, Source> sources;
+	QSet<int> checkedPieces; /* read through in this run */
+	QHash<int, int> tries;   /* piece -> ways that failed */
+	bool joinedAgain = false;
+	QString joined;                                 /* the video just joined */
+	QMultiHash<QString, QPointer<QProcess>> killed; /* job -> its ffmpeg and ffprobe, told to end */
+	QHash<QString, qint64> later;                   /* job -> when to look at it again */
+	QHash<QString, int> unanswered;                 /* job -> probes that took too long */
+	std::shared_ptr<std::atomic<bool>> stopCopy;
+	QPointer<QThread> copier;
 	int pieceIndex = 0;
 	int attempt = 0;
 	double expected = 0;
@@ -163,5 +258,4 @@ private:
 	QString statusLine;
 	QString chosenEncoder;
 	bool didWork = false;
-	bool cancelling = false;
 };

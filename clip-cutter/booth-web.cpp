@@ -248,10 +248,12 @@ void BoothLink::readWebSocket(QTcpSocket *sock)
 			len = (qint64(quint8(buf[2])) << 8) | quint8(buf[3]);
 			pos = 4;
 		} else if (len == 127) {
-			return sock->abort();
+			len = kMaxFramePayload + 1; /* nothing the page sends is that large */
 		}
-		if (len > kMaxFramePayload)
-			return sock->abort();
+		if (len > kMaxFramePayload) {
+			buf.clear();
+			return tooLarge(sock);
+		}
 		if (buf.size() < pos + 4 + len)
 			return;
 		const QByteArray mask = buf.mid(pos, 4);

@@ -144,7 +144,7 @@ internal fun LayerRow(lead: @Composable () -> Unit, title: String, sub: String, 
         Column(Modifier.weight(1f)) {
             Text(title, style = Type.body.copy(fontSize = titleSize.sp, fontWeight = FontWeight.SemiBold, color = if (faded) T.muted else T.text),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotEmpty()) Text(sub, style = Type.body.copy(fontSize = 12.sp, color = T.text2))
+            if (sub.isNotEmpty()) Text(sub, style = Type.body.copy(fontSize = atLeast(12f), color = T.text2))
         }
         trailing()
     }
@@ -174,7 +174,7 @@ internal fun ToggleRow(title: String, sub: String, on: Boolean, onChange: (Boole
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f)) {
             Text(title, style = Type.body.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium))
-            Text(sub, style = Type.body.copy(fontSize = 12.sp, color = T.text2))
+            Text(sub, style = Type.body.copy(fontSize = atLeast(12f), color = T.text2))
         }
         Switch(on, null, colors = SwitchDefaults.colors(
             checkedThumbColor = T.onPrimary, checkedTrackColor = T.primary, checkedBorderColor = T.primary,

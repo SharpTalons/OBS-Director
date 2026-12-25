@@ -698,6 +698,11 @@ void DirectorServer::admit(Client &c)
 	w["hasController"] = !controllerId.isEmpty();
 	w["users"] = true; /* listeners send their clip list with list.submit; videos come with video.fetch */
 	w["videoApproval"] = booth.approval();
+	/* one job per video: asking again answers it, and changes its "when" while it waits (0.34) */
+	w["videoOnce"] = true;
+	/* jobs and lists say the picture's size; video.fetch knows every size (0.34) */
+	w["videoSizes"] = true;
+	w["clipFiles"] = BoothFiles::clipFileKinds(); /* what clips.write takes */
 	w["cutter"] = true; /* this plugin keeps the booth list and passes video requests to Clip Cutter */
 	send(c.sock, w);
 	send(c.sock, buildStatus());
@@ -783,7 +788,11 @@ void DirectorServer::onReadyRead(QTcpSocket *sock)
 	if (it->ws)
 		return readWebSocket(sock);
 	while (sock->canReadLine()) {
-		QByteArray line = sock->readLine(64 * 1024).trimmed();
+		const qint64 most = it->authed ? BoothFiles::kMaxLine : BoothFiles::kMaxNewLine;
+		QByteArray line = sock->readLine(most + 1);
+		if (!line.endsWith('\n'))
+			return tooLarge(sock);
+		line = line.trimmed();
 		if (line.isEmpty())
 			continue;
 		QJsonParseError err;
@@ -795,8 +804,22 @@ void DirectorServer::onReadyRead(QTcpSocket *sock)
 		if (it == clients.end())
 			return;
 	}
-	if (sock->bytesAvailable() > 256 * 1024)
-		sock->disconnectFromHost();
+	qint64 others = 0;
+	for (auto o = clients.constBegin(); o != clients.constEnd(); ++o)
+		if (o.key() != sock)
+			others += o.key()->bytesAvailable();
+	if (!BoothFiles::mayHold(it->authed, sock->bytesAvailable(), others))
+		tooLarge(sock);
+}
+
+void DirectorServer::tooLarge(QTcpSocket *sock)
+{
+	send(sock, BoothFiles::tooLargeMessage());
+	/* read on and drop it: closing on unread bytes would lose the answer on its way */
+	disconnect(sock, &QTcpSocket::readyRead, this, nullptr);
+	connect(sock, &QTcpSocket::readyRead, sock, [sock] { sock->readAll(); });
+	sock->readAll();
+	QTimer::singleShot(1000, sock, [sock] { sock->disconnectFromHost(); });
 }
 
 void DirectorServer::send(QTcpSocket *sock, const QJsonObject &msg)
@@ -1019,13 +1042,9 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		updateVideo();
 		return result(c, id, true);
 	}
-	if (cmd == "chapter.add") {
-		if (!obs_frontend_recording_active())
-			return result(c, id, false, {}, "not_recording");
-		QString name = args.value("name").toString().left(120);
-		bool ok = obs_frontend_recording_add_chapter(name.isEmpty() ? nullptr : name.toUtf8().constData());
-		return result(c, id, ok, {}, ok ? QString() : QStringLiteral("chapters_unsupported"));
-	}
+	/* apps before 0.34 marked clips inside the recording: answered, and nothing is written */
+	if (cmd == "chapter.add")
+		return result(c, id, true);
 	if (cmd == "recordings.list") {
 		/* The catalog, for this device: each recording, its AAC copy (never a path), and whether
 		 * this device marked it and has it. [since] (ms) gives only what changed after it. */
@@ -1113,29 +1132,18 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		return result(c, id, true, QJsonObject{{"state", "converting"}});
 	}
 	if (cmd == "clips.write") {
-		/* The phone's clip list for one recording, saved next to it as <name>.edl and <name>.csv
-		 * so the editor finds it. Only for recordings OBS made while this plugin was running,
-		 * only those two extensions, and at most 1 MB each. */
+		/* The phone's clip list for one recording, saved next to it as <name>.edl, .csv, .xml
+		 * and .fcpxml so the editor finds it. Only for recordings OBS made while this plugin
+		 * was running, only those four extensions, and within their size limits. */
 		QString file = args.value("file").toString();
 		const QString known = file.isEmpty() || file != QFileInfo(file).fileName() ? QString()
 											   : recordingPath(file);
 		if (known.isEmpty())
 			return result(c, id, false, {}, "unknown_recording");
-		QFileInfo rec(known);
 		QJsonObject written;
-		for (const char *ext : {"edl", "csv"}) {
-			QString text = args.value(QString::fromLatin1(ext)).toString();
-			if (text.isEmpty())
-				continue;
-			QByteArray bytes = text.toUtf8();
-			if (bytes.size() > 1024 * 1024)
-				return result(c, id, false, {}, "too_large");
-			QString out = rec.absolutePath() + "/" + rec.completeBaseName() + "." + ext;
-			QSaveFile f(out);
-			if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit())
-				return result(c, id, false, {}, "write_failed");
-			written[QString::fromLatin1(ext)] = QFileInfo(out).fileName();
-		}
+		const QString err = BoothFiles::writeClipFiles(known, args, &written);
+		if (!err.isEmpty())
+			return result(c, id, false, {}, err);
 		QJsonObject d;
 		d["files"] = written;
 		d["pc"] = QHostInfo::localHostName();
@@ -1884,6 +1892,7 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 	} else if (cmd == "video.list") {
 		out = QJsonObject{{"requests", booth.pending()},
 				  {"jobs", booth.jobs()},
+				  {"app", BoothFiles::cutterState(obs_frontend_streaming_active())},
 				  {"approval", booth.approval()}};
 	} else {
 		err = "unknown_command";
@@ -1908,11 +1917,12 @@ void DirectorServer::pollBooth()
 	/* tells Clip Cutter whether the service is still on (it waits for "after the service",
 	 * and pauses while streaming); it counts this as gone once it is 15 s old */
 	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active());
-	const QJsonArray jobs = booth.jobs();
-	const QString json = QString::fromUtf8(QJsonDocument(jobs).toJson(QJsonDocument::Compact));
+	const QJsonObject videos{{"jobs", booth.jobs()},
+				 {"app", BoothFiles::cutterState(obs_frontend_streaming_active())}};
+	const QString json = QString::fromUtf8(QJsonDocument(videos).toJson(QJsonDocument::Compact));
 	if (json != lastJobsJson) {
 		lastJobsJson = json;
-		event("video.jobs", QJsonObject{{"jobs", jobs}});
+		event("video.jobs", videos);
 	}
 	/* lists Clip Cutter's editor changed: everyone sees the new times */
 	for (const QString &file : booth.reloadChanged())
@@ -2178,66 +2188,36 @@ QString DirectorServer::submitList(Client &c, const QJsonObject &args, QJsonObje
 
 QString DirectorServer::fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out)
 {
-	/* a finished video for the controller's phone: full size as made, or a 720p copy the PC app
-	 * makes first (the phone asks again once that job is done) */
+	/* a finished video for the controller's phone: full size as made, or a smaller copy the PC
+	 * app makes first (the phone asks again once that job is done) */
 	if (!maySendClipList(c))
 		return controllerId.isEmpty() ? "no_controller" : "not_controller";
 	const QString jobId = args.value("job").toString();
-	/* "720" or "1080": a copy that size, made first; anything else ("original", "full"): as extracted */
-	const QString quality = args.value("quality").toString();
-	const int height = quality == "720" ? 720 : quality == "1080" ? 1080 : 0;
-	const bool small = height > 0;
 	QJsonObject job;
 	for (const QJsonValue &v : booth.jobs())
 		if (v.toObject().value("id").toString() == jobId)
 			job = v.toObject();
 	if (job.isEmpty())
 		return "unknown_job";
-	const QString made = job.value("output").toString();
-	if (job.value("state").toString() != "done" || made.isEmpty() || !QFileInfo::exists(made))
-		return "not_ready";
-	QString path = made;
-	if (small) {
-		const QString copyId = jobId + "-" + QString::number(height);
-		/* a copy already sent and dropped: made again */
-		BoothFiles::forgetMissingCopy(copyId);
-		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
-		if (!QFileInfo::exists(copy)) {
-			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
-			if (!QFileInfo::exists(jobPath)) {
-				QDir().mkpath(QFileInfo(copy).absolutePath());
-				QJsonObject j{{"id", copyId},
-					      {"kind", "phone"},
-					      {"of", jobId},
-					      {"input", made},
-					      {"output", copy},
-					      {"height", height},
-					      {"when", "now"},
-					      {"file", job.value("file")},
-					      {"clipId", job.value("clipId")},
-					      {"n", job.value("n")},
-					      {"title", job.value("title")},
-					      {"by", c.device},
-					      {"byId", c.deviceId},
-					      {"created", QDateTime::currentMSecsSinceEpoch()}};
-				if (!BoothFiles::writeJson(jobPath, j))
-					return "write_failed";
-				startCutter();
-			}
-			*out = QJsonObject{{"state", "making"}, {"job", copyId}};
-			return {};
-		}
-		path = copy;
+	BoothFiles::PhoneVideo video;
+	const QString err = BoothFiles::phoneVideo(job, args.value("quality").toString(), c.device, c.deviceId, &video);
+	if (!err.isEmpty())
+		return err;
+	if (video.path.isEmpty()) {
+		if (video.added)
+			startCutter();
+		*out = QJsonObject{{"state", "making"}, {"job", video.copyId}};
+		return {};
 	}
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
 	for (auto it = videoAsks.begin(); it != videoAsks.end();)
 		it = (now - it->made > 6 * 3600 * 1000) ? videoAsks.erase(it) : std::next(it);
 	const QString token = QUuid::createUuid().toString(QUuid::Id128);
-	videoAsks.insert(token, VideoAsk{path, now});
+	videoAsks.insert(token, VideoAsk{video.path, now, BoothFiles::fileStamp(video.path)});
 	*out = QJsonObject{{"state", "ready"},
 			   {"token", token},
 			   {"port", int(kWebPort)},
-			   {"size", QFileInfo(path).size()},
-			   {"name", QFileInfo(made).fileName()}};
+			   {"size", QFileInfo(video.path).size()},
+			   {"name", video.name}};
 	return {};
 }

@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckBox
@@ -108,6 +109,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Busy
@@ -250,6 +252,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var confirmRemove by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmKept by rememberSaveable { mutableStateOf<String?>(null) }
     var requestsOpen by rememberSaveable { mutableStateOf(false) }
+    var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var askLater by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var downloadAsk by rememberSaveable { mutableStateOf<String?>(null) }
+    val jobsNow by Booth.jobs.collectAsState()
+    val pcApp by Booth.app.collectAsState()
+    val pcOnce by Booth.once.collectAsState()
+    val boothOn by Booth.available.collectAsState()
     // finding clips again once there are weeks of them: words, Starred, Has a video, Has a note, one tag
     var query by rememberSaveable { mutableStateOf("") }
     var starred by rememberSaveable { mutableStateOf(false) }
@@ -311,7 +320,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     }
     // what a video button does, the same from the row, its ⋮ and Clip info's card
     fun act(x: ListClip, a: VideoAct?) = when (a) {
-        VideoAct.DOWNLOAD -> phoneFor = x.id
+        VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> phoneFor = x.id
         VideoAct.UPDATE -> ClipStudioing.fix(x.r, x.c)
         null -> {}
         else -> extractFor = x.id
@@ -332,17 +341,23 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     LaunchedEffect(focus) {
         // "file|clip#mark": the mark only makes each link new
         val f = focus?.substringBefore('#')?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-        val file = f.substringBefore('|'); val clip = f.substringAfter('|', "").ifBlank { null }
+        val parts = f.split('|')
+        val file = parts[0]; val clip = parts.getOrNull(1)?.ifBlank { null }; val ask = parts.getOrNull(2)
         val s = sessions.firstOrNull { it.id == file } ?: sessions.firstOrNull { s -> s.clips.any { it.r.file == file && (clip == null || it.c.id == clip) } }
             ?: all.firstOrNull { it.file == file }?.obsFiles()?.firstNotNullOfOrNull { o -> sessions.firstOrNull { it.id == o } }
         if (s == null) return@LaunchedEffect
         clearFilter(); info = null; selecting = false
         setOpen(s.id, true)
-        goTo = s.id to clip?.let { c -> s.clips.firstOrNull { it.c.id == c }?.id }
+        val it = clip?.let { c -> s.clips.firstOrNull { x -> x.c.id == c } }
+        goTo = s.id to it?.id
+        // a video that's ready: its clip's info, and for Download the size question as soon as the PC's list is here
+        if (ask != null && it != null) info = it.id
+        if (ask == "download" && it != null) downloadAsk = it.id
     }
     // a new search or chip shows its results from the top
     var shownFor by remember { mutableStateOf(filter) }
     LaunchedEffect(filter) { if (filter != shownFor) { shownFor = filter; listState.scrollToItem(0) } }
+    val queueLine = if (boothOn) VideoQueue.summary(jobsNow) else null
     LaunchedEffect(goTo, lines) {
         val (sid, clip) = goTo ?: return@LaunchedEffect
         val head = lines.indexOfFirst { it.key == "head-$sid" }
@@ -391,7 +406,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("recordingsList"), state = listState,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = if (undoNow != null || selecting) 88.dp else 24.dp)) {
                 item("filters") {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    // never of no height: a list at its top then keeps this item first, so a line that comes later is seen,
+                    // not slid in above the screen; a list scrolled further down keeps its place
+                    Column(Modifier.heightIn(min = with(LocalDensity.current) { 1.toDp() }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         top?.invoke()
                         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
                         // videos others asked for: one slim line, opening today's card
@@ -403,6 +420,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
                             Text("Look", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary))
                         }
+                        // the PC's video queue, while anything is on it (only while connected: the booth knows nothing otherwise)
+                        queueLine?.let { QueueLine(it, pcAppWords(pcApp)) { queueOpen = true } }
                     }
                 }
                 if (sessions.isEmpty() && loose.isEmpty()) item("empty") {
@@ -412,15 +431,21 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 lines.forEachIndexed { at, line ->
                     when (line) {
                         is Line.Month -> item(line.key) { MonthHeading(line.label) }
-                        is Line.Loose -> item(line.key) { CardHead(line.at, sessionWords(line.at, time = false, now = today), dateKey(line.at) == dateKey(today), looseFacts(line.clips.size), null) }
+                        is Line.DayHead -> item(line.key) {
+                            DayHeading(line.at, dateKey(line.at) == dateKey(today), sessionWords(line.at, time = false, now = today), dayFacts(line.sessions, line.clips), line.hue)
+                        }
+                        is Line.DayFoot -> item(line.key) { DayFoot(line.hue) }
+                        is Line.Loose -> item(line.key) { BoxPart(line.hue) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), null) } }
                         // a search's card: tapping a session's header clears the filter and opens it
                         is Line.Match -> item(line.key) {
                             val s = line.s
                             val facts = if (s == null) looseFacts(line.shown, line.of) else matchFacts(s.lengthMs, s.live, line.shown, line.of, line.videos)
-                            CardHead(line.at, s?.title ?: sessionWords(line.at, time = false, now = today), dateKey(line.at) == dateKey(today), facts,
-                                if (s != null) ({ clearFilter(); setOpen(s.id, true); goTo = s.id to null }) else null)
+                            BoxPart(line.hue) {
+                                CardHead(s?.at, line.hue, if (s == null) "No recording" else partOfDay(s.at), facts,
+                                    if (s != null) ({ clearFilter(); setOpen(s.id, true); goTo = s.id to null }) else null)
+                            }
                         }
-                        is Line.Foot -> item(line.key) { CardFoot() }
+                        is Line.Foot -> item(line.key) { BoxPart(line.hue) { CardFoot() } }
                         is Line.Count -> item(line.key) {
                             Column(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (line.shown == 0) Text("No clips match", style = Type.lead.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium))
@@ -440,17 +465,26 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 s.clips.isNotEmpty() -> "Sound on this phone" to T.text2
                                 else -> keptUntilWords(s.at, settings.keepDays) to T.warning
                             }
-                            Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
-                                SessionHead(s.at, dateKey(s.at) == dateKey(today), s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos), exception, s.obs?.baseName, line.open,
-                                    onToggle = { toggleSession(s, line.open) },
-                                    onMore = { if (s.obs != null) sheetObs = s.obs.file else keptMenu = s.id })
+                            // stuck at the top with its date's heading gone: it says the date itself
+                            val stuck by remember(line.key) {
+                                derivedStateOf {
+                                    val seen = listState.layoutInfo.visibleItemsInfo
+                                    seen.firstOrNull { it.key == line.key }?.offset == 0 && seen.none { it.key == "day-" + dateKey(s.at) && it.offset >= 0 }
+                                }
+                            }
+                            BoxPart(line.hue) {
+                                Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
+                                    SessionHead(s.at, line.hue, stuck, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos), exception, s.obs?.baseName, line.open,
+                                        onToggle = { toggleSession(s, line.open) },
+                                        onMore = { if (s.obs != null) sheetObs = s.obs.file else keptMenu = s.id })
+                                }
                             }
                         }
                         is Line.Strip -> item(line.key) {
                             val s = line.s
                             val len = s.lengthMs.coerceAtLeast(1)
-                            CardPart(null, ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
-                                s.clips.mapNotNull { it.inFile }.map { (it.startMs.toFloat() / len)..(it.endMs.toFloat() / len) }, s.title) { setOpen(s.id, true) } }
+                            BoxPart(line.hue) { CardPart(null, ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
+                                s.clips.mapNotNull { it.inFile }.map { (it.startMs.toFloat() / len)..(it.endMs.toFloat() / len) }, s.title) { setOpen(s.id, true) } } }
                         }
                         is Line.Sound -> item(line.key) {
                             val s = line.s
@@ -460,8 +494,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val sound = if (s.obs != null) sessionSound(s.obs, obsView(s.obs, jobs[s.obs.file], syncs[s.obs.file], syncPaused, connected, s.obs.file in savedHere, 0))
                                 else SessionSound(here = s.kept?.segments?.isNotEmpty() == true, line = "No sound was saved for this session")
                             val clips = s.clips.filter { it.inFile != null }
-                            val tone = DayTones.of(dayHue(s.at))
-                            CardPart(tone) { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { it.inFile!!.startMs to it.inFile.endMs }, clips.map { it.n },
+                            val tone = DayTones.of(line.hue)
+                            BoxPart(line.hue) { CardPart(tone.bright) { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { it.inFile!!.startMs to it.inFile.endMs }, clips.map { it.n },
                                 headMs = if (playing) playbackNow.value.posMs else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
                                 onSeek = { ms ->
                                     when {
@@ -482,24 +516,24 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                         s.obs != null -> ListDo.playObs(s.obs.file, 0)
                                         else -> { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(s.kept!!, s.lengthMs, from) }
                                     }
-                                }, tone = tone) }
+                                }, tone = tone) } }
                         }
-                        is Line.SendLine -> item(line.key) { CardPart(DayTones.of(dayHue(line.s.at))) { SendLine(line.s.id, line.s.clips.map { it.c.id }) } }
+                        is Line.SendLine -> item(line.key) { BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright) { SendLine(line.s.id, line.s.clips.map { it.c.id }) } } }
                         is Line.NoClips -> item(line.key) {
                             val s = line.s
                             val k = s.kept
-                            CardPart(DayTones.of(dayHue(s.at)), ends = true) {
+                            BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright, ends = true) {
                                 NoClips(kept = k != null, hasSound = k?.segments?.isNotEmpty() == true, keptLine = null) {
                                     if (k != null) makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null)
                                 }
-                            }
+                            } }
                         }
                         is Line.OnlyController -> item(line.key) {
-                            CardPart(null, ends = true) { Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                            BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright, ends = true) { Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                                 Icon(Icons.Outlined.Lock, null, tint = T.text2, modifier = Modifier.size(16.dp))
                                 Text("Only the controller can get video from the PC", style = Type.body.copy(fontSize = 14.sp, color = T.text2))
-                            } }
+                            } } }
                         }
                         // an open session ends here: its header stops sticking and slides away
                         is Line.End -> stickyHeader(line.key) { Spacer(Modifier.fillMaxWidth().height(0.dp)) }
@@ -507,17 +541,20 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val x = line.x
                             val k = clipKey(x.r, x.c)
                             val (card, video) = rememberRowCard(x)
-                            val tone = DayTones.of(dayHue(line.s?.at ?: x.c.createdAt))
+                            val tone = DayTones.of(line.hue)
+                            val ends = lines.getOrNull(at + 1) is Line.Foot
                             val row: @Composable () -> Unit = {
-                                CardPart(if (line.rail) tone else null, sides = 0.dp) { ClipLine(x, card, video, playing = playingKey == k, loading = loading == k, flashing = flash == x.id, query = query,
+                                CardPart(if (line.open) tone.bright else null, sides = 0.dp, ends = ends) { ClipLine(x, card, video, playing = playingKey == k, loading = loading == k, flashing = flash == x.id, query = query,
                                     tags = settings.showTags, selecting = selecting, selected = x.id in selected, tone = tone, last = line.last,
                                     onThumb = { if (video != null) watch = video.key else playSound(x) },
                                     onOpen = { info = x.id }, onSelect = { toggleSelect(x) }, onButton = { act(x, card?.act) }, onMore = { menuFor = x.id }) }
                             }
                             // swipe right to star it, left to delete it (with Undo); not while choosing. The corners cut the swipe's ground too
-                            Box(Modifier.cardEnd(lines.getOrNull(at + 1) is Line.Foot)) {
-                                if (selecting) row() else SwipeClip(k, x.c.favourite, onStar = { ClipStore.updateClip(x.r.file, x.c.copy(favourite = !x.c.favourite)) },
-                                    onDelete = { confirmClip = x.id }) { row() }
+                            BoxPart(line.hue) {
+                                Box(Modifier.cardEnd(ends)) {
+                                    if (selecting) row() else SwipeClip(k, x.c.favourite, onStar = { ClipStore.updateClip(x.r.file, x.c.copy(favourite = !x.c.favourite)) },
+                                        onDelete = { confirmClip = x.id }) { row() }
+                                }
                             }
                         }
                     }
@@ -566,7 +603,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             MenuRow(Icons.Outlined.Edit, "Edit note") { done(); NoteAsk.open(x.r.file, x.c.id) }
             MenuRow(Icons.Outlined.ContentCut, "Edit audio") { done(); ClipEditing.open(x.r, x.c) }
             MenuRow(Icons.Outlined.Movie, "Send to Clip Studio") { done(); ClipStudioing.open(x.r, x.c) }
-            if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; else -> Icons.Outlined.Laptop },
+            // already asked for: the menu opens the queue instead of offering it again
+            if (card?.step == VideoStep.WAITING || card?.step == VideoStep.EXTRACTING) {
+                MenuRow(Icons.Outlined.Schedule, "In the queue") { done(); queueOpen = true }
+                // and, for the controller, the download asked for ahead of time
+                val later = if (card.act == VideoAct.WHEN_READY) card.buttonName.orEmpty() else null
+                if (later != null) MenuRow(Icons.Outlined.FileDownload, later) { done(); phoneFor = x.id }
+            } else if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; else -> Icons.Outlined.Laptop },
                 card.buttonName ?: card.button.orEmpty()) { done(); act(x, card.act) }
             if (card?.again == true) MenuRow(Icons.Outlined.Laptop, "Extract video again") { done(); extractFor = x.id }
             MenuRow(Icons.Outlined.Share, "Share") { done(); share(x) }
@@ -585,16 +628,40 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val file = x.file; val inFile = x.inFile
         if (file == null || inFile == null) LaunchedEffect(x.id) { extractFor = null }
         else ExtractSheet(file, x.n, x.c, inFile.keptMs, status.recActive && status.file == file, controller = controller,
-            onGo = { now, send ->
+            queued = queuedJob(jobsNow, boothLists, file, inFile), canChange = pcOnce,
+            onGo = { now ->
                 val official = boothLists[file]?.firstOrNull { it.id == x.c.id }?.state == "official"
-                Booth.requestVideo(file, x.c.id, now, personal = if (official) null else inFile)
-                if (send != null) PhoneVideos.fetchWhenReady(file, x.c.id, send, clipTitle(x.r, x.c), inFile.keptMs)
+                Booth.requestVideo(file, x.c.id, now, inFile, personal = !official)
             }, onDismiss = { extractFor = null })
+    }
+    find(downloadAsk)?.let { x ->
+        val job = x.file?.let { f -> Booth.latestVideos(f, jobsNow)[x.c.id] }
+        if (job?.done == true) LaunchedEffect(x.id) { phoneFor = x.id; downloadAsk = null }
+    }
+    fun mine(j: dev.sharptalons.obsdirector.core.VideoJob) = clipsAll.firstOrNull { it.file == j.file && it.c.id == j.clipId }
+    if (queueOpen) QueueSheet(
+        clipOf = { j ->
+            val x = mine(j)
+            QueueClip(x?.let { it.c.note.ifBlank { clipTitle(it.r, it.c) } } ?: j.title.ifBlank { "Clip ${j.n}" },
+                x?.inFile?.keptMs ?: boothLists[j.file]?.firstOrNull { it.id == j.clipId }?.keptMs ?: 0L, x?.let { { info = it.id } })
+        },
+        atOf = { f -> sessions.firstOrNull { it.id == f }?.at },
+        onWhenReady = if (controller) ({ j -> askLater = j.file to j.clipId }) else null, onDismiss = { queueOpen = false })
+    // Download when ready, asked from the queue: also for a clip this phone only knows from the PC's list
+    askLater?.let { (file, clipId) ->
+        val job = dev.sharptalons.obsdirector.core.VideoQueue.inOrder(jobsNow).firstOrNull { it.file == file && it.clipId == clipId && it.kind.isEmpty() }
+        val x = clipsAll.firstOrNull { it.file == file && it.c.id == clipId }
+        val listed = boothLists[file]?.firstOrNull { it.id == clipId }
+        val length = x?.inFile?.keptMs ?: listed?.keptMs ?: 0L
+        val title = x?.let { clipTitle(it.r, it.c) } ?: listed?.name ?: job?.title.orEmpty()
+        if (job == null) LaunchedEffect(file, clipId) { askLater = null }
+        else DownloadSheet(file, clipId, job, title, title, length) { askLater = null }
     }
     find(phoneFor)?.let { x ->
         val file = x.file
         val job = file?.let { f -> Booth.latestVideos(f, Booth.jobs.collectAsState().value)[x.c.id] }
-        if (file == null || job == null || !job.done) LaunchedEffect(x.id) { phoneFor = null }
+        // still on the PC's queue, the same question is asked for when it is ready
+        if (file == null || job == null) LaunchedEffect(x.id) { phoneFor = null }
         else DownloadSheet(file, x.c.id, job, "Clip ${x.n} · " + x.c.note.ifBlank { clipTitle(x.r, x.c) }, clipTitle(x.r, x.c), x.inFile?.keptMs ?: x.c.keptMs) { phoneFor = null }
     }
     watch?.let { key ->

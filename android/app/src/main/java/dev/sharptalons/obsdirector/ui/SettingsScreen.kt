@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.TextSize
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -270,6 +272,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             } else null,
             Item.Action("name", "This phone in OBS", s.deviceName, run = { renaming = true }, words = "name device"),
             Item.Toggle("keepScreenOn", "Keep the screen on", null, s.keepScreenOn, { v -> set { it.copy(keepScreenOn = v) } }, "display"),
+            Item.Custom("textSize", "Text size", "font larger smaller bigger largest smallest display") { TextSizeRow(s.textSize) { v -> set { it.copy(textSize = v) } } },
             Item.Toggle("bubble", "Floating bubble when you leave", "Shows over other apps while you listen", s.bubble, { v -> set { it.copy(bubble = v) } }),
             Item.Choice("haptics", "Vibration", null, vibration, vibration[s.haptics.coerceIn(0, 3)], { v ->
                 set { it.copy(haptics = vibration.indexOf(v).coerceAtLeast(0)) }
@@ -572,5 +575,34 @@ internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.cor
             Text(line, style = Type.body.copy(color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
         }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink)
+    }
+}
+
+/** The text size: five "A"s growing, the chosen one's name, and a line to judge it by. */
+@Composable
+internal fun TextSizeRow(chosen: Int, pick: (Int) -> Unit) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column {
+            Text("Text size", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+            Text("On top of the phone's own text size · " + TextSize.NAMES[chosen], style = Type.support.copy(color = T.text2))
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            TextSize.FACTORS.forEachIndexed { i, factor ->
+                val on = i == chosen
+                val round = 24.dp
+                Box(Modifier.weight(1f).height(56.dp)
+                    .clip(RoundedCornerShape(topStart = if (i == 0) round else 6.dp, bottomStart = if (i == 0) round else 6.dp,
+                        topEnd = if (i == TextSize.FACTORS.lastIndex) round else 6.dp, bottomEnd = if (i == TextSize.FACTORS.lastIndex) round else 6.dp))
+                    .background(if (on) T.primary else T.surfaceHigh)
+                    .selectable(selected = on, role = Role.RadioButton, onClick = { pick(i) })
+                    .semantics { contentDescription = TextSize.NAMES[i] }, contentAlignment = Alignment.Center) {
+                    // the letters show the steps' own sizes, whatever is chosen
+                    Text("A", style = Type.body.copy(fontSize = with(density) { (20.dp * factor).toSp() }, lineHeight = with(density) { (28.dp * factor).toSp() },
+                        fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimary else T.text), modifier = Modifier.clearAndSetSemantics { })
+                }
+            }
+        }
+        Text("10:00 · Sunday morning, 3 clips", style = Type.bodyLarge)
     }
 }

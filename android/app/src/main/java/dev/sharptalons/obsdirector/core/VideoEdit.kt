@@ -254,7 +254,7 @@ object VideoEdit {
      */
     suspend fun fillIn(context: Context, v: PhoneVideo, ch: Change, r: Recording, inSession: Clip, still: Boolean): List<VideoPart>? {
         var parts = partsOf(v)
-        val small = v.quality == "720"
+        val small = v.quality.toIntOrNull()?.let { it <= 720 } == true
         for ((i, m) in ch.missing.withIndex()) {
             PhoneVideos.tell(v.key, "Asking the PC for ${secs(m.second - m.first)} (${i + 1} of ${ch.missing.size})")
             val id = "${v.clipId}-p${m.first}"

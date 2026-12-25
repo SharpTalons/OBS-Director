@@ -133,8 +133,11 @@ fun AppShell() {
     LaunchedEffect(toast) {
         val t = toast ?: return@LaunchedEffect
         snackbar.currentSnackbarData?.dismiss()
-        snackbar.showSnackbar(t)
+        val open = Director.toastOpen
+        val answer = if (open == null) snackbar.showSnackbar(t)
+            else snackbar.showSnackbar(t, actionLabel = "Open", duration = androidx.compose.material3.SnackbarDuration.Long)
         Director.clearToast()
+        if (open != null && answer == androidx.compose.material3.SnackbarResult.ActionPerformed) openSession(open)
     }
 
     // Back steps out to Monitor from the other tabs. On Monitor, Back is Android's own (with its

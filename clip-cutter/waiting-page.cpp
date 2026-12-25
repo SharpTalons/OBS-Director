@@ -352,9 +352,13 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		auto *line = new ElideLabel(QString(), "sub", r);
 		const QString file = j.value("file").toString();
 		if (st == "failed") {
-			line->setFullText(j.value("error").toString().left(90));
+			line->setFullText(j.value("error").toString());
+			line->setToolTip(j.value("error").toString());
 		} else if (st == "missing") {
-			MainWindow::sayService(line, file, " · " + tr("the recording was moved"));
+			MainWindow::sayService(line, file,
+					       " · " + (j.value("reason").toString() == "video"
+								? tr("its video can't be found")
+								: tr("the recording was moved")));
 		} else {
 			QString rest = " · " + tr("clip %1").arg(j.value("n").toInt());
 			const QString by = j.value("by").toString();
@@ -369,7 +373,11 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		h->addWidget(column(130, r, &kl, Qt::AlignRight));
 		QLabel *say = nullptr;
 		QPushButton *act = nullptr;
-		if (st == "missing") {
+		if (st == "missing" && j.value("reason").toString() == "video") {
+			say = Kit::pill(tr("Video not found"), "sayRed", r);
+			act = key(tr("Try again"), "amber", r);
+			connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
+		} else if (st == "missing") {
 			say = Kit::pill(tr("Recording not found"), "sayRed", r);
 			act = key(tr("Find recording…"), "amber", r);
 			connect(act, &QPushButton::clicked, this, [this, j] { findRecording(engine, this, j); });
@@ -382,6 +390,9 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			say = Kit::pill(tr("Paused"), "say", r);
 			act = key(tr("Resume"), "", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->setPaused(id, false); });
+		} else if (j.value("errorCode").toString() == "disk_full") {
+			say = Kit::pill(tr("Waiting for space on the PC"), "sayRed", r);
+			say->setToolTip(j.value("error").toString());
 		} else if (!draggable) {
 			say = Kit::pill(tr("Waits until OBS stops"), "say", r);
 			act = key(tr("Start now"), "", r);
@@ -414,6 +425,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 				if (st == "waiting" && j.value("when").toString() == "after")
 					m.addAction(tr("Start now"), this, [this, id] { engine->startNow(id); });
 				m.addAction(tr("Find recording…"), this, [this, j] { findRecording(engine, this, j); });
+				if (!j.value("detail").toString().isEmpty())
+					m.addAction(tr("Details"), this, [this, j] { Pages::showDetails(this, j); });
 				m.addSeparator();
 				m.addAction(tr("Cancel this video…"), this, [this, id, name] {
 					if (QMessageBox::question(

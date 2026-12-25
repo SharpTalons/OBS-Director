@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.BoothClip
 import dev.sharptalons.obsdirector.core.Clip
@@ -68,9 +69,9 @@ internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = w
     j.state == "checking" -> "Checking the video" to Tints.blue
     j.state == "failed" -> "Video didn't work" to Tints.rec
     j.state == "missing" -> "Recording not found on the PC" to Tints.rec
-    j.state == "paused" -> "Video paused" to Tints.neutral
-    j.whenToMake == "after" -> "Video after the service" to Tints.neutral
-    else -> "Video waiting" to Tints.neutral
+    j.state == "paused" -> "In the queue · paused" to Tints.neutral
+    j.whenToMake == "after" -> "In the queue · after the service" to Tints.neutral
+    else -> "In the queue" to Tints.neutral
 }
 
 /** A small tonal button for the booth's actions, 48 dp tall. */
@@ -216,10 +217,8 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
         }
     }
     if (asking) ExtractSheet(file, c.n, Clip(c.id, c.fromMs, c.toMs), c.keptMs, Director.status.collectAsState().value.let { it.recActive && it.file == file }, controller,
-        onGo = { now, send ->
-            Booth.requestVideo(file, c.id, now)
-            if (send != null) PhoneVideos.fetchWhenReady(file, c.id, send, c.name, c.keptMs)
-        }, onDismiss = { asking = false })
+        onGo = { now -> Booth.requestVideo(file, c.id, now, Clip(c.id, c.fromMs, c.toMs, note = c.title, number = c.n, skips = c.skips), personal = false) },
+        onDismiss = { asking = false })
 }
 
 /**
@@ -266,12 +265,16 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
         onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
 }
 
+/** The job that already stands for clip [fileClip] (in file times) of [file] as it is now: asking again would make nothing new. */
+internal fun queuedJob(jobs: List<VideoJob>, lists: Map<String, List<BoothClip>>, file: String, fileClip: Clip): VideoJob? =
+    VideoQueue.active(jobs, file, fileClip.id, lists[file]?.firstOrNull { it.id == fileClip.id }?.sig?.ifBlank { null } ?: VideoQueue.signature(fileClip))
+
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
 internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
     /** the clip changed since its video was made */
     val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
     internal var fileSig: String? = null
-    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, personal = if (official) null else fileClip)
+    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, fileClip, personal = !official)
 }
 
 /** The clip's original video, or null when it has none to have (not in an OBS recording, or a PC without booth lists). */

@@ -444,7 +444,7 @@ internal fun WhatsInSheet(words: List<WordBlock>, photos: List<PhotoBlock>, part
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             LayerRow({ Box(Modifier.size(36.dp).background(Brush.linearGradient(listOf(Color(0xFF55627C), Color(0xFF1C2433))))) },
                 "Extracted video", "From the PC · ${clipLength(total)} · the base") {
-                Text("Always kept", style = Type.body.copy(fontSize = 11.sp, color = T.muted), modifier = Modifier.padding(end = 10.dp))
+                Text("Always kept", style = Type.body.copy(fontSize = atLeast(11f), color = T.muted), modifier = Modifier.padding(end = 10.dp))
             }
             words.sortedBy { it.fromMs }.forEach { b ->
                 LayerRow({ LayerIcon(wordIcon(b.kind), T.primaryContainer, T.onPrimaryContainer) }, b.label + " · " + b.text,
@@ -708,7 +708,7 @@ internal fun PhotoSheet(p: PhotoBlock, title: String, total: Long, onDone: (Phot
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     LookPicture(id, p.path, Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp))
                         .border(2.dp, if (on) T.primary else Color.Transparent, RoundedCornerShape(8.dp)))
-                    Text(label, style = Type.body.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) T.text else T.text2), maxLines = 1)
+                    Text(label, style = Type.body.copy(fontSize = atLeast(12f), fontWeight = FontWeight.SemiBold, color = if (on) T.text else T.text2), maxLines = 1)
                 }
             }
         }

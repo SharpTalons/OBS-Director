@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.coroutines.flow.combine
 import android.content.Context
 import dev.sharptalons.obsdirector.net.data
 import dev.sharptalons.obsdirector.net.ok
@@ -28,7 +29,7 @@ data class PhoneVideo(
     /** the video job on the PC it came from, and the clip as it was then */
     val job: String,
     val sig: String = "",
-    /** "720" or "full" */
+    /** what was asked of the PC: "full", or a copy's size ("720") */
     val quality: String,
     /** the working copy in the app's storage (played and edited from here) */
     val path: String,
@@ -58,8 +59,12 @@ data class PhoneVideo(
     val keptAs: String = "",
     /** stretches of the OBS recording (its own times) the person took out of the video in Clip Studio ([Cuts.dropped]): not a change of the clip's sound */
     val cutOut: List<Skip> = emptyList(),
+    /** the picture's true size as read from the file ("480p"); "" for videos saved before this was kept */
+    val size: String = "",
 ) {
     val key: String get() = "$obsFile|$clipId"
+    /** how its size is said: the true one, else what was asked for */
+    val said: String get() = size.ifBlank { VideoSizes.label(quality) }
 }
 
 /**
@@ -102,24 +107,52 @@ object PhoneVideos {
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
-        // a wanted video sets off as soon as its job on the PC is done
+        // a wanted video sets off as soon as its job on the PC is done, this phone is connected to it and is the controller.
+        // The wish is kept until the video is here: it outlasts a lost connection and the app being closed
         scope.launch {
-            Booth.jobs.collect { jobs ->
-                wantedState.value.forEach { (key, w) ->
-                    val job = jobs.lastOrNull { it.file == w.obsFile && it.clipId == w.clipId && it.done } ?: return@forEach
+            combine(Booth.jobs, Booth.available, Director.link, Director.canSendClipList, wantedState) { jobs, booth, link, controller, wishes ->
+                if (booth && link == LinkState.CONNECTED && controller) wishes to jobs else null
+            }.collect { now -> now?.let { (wishes, jobs) -> wishes.forEach { (key, w) -> follow(key, w, jobs) } } }
+        }
+    }
+
+    /** the failed jobs already spoken of */
+    private val toldFailed = HashSet<String>()
+
+    /** What [w]'s clip's newest job on the PC means for it. */
+    private fun follow(key: String, w: Wanted, jobs: List<VideoJob>) {
+        val job = jobs.filter { it.file == w.obsFile && it.clipId == w.clipId && it.kind.isEmpty() }.maxByOrNull { it.created } ?: return
+        when {
+            // taken from the queue on the PC
+            job.state == "cancelled" -> forget(key)
+            job.state == "failed" || job.state == "missing" ->
+                if (toldFailed.add(job.id)) Director.toast("The video didn't work on the PC. It still downloads when it's ready, if you extract it again.")
+            job.done -> {
+                if (running[key]?.isActive == true) return
+                val bytes = VideoSizes.bytes(job.video, w.lengthMs, VideoSizes.effective(w.asked, job.video))
+                val space = PhoneStorage.read(app)
+                if (!dev.sharptalons.obsdirector.ui.enoughRoom(bytes, space.freeBytes, space.totalBytes)) {
                     forget(key)
-                    get(w.obsFile, w.clipId, job, w.asked, w.title, w.lengthMs)
+                    Director.toast("Not enough room on this phone for the video. It stays on the PC: free some space, then tap Download.")
+                    return
+                }
+                get(w.obsFile, w.clipId, job, w.asked, w.title, w.lengthMs) { came ->
+                    // a lost connection keeps the wish for next time; anything else was said, and Download stays on offer
+                    if (came || Director.link.value == LinkState.CONNECTED) forget(key)
                 }
             }
         }
     }
 
-    /** After Extract video using clip: bring the video here by itself once the PC has made it. */
+    /** Download when ready: bring the video here by itself once the PC has made it, in [quality]. A second choice replaces the first. */
     fun fetchWhenReady(obsFile: String, clipId: String, quality: String, title: String, lengthMs: Long) {
         val key = "$obsFile|$clipId"
         wantedState.value = wantedState.value + (key to Wanted(obsFile, clipId, quality == "720", title, lengthMs, quality))
         saveWanted()
     }
+
+    /** Not to come by itself after all. */
+    fun dontFetch(obsFile: String, clipId: String) = forget("$obsFile|$clipId")
 
     private fun forget(key: String) {
         wantedState.value = wantedState.value - key
@@ -151,33 +184,29 @@ object PhoneVideos {
         runCatching { store().writeText(json.encodeToString(videosState.value.values.toList())) }
     }
 
-    /** Rough sizes for the quality toggle: the PC's videos are about 8 Mb/s, a 1080p copy 4, a 720p copy 1.5. */
-    fun estimate(lengthMs: Long, quality: String): Long =
-        (lengthMs / 1000.0 * when (quality) { "720" -> 190_000; "1080" -> 500_000; else -> 1_000_000 }).toLong()
-    /** How [quality] is said: 720p, 1080p, Original */
-    fun qualityLabel(quality: String) = when (quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" }
-
-    /** 720p below 1080p below the PC's own (Original) */
-    private fun rank(quality: String) = when (quality) { "720" -> 0; "1080" -> 1; else -> 2 }
-
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
      *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
-    fun get(obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long) {
+    fun get(obsFile: String, clipId: String, job: VideoJob, asked: String, title: String, lengthMs: Long, after: ((Boolean) -> Unit)? = null) {
         val key = "$obsFile|$clipId"
         if (running[key]?.isActive == true) return
+        // a size at or above the video's own is the original
+        val quality = VideoSizes.effective(asked, job.video)
         videosState.value[key]?.let { have ->
-            if (have.sig == job.sig && rank(have.quality) >= rank(quality) && File(have.path).exists()) {
-                Director.toast("This phone already has it in ${qualityLabel(have.quality)}.")
+            if (have.sig == job.sig && VideoSizes.rank(have.quality) >= VideoSizes.rank(quality) && File(have.path).exists()) {
+                Director.toast("This phone already has it in ${have.said}.")
+                after?.invoke(true)
                 return
             }
         }
         running[key] = scope.launch {
+            var came = false
             try {
-                fetch(key, obsFile, clipId, job, quality, title, lengthMs)
+                came = fetch(key, obsFile, clipId, job, quality, title, lengthMs)
             } finally {
                 comingState.value = comingState.value - key
                 running.remove(key)
             }
+            after?.invoke(came)
         }
     }
 
@@ -189,12 +218,13 @@ object PhoneVideos {
         comingState.value = comingState.value + (key to Coming(words, fraction))
     }
 
-    private suspend fun fetch(key: String, obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long) {
+    private suspend fun fetch(key: String, obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long): Boolean {
         val safe = obsFile.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "_") + " " + clipId.take(12)
         val out = File(dir(), "$safe-$quality.mp4")
-        if (!fetchJob(key, job.id, quality, out)) return
-        // the file is named by its quality, 1080p, 720p, 480p, as it really is (not "full")
-        val name = (title.ifBlank { "Clip" } + " · " + qualityOf(out, if (quality == "full") "1080p" else "${quality}p") + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        if (!fetchJob(key, job.id, quality, out)) return false
+        // the file is named by its picture's true size, 1080p, 720p, 480p (not "full")
+        val size = qualityOf(out, if (quality != "full") "${quality}p" else job.video?.let { VideoSizes.name(it.short) } ?: "Original")
+        val name = (title.ifBlank { "Clip" } + " · " + size + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
         say(key, "Saving to ${SavedFiles.where(SavedFiles.VIDEOS)}")
         val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
         // a video replaced by this one goes from the phone
@@ -205,10 +235,11 @@ object PhoneVideos {
         val v = PhoneVideo(obsFile, clipId, job.id, job.sig, quality, out.path, uri?.toString() ?: "", name,
             out.length(), System.currentTimeMillis(), lengthMs,
             fromMs = clip?.fromMs ?: mine?.startMs ?: 0, toMs = clip?.toMs ?: mine?.endMs ?: 0,
-            skips = clip?.skips ?: mine?.cleanSkips() ?: emptyList())
+            skips = clip?.skips ?: mine?.cleanSkips() ?: emptyList(), size = size)
         videosState.value = videosState.value + (key to v)
         save()
         Director.toast(if (uri != null) "Saved to ${SavedFiles.where(SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
+        return true
     }
 
     /** Brings the video of PC job [jobId] into [out] (waiting for the PC's 720p copy if asked for); true when it came whole. */

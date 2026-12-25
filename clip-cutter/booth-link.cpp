@@ -19,7 +19,6 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkInterface>
-#include <QSaveFile>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -40,6 +39,8 @@ qint64 now()
 /* OBS has been closed this long before the app answers for it, so a restart of OBS doesn't
  * see two answering at once */
 constexpr qint64 kTakeOverMs = 5000;
+/* connections that haven't said who they are, as with the plugin */
+constexpr int kMaxUnknown = 8;
 
 } // namespace
 
@@ -259,6 +260,14 @@ void BoothLink::onConnection()
 
 void BoothLink::addClient(QTcpSocket *sock, bool ws)
 {
+	int unknown = 0;
+	for (const Client &other : clients)
+		unknown += !other.authed;
+	if (unknown >= kMaxUnknown) {
+		sock->abort();
+		sock->deleteLater();
+		return;
+	}
 	Client c;
 	c.sock = sock;
 	c.ws = ws;
@@ -284,12 +293,10 @@ void BoothLink::onRead(QTcpSocket *sock)
 	if (c.ws)
 		return readWebSocket(sock);
 	c.buffer += sock->readAll();
-	if (c.buffer.size() > 4 * 1024 * 1024) {
-		sock->disconnectFromHost();
-		return;
-	}
 	int nl;
 	while ((nl = c.buffer.indexOf('\n')) >= 0) {
+		if (nl > (c.authed ? BoothFiles::kMaxLine : BoothFiles::kMaxNewLine))
+			break; /* refused below */
 		const QByteArray line = c.buffer.left(nl).trimmed();
 		c.buffer.remove(0, nl + 1);
 		if (line.isEmpty())
@@ -300,6 +307,24 @@ void BoothLink::onRead(QTcpSocket *sock)
 		if (!clients.contains(sock))
 			return;
 	}
+	qint64 others = 0;
+	for (auto it = clients.cbegin(); it != clients.cend(); ++it)
+		if (it.key() != sock)
+			others += it->buffer.size();
+	if (!BoothFiles::mayHold(c.authed, c.buffer.size(), others)) {
+		c.buffer.clear();
+		tooLarge(sock);
+	}
+}
+
+void BoothLink::tooLarge(QTcpSocket *sock)
+{
+	send(sock, BoothFiles::tooLargeMessage());
+	/* read on and drop it: closing on unread bytes would lose the answer on its way */
+	disconnect(sock, &QTcpSocket::readyRead, this, nullptr);
+	connect(sock, &QTcpSocket::readyRead, sock, [sock] { sock->readAll(); });
+	sock->readAll();
+	QTimer::singleShot(1000, sock, [sock] { sock->disconnectFromHost(); });
 }
 
 void BoothLink::handle(Client &c, const QJsonObject &msg)
@@ -341,6 +366,9 @@ void BoothLink::handle(Client &c, const QJsonObject &msg)
 					 {"hasController", !u.value("controller").toString().isEmpty()},
 					 {"users", true},
 					 {"videoApproval", booth.approval()},
+					 {"videoOnce", true},
+					 {"videoSizes", true},
+					 {"clipFiles", BoothFiles::clipFileKinds()},
 					 {"cutter", true},
 					 {"obsClosed", true}});
 		send(c.sock, status());
@@ -369,20 +397,10 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 		const QString known = recordingPath(file);
 		if (known.isEmpty())
 			return result(c, id, false, {}, "unknown_recording");
-		const QFileInfo rec(known);
 		QJsonObject written;
-		for (const char *ext : {"edl", "csv"}) {
-			const QByteArray bytes = args.value(QString::fromLatin1(ext)).toString().toUtf8();
-			if (bytes.isEmpty())
-				continue;
-			if (bytes.size() > 1024 * 1024)
-				return result(c, id, false, {}, "too_large");
-			const QString path = rec.absolutePath() + "/" + rec.completeBaseName() + "." + ext;
-			QSaveFile f(path);
-			if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit())
-				return result(c, id, false, {}, "write_failed");
-			written[QString::fromLatin1(ext)] = QFileInfo(path).fileName();
-		}
+		const QString why = BoothFiles::writeClipFiles(known, args, &written);
+		if (!why.isEmpty())
+			return result(c, id, false, {}, why);
 		return result(c, id, true, QJsonObject{{"files", written}, {"pc", QHostInfo::localHostName()}});
 	}
 	if (cmd == "list.get") {
@@ -449,64 +467,33 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 
 QString BoothLink::fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out)
 {
-	/* as the plugin does it: full size as made, or a 720p copy this app makes first */
+	/* as the plugin does it: full size as made, or a smaller copy this app makes first */
 	if (!isController(c))
 		return users().value("controller").toString().isEmpty() ? "no_controller" : "not_controller";
 	const QString jobId = args.value("job").toString();
-	/* "720" or "1080": a copy that size, made first; anything else ("original", "full"): as extracted */
-	const QString quality = args.value("quality").toString();
-	const int height = quality == "720" ? 720 : quality == "1080" ? 1080 : 0;
-	const bool small = height > 0;
 	QJsonObject job;
 	for (const QJsonValue &v : booth.jobs())
 		if (v.toObject().value("id").toString() == jobId)
 			job = v.toObject();
 	if (job.isEmpty())
 		return "unknown_job";
-	const QString made = job.value("output").toString();
-	if (job.value("state").toString() != "done" || made.isEmpty() || !QFileInfo::exists(made))
-		return "not_ready";
-	QString path = made;
-	if (small) {
-		const QString copyId = jobId + "-" + QString::number(height);
-		/* a copy already sent and dropped: made again */
-		BoothFiles::forgetMissingCopy(copyId);
-		const QString copy = QDir(QDir(BoothFiles::root()).filePath("phone")).filePath(copyId + ".mp4");
-		if (!QFileInfo::exists(copy)) {
-			const QString jobPath = QDir(BoothFiles::jobs()).filePath(copyId + ".json");
-			if (!QFileInfo::exists(jobPath)) {
-				QDir().mkpath(QFileInfo(copy).absolutePath());
-				const QJsonObject j{{"id", copyId},
-						    {"kind", "phone"},
-						    {"of", jobId},
-						    {"input", made},
-						    {"output", copy},
-						    {"height", height},
-						    {"when", "now"},
-						    {"file", job.value("file")},
-						    {"clipId", job.value("clipId")},
-						    {"n", job.value("n")},
-						    {"title", job.value("title")},
-						    {"by", c.device},
-						    {"byId", c.deviceId},
-						    {"created", now()}};
-				if (!BoothFiles::writeJson(jobPath, j))
-					return "write_failed";
-			}
-			*out = QJsonObject{{"state", "making"}, {"job", copyId}};
-			return {};
-		}
-		path = copy;
+	BoothFiles::PhoneVideo video;
+	const QString err = BoothFiles::phoneVideo(job, args.value("quality").toString(), c.device, c.deviceId, &video);
+	if (!err.isEmpty())
+		return err;
+	if (video.path.isEmpty()) {
+		*out = QJsonObject{{"state", "making"}, {"job", video.copyId}};
+		return {};
 	}
 	for (auto it = videoAsks.begin(); it != videoAsks.end();)
 		it = (now() - it->made > 6 * 3600 * 1000) ? videoAsks.erase(it) : std::next(it);
 	const QString token = QUuid::createUuid().toString(QUuid::Id128);
-	videoAsks.insert(token, VideoAsk{path, now()});
+	videoAsks.insert(token, VideoAsk{video.path, now(), BoothFiles::fileStamp(video.path)});
 	*out = QJsonObject{{"state", "ready"},
 			   {"token", token},
 			   {"port", int(kWebPort)},
-			   {"size", QFileInfo(path).size()},
-			   {"name", QFileInfo(made).fileName()}};
+			   {"size", QFileInfo(video.path).size()},
+			   {"name", video.name}};
 	return {};
 }
 
@@ -550,6 +537,8 @@ void BoothLink::serveVideo(QTcpSocket *sock, const QByteArray &request)
 	if (!videoAsks.contains(token))
 		return fail("404 Not Found");
 	const QString path = videoAsks.value(token).path;
+	if (BoothFiles::fileStamp(path) != videoAsks.value(token).stamp)
+		return fail("404 Not Found");
 	auto *file = new QFile(path, sock);
 	if (!file->open(QIODevice::ReadOnly))
 		return fail("404 Not Found");

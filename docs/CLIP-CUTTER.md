@@ -25,7 +25,7 @@ flowchart LR
 - **Exact** (the default) re-encodes so the video starts and ends on the exact frame, with the cut-outs left out and the gaps closed. **Fast** copies the recording without re-encoding: quicker, but it starts on the nearest keyframe.
 - Half a second of margin is added before and after each clip (Settings changes it).
 - Each video is made in 10-second pieces. If the PC restarts in the middle, it carries on from the last finished piece.
-- The finished file is checked (its length is measured) before it's called ready. A video of the same name is never overwritten: the older one is renamed "(earlier 1)".
+- The finished file is checked (its length is measured) before it's called ready. No video is ever overwritten: an earlier video of the same clip is renamed "(earlier 1)", and a different clip that would get the same name is saved as " (2)".
 
 ## The window
 

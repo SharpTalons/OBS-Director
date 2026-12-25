@@ -163,6 +163,7 @@ private:
 	struct VideoAsk {
 		QString path;
 		qint64 made = 0;
+		QString stamp; /* the file as it was: one renamed over it isn't sent */
 	};
 	QHash<QString, VideoAsk> videoAsks;
 	QString fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out);
@@ -176,6 +177,8 @@ private:
 	void onHttpReadyRead(QTcpSocket *sock);
 	void serveFile(QTcpSocket *sock, const QByteArray &path, const QByteArray &host);
 	void upgradeToWebSocket(QTcpSocket *sock, const QByteArray &key, const QByteArray &rest);
+	/* tells a sender it sent too much, and closes it; what still arrives is thrown away */
+	void tooLarge(QTcpSocket *sock);
 	void readWebSocket(QTcpSocket *sock);
 	void wsWrite(QTcpSocket *sock, quint8 opcode, const QByteArray &payload);
 	void sendAudioToBrowsers(const QByteArray &packet);

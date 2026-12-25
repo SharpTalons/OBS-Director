@@ -62,6 +62,8 @@ void makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const
 	       bool now);
 /* asks where a moved recording is now and tries its video again */
 void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &job);
+/* what went wrong, with ffmpeg's own words behind "Show Details…" */
+void showDetails(QWidget *parent, const QJsonObject &job);
 
 /* a page's key: a Kit button a click doesn't take the keyboard with (Tab still reaches it) */
 QPushButton *key(const QString &text, const char *kind, QWidget *parent, const QString &glyph = {});

@@ -66,9 +66,22 @@ data class VideoJob(
     val output: String,
     val error: String,
     val created: Long,
+    /** "" for a clip's video; "piece" (a missing part) or "phone" (a smaller copy for a phone) */
+    val kind: String = "",
+    /** where the person put it in the PC app's list, if they moved it */
+    val order: Int? = null,
+    /** the picture, once the PC has measured it: of the recording while the job waits, of the video itself when done */
+    val video: VideoInfo? = null,
+    /** a phone copy's size ("720" lines) */
+    val height: Int = 0,
+    /** why it failed, in one of the PC's words (disk_full, …); "" from an older PC */
+    val errorCode: String = "",
 ) {
     val done: Boolean get() = state == "done"
 }
+
+/** The PC app: whether it is open, and whether it holds its list (paused by hand, or while OBS streams). */
+data class PcApp(val running: Boolean, val paused: Boolean)
 
 /** Someone asked for a clip's video; it waits for the controller. */
 data class VideoRequest(val rid: String, val file: String, val clip: BoothClip, val whenToMake: String, val by: String, val at: Long)
@@ -86,7 +99,30 @@ object Booth {
     /** recording file -> its booth list, as far as this phone has seen it */
     val lists: StateFlow<Map<String, List<BoothClip>>> get() = listsState
     private val jobsState = MutableStateFlow<List<VideoJob>>(emptyList())
+    /** the PC's jobs, and what this phone has just asked for that the PC's list doesn't show yet */
     val jobs: StateFlow<List<VideoJob>> get() = jobsState
+    private val appState = MutableStateFlow<PcApp?>(null)
+    /** null when the PC doesn't say (before 0.34) */
+    val app: StateFlow<PcApp?> get() = appState
+    private val onceState = MutableStateFlow(false)
+    /** the PC never queues one video twice, and changes a waiting one's start (0.34) */
+    val once: StateFlow<Boolean> get() = onceState
+    // the list as the PC last gave it; what was asked and isn't answered yet; the clips with a request on its way
+    private var theirs: List<VideoJob> = emptyList()
+    private val asked = LinkedHashMap<String, VideoJob>()
+    private val sending = HashSet<String>()
+    /** each asked clip's jobs the PC's list already had when it was asked for: another one there is the answer to it */
+    private val before = HashMap<String, Set<String>>()
+
+    private fun publish() {
+        // the list shows what was asked for: the PC's own job takes the mark's place
+        asked.entries.removeAll { (key, mark) ->
+            key !in sending && theirs.any { it.file == mark.file && it.clipId == mark.clipId && it.kind.isEmpty() && it.id !in before[key].orEmpty() }
+        }
+        jobsState.value = theirs + asked.values
+    }
+    private fun setJobs(list: List<VideoJob>) = synchronized(asked) { theirs = list; publish() }
+    private fun forgetAsked() = synchronized(asked) { asked.clear(); sending.clear(); before.clear(); publish() }
     private val requestsState = MutableStateFlow<List<VideoRequest>>(emptyList())
     /** requests waiting for the controller's yes or no */
     val requests: StateFlow<List<VideoRequest>> get() = requestsState
@@ -106,6 +142,9 @@ object Booth {
 
     fun onWelcome(info: JsonObject) {
         availableState.value = info["cutter"]?.jsonPrimitive?.booleanOrNull == true
+        onceState.value = info["videoOnce"]?.jsonPrimitive?.booleanOrNull == true
+        appState.value = null
+        forgetAsked()
         approvalState.value = info["videoApproval"]?.jsonPrimitive?.booleanOrNull ?: true
         synchronized(sentSuggest) { sentSuggest.clear() }
         if (!availableState.value) return
@@ -113,13 +152,17 @@ object Booth {
             val res = Director.rpc("video.list", emptyMap()) ?: return@launch
             if (!res.ok()) return@launch
             val d = res.data() ?: return@launch
-            d["jobs"]?.let { jobsState.value = parseJobs(it) }
+            d["jobs"]?.let { setJobs(parseJobs(it)) }
+            parseApp(d["app"])?.let { appState.value = it }
             d["requests"]?.let { requestsState.value = parseRequests(it) }
             d["approval"]?.jsonPrimitive?.booleanOrNull?.let { approvalState.value = it }
         }
     }
 
-    fun onLost() { availableState.value = false }
+    fun onLost() {
+        availableState.value = false
+        forgetAsked()
+    }
 
     /** list.changed, video.requests, video.jobs, video.ready, video.settings */
     fun onEvent(name: String, d: JsonObject): Boolean {
@@ -138,17 +181,24 @@ object Booth {
                         "${q.clip.name}. Approve it in Recordings.", open = q.file + "|" + q.clip.id)
                 }
             }
-            "video.jobs" -> jobsState.value = parseJobs(d["jobs"] ?: return true)
+            "video.jobs" -> {
+                parseApp(d["app"])?.let { appState.value = it }
+                setJobs(parseJobs(d["jobs"] ?: return true))
+            }
             "video.settings" -> d["approval"]?.jsonPrimitive?.booleanOrNull?.let { approvalState.value = it }
             "video.ready" -> {
                 val job = parseJob(d) ?: return true
-                jobsState.value = jobsState.value.filter { it.id != job.id } + job
+                synchronized(asked) { setJobs(theirs.filter { it.id != job.id } + job) }
                 // everyone hears of videos: the one who asked, and the controller who looks after them
                 val mine = job.by == Prefs.settings.value.deviceName
-                if (mine || Director.canSendClipList.value) {
+                // a clip's own video only: a phone copy or a missing piece is on its way to somewhere already
+                if (job.kind.isEmpty() && (mine || Director.canSendClipList.value)) {
                     val what = "Video ready: " + job.title.ifBlank { "Clip ${job.n}" }
-                    Director.toast("$what · on ${Director.pc.value?.name ?: "the PC"}")
-                    Notifier.video(Director.appContext(), what, "Saved on ${Director.pc.value?.name ?: "the PC"} in Videos › OBS Director.", open = job.file + "|" + job.clipId)
+                    // both lead to the clip's info, where Download is
+                    val clip = job.file + "|" + job.clipId
+                    Director.toast("$what · on ${Director.pc.value?.name ?: "the PC"}", open = "$clip|info")
+                    Notifier.video(Director.appContext(), what, "Saved on ${Director.pc.value?.name ?: "the PC"} in Videos › OBS Director.", open = "$clip|info",
+                        download = if (Director.canSendClipList.value) "$clip|download" else null)
                 }
             }
             else -> return false
@@ -236,17 +286,52 @@ object Booth {
         mapOf("file" to JsonPrimitive(file), "ids" to JsonArray(ids.map { JsonPrimitive(it) })), "Joined into one clip.") { putList(it) }
 
     /**
-     * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this phone's
-     * own clip ([personal], in file times) that isn't on it. [now] or after the service.
+     * Asks the PC to extract the video of a clip on the booth list ([clipId]), or of this phone's own clip that isn't on it
+     * ([personal]); [fileClip] is the clip in file times either way. [now] or after the service. From the tap on, the clip
+     * counts as asked for: a second tap sends nothing, and while its video is still to come only a change of when it starts
+     * goes to the PC, and only to one that can change it (an older PC would make the video twice).
      */
-    fun requestVideo(file: String, clipId: String, now: Boolean, personal: Clip? = null) {
-        val args = mutableMapOf<String, JsonElement>("file" to JsonPrimitive(file), "clipId" to JsonPrimitive(clipId),
-            "when" to JsonPrimitive(if (now) "now" else "after"))
-        if (personal != null) args["clip"] = clipJson(personal)
-        call("video.request", args, null) { d ->
-            Director.toast(when (d["state"]?.jsonPrimitive?.content) {
-                "waiting_approval" -> "Asked. The video is made once the controller says yes."
-                else -> if (now) "The PC is extracting the video." else "The PC makes the video after the service."
+    fun requestVideo(file: String, clipId: String, now: Boolean, fileClip: Clip, personal: Boolean) {
+        // nothing is counted as asked for that can't go out
+        if (Director.link.value != LinkState.CONNECTED) { Director.toast("Connect to the PC first."); return }
+        val key = "$file|$clipId"
+        val whenToMake = if (now) "now" else "after"
+        val sig = listsState.value[file]?.firstOrNull { it.id == clipId }?.sig?.ifBlank { null } ?: VideoQueue.signature(fileClip)
+        synchronized(asked) {
+            if (key in sending) return
+            val had = VideoQueue.active(theirs + asked.values, file, clipId, sig)
+            // a mark of this phone's own has no job yet that could be changed
+            if (had != null && (!onceState.value || had.id == asked[key]?.id || had.whenToMake == whenToMake || VideoQueue.started(had))) {
+                Director.toast("Already in the queue.")
+                return
+            }
+            sending += key
+            before[key] = theirs.filter { it.file == file && it.clipId == clipId }.map { it.id }.toSet()
+            if (had == null) asked[key] = VideoJob("asked:$key", file, clipId, fileClip.number, fileClip.note.trim(), Prefs.settings.value.deviceName, sig,
+                "waiting", 0.0, whenToMake, "", "", System.currentTimeMillis())
+            publish()
+        }
+        val args = mutableMapOf<String, JsonElement>("file" to JsonPrimitive(file), "clipId" to JsonPrimitive(clipId), "when" to JsonPrimitive(whenToMake))
+        if (personal) args["clip"] = clipJson(fileClip)
+        scope.launch {
+            val res = Director.rpc("video.request", args)
+            val d = res?.takeIf { it.ok() }?.data()
+            val job = d?.get("job")?.let { parseJob(it) }
+            synchronized(asked) {
+                sending -= key
+                // taken, with no job in the answer: it stays asked for until the list shows one (refused, or waiting for
+                // the controller's yes: nothing is queued)
+                if (job != null || d == null || d["state"]?.jsonPrimitive?.content == "waiting_approval") asked -= key
+                if (job != null) theirs = theirs.filter { it.id != job.id } + job
+                publish()
+            }
+            Director.toast(when {
+                res == null -> "Connect to the PC first."
+                d == null -> words(res.err())
+                d["state"]?.jsonPrimitive?.content == "waiting_approval" -> "Asked. The video is made once the controller says yes."
+                d["already"]?.jsonPrimitive?.booleanOrNull == true -> if (job?.whenToMake == "after") "It starts after the service." else "It's in the queue."
+                now -> "The PC is extracting the video."
+                else -> "The PC makes the video after the service."
             })
         }
     }
@@ -271,7 +356,7 @@ object Booth {
 
     /** the newest video of each clip of [file] */
     fun latestVideos(file: String, jobs: List<VideoJob>): Map<String, VideoJob> =
-        jobs.filter { it.file == file && it.state != "cancelled" }.groupBy { it.clipId }.mapValues { (_, j) -> j.maxBy { it.created } }
+        jobs.filter { it.file == file && it.state != "cancelled" && it.kind.isEmpty() }.groupBy { it.clipId }.mapValues { (_, j) -> j.maxBy { it.created } }
 
     /** Overlaps among the clips still on the list (official and suggested). */
     fun overlaps(clips: List<BoothClip>): Map<String, List<Overlap>> {
@@ -348,8 +433,19 @@ object Booth {
         val o = e.jsonObject
         VideoJob(o.str("id"), o.str("file"), o.str("clipId"), o.long("n").toInt(), o.str("title"), o.str("by"), o.str("sig"),
             o.str("state").ifBlank { "waiting" }, o["progress"]?.jsonPrimitive?.doubleOrNull ?: 0.0, o.str("when").ifBlank { "now" },
-            o.str("output"), o.str("error"), o.long("created"))
+            o.str("output"), o.str("error"), o.long("created"), o.str("kind"), o["order"]?.jsonPrimitive?.longOrNull?.toInt(),
+            parseVideo(o["video"]), o.long("height").toInt(), o.str("errorCode"))
     }.getOrNull()?.takeIf { it.id.isNotBlank() }
+
+    private fun parseVideo(e: JsonElement?): VideoInfo? = runCatching {
+        val o = e!!.jsonObject
+        VideoInfo(o.long("w").toInt(), o.long("h").toInt(), o["fps"]?.jsonPrimitive?.doubleOrNull ?: 0.0, o.long("bytes"))
+    }.getOrNull()?.takeIf { it.w > 0 && it.h > 0 }
+
+    private fun parseApp(e: JsonElement?): PcApp? = runCatching {
+        val o = e!!.jsonObject
+        PcApp(o["running"]!!.jsonPrimitive.booleanOrNull != false, o["paused"]?.jsonPrimitive?.booleanOrNull == true)
+    }.getOrNull()
 
     private fun parseJobs(e: JsonElement): List<VideoJob> = runCatching { e.jsonArray.mapNotNull { parseJob(it) } }.getOrDefault(emptyList())
 

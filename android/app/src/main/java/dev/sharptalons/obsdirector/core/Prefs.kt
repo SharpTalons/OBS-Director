@@ -42,6 +42,8 @@ data class Settings(
     val backTipSeen: Boolean = false,
     /** Clips show their tags on Recordings. */
     val showTags: Boolean = true,
+    /** the app's text size on top of the phone's: [TextSize.NAMES] */
+    val textSize: Int = TextSize.NORMAL,
     /** The device name was chosen (or the default kept) before the first connection. */
     val nameChosen: Boolean = false,
     /** "Clip that": how far back the one-tap clip reaches */
@@ -118,6 +120,7 @@ object Prefs {
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             showTags = sp.getBoolean("showTags", d.showTags),
+            textSize = sp.getInt("textSize", d.textSize).coerceIn(TextSize.FACTORS.indices),
             // a phone that has connected before has a name it already uses: don't ask it again
             nameChosen = sp.getBoolean("nameChosen", !sp.getString("lastIp", "").isNullOrBlank()),
             clipLastSec = sp.getInt("clipLastSec", d.clipLastSec),
@@ -168,6 +171,7 @@ object Prefs {
             putBoolean("backTipSeen", s.backTipSeen)
             // Recordings is one list since 0.30: the old layout choice ("recordingsView") is left unread
             putBoolean("showTags", s.showTags)
+            putInt("textSize", s.textSize)
             putBoolean("nameChosen", s.nameChosen)
             putInt("clipLastSec", s.clipLastSec)
             putInt("remindMin", s.remindMin)

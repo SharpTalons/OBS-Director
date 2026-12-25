@@ -452,7 +452,10 @@ object Director {
 
     const val NOT_CONTROLLER_CLIP_LIST = "Only the device that controls OBS can send the clip list."
 
-    fun toast(msg: String) { AppLog.i("toast", msg); toastState.value = msg }
+    /** where the message's Open key goes, when it has one (a Recordings link) */
+    @Volatile var toastOpen: String? = null
+        private set
+    fun toast(msg: String, open: String? = null) { AppLog.i("toast", msg); toastOpen = open; toastState.value = msg }
     fun clearToast() { toastState.value = null }
 
     // =============================================================== connect
@@ -540,7 +543,6 @@ object Director {
         usersState.value = info["users"]?.jsonPrimitive?.content == "true"
         obsClosedState.value = info["obsClosed"]?.jsonPrimitive?.content == "true"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
-        Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
         if (!name.isNullOrBlank()) Prefs.update { it.copy(lastPcName = name) }
@@ -556,6 +558,7 @@ object Director {
             chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
         }
         linkState.value = LinkState.CONNECTED
+        Booth.onWelcome(info) // after CONNECTED: it asks the PC for its lists and jobs at once
         AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)

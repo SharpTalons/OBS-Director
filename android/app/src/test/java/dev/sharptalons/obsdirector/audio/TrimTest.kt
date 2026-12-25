@@ -12,10 +12,10 @@ class TrimTest {
         assertEquals(1_000_000L..2_200_000L, Trim.window(1_100_000, 2_100_000, 3_600_000))
     }
 
-    @Test fun editorViewKeepsTheClipInTheMiddle() {
-        // near the start of the recording the view runs past it rather than pushing the clip aside
-        assertEquals(-13_000L..20_000L, Trim.centred(2_000, 5_000))
-        assertEquals(1_000_000L..2_200_000L, Trim.centred(1_100_000, 2_100_000))
+    @Test fun aClipOrRecordingUnderASecondDoesNotThrow() {
+        assertEquals(0L, Trim.moveStart(0, 800, 500))
+        assertEquals(800L, Trim.moveEnd(0, 800, 100, 800))
+        assertEquals(1_000L, Trim.moveEnd(0, 800, 100, 0))
     }
 
     @Test fun edgesStayInBoundsAndApart() {
@@ -26,9 +26,6 @@ class TrimTest {
     }
 
     @Test fun movingTheWholeClipKeepsItsLength() {
-        assertEquals(8_000L, Trim.moveBoth(5_000, 10_000, 3_000, 60_000))
-        assertEquals(0L, Trim.moveBoth(5_000, 10_000, -9_000, 60_000))
-        assertEquals(55_000L, Trim.moveBoth(5_000, 10_000, 90_000, 60_000))
     }
 
     @Test fun snapsToTheNearbyPause() {

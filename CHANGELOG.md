@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-25
+
 ### Added
 - **The browser version catches up with the phone app:** the Video queue on Recordings, Download when ready, one Clip list for each recording with marker files for DaVinci Resolve, Premiere Pro and Final Cut Pro, and five text sizes in Settings.
 - **"Video didn't work", on the phone, in the browser and on the PC:** when a clip's video fails on the PC, you are told once, with the exact reason and where in the recording, and taken to the clip. It reaches whoever asked for the video, and the controller.

@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import kotlin.math.roundToInt
 import androidx.compose.runtime.produceState
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Snackbar
@@ -982,8 +983,8 @@ private fun SoundView(
     val scroll by rememberUpdatedState(onScroll)
     val touch by rememberUpdatedState(onTouch)
     // the loudest moment in each bar's slice, worked out when the view, the size or the sound changes, not as the playhead moves
-    val pitch = with(density) { 7.dp.toPx() }
-    val count = (width / pitch).toInt().coerceAtLeast(12)
+    val measure = barMeasure(density.density)
+    val count = measure.count(width.toFloat()).coerceAtLeast(12)
     val peaks = remember(view, count, envelope, chunks.size, total) {
         FloatArray(count) { k ->
             val t0 = view.first + span * k / count
@@ -1098,7 +1099,7 @@ private fun SoundView(
             for (k in cuts) drawRect(Tints.rec.bg, Offset(x(k.fromMs), top), Size((x(k.toMs) - x(k.fromMs)).coerceAtLeast(2.dp.toPx()), h))
             // thick bars with round ends, mirrored about the middle: grey outside the clip, lit inside, faint red where cut. Each
             // bar is the loudest moment of its slice of the audio itself, to scale: pauses are low, words tall.
-            val bw = 3.5.dp.toPx()
+            val bw = measure.width
             val maxH = h * 0.92f
             val step = size.width / peaks.size
             for (k in peaks.indices) {
@@ -1108,7 +1109,7 @@ private fun SoundView(
                 val midT = view.first + span * (2 * k + 1) / (2 * peaks.size)
                 val inClip = midT in start..end
                 val ink = when { inClip && cuts.any { midT in it.fromMs until it.toMs } -> Tints.rec.ink.copy(alpha = 0.45f); inClip -> T.primary; else -> T.waveform }
-                drawLine(ink, Offset(cx, mid - bh / 2 + bw / 2), Offset(cx, mid + bh / 2 - bw / 2), bw, StrokeCap.Round)
+                soundBar((cx - bw / 2).roundToInt().toFloat(), mid, bh, bw, ink)
             }
             /** a chunky handle the height of the sound, with its grip */
             fun handle(at: Float, fill: Color, grip: Color) {
@@ -1197,10 +1198,10 @@ private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view
     val touch by rememberUpdatedState(onTouch)
     var width by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val pitch = with(density) { 4.dp.toPx() }
+    val measure = barMeasure(density.density, thin = true)
     // the whole recording's bars, worked out once for a size and its sound: the playhead moving over them walks nothing
     val bars = remember(envelope, total, width, loudest) {
-        val n = (width / pitch).toInt().coerceAtLeast(20)
+        val n = measure.count(width.toFloat()).coerceAtLeast(20)
         FloatArray(n) { k ->
             val t0 = total * k / n; val t1 = total * (k + 1) / n
             var p = 0f
@@ -1278,12 +1279,12 @@ private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view
         val cx0 = xAt(start).coerceIn(0f, w); val cx1 = xAt(end).coerceIn(cx0, w)
         drawRect(T.primaryContainer.copy(alpha = 0.55f), Offset(cx0, 0f), Size(cx1 - cx0, h))
         // the sound of the whole recording: the clip lit, what it cuts out and the rest grey
-        val bw = w / bars.size
+        val left = measure.left(w, bars.size)
         for (k in bars.indices) {
             val bh = maxOf(bars[k] * h * 0.72f, 2.dp.toPx())
             val mid = (total * k / bars.size + total * (k + 1) / bars.size) / 2
             val ink = if (mid in start..end && cuts.none { mid in it.fromMs until it.toMs }) T.primary else T.waveform
-            drawRoundRect(ink, Offset(k * bw + bw * 0.25f, (h - bh) / 2), Size(bw * 0.5f, bh), CornerRadius(bw * 0.25f))
+            soundBar(left + k * measure.pitch, h / 2, bh, measure.width, ink)
         }
         for (k in cuts) drawRect(Tints.rec.ink, Offset(xAt(k.fromMs), 4.dp.toPx()), Size((xAt(k.toMs) - xAt(k.fromMs)).coerceAtLeast(2.dp.toPx()), h - 8.dp.toPx()))
         drawLine(Color.White.copy(alpha = 0.8f), Offset(xAt(head), 0f), Offset(xAt(head), h), 1.5.dp.toPx())

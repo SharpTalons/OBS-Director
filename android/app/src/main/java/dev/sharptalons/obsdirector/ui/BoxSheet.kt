@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -188,7 +190,7 @@ internal fun BoxError(text: String, center: Boolean = false) {
         modifier = Modifier.then(if (center) Modifier.fillMaxWidth() else Modifier).bringIntoViewRequester(seen).semantics { liveRegion = LiveRegionMode.Polite })
 }
 
-/** A small grey label over a group of choices ("When", "Send to this phone"). */
+/** A small grey label over a group of choices ("When"). */
 @Composable
 internal fun BoxLabel(text: String) {
     Text(text, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.semantics { heading() })
@@ -215,14 +217,19 @@ internal fun ChoiceCards(label: String, options: List<Triple<String, String, Str
 }
 
 /** One choice of a list of radio rows: a ring, its name and a line, and a figure at the end; [why] replaces the line when it can't be chosen. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun RadioRow(title: String, line: String, end: String, on: Boolean, enabled: Boolean = true, why: String? = null, onPick: () -> Unit) {
+internal fun RadioRow(title: String, line: String, end: String, on: Boolean, enabled: Boolean = true, why: String? = null, mark: String? = null, onPick: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, role = Role.RadioButton, onClick = onPick)
         .semantics(mergeDescendants = true) { selected = on; if (!enabled) disabled() }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         Box(Modifier.size(24.dp).clip(CircleShape).border(if (on) 7.dp else 2.dp, if (!enabled) T.control else if (on) T.primary else T.outline, CircleShape))
         Column(Modifier.weight(1f)) {
-            Text(title, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) T.text else T.muted))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) T.text else T.muted))
+                if (mark != null) Text(mark, style = Type.small.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimaryContainer),
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(T.primaryContainer).padding(horizontal = 8.dp, vertical = 2.dp))
+            }
             Text(why ?: line, style = Type.body.copy(fontSize = 13.sp, lineHeight = 18.sp, color = if (why != null) T.warning else T.text2))
         }
         Text(end, style = Type.figure.copy(fontWeight = FontWeight.SemiBold, color = if (enabled) T.text else T.muted))

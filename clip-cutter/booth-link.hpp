@@ -80,6 +80,7 @@ private:
 	struct VideoAsk {
 		QString path;
 		qint64 made = 0;
+		QString stamp; /* the file as it was: one renamed over it isn't sent */
 	};
 
 	void tick();
@@ -92,6 +93,8 @@ private:
 	void onPage();
 	void servePage(QTcpSocket *sock, const QByteArray &head, const QByteArray &rest);
 	bool allowedHost(const QByteArray &host) const;
+	/* tells a sender it sent too much, and closes it; what still arrives is thrown away */
+	void tooLarge(QTcpSocket *sock);
 	void readWebSocket(QTcpSocket *sock);
 	static void wsWrite(QTcpSocket *sock, quint8 opcode, const QByteArray &payload);
 	void onHttp();

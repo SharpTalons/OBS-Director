@@ -1,5 +1,14 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.VideoQueue
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.animation.animateColorAsState
@@ -201,111 +210,211 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
 internal fun keptUntilWords(startedAt: Long, days: Int): String =
     if (days > 0) "Sound kept until " + SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(startedAt + days * 86_400_000L)) else "Sound kept until you delete it"
 
-/** The corners of a Recordings card: its header has the top ones, its foot the bottom ones. */
-internal val CARD_TOP = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-private val CARD_FOOT = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+/** A date box's corners, and a card's inside it. */
+private val BOX_TOP = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+private val BOX_CORNER = 28.dp
+private val CARD_CORNER = 20.dp
+internal val CARD_TOP = RoundedCornerShape(topStart = CARD_CORNER, topEnd = CARD_CORNER)
+private val CARD_FOOT = RoundedCornerShape(bottomStart = CARD_CORNER, bottomEnd = CARD_CORNER)
+/** how far the cards sit inside their date box */
+private val BOX_INSET = 8.dp
 
 /** The round bottom corners, on the part that ends a card ([ends]). */
 internal fun Modifier.cardEnd(ends: Boolean): Modifier = if (ends) clip(CARD_FOOT) else this
 
-/** A month's heading over its cards: "December 2026". */
+/** A month's heading over its date boxes: "December 2026". */
 @Composable
 internal fun MonthHeading(label: String) {
     Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.text2),
-        modifier = Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp).semantics { heading() })
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp).semantics { heading() })
+}
+
+/** A part of a date box between its heading and its foot: the day's colour, and the card inside it. */
+@Composable
+internal fun BoxPart(hue: DayHue, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().background(DayTones.of(hue).box).padding(horizontal = BOX_INSET)) { content() }
+}
+
+/**
+ * A date box's heading: the date tile (today's filled bright), the day's name big ("Today", "Sunday") and "2 sessions · 5 clips"
+ * in the day's colour.
+ */
+@Composable
+internal fun DayHeading(at: Long, today: Boolean, name: String, facts: String, hue: DayHue) {
+    val tone = DayTones.of(hue)
+    Row(Modifier.fillMaxWidth().clip(BOX_TOP).background(tone.box).padding(start = BOX_INSET + CARD_INSET, end = 12.dp, top = 14.dp, bottom = 12.dp)
+        .semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        DateTile(at, tone, today)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(name, style = Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold))
+            Text(facts, style = Type.body.copy(color = tone.bright, fontFeatureSettings = "tnum"))
+        }
+    }
+}
+
+/** A date box's foot: its round bottom corners (which also round what little of the box lies beside the last card), then the gap to the next box. */
+@Composable
+internal fun DayFoot(hue: DayHue) {
+    val box = DayTones.of(hue).box
+    Column(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().height(12.dp).drawBehind {
+            drawRect(box)
+            // the corners are taller than this foot: the page ground is put back outside them, up into the part above
+            val r = CornerRadius(BOX_CORNER.toPx())
+            val reach = BOX_CORNER.toPx()
+            // only the two corners: the strip [reach] high at the foot, less the round shape
+            clipRect(top = size.height - reach, bottom = size.height) {
+                drawPath(Path().apply {
+                    fillType = PathFillType.EvenOdd
+                    addRect(Rect(0f, size.height - reach, size.width, size.height))
+                    addRoundRect(RoundRect(0f, size.height - reach * 2, size.width, size.height, bottomLeftCornerRadius = r, bottomRightCornerRadius = r))
+                }, T.ground)
+            }
+        })
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+/**
+ * An open session's outline, 2 dp in its day's bright colour: the card is drawn in parts, each its share of it; [top] and
+ * [bottom] where it ends. Over a row's selected or flashing ground.
+ */
+internal fun Modifier.cardOutline(color: Color?, top: Boolean = false, bottom: Boolean = false): Modifier = if (color == null) this else drawWithContent {
+    drawContent()
+    val w = 2.dp.toPx(); val r = CARD_CORNER.toPx()
+    clipRect {
+        val from = if (top) w / 2 else -r * 2
+        val to = if (bottom) size.height - w / 2 else size.height + r * 2
+        drawRoundRect(color, Offset(w / 2, from), Size(size.width - w, to - from), CornerRadius(r - w / 2), style = Stroke(w))
+    }
 }
 
 /**
  * A card's date tile: the day number big and the short month under it, in the day's colour (today's filled with the bright
- * tone). 48 wide, about 52 high; it grows with large text rather than cutting. Said with the title, so it's silent itself.
+ * tone). 48 wide, about 52 high; it grows with large text rather than cutting. Said with the heading, so it's silent itself.
  */
 @Composable
 internal fun DateTile(at: Long, tone: DayTone, today: Boolean) {
     val (day, month) = tileWords(at)
     val bg = if (today) tone.bright else tone.container
     val ink = if (today) tone.onBright else tone.ink
-    Column(Modifier.widthIn(min = 48.dp).heightIn(min = 52.dp).clip(RoundedCornerShape(14.dp)).background(bg).clearAndSetSemantics { }
+    Column(Modifier.widthIn(min = 52.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(bg).clearAndSetSemantics { }
         .padding(horizontal = 4.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Text(day, style = Type.body.copy(fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold,
             color = ink, fontFeatureSettings = "tnum"))
         Text(month,
-            style = Type.body.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, color = ink, letterSpacing = 0.5.sp))
+            style = Type.body.copy(fontSize = atLeast(11f), lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, color = ink, letterSpacing = 0.5.sp))
     }
 }
 
 /**
- * A session card's header: the date tile, the day and time ("Sunday, 10:00"), "1:42:10 · 4 clips · 2 videos", an exception line
- * only when there is one (Recording now in red, Saving 40%, a failed save, Sound kept until …), and when open the OBS file's name,
- * quietly, so it can be matched with the file on the PC; ⋮ and the chevron. The open one's header is tinted in its day's colour.
- * A tap on the words or the chevron opens or folds it in place. The ground behind its round corners keeps the rows scrolling under it out of sight.
+ * A session's time ("10:00") in a pill of its day's colour; TalkBack hears the date with it. [date] ("25 Dec") goes under the
+ * time, inside the room the header already has, so a header never grows as it sticks.
  */
 @Composable
-internal fun SessionHead(at: Long, today: Boolean, title: String, facts: String, exception: Pair<String, Color>?, file: String?, open: Boolean, onToggle: () -> Unit, onMore: () -> Unit) {
-    val big = bigText()
-    val tone = DayTones.of(dayHue(at))
-    Box(Modifier.fillMaxWidth().background(T.ground)) {
-        Row(Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).background(if (open) tone.header else Color.Transparent)
-            .heightIn(min = 72.dp).padding(start = CARD_INSET, top = 10.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DateTile(at, tone, today)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
-                .semantics(mergeDescendants = true) { heading(); stateDescription = if (open) "Open" else "Folded" }.padding(vertical = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(title, style = Type.bodyLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium),
-                    maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
-                Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
-                if (exception != null) Text(exception.first, style = Type.body.copy(color = exception.second), maxLines = if (big) 3 else 1,
-                    overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                if (open && file != null) Text(file, style = Type.small.copy(color = T.muted), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
-            }
-            // ⋮ and the chevron keep to the top, so they stay under the finger when the file name comes and goes with open and fold
-            Box(Modifier.align(Alignment.Top).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore).semantics { contentDescription = "More about $title" },
-                contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreVert, null, tint = T.text2) }
-            Box(Modifier.align(Alignment.Top).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
-                .semantics { contentDescription = (if (open) "Fold " else "Open ") + title }, contentAlignment = Alignment.Center) {
-                Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2)
-            }
+private fun TimePill(at: Long, hue: DayHue, date: String? = null) {
+    val tone = DayTones.of(hue)
+    val said = sessionDateWords(at)
+    Box(Modifier.widthIn(min = 56.dp).heightIn(min = 36.dp).clip(RoundedCornerShape(14.dp)).background(tone.pill).semantics { contentDescription = said }
+        .padding(horizontal = 9.dp, vertical = if (date == null) 8.dp else 3.dp), contentAlignment = Alignment.Center) {
+        Column(Modifier.clearAndSetSemantics { }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(remember(at) { SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(at)) },
+                style = Type.bodyLarge.copy(fontWeight = FontWeight.Bold, color = tone.ink, fontFeatureSettings = "tnum"), maxLines = 1, softWrap = false)
+            if (date != null) Text(date, style = Type.tiny.copy(color = tone.ink, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
         }
     }
 }
 
 /**
- * The header of a card that isn't an open-and-fold session: a card of clips no OBS recording holds ("Today", "1 clip · not in an
- * OBS recording"), or a search's card. [onOpen], when there is one, opens the session.
+ * A session card's header: its time in a pill, the part of the day, "1:42:10 · 4 clips · 2 videos", an exception line only when
+ * there is one (Recording now in red, Saving 40%, a failed save, Sound kept until …), and when open the OBS file's name, quietly;
+ * ⋮ and the chevron. [showDate]: it sticks at the top with its date box's heading scrolled away, so it shows the date too.
+ * A tap on the words or the chevron opens or folds it in place. [title] names it to TalkBack ("Sunday, 10:00").
  */
 @Composable
-internal fun CardHead(at: Long, title: String, today: Boolean, facts: String, onOpen: (() -> Unit)?) {
+internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String, facts: String, exception: Pair<String, Color>?, file: String?, open: Boolean,
+                         mark: String? = null, onToggle: () -> Unit, onMore: () -> Unit) {
     val big = bigText()
-    Row(Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).heightIn(min = 72.dp)
+    val date = if (showDate) remember(at) { SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at)) } else null
+    // large text on a narrow phone: the time and the keys on a line of their own, so the words get the card's whole width
+    val stacked = LocalDensity.current.fontScale > 1.1f && with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 390.dp
+    val words: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
+            .semantics(mergeDescendants = true) { heading(); stateDescription = if (open) "Open" else "Folded" }.padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(partOfDay(at), style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+                maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            if (exception != null) Text(exception.first, style = Type.body.copy(color = exception.second), maxLines = if (big) 3 else 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (mark != null) Text(mark, style = Type.body.copy(color = T.warning), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            if (open && file != null) Text(file, style = Type.small.copy(color = T.muted), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    // ⋮ and the chevron keep to the top, so they stay under the finger when the file name comes and goes with open and fold
+    val keys: @Composable RowScope.() -> Unit = {
+        Box(Modifier.align(Alignment.Top).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onMore).semantics { contentDescription = "More about $title" },
+            contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreVert, null, tint = T.text2) }
+        Box(Modifier.align(Alignment.Top).size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
+            .semantics { contentDescription = (if (open) "Fold " else "Open ") + title }, contentAlignment = Alignment.Center) {
+            Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2)
+        }
+    }
+    val card = Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).cardOutline(if (open) DayTones.of(hue).bright else null, top = true)
+        .heightIn(min = 72.dp).padding(start = CARD_INSET, top = 10.dp, bottom = 8.dp)
+    if (stacked) Column(card) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TimePill(at, hue)
+            // beside the pill here: the keys' 48 dp hold it
+            Text(date.orEmpty(), style = Type.body.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp))
+            keys()
+        }
+        words(Modifier.fillMaxWidth().padding(end = CARD_INSET))
+    } else Row(card, verticalAlignment = Alignment.CenterVertically) {
+        TimePill(at, hue, date)
+        Spacer(Modifier.width(10.dp))
+        words(Modifier.weight(1f))
+        keys()
+    }
+}
+
+/**
+ * The header of a card that isn't an open-and-fold session: clips no OBS recording holds ("No recording"), or a search's card
+ * ([at] its session's start, with its time pill). [onOpen], when there is one, opens the session.
+ */
+@Composable
+internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String, onOpen: (() -> Unit)?) {
+    val big = bigText()
+    Row(Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).heightIn(min = 64.dp)
         .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open the session", onClick = onOpen) else Modifier)
         .semantics(mergeDescendants = true) { heading() }.padding(start = CARD_INSET, end = 16.dp, top = 10.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        DateTile(at, DayTones.of(dayHue(at)), today)
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (at != null) TimePill(at, hue)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = Type.bodyLarge.copy(fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
-            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 /** How far a card's sound, hairlines and pictures keep from its edges, the same on both sides. */
-internal val CARD_INSET = 12.dp
+internal val CARD_INSET = 10.dp
 
 /**
- * A part of a card between its header and foot, on the card's surface, [sides] in from its edges. [rail] draws the day's 4 dp
- * line down its left inside edge (an open session), over a row's selected or flashing ground.
+ * A part of a card between its header and foot, on the card's surface, [sides] in from its edges. [outline]: an open session's
+ * colour; [ends]: the card's last part, with its round bottom corners.
  */
 @Composable
-internal fun CardPart(rail: DayTone?, sides: Dp = CARD_INSET, ends: Boolean = false, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth().cardEnd(ends).background(T.surface)
-        .then(if (rail != null) Modifier.drawWithContent { drawContent(); drawRect(rail.bright, Offset(0f, 0f), Size(4.dp.toPx(), size.height)) } else Modifier)
-        .padding(horizontal = sides)) { content() }
+internal fun CardPart(outline: Color?, sides: Dp = CARD_INSET, ends: Boolean = false, content: @Composable () -> Unit) {
+    // an outlined card ends 2 dp lower, so its last content keeps the same room above the line
+    Box(Modifier.fillMaxWidth().cardEnd(ends).background(T.surface).cardOutline(outline, bottom = ends).padding(horizontal = sides)
+        .padding(bottom = if (outline != null && ends) 2.dp else 0.dp)) { content() }
 }
 
 /** The gap under a card, to the next one. */
 @Composable
 internal fun CardFoot() {
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(8.dp))
 }
 
 /** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */
@@ -418,7 +527,7 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
                         onDragStart = { o -> scrub = (o.x / size.width).coerceIn(0f, 1f) },
                         onDragEnd = { scrub?.let { seek((it * len).toLong()) }; scrub = null },
                         onDragCancel = { scrub = null },
-                    ) { ch, dx -> scrub = ((scrub ?: (ch.position.x / size.width)) + dx / size.width).coerceIn(0f, 1f) }
+                    ) { ch, _ -> scrub = (ch.position.x / size.width).coerceIn(0f, 1f) } // where the finger is
                 }) {
                 val hl = T.primary.copy(alpha = 0.18f)
                 Canvas(Modifier.fillMaxSize()) {
@@ -440,45 +549,6 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
                 }
             }
         }
-    }
-}
-
-/**
- * The clip list's one slim line: every state the clip list button had (send it, new clips since it was sent, sent with Send
- * again, locked with the reason, a listener's wording), and its text key. The controller saves it beside the recording on the
- * PC; a listener, if allowed, sends theirs to the booth under their name.
- */
-@Composable
-internal fun SendLine(file: String, ids: List<String>) {
-    val controller by Director.canSendClipList.collectAsState()
-    val canSend by Director.canSendLists.collectAsState()
-    val hasController by Director.hasController.collectAsState()
-    val link by Director.link.collectAsState()
-    val sentAll by Director.sentLists.collectAsState()
-    val myName = Prefs.settings.collectAsState().value.deviceName
-    val sent = sentAll[file]
-    val st = sendState(ids, link == LinkState.CONNECTED, controller, hasController, canSend, sent?.let { clockText(it.at) }, sent?.clips ?: 0,
-        sent?.ids.orEmpty(), myName)
-    val send = { if (controller) Director.sendClipListNow(file) else Director.submitList(file) }
-    val big = bigText()
-    val hairline = T.border
-    val words: @Composable (Modifier) -> Unit = { m ->
-        Row(m.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(when { st.locked -> Icons.Outlined.Lock; st.sent -> Icons.Outlined.CheckCircle; else -> Icons.AutoMirrored.Outlined.List }, null,
-                tint = when { st.locked -> T.muted; st.sent -> T.positive; else -> T.text2 }, modifier = Modifier.size(22.dp))
-            Text(st.words, style = Type.body.copy(color = T.text2), maxLines = if (big) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
-        }
-    }
-    val key: @Composable () -> Unit = {
-        if (!st.locked) Text(st.key, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1,
-            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { send() }
-                .semantics { contentDescription = st.keyName }.padding(horizontal = 8.dp, vertical = 13.dp))
-    }
-    Column(Modifier.fillMaxWidth().testTag("sendLine").drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
-        .padding(top = 6.dp, bottom = 6.dp)) {
-        if (big) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
-        else Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
     }
 }
 
@@ -504,7 +574,10 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     }
     val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
     val outdated = job?.done == true && sig != null && job.sig.isNotEmpty() && job.sig != sig
-    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted.containsKey(key))) to video
+    val requests by Booth.requests.collectAsState()
+    val room by PhoneVideos.noRoom.collectAsState()
+    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
+        VideoQueue.cut(inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0)) to video
 }
 
 /**
@@ -525,7 +598,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
         !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
-    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.step == VideoStep.FAILED }
+    val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED }
     // in an OBS recording its time in the recording; else the time of day it was made
     val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clockAt(x.r, x.c.startMs)) + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
@@ -537,7 +610,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
             onLongClickLabel = if (selecting) null else "Select clips", onLongClick = if (selecting) null else onSelect,
             onClick = if (selecting) onSelect else onOpen)
         .semantics { if (selecting) stateDescription = if (selected) "Selected" else "Not selected" }
-        .padding(start = CARD_INSET, end = if (selecting || big) CARD_INSET else 0.dp, top = 10.dp, bottom = if (last) CARD_INSET else 10.dp)) {
+        .padding(start = CARD_INSET, end = if (selecting || big) CARD_INSET else 0.dp, top = 10.dp, bottom = if (last) 12.dp else 10.dp)) {
         val check: @Composable () -> Unit = {
             if (selecting) Icon(if (selected) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
                 tint = if (selected) T.primary else T.text2, modifier = Modifier.size(26.dp))
@@ -554,9 +627,13 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     if (x.c.favourite) Icon(Icons.Outlined.Star, "Starred", tint = Tints.amber.ink, modifier = Modifier.size(18.dp))
                 }
-                Text(time, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+                Text(time, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
                 // the status line is never cut: it may take a second line on a narrow screen
-                if (status != null) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                // on the PC's queue: a pill with its place, or how far it is being made
+                if (card?.step == VideoStep.WAITING || card?.step == VideoStep.EXTRACTING) QueuePill(card.short,
+                    if (card.step == VideoStep.EXTRACTING) card.extracted else null,
+                    Modifier.padding(top = 4.dp).testTag("status").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, later = card.note)
+                else if (status != null) Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.testTag("status").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                     val ink = if (status.second == VideoTone.PLAIN) T.text2 else toneInk(status.second)
                     Icon(card?.let { stepIcon(it.step) } ?: Icons.Outlined.WarningAmber, null, tint = ink, modifier = Modifier.padding(top = 1.dp).size(18.dp))

@@ -1,8 +1,12 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
+import dev.sharptalons.obsdirector.core.PcApp
 import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.VideoJob
+import dev.sharptalons.obsdirector.core.VideoQueue
 
 /*
  * The thinking behind Clip info and the Recordings list, kept free of Compose so it can be tested on its own:
@@ -18,14 +22,39 @@ internal enum class VideoStep { DOWNLOADING, CHANGED, FAILED, EXTRACTING, WAITIN
 internal enum class VideoTone { OK, AMBER, RED, BLUE, PLAIN }
 
 /** What the button of the card does; [VideoCard.buttonName] is its whole name for TalkBack. */
-internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, CHANGE }
+internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, CHANGE, WHEN_READY, TRY_ROOM }
+
+/**
+ * Where a video waiting on the PC stands: the pill's [words] ("In the queue · next"), how many go [ahead] of it, whether it
+ * waits for the service's end ([after]), is [paused], or the PC app isn't running ([off]).
+ */
+internal data class QueuePlace(val words: String, val ahead: Int = 0, val after: Boolean = false, val paused: Boolean = false, val off: Boolean = false, val space: Boolean = false)
+
+/** [job]'s place among [jobs], while it waits; null for a job that doesn't. [live]: OBS records or streams. */
+internal fun queuePlace(job: VideoJob?, jobs: List<VideoJob>, live: Boolean, app: PcApp?): QueuePlace? {
+    if (job == null || job.state != "waiting" && job.state != "paused") return null
+    val paused = job.state == "paused" || app?.paused == true
+    val after = live && job.whenToMake == "after"
+    return QueuePlace(VideoQueue.words(job, jobs, live, app?.paused == true), VideoQueue.ahead(job, jobs, live), after, paused, app?.running == false, VideoQueue.noSpace(job))
+}
+
+/** The waiting video's one line on Clip info. */
+private fun queueLine(q: QueuePlace): String = when {
+    q.space -> "Waiting for space on the PC. It starts by itself once there is room."
+    q.off -> "The PC app isn't running. It starts it once it is."
+    q.paused -> "Paused on the PC."
+    q.after -> "Starts when OBS stops recording and streaming."
+    q.ahead == 0 -> "The PC starts it as soon as it can."
+    q.ahead == 1 -> "1 video is ahead of it."
+    else -> "${q.ahead} videos are ahead of it."
+}
 
 /** Everything known about a clip's video, as plain facts (see [videoCard]). */
 internal data class VideoFacts(
     /** the clip is in an OBS recording the PC can cut it from (a PC with booth lists): else there is no card unless the phone has a video */
     val canExtract: Boolean,
     val controller: Boolean,
-    /** the video on this phone: its quality ("720", "1080", "full"), size, and whether Clip Studio added to it */
+    /** the video on this phone: its picture's size in words ("480p"), its bytes, and whether Clip Studio added to it */
     val onPhone: Boolean = false,
     val quality: String = "",
     val bytes: Long = 0,
@@ -47,6 +76,19 @@ internal data class VideoFacts(
     val jobOutdated: Boolean = false,
     /** asked to come to this phone by itself once it's ready */
     val wanted: Boolean = false,
+    /** while it waits on the PC: where it stands */
+    val queue: QueuePlace? = null,
+    /** when [wanted]: the size chosen ("720p") */
+    val wantedSize: String = "",
+    /** why the PC couldn't make it, in its own words for it, and where the clip begins in the recording */
+    val errorCode: String = "",
+    val startMs: Long = 0,
+    /** a listener's request for it waits for the controller */
+    val asked: Boolean = false,
+    /** when [wanted]: the clip's start, end or cut-outs changed since, so that video won't come */
+    val changedSince: Boolean = false,
+    /** when [wanted] and it's ready: the bytes it needs, while this phone has no room for it */
+    val noRoom: Long = 0,
 )
 
 /**
@@ -59,7 +101,47 @@ internal data class VideoCard(
     val button: String? = null, val buttonName: String? = null, val act: VideoAct? = null, val percent: String? = null, val again: Boolean = false,
     val extracted: Float = 0f, val toPhone: Float = 0f, val extractedLabel: String = "Extracted", val phoneLabel: String = "To this phone",
     val short: String,
+    /** a second, quiet action under the main one */
+    val second: String? = null, val secondName: String? = null, val secondAct: VideoAct? = null,
+    /** the size it will download in once ready ("Downloads when ready · 720p") */
+    val note: String? = null,
+    /** what the PC said, word for word, behind Details */
+    val details: String? = null,
+    /** [button] is a quiet text key, not a filled one */
+    val quiet: Boolean = false,
 )
+
+/** Why a video didn't work: the one plain sentence to show, and the PC's own words when they say something else. */
+internal data class Failure(val line: String, val details: String?)
+
+private val technical = Regex("(?i)ffmpeg|ffprobe|matroska|webm|moov|codec|invalid data|duplicate element|0x[0-9a-f]{4,}|@ [0-9a-f]{6,}|\\[[^\\]]*@|[a-z]:\\\\|\\\\\\\\|(^|[\\s\"'(])/[^\\s]+/")
+
+/** Whether the PC's words can be shown as they are: one short line with none of its tools' wording, addresses or paths. */
+internal fun plainWords(error: String, limit: Int = 160): Boolean = error.isNotBlank() && error.length <= limit && '\n' !in error && !technical.containsMatchIn(error)
+
+/**
+ * What to say of a failed video. [code] is the PC's word for why (an older PC sends none), [error] what it wrote; [startMs]
+ * where the clip begins, for the advice to look there.
+ */
+internal fun failure(error: String, code: String, missing: Boolean, startMs: Long): Failure {
+    val at = BoothClock.hms(startMs)
+    val look = "check the recording plays at $at on the PC."
+    val again = "Try Extract again. If it fails again, $look"
+    // a PC that says why in a word of its own also writes one plain sentence: that is the best there is
+    // (it may run longer than the 160 an older PC's words are trusted to)
+    val line = if (code.isNotEmpty() && plainWords(error, limit = 400)) error else when {
+        missing || code == "recording_missing" -> "The PC can't find this recording. Check it's in OBS's recordings folder."
+        code == "disk_full" -> "The PC is out of space. Free some there, then try Extract again."
+        code == "tools_missing" -> "The PC app is missing a part it needs. Install OBS Director again."
+        code == "recording_unreadable" || code == "piece_damaged" -> "The PC couldn't read part of the recording. Check it plays at $at on the PC."
+        code == "wrong_length" -> "The video came out the wrong length. $again"
+        code == "no_sound" -> "The video came out with no sound. Check the recording's sound at $at on the PC."
+        code == "save_failed" -> "The PC couldn't save the video. Check its videos folder, then try Extract again."
+        plainWords(error) -> error
+        else -> "The PC couldn't make this video. $again"
+    }
+    return Failure(line, error.takeIf { it.isNotBlank() && it != line })
+}
 
 private fun pct(f: Double) = "${(f.coerceIn(0.0, 1.0) * 100).toInt()}%"
 
@@ -84,7 +166,13 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
     val hasVideo = f.onPhone || f.job == "done"
     // "Extract video again": offered (as before) once a video exists, the clip changed, and nothing is running on the PC
     val again = f.canExtract && hasVideo && (f.soundChanged || f.jobOutdated) && !failed && !running && !pending
-    val quality = when (f.quality) { "720" -> "720p"; "1080" -> "1080p"; else -> "Original" }
+    val later = if (f.wanted && !f.onPhone) "Downloads when ready" + (if (f.wantedSize.isNotEmpty()) " · " + f.wantedSize else "") else null
+    // the one key that asks for the download ahead of time, or changes its size
+    val whenReady = if (!f.controller) null else if (later != null) "Change size" else "Download when ready"
+    // once the size is chosen the key steps back: nothing filled is left to press
+    val chosen = later != null
+    val whenReadyName = if (later != null) "Change the size it downloads in when ready" else "Download when ready"
+    val whenReadyAct = whenReady?.let { VideoAct.WHEN_READY }
     return when {
         f.downloading -> VideoCard(VideoStep.DOWNLOADING, VideoTone.BLUE, "Downloading to this phone", f.downloadWords.ifBlank { "Coming from the PC" },
             percent = f.downloadFraction?.let { pct(it.toDouble()) }, extracted = 1f, toPhone = (f.downloadFraction ?: 0f).coerceIn(0f, 1f),
@@ -92,24 +180,38 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
         f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound", changeWords(f.shrankMs, f.grewMs),
             button = "Update", buttonName = "Update the video", act = VideoAct.UPDATE, again = again, extracted = 1f, toPhone = 1f,
             phoneLabel = "On this phone", short = "Sound changed")
-        f.canExtract && failed -> VideoCard(VideoStep.FAILED, VideoTone.RED, "The video didn't work",
-            if (f.job == "missing") "The PC can't find this recording. Check it's in OBS's recordings folder." else f.error.ifBlank { "The video didn't work on the PC" },
-            button = if (f.controller) "Extract again" else "Ask again", buttonName = if (f.controller) "Extract video again" else "Ask the booth for the video",
-            act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, extracted = 1f, extractedLabel = "Extracting", short = "Didn't work")
+        f.canExtract && f.asked && !running && !pending && !f.onPhone -> VideoCard(VideoStep.WAITING, VideoTone.PLAIN, "Asked. Waiting for the controller",
+            "The video is made once the controller says yes.", extractedLabel = "Extracting", short = "Asked")
+        f.canExtract && f.wanted && f.changedSince && !f.onPhone -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "You changed this clip after asking",
+            "The video asked for has the old start and end, so it won't come by itself.",
+            button = if (f.controller) "Extract again" else null, buttonName = if (f.controller) "Extract video again" else null,
+            act = if (f.controller) VideoAct.EXTRACT_AGAIN else null, short = "Changed since asked")
+        f.canExtract && failed -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
+            VideoCard(VideoStep.FAILED, VideoTone.RED, "The video didn't work", why.line,
+                button = if (f.controller) "Extract again" else "Ask again", buttonName = if (f.controller) "Extract video again" else "Ask the booth for the video",
+                act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = why.details)
+        }
         f.canExtract && running -> VideoCard(VideoStep.EXTRACTING, VideoTone.BLUE, "Extracting the video", "The PC is cutting it from the recording",
+            button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later, quiet = chosen,
             percent = pct(f.progress), extracted = f.progress.toFloat().coerceIn(0f, 1f), extractedLabel = "Extracting", short = "Extracting " + pct(f.progress))
-        f.canExtract && pending -> VideoCard(VideoStep.WAITING, VideoTone.PLAIN, if (f.after) "Extracts after the service" else "Waiting on the PC",
-            when { f.wanted && !f.onPhone -> "Comes to this phone when it's ready"; f.after -> "Starts when OBS stops recording and streaming"; else -> "The PC starts it as soon as it can" },
-            button = "Change", buttonName = if (f.controller) "Extract video using clip" else "Ask the booth for the video",
-            act = VideoAct.CHANGE, extractedLabel = "Extracting", short = if (f.after) "After the service" else "Waiting on the PC")
-        f.canExtract && f.wanted && !f.onPhone && f.job != "done" -> VideoCard(VideoStep.COMING, VideoTone.PLAIN, "Comes to this phone when it's ready",
-            "You don't need to do anything", short = "Comes when it's ready")
+        f.canExtract && pending -> {
+            val q = f.queue ?: QueuePlace("In the queue", after = f.after)
+            VideoCard(VideoStep.WAITING, VideoTone.PLAIN, q.words, queueLine(q),
+                button = whenReady ?: "Change when", buttonName = if (whenReady != null) whenReadyName else "Change when it starts", act = whenReadyAct ?: VideoAct.CHANGE,
+                quiet = chosen, second = if (whenReady != null) "Change when" else null, secondName = if (whenReady != null) "Change when it starts" else null,
+                secondAct = if (whenReady != null) VideoAct.CHANGE else null, note = later, extractedLabel = "Extracting", short = q.words)
+        }
+        f.canExtract && f.wanted && !f.onPhone && f.job != "done" -> VideoCard(VideoStep.COMING, VideoTone.PLAIN, later.orEmpty(),
+            "You don't need to do anything", button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, quiet = true, short = "Downloads when ready")
+        f.canExtract && !f.onPhone && f.job == "done" && f.noRoom > 0 -> VideoCard(VideoStep.READY, VideoTone.AMBER, "Ready on the PC",
+            "Not enough room on this phone · needs " + mbText(f.noRoom), button = "Try again", buttonName = "Try again to download it", act = VideoAct.TRY_ROOM,
+            second = "Choose a size", secondName = "Choose a size to download", secondAct = VideoAct.DOWNLOAD, extracted = 1f, short = "No room for it")
         f.canExtract && !f.onPhone && f.job == "done" -> VideoCard(VideoStep.READY, VideoTone.OK, "Ready on the PC",
             when { !f.controller -> "Only the controller can bring it to a phone"; f.jobOutdated -> "The sound changed since the video was made"; else -> "Download extracted video to this phone" },
             button = if (f.controller) "Download" else null, buttonName = if (f.controller) "Download extracted video to this phone" else null,
             act = if (f.controller) VideoAct.DOWNLOAD else null, again = again, extracted = 1f, short = "Ready on the PC")
         f.onPhone -> VideoCard(VideoStep.ON_PHONE, VideoTone.OK, "Video on this phone",
-            listOfNotNull(quality, if (f.bytes > 0) mbText(f.bytes) else null, if (f.edited) "edited" else null).joinToString(" · "),
+            listOfNotNull(f.quality.ifBlank { null }, if (f.bytes > 0) mbText(f.bytes) else null, if (f.edited) "edited" else null).joinToString(" · "),
             again = again, extracted = 1f, toPhone = 1f, phoneLabel = "On this phone", short = "Video on this phone")
         else -> if (f.controller) VideoCard(VideoStep.NONE, VideoTone.PLAIN, "No video yet", "The PC cuts it from the OBS recording",
             button = "Extract video", buttonName = "Extract video using clip", act = VideoAct.EXTRACT, short = "No video yet")
@@ -303,11 +405,19 @@ private fun lengthWords(ms: Long, live: Boolean) = clipLength(ms) + if (live) " 
 private fun clipsWords(n: Int) = if (n == 1) "1 clip" else "$n clips"
 private fun videosWords(n: Int) = when (n) { 0 -> null; 1 -> "1 video"; else -> "$n videos" }
 
-/** One line of the Recordings list, in order; [key] stays the same while the list changes, so the list keeps its place. */
+/**
+ * One line of the Recordings list, in order; [key] stays the same while the list changes, so the list keeps its place.
+ * [hue] is the colour of the date box it lies in.
+ */
 internal sealed class Line(val key: String) {
-    /** a month's heading ("December 2026"), before the first card of that month; [month] ("2026-12") its key */
+    var hue: DayHue = DayHue.WEEKDAY
+    /** a month's heading ("December 2026"), before the first date box of that month; [month] ("2026-12") its key */
     class Month(val label: String, month: String) : Line("month-$month")
-    /** a session card's header: its day and time, facts and ⋮; it sticks under the search while its open rows scroll */
+    /** a date box's heading: the day ([at] a moment of it), and how many [sessions] and [clips] it holds */
+    class DayHead(val at: Long, val day: String, val sessions: Int, val clips: Int) : Line("day-$day")
+    /** the foot of a date box: its round bottom corners and the gap to the next */
+    class DayFoot(day: String) : Line("dayfoot-$day")
+    /** a session card's header: its time, facts and ⋮; it sticks under the search while its open rows scroll */
     class Head(val s: ListSession, val open: Boolean) : Line("head-${s.id}")
     /** the header of a card of clips no OBS recording holds, made on one day ([at], the newest of them) */
     class Loose(val at: Long, val clips: List<ListClip>, id: String) : Line("loose-$id")
@@ -319,52 +429,72 @@ internal sealed class Line(val key: String) {
     class Sound(val s: ListSession) : Line("sound-${s.id}")
     /** an open session's clip list line */
     class SendLine(val s: ListSession) : Line("send-${s.id}")
-    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it); [rail] in an open session */
-    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false, val rail: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
+    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it); [open]: in an open session */
+    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false, val open: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
     class NoClips(val s: ListSession) : Line("none-${s.id}")
     class OnlyController(val s: ListSession) : Line("only-${s.id}")
-    /** the foot of a card: its round bottom corners and the gap to the next card */
-    class Foot(id: String) : Line("foot-$id")
+    /** the foot of a card: its round bottom corners and the gap to the next card; [open]: the card is an open session's */
+    class Foot(id: String, val open: Boolean = false) : Line("foot-$id")
     /** where an open session ends: its header stops sticking here */
     class End(val s: ListSession) : Line("end-${s.id}")
     class Count(val shown: Int, val total: Int) : Line("count")
 }
 
-/**
- * The whole list, newest first, as cards under a heading for each month ([month] names one, [monthOf] its key). Without a filter:
- * each session one card (open or folded, as [open] says), and the clips no OBS recording holds, each run of them made on one day
- * sharing a card, in their place by time. With one: the same cards holding only the clips that pass, then how many.
- * [hasVideo] says whether a clip's video is on this phone; [controller]: this phone may get videos from the PC.
- */
-internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey): List<Line> {
+/** A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what it draws. */
+private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>)
+
+/** The cards of each day in a box of that day's colour, under a heading for each month. */
+private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) -> String, date: (Long) -> String): MutableList<Line> {
+    val days = ArrayList<Pair<String, MutableList<Card>>>()
+    for (card in cards) {
+        val d = date(card.at)
+        if (days.lastOrNull()?.first == d) days.last().second += card else days += d to mutableListOf(card)
+    }
+    val hues = boxHues(days.map { it.second.first().at })
     val out = ArrayList<Line>()
     var lastMonth: String? = null
-    fun monthFor(at: Long) { val m = monthOf(at); if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m } }
-    fun rows(xs: List<ListClip>, s: ListSession?, rail: Boolean) = xs.forEachIndexed { i, x -> out += Line.Row(x, s, last = i == xs.lastIndex, rail = rail) }
+    days.forEachIndexed { i, (day, its) ->
+        val at = its.first().at
+        val m = monthOf(at)
+        if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m }
+        val box = ArrayList<Line>()
+        box += Line.DayHead(at, day, its.count { it.session }, its.sumOf { it.clips })
+        its.forEach { box += it.lines }
+        box += Line.DayFoot(day)
+        box.forEach { it.hue = hues[i] }
+        out += box
+    }
+    return out
+}
+
+/**
+ * The whole list, newest first: a box for each day, holding a card for each session (open or folded, as [open] says) and for
+ * each run of clips no OBS recording holds, in their place by time. With a filter: the same boxes and cards holding only the
+ * clips that pass, then how many. [hasVideo] says whether a clip's video is on this phone; [controller]: this phone may get
+ * videos from the PC. [month] names a month, [monthOf] and [date] are its and a day's keys.
+ */
+internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
+                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet()): List<Line> {
+    fun rows(xs: List<ListClip>, s: ListSession?, open: Boolean) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex, open = open) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
         val shown = all.filter { (x, _) -> passes(x, filter, hasVideo(x)) }
         // a session's matches in its card; the loose ones in a card of their day
-        shown.groupBy { (x, s) -> s?.id ?: ("loose " + date(x.c.createdAt)) }
-            .map { (id, list) -> Triple(id, list.first().second, list) }
-            .sortedByDescending { (_, s, list) -> s?.at ?: list.maxOf { it.first.c.createdAt } }.forEach { (id, s, list) ->
-                val at = s?.at ?: list.maxOf { it.first.c.createdAt }
-                monthFor(at)
-                val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
-                out += Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)
-                rows(list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }, s, rail = false)
-                out += Line.Foot("match-$id")
-            }
-        out += Line.Count(shown.size, all.size)
-        return out
+        val cards = shown.groupBy { (x, s) -> s?.id ?: ("loose " + date(x.c.createdAt)) }.map { (id, list) ->
+            val s = list.first().second
+            val at = s?.at ?: list.maxOf { it.first.c.createdAt }
+            val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
+            val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
+            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s, false) + Line.Foot("match-$id"))
+        }.sortedByDescending { it.at }
+        return boxes(cards, month, monthOf, date).apply { add(Line.Count(shown.size, all.size)) }
     }
     val entries: List<Pair<Long, Any>> = (sessions.map { it.at to it } + loose.map { it.c.createdAt to it }).sortedByDescending { it.first }
+    val cards = ArrayList<Card>()
     var i = 0
     while (i < entries.size) {
         val (at, e) = entries[i]
-        monthFor(at)
         if (e is ListClip) {
             // the loose clips next to each other made on one day: one card
             val day = date(at)
@@ -372,28 +502,41 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             while (j < entries.size && entries[j].second is ListClip && date(entries[j].first) == day) j++
             val run = entries.subList(i, j).map { it.second as ListClip }
             val id = day + "|" + run.first().id
-            out += Line.Loose(at, run, id)
-            rows(run, null, rail = false)
-            out += Line.Foot("loose-$id")
+            cards += Card(at, false, run.size, listOf<Line>(Line.Loose(at, run, id)) + rows(run, null, false) + Line.Foot("loose-$id"))
             i = j
             continue
         }
         val s = e as ListSession
         val o = open(s.id)
-        out += Line.Head(s, o)
-        if (!o) out += Line.Strip(s)
+        val lines = ArrayList<Line>()
+        lines += Line.Head(s, o)
+        if (!o) lines += Line.Strip(s)
         else {
-            out += Line.Sound(s)
-            if (s.obs != null && s.clips.isNotEmpty()) out += Line.SendLine(s)
-            if (s.clips.isEmpty()) out += Line.NoClips(s)
-            rows(s.clips, s, rail = true)
-            if (!controller && s.obs != null && s.clips.isNotEmpty()) out += Line.OnlyController(s)
+            lines += Line.Sound(s)
+            if (s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sent)) lines += Line.SendLine(s)
+            if (s.clips.isEmpty()) lines += Line.NoClips(s)
+            lines += rows(s.clips, s, true)
+            if (!controller && s.obs != null && s.clips.isNotEmpty()) lines += Line.OnlyController(s)
         }
-        out += Line.Foot(s.id)
-        out += Line.End(s)
+        lines += Line.Foot(s.id, o)
+        lines += Line.End(s)
+        cards += Card(at, true, s.clips.size, lines)
         i++
     }
-    return out
+    return boxes(cards, month, monthOf, date)
+}
+
+/** "2 sessions · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
+internal fun dayFacts(sessions: Int, clips: Int): String = listOfNotNull(
+    if (sessions > 0) (if (sessions == 1) "1 session" else "$sessions sessions") else null,
+    if (clips == 1) "1 clip" else if (clips == 0) "no clips" else "$clips clips").joinToString(" · ")
+
+/** The part of the day a session began in, beside its time. */
+internal fun partOfDay(at: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.HOUR_OF_DAY)) {
+    in 5..11 -> "Morning"
+    in 12..16 -> "Afternoon"
+    in 17..21 -> "Evening"
+    else -> "Night"
 }
 
 /** "1 clip · not in an OBS recording": a card of clips no OBS recording holds; a search's says "1 of 2 clips · …". */
@@ -438,8 +581,11 @@ internal fun sessionDateWords(at: Long, now: Long = System.currentTimeMillis(), 
     return java.text.SimpleDateFormat(if (thisYear) "EEEE d MMM, HH:mm" else "EEEE d MMM yyyy, HH:mm", locale).format(java.util.Date(at))
 }
 
-/** The hue a card's day is drawn in: Sunday blue, Saturday teal, Monday to Friday violet (green, amber and red stay for states). */
-internal enum class DayHue { SUNDAY, SATURDAY, WEEKDAY }
+/**
+ * The colour of a day: Sunday blue, Saturday teal, Monday to Friday violet; rose is only a neighbour's way out. Never green,
+ * amber or red, which stay for states.
+ */
+internal enum class DayHue { SUNDAY, SATURDAY, WEEKDAY, OTHER }
 
 internal fun dayHue(at: Long): DayHue = when (java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.DAY_OF_WEEK)) {
     java.util.Calendar.SUNDAY -> DayHue.SUNDAY
@@ -447,17 +593,39 @@ internal fun dayHue(at: Long): DayHue = when (java.util.Calendar.getInstance().a
     else -> DayHue.WEEKDAY
 }
 
-/** The clip list's one line: its words, its text key ([key] shown, [keyName] for TalkBack), [locked] with the reason, [sent] once all are on the PC. */
-internal data class SendState(val words: String, val key: String, val keyName: String, val locked: Boolean, val sent: Boolean)
+/** Colours a glance could take for one another: the same, blue by violet, violet by rose. */
+internal fun alike(a: DayHue, b: DayHue): Boolean = a == b || setOf(a, b) == setOf(DayHue.SUNDAY, DayHue.WEEKDAY) || setOf(a, b) == setOf(DayHue.WEEKDAY, DayHue.OTHER)
 
 /**
- * Every state the clip list's button had: not connected, nobody chosen as controller, a listener not allowed (locked, with the
- * reason); sent with nothing new (Send again); new clips since it was sent; not sent yet (the controller's or a listener's
- * words). [sentAt] is when it was sent ("11:27") with [sentClips] and the ids then; null when never.
+ * A colour for each date box, [days] newest first: the day's own, unless that would sit by a box of the same or a look-alike
+ * colour. Chosen from the oldest up, so a new day on top never recolours the ones under it.
  */
-internal fun sendState(ids: List<String>, connected: Boolean, controller: Boolean, hasController: Boolean, canSend: Boolean,
-                       sentAt: String?, sentClips: Int, sentIds: List<String>, myName: String): SendState {
-    val fresh = ids.count { sentAt == null || it !in sentIds }
+internal fun boxHues(days: List<Long>): List<DayHue> {
+    val out = MutableList(days.size) { DayHue.WEEKDAY }
+    var below: DayHue? = null
+    for (i in days.indices.reversed()) {
+        val pick = (listOf(dayHue(days[i])) + DayHue.entries).first { h -> below == null || !alike(h, below!!) }
+        out[i] = pick; below = pick
+    }
+    return out
+}
+
+/** Where a recording's clip list stands with the PC (or, for a listener, the booth). */
+internal enum class ListKind { LOCKED, NEW, CHANGED, SENDING, LATEST, FAILED }
+
+/** [words] say it; [key] is what can be done ("" nothing), [keyName] for TalkBack. */
+internal data class ListState(val kind: ListKind, val words: String, val key: String, val keyName: String)
+
+/**
+ * The one state of a clip list, the same wherever it is spoken of. [now]: each clip as it is on this phone
+ * (ClipLists.signatures); [sentSigs] and [sentIds]: as the PC last answered that it has them, at [sentAt] ("12:40"; null:
+ * never); [sending]; [failed]: why the list as it is now didn't go. Locked, with the reason: not connected, nobody chosen as
+ * controller, or a listener the booth hasn't allowed.
+ */
+internal fun clipListState(now: Map<String, String>, connected: Boolean, controller: Boolean, hasController: Boolean, canSend: Boolean,
+                           sentAt: String?, sentSigs: Map<String, String>, sentIds: List<String>, sending: Boolean, failed: String?): ListState {
+    val who = if (controller) "PC" else "booth"
+    val full = if (controller) "Send clip list to the PC" else "Send my clip list to the booth"
     val reason = when {
         !connected -> "Connect to the PC to send the clip list."
         controller -> null
@@ -465,15 +633,17 @@ internal fun sendState(ids: List<String>, connected: Boolean, controller: Boolea
         !canSend -> "The booth hasn't let this phone send clip lists. You still hear the service and keep your own clips."
         else -> null
     }
-    val full = if (controller) "Send clip list to the PC" else "Send my clip list to the booth"
-    val short = if (controller) "Send to the PC" else "Send to the booth"
+    val changes = if (sentAt == null) 0 else ClipLists.changes(now, sentSigs, sentIds)
     return when {
-        reason != null -> SendState(reason, short, full, locked = true, sent = false)
-        sentAt != null && fresh == 0 -> SendState((if (controller) "On the PC" else "On the booth, under your name") + ". Sent at $sentAt with " +
-            (if (sentClips == 1) "its 1 clip" else if (controller) "all $sentClips clips" else "$sentClips clips"), "Send again", "Send the clip list again", locked = false, sent = true)
-        sentAt != null -> SendState(if (fresh == 1) "1 new clip since you sent it at $sentAt" else "$fresh new clips since you sent it at $sentAt", short, full, locked = false, sent = false)
-        controller -> SendState("Not sent yet. It goes beside the recording on the PC", short, full, locked = false, sent = false)
-        else -> SendState("The booth sees it under your name" + (myName.ifBlank { null }?.let { ", $it" } ?: ""), short, full, locked = false, sent = false)
+        reason != null -> ListState(ListKind.LOCKED, reason, "", full)
+        sending -> ListState(ListKind.SENDING, "Updating…", "", full)
+        failed != null -> ListState(ListKind.FAILED, failed, "Try again", "Try sending the clip list again")
+        sentAt == null -> ListState(ListKind.NEW, if (controller) "Not on the PC yet" else "The booth doesn't have it yet", "Send", full)
+        changes > 0 -> ListState(ListKind.CHANGED, "The $who has an older list · " + (if (changes == 1) "1 change" else "$changes changes"), "Update the $who",
+            "Update the $who's clip list")
+        // noted by an older version, which didn't keep what each clip was
+        sentSigs.isEmpty() && now.isNotEmpty() -> ListState(ListKind.CHANGED, "Sent before this update", "Update the $who", "Update the $who's clip list")
+        else -> ListState(ListKind.LATEST, "The $who has your latest clip list · " + (if (now.isEmpty()) "no clips" else sentAt), "Send again", "Send the clip list again")
     }
 }
 

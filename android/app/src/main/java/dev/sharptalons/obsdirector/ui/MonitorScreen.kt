@@ -400,8 +400,9 @@ private fun SoundStrip() {
         }) {
             val mid = size.height / 2
             if (!hasSound) { drawRect(T.waveform, Offset(0f, mid - 1.dp.toPx()), Size(size.width, 2.dp.toPx())); return@Canvas }
-            val step = 4.dp.toPx(); val bw = 2.dp.toPx()
-            val bars = (size.width / step).toInt().coerceAtLeast(1)
+            val measure = barMeasure(density)
+            val step = measure.pitch
+            val bars = measure.count(size.width)
             val startMs = now - STRIP_MS
             marks.forEach { m ->
                 drawRoundRect((if (m.running) T.primary else T.primary).copy(alpha = if (m.running) 0.32f else 0.18f),
@@ -419,7 +420,7 @@ private fun SoundStrip() {
                 val f = x / size.width
                 val m = marks.firstOrNull { f >= it.from && f <= it.to }
                 val h = (a.coerceIn(0.04f, 1f)) * size.height
-                drawRoundRect(when { m == null -> T.waveform; m.running -> T.text; else -> T.primary }, Offset(x, mid - h / 2), Size(bw, h), CornerRadius(bw / 2))
+                soundBar(x, mid, h, measure.width, when { m == null -> T.waveform; m.running -> T.text; else -> T.primary })
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
@@ -461,7 +462,7 @@ private fun FactCell(f: Fact, modifier: Modifier, onClick: () -> Unit) {
         .semantics(mergeDescendants = true) { }.padding(horizontal = 10.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(f.label, style = Type.small.copy(color = T.text2))
         BasicText(f.value, style = Type.mono.copy(fontWeight = FontWeight.SemiBold, color = lookInk(f.look)), maxLines = 1,
-            autoSize = TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 19.sp))
+            autoSize = TextAutoSize.StepBased(minFontSize = atLeast(11f), maxFontSize = 19.sp))
         f.words?.let { Text(it, style = Type.small.copy(color = lookInk(f.look))) }
     }
 }
@@ -514,15 +515,16 @@ private fun ClipTile(r: Recording, c: Clip, playing: Boolean, videoPath: String?
             }
             if (frame != null) androidx.compose.foundation.Image(frame, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             else Canvas(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 16.dp)) {
-                val step = 5.dp.toPx(); val bw = 2.5.dp.toPx()
-                val bars = (size.width / step).toInt().coerceAtLeast(4)
+                val measure = barMeasure(density)
+                val step = measure.pitch
+                val bars = measure.count(size.width)
                 val span = c.lengthMs.coerceAtLeast(1)
                 val ink = if (playing) T.onPrimary else Level.session.ink
                 for (k in 0 until bars) {
                     val t = c.startMs + span * k / bars
                     val a = (env.getOrNull((t / Trim.ENVELOPE_MS).toInt() - i0) ?: 0.25f).coerceIn(0.1f, 1f)
                     val h = a * size.height
-                    drawRoundRect(ink, Offset(k * step, (size.height - h) / 2), Size(bw, h), CornerRadius(bw / 2))
+                    soundBar(k * step, size.height / 2, h, measure.width, ink)
                 }
             }
             if (c.number > 0) Box(Modifier.padding(8.dp).size(24.dp).clip(CircleShape).background(T.primary), contentAlignment = Alignment.Center) {
@@ -723,7 +725,7 @@ private fun VolumeControls() {
             // the loudness scale: 1, 25, 50, 75 and 100% sit at the ends and quarters of the track
             Box(Modifier.fillMaxWidth().padding(horizontal = 2.dp).clearAndSetSemantics { }) {
                 Loudness.marks.forEachIndexed { k, label ->
-                    Text(label, style = Type.mono.copy(fontSize = 11.sp, color = if (k == 2) T.text2 else T.muted),
+                    Text(label, style = Type.mono.copy(fontSize = atLeast(11f), color = if (k == 2) T.text2 else T.muted),
                         modifier = Modifier.align(androidx.compose.ui.BiasAlignment(-1f + k * 0.5f, 0f)))
                 }
             }

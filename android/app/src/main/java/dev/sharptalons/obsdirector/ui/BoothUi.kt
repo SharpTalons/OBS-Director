@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.BoothClip
 import dev.sharptalons.obsdirector.core.Clip
@@ -68,9 +69,9 @@ internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = w
     j.state == "checking" -> "Checking the video" to Tints.blue
     j.state == "failed" -> "Video didn't work" to Tints.rec
     j.state == "missing" -> "Recording not found on the PC" to Tints.rec
-    j.state == "paused" -> "Video paused" to Tints.neutral
-    j.whenToMake == "after" -> "Video after the service" to Tints.neutral
-    else -> "Video waiting" to Tints.neutral
+    j.state == "paused" -> "In the queue · paused" to Tints.neutral
+    j.whenToMake == "after" -> "In the queue · after the service" to Tints.neutral
+    else -> "In the queue" to Tints.neutral
 }
 
 /** A small tonal button for the booth's actions, 48 dp tall. */
@@ -216,17 +217,14 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
         }
     }
     if (asking) ExtractSheet(file, c.n, Clip(c.id, c.fromMs, c.toMs), c.keptMs, Director.status.collectAsState().value.let { it.recActive && it.file == file }, controller,
-        onGo = { now, send ->
-            Booth.requestVideo(file, c.id, now)
-            if (send != null) PhoneVideos.fetchWhenReady(file, c.id, send, c.name, c.keptMs)
-        }, onDismiss = { asking = false })
+        onGo = { now -> Booth.requestVideo(file, c.id, now, Clip(c.id, c.fromMs, c.toMs, note = c.title, number = c.n, skips = c.skips), personal = false) },
+        onDismiss = { asking = false })
 }
 
 /**
- * On Clip info: where this clip stands with the booth (Put on the list or Suggest to the booth, accepted as
- * Clip 4…). Only for clips inside an OBS recording, on a PC with 0.18 on.
+ * On Clip info: a quiet line saying where this clip stands on the booth list, when it is on one. Nothing to press: a clip
+ * list goes for a whole recording, never for one clip.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ClipBoothRow(r: Recording, c: Clip) {
     val available by Booth.available.collectAsState()
@@ -235,43 +233,35 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
     val fileClip = r.forObsFile(file).clips.first { it.id == c.id }
     LaunchedEffect(file) { Booth.load(file) }
     val lists by Booth.lists.collectAsState()
-    val jobs by Booth.jobs.collectAsState()
     val controller by Director.canSendClipList.collectAsState()
-    val onList = lists[file]?.firstOrNull { it.id == c.id }
-    val video = Booth.latestVideos(file, jobs)[c.id]
-    val status = when {
-        onList == null && controller -> null
-        onList == null -> if (c.suggested) "Suggested. Waiting for the PC to hear of it." else null
-        onList.state == "official" -> "On the booth list as Clip ${onList.n}"
-        onList.state == "suggested" -> "Suggested to the booth as Clip ${onList.n}. The controller decides."
-        onList.state == "dismissed" -> "The controller didn't take it for the booth. It stays here."
-        onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
-        else -> "Put aside on the booth list"
-    }
-    // a row of Clip info: where it stands on the booth list, and while it isn't on it a real button (Put on the list, or Suggest);
-    // its video's state is the video card's alone
-    val canAsk = onList == null && !(c.suggested && !controller)
-    val edited = onList?.state == "official" && onList.edited
-    ActionRow(if (canAsk) "Not on the booth list" else status ?: "Only on this phone",
-        Icons.Outlined.Groups, tone = if (onList?.state == "official") Tints.ok else null,
-        sub = when {
-            edited -> "You changed it after the controller accepted it: the booth has your new times."
-            // the video was made from the clip's own times: the list is only the booth's record for the editors
-            canAsk && video?.done == true -> if (controller) "Not needed for the video. Adds it to the list the editors get." else "Not needed for the video. Asks the controller to add it."
-            canAsk -> if (controller) null else "Only on this phone"
-            onList?.state == "official" -> "The booth can see this clip"
-            else -> null
-        }, trailing = if (canAsk) (if (controller) "Put on the list" else "Suggest") else null, chevron = false,
-        buttonName = if (controller) "Put on the booth list" else "Suggest to the booth",
-        onClick = if (canAsk) ({ Booth.suggest(file, r.file, c, fileClip) }) else null)
+    val onList = lists[file]?.firstOrNull { it.id == c.id } ?: return
+    val status = boothPlace(onList, fileClip, controller)
+    ActionRow(status, Icons.Outlined.Groups, tone = if (onList.state == "official") Tints.ok else null,
+        sub = if (onList.state == "official" && onList.edited) "You changed it after the controller accepted it: the booth has your new times." else null,
+        chevron = false)
 }
+
+/** Where a clip on the booth list stands, in a line. */
+internal fun boothPlace(onList: BoothClip, mine: Clip, controller: Boolean): String = when {
+    onList.state == "official" && !onList.edited && (onList.fromMs != mine.startMs || onList.toMs != mine.endMs) -> "The booth changed it"
+    onList.state == "official" -> (if (controller) "On the PC's list as Clip " else "On the booth list as Clip ") + onList.n
+    onList.state == "suggested" -> "Suggested to the booth as Clip ${onList.n}. The controller decides."
+    onList.state == "dismissed" -> "The controller didn't take it for the booth. It stays here."
+    onList.joinedInto.isNotEmpty() -> "Joined into another clip on the booth list"
+    else -> "Put aside on the booth list"
+}
+
+/** The job that already stands for clip [fileClip] (in file times) of [file] as it is now: asking again would make nothing new. */
+internal fun queuedJob(jobs: List<VideoJob>, lists: Map<String, List<BoothClip>>, file: String, fileClip: Clip): VideoJob? =
+    VideoQueue.active(jobs, file, fileClip.id, VideoQueue.cut(lists[file]?.firstOrNull { it.id == fileClip.id && it.state == "official" }
+        ?.let { Clip(it.id, it.fromMs, it.toMs, skips = it.skips) } ?: fileClip))
 
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
 internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
     /** the clip changed since its video was made */
     val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
     internal var fileSig: String? = null
-    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, personal = if (official) null else fileClip)
+    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, fileClip, personal = !official)
 }
 
 /** The clip's original video, or null when it has none to have (not in an OBS recording, or a PC without booth lists). */

@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.Skip
+import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.core.AudioSeg
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsRecording
@@ -56,16 +58,62 @@ class PageLogicTest {
         assertEquals(VideoAct.ASK, videoCard(off.copy(job = "failed", controller = false))!!.act)
         assertTrue(videoCard(off.copy(job = "missing"))!!.line.startsWith("The PC can't find this recording"))
         val x = videoCard(off.copy(job = "cutting", progress = 0.45))!!
-        assertEquals("45%", x.percent); assertEquals(0.45f, x.extracted, 0.001f); assertNull(x.button)
-        assertEquals("Extracts after the service", videoCard(off.copy(job = "waiting", after = true))!!.title)
-        assertEquals("Comes to this phone when it's ready", videoCard(off.copy(job = "waiting", wanted = true))!!.line)
+        assertEquals("45%", x.percent); assertEquals(0.45f, x.extracted, 0.001f); assertEquals(VideoAct.WHEN_READY, x.act)
+        assertNull("a listener gets no download", videoCard(off.copy(job = "cutting", controller = false))!!.button)
+        assertEquals("In the queue · after the service", videoCard(off.copy(job = "waiting", after = true, queue = QueuePlace("In the queue · after the service", after = true)))!!.title)
+        assertEquals("The PC starts it as soon as it can.", videoCard(off.copy(job = "waiting", wanted = true))!!.line)
         val r = videoCard(off.copy(job = "done"))!!
         assertEquals(VideoAct.DOWNLOAD, r.act); assertEquals("Download extracted video to this phone", r.buttonName)
         assertNull("a listener can't bring it to a phone", videoCard(off.copy(job = "done", controller = false))!!.button)
-        val p = videoCard(off.copy(onPhone = true, quality = "1080", bytes = 84_000_000))!!
+        val p = videoCard(off.copy(onPhone = true, quality = "1080p", bytes = 84_000_000))!!
         assertEquals("1080p · 84 MB", p.line); assertNull(p.button); assertEquals(1f, p.toPhone, 0f)
         assertTrue("the clip changed since the PC's video", videoCard(off.copy(job = "done", onPhone = true, jobOutdated = true))!!.again)
         assertFalse("nothing to do again while it runs", videoCard(off.copy(job = "cutting", onPhone = true, jobOutdated = true))!!.again)
+    }
+
+    /** While it waits or is extracted, the download can be asked for ahead of time; the size chosen is said. */
+    @Test fun downloadWhenReadyIsTheMainActionWhileItWaits() {
+        val w = videoCard(off.copy(job = "waiting"))!!
+        assertEquals("Download when ready", w.button); assertEquals(VideoAct.WHEN_READY, w.act)
+        assertEquals("Change when", w.second); assertEquals(VideoAct.CHANGE, w.secondAct); assertNull(w.note)
+        val chosen = videoCard(off.copy(job = "waiting", wanted = true, wantedSize = "720p"))!!
+        assertEquals("Change size", chosen.button); assertTrue("two quiet keys once chosen", chosen.quiet && chosen.second == "Change when"); assertEquals("Downloads when ready · 720p", chosen.note)
+        val running = videoCard(off.copy(job = "cutting", wanted = true, wantedSize = "480p"))!!
+        assertNull("only the download while it is made", running.second); assertEquals("Downloads when ready · 480p", running.note)
+        val listener = videoCard(off.copy(job = "waiting", controller = false))!!
+        assertEquals("Change when", listener.button); assertEquals(VideoAct.CHANGE, listener.act); assertNull(listener.second)
+    }
+
+    /** The card a real phone showed after a failed extraction: ffmpeg's own words, many lines of them. */
+    private val ffmpeg = "ffmpeg: [matroska,webm @ 000001f4c8a3b2c0] Duplicate element\n" +
+        "[matroska,webm @ 000001f4c8a3b2c0] Duplicate element\nC:\\Users\\booth\\Videos\\OBS Director\\.work\\1.mkv: Invalid data found when processing input"
+    private val generic = "The PC couldn't make this video. Try Extract again. If it fails again, check the recording plays at 01:20:15 on the PC."
+    private val at = 4_815_000L
+
+    @Test fun aFailedVideoSaysOnePlainSentenceAndKeepsTheRestForDetails() {
+        assertEquals(Failure(generic, ffmpeg), failure(ffmpeg, "", false, at))
+        assertEquals(Failure(generic, ffmpeg), failure(ffmpeg, "other", false, at))
+        val card = videoCard(off.copy(job = "failed", error = ffmpeg, startMs = at))!!
+        assertEquals("The video didn't work", card.title); assertEquals(generic, card.line); assertEquals(ffmpeg, card.details)
+        assertEquals("Extract again", card.button); assertNull(card.note)
+        for (technical in listOf("Duplicate element", "Error opening /home/booth/rec.mkv", "C:\\rec\\a.mkv: no", "[mov,mp4 @ 0x55d1] moov atom not found", "x".repeat(161), "two\nlines"))
+            assertFalse(technical, plainWords(technical))
+        for (plain in listOf("the recording ended early", "The clip starts after the recording ends.", "No space left")) assertTrue(plain, plainWords(plain))
+        assertEquals(Failure("the recording ended early", null), failure("the recording ended early", "", false, at))
+    }
+
+    @Test fun thePcsOwnWordForWhyPicksTheAdvice() {
+        assertEquals("The PC is out of space. Free some there, then try Extract again.", failure(ffmpeg, "disk_full", false, at).line)
+        assertTrue(failure(ffmpeg, "recording_missing", false, at).line.startsWith("The PC can't find this recording"))
+        for (code in listOf("piece_damaged", "recording_unreadable")) assertEquals("The PC couldn't read part of the recording. Check it plays at 01:20:15 on the PC.", failure(ffmpeg, code, false, at).line)
+        for (code in listOf("wrong_length", "no_sound", "save_failed", "tools_missing")) assertTrue(code, failure(ffmpeg, code, false, at).line.let { it != generic && plainWords(it) })
+        assertEquals("a newer PC's own sentence", "This clip is too long for the PC's drive.", failure("This clip is too long for the PC's drive.", "disk_full", false, at).line)
+        assertEquals("a word this app doesn't know", generic, failure(ffmpeg, "something_new", false, at).line)
+        // the PC app's own sentence for a damaged recording, longer than an older PC's words are trusted to be
+        val said = "The PC couldn't make a clean copy of this part of the recording. Extract again, and if it fails again, play the recording at 00:01:39 " +
+            "on the PC to see if it's damaged there."
+        assertEquals(said, failure(said, "piece_damaged", false, at).line); assertEquals(said, failure(said, "other", false, at).line)
+        assertEquals(generic, failure(said, "", false, at).line)
     }
 
     @Test fun theRowsStatusLine() {
@@ -75,9 +123,9 @@ class PageLogicTest {
         assertEquals("Didn't work" to VideoTone.RED, rowStatus(videoCard(off.copy(job = "failed"))))
         assertEquals("Sound changed" to VideoTone.AMBER, rowStatus(videoCard(off.copy(onPhone = true, soundChanged = true))))
         assertEquals("Ready on the PC" to VideoTone.OK, rowStatus(videoCard(off.copy(job = "done"))))
-        assertEquals("Waiting on the PC" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting"))))
-        assertEquals("After the service" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", after = true))))
-        assertEquals("Comes when it's ready" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(wanted = true))))
+        assertEquals("In the queue · next" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", queue = QueuePlace("In the queue · next")))))
+        assertEquals("In the queue" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", after = true))))
+        assertEquals("Downloads when ready" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(wanted = true))))
         assertEquals("Downloading" to VideoTone.BLUE, rowStatus(videoCard(off.copy(downloading = true))))
         assertNull(rowStatus(null))
     }
@@ -179,11 +227,16 @@ class PageLogicTest {
         val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true)
         val keys = lines.map { it.key }
         assertEquals(keys.size, keys.toSet().size)
-        // one heading for the month; the loose clip made after the service comes first, in its own card, then the service's card
+        // one heading for the month, then today's box: the loose clip made after the service in its own card, then the service's
         val loose = "loose-" + dateKey(t0 + 3_700_000) + "|session-2026-12-20-1130|l1"
-        assertEquals(listOf("month-" + monthKey(t0), loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(5))
-        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(5, 7))
-        assertEquals(listOf("foot-$fileA", "end-$fileA", "head-$fileB"), keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
+        val day = dateKey(t0)
+        assertEquals(listOf("month-" + monthKey(t0), "day-$day", loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(6))
+        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(6, 8))
+        // the date's box closes, and the week before has a box of its own
+        assertEquals(listOf("foot-$fileA", "end-$fileA", "dayfoot-$day", "day-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
+            keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
+        val boxes = lines.filterIsInstance<Line.DayHead>()
+        assertEquals("1 session · 4 clips", dayFacts(boxes[0].sessions, boxes[0].clips))
         assertEquals("one heading for the one month", 1, lines.count { it is Line.Month })
         // the kept session without clips: its sound and what to do, no clip list line
         val k = keys.indexOf("head-${kept.file}")
@@ -234,8 +287,9 @@ class PageLogicTest {
         assertEquals(listOf(null, fileA, fileB), lines.filterIsInstance<Line.Match>().map { it.s?.id })
         assertEquals(listOf(t0 + 3_700_000, t0, t0 - 7 * day), lines.filterIsInstance<Line.Match>().map { it.at })
         assertEquals(listOf("l1", "a2", "b1"), lines.filterIsInstance<Line.Row>().map { it.x.c.id })
-        assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last && !it.rail })
+        assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last && !it.open })
         assertEquals(3, lines.count { it is Line.Foot }); assertTrue(lines.first() is Line.Month)
+        assertEquals("the loose clip and the morning share today's box", listOf(1 to 2, 1 to 1), lines.filterIsInstance<Line.DayHead>().map { it.sessions to it.clips })
         val count = lines.last() as Line.Count
         assertEquals(3, count.shown); assertEquals(5, count.total)
         assertTrue("no open-and-fold headers while searching", lines.none { it is Line.Head || it is Line.Sound || it is Line.Strip })
@@ -251,8 +305,8 @@ class PageLogicTest {
         assertEquals(t0 + 3_800_000, cards[0].at)
         val rows = lines.filterIsInstance<Line.Row>().filter { it.s == null }
         assertEquals(listOf(false, true, true), rows.map { it.last })
-        assertTrue("no rail in a card of loose clips", rows.none { it.rail })
-        assertTrue("a session's rows hang on its rail", lines.filterIsInstance<Line.Row>().filter { it.s != null }.all { it.rail })
+        assertTrue("no outline on a card of loose clips", rows.none { it.open })
+        assertTrue("an open session's rows are in its outline", lines.filterIsInstance<Line.Row>().filter { it.s != null }.all { it.open })
         assertEquals("1 clip · not in an OBS recording", looseFacts(1)); assertEquals("2 clips · not in an OBS recording", looseFacts(2))
     }
 
@@ -295,13 +349,38 @@ class PageLogicTest {
         assertEquals("Today", nearDay(at(20, 0), at(20, 23))); assertEquals("Yesterday", nearDay(at(20, 23), at(21, 0))); assertNull(nearDay(at(19, 23), at(21, 0)))
     }
 
+    /** Two date boxes next to each other never have the same colour, or one a glance could take for it. */
+    @Test fun neighbouringDatesDifferInColour() {
+        fun at(d: Int) = java.util.Calendar.getInstance().apply { set(2026, 11, d, 10, 0, 0) }.timeInMillis
+        // Thu 24, Wed 23, Tue 22, Mon 21, Sun 20, Sat 19, Fri 18, Sun 13
+        val days = listOf(24, 23, 22, 21, 20, 19, 18, 13).map { at(it) }
+        val hues = boxHues(days)
+        for (i in 1 until hues.size) assertFalse("$hues at $i", alike(hues[i - 1], hues[i]))
+        // a new day on top leaves the colours under it alone
+        assertEquals(hues, boxHues(listOf(at(25)) + days).drop(1))
+        assertEquals("an only day has its own", listOf(DayHue.SUNDAY), boxHues(listOf(at(20))))
+    }
+
+    @Test fun twoSessionsOnOneDayShareItsBox() {
+        val evening = recB.copy(file = "eve", startedAt = t0 + 30_000, obs = listOf(ObsSpan("eve.mkv", 0, 1000, 0)), clips = emptyList())
+        val (sessions, rest) = listSessions(listOf(recA, evening), obs.take(1) + ObsRecording("eve.mkv", t0 + 30_000, 1000, false), emptyMap(), "Me")
+        val lines = listLines(sessions, rest, { false }, ListFilter(), { false }, true)
+        assertEquals(1, lines.count { it is Line.DayHead })
+        assertEquals(listOf("eve.mkv", fileA), lines.filterIsInstance<Line.Head>().map { it.s.id })
+        assertEquals("2 sessions · 3 clips", lines.filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
+        assertEquals("1 clip", dayFacts(0, 1))
+        fun at(h: Int) = java.util.Calendar.getInstance().apply { set(2026, 11, 20, h, 0, 0) }.timeInMillis
+        assertEquals(listOf("Night", "Morning", "Morning", "Afternoon", "Evening", "Night"), listOf(4, 5, 11, 12, 17, 22).map { partOfDay(at(it)) })
+    }
+
     @Test fun aHeadingForEachMonth() {
         val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)))
         val (sessions, rest) = listSessions(listOf(recA, nov), obs.take(1) + ObsRecording("nov.mkv", t0 - 40 * day, 1000, false), emptyMap(), "Me")
         val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true, month = { monthWords(it, java.util.Locale.UK) })
         val heads = lines.mapIndexedNotNull { i, l -> (l as? Line.Month)?.let { i to it.label } }
         assertEquals(listOf("December 2025", "November 2025"), heads.map { it.second })
-        assertTrue(lines[heads[1].first + 1].let { it is Line.Head && it.s.id == "nov.mkv" })
+        assertTrue(lines[heads[1].first + 1] is Line.DayHead)
+        assertTrue(lines[heads[1].first + 2].let { it is Line.Head && it.s.id == "nov.mkv" })
     }
 
     @Test fun aSessionSaysItsDayInWords() {
@@ -326,7 +405,7 @@ class PageLogicTest {
             val x = a.luminance().toDouble(); val y = b.luminance().toDouble()
             return (maxOf(x, y) + 0.05) / (minOf(x, y) + 0.05)
         }
-        for (t in listOf(DayTones.sunday, DayTones.saturday, DayTones.weekday)) {
+        for (t in listOf(DayTones.sunday, DayTones.saturday, DayTones.weekday, DayTones.other)) {
             val header = t.header.compositeOver(T.surface)
             assertTrue("tile words $t", ratio(t.ink, t.container) >= 4.5)
             assertTrue("today's tile words $t", ratio(t.onBright, t.bright) >= 4.5)
@@ -337,6 +416,11 @@ class PageLogicTest {
             assertTrue("today's tile on the card $t", ratio(t.bright, T.surface) >= 3.0)
             assertTrue("today's tile on the open header $t", ratio(t.bright, header) >= 3.0)
             assertTrue("rail $t", ratio(t.bright, T.surface) >= 3.0)
+            // the date box: its words, and the card and outline on it
+            assertTrue("day's name on the box $t", ratio(T.text, t.box) >= 4.5)
+            assertTrue("facts on the box $t: ${ratio(t.bright, t.box)}", ratio(t.bright, t.box) >= 4.5)
+            assertTrue("time on its pill $t", ratio(t.ink, t.pill) >= 4.5)
+            assertTrue("outline beside the card $t", ratio(t.bright, T.surface) >= 3.0 && ratio(t.bright, t.box) >= 3.0)
             for ((name, c) in listOf("title" to T.text, "facts" to T.text2, "file name" to T.muted))
                 assertTrue("$name on the open header $t: ${ratio(c, header)}", ratio(c, header) >= 4.5)
         }
@@ -373,18 +457,37 @@ class PageLogicTest {
     // ---------------------------------------------------------------- the clip list line
 
     @Test fun everyStateOfTheClipList() {
-        val ids = listOf("a", "b")
-        fun st(connected: Boolean = true, controller: Boolean = true, hasController: Boolean = true, canSend: Boolean = true,
-               at: String? = null, n: Int = 0, sent: List<String> = emptyList(), me: String = "") = sendState(ids, connected, controller, hasController, canSend, at, n, sent, me)
-        assertEquals(SendState("Connect to the PC to send the clip list.", "Send to the PC", "Send clip list to the PC", true, false), st(connected = false))
+        val now = mapOf("a" to "1", "b" to "2")
+        fun st(connected: Boolean = true, controller: Boolean = true, hasController: Boolean = true, canSend: Boolean = true, at: String? = null,
+               sigs: Map<String, String> = emptyMap(), ids: List<String> = emptyList(), sending: Boolean = false, failed: String? = null, list: Map<String, String> = now) =
+            clipListState(list, connected, controller, hasController, canSend, at, sigs, ids, sending, failed)
+        assertEquals(ListState(ListKind.LOCKED, "Connect to the PC to send the clip list.", "", "Send clip list to the PC"), st(connected = false))
         assertTrue(st(controller = false, hasController = false).words.startsWith("Nobody can send clip lists"))
-        assertTrue(st(controller = false, canSend = false).let { it.locked && it.words.startsWith("The booth hasn't let this phone") })
-        assertEquals(SendState("On the PC. Sent at 11:27 with all 2 clips", "Send again", "Send the clip list again", false, true), st(at = "11:27", n = 2, sent = ids))
-        assertEquals("On the booth, under your name. Sent at 11:27 with its 1 clip", st(controller = false, at = "11:27", n = 1, sent = ids).words)
-        assertEquals("1 new clip since you sent it at 11:27", st(at = "11:27", n = 1, sent = listOf("a")).words)
-        assertEquals("2 new clips since you sent it at 11:27", st(at = "11:27", n = 0, sent = emptyList()).words)
-        assertEquals("Not sent yet. It goes beside the recording on the PC", st().words)
-        assertEquals(SendState("The booth sees it under your name, Ama", "Send to the booth", "Send my clip list to the booth", false, false), st(controller = false, me = "Ama"))
+        assertTrue(st(controller = false, canSend = false).let { it.kind == ListKind.LOCKED && it.words.startsWith("The booth hasn't let this phone") })
+        assertEquals(ListState(ListKind.NEW, "Not on the PC yet", "Send", "Send clip list to the PC"), st())
+        assertEquals("The booth doesn't have it yet", st(controller = false).words)
+        assertEquals("Updating…", st(sending = true, at = "12:40").words)
+        assertEquals("Try again", st(failed = "The clip list is too large to send.").key)
+        val latest = st(at = "12:40", sigs = now, ids = now.keys.toList())
+        assertEquals(ListKind.LATEST, latest.kind); assertEquals("The PC has your latest clip list · 12:40", latest.words); assertEquals("Send again", latest.key)
+        // added, deleted and changed all count, one each
+        assertEquals("The PC has an older list · 1 change", st(at = "12:40", sigs = mapOf("a" to "1")).words)
+        assertEquals("a changed", "The PC has an older list · 1 change", st(at = "12:40", sigs = mapOf("a" to "0", "b" to "2")).words)
+        val three = st(at = "12:40", sigs = mapOf("a" to "0", "c" to "3"))
+        assertEquals("The PC has an older list · 3 changes", three.words); assertEquals("Update the PC", three.key)
+        assertEquals("Update the booth", st(controller = false, at = "12:40", sigs = mapOf("a" to "0", "b" to "2")).key)
+        // a note from before each clip was kept tells only which were there
+        assertEquals("the same clips, but what they were isn't known", "Sent before this update", st(at = "12:40", ids = listOf("a", "b")).words)
+        assertEquals("The PC has an older list · 2 changes", st(at = "12:40", ids = listOf("a", "c")).words)
+    }
+
+    /** What makes a list differ from the one sent: times, title, tags, cut-outs and number; not a star or a suggestion. */
+    @Test fun whatCountsAsAChangeOfAClip() {
+        val c = Clip("x", 1_000, 9_000, note = "Sermon", tags = listOf("key"), number = 2)
+        val was = ClipLists.signature(c)
+        for (other in listOf(c.copy(startMs = 2_000), c.copy(endMs = 8_000), c.copy(note = "Sermon 2"), c.copy(tags = emptyList()), c.copy(skips = listOf(Skip(2_000, 3_000))),
+            c.copy(number = 3))) assertFalse("$other", was == ClipLists.signature(other))
+        assertEquals(was, ClipLists.signature(c.copy(favourite = true, suggested = true, note = " Sermon ")))
     }
 
     // ---------------------------------------------------------------- choosing several
@@ -393,5 +496,23 @@ class PageLogicTest {
         val a = clip("x", 1, 0, 1, star = true, tags = listOf("sermon")); val b = clip("y", 2, 0, 1, tags = listOf("Sermon", "worship"))
         assertTrue(starAll(listOf(a, b))); assertFalse(starAll(listOf(a)))
         assertEquals(true, tagOn(listOf(a, b), "SERMON")); assertNull(tagOn(listOf(a, b), "worship")); assertEquals(false, tagOn(listOf(a, b), "youth"))
+    }
+
+    @Test fun aClipListSentBeforeThisUpdateSaysSo() {
+        val st = clipListState(mapOf("a" to "1"), true, true, true, true, "12:40", emptyMap(), listOf("a"), false, null)
+        assertEquals("Sent before this update", st.words); assertEquals("Update the PC", st.key)
+    }
+
+    @Test fun allClipsOfASentListGoneIsStillSomethingToSend() {
+        val old = clipListState(emptyMap(), true, true, true, true, "12:40", mapOf("a" to "1", "b" to "2"), listOf("a", "b"), false, null)
+        assertEquals("The PC has an older list · 2 changes", old.words); assertEquals("Update the PC", old.key)
+        val gone = clipListState(emptyMap(), true, true, true, true, "12:45", emptyMap(), emptyList(), false, null)
+        assertEquals("The PC has your latest clip list · no clips", gone.words)
+    }
+
+    @Test fun aSentRecordingWithNoClipsLeftKeepsItsListLine() {
+        val (sessions, rest) = listSessions(listOf(recA.copy(clips = emptyList())), obs, emptyMap(), "Me")
+        fun has(sent: Set<String>) = listLines(sessions, rest, { true }, ListFilter(), { false }, true, sent = sent).any { it is Line.SendLine && it.s.id == fileA }
+        assertTrue(has(setOf(fileA))); assertFalse("never sent and empty: nothing", has(emptySet()))
     }
 }

@@ -274,6 +274,9 @@ public:
 			say(MainWindow::tr("Didn't work"), "sayRed");
 			state->setToolTip(j.value("error").toString());
 			keyOf(MainWindow::tr("Try again"), "amber", [p, jid] { p->engine->retry(jid); });
+		} else if (st == "missing" && j.value("reason").toString() == "video") {
+			say(MainWindow::tr("Video not found"), "sayRed");
+			keyOf(MainWindow::tr("Try again"), "amber", [p, jid] { p->engine->retry(jid); });
 		} else if (st == "missing") {
 			say(MainWindow::tr("Recording not found"), "sayRed");
 			keyOf(MainWindow::tr("Find recording…"), "amber",
@@ -281,6 +284,9 @@ public:
 		} else if (st == "paused") {
 			say(MainWindow::tr("Paused"), "say");
 			keyOf(MainWindow::tr("Resume"), "", [p, jid] { p->engine->setPaused(jid, false); });
+		} else if (j.value("errorCode").toString() == "disk_full") {
+			say(MainWindow::tr("Waiting for space on the PC"), "sayRed");
+			state->setToolTip(j.value("error").toString());
 		} else if (j.value("when").toString() == "after") {
 			say(MainWindow::tr("Starts after the service"), "say");
 			keyOf(MainWindow::tr("Start now"), "", [p, jid] { p->engine->startNow(jid); });
@@ -385,6 +391,8 @@ private:
 			m.addSeparator();
 			m.addAction(MainWindow::tr("Find recording…"), p,
 				    [p, j] { Pages::findRecording(p->engine, p, j); });
+			if (!j.value("detail").toString().isEmpty())
+				m.addAction(MainWindow::tr("Details"), p, [p, j] { Pages::showDetails(p, j); });
 		}
 	}
 

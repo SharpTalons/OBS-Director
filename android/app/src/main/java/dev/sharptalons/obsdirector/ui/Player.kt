@@ -409,7 +409,7 @@ internal fun MiniBar(title: String, time: String, playing: Boolean, fraction: Fl
             art()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(title, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(time, style = Type.mono.copy(fontSize = 12.sp, color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(time, style = Type.mono.copy(fontSize = atLeast(12f), color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onToggle)
                 .semantics { contentDescription = if (playing) "Pause" else "Play" }, contentAlignment = Alignment.Center) {
@@ -501,7 +501,7 @@ private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolea
         val loud = soundOf(r, c, null, c?.startMs ?: 0, c?.endMs ?: 0)
         val parts = vParts
         return PageModel(clipKey0(r, c, item.v.path), true, r, c, null, item.v, item, r != null && c != null,
-            c?.shortName() ?: item.title, listOf("Video", PhoneVideos.qualityLabel(item.v.quality), c?.let { recordingDay(it.createdAt) } ?: item.top).joinToString(" · "),
+            c?.shortName() ?: item.title, listOf("Video", item.v.said, c?.let { recordingDay(it.createdAt) } ?: item.top).joinToString(" · "),
             c?.tags?.firstOrNull()?.let { tagLabel(it) },
             vPos.toLong(), vDur.toLong().coerceAtLeast(1), vPlaying, vEnded, false, prev, next,
             when { vEnded -> "Finished · the end of the video"; vPlaying -> "Playing the video on this phone"; else -> "Paused" },
@@ -841,7 +841,8 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
     val seeker by rememberUpdatedState(onSeek)
     var dragging by remember { mutableStateOf(false) }
     BoxWithConstraints(modifier.fillMaxWidth().height(height)) {
-        val n = with(LocalDensity.current) { (maxWidth.toPx() / 5.dp.toPx()).toInt().coerceIn(8, 400) }
+        val measure = barMeasure(LocalDensity.current.density)
+        val n = measure.count(with(LocalDensity.current) { maxWidth.toPx() }).coerceAtLeast(8)
         val bars = remember(loudness, n, lenMs) { loudness?.let { f -> FloatArray(n) { k -> barLoudness(f, lenMs * k / n, lenMs * (k + 1) / n) } } }
         val played = T.primary
         val rest = if (light) Color.White.copy(alpha = 0.4f) else T.waveform
@@ -876,13 +877,11 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
                 drawRoundRect(rest, Offset(0f, mid - h / 2), Size(size.width, h), CornerRadius(h / 2))
                 drawRoundRect(played, Offset(0f, mid - h / 2), Size(px, h), CornerRadius(h / 2))
             } else {
-                val bw = size.width / b.size
-                val w = (bw * 0.6f).coerceAtLeast(1f)
+                val left = measure.left(size.width, b.size)
                 val top = 10.dp.toPx()
                 for (k in b.indices) {
-                    val h = (b[k].coerceIn(0.06f, 1f) * (size.height - top)).coerceAtLeast(w)
-                    val x = k * bw + (bw - w) / 2
-                    drawRoundRect(if (x + w / 2 <= px) played else rest, Offset(x, mid + top / 2 - h / 2), Size(w, h), CornerRadius(w / 2))
+                    val x = left + k * measure.pitch
+                    soundBar(x, mid + top / 2, b[k].coerceIn(0.06f, 1f) * (size.height - top), measure.width, if (x + measure.width / 2 <= px) played else rest)
                 }
             }
             val lw = 3.dp.toPx()
@@ -1055,8 +1054,8 @@ internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: 
             } else (env?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
             val h = a * size.height
             val played = t <= atMs
-            drawRoundRect(if (played) color else color.copy(alpha = 0.45f), Offset(k * bw + bw * 0.25f, (size.height - h) / 2),
-                Size(bw * 0.5f, h), CornerRadius(bw * 0.25f))
+            drawRoundRect(if (played) color else color.copy(alpha = 0.45f), Offset(k * bw + bw * 0.2f, (size.height - h) / 2),
+                Size(bw * 0.6f, h), CornerRadius(bw * 0.3f))
         }
     }
 }

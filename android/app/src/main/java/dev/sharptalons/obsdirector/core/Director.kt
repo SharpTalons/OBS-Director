@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.buildJsonObject
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -44,6 +46,15 @@ import kotlinx.coroutines.withContext
  * screen off.
  */
 @SuppressLint("StaticFieldLeak")
+/** The clip that was running, as noted on disk in case the app went away. */
+@kotlinx.serialization.Serializable
+internal data class RunningClip(val session: String, val startMs: Long, val name: String, val number: Int)
+
+/** Reads what an older version saved too: fields it no longer has are passed over. */
+private val savedJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+internal fun runningClipFrom(text: String): RunningClip? = runCatching { savedJson.decodeFromString(RunningClip.serializer(), text) }.getOrNull()
+
 /** Silence from OBS for this long (away, or a long drop) ends a session; the next sound starts a new one. */
 private const val SESSION_BREAK_MS = 10 * 60_000L
 
@@ -119,18 +130,20 @@ object Director {
 
     /** When each recording's clip list last went to the PC, and with how many clips. */
     @kotlinx.serialization.Serializable
-    data class SentList(val at: Long, val clips: Int, val ids: List<String> = emptyList())
+    data class SentList(val at: Long, val clips: Int, val ids: List<String> = emptyList(),
+                        /** each clip as it was sent ([ClipLists.signature]); empty in a note made before this was kept */
+                        val sigs: Map<String, String> = emptyMap())
     private val sentState = MutableStateFlow<Map<String, SentList>>(emptyMap())
     val sentLists: StateFlow<Map<String, SentList>> get() = sentState
 
     private fun loadSent() {
         sentState.value = runCatching {
-            kotlinx.serialization.json.Json.decodeFromString<Map<String, SentList>>(File(app.filesDir, "sent-lists.json").readText())
+            savedJson.decodeFromString<Map<String, SentList>>(File(app.filesDir, "sent-lists.json").readText())
         }.getOrDefault(emptyMap())
     }
 
-    private fun markSent(file: String, ids: List<String>) {
-        val m = (sentState.value + (file to SentList(System.currentTimeMillis(), ids.size, ids))).entries
+    private fun markSent(file: String, clips: List<Clip>) {
+        val m = (sentState.value + (file to SentList(System.currentTimeMillis(), clips.size, clips.map { it.id }, ClipLists.signatures(clips)))).entries
             .sortedByDescending { it.value.at }.take(200).associate { it.key to it.value }
         sentState.value = m
         runCatching { File(app.filesDir, "sent-lists.json").writeText(kotlinx.serialization.json.Json.encodeToString(m)) }
@@ -264,9 +277,6 @@ object Director {
 
     // ---- a clip that was running when the app stopped ----
 
-    @kotlinx.serialization.Serializable
-    private data class RunningClip(val session: String, val startMs: Long, val name: String, val number: Int, val chapter: Boolean)
-
     private val runningFile get() = File(app.filesDir, "running-clip.json")
 
     /** Notes the running clip on disk, so it is saved even if the app is killed before it ends. */
@@ -285,13 +295,13 @@ object Director {
     private fun recoverClip() {
         val f = runningFile
         if (!f.exists()) return
-        val c = runCatching { kotlinx.serialization.json.Json.decodeFromString(RunningClip.serializer(), f.readText()) }.getOrNull()
+        val c = runCatching { runningClipFrom(f.readText()) }.getOrNull()
         f.delete()
         c ?: return
         val r = ClipStore.recordings.value.firstOrNull { it.file == c.session } ?: return
         if (r.clips.any { it.startMs == c.startMs }) return
         val end = maxOf(c.startMs + 1000, r.durationMs)
-        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, chapterWritten = c.chapter, recovered = true,
+        val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, recovered = true,
             pc = Prefs.settings.value.lastPcName)
         ClipStore.addClip(r.file, clip)
         lastSaved.value = "${clip.shortName()} saved after the app closed, ${len(end - c.startMs)} long"
@@ -321,15 +331,26 @@ object Director {
         runningClip.value != null || dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value.playing || aacState.value.isNotEmpty() ||
             SyncManager.syncs.value.values.any { it.state == Sync.FETCHING || it.state == Sync.VERIFYING }
 
-    /** What each recording's clip list looked like the last time it went to the PC. */
-    private val sentClipLists = HashMap<String, Int>()
+    /** What each recording's clip list looked like the last time it was tried, so Automatically goes once per change. */
+    private val sentClipLists = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+    /** lists the PC said are too long for it: not tried again by itself until they change */
+    private val tooLarge = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+    /** Why a recording's clip list didn't go, for as long as the list is as it was. */
+    data class ListFailure(val sigs: Map<String, String>, val words: String)
+    private val sendingState = MutableStateFlow<Set<String>>(emptySet())
+    /** the recordings whose clip list is on its way */
+    val sendingLists: StateFlow<Set<String>> get() = sendingState
+    private val failedState = MutableStateFlow<Map<String, ListFailure>>(emptyMap())
+    val failedLists: StateFlow<Map<String, ListFailure>> get() = failedState
+    /** the marker files this PC takes beside a recording ("xml", "fcpxml" from 0.34) */
+    @Volatile private var clipFiles: Set<String> = setOf("edl", "csv")
 
     /**
-     * Keeps each recording's clip list (EDL and CSV) saved next to the recording on the PC: a
-     * second after the clips change, and again after a reconnect. Only the device the PC has
-     * chosen as controller may send it, so phones don't overwrite each other's lists, and only
-     * when Settings say Automatically; otherwise the OBS recording sheet has Send to PC. The
-     * plugin only writes next to recordings OBS made while it was running, and refuses anything else.
+     * Keeps each recording's clip list saved beside the recording on the PC: a second after the clips change, and again
+     * after a reconnect. Only the device the PC has chosen as controller may send it, so phones don't overwrite each
+     * other's lists, and only when Settings say Automatically; otherwise the clip list has its Send and Update keys.
+     * The plugin only writes next to recordings OBS made while it was running, and refuses anything else.
      */
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private suspend fun clipListLoop() {
@@ -339,37 +360,88 @@ object Director {
             .debounce(1500)
             .collect { recs ->
                 if (recs == null) return@collect
-                val conn = connection ?: return@collect
-                for ((file, clips) in clipsByObsFile(recs)) {
-                    val sig = clips.hashCode()
-                    if (sentClipLists[file] == sig) continue
-                    sentClipLists[file] = sig
-                    val res = writeClipList(conn, file, clips, recs)
-                    val err = res["error"]?.jsonPrimitive?.content
-                    if (err == "not_connected" || err == "timeout") sentClipLists.remove(file) // try again on the next change or reconnect
-                    else if (err == null) markSent(file, clips.map { it.id })
+                val byFile = ClipLists.byFile(recs)
+                // a sent recording whose clips are all gone: the PC's old list is replaced by an empty one
+                val emptied = recs.flatMap { it.obsFiles() }.distinct().filter { it !in byFile && (sentState.value[it]?.clips ?: 0) > 0 }
+                for ((file, clips) in byFile + emptied.associateWith { emptyList<Clip>() }) {
+                    val sigs = ClipLists.signatures(clips)
+                    if (sentClipLists[file] == sigs || tooLarge[file] == sigs) continue
+                    sendList(file, byHand = false)
                 }
             }
     }
 
-    /** Each OBS recording with the clips (or their parts) from every session that overlaps it. */
-    private fun clipsByObsFile(recs: List<Recording>): Map<String, List<Clip>> {
-        val byFile = LinkedHashMap<String, MutableList<Clip>>()
-        for (r in recs) for (f in r.obsFiles()) byFile.getOrPut(f) { ArrayList() } += r.forObsFile(f).clips
-        return byFile.filterValues { it.isNotEmpty() }.mapValues { (_, c) -> c.sortedBy { it.startMs } }
+    /** Send or Update on a clip list: the controller saves it beside the recording; a listener sends theirs to the booth. */
+    fun sendClipList(file: String) {
+        scope.launch {
+            if (connection == null || linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
+            sendList(file, byHand = true)
+        }
+    }
+
+    /** One recording's list to the PC. It counts as sent only once the PC has answered that it has it. */
+    private suspend fun sendList(file: String, byHand: Boolean) {
+        val recs = ClipStore.recordings.value
+        val clips = ClipLists.of(recs, file)
+        // nothing to say about a recording that never had a list
+        if (clips.isEmpty() && file !in sentState.value) return
+        val conn = connection ?: return
+        synchronized(sendingState) {
+            // a tap is never silent
+            if (file in sendingState.value) { if (byHand) toast("The clip list is on its way."); return }
+            sendingState.value = sendingState.value + file
+        }
+        val sigs = ClipLists.signatures(clips)
+        sentClipLists[file] = sigs
+        try {
+            var res = if (canSendClipListState.value) writeClipList(conn, file, clips, recs) else submitList(conn, file, clips)
+            // the PC takes this phone for its controller after all
+            if (!res.ok() && res["error"]?.jsonPrimitive?.content == "use_sync") res = writeClipList(conn, file, clips, recs)
+            val error = if (res.ok()) null else res["error"]?.jsonPrimitive?.content ?: "failed"
+            // lost on the way: tried again on the next change or reconnect
+            if (error == "not_connected" || error == "timeout" || error == "disconnected") sentClipLists.remove(file)
+            if (error == "too_large") tooLarge[file] = sigs
+            if (error == null) {
+                tooLarge.remove(file)
+                markSent(file, clips)
+                failedState.value = failedState.value - file
+                if (byHand) toast(if (canSendClipListState.value) "Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}." else "On the booth, under your name.")
+            } else {
+                val words = ClipLists.why(error, controller = canSendClipListState.value)
+                failedState.value = failedState.value + (file to ListFailure(sigs, words))
+                if (byHand) toast(words)
+            }
+        } finally {
+            synchronized(sendingState) { sendingState.value = sendingState.value - file }
+        }
+    }
+
+    private suspend fun submitList(conn: Connection, file: String, clips: List<Clip>): JsonObject =
+        conn.command("list.submit", mapOf("file" to JsonPrimitive(file), "clips" to kotlinx.serialization.json.JsonArray(clips.map { Booth.clipJson(it) })))
+
+    /** The files beside the recording, from [view]; "too long" without sending when the PC couldn't take them. */
+    private suspend fun writeFiles(conn: Connection, file: String, view: List<Clip>, recs: List<Recording>): JsonObject {
+        val data = ClipListData(file, view, ClipLists.length(recs, file), Booth.pictures.value[file], SyncManager.trueLength(file))
+        val files = LinkedHashMap<String, String>()
+        files["edl"] = Exporter.edl(data)
+        files["csv"] = Exporter.csv(data)
+        if ("xml" in clipFiles) files["xml"] = Exporter.xml(data, Exporter.URL_TOKEN)
+        if ("fcpxml" in clipFiles) files["fcpxml"] = Exporter.fcpxml(data, Exporter.URL_TOKEN)
+        if (!ClipLists.fits(files)) return buildJsonObject { put("ok", false); put("error", "too_large") }
+        return conn.command("clips.write", mapOf("file" to JsonPrimitive(file)) + files.mapValues { JsonPrimitive(it.value) })
     }
 
     private suspend fun writeClipList(conn: Connection, file: String, clips: List<Clip>, recs: List<Recording>): JsonObject {
+        val refused = conn.tooLarge
+        // the recording's frame rate, if it isn't known yet: the files count their times in it
+        if (Booth.pictures.value[file] == null) Booth.fetch(file)
         // the booth list first (0.18 on): the controller's clips go on it, and the files beside the
         // recording then hold the whole official list, with others' accepted clips
         val official = Booth.sync(file, clips)
-        val view = if (official != null) officialView(file, official).also { writtenOfficial[file] = it.clips.hashCode() }
-            else Recording(file = file, startedAt = 0, clips = clips)
-        val res = conn.command("clips.write", mapOf(
-            "file" to JsonPrimitive(file),
-            "edl" to JsonPrimitive(Exporter.edl(view)),
-            "csv" to JsonPrimitive(Exporter.csv(view)),
-        ))
+        if (conn.tooLarge != refused) return buildJsonObject { put("ok", false); put("error", "too_large") }
+        val view = official?.let { officialView(it) } ?: clips
+        if (official != null) writtenOfficial[file] = officialSig(file, view)
+        val res = writeFiles(conn, file, view, recs)
         if (!res.ok()) writtenOfficial.remove(file)
         if (res.ok()) {
             val pcName = pcState.value?.name ?: "the PC"
@@ -380,70 +452,29 @@ object Director {
 
     /** the official list last saved beside each recording, so a change to it is saved again */
     private val writtenOfficial = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private fun officialSig(file: String, view: List<Clip>) = 31 * view.hashCode() + (Booth.pictures.value[file]?.hashCode() ?: 0)
 
-    /** The booth list's official clips, as the editor's .edl and .csv take them. */
-    private fun officialView(file: String, list: List<BoothClip>) = Recording(file = file, startedAt = 0, clips = list.filter { it.state == "official" }.map { b ->
+    /** The booth list's official clips, as the editor's files take them. */
+    private fun officialView(list: List<BoothClip>) = list.filter { it.state == "official" }.map { b ->
         Clip(id = b.id, startMs = b.fromMs, endMs = b.toMs, note = b.title, tags = b.tags, number = b.n, skips = b.skips)
-    })
+    }
 
     /**
      * The controller saves the official list beside the recording again whenever it changes, also
      * when it accepts or joins others' clips (without syncing, which would change it once more).
+     * That is the booth's doing: this phone's own list is as up to date as it was.
      */
     fun writeOfficial(file: String, list: List<BoothClip>) {
         if (!canSendClipListState.value || !Prefs.settings.value.sidecar || linkState.value != LinkState.CONNECTED) return
         val conn = connection ?: return
-        val view = officialView(file, list)
-        val sig = view.clips.hashCode()
-        if (view.clips.isEmpty() || writtenOfficial[file] == sig) return
+        val view = officialView(list)
+        val sig = officialSig(file, view)
+        // too large once: not tried again while this phone's list of it is the same
+        tooLarge[file]?.let { if (it == ClipLists.signatures(ClipLists.of(ClipStore.recordings.value, file))) return else tooLarge.remove(file) }
+        if (view.isEmpty() || writtenOfficial[file] == sig) return
         writtenOfficial[file] = sig
         scope.launch {
-            val res = conn.command("clips.write", mapOf("file" to JsonPrimitive(file), "edl" to JsonPrimitive(Exporter.edl(view)), "csv" to JsonPrimitive(Exporter.csv(view))))
-            if (!res.ok()) writtenOfficial.remove(file)
-        }
-    }
-
-    /** Send to PC on the OBS recording sheet: saves this recording's clip list beside it now. */
-    fun sendClipListNow(file: String) {
-        scope.launch {
-            val conn = connection
-            if (conn == null || linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
-            if (!canSendClipListState.value) { toast(NOT_CONTROLLER_CLIP_LIST); return@launch }
-            val recs = ClipStore.recordings.value
-            val clips = clipsByObsFile(recs)[file]
-            if (clips.isNullOrEmpty()) { toast("This recording has no clips to send."); return@launch }
-            val res = writeClipList(conn, file, clips, recs)
-            when (res["error"]?.jsonPrimitive?.content) {
-                null -> {
-                    sentClipLists[file] = clips.hashCode(); markSent(file, clips.map { it.id })
-                    toast("Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}.")
-                }
-                "not_controller", "no_controller" -> toast(NOT_CONTROLLER_CLIP_LIST)
-                "unknown_recording" -> toast("The PC doesn't know this recording, so it can't save the clip list beside it.")
-                else -> toast("Couldn't send the clip list. Try again.")
-            }
-        }
-    }
-
-    /**
-     * A listener's own clip list for [file], to the booth: it shows on the PC under this phone's
-     * name, and nothing goes on the booth list until the booth adds it.
-     */
-    fun submitList(file: String) {
-        scope.launch {
-            if (linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
-            val recs = ClipStore.recordings.value
-            val clips = recs.flatMap { r -> r.forObsFile(file).clips }
-            if (clips.isEmpty()) { toast("This recording has no clips to send."); return@launch }
-            val res = rpc("list.submit", mapOf("file" to JsonPrimitive(file),
-                "clips" to kotlinx.serialization.json.JsonArray(clips.map { Booth.clipJson(it) }))) ?: run { toast("Connect to the PC first."); return@launch }
-            when (if (res.ok()) null else res["error"]?.jsonPrimitive?.content ?: "failed") {
-                null -> { markSent(file, clips.map { it.id }); toast("On the booth, under your name.") }
-                "not_allowed" -> toast("The booth hasn't let this phone send clip lists.")
-                "no_controller" -> toast("Nobody can send clip lists until the booth chooses a controller.")
-                "use_sync" -> sendClipListNow(file)
-                else -> toast("Couldn't send the clip list. Try again.")
-            }
+            if (!writeFiles(conn, file, view, ClipStore.recordings.value).ok()) writtenOfficial.remove(file)
         }
     }
 
@@ -452,7 +483,10 @@ object Director {
 
     const val NOT_CONTROLLER_CLIP_LIST = "Only the device that controls OBS can send the clip list."
 
-    fun toast(msg: String) { AppLog.i("toast", msg); toastState.value = msg }
+    /** where the message's Open key goes, when it has one (a Recordings link) */
+    @Volatile var toastOpen: String? = null
+        private set
+    fun toast(msg: String, open: String? = null) { AppLog.i("toast", msg); toastOpen = open; toastState.value = msg }
     fun clearToast() { toastState.value = null }
 
     // =============================================================== connect
@@ -468,6 +502,8 @@ object Director {
         linkState.value = LinkState.CONNECTING
         welcomed = false
         sentClipLists.clear(); writtenOfficial.clear()
+        failedState.value = emptyMap(); tooLarge.clear()
+        clipFiles = setOf("edl", "csv")
         listenState.value = s.autoListen
         Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name) }
 
@@ -538,9 +574,9 @@ object Director {
         canSendListsState.value = info["canSendLists"]?.jsonPrimitive?.content == "true"
         hasControllerState.value = info["hasController"]?.jsonPrimitive?.content?.let { it == "true" } ?: canSendClipListState.value
         usersState.value = info["users"]?.jsonPrimitive?.content == "true"
+        clipFiles = runCatching { info["clipFiles"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet() }.getOrDefault(setOf("edl", "csv"))
         obsClosedState.value = info["obsClosed"]?.jsonPrimitive?.content == "true"
         pluginVersion = info["plugin"]?.jsonPrimitive?.content ?: ""
-        Booth.onWelcome(info)
         val name = info["pc"]?.jsonPrimitive?.content
         // Remember the PC's real name, so a PC typed in by address shows its name next time.
         if (!name.isNullOrBlank()) Prefs.update { it.copy(lastPcName = name) }
@@ -556,6 +592,7 @@ object Director {
             chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
         }
         linkState.value = LinkState.CONNECTED
+        Booth.onWelcome(info) // after CONNECTED: it asks the PC for its lists and jobs at once
         AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
@@ -611,7 +648,6 @@ object Director {
         val prev = statusState.value
         statusState.value = s
         statusSeenState.value = true
-        retryMarker(s)
         if (!s.recActive) stoppingState.value = 0
         // a new recording: marked "Sync when it stops" if Settings say so
         if (s.recActive && s.file.isNotEmpty() && (!prev.recActive || prev.file != s.file)) SyncManager.onRecordingStarted(s.file)
@@ -996,25 +1032,21 @@ object Director {
     /**
      * Starts a clip, whether or not OBS is recording: clips are timed on the session (the phone's
      * own copy of the mix), so starting and stopping the recording never touches them, and
-     * starting or ending a clip never touches the recording. While OBS records, the clip also
-     * gets a chapter marker in the recording, if Settings say so.
+     * starting or ending a clip never touches the recording: nothing is written into it.
      */
     fun startClip() {
         val s = statusState.value
         if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null || obsClosedState.value) return
-        // a note still waiting from the clip before: that clip's end marker goes in now
+        // a note still waiting from the clip before is let go
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)
         runningClip.value = heardSessionMs().coerceAtLeast(0)
         AppLog.i("clip", "Clip started at ${runningClip.value!! / 1000} s of ${capture?.id}.")
         val (name, number) = nextClip()
         runningName = name to number
-        keepRunning(RunningClip(capture!!.id, runningClip.value!!, name, number, Prefs.settings.value.chapters && s.recActive && s.container == "mp4"))
+        keepRunning(RunningClip(capture!!.id, runningClip.value!!, name, number))
         lastSaved.value = null
         vibrate(FeedbackTokens.CLIP_START)
-        if (Prefs.settings.value.chapters && s.recActive) scope.launch {
-            connection?.command("chapter.add", mapOf("name" to JsonPrimitive("Clip $number")))
-        }
     }
 
     /** The name and number the clip started now gets ("2026-11-28 19-02-11", 3). */
@@ -1037,13 +1069,8 @@ object Director {
     fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
-    /** How long a clip's end marker waits for its note. */
-    @androidx.annotation.VisibleForTesting internal var noteMarkerMs = 60_000L
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
     private var idleName: Pair<String, String?>? = null
-    /** a clip's end marker waits for its note: (number, whether OBS was recording when the clip ended) */
-    private var endMarker: Pair<Int, Boolean>? = null
-    private var endMarkerJob: kotlinx.coroutines.Job? = null
 
     /** How long the running clip is so far. */
     fun runningClipMs(): Long = runningClip.value?.let { (heardSessionMs() - it).coerceAtLeast(0) } ?: 0
@@ -1083,7 +1110,7 @@ object Director {
 
     fun cancelClip() {
         val start = runningClip.value ?: return
-        val kept = runCatching { kotlinx.serialization.json.Json.decodeFromString(RunningClip.serializer(), runningFile.readText()) }.getOrNull()
+        val kept = runCatching { runningClipFrom(runningFile.readText()) }.getOrNull()
         cancelled = Cancelled(start, runningName, kept)
         runningClip.value = null
         keepRunning(null)
@@ -1120,9 +1147,7 @@ object Director {
         keepRunning(null)
         val (name, number) = runningName ?: nextClip()
         runningName = null
-        val recording = statusState.value.recActive
-        val clip = Clip(ClipStore.newId(), start, end, chapterWritten = Prefs.settings.value.chapters && statusState.value.container == "mp4" && recording,
-            name = name, number = number, pc = pcState.value?.name ?: Prefs.settings.value.lastPcName)
+        val clip = Clip(ClipStore.newId(), start, end, name = name, number = number, pc = pcState.value?.name ?: Prefs.settings.value.lastPcName)
         saveSession()
         ClipStore.addClip(file, clip)
         // close the audio piece being written, so the new clip can be played straight away
@@ -1135,78 +1160,8 @@ object Director {
             else -> ""
         }
         lastSaved.value = "${clip.shortName()} saved, ${len(end - start)} long$why"
-        // The end marker ("Clip 2 – Choir intro") waits for the note, a minute at most: OBS can
-        // only mark the moment it's told, and can't rename a marker afterwards.
-        endMarker = if (Prefs.settings.value.chapters && recording) number to true else null
-        endMarkerJob?.cancel()
-        if (Prefs.settings.value.askNote && auto == null) {
-            pendingNote.value = file to clip
-            // OBS can only mark the moment it's told, so the end marker goes in after a minute without the note; the note itself
-            // stays open (someone may still be typing it) and is saved on the clip whenever it comes
-            endMarkerJob = scope.launch { delay(noteMarkerMs); if (pendingNote.value?.second?.id == clip.id) writeEndMarker("") }
-        } else {
-            pendingNote.value = null
-            writeEndMarker("")
-        }
-    }
-
-    /** Adds the clip's end marker to the OBS recording, with its note, if OBS is still recording. */
-    private fun writeEndMarker(note: String) {
-        val (n, _) = endMarker ?: return
-        endMarker = null
-        endMarkerJob?.cancel()
-        val st = statusState.value
-        if (!st.recActive) return
-        val name = if (note.isBlank()) "Clip $n end" else "Clip $n – ${note.trim()}"
-        sendMarker(UnsentMarker(name.take(120), st.file, SystemClock.elapsedRealtime(), pcState.value?.ip ?: ""))
-    }
-
-    /** An end marker that couldn't go: its words, the recording it belongs in, when it was due, and the PC it is for. */
-    private class UnsentMarker(val name: String, val file: String, val dueAt: Long, val pc: String)
-    /** End markers that couldn't go yet, oldest first (several clips may end while the connection is down). */
-    private val unsentMarkers = mutableListOf<UnsentMarker>()
-
-    private fun sendMarker(m: UnsentMarker) = sendMarkers(listOf(m))
-
-    /** Sends [list] in order, one after the other; the first that surely didn't reach the PC is kept with all after it. */
-    private fun sendMarkers(list: List<UnsentMarker>) {
-        if (list.isEmpty()) return
-        scope.launch {
-            for ((i, m) in list.withIndex()) {
-                val c = connection
-                val r = if (linkState.value == LinkState.CONNECTED && c != null) c.command("chapter.add", mapOf("name" to JsonPrimitive(m.name))) else null
-                // kept only when it surely didn't reach the PC (no connection, or the write failed): a timeout may have arrived, and a marker never goes in twice
-                if (r == null || r["error"]?.jsonPrimitive?.content == "not_connected") {
-                    val keep = list.drop(i)
-                    synchronized(unsentMarkers) {
-                        unsentMarkers.addAll(keep)
-                        unsentMarkers.sortBy { it.dueAt }
-                        while (unsentMarkers.size > 20) unsentMarkers.removeAt(0)
-                    }
-                    keep.forEach { AppLog.i("link", "End marker \"${it.name}\" kept until the connection is back.") }
-                    return@launch
-                }
-            }
-        }
-    }
-
-    /** With each status from OBS: each kept end marker goes in if it still has its place, else it is dropped (a late one would stand at a wrong place). */
-    private fun retryMarker(st: Status) {
-        val due = mutableListOf<UnsentMarker>()
-        synchronized(unsentMarkers) {
-            if (unsentMarkers.isEmpty()) return
-            val it = unsentMarkers.iterator()
-            while (it.hasNext()) {
-                val m = it.next()
-                // only into the same recording on the same PC: another PC's file of the same name is another recording
-                when (markerNext(linkState.value == LinkState.CONNECTED, st.recActive, st.file == m.file && pcState.value?.ip == m.pc, SystemClock.elapsedRealtime() - m.dueAt)) {
-                    MarkerNext.SEND -> { it.remove(); due += m }
-                    MarkerNext.DROP -> { it.remove(); AppLog.w("link", "End marker \"${m.name}\" dropped: the connection came back too late, or OBS isn't recording that file any more.") }
-                    MarkerNext.WAIT -> {}
-                }
-            }
-        }
-        sendMarkers(due)
+        // the note stays open however long someone takes over it, and is saved on the clip whenever it comes
+        pendingNote.value = if (Prefs.settings.value.askNote && auto == null) file to clip else null
     }
 
     fun saveNote(note: String, tags: List<String>) {
@@ -1216,19 +1171,16 @@ object Director {
         val now = ClipStore.recordings.value.firstOrNull { it.file == file }?.clips?.firstOrNull { it.id == clip.id }
         if (now == null) {
             // deleted while the note was open: nothing comes back to life
-            writeEndMarker("")
             toast(clip.shortName() + " was deleted, so its note wasn't saved.")
             return
         }
         val c = now.copy(note = note.trim(), tags = tags)
         ClipStore.updateClip(file, c)
-        writeEndMarker(c.note)
         lastSaved.value = c.shortName() + " saved"
     }
 
     fun skipNote() {
         pendingNote.value = null
-        writeEndMarker("")
     }
 
     // =============================================================== OBS recordings and their AACs
@@ -1474,7 +1426,6 @@ object Director {
         return when (code) {
             "not_connected" -> "Not connected to ${pcName ?: "the OBS PC"}. Wait for it to reconnect, then try again."
             "timeout" -> "${pcName ?: "The OBS PC"} didn't answer in time. Try again in a moment."
-            "chapters_unsupported" -> "This OBS recording can't take chapter markers (they need OBS 30.2 or later and Hybrid MP4)."
             "unknown_recording" -> "The PC can't find that recording. It may have been moved or renamed."
             "recording_missing" -> "That recording is no longer on the PC."
             "still_recording" -> "That recording is still running. Stop it first."

@@ -11,7 +11,6 @@ data class Clip(
     val note: String = "",
     val tags: List<String> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
-    val chapterWritten: Boolean = false,
     /** the OBS recording's name when the clip started, or the name OBS would have given one */
     val name: String = "",
     /** its number among the clips with that [name]: 1, 2, 3… */
@@ -121,8 +120,7 @@ data class AudioSeg(val name: String, val startMs: Long, val endMs: Long)
 /**
  * One session: the time this phone was connected, with its own copy of the mix, and the clips
  * marked in it. Clip times are milliseconds from the start of the session, so clips don't
- * depend on OBS recording; [obs] says which stretches OBS was recording, for chapters and the
- * editor's clip lists.
+ * depend on OBS recording; [obs] says which stretches OBS was recording, for the editor's clip lists.
  *
  * Before 0.9.0 an entry was one OBS recording file ([session] false): its clip times are that
  * file's times, and its audio is [audioFile] from [audioOffsetMs].

@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -101,19 +102,24 @@ object Tints {
 
 /**
  * The day a Recordings card is on, as a colour: a [container] tone (the date tile; softly, an open session's header) with its
- * [ink], and a [bright] tone with [onBright] (today's tile, the rail down an open card, the clip numbers). Three calm hues so
- * services can be told apart while scrolling; never green, amber or red, which stay for states. The day is always in words too.
+ * [ink], and a [bright] tone with [onBright] (today's tile, the rail down an open card, the clip numbers). Calm hues so
+ * services can be told apart while scrolling, and no date box by another of its colour; never green, amber or red, which stay for states. The day is always in words too.
  */
 internal data class DayTone(val container: Color, val ink: Color, val bright: Color, val onBright: Color) {
     /** an open session's header: the container tone, softly, over the card's surface */
     val header: Color get() = container.copy(alpha = 0.14f)
+    /** a session's time pill: the container tone */
+    val pill: Color get() = container
+    /** a date's box: the container tone, softly, over the page ground */
+    val box: Color get() = container.copy(alpha = 0.22f).compositeOver(T.ground)
 }
 
 internal object DayTones {
     val sunday = DayTone(Color(0xFF3F75C0), Color.White, T.primary, T.onPrimary)                        // the app's own blue
     val saturday = DayTone(Color(0xFF327E90), Color.White, Color(0xFF7FD6E8), Color(0xFF00363F))         // teal
     val weekday = DayTone(Color(0xFF7C66BF), Color.White, Color(0xFFCDB8FF), Color(0xFF2A1860))          // violet
-    fun of(hue: DayHue) = when (hue) { DayHue.SUNDAY -> sunday; DayHue.SATURDAY -> saturday; DayHue.WEEKDAY -> weekday }
+    val other = DayTone(Color(0xFFAD5A8A), Color.White, Color(0xFFFFB0D2), Color(0xFF4A0E30))             // rose, for a neighbour's sake
+    fun of(hue: DayHue) = when (hue) { DayHue.SUNDAY -> sunday; DayHue.SATURDAY -> saturday; DayHue.WEEKDAY -> weekday; DayHue.OTHER -> other }
 }
 
 /** OBS's own meter colours: green to -20 dB, yellow to -9 dB, red above; dim when unlit. */
@@ -170,6 +176,9 @@ val Sans = FontFamily(
 val Mono = Sans
 private const val TABULAR = "tnum"
 
+/** [sp] as text, never drawn under 10 sp at the usual size ([TextSize.atLeast]). */
+fun atLeast(sp: Float): androidx.compose.ui.unit.TextUnit = dev.sharptalons.obsdirector.core.TextSize.atLeast(sp).sp
+
 object Type {
     val title = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 24.sp, color = T.text)
     /** Material's large screen title ("Monitor", "Settings"), under the top bar. */
@@ -177,8 +186,8 @@ object Type {
     val finding = TextStyle(fontFamily = Sans, fontSize = 14.sp, lineHeight = 20.sp, color = T.text)
     val cardTitle = TextStyle(fontFamily = Sans, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, color = T.text)
     val body = TextStyle(fontFamily = Sans, fontSize = 14.sp, lineHeight = 20.sp, color = T.text)
-    val small = TextStyle(fontFamily = Sans, fontSize = 12.sp, lineHeight = 17.sp, color = T.muted)
-    val label = TextStyle(fontFamily = Sans, fontSize = 12.sp, color = T.muted)
+    val small get() = TextStyle(fontFamily = Sans, fontSize = atLeast(12f), lineHeight = 17.sp, color = T.muted)
+    val label get() = TextStyle(fontFamily = Sans, fontSize = atLeast(12f), color = T.muted)
     val timecode = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontWeight = FontWeight.Medium, fontSize = 34.sp, letterSpacing = (-0.5).sp, color = T.text)
     val figure = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 16.sp, color = T.text)
     val mono = TextStyle(fontFamily = Mono, fontFeatureSettings = TABULAR, fontSize = 14.sp, color = T.text)
@@ -191,18 +200,23 @@ object Type {
     /** a section's lead line, 18 sp */
     val lead = body.copy(fontSize = 18.sp)
     /** supporting text set a size up, 14 sp */
-    val support = small.copy(fontSize = 14.sp)
+    val support get() = small.copy(fontSize = 14.sp)
     /** a row's second line, 13 sp */
-    val meta = small.copy(fontSize = 13.sp)
+    val meta get() = small.copy(fontSize = atLeast(13f))
     /** the smallest print: scale marks and counts, 11 sp */
-    val tiny = small.copy(fontSize = 11.sp)
+    val tiny get() = small.copy(fontSize = atLeast(11f))
     /** figures in a row's second line, 13 sp */
     val monoSmall = mono.copy(fontSize = 13.sp)
 }
 
 @Composable
 fun DirectorTheme(content: @Composable () -> Unit) {
+    // Material's own small print (badges, among others) keeps to the smallest size too
+    val type = androidx.compose.material3.Typography().run {
+        copy(labelSmall = labelSmall.copy(fontSize = atLeast(11f)), labelMedium = labelMedium.copy(fontSize = atLeast(12f)), bodySmall = bodySmall.copy(fontSize = atLeast(12f)))
+    }
     MaterialTheme(
+        typography = type,
         colorScheme = darkColorScheme(
             primary = T.primary,
             onPrimary = T.onPrimary,

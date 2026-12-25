@@ -5,6 +5,36 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Text size on the phone:** five sizes under Settings › This phone, from Smallest to Largest, on top of the phone's own.
+- **Video queue on the phone:** a line at the top of Recordings shows what the PC is extracting and what waits, and a clip in the queue says where it stands.
+- **Download when ready:** while a video is still waiting or being extracted, choose its size and it comes to the phone by itself.
+- **Marker files for Premiere Pro and Final Cut Pro**, beside DaVinci Resolve's: each marks your clips, by name, on the whole video.
+
+### Changed
+- **Recordings on the phone tells dates and sessions apart better:** each date is one box in its own colour, with each session as a card inside it, headed by its time and the part of the day. Two dates next to each other never look alike.
+- **The sound is drawn with finer bars** on the phone.
+- **You choose a video's size when you download it, not when you extract it.** The sizes fit the video: its own size first, then only smaller ones, with one suggested.
+- **"Video ready" on the phone opens that clip**, with Download in sight.
+- **One "Clip list" on the phone** replaces "Clip lists" and "Send to PC": send it to the PC or share it as a real file. It says when the PC's list is older than the phone's and updates it with one tap.
+- **A clip's start is said as its place in the recording** everywhere on the phone.
+
+### Fixed
+- **The same video can no longer be extracted twice.** Changing when a waiting video starts changes that one job. Update both the phone app and the PC side for this; with an older PC app the phone asks only once and can't change the time.
+- **A video that didn't work says why in one plain sentence**, on the phone and in the PC app, instead of pages of technical wording; that is now behind Details.
+- **The PC checks each piece of a video as it makes it**, so damage in a recording is found and said. When its drive is full, the video waits and carries on by itself once there is room.
+- **The PC never writes over a video:** an earlier video of the same clip is renamed "(earlier 1)", and another clip that would get the same name is saved as "(2)".
+- **Dragging along a session's sound** lands where the finger is, also on narrow phones.
+- **A tap on a "Video ready" notification opens its clip** also after Android has closed the app.
+- **Deleting every clip of a sent recording reaches the PC:** the phone says the PC's list is older, and updating it saves an empty one. A list sent before this update says so once.
+- **A clip still running while the app is updated is kept.**
+- **Marker files are safer:** they are written without freezing the screen, a broken character in a name can't spoil them, a clip doesn't run past the end of the recording, and a stretch missing from the middle of a clip is marked "Leave out".
+- **"Download when ready" brings only the clip as you asked for it.** After a change to its start, end or cut-outs it offers Extract again. With no room on the phone it says so and tries again.
+
+### Removed
+- **Chapter markers in the OBS recording**, on the phone and in the browser: clips are trimmed afterwards, so a mark inside the video would keep the old times. The clip list beside the video marks them.
+- **"Put on the list" for a single clip** on the phone: a clip list goes for a whole recording.
+
 ## [0.33.0] - 2026-12-25
 
 ### Changed

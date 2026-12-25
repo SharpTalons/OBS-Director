@@ -26,3 +26,10 @@ jobs:
             tests/cutter-test.cpp clip-cutter/cutter-engine.cpp clip-cutter/booth-backup.cpp clip-cutter/clip-model.cpp moc_cutter-engine.cpp src/booth-lists.cpp \
             $(pkg-config --libs Qt6Core) -o cutter-test
           ./cutter-test
+          for h in booth-link cutter-engine; do /usr/lib/qt6/libexec/moc clip-cutter/$h.hpp -o moc_$h.cpp; done
+          /usr/lib/qt6/libexec/rcc src/web/web.qrc -name web -o qrc_web.cpp
+          g++ -std=c++17 -fPIC -Wall -Wextra -Isrc -Iclip-cutter $(pkg-config --cflags Qt6Network) \
+            tests/link-test.cpp clip-cutter/booth-link.cpp clip-cutter/booth-web.cpp clip-cutter/cutter-engine.cpp \
+            clip-cutter/booth-backup.cpp src/booth-lists.cpp moc_booth-link.cpp moc_cutter-engine.cpp qrc_web.cpp \
+            $(pkg-config --libs Qt6Network) -o link-test
+          ./link-test

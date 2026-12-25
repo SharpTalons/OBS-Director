@@ -16,13 +16,18 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QUuid>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <numeric>
 
 /* ---------------- the shared folder ---------------- */
 
@@ -99,6 +104,22 @@ QString cutterLock()
 {
 	return QDir(root()).filePath("cutter/clip-cutter.lock");
 }
+QString whenOf(const QJsonObject &job, const QJsonObject &status)
+{
+	if (status.contains("when") && status.value("whenAt").toInteger() >= job.value("whenAt").toInteger())
+		return status.value("when").toString();
+	return job.value("when").toString();
+}
+QJsonObject cutterState(bool streaming)
+{
+	const QJsonObject s = readJson(QDir(root()).filePath("cutter/settings.json"));
+	/* the lock is only looked at: taking it, even for a moment, could keep the app from starting */
+	qint64 pid = 0;
+	QString host, app;
+	const bool running = QLockFile(cutterLock()).getLockInfo(&pid, &host, &app);
+	const bool paused = s.value("pausedAll").toBool() || (streaming && s.value("pauseWhileStreaming").toBool(true));
+	return QJsonObject{{"running", running}, {"paused", paused}};
+}
 bool writeJson(const QString &path, const QJsonObject &o)
 {
 	QDir().mkpath(QFileInfo(path).absolutePath());
@@ -141,6 +162,14 @@ int prunePhoneCopies(qint64 maxAgeMs)
 			dropPhoneCopy(fi.absoluteFilePath());
 			n++;
 		}
+	/* and the jobs that needed no copy */
+	for (const QString &name : QDir(status()).entryList({"*.json"}, QDir::Files)) {
+		const QJsonObject s = readJson(QDir(status()).filePath(name));
+		if (s.value("original").toBool() && s.value("updated").toInteger() < before.toMSecsSinceEpoch()) {
+			QFile::remove(QDir(jobs()).filePath(name));
+			QFile::remove(QDir(status()).filePath(name));
+		}
+	}
 	return n;
 }
 
@@ -148,11 +177,384 @@ void forgetMissingCopy(const QString &copyId)
 {
 	if (QFileInfo::exists(QDir(phoneCopies()).filePath(copyId + ".mp4")))
 		return;
-	const QString st = readJson(QDir(status()).filePath(copyId + ".json")).value("state").toString();
-	if (st == "done" || st == "failed" || st == "cancelled") {
+	const QJsonObject s = readJson(QDir(status()).filePath(copyId + ".json"));
+	const QString st = s.value("state").toString();
+	/* "original": no copy was needed, so there is no file to miss */
+	if ((st == "done" && !s.value("original").toBool()) || st == "failed" || st == "cancelled") {
 		QFile::remove(QDir(jobs()).filePath(copyId + ".json"));
 		QFile::remove(QDir(status()).filePath(copyId + ".json"));
 	}
+}
+
+/* ---- the picture of a video ---- */
+
+const char *const kProbeEntries = "format=duration:stream=codec_type,width,height,r_frame_rate,avg_frame_rate:"
+				  "stream_tags=rotate:stream_side_data=rotation";
+
+QJsonObject videoOf(const QByteArray &probe)
+{
+	for (const QJsonValue &v : QJsonDocument::fromJson(probe).object().value("streams").toArray()) {
+		const QJsonObject s = v.toObject();
+		if (s.value("codec_type").toString() != "video")
+			continue;
+		int w = s.value("width").toInt(), h = s.value("height").toInt();
+		/* a phone held upright: the picture is stored on its side and says how to turn it */
+		double turned = s.value("tags").toObject().value("rotate").toString().toDouble();
+		for (const QJsonValue &d : s.value("side_data_list").toArray())
+			if (d.toObject().contains("rotation"))
+				turned = d.toObject().value("rotation").toDouble();
+		if (qAbs(qRound(turned)) % 180 == 90)
+			std::swap(w, h);
+		/* the nominal rate; the average one when that is nonsense (a time base, say 1000/1) */
+		qint64 num = 0, den = 0;
+		for (const char *key : {"r_frame_rate", "avg_frame_rate"}) {
+			const QStringList rate = s.value(QLatin1String(key)).toString().split('/');
+			num = rate.value(0).toLongLong();
+			den = rate.value(1).toLongLong();
+			if (num > 0 && den > 0 && num <= 240 * den)
+				break;
+			num = den = 0;
+		}
+		if (w <= 0 || h <= 0 || !num)
+			return {};
+		const qint64 by = std::gcd(num, den);
+		num /= by;
+		den /= by;
+		return QJsonObject{{"w", w},
+				   {"h", h},
+				   {"fps", std::round(1000.0 * double(num) / double(den)) / 1000.0},
+				   {"fpsNum", num},
+				   {"fpsDen", den}};
+	}
+	return {};
+}
+
+QString media()
+{
+	return QDir(root()).filePath("media");
+}
+
+QString mediaWanted()
+{
+	return QDir(root()).filePath("media/wanted");
+}
+
+QJsonObject recordingVideo(const QString &file)
+{
+	if (file.isEmpty() || file != QFileInfo(file).fileName())
+		return {};
+	return readJson(QDir(media()).filePath(file + ".json")).value("video").toObject();
+}
+
+void wantVideo(const QString &file, const QString &path)
+{
+	const QString note = QDir(mediaWanted()).filePath(file + ".json");
+	if (readJson(note).value("path").toString() != path)
+		writeJson(note, QJsonObject{{"path", path}});
+}
+
+/* ---- videos for a phone ---- */
+
+int copySize(const QString &quality)
+{
+	for (int size : {1440, 1080, 720, 480, 360})
+		if (quality == QString::number(size))
+			return size;
+	return 0;
+}
+
+QString phoneVideo(const QJsonObject &job, const QString &quality, const QString &device, const QString &deviceId,
+		   PhoneVideo *out)
+{
+	const QString made = job.value("output").toString();
+	if (job.value("state").toString() != "done" || made.isEmpty() || !QFileInfo::exists(made))
+		return "not_ready";
+	out->path = made;
+	out->name = QFileInfo(made).fileName();
+	const int size = copySize(quality);
+	const QJsonObject video = job.value("video").toObject();
+	const int own = std::min(video.value("w").toInt(), video.value("h").toInt());
+	/* at or above the video's own size: the video itself, never enlarged */
+	if (!size || (own > 0 && size >= own))
+		return {};
+	const QString jobId = job.value("id").toString();
+	const QString copyId = jobId + "-" + QString::number(size);
+	/* a copy already sent and dropped: made again */
+	forgetMissingCopy(copyId);
+	const QString copy = QDir(phoneCopies()).filePath(copyId + ".mp4");
+	if (QFileInfo::exists(copy)) {
+		out->path = copy;
+		return {};
+	}
+	/* Clip Cutter found the video no larger than that (its size wasn't known here) */
+	const QJsonObject s = readJson(QDir(status()).filePath(copyId + ".json"));
+	if (s.value("state").toString() == "done" && s.value("original").toBool())
+		return {};
+	out->path.clear();
+	out->copyId = copyId;
+	const QString jobPath = QDir(jobs()).filePath(copyId + ".json");
+	if (QFileInfo::exists(jobPath))
+		return {};
+	QDir().mkpath(phoneCopies());
+	const QJsonObject j{{"id", copyId},
+			    {"kind", "phone"},
+			    {"of", jobId},
+			    {"input", made},
+			    {"output", copy},
+			    {"height", size}, /* the shorter side's length */
+			    {"when", "now"},
+			    {"file", job.value("file")},
+			    {"clipId", job.value("clipId")},
+			    {"n", job.value("n")},
+			    {"title", job.value("title")},
+			    {"by", device},
+			    {"byId", deviceId},
+			    {"created", now()}};
+	if (!writeJson(jobPath, j))
+		return "write_failed";
+	out->added = true;
+	return {};
+}
+
+/* ---- whose video is it ---- */
+
+QString pathKey(const QString &path)
+{
+	return QDir::cleanPath(path).toLower();
+}
+
+double mp4Seconds(const QString &path)
+{
+	QFile f(path);
+	if (!f.open(QIODevice::ReadOnly))
+		return 0;
+	const auto number = [&f](int bytes) {
+		quint64 v = 0;
+		for (const char c : f.read(bytes))
+			v = (v << 8) | quint8(c);
+		return v;
+	};
+	/* the boxes of the file, into "moov", to "mvhd" */
+	qint64 at = 0, end = f.size();
+	while (at + 8 <= end && f.seek(at)) {
+		quint64 size = number(4);
+		const QByteArray type = f.read(4);
+		qint64 head = 8;
+		if (size == 1) {
+			size = number(8);
+			head = 16;
+		}
+		if (type == "mvhd") {
+			const bool wide = number(1) == 1;
+			f.skip(wide ? 3 + 16 : 3 + 8);
+			const quint64 scale = number(4), length = number(wide ? 8 : 4);
+			return scale ? double(length) / double(scale) : 0;
+		}
+		if (size < quint64(head) || size > quint64(end - at))
+			return 0;
+		if (type == "moov") {
+			end = at + qint64(size);
+			at += head;
+		} else {
+			at += qint64(size);
+		}
+	}
+	return 0;
+}
+
+QSet<QString> lostVideos()
+{
+	struct Claim {
+		QString id, clip;
+		qint64 finished, bytes;
+		double length;
+		bool done;
+	};
+	QHash<QString, QList<Claim>> claims;
+	QHash<QString, QString> paths;  /* key -> the path as written */
+	QHash<QString, QString> copies; /* phone job -> the job it copies */
+	const QDir dir(jobs());
+	for (const QString &name : dir.entryList({"*.json"}, QDir::Files)) {
+		const QJsonObject j = readJson(dir.filePath(name));
+		const QString id = j.value("id").toString(), kind = j.value("kind").toString();
+		if (kind == "phone")
+			copies.insert(id, j.value("of").toString());
+		if (!kind.isEmpty())
+			continue;
+		const QJsonObject s = readJson(QDir(status()).filePath(name));
+		const QString output = s.value("output").toString();
+		if (output.isEmpty())
+			continue;
+		paths.insert(pathKey(output), output);
+		/* "finished" is written with the video; before 0.34.0 the last write was the finish */
+		claims[pathKey(output)].append({id, j.value("file").toString() + '/' + j.value("clipId").toString(),
+						s.value(s.contains("finished") ? "finished" : "updated").toInteger(),
+						s.value("video").toObject().value("bytes").toInteger(),
+						s.value("length").toDouble(), s.value("state").toString() == "done"});
+	}
+	const auto clipsOf = [](const QList<Claim> &list) {
+		QSet<QString> clips;
+		for (const Claim &c : list)
+			clips.insert(c.clip);
+		return clips;
+	};
+	QSet<QString> lost;
+	for (auto it = claims.cbegin(); it != claims.cend(); ++it) {
+		const QFileInfo file(paths.value(it.key()));
+		if (clipsOf(*it).size() < 2 || !file.exists())
+			continue;
+		/* a job that finished before the file was written didn't write it; if that rules out
+		 * all of them (the file's time was changed), any may have */
+		const qint64 written = file.lastModified().toMSecsSinceEpoch();
+		QList<Claim> may;
+		for (const Claim &c : *it)
+			if (c.finished >= written)
+				may.append(c);
+		if (may.isEmpty())
+			may = *it;
+		if (clipsOf(may).size() > 1) {
+			/* told apart by what each made */
+			const double seconds = mp4Seconds(file.filePath());
+			QList<Claim> fits;
+			for (const Claim &c : may)
+				if (c.bytes ? c.bytes == file.size()
+					    : seconds > 0 && c.length > 0 &&
+						      std::abs(c.length - seconds) <= std::max(0.6, c.length * 0.02))
+					fits.append(c);
+			may = fits;
+		}
+		const QSet<QString> owner = clipsOf(may);
+		for (const Claim &c : *it)
+			if (c.done && !(owner.size() == 1 && owner.contains(c.clip)))
+				lost.insert(c.id);
+	}
+	for (auto it = copies.cbegin(); it != copies.cend(); ++it)
+		if (lost.contains(it.value()))
+			lost.insert(it.key());
+	return lost;
+}
+
+QJsonObject asLost(QJsonObject s)
+{
+	s["state"] = "missing";
+	s["reason"] = "video";
+	s["errorCode"] = "other";
+	s["error"] = "The video of this clip can't be found. Extract it again.";
+	s["output"] = QJsonValue();
+	s["video"] = QJsonValue();
+	return s;
+}
+
+QString plainError(const QString &code, qint64 atMs)
+{
+	const QString at = atMs < 0 ? QString()
+				    /* as the apps' lists write a place in a recording: 01:11:40 */
+				    : QString(" at %1:%2:%3")
+					      .arg(atMs / 3600000, 2, 10, QChar('0'))
+					      .arg(atMs / 60000 % 60, 2, 10, QChar('0'))
+					      .arg(atMs / 1000 % 60, 2, 10, QChar('0'));
+	if (code == "piece_damaged")
+		return "The PC couldn't make a clean copy of this part of the recording. Extract again, and if it "
+		       "fails again, play the recording" +
+		       at + " on the PC to see if it's damaged there.";
+	if (code == "recording_unreadable")
+		return "The PC couldn't read this part of the recording. Play the recording" + at +
+		       " on the PC to see if it's damaged there, then extract again.";
+	if (code == "disk_full")
+		return "There isn't enough free space on the PC for this video. Free some space, then extract again.";
+	if (code == "recording_missing")
+		return "The PC can't find the recording this clip is from. Check it's still in OBS's recordings "
+		       "folder.";
+	if (code == "wrong_length")
+		return "The video came out the wrong length. Extract again, and if it fails again, check that the "
+		       "recording plays properly on the PC.";
+	if (code == "no_sound")
+		return "The video came out without sound. Check that the recording has sound, then extract again.";
+	if (code == "tools_missing")
+		return "The PC app is missing a part it needs. Install OBS Director again.";
+	if (code == "save_failed")
+		return "The PC couldn't save the video. Check the folder videos are saved in, then extract again.";
+	return "The video didn't work on the PC. Extract it again.";
+}
+
+QJsonObject plainStatus(QJsonObject s)
+{
+	const QString was = s.value("error").toString();
+	if (was.isEmpty() || s.value("errorCode").isString())
+		return s;
+	const QString code = was.startsWith("Recording not found") ? "recording_missing" : "other";
+	s["errorCode"] = code;
+	s["error"] = plainError(code);
+	s["detail"] = was;
+	return s;
+}
+
+QString fileStamp(const QString &path)
+{
+	const QFileInfo fi(path);
+	return QString("%1-%2").arg(fi.size()).arg(fi.lastModified().toMSecsSinceEpoch());
+}
+
+QJsonObject tooLargeMessage()
+{
+	return {{"type", "error"}, {"code", "too_large"}, {"message", "That was too much to send to the PC at once."}};
+}
+
+bool mayHold(bool letIn, qint64 mine, qint64 others)
+{
+	return mine <= (letIn ? kMaxLine : kMaxNewLine) && (mine <= kMaxNewLine || mine + others <= kMaxHeld);
+}
+
+/* ---- clip lists beside a recording ---- */
+
+QString fileUrl(const QString &path, bool premiere)
+{
+	const auto encoded = [](const QString &s) {
+		return QString::fromLatin1(QUrl::toPercentEncoding(s, "/"));
+	};
+	QString p = path;
+	p.replace('\\', '/');
+	if (p.startsWith("//")) /* a network share: its server is the host */
+		return "file:" + QString("//") + encoded(p.mid(2));
+	if (p.size() > 2 && p[0].isLetter() && p[1] == ':') {
+		const QString rest = encoded(p.mid(2));
+		if (premiere)
+			return "file://localhost/" + p.left(1) + "%3a" + rest;
+		return "file:///" + p.left(2) + rest;
+	}
+	return (premiere ? "file://localhost" : "file://") + encoded(p);
+}
+
+QJsonArray clipFileKinds()
+{
+	return {"edl", "csv", "xml", "fcpxml"};
+}
+
+QString writeClipFiles(const QString &recording, const QJsonObject &args, QJsonObject *written)
+{
+	const QFileInfo rec(recording);
+	QList<QPair<QString, QByteArray>> files;
+	for (const QJsonValue &v : clipFileKinds()) {
+		const QString ext = v.toString();
+		QString text = args.value(ext).toString();
+		if (text.isEmpty())
+			continue;
+		const bool xml = ext == "xml" || ext == "fcpxml";
+		if (text.toUtf8().size() > (xml ? 4 : 1) * 1024 * 1024)
+			return "too_large";
+		if (xml)
+			text.replace("{{RECORDING_URL}}",
+				     fileUrl(rec.absoluteFilePath(), ext == "xml").toHtmlEscaped());
+		files.append({ext, text.toUtf8()});
+	}
+	for (const auto &file : files) {
+		const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + "." + file.first;
+		QSaveFile f(out);
+		if (!f.open(QIODevice::WriteOnly) || f.write(file.second) != file.second.size() || !f.commit())
+			return "write_failed";
+		(*written)[file.first] = QFileInfo(out).fileName();
+	}
+	return {};
 }
 
 } // namespace BoothFiles
@@ -339,6 +741,15 @@ QStringList BoothLists::reloadChanged()
 			changed << it.key();
 	for (const QString &file : changed)
 		listFor(file);
+	for (auto it = awaitingVideo.begin(); it != awaitingVideo.end();) {
+		if (BoothFiles::recordingVideo(*it).isEmpty()) {
+			++it;
+			continue;
+		}
+		if (!changed.contains(*it))
+			changed << *it;
+		it = awaitingVideo.erase(it);
+	}
 	return changed;
 }
 
@@ -359,6 +770,17 @@ QJsonObject BoothLists::list(const QString &file)
 		clips[i] = c;
 	}
 	l["clips"] = clips;
+	/* the recording's picture, or a note that it is wanted */
+	const QJsonObject video = BoothFiles::recordingVideo(file);
+	if (!video.isEmpty()) {
+		l["video"] = video;
+	} else if (resolve) {
+		const QString path = resolve(file);
+		if (!path.isEmpty()) {
+			BoothFiles::wantVideo(file, path);
+			awaitingVideo.insert(file);
+		}
+	}
 	return l;
 }
 
@@ -636,10 +1058,11 @@ QString BoothLists::request(const QString &file, const BoothActor &who, const QS
 		req["kind"] = kind;
 	if (who.controller || !needApproval) {
 		QJsonObject job;
-		const QString err = createJob(req, &job);
+		bool already = false;
+		const QString err = createJob(req, &job, &already);
 		if (!err.isEmpty())
 			return err;
-		*out = QJsonObject{{"state", "queued"}, {"job", job}};
+		*out = QJsonObject{{"state", "queued"}, {"already", already}, {"job", job}};
 		return {};
 	}
 	/* the same clip asked for again while it waits: one request */
@@ -671,16 +1094,43 @@ QString BoothLists::decide(const QString &rid, const BoothActor &who, bool appro
 			return {};
 		}
 		QJsonObject job;
-		const QString err = createJob(r, &job);
+		bool already = false;
+		const QString err = createJob(r, &job, &already);
 		if (!err.isEmpty())
 			return err;
-		*out = QJsonObject{{"state", "queued"}, {"job", job}};
+		*out = QJsonObject{{"state", "queued"}, {"already", already}, {"job", job}};
 		return {};
 	}
 	return "unknown_request";
 }
 
-QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job)
+/* a job as the devices see it: what was asked, with the PC app's word on it */
+static QJsonObject jobView(const QJsonObject &j, const QJsonObject &s)
+{
+	QJsonObject o;
+	for (const char *k : {"id", "created", "file", "date", "clipId", "n", "title", "by", "byId", "sig", "note",
+			      "from", "to", "skips", "kind", "of", "height"})
+		if (j.contains(k))
+			o[k] = j.value(k);
+	o["when"] = BoothFiles::whenOf(j, s);
+	o["state"] = s.value("state").toString("waiting");
+	for (const char *k :
+	     {"progress", "output", "error", "errorCode", "updated", "reason", "margin", "encoder", "length"})
+		if (s.contains(k) && !s.value(k).isNull())
+			o[k] = s.value(k);
+	/* the finished video's picture and size, else the recording's picture (a smaller copy's is
+	 * known once it is made) */
+	QJsonObject video = s.value("video").toObject();
+	if (o.value("state").toString() != "done")
+		video.remove("bytes");
+	if (video.isEmpty() && j.value("kind").toString() != "phone")
+		video = BoothFiles::recordingVideo(j.value("file").toString());
+	if (!video.isEmpty())
+		o["video"] = video;
+	return o;
+}
+
+QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *already)
 {
 	const QString file = req.value("file").toString();
 	const QJsonObject clip = req.value("clip").toObject();
@@ -714,6 +1164,40 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job)
 					   {"to", part.value("to")},
 					   {"skips", part.value("skips")}});
 	}
+	/* the same video still to come, or being made: that one job */
+	const QString sig = signature(clip), kind = req.value("kind").toString();
+	QDir jobDir(BoothFiles::jobs());
+	for (const QString &name : jobDir.entryList({"*.json"}, QDir::Files)) {
+		QJsonObject j = BoothFiles::readJson(jobDir.filePath(name));
+		if (j.value("file").toString() != file || j.value("clipId") != clip.value("id") ||
+		    j.value("kind").toString() != kind)
+			continue;
+		const QString statusPath = QDir(BoothFiles::status()).filePath(name);
+		const QJsonObject s = BoothFiles::readJson(statusPath);
+		const QString state = s.value("state").toString("waiting");
+		const bool working = state == "cutting" || state == "checking";
+		if (!working && state != "waiting" && state != "paused")
+			continue; /* done, failed, cancelled or gone: none of them stands in the way */
+		const bool started = working || s.value("progress").toDouble() > 0;
+		if (j.value("sig").toString() == sig && j.value("sources").toArray() == sources) {
+			if (!started && BoothFiles::whenOf(j, s) != req.value("when").toString()) {
+				/* only the job file is this program's to write; the status is the PC app's */
+				j["when"] = req.value("when");
+				j["whenAt"] = now();
+				if (!BoothFiles::writeJson(jobDir.filePath(name), j))
+					return "write_failed";
+			}
+			*job = jobView(j, BoothFiles::plainStatus(s));
+			*already = true;
+			return {};
+		}
+		/* the clip changed since (pieces with other times are simply other videos): the one not
+		 * yet started would be made for nothing */
+		if (kind.isEmpty() && !started) {
+			QFile::remove(jobDir.filePath(name));
+			QFile::remove(statusPath);
+		}
+	}
 	/* what it shares with other clips on the list, for the video's details */
 	QStringList notes;
 	for (const QJsonValue &v : listFor(file).value("clips").toArray()) {
@@ -740,7 +1224,7 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job)
 	j["title"] = clip.value("title");
 	j["by"] = req.value("by");
 	j["byId"] = req.value("byId");
-	j["sig"] = signature(clip);
+	j["sig"] = sig;
 	j["sources"] = sources;
 	j["from"] = clip.value("from");
 	j["to"] = clip.value("to");
@@ -754,9 +1238,13 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job)
 		j["align"] = clip.value("align");
 	if (!notes.isEmpty())
 		j["note"] = notes.join(". ");
-	if (!BoothFiles::writeJson(QDir(BoothFiles::jobs()).filePath(j.value("id").toString() + ".json"), j))
+	if (!BoothFiles::writeJson(jobDir.filePath(j.value("id").toString() + ".json"), j))
 		return "write_failed";
 	*job = j;
+	job->insert("state", "waiting");
+	const QJsonObject video = BoothFiles::recordingVideo(file);
+	if (!video.isEmpty())
+		job->insert("video", video);
 	return {};
 }
 
@@ -764,21 +1252,24 @@ QJsonArray BoothLists::jobs()
 {
 	QDir dir(BoothFiles::jobs());
 	QList<QJsonObject> all;
+	/* the order the person gave the PC app's list: its jobs go first, in it, then the oldest */
+	const QJsonArray order =
+		BoothFiles::readJson(QDir(BoothFiles::root()).filePath("cutter/settings.json")).value("order").toArray();
+	QHash<QString, int> place;
+	for (int i = 0; i < order.size(); i++)
+		place.insert(order[i].toString(), i);
+	const QSet<QString> lost = BoothFiles::lostVideos();
 	for (const QString &name : dir.entryList({"*.json"}, QDir::Files)) {
-		QJsonObject j = BoothFiles::readJson(dir.filePath(name));
+		const QJsonObject j = BoothFiles::readJson(dir.filePath(name));
 		if (j.isEmpty())
 			continue;
-		const QJsonObject s = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(name));
-		QJsonObject o;
-		for (const char *k : {"id", "created", "when", "file", "date", "clipId", "n", "title", "by", "byId",
-				      "sig", "note", "from", "to", "skips", "kind", "of"})
-			if (j.contains(k))
-				o[k] = j.value(k);
-		o["state"] = s.value("state").toString("waiting");
-		for (const char *k :
-		     {"progress", "output", "error", "updated", "reason", "margin", "encoder", "length"})
-			if (s.contains(k))
-				o[k] = s.value(k);
+		QJsonObject s = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(name));
+		if (lost.contains(j.value("id").toString()))
+			s = BoothFiles::asLost(s);
+		QJsonObject o = jobView(j, BoothFiles::plainStatus(s));
+		const auto at = place.constFind(o.value("id").toString());
+		if (at != place.constEnd())
+			o["order"] = at.value();
 		all << o;
 	}
 	std::sort(all.begin(), all.end(), [](const QJsonObject &a, const QJsonObject &b) {

@@ -27,11 +27,9 @@ data class Settings(
     val leadMinutes: Int = 1,
     val padSeconds: Int = 2,
     val askNote: Boolean = true,
-    val chapters: Boolean = true,
     val sidecar: Boolean = true,
     /** offer every clip to the booth list as it's made (else only on Suggest to the booth) */
     val suggestAuto: Boolean = false,
-    val exportFormat: String = "Resolve EDL",
     /** Mark each OBS recording "Sync when it stops" as it starts, so its AAC copy comes here (D4). */
     val syncDefault: Boolean = false,
     /** Which clips take the synced OBS copy's sound: only choppy ones (false), or every clip in a synced recording (D3). */
@@ -42,6 +40,8 @@ data class Settings(
     val backTipSeen: Boolean = false,
     /** Clips show their tags on Recordings. */
     val showTags: Boolean = true,
+    /** the app's text size on top of the phone's: [TextSize.NAMES] */
+    val textSize: Int = TextSize.NORMAL,
     /** The device name was chosen (or the default kept) before the first connection. */
     val nameChosen: Boolean = false,
     /** "Clip that": how far back the one-tap clip reaches */
@@ -105,10 +105,8 @@ object Prefs {
             leadMinutes = sp.getInt("leadMinutes", d.leadMinutes),
             padSeconds = sp.getInt("padSeconds", d.padSeconds),
             askNote = sp.getBoolean("askNote", d.askNote),
-            chapters = sp.getBoolean("chapters", d.chapters),
             sidecar = sp.getBoolean("sidecar", d.sidecar),
             suggestAuto = sp.getBoolean("suggestAuto", d.suggestAuto),
-            exportFormat = sp.getString("exportFormat", d.exportFormat) ?: d.exportFormat,
             silenceSeconds = sp.getInt("silenceSeconds", d.silenceSeconds),
             alertClipping = sp.getBoolean("alertClipping", d.alertClipping),
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
@@ -118,6 +116,7 @@ object Prefs {
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             showTags = sp.getBoolean("showTags", d.showTags),
+            textSize = sp.getInt("textSize", d.textSize).coerceIn(TextSize.FACTORS.indices),
             // a phone that has connected before has a name it already uses: don't ask it again
             nameChosen = sp.getBoolean("nameChosen", !sp.getString("lastIp", "").isNullOrBlank()),
             clipLastSec = sp.getInt("clipLastSec", d.clipLastSec),
@@ -155,10 +154,8 @@ object Prefs {
             putInt("leadMinutes", s.leadMinutes)
             putInt("padSeconds", s.padSeconds)
             putBoolean("askNote", s.askNote)
-            putBoolean("chapters", s.chapters)
             putBoolean("sidecar", s.sidecar)
             putBoolean("suggestAuto", s.suggestAuto)
-            putString("exportFormat", s.exportFormat)
             putInt("silenceSeconds", s.silenceSeconds)
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)
@@ -168,6 +165,7 @@ object Prefs {
             putBoolean("backTipSeen", s.backTipSeen)
             // Recordings is one list since 0.30: the old layout choice ("recordingsView") is left unread
             putBoolean("showTags", s.showTags)
+            putInt("textSize", s.textSize)
             putBoolean("nameChosen", s.nameChosen)
             putInt("clipLastSec", s.clipLastSec)
             putInt("remindMin", s.remindMin)

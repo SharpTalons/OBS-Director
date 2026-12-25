@@ -618,7 +618,8 @@ internal fun <T> nearestFrame(list: List<Pair<Long, T>>, at: Long): T? {
 
 /** The loudness as bars, 3 dp apart, from [list] (one per 10 ms from [offsetMs]) for the time [fromMs] on, between x [a] and [z]. */
 private fun DrawScope.bars(list: FloatArray, fromMs: Long, a: Float, z: Float, px: Float, ink: Color, h: Float, offsetMs: Long = 0) {
-    val pitch = 3.dp.toPx(); val bw = 2.dp.toPx()
+    val measure = barMeasure(density, thin = true)
+    val pitch = measure.pitch
     val scale = dev.sharptalons.obsdirector.audio.PeaksCache.scale(list).coerceAtLeast(0.02f)
     // the first bar in view, on the block's own pitch, so the bars stay in place as it scrolls
     var x = firstInView(a + 3.dp.toPx(), 0f, pitch)
@@ -628,7 +629,7 @@ private fun DrawScope.bars(list: FloatArray, fromMs: Long, a: Float, z: Float, p
         var v = 0f
         if (list.isNotEmpty()) for (k in (t0 / 10).toInt()..maxOf((t0 / 10).toInt(), (t1 / 10).toInt())) v = maxOf(v, list.getOrElse(k) { 0f })
         val bh = if (list.isEmpty()) h * 0.18f else (h - 10.dp.toPx()) * (0.08f + 0.92f * (v / scale).coerceIn(0f, 1f))
-        drawRoundRect(ink, Offset(x, (h - bh) / 2), Size(bw, bh), CornerRadius(1.dp.toPx()))
+        soundBar(x.roundToInt().toFloat(), h / 2, bh, measure.width, ink)
         x += pitch
     }
 }

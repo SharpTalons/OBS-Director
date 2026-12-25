@@ -255,7 +255,6 @@ const settings = Object.assign({
 	volumePct: null,
 	saveAudio: true,
 	keepDays: 30,
-	chapters: true,
 	pcClipLists: true,
 	/* clips go to the booth list without a tap on Suggest to the booth (not the controller's: its own go straight on) */
 	suggestAuto: false,
@@ -331,7 +330,7 @@ if (!/^[A-Za-z0-9-]{16,64}$/.test(deviceId)) {
  * and the clips marked in it: {file: the session's id, session: true, startedAt, durationMs, live,
  * clips[], obs[], savedOnPc}. Clip times are ms from the start of the session, so clips don't
  * depend on OBS recording; obs[] says which stretches OBS was recording ({file, fromMs, toMs,
- * fileStartMs}), for chapters and the editor's clip lists. Entries from before 0.9.0 (no
+ * fileStartMs}), for the editor's clip lists. Entries from before 0.9.0 (no
  * session flag) are one OBS recording each, in that file's times.
  */
 let recordings = store.get('recordings', []);
@@ -673,7 +672,6 @@ function errorWords(code) {
 	switch (code) {
 	case 'not_connected': case 'disconnected': return 'Not connected to ' + (state.pc || 'the OBS PC') + '. Wait for it to reconnect, then try again.';
 	case 'timeout': return (state.pc || 'The OBS PC') + " didn't answer in time. Try again in a moment.";
-	case 'chapters_unsupported': return 'This OBS recording can\u2019t take chapter markers (they need OBS 30.2 or later and Hybrid MP4).';
 	case 'unknown_recording': return "The PC can't find that recording. It may have been moved or renamed.";
 	case 'recording_missing': return 'That recording is no longer on the PC.';
 	case 'still_recording': return 'That recording is still running. Stop it first.';
@@ -795,7 +793,6 @@ function onStatus(m) {
 	const s = state.status;
 	if (!session) beginSession();
 	trackObs(s);
-	lateMarkerNow(s);
 	if (prev && prev.recActive !== s.recActive) { scheduleClipLists(); idleName = null; }
 	dropHistory.push([Date.now(), s.dropped]);
 	while (dropHistory.length && dropHistory[0][0] < Date.now() - 70000) dropHistory.shift();
@@ -1739,18 +1736,16 @@ const nextClipName = () => 'Clip ' + (state.clipName || nextClip()).number;
 function startClip() {
 	const s = state.status;
 	if (!canClip() || state.clipStart !== null) return;
-	if (state.noteFor) skipNote(); /* the clip before still waiting for its note: its end marker goes in now */
+	if (state.noteFor) skipNote(); /* the clip before, still waiting for its note, is let go */
 	state.clipStart = Math.max(0, heardMs());
 	state.clipName = nextClip();
 	/* noted, so the clip is saved even if the page is closed or the browser stops before it ends */
 	store.set('runningClip', { file: session.id, startMs: Math.round(state.clipStart), name: state.clipName.name, number: state.clipName.number });
 	state.lastSaved = '';
-	/* a chapter only goes in while OBS records */
-	if (settings.chapters && s && s.recActive) command('chapter.add', { name: 'Clip ' + state.clipName.number });
 	render();
 }
 function runningClipMs() { return state.clipStart === null ? 0 : heardMs() - state.clipStart; }
-let endMarker = null, endMarkerTimer = 0; // a clip's end marker waits for its note (a minute at most)
+let noteTimer = 0; // the note field after a clip stays a minute
 function endClip(why = '', auto = false) {
 	const start = state.clipStart;
 	const r = sessionEntry();
@@ -1760,67 +1755,28 @@ function endClip(why = '', auto = false) {
 	state.clipStart = null;
 	state.clipName = null;
 	store.set('runningClip', null);
-	const s = state.status || {};
 	const c = { id: newId(), startMs: Math.round(start), endMs: Math.round(end), note: '', createdAt: Date.now(), name: n.name, number: n.number, pc: state.pc || '' };
 	r.clips.push(c);
 	r.clips.sort((a, b) => a.startMs - b.startMs);
 	state.lastSaved = shortName(c) + ' saved, ' + clipLength(c.endMs - c.startMs) + why;
-	endMarker = settings.chapters && s.recActive ? n.number : null;
-	clearTimeout(endMarkerTimer);
+	clearTimeout(noteTimer);
 	if (!auto) {
 		state.noteFor = { file: r.file, id: c.id, at: Date.now() };
 		/* the note field goes after a minute; the line then says where the note can still be added */
-		endMarkerTimer = setTimeout(() => noteTimeUp(c.id), 60000);
-	} else writeEndMarker('');
+		noteTimer = setTimeout(() => noteTimeUp(c.id), 60000);
+	}
 	saveRecordings();
 }
-/** A minute after the clip: its end marker goes in without a note, unless the note sheet is open for it (then it waits for that). */
+/** A minute after the clip: the note field goes, unless the note sheet is open for it (then it waits for that). */
 function noteTimeUp(id) {
 	if (!state.noteFor || state.noteFor.id !== id) return;
-	if (view.note && view.note.key === state.noteFor.file + ':' + id) { endMarkerTimer = setTimeout(() => noteTimeUp(id), 10000); return; }
+	if (view.note && view.note.key === state.noteFor.file + ':' + id) { noteTimer = setTimeout(() => noteTimeUp(id), 10000); return; }
 	const r = recordings.find((x) => x.file === state.noteFor.file), c = r && r.clips.find((x) => x.id === id);
 	skipNote();
 	if (c) state.lastSaved = shortName(c) + ' saved · add a note later in Recordings';
 	render();
 }
-/** The clip's end marker in the OBS recording ("Clip 2 – Choir intro"), if OBS is still recording. */
-function writeEndMarker(note) {
-	const n = endMarker;
-	endMarker = null;
-	clearTimeout(endMarkerTimer);
-	if (n === null || !(state.status && state.status.recActive)) return;
-	sendMarker((note ? 'Clip ' + n + ' – ' + note : 'Clip ' + n + ' end').slice(0, 120), state.status.file, Date.now());
-}
-/* End markers that couldn't go because the connection was down wait for it to come back, oldest first, at most 20 (several clips
- * may end meanwhile). Each goes in then if OBS still records its file and it is no more than a minute late (later it would stand at
- * the wrong place: then it is dropped, and the log says so). Only a marker that surely never left is kept: one sent before the
- * connection went may have arrived, so it is never sent a second time. */
-let unsentMarkers = [];
-const sendMarker = (name, file, at) => sendMarkers([{ name, file, at }]);
-/** Sends [list] in order, one after the other; the first that surely didn't leave is kept with all after it. */
-async function sendMarkers(list) {
-	for (let i = 0; i < list.length; i++) {
-		const r = state.link === 'connected' ? await command('chapter.add', { name: list[i].name }) : { ok: false, error: 'not_connected' };
-		if (r.ok || r.error !== 'not_connected') continue;
-		const keep = list.slice(i);
-		keep.forEach((m) => applog.add('I', 'End marker "' + m.name + '" kept until the connection is back.'));
-		unsentMarkers = unsentMarkers.concat(keep).sort((x, y) => x.at - y.at);
-		while (unsentMarkers.length > 20) applog.add('W', 'End marker "' + unsentMarkers.shift().name + '" dropped: more than 20 were waiting.');
-		return;
-	}
-}
-/** With each status from OBS: each kept marker goes in if it still has its place, else it is dropped. */
-function lateMarkerNow(s) {
-	if (!unsentMarkers.length || state.link !== 'connected') return;
-	const due = [];
-	for (const m of unsentMarkers) {
-		if (s.recActive && s.file === m.file && Date.now() - m.at <= 60000) due.push(m);
-		else applog.add('W', 'End marker "' + m.name + '" dropped: ' + (s.recActive && s.file === m.file ? 'the connection came back more than a minute later.' : 'OBS is no longer recording that file.'));
-	}
-	unsentMarkers = [];
-	sendMarkers(due);
-}
-function skipNote() { state.noteFor = null; writeEndMarker(''); }
+function skipNote() { state.noteFor = null; clearTimeout(noteTimer); }
 function endClipIfRunning(why) { if (state.clipStart !== null) endClip(why, true); }
 /** "Clip that": the last half minute (or as set) saved at once as a finished clip, for a moment already gone by. */
 function clipLast() {
@@ -5062,7 +5018,7 @@ function noteSheet(pl) {
 			c.note = N.note.trim(); c.tags = N.picked.slice();
 			noteDrafts.set(N.key, null);
 			/* straight after the clip on Monitor: its end marker in the OBS recording takes the note, as the line's own note did */
-			if (state.noteFor && state.noteFor.id === c.id) { state.noteFor = null; writeEndMarker(c.note); state.lastSaved = shortName(c) + ' saved'; }
+			if (state.noteFor && state.noteFor.id === c.id) { skipNote(); state.lastSaved = shortName(c) + ' saved'; }
 			saveRecordings();
 			if (thenClose) toast('Saved');
 		}
@@ -8650,7 +8606,6 @@ function settingsPages() {
 			{ kind: 'group', id: 'remindMin', label: 'Ask “Still clipping?” after', options: [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']], words: 'reminder running' },
 			{ kind: 'switch', id: 'spaceForClip', label: 'Space starts and ends a clip', words: 'keyboard key' },
 			{ kind: 'group', id: 'exportFormat', label: 'Export as', sub: 'The clip list’s file, for your editor', options: Exporter.formats.map((f) => [f.id, f.label]), value: fmt(s.exportFormat), words: 'edl csv text resolve spreadsheet' },
-			{ kind: 'switch', id: 'chapters', label: 'Chapter markers in the OBS recording', sub: 'Adds a chapter at each clip, which editors and players show', words: 'marker mark' },
 		] },
 		{ id: 'booth', title: 'Booth and PC', icon: 'pc', summary: ctl ? (s.pcClipLists ? 'Clip list sent automatically' : 'Clip list only when you send it') : (s.suggestAuto ? 'Clips suggested to the booth automatically' : 'Clips suggested when you tap'), items: [
 			/* the .edl and .csv beside the recording on the PC: only the controller's list is saved there */

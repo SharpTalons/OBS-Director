@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Busy
 import dev.sharptalons.obsdirector.core.Clip
@@ -140,6 +141,8 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     var extracting by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var shareAsk by remember { mutableStateOf(false) }
+    val asks by Booth.requests.collectAsState()
+    val room by PhoneVideos.noRoom.collectAsState()
 
     // the clip's sound changed since its video was made
     val inFile = pv?.fileClip ?: r.obsFiles().firstNotNullOfOrNull { f -> r.forObsFile(f).clips.firstOrNull { it.id == c.id } }
@@ -149,7 +152,9 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     }
     val soundChanged = change?.takeIf { !it.none && onPhone != null && inFile != null && onPhone.keptAs != VideoEdit.sigOf(inFile) }
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
-        pv != null && wanted.containsKey("${pv.file}|${c.id}")))
+        pv?.let { wanted["${it.file}|${c.id}"] }, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
+        pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
+        pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
     val session = r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } }?.substringBeforeLast('.')
 
@@ -176,7 +181,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(c.shortName(), style = Type.display.copy(fontSize = 26.sp, lineHeight = 32.sp), maxLines = if (big) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                Text(listOfNotNull(clipLength(c.keptMs), "starts " + clockAt(r, c.startMs), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
+                Text(listOfNotNull(clipLength(c.keptMs), if (r.toObsFile(c.startMs) != null || !r.session) "at " + clockAt(r, c.startMs) else "made at " + clockAt(r, c.startMs), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
                     if (c.recovered) "saved after the app closed" else null).joinToString(" · "), style = Type.body.copy(fontSize = 15.sp, color = T.text2, fontFeatureSettings = "tnum"))
                 if (c.name.isNotBlank() && c.name != session) Text(c.name, style = Type.meta.copy(color = T.text2))
                 FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,12 +193,13 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             card?.let { k ->
                 VideoCardView(k, onButton = {
                     when (k.act) {
-                        VideoAct.DOWNLOAD -> downloading = true
+                        VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> downloading = true
                         VideoAct.UPDATE -> ClipStudioing.fix(r, c)
+                        VideoAct.TRY_ROOM -> tryRoom(context, pv?.let { room["${it.file}|${c.id}"] } ?: 0)
                         null -> {}
                         else -> extracting = true
                     }
-                }, onAgain = { extracting = true })
+                }, onAgain = { extracting = true }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else extracting = true })
             }
             // plain rows: the sound's repair, the booth list, Delete clip
             Column {
@@ -210,10 +216,14 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             unfinished = (onPhone?.key ?: "${r.file}|${c.id}") in unsaved)
     }
 
+    val jobsNow by Booth.jobs.collectAsState()
+    val boothLists by Booth.lists.collectAsState()
+    val pcOnce by Booth.once.collectAsState()
     if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
-        onGo = { now, send -> pv.request(now); if (send != null) PhoneVideos.fetchWhenReady(pv.file, c.id, send, clipTitle(r, c), pv.fileClip.keptMs) },
+        queued = queuedJob(jobsNow, boothLists, pv.file, pv.fileClip), canChange = pcOnce,
+        onGo = { now -> pv.request(now) },
         onDismiss = { extracting = false })
-    if (downloading && pv != null && job?.done == true)
+    if (downloading && pv != null && job != null)
         DownloadSheet(pv.file, c.id, job, c.shortName(), clipTitle(r, c), pv.fileClip.keptMs) { downloading = false }
     if (shareAsk && onPhone != null) ShareWhat(c.shortName(), onVideo = {
         shareAsk = false

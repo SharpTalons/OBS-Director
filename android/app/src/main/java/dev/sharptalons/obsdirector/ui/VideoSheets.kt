@@ -1,5 +1,9 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.SizeChoice
+import dev.sharptalons.obsdirector.core.VideoSizes
+import androidx.compose.runtime.collectAsState
+import dev.sharptalons.obsdirector.core.VideoQueue
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.filled.PlayArrow
 import android.media.MediaMetadataRetriever
@@ -100,48 +104,45 @@ internal fun SectionLabel(text: String, color: Color = T.muted) {
         modifier = Modifier.padding(start = 4.dp, top = 6.dp, bottom = 8.dp).semantics { heading() })
 }
 
-/** The three sizes a video comes to the phone in, with the line each says. */
-private val qualities = listOf(
-    Triple("720", "720p", "Good for WhatsApp, Status and Reels"),
-    Triple("1080", "1080p", "Sharp, for YouTube and Facebook"),
-    Triple("full", "Original", "As the PC extracted it, full camera quality. For editing"),
-)
-
-/** The sizes as radio rows with about how big each is; one that doesn't fit on the phone says so and can't be chosen. */
-@Composable
-private fun QualityRows(lengthMs: Long, picked: String, space: PhoneStorage.Space, onPick: (String) -> Unit) {
-    Column {
-        qualities.forEachIndexed { i, (id, label, line) ->
-            val bytes = PhoneVideos.estimate(lengthMs, id)
-            val fits = enoughRoom(bytes, space.freeBytes, space.totalBytes)
-            RadioRow(label, line, "about " + mbText(bytes), on = picked == id, enabled = fits, why = if (fits) null else "Not enough room on this phone") { onPick(id) }
-            if (i < qualities.lastIndex) HorizontalDivider(color = T.rule)
-        }
-    }
-}
-
-/** The first size that fits on the phone, 720p first; 720p when none does (its row says why). */
-private fun firstThatFits(lengthMs: Long, space: PhoneStorage.Space): String =
-    qualities.firstOrNull { enoughRoom(PhoneVideos.estimate(lengthMs, it.first), space.freeBytes, space.totalBytes) }?.first ?: "720"
-
 /**
- * Download to phone (box 15): the extracted video from the PC, in one of three sizes with about how big it is. The main
- * key says what it will take ("Download 429 MB"); a size that doesn't fit on the phone says so and can't be chosen.
+ * The one place that asks the size (box 15): the video's own, then smaller ones ([VideoSizes]), each with about how big it
+ * is and one of them suggested; a size that doesn't fit on the phone says so and can't be chosen. For a video the PC has
+ * made it downloads it now; while it is still on the queue the same question is "Download when ready".
  */
 @Composable
 internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, heading: String, title: String, lengthMs: Long, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val space = remember { PhoneStorage.read(context) }
-    var picked by rememberSaveable { mutableStateOf(firstThatFits(lengthMs, space)) }
-    val bytes = PhoneVideos.estimate(lengthMs, picked)
-    val fits = enoughRoom(bytes, space.freeBytes, space.totalBytes)
-    BoxSheet("Download to phone", null, onClose = onDismiss, closeName = "Close Download to phone",
-        main = BoxKey(if (fits) "Download · about ${mbText(bytes)}" else "Not enough room", Icons.Outlined.FileDownload, enabled = fits,
-            name = "Download to phone, ${PhoneVideos.qualityLabel(picked)}, about ${mbText(bytes)}") {
-            PhoneVideos.get(obsFile, clipId, job, picked, title, lengthMs); onDismiss()
-        }) {
+    val wishes by PhoneVideos.wanted.collectAsState()
+    val wish = wishes["$obsFile|$clipId"]
+    val ahead = !job.done
+    val choices = VideoSizes.choices(job.video, lengthMs)
+    fun fits(c: SizeChoice) = enoughRoom(c.bytes, space.freeBytes, space.totalBytes)
+    // what the person tapped; until then what they chose before, else the suggested one, which follows what the PC finds out
+    var tapped by rememberSaveable(obsFile, clipId) { mutableStateOf<String?>(null) }
+    val picked = (tapped ?: wish?.asked)?.let { VideoSizes.keep(it, choices) } ?: VideoSizes.first(choices, ::fits)
+    val choice = choices.first { it.quality == picked }
+    fun size(c: SizeChoice) = (if (c.exact) "" else "about ") + mbText(c.bytes)
+    val words = if (ahead) "Download when ready" else "Download to phone"
+    BoxSheet(words, if (ahead) "It comes to this phone by itself once the PC has extracted it." else null, onClose = onDismiss, closeName = "Close $words",
+        main = BoxKey(if (fits(choice)) (if (ahead) "Download when ready" else "Download") + " · " + size(choice) else "Not enough room",
+            Icons.Outlined.FileDownload, enabled = fits(choice), name = "$words, ${VideoSizes.label(picked)}, ${size(choice)}") {
+            if (ahead) PhoneVideos.fetchWhenReady(obsFile, clipId, picked, title, lengthMs) else {
+                PhoneVideos.dontFetch(obsFile, clipId)
+                PhoneVideos.get(obsFile, clipId, job, picked, title, lengthMs)
+            }
+            onDismiss()
+        },
+        second = if (ahead && wish != null) BoxKey("Don't download") { PhoneVideos.dontFetch(obsFile, clipId); onDismiss() } else null) {
         ClipCard(heading, clipLength(lengthMs))
-        QualityRows(lengthMs, picked, space) { picked = it }
+        Column {
+            choices.forEachIndexed { i, c ->
+                val room = fits(c)
+                RadioRow(c.title, c.line, size(c), on = picked == c.quality, enabled = room, why = if (room) null else "Not enough room on this phone",
+                    mark = if (c.suggested) "Suggested" else null) { tapped = c.quality }
+                if (i < choices.lastIndex) HorizontalDivider(color = T.rule)
+            }
+        }
         Text((if (space.totalBytes > 0) "${bytesText(space.freeBytes)} free here. " else "") + "It goes to " +
             dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
             style = Type.body.copy(color = T.text2))
@@ -149,42 +150,40 @@ internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, headi
 }
 
 /**
- * Extract video using clip (box 14): the clip's card, when (now or after the service), and for the controller whether it
- * comes to this phone by itself once it's ready, and in which size. A listener asks the controller for it instead.
- * [onGo] gets now or not, and the size to send it in ("720", "1080", "full"), or null for later.
+ * Extract video using clip (box 14): the clip's card and when (now or after the service). The PC keeps the video in full
+ * camera quality; the size is asked when it is downloaded. A listener asks the controller for it instead.
  */
 @Composable
 internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean,
-                          onGo: (now: Boolean, send: String?) -> Unit, onDismiss: () -> Unit, sendFirst: String = "later") {
-    val context = LocalContext.current
-    val space = remember { PhoneStorage.read(context) }
-    var whenTo by rememberSaveable(obsFile, clip.id) { mutableStateOf(if (recording) "after" else "now") }
-    var send by rememberSaveable(obsFile, clip.id) { mutableStateOf(sendFirst) }
-    var quality by rememberSaveable(obsFile, clip.id) { mutableStateOf(firstThatFits(lengthMs, space)) }
-    val sendFits = enoughRoom(PhoneVideos.estimate(lengthMs, quality), space.freeBytes, space.totalBytes)
+                          onGo: (now: Boolean) -> Unit, onDismiss: () -> Unit, queued: VideoJob? = null, canChange: Boolean = true) {
+    // already on the PC's queue: the sheet changes when that one job starts, it never adds one
+    val whenFirst = queued?.whenToMake ?: if (recording) "after" else "now"
+    var whenTo by rememberSaveable(obsFile, clip.id) { mutableStateOf(whenFirst) }
+    // only a video the PC hasn't begun can start at another time, and only a PC that knows how can change it
+    val whenOpen = queued == null || canChange && !VideoQueue.started(queued)
     // the booth list's number, else the clip's own
     val num = n ?: clip.number.takeIf { it > 0 }
     val name = clip.note.trim().ifEmpty { num?.let { "Clip $it" } ?: "This clip" }
-    BoxSheet(if (controller) "Extract video using clip" else "Ask for the video",
-        (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC, full camera quality.", onClose = onDismiss,
-        closeName = if (controller) "Close Extract video" else "Close Ask for the video",
-        main = BoxKey(if (controller) "Extract video using clip" else "Ask for it", Icons.Outlined.Laptop, enabled = !controller || send == "later" || sendFits) {
-            onGo(whenTo == "now", if (controller && send == "ready") quality else null); onDismiss()
-        }) {
+    val title = when { queued != null -> "Already in the queue"; controller -> "Extract video using clip"; else -> "Ask for the video" }
+    val sub = when {
+        queued == null -> (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC."
+        whenOpen -> "The PC extracts this video once. You can change when it starts."
+        else -> "The PC extracts this video once."
+    }
+    BoxSheet(title, sub, onClose = onDismiss,
+        closeName = if (queued != null) "Close" else if (controller) "Close Extract video" else "Close Ask for the video",
+        main = if (queued != null) BoxKey("Save change", enabled = whenOpen && whenTo != whenFirst) { onGo(whenTo == "now"); onDismiss() }
+            else BoxKey(if (controller) "Extract video using clip" else "Ask for it", Icons.Outlined.Laptop) { onGo(whenTo == "now"); onDismiss() },
+        second = if (queued != null) BoxKey("Close", onClick = onDismiss) else null) {
         // the name, and under it the number (when the name isn't already it) and the length
         ClipCard(name, listOfNotNull(num?.let { "Clip $it" }?.takeIf { it != name }, clipLength(lengthMs)).joinToString(" · "))
-        ChoiceCards("When", listOf(
-            Triple("now", "Now", "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")),
+        if (whenOpen) ChoiceCards("When", listOf(
+            Triple("now", "Now", if (queued != null) "As soon as the videos ahead of it are done."
+                else "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")),
             Triple("after", "After the service", "Starts when OBS stops recording and streaming.")), whenTo) { whenTo = it }
-        if (controller) {
-            ChoiceCards("Send to this phone", listOf(
-                Triple("later", "Later", "Stays on the PC until you tap Download."),
-                Triple("ready", "When it's ready", "${PhoneVideos.qualityLabel(quality)}, about ${mbText(PhoneVideos.estimate(lengthMs, quality))}. It comes by itself.")), send) { send = it }
-            if (send == "ready") {
-                BoxLabel("Size")
-                QualityRows(lengthMs, quality, space) { quality = it }
-            }
-        }
+        else if (queued != null && !canChange) Text("The PC app needs the update to change when it starts.", style = Type.body.copy(color = T.text2))
+        if (controller) Text("The PC keeps it in full camera quality. You choose the size when you download it to this phone.",
+            style = Type.body.copy(color = T.text2))
     }
 }
 

@@ -80,7 +80,9 @@ QString clipName(const QJsonObject &o)
 		name += " · " + o.value("title").toString();
 	const QString kind = o.value("kind").toString();
 	if (kind == "phone")
-		name = QCoreApplication::translate("MainWindow", "Phone copy (720p) · %1").arg(name);
+		name = QCoreApplication::translate("MainWindow", "Phone copy (%1p) · %2")
+			       .arg(o.value("height").toInt(720))
+			       .arg(name);
 	else if (kind == "piece")
 		name = QCoreApplication::translate("MainWindow", "Missing part · %1").arg(name);
 	return name;
@@ -174,6 +176,13 @@ void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &j)
 		engine->setMoved(was, now);
 		engine->retry(j.value("id").toString());
 	}
+}
+
+void showDetails(QWidget *parent, const QJsonObject &j)
+{
+	QMessageBox box(QMessageBox::Information, clipTitle(j), j.value("error").toString(), QMessageBox::Ok, parent);
+	box.setDetailedText(j.value("detail").toString());
+	box.exec();
 }
 
 QPushButton *key(const QString &text, const char *kind, QWidget *parent, const QString &glyph)
@@ -344,6 +353,7 @@ void Thumbs::pump()
 		if (e == QProcess::FailedToStart)
 			done();
 	});
+	endWithApp(p);
 	p->start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", QString::number(job.at / 1000.0, 'f', 3), "-i",
 			  job.video, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-y", job.file});
 }

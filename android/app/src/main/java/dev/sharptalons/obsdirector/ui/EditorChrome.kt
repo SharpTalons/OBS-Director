@@ -291,7 +291,7 @@ fun EditorTabs(tabs: List<EditorTab>, on: String, onTab: (String) -> Unit) {
                     }
                     Text(tab.label, style = Type.tiny.copy(color = if (isOn) T.text else T.text2, fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium),
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
-                    if (tab.sub.isNotBlank()) Text(tab.sub, style = Type.tiny.copy(color = T.muted, fontSize = 10.sp), maxLines = 1, softWrap = false,
+                    if (tab.sub.isNotBlank()) Text(tab.sub, style = Type.tiny.copy(color = T.muted, fontSize = atLeast(10f)), maxLines = 1, softWrap = false,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 }
             }

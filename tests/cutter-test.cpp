@@ -1597,7 +1597,90 @@ static void testGaps()
 		const auto av = flashAndBeep(o.value("output").toString());
 		CHECK(av.first > 0 && std::abs(av.first - av.second) < 0.1);
 	}
+
+	// holes in the sound alone, the picture going on: one long, or many small ones that add up
+	const auto missed = [](const QList<double> &at, double length) {
+		QStringList when;
+		for (const double t : at)
+			when << QString("between(t,%1,%2)").arg(t).arg(t + length);
+		return QString("aselect='not(%1)'").arg(when.join('+'));
+	};
+	record("small.mkv", {}, missed({8, 11, 16, 19, 24}, 0.25));
+	record("tiny.mkv", {}, missed({8, 11, 16, 19, 24}, 0.09));
+	record("lead.mkv", {}, missed({2.3, 2.9}, 0.25)); /* in the frames a fast copy leads in with */
+	for (const bool exact : {true, false}) {
+		e.settings.exact = exact;
+		for (const double length : {10.0, 100.0}) {
+			e.pieceSec = length;
+			for (const char *name : {"sound.mkv", "small.mkv", "tiny.mkv", "lead.mkv"}) {
+				const QJsonObject o = run(name, 4000, 36000);
+				const auto av = flashAndBeep(o.value("output").toString());
+				std::printf("  %s %s, pieces of %.0f s: sound off by %+.3f s\n",
+					    exact ? "exact" : "fast", name, length, av.second - av.first);
+				CHECK(o.value("state").toString() == "done");
+				CHECK(av.first > 0 && std::abs(av.first - av.second) < 0.1);
+			}
+		}
+		e.pieceSec = 10;
+	}
 	e.settings.exact = true;
+
+	// gaps in two recordings: their times are each file's own, so no "between" across them
+	{
+		recording = "gap.mkv";
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, "two-files", "now",
+				    QJsonObject{{"id", "two-files"}, {"from", 4000}, {"to", 20000}}, &out)
+			      .isEmpty());
+		const QString id = out.value("job").toObject().value("id").toString();
+		const QString path = QDir(BoothFiles::jobs()).filePath(id + ".json");
+		QJsonObject j = BoothFiles::readJson(path);
+		QJsonArray sources = j.value("sources").toArray();
+		sources.append(QJsonObject{{"path", dir.filePath("two.mkv")}, {"from", 15000}, {"to", 30000}});
+		j["sources"] = sources;
+		BoothFiles::writeJson(path, j);
+		QJsonObject st;
+		waitFor(
+			[&] {
+				e.tick();
+				st = BoothFiles::readJson(QDir(BoothFiles::status()).filePath(id + ".json"));
+				return st.value("state").toString() == "done" ||
+				       st.value("state").toString() == "failed";
+			},
+			90000);
+		CHECK(st.value("warning").toString() ==
+		      "In all, 0:08 of this clip isn't in the video: its recordings have 2 gaps.");
+		CHECK(st.value("missing").toArray().size() == 2);
+	}
+	// 4: a job another one replaces is not in the PC app's list, even while its file is still there
+	{
+		const QDir jobs(BoothFiles::jobs());
+		BoothFiles::writeJson(jobs.filePath("was.json"), QJsonObject{{"id", "was"}});
+		BoothFiles::writeJson(jobs.filePath("is.json"), QJsonObject{{"id", "is"}, {"replaces", "was"}});
+		int old = 0, fresh = 0;
+		for (const QJsonValue &v : e.jobs()) {
+			old += v.toObject().value("id").toString() == "was";
+			fresh += v.toObject().value("id").toString() == "is";
+		}
+		CHECK(old == 0 && fresh == 1);
+		QFile::remove(jobs.filePath("was.json"));
+		QFile::remove(jobs.filePath("is.json"));
+	}
+	// 5: the order the plugin wrote stays when the app saves anything else
+	{
+		const QString file = CutterSettings::path();
+		CutterSettings mine = CutterSettings::load();
+		mine.order = QStringList{"a", "old"};
+		mine.save(true);
+		QJsonObject o = BoothFiles::readJson(file);
+		o["order"] = QJsonArray{"a", "new"}; /* as createJob does */
+		BoothFiles::writeJson(file, o);
+		mine.pausedAll = false;
+		mine.save();
+		CHECK(CutterSettings::load().order == (QStringList{"a", "new"}));
+		mine.order = QStringList{"new", "a"};
+		mine.save(true); /* the person moved one */
+		CHECK(CutterSettings::load().order == (QStringList{"new", "a"}));
+	}
 }
 
 /* OBS still writing, pausing or hung; sound past the picture; a few other corners */

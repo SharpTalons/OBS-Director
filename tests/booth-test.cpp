@@ -15,6 +15,10 @@ OBS Director: tests for the booth list and video requests (src/booth-lists.*), p
 #include <QThread>
 #include <QTemporaryDir>
 #include <cstdio>
+#ifdef Q_OS_UNIX
+#include <csignal>
+#include <sys/resource.h>
+#endif
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 
@@ -544,6 +548,35 @@ int main()
 		QFile::remove(QDir(BoothFiles::jobs()).filePath(fresh + ".json"));
 		BoothFiles::writeJson(orderFile, kept);
 		CHECK(count() == had);
+	}
+	// the new one is written before the old one goes: a disk that takes no more loses neither
+	{
+		const qsizetype had = count();
+		CHECK(b.suggest(file, booth, clip("s", 600000, 610000, "Song"), &out).isEmpty());
+		CHECK(b.request(file, booth, "s", "after", {}, &out).isEmpty());
+		const QString old = out.value("job").toObject().value("id").toString();
+		CHECK(b.suggest(file, booth, clip("s", 600000, 620000, "Song"), &out).isEmpty());
+#ifdef Q_OS_UNIX
+		rlimit was{}, none{};
+		getrlimit(RLIMIT_FSIZE, &was);
+		none = was;
+		none.rlim_cur = 0;
+		signal(SIGXFSZ, SIG_IGN);
+		setrlimit(RLIMIT_FSIZE, &none);
+		const QString err = b.request(file, booth, "s", "after", {}, &out);
+		setrlimit(RLIMIT_FSIZE, &was);
+		CHECK(err == "write_failed");
+		CHECK(!view(old).isEmpty() && count() == had + 1);
+#endif
+		// and between the two writes there are both files: only the new one is a job
+		const QDir jobs(BoothFiles::jobs());
+		QJsonObject twin = BoothFiles::readJson(jobs.filePath(old + ".json"));
+		twin["id"] = "twin";
+		twin["replaces"] = old;
+		BoothFiles::writeJson(jobs.filePath("twin.json"), twin);
+		CHECK(view(old).isEmpty() && !view("twin").isEmpty() && count() == had + 2); /* both files */
+		QFile::remove(jobs.filePath("twin.json"));
+		QFile::remove(jobs.filePath(old + ".json"));
 	}
 	// but one being made is finished; the new one is a job of its own
 	setStatus(second, QJsonObject{{"state", "cutting"}});

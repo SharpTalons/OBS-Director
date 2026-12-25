@@ -109,6 +109,8 @@ QString pathKey(const QString &path);
 QSet<QString> lostVideos();
 /* the length an .mp4 says it has, in seconds; 0 if it doesn't say */
 double mp4Seconds(const QString &path);
+/* [jobs] without those another of them names in "replaces": their files are about to go */
+void dropReplaced(QList<QJsonObject> &jobs);
 /* [status] of such a job: "missing", with no video */
 QJsonObject asLost(QJsonObject status);
 /* a file's size and time: a video.fetch token is for that file only */

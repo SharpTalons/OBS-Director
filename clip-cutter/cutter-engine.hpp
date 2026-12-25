@@ -84,10 +84,13 @@ struct CutterSettings {
 
 	static QString path();
 	static CutterSettings load();
-	void save() const;
+	/* [orderMoved]: [order] is the person's new one; else the file keeps its own */
+	void save(bool orderMoved = false) const;
 	QString videosDir() const;
 	QString backupsDir() const;
 };
+
+struct PacketList; /* the packets a cut found, cutter-engine.cpp */
 
 class CutterEngine : public QObject {
 	Q_OBJECT
@@ -230,7 +233,8 @@ private:
 		QList<QPair<double, double>> picture, sound;
 		bool damaged = false; /* no playable piece could be made: left out */
 		bool leadsIn = false; /* a fast copy with a picture from before the clip */
-		qint64 had = 0;       /* the recording's size when the piece was cut */
+		bool soundHole = false;
+		qint64 had = 0; /* the recording's size when the piece was cut */
 		double reach() const
 		{
 			return std::max(picture.isEmpty() ? 0.0 : picture.last().second,
@@ -241,7 +245,8 @@ private:
 	/* how piece [i] may be made, in the order they're tried */
 	QStringList ways();
 	void makePiece();
-	void checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &why)> then);
+	void checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &why)> then,
+			std::shared_ptr<PacketList> list = {});
 	void pieceFailed(const QString &code, const QString &detail);
 	/* checks every piece again, remakes the bad ones and joins once more; false if done already */
 	bool joinAgain(const QString &why);

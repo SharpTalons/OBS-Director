@@ -232,18 +232,20 @@ bool overlap(const QPair<double, double> &a, const QPair<double, double> &b)
 
 /* where packets are, sorted, touching ones joined */
 using Spans = QList<QPair<double, double>>;
-Spans joinedUp(Spans spans)
+Spans joinedUp(Spans spans, double near_enough = 0.1)
 {
 	std::sort(spans.begin(), spans.end());
 	Spans out;
 	for (const auto &s : spans) {
-		if (!out.isEmpty() && s.first <= out.last().second + 0.1)
+		if (!out.isEmpty() && s.first <= out.last().second + near_enough)
 			out.last().second = std::max(out.last().second, s.second);
 		else
 			out.append(s);
 	}
 	return out;
 }
+/* a hole in the sound: more than rounded times, less than one missing frame */
+constexpr double kSoundHole = 0.015;
 /* what of [spans] lies in [from, to] */
 Spans within(const Spans &spans, double from, double to)
 {
@@ -265,46 +267,75 @@ QString timesOf(const QString &piece)
 	return piece.chopped(4) + ".times";
 }
 
+} // namespace
+
 /* the packets the source had where a piece was cut: the second output of that very run (framecrc:
  * "stream, dts, pts, duration, ..." from the piece's start, before it for the frames a fast copy
- * leads in with). False if there is no list */
-bool readTimes(const QString &file, double start, double len, Spans *picture, Spans *sound, qint64 *had)
-{
-	QFile f(file);
-	if (!f.open(QIODevice::ReadOnly))
-		return false;
+ * leads in with). Read a slice at a time, so a long clip's list doesn't hold the window */
+struct PacketList {
+	double start = 0, len = 0;
+	qint64 pos = 0, had = 0; /* read so far; the recording's size at the cut */
 	QHash<int, double> base;
 	QHash<int, bool> video;
-	while (!f.atEnd()) {
-		const QByteArray line = f.readLine().trimmed();
+	QList<QPair<double, double>> picture, sound; /* joined as they come */
+	double heard = -1e9;                         /* where the sound has got to */
+	bool soundHole = false;                      /* also in what a fast copy leads in with */
+
+	/* 1: more to read; 0: all read; -1: there is no list */
+	int read(const QString &file)
+	{
+		QFile f(file);
+		if (!f.open(QIODevice::ReadOnly) || !f.seek(pos))
+			return -1;
+		for (int i = 0; i < 4000 && !f.atEnd(); i++)
+			line(f.readLine().trimmed());
+		pos = f.pos();
+		if (!f.atEnd())
+			return 1;
+		picture = joinedUp(picture);
+		sound = joinedUp(sound, kSoundHole);
+		return 0;
+	}
+	void line(const QByteArray &line)
+	{
 		if (line.startsWith('#')) {
 			if (line.startsWith("#had "))
-				*had = line.mid(5).toLongLong();
+				had = line.mid(5).toLongLong();
 			const QList<QByteArray> w = line.split(' ');
 			if (w.size() < 3)
-				continue;
+				return;
 			const int stream = w[1].chopped(1).toInt();
 			if (w[0] == "#tb")
 				base[stream] = w[2].split('/').value(0).toDouble() /
 					       std::max(1.0, w[2].split('/').value(1).toDouble());
 			else if (w[0] == "#media_type")
 				video[stream] = w[2] == "video";
-			continue;
+			return;
 		}
 		const QList<QByteArray> w = line.split(',');
 		if (w.size() < 4)
-			continue;
+			return;
 		const int stream = w[0].toInt();
 		const double t = w[2].trimmed().toDouble() * base.value(stream);
 		const double d = w[3].trimmed().toDouble() * base.value(stream);
-		if (t + d > 0 && t < len - 0.001)
-			(video.value(stream) ? picture : sound)
-				->append({start + std::max(0.0, t), start + std::min(len, t + d)});
+		if (t >= len - 0.001)
+			return;
+		const bool seen = video.value(stream);
+		if (!seen) {
+			soundHole |= heard > -1e8 && t - heard > kSoundHole;
+			heard = t + d;
+		}
+		if (t + d <= 0)
+			return;
+		auto &spans = seen ? picture : sound;
+		spans.append({start + std::max(0.0, t), start + std::min(len, t + d)});
+		/* pictures aren't stored in the order they are shown: joined now and then */
+		if (spans.size() >= 512)
+			spans = joinedUp(spans, seen ? 0.1 : kSoundHole);
 	}
-	*picture = joinedUp(*picture);
-	*sound = joinedUp(*sound);
-	return true;
-}
+};
+
+namespace {
 } // namespace
 
 void endWithApp(QProcess *p)
@@ -366,7 +397,7 @@ CutterSettings CutterSettings::load()
 	return s;
 }
 
-void CutterSettings::save() const
+void CutterSettings::save(bool orderMoved) const
 {
 	QJsonObject o;
 	o["mode"] = exact ? "exact" : "fast";
@@ -383,7 +414,11 @@ void CutterSettings::save() const
 	o["backupDir"] = backupDir;
 	o["lastBackup"] = lastBackup;
 	o["moved"] = moved;
-	o["order"] = QJsonArray::fromStringList(order);
+	/* the plugin writes the order too (a new job in a replaced one's place): the file's stays,
+	 * unless the person has just moved something */
+	const QJsonObject kept = BoothFiles::readJson(path());
+	o["order"] = !orderMoved && kept.contains("order") ? kept.value("order").toArray()
+							   : QJsonArray::fromStringList(order);
 	BoothFiles::writeJson(path(), o);
 }
 
@@ -485,6 +520,7 @@ QJsonArray CutterEngine::jobs() const
 		j["when"] = BoothFiles::whenOf(j, s);
 		all << j;
 	}
+	BoothFiles::dropReplaced(all);
 	for (QJsonObject &j : all)
 		if (!j.value("error").toString().isEmpty())
 			j = BoothFiles::plainStatus(j);
@@ -990,40 +1026,53 @@ void CutterEngine::cantOpen(const QString &path, const QString &said)
 
 void CutterEngine::readEnd(const QString &path, double low, std::function<void(double)> then)
 {
-	/* the packets from [low] to the file's end; nothing is decoded */
+	/* the packets from [low] to the file's end; nothing is decoded. It can be hours of them: each
+	 * line is taken as it comes, and only the furthest is kept */
 	const double offset = sources.value(path).startTime;
 	const QString interval = (low > 0 ? num(low + offset) : QString()) + "%";
+	struct End {
+		QByteArray rest; /* a line not yet whole */
+		double reach = -1;
+	};
+	auto end = std::make_shared<End>();
+	const auto take = [end, offset](const QByteArray &out) {
+		const QByteArray all = end->rest + out;
+		const qsizetype whole = all.lastIndexOf('\n') + 1;
+		end->rest = all.mid(whole);
+		for (const QByteArray &line : all.left(whole).split('\n')) {
+			double pts = NAN, dts = NAN, len = 0.04;
+			for (const QByteArray &field : line.trimmed().split('|')) {
+				const int eq = field.indexOf('=');
+				const QByteArray key = field.left(eq);
+				bool ok = false;
+				const double v = field.mid(eq + 1).toDouble(&ok);
+				if (!ok)
+					continue;
+				if (key == "pts_time")
+					pts = v;
+				else if (key == "dts_time")
+					dts = v;
+				else if (key == "duration_time")
+					len = v;
+			}
+			const double t = (std::isnan(pts) ? dts : pts) - offset;
+			if (!std::isnan(t))
+				end->reach = std::max(end->reach, t + len);
+		}
+	};
 	probeJob({"-v", "error", "-read_intervals", interval, "-show_entries", "packet=pts_time,dts_time,duration_time",
 		  "-of", "compact=p=0", path},
-		 [this, path, low, offset, then](bool, const QByteArray &out, const QString &err) {
-			 double reach = -1;
-			 for (const QByteArray &line : out.split('\n')) {
-				 double pts = NAN, dts = NAN, len = 0.04;
-				 for (const QByteArray &field : line.trimmed().split('|')) {
-					 const int eq = field.indexOf('=');
-					 const QByteArray key = field.left(eq);
-					 bool ok = false;
-					 const double v = field.mid(eq + 1).toDouble(&ok);
-					 if (!ok)
-						 continue;
-					 if (key == "pts_time")
-						 pts = v;
-					 else if (key == "dts_time")
-						 dts = v;
-					 else if (key == "duration_time")
-						 len = v;
-				 }
-				 const double t = (std::isnan(pts) ? dts : pts) - offset;
-				 if (!std::isnan(t))
-					 reach = std::max(reach, t + len);
-			 }
-			 if (reach >= 0)
-				 return then(reach);
+		 [this, path, low, then, take, end](bool, const QByteArray &out, const QString &err) {
+			 take(out + '\n');
+			 if (end->reach >= 0)
+				 return then(end->reach);
 			 /* nothing where the seek landed: from the file's start */
 			 if (low > 0)
 				 return readEnd(path, 0, then);
 			 cantOpen(path, "no packets: " + err);
 		 });
+	if (QProcess *p = checkProc)
+		connect(p, &QProcess::readyReadStandardOutput, p, [p, take] { take(p->readAllStandardOutput()); });
 }
 
 void CutterEngine::plan()
@@ -1189,6 +1238,13 @@ bool CutterEngine::tell(const QList<Lack> &lacks)
 		else
 			warningNow = QString("%1 of this %2 has no %3: the recording has none between %4 and %5.")
 					     .arg(length, thing, kind == Lack::Picture ? "picture" : "sound", from, to);
+	} else if (std::any_of(lacks.cbegin(), lacks.cend(),
+			       [&lacks](const Lack &l) { return l.path != lacks.first().path; })) {
+		/* each recording has its own times: no span across them */
+		warningNow =
+			QString("In all, %1 of this %2 %3: its recordings have %4 gaps.")
+				.arg(length, thing, partly ? QString("lacks picture or sound") : "isn't in the " + in)
+				.arg(lacks.size());
 	} else {
 		warningNow =
 			QString("In all, %1 of this %2 %3: the recording has %4 gaps between %5 and %6.")
@@ -1233,7 +1289,7 @@ void CutterEngine::account()
 	for (auto it = picture.begin(); it != picture.end(); ++it)
 		*it = joinedUp(*it);
 	for (auto it = sound.begin(); it != sound.end(); ++it)
-		*it = joinedUp(*it);
+		*it = joinedUp(*it, kSoundHole);
 
 	QList<Lack> lacks;
 	for (const Range &r : own) {
@@ -1714,12 +1770,30 @@ void CutterEngine::whyPiece(const QString &code, const QString &detail)
 		  });
 }
 
-void CutterEngine::checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &)> then)
+void CutterEngine::checkPiece(const QString &file, const Piece &piece, std::function<void(const QString &)> then,
+			      std::shared_ptr<PacketList> list)
 {
 	/* what the source had there: a gap in it is not the piece's fault */
-	Made source;
-	if (!readTimes(timesOf(file), piece.start, piece.len, &source.picture, &source.sound, &source.had))
+	if (!list) {
+		list = std::make_shared<PacketList>();
+		list->start = piece.start;
+		list->len = piece.len;
+	}
+	const int more = list->read(timesOf(file));
+	if (more > 0) {
+		QTimer::singleShot(0, this, [this, file, piece, then, list, mine = run] {
+			if (mine == run && !current.isEmpty())
+				checkPiece(file, piece, then, list);
+		});
+		return;
+	}
+	if (more < 0)
 		return then("there is no list of what was there");
+	Made source;
+	source.picture = list->picture;
+	source.sound = list->sound;
+	source.had = list->had;
+	source.soundHole = list->soundHole;
 	double reach = 0;
 	for (const Spans &spans : {source.picture, source.sound})
 		if (!spans.isEmpty())
@@ -1777,10 +1851,10 @@ void CutterEngine::join()
 		if (!made[i].picture.isEmpty() || !made[i].sound.isEmpty())
 			list.write(QString("file 'p%1.mkv'\n").arg(i, 4, 10, QChar('0')).toUtf8());
 	list.close();
-	/* the stretches of the parts with nothing in them; a gap in the sound with more after it is
-	 * filled with silence, or a player would run the rest early */
+	/* the stretches of the parts with nothing in them; a hole in the sound with more after it is
+	 * filled with silence, or a player would run the rest early. Also a short one: they add up */
 	allowance = 0;
-	bool soundGap = false;
+	bool soundGap = std::any_of(made.cbegin(), made.cend(), [](const Made &m) { return m.soundHole; });
 	for (const Range &r : parts) {
 		Spans any, sound;
 		for (int i = 0; i < pieces.size(); i++)
@@ -1791,10 +1865,11 @@ void CutterEngine::join()
 			}
 		any = within(joinedUp(any), r.start, r.end);
 		allowance += std::max(0.0, r.end - r.start - total(any) - 0.1);
-		const Spans heard = within(joinedUp(sound), r.start, r.end);
+		const Spans heard = within(joinedUp(sound, kSoundHole), r.start, r.end);
 		double reached = r.start;
 		for (const auto &h : heard) {
-			soundGap |= h.first - reached > 0.3;
+			/* the sound may start a little after the part does */
+			soundGap |= h.first - reached > (reached == r.start ? 0.1 : kSoundHole);
 			reached = h.second;
 		}
 	}
@@ -1804,7 +1879,7 @@ void CutterEngine::join()
 	QStringList a{"-hide_banner", "-nostdin",      "-y",   "-loglevel", "error", "-f",     "concat", "-safe", "0",
 		      "-i",           list.fileName(), "-map", "0:v:0",     "-map",  "0:a:0?", "-c:v",   "copy"};
 	if (soundGap)
-		a << "-af" << "aresample=async=1:first_pts=0";
+		a << "-af" << "aresample=async=1:min_hard_comp=0.01:first_pts=0";
 	if (exact || soundGap)
 		a << "-c:a" << "aac" << "-b:a" << "192k";
 	else
@@ -2359,6 +2434,7 @@ void CutterEngine::retry(const QString &id)
 
 void CutterEngine::moveJob(const QString &id, int delta)
 {
+	settings.order = CutterSettings::load().order; /* from where it is now */
 	QStringList order;
 	for (const QJsonValue &v : jobs())
 		order << v.toObject().value("id").toString();
@@ -2368,7 +2444,7 @@ void CutterEngine::moveJob(const QString &id, int delta)
 		return;
 	order.move(i, to);
 	settings.order = order;
-	settings.save();
+	settings.save(true);
 	emit changed();
 }
 

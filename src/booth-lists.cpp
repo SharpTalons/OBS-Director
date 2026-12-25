@@ -127,7 +127,8 @@ bool writeJson(const QString &path, const QJsonObject &o)
 	if (!f.open(QIODevice::WriteOnly))
 		return false;
 	const QByteArray bytes = QJsonDocument(o).toJson(QJsonDocument::Indented);
-	return f.write(bytes) == bytes.size() && f.commit();
+	/* flush first: a full disk shows there, and commit() alone can miss it */
+	return f.write(bytes) == bytes.size() && f.flush() && f.commit();
 }
 QJsonObject readJson(const QString &path)
 {
@@ -447,6 +448,14 @@ QJsonObject asLost(QJsonObject s)
 	return s;
 }
 
+void dropReplaced(QList<QJsonObject> &jobs)
+{
+	QSet<QString> replaced;
+	for (const QJsonObject &j : std::as_const(jobs))
+		replaced.insert(j.value("replaces").toString());
+	jobs.removeIf([&replaced](const QJsonObject &j) { return replaced.contains(j.value("id").toString()); });
+}
+
 QString plainError(const QString &code, qint64 atMs)
 {
 	const QString at = atMs < 0 ? QString()
@@ -553,7 +562,8 @@ QString writeClipFiles(const QString &recording, const QJsonObject &args, QJsonO
 	for (const auto &file : files) {
 		const QString out = rec.absolutePath() + "/" + rec.completeBaseName() + "." + file.first;
 		QSaveFile f(out);
-		if (!f.open(QIODevice::WriteOnly) || f.write(file.second) != file.second.size() || !f.commit())
+		if (!f.open(QIODevice::WriteOnly) || f.write(file.second) != file.second.size() || !f.flush() ||
+		    !f.commit())
 			return "write_failed";
 		(*written)[file.first] = QFileInfo(out).fileName();
 	}
@@ -1171,6 +1181,7 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 	}
 	/* a waiting video of this clip that the new one takes the place of */
 	QJsonObject replaced, replacedStatus;
+	QStringList gone;
 	/* the same video still to come, or being made: that one job */
 	const QString sig = signature(clip), kind = req.value("kind").toString();
 	QDir jobDir(BoothFiles::jobs());
@@ -1204,8 +1215,8 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 		if (kind.isEmpty() && !started) {
 			replaced = j;
 			replacedStatus = s;
-			QFile::remove(jobDir.filePath(name));
-			QFile::remove(statusPath);
+			/* gone only once the new one is written */
+			gone << name;
 		}
 	}
 	/* what it shares with other clips on the list, for the video's details */
@@ -1264,8 +1275,16 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 				return "write_failed";
 		}
 	}
+	/* in the new job itself: from the moment it is there, the old one is no job (dropReplaced),
+	 * so the PC app never takes both */
+	if (!replaced.isEmpty())
+		j["replaces"] = replaced.value("id");
 	if (!BoothFiles::writeJson(jobDir.filePath(id + ".json"), j))
 		return "write_failed";
+	for (const QString &name : std::as_const(gone)) {
+		QFile::remove(jobDir.filePath(name));
+		QFile::remove(QDir(BoothFiles::status()).filePath(name));
+	}
 	if (!replaced.isEmpty()) {
 		const QString settingsFile = QDir(BoothFiles::root()).filePath("cutter/settings.json");
 		QJsonObject settings = BoothFiles::readJson(settingsFile);
@@ -1308,8 +1327,11 @@ QJsonArray BoothLists::jobs()
 		const auto at = place.constFind(o.value("id").toString());
 		if (at != place.constEnd())
 			o["order"] = at.value();
+		if (j.contains("replaces"))
+			o["replaces"] = j.value("replaces");
 		all << o;
 	}
+	BoothFiles::dropReplaced(all);
 	std::sort(all.begin(), all.end(), [](const QJsonObject &a, const QJsonObject &b) {
 		return a.value("created").toInteger() > b.value("created").toInteger();
 	});

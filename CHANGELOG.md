@@ -14,6 +14,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: a paused clip's page no longer says "Playing…", and Play carries on where it stopped.
 - Browser: headphone keys and the lock screen control what is playing.
 - PC app: a clip from a plain MP4 that is still being recorded says why it waits.
+- PC app: a clip extracted while OBS records no longer loses its last moment when OBS hasn't written it yet.
 - Browser: messages are no longer hidden behind a clip's page or the player.
 
 ## [0.36.0] - 2026-12-26

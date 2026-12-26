@@ -462,7 +462,7 @@ int main()
 		CHECK(count() == one);
 	}
 	// every job is "now" (older phones show the right thing), also one kept from before that says
-	// "after", with a "Start now" word of then in its status file
+	// "after", in its status file too
 	{
 		const QString path = QDir(BoothFiles::jobs()).filePath(first + ".json");
 		QJsonObject j = BoothFiles::readJson(path);

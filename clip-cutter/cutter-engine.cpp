@@ -232,6 +232,8 @@ bool overlap(const QPair<double, double> &a, const QPair<double, double> &b)
 
 /* where packets are, sorted, touching ones joined */
 using Spans = QList<QPair<double, double>>;
+/* a piece whose last picture and sound end this close to its end, in seconds, is whole */
+constexpr double kEndSlack = 0.1;
 Spans joinedUp(Spans spans, double near_enough = 0.1)
 {
 	std::sort(spans.begin(), spans.end());
@@ -1266,7 +1268,7 @@ void CutterEngine::account()
 	bool again = false;
 	for (int i = 0; i < pieces.size(); i++) {
 		const Piece &p = pieces[i];
-		if (made[i].reach() >= p.start + p.len - 0.5 || recut.contains(i) ||
+		if (made[i].reach() >= p.start + p.len - kEndSlack || recut.contains(i) ||
 		    QFileInfo(p.path).size() <= made[i].had || made[i].had <= 0 || stillRecording(p.path))
 			continue;
 		const QString name = QDir(workDir(current)).filePath(QString("p%1.mkv").arg(i, 4, 10, QChar('0')));
@@ -1301,6 +1303,14 @@ void CutterEngine::account()
 		if (stop > r.start) {
 			const Spans noPicture = gapsIn(picture[r.path], r.start, stop);
 			const Spans noSound = gapsIn(sound[r.path], r.start, stop);
+			/* less than a gap is missing, but only because OBS hasn't written it yet */
+			double reached = r.start;
+			for (const auto &h : picture[r.path] + sound[r.path])
+				if (h.first < stop)
+					reached = std::max(reached, h.second);
+			if (stop - reached > kEndSlack && stop - reached <= 1.0 && !realEnd.contains(r.path) &&
+			    keepWaiting(r.path, stop - reached))
+				return waitForPieces(r.path, stop - reached);
 			QList<Lack> here;
 			for (const auto &g : noPicture) {
 				Lack l{r.path, g.first, g.second, Lack::Picture};
@@ -1394,7 +1404,7 @@ void CutterEngine::waitForPieces(const QString &path, double lacking)
 	/* what is cut short is cut again once more has been written; whole pieces stay */
 	const QDir work(workDir(current));
 	for (int i = 0; i < pieces.size(); i++) {
-		if (made[i].reach() < pieces[i].start + pieces[i].len - 0.5) {
+		if (made[i].reach() < pieces[i].start + pieces[i].len - kEndSlack) {
 			const QString name = work.filePath(QString("p%1.mkv").arg(i, 4, 10, QChar('0')));
 			QFile::remove(name);
 			QFile::remove(timesOf(name));

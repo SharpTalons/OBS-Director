@@ -1398,6 +1398,31 @@ static void testReasons()
 		booth.writeState(false, false);
 	}
 
+	// only the clip's last half second isn't written yet: it waits for it, and nothing is missing
+	{
+		const double reached = 6 + length(run("live.mkv", 6000, 16000));
+		const qint64 end = qint64(reached * 1000) + 600;
+		const QByteArray live = bytes(rec("live-whole.mkv"));
+		write(rec("growing.mkv"), live.left(live.size() * 55 / 100));
+		booth.writeState(true, false);
+		const QString id = ask("growing.mkv", 6000, end);
+		waitFor(
+			[&] {
+				e.tick();
+				const QJsonObject o = st(id);
+				return o.value("errorCode").toString() == "still_recording" ||
+				       o.value("state").toString() == "done";
+			},
+			30000);
+		CHECK(st(id).value("errorCode").toString() == "still_recording");
+		write(rec("growing.mkv"), live);
+		booth.writeState(true, false);
+		const QJsonObject o = finish(id);
+		CHECK(o.value("state").toString() == "done" && !o.value("warning").isString());
+		CHECK(std::abs(length(o) - (end - 6000) / 1000.0) < 0.15);
+		booth.writeState(false, false);
+	}
+
 	// OBS records a fragmented (or hybrid) mp4: a clip already written is extracted meanwhile
 	for (const bool indexed : {false, true}) {
 		const QString whole = indexed ? "plain-whole.mp4" : "frag-whole.mp4";

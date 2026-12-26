@@ -50,9 +50,6 @@ QString stateFile();
 QString requestsFile();
 /* the lock Clip Cutter holds while it runs */
 QString cutterLock();
-/* When a job is to start, "now" or "after": the job file's (a phone's word) or the status file's
- * ("Start now" at the PC), whichever was said later. The PC app and the plugin both read it here. */
-QString whenOf(const QJsonObject &job, const QJsonObject &status);
 /* {running, paused}: whether the PC app is open, and whether it holds its list just now
  * (paused by hand, or while OBS streams) */
 QJsonObject cutterState(bool streaming);
@@ -199,8 +196,8 @@ public:
 	bool approval() const { return needApproval; }
 	void setApproval(bool on);
 	/* the real video of a clip of the list, or of [personal] (a clip not on the list) */
-	QString request(const QString &file, const BoothActor &who, const QString &clipId, const QString &when,
-			const QJsonObject &personal, QJsonObject *out, const QString &kind = QString());
+	QString request(const QString &file, const BoothActor &who, const QString &clipId, const QJsonObject &personal,
+			QJsonObject *out, const QString &kind = QString());
 	QString decide(const QString &rid, const BoothActor &who, bool approve, QJsonObject *out);
 	QJsonArray pending();
 	/* every job with Clip Cutter's word on it, newest first */

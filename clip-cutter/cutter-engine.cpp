@@ -517,7 +517,7 @@ QJsonArray CutterEngine::jobs() const
 		for (const char *k : {"missing", "warning"}) /* absent when nothing is */
 			if (!s.value(k).isNull() && !s.value(k).isUndefined())
 				j[k] = s.value(k);
-		j["when"] = BoothFiles::whenOf(j, s);
+		j["when"] = "now"; /* also a job from before 0.37 that says "after" */
 		all << j;
 	}
 	BoothFiles::dropReplaced(all);
@@ -557,6 +557,13 @@ bool CutterEngine::serviceLive(bool *streaming) const
 	if (streaming)
 		*streaming = fresh && s.value("streaming").toBool();
 	return fresh && (s.value("recording").toBool() || s.value("streaming").toBool());
+}
+
+bool CutterEngine::heldByStream() const
+{
+	bool streaming = false;
+	serviceLive(&streaming);
+	return streaming && settings.pauseWhileStreaming && !settings.pausedAll;
 }
 
 QString CutterEngine::locate(const QString &path) const
@@ -731,10 +738,8 @@ void CutterEngine::tick()
 	if (!current.isEmpty() || probing)
 		return;
 	settings.order = CutterSettings::load().order; /* the window may have moved one */
-	bool streaming = false;
-	const bool live = serviceLive(&streaming);
 	const QJsonArray list = jobs();
-	int waitingForService = 0, waiting = 0;
+	int waiting = 0;
 	for (const QJsonValue &v : list) {
 		const QString st = v.toObject().value("state").toString();
 		if (st == "waiting" || st == "cutting" || st == "checking")
@@ -747,9 +752,10 @@ void CutterEngine::tick()
 		emit changed();
 		return;
 	}
-	if (streaming && settings.pauseWhileStreaming && waiting) {
-		statusLine = (waiting == 1 ? tr("Paused while OBS streams. 1 video waiting.")
-					   : tr("Paused while OBS streams. %1 videos waiting.").arg(waiting));
+	/* a video already being made was carried on to its end; no other one starts */
+	if (heldByStream() && waiting) {
+		statusLine = (waiting == 1 ? tr("Waiting while OBS streams. 1 video waiting.")
+					   : tr("Waiting while OBS streams. %1 videos waiting.").arg(waiting));
 		emit changed();
 		return;
 	}
@@ -759,10 +765,6 @@ void CutterEngine::tick()
 		const QString st = j.value("state").toString();
 		if (st != "waiting" && st != "cutting" && st != "checking")
 			continue;
-		if (j.value("when").toString() == "after" && live) {
-			waitingForService++;
-			continue;
-		}
 		const QString id = j.value("id").toString();
 		/* its killed ffmpeg is still going, or it was put off a moment ago */
 		const auto going = [](const QPointer<QProcess> &p) {
@@ -785,10 +787,7 @@ void CutterEngine::tick()
 		keepAwake(false);
 		emit allDone();
 	}
-	statusLine = waitingForService ? (waitingForService == 1
-						  ? tr("1 video waits for the service to end.")
-						  : tr("%1 videos wait for the service to end.").arg(waitingForService))
-				       : tr("Nothing waiting.");
+	statusLine = tr("Nothing waiting.");
 	if (notRecordedYet)
 		statusLine = tr("Waiting for OBS to record the end of a clip.");
 	if (noSpaceYet)
@@ -969,16 +968,17 @@ bool CutterEngine::keepWaiting(const QString &path, double lacking)
 	return paused || !stalled || !told;
 }
 
-void CutterEngine::waitForRecording(const QString &path, double lacking, const QString &detail)
+void CutterEngine::waitForRecording(const QString &path, double lacking, const QString &detail, const QString &words)
 {
 	held.insert(current, {path, QFileInfo(path).size(), lacking});
 	writeStatus(current, QJsonObject{{"missing", QJsonValue()}, {"warning", QJsonValue()}});
 	const bool paused = BoothFiles::readJson(BoothFiles::stateFile()).value("paused").toBool();
 	putOff("still_recording",
-	       paused ? "OBS's recording is paused before the end of this clip. It is extracted once the recording "
-			"goes on, or is stopped."
-		      : "OBS is still recording, and the end of this clip isn't in the file yet. It is extracted by "
-			"itself once it is.",
+	       !words.isEmpty() ? words
+	       : paused ? "OBS's recording is paused before the end of this clip. It is extracted once the recording "
+			  "goes on, or is stopped."
+			: "OBS is still recording, and the end of this clip isn't in the file yet. It is extracted by "
+			  "itself once it is.",
 	       detail, probeRetryMs);
 }
 
@@ -1008,13 +1008,17 @@ void CutterEngine::cantOpen(const QString &path, const QString &said)
 				    "extract again.")
 				    .arg(name),
 			    detail);
+	static const QStringList indexed{"mp4", "mov", "m4v"};
+	const bool noIndex = indexed.contains(QFileInfo(path).suffix().toLower()) && !hasIndex(path);
 	if (keepWaiting(path, std::numeric_limits<double>::infinity()))
-		return waitForRecording(path, std::numeric_limits<double>::infinity(), detail);
+		return waitForRecording(path, std::numeric_limits<double>::infinity(), detail,
+					noIndex ? QString("This recording is a plain MP4, which can't be read until "
+							  "OBS stops recording. The video is extracted by itself then.")
+						: QString());
 	if (QFileInfo(path).size() == 0)
 		return fail("failed", "recording_empty",
 			    QString("The recording file %1 is empty: nothing was written into it.").arg(name), detail);
-	static const QStringList indexed{"mp4", "mov", "m4v"};
-	if (indexed.contains(QFileInfo(path).suffix().toLower()) && !hasIndex(path))
+	if (noIndex)
 		return fail("failed", "recording_unfinished",
 			    "The recording was never finished: OBS or the PC stopped suddenly while recording, so its "
 			    "file can't be opened.",
@@ -2404,15 +2408,6 @@ void CutterEngine::setPaused(const QString &id, bool paused)
 		/* its finished pieces stay: it carries on from there */
 	}
 	writeStatus(id, QJsonObject{{"state", paused ? "paused" : "waiting"}});
-	QTimer::singleShot(0, this, &CutterEngine::tick);
-}
-
-void CutterEngine::startNow(const QString &id)
-{
-	QJsonObject s{{"when", "now"}, {"whenAt", now()}};
-	if (id != current) /* the one being made goes on being made */
-		s["state"] = "waiting";
-	writeStatus(id, s);
 	QTimer::singleShot(0, this, &CutterEngine::tick);
 }
 

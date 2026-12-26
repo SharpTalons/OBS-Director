@@ -13,7 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 /*
  * The Video queue (27-rest-pc-app, 24): the video being made now in a card with its picture,
  * progress and time left (only once it is known) and Pause; then Next (drag a row by its handle
- * to change the order, Make next, ⋮), After the service (Start now) and Needs you (a moved
+ * to change the order, Make next, ⋮), Needs you (a moved
  * recording or a video that didn't work, with the fix on the row). Cancel always asks. The card
  * changes in place while the video is made; the rows are built again only when the list changes.
  */

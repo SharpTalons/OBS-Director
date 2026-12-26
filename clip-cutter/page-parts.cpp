@@ -117,7 +117,7 @@ bool queued(const QJsonObject &j)
 	return st == "waiting" || st == "paused" || st == "cutting" || st == "checking";
 }
 
-QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool held)
+QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool stream, bool held)
 {
 	auto tr = [](const char *s) {
 		return QCoreApplication::translate("MainWindow", s);
@@ -134,8 +134,10 @@ QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool
 		return tr("In the queue · paused");
 	if (j.value("errorCode").toString() == "disk_full")
 		return tr("In the queue · waiting for space");
-	if (live && j.value("when").toString() == "after")
-		return tr("Starts after the service");
+	if (stream)
+		return tr("Waiting · OBS is streaming");
+	if (j.value("errorCode").toString() == "still_recording")
+		return tr("In the queue · waiting for OBS to save this moment");
 	/* how many go before it: being made, or waiting and taken earlier ([jobs] is in the engine's
 	 * order: those moved, then the oldest) */
 	int ahead = 0;
@@ -146,8 +148,7 @@ QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool
 			passed = true;
 			continue;
 		}
-		if (running(o) || (!passed && o.value("state").toString() == "waiting" &&
-				   !(live && o.value("when").toString() == "after")))
+		if (running(o) || (!passed && o.value("state").toString() == "waiting"))
 			ahead++;
 	}
 	if (ahead <= 1)
@@ -250,8 +251,7 @@ void openVideosFolder(CutterEngine *engine)
 	QDesktopServices::openUrl(QUrl::fromLocalFile(engine->settings.videosDir()));
 }
 
-bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
-	       bool now)
+bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId)
 {
 	auto tr = [](const char *s) {
 		return QCoreApplication::translate("MainWindow", s);
@@ -260,17 +260,8 @@ bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const
 	booth.resolve = [&](const QString &) {
 		return engine->locate(path);
 	};
-	/* asked again for a video that waits (the clip changed): no word on "when", which the new
-	 * one takes over with its place (BoothLists::createJob) */
-	const QJsonObject old = latestJobs(engine->jobs()).value(file + "|" + clipId);
-	const bool again = (old.value("state").toString() == "waiting" || old.value("state").toString() == "paused") &&
-			   old.value("progress").toDouble() <= 0;
 	QJsonObject out;
-	const QString err = booth.request(file, BoothActor{"clip-cutter", tr("The booth PC"), true}, clipId,
-					  again ? ""
-					  : now ? "now"
-						: "after",
-					  {}, &out);
+	const QString err = booth.request(file, BoothActor{"clip-cutter", tr("The booth PC"), true}, clipId, {}, &out);
 	if (err == "unknown_recording")
 		QMessageBox::warning(parent, tr("Recording not found"),
 				     tr("%1 isn't where OBS saved it. Extract the video, then use Find recording… in "

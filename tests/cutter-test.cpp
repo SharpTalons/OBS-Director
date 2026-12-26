@@ -176,7 +176,7 @@ static void testSizes()
 	booth.resolve = [&](const QString &f) {
 		return QFileInfo::exists(dir.filePath(f)) ? dir.filePath(f) : QString();
 	};
-	booth.writeState(true, false); /* OBS records: "after" jobs wait, pictures are still found */
+	booth.writeState(false, true); /* OBS streams: jobs wait, pictures are still found */
 
 	CutterEngine e;
 	e.probeRetryMs = 200;
@@ -227,7 +227,7 @@ static void testSizes()
 		return QJsonObject();
 	};
 	const auto extract = [&](const QString &file) {
-		CHECK(booth.request(file, ctl, "c", "after",
+		CHECK(booth.request(file, ctl, "c",
 				    QJsonObject{{"id", "c"}, {"from", 500}, {"to", 2000}, {"title", file}}, &out)
 			      .isEmpty());
 		return out.value("job").toObject().value("id").toString();
@@ -347,7 +347,7 @@ static void testSameName()
 		CHECK(view(id).value("state").toString() == "done");
 	};
 	const auto extract = [&](const QString &clip, int from, int to) {
-		CHECK(booth.request(file, ctl, clip, "now", QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
+		CHECK(booth.request(file, ctl, clip, QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
 			      .isEmpty());
 		const QString id = out.value("job").toObject().value("id").toString();
 		done(id);
@@ -418,8 +418,7 @@ static void testSameName()
 	booth.resolve = [&](const QString &f) {
 		return dir.filePath(f == "big.mkv" ? f : file);
 	};
-	CHECK(booth.request("big.mkv", ctl, "g", "now", QJsonObject{{"id", "g"}, {"from", 0}, {"to", 2000}}, &out)
-		      .isEmpty());
+	CHECK(booth.request("big.mkv", ctl, "g", QJsonObject{{"id", "g"}, {"from", 0}, {"to", 2000}}, &out).isEmpty());
 	const QString g = out.value("job").toObject().value("id").toString();
 	done(g);
 	p = {};
@@ -600,7 +599,7 @@ static void testPieces()
 	/* a 6 s clip, 3 pieces */
 	const auto ask = [&] {
 		const QString clip = QString("p%1").arg(++n);
-		CHECK(booth.request(file, ctl, clip, "now",
+		CHECK(booth.request(file, ctl, clip,
 				    QJsonObject{{"id", clip}, {"from", 2000}, {"to", 8000}, {"title", clip}}, &out)
 			      .isEmpty());
 		return out.value("job").toObject().value("id").toString();
@@ -825,7 +824,7 @@ static void testReview()
 	const auto ask = [&](const QJsonArray &skips = {}) {
 		const QString clip = QString("r%1").arg(++n);
 		QJsonObject c{{"id", clip}, {"from", 2000}, {"to", 8000}, {"title", clip}, {"skips", skips}};
-		CHECK(booth.request(file, ctl, clip, "now", c, &out).isEmpty());
+		CHECK(booth.request(file, ctl, clip, c, &out).isEmpty());
 		return out.value("job").toObject().value("id").toString();
 	};
 	const auto st = [](const QString &id) {
@@ -1001,16 +1000,6 @@ static void testReview()
 		BoothFiles::writeJson(path, j);
 		CHECK(finish(id) == "done" && length(id) > 5.6 && length(id) < 6.4);
 	}
-	// and "Start now" on the video being made leaves it being made
-	{
-		const QString id = ask();
-		w.set("slow");
-		CHECK(until([&] { return state(id) == "cutting"; }));
-		e.startNow(id);
-		CHECK(state(id) == "cutting");
-		w.clear("slow");
-		CHECK(finish(id) == "done");
-	}
 }
 
 /* why, exactly: a clip that runs past the end of its recording is made from what there is */
@@ -1040,7 +1029,7 @@ static void testEnds()
 	};
 	const auto run = [&](int from, int to) {
 		const QString clip = QString("e%1").arg(++n);
-		CHECK(booth.request(file, ctl, clip, "now", QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
+		CHECK(booth.request(file, ctl, clip, QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
 			      .isEmpty());
 		const QString id = out.value("job").toObject().value("id").toString();
 		waitFor(
@@ -1208,7 +1197,7 @@ static void testReasons()
 			     const QString &kind = {}) {
 		recording = name;
 		const QString clip = QString("w%1").arg(++n);
-		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip,
 				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}, {"skips", skips}}, &out, kind)
 			      .isEmpty());
 		return out.value("job").toObject().value("id").toString();
@@ -1409,6 +1398,35 @@ static void testReasons()
 		booth.writeState(false, false);
 	}
 
+	// OBS records a fragmented (or hybrid) mp4: a clip already written is extracted meanwhile
+	for (const bool indexed : {false, true}) {
+		const QString whole = indexed ? "plain-whole.mp4" : "frag-whole.mp4";
+		record(whole, indexed ? QStringList{} : QStringList{"-movflags", "+frag_keyframe+empty_moov"});
+		const QString name = indexed ? "plain.mp4" : "frag.mp4";
+		const QByteArray all = bytes(rec(whole));
+		write(rec(name), all.left(all.size() * 85 / 100));
+		booth.writeState(true, false);
+		const QString id = ask(name, 2000, 8000);
+		if (indexed) {
+			// a plain mp4 can't be read until OBS stops: it waits and says why, never failing
+			waitFor(
+				[&] {
+					e.tick();
+					return st(id).value("errorCode").toString() == "still_recording";
+				},
+				30000);
+			CHECK(st(id).value("state").toString() == "waiting");
+			CHECK(says(st(id), "still_recording",
+				   "plain MP4, which can't be read until OBS stops recording"));
+			write(rec(name), all);
+			booth.writeState(false, false);
+		}
+		const QJsonObject o = finish(id);
+		CHECK(o.value("state").toString() == "done" && !o.value("warning").isString());
+		CHECK(length(o) > 5.4 && length(o) < 6.6);
+		booth.writeState(false, false);
+	}
+
 	// the videos can't be saved
 	{
 		write(dir.filePath("a-file"), "x");
@@ -1547,7 +1565,7 @@ static void testGaps()
 	const auto run = [&](const QString &name, int from, int to, const QString &kind = {}) {
 		recording = name;
 		const QString clip = QString("g%1").arg(++n);
-		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip,
 				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out, kind)
 			      .isEmpty());
 		const QString id = out.value("job").toObject().value("id").toString();
@@ -1628,7 +1646,7 @@ static void testGaps()
 	// gaps in two recordings: their times are each file's own, so no "between" across them
 	{
 		recording = "gap.mkv";
-		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, "two-files", "now",
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, "two-files",
 				    QJsonObject{{"id", "two-files"}, {"from", 4000}, {"to", 20000}}, &out)
 			      .isEmpty());
 		const QString id = out.value("job").toObject().value("id").toString();
@@ -1746,7 +1764,7 @@ static void testLive()
 	const auto ask = [&](const QString &name, int from, int to) {
 		recording = name;
 		const QString clip = QString("l%1").arg(++n);
-		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip, "now",
+		CHECK(booth.request("2026-12-20 10-00-00.mkv", ctl, clip,
 				    QJsonObject{{"id", clip}, {"from", from}, {"to", to}}, &out)
 			      .isEmpty());
 		return out.value("job").toObject().value("id").toString();
@@ -1937,9 +1955,9 @@ int main(int argc, char **argv)
 	c["skips"] = QJsonArray{QJsonArray{10000, 12000}};
 	CHECK(booth.sync(file, ctl, QJsonArray{c}, &out).isEmpty());
 
-	// "after the service" waits while OBS records
-	booth.writeState(true, false);
-	CHECK(booth.request(file, ctl, "a", "after", {}, &out).isEmpty());
+	// OBS records and streams: nothing starts until the stream ends
+	booth.writeState(true, true);
+	CHECK(booth.request(file, ctl, "a", {}, &out).isEmpty());
 	const QString id = out.value("job").toObject().value("id").toString();
 
 	CutterSettings s;
@@ -1953,10 +1971,17 @@ int main(int argc, char **argv)
 		e.pieceSec = 4.0;
 		e.tick();
 		CHECK(!e.busy());
-		CHECK(e.line().contains("service"));
+		CHECK(e.line() == "Waiting while OBS streams. 1 video waiting.");
 
-		// the service ends: it starts; stop it after two pieces, as a power cut would
-		booth.writeState(false, false);
+		// the stream ends: it starts, while OBS still records (also a job from before that says
+		// "after"); stop it after two pieces, as a power cut would
+		{
+			const QString path = QDir(BoothFiles::jobs()).filePath(id + ".json");
+			QJsonObject j = BoothFiles::readJson(path);
+			j["when"] = "after";
+			BoothFiles::writeJson(path, j);
+		}
+		booth.writeState(true, false);
 		e.tick();
 		CHECK(e.busy());
 		waitFor([&] { return QFileInfo::exists(QDir(d.path()).filePath("cutter/work/" + id + "/p0001.mkv")); },
@@ -1984,7 +2009,7 @@ int main(int argc, char **argv)
 		CHECK(!QFileInfo::exists(QDir(d.path()).filePath("cutter/work/" + id)));
 
 		// the same clip cut again keeps the earlier video
-		CHECK(booth.request(file, ctl, "a", "now", {}, &out).isEmpty());
+		CHECK(booth.request(file, ctl, "a", {}, &out).isEmpty());
 		ready = {};
 		e.tick();
 		waitFor([&] { return !ready.isEmpty(); }, 120000);
@@ -2012,8 +2037,7 @@ int main(int argc, char **argv)
 		CutterEngine e;
 		QJsonObject ready;
 		QObject::connect(&e, &CutterEngine::finished, [&](const QJsonObject &j) { ready = j; });
-		CHECK(booth.request(file, ctl, "p", "now", QJsonObject{{"id", "p"}, {"from", 30000}, {"to", 36000}},
-				    &out)
+		CHECK(booth.request(file, ctl, "p", QJsonObject{{"id", "p"}, {"from", 30000}, {"to", 36000}}, &out)
 			      .isEmpty());
 		e.start();
 		waitFor([&] { return !ready.isEmpty(); }, 120000);

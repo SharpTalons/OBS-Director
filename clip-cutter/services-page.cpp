@@ -308,7 +308,7 @@ public:
 	}
 
 	/* the clip's video: its state in words and its one key, built again only when the state changes */
-	void setJob(const QJsonObject &j, const QJsonArray &jobs, bool live, bool held)
+	void setJob(const QJsonObject &j, const QJsonArray &jobs, bool stream, bool held)
 	{
 		const QString st = j.value("state").toString();
 		/* made, or asked for, of other times than the clip has now (the title alone doesn't
@@ -321,15 +321,14 @@ public:
 				     ((st == "waiting" || st == "paused") && !j.value("sig").toString().isEmpty() &&
 				      j.value("progress").toDouble() <= 0 &&
 				      j.value("sig").toString() != BoothLists::signature(asJob));
-		const QString words = Pages::queued(j) ? Pages::queueWords(j, jobs, live, held) : QString();
+		const QString words = Pages::queued(j) ? Pages::queueWords(j, jobs, stream, held) : QString();
 		const bool running = st == "cutting" || st == "checking";
-		const QString sig = j.isEmpty() ? QStringLiteral("none")
-						: st + "|" + j.value("when").toString() + "|" + (changed ? "c" : "") +
-							  "|" + j.value("id").toString() + (live ? "|live|" : "|") +
-							  (running ? QString() : words) + j.value("error").toString() +
-							  warning + missing + (gone ? "|gone" : "");
+		const QString sig = j.isEmpty()
+					    ? QStringLiteral("none")
+					    : st + "|" + (changed ? "c" : "") + "|" + j.value("id").toString() + "|" +
+						      (running ? QString() : words) + j.value("error").toString() +
+						      warning + missing + (gone ? "|gone" : "");
 		job = j;
-		isLive = live;
 		isHeld = held;
 		if (sig == shown) {
 			if (bar) {
@@ -374,12 +373,12 @@ public:
 		};
 		auto extractAgain = [&] {
 			keyOf(MainWindow::tr("Extract again"), "amber",
-			      [p, f, pa, cid, live] { Pages::makeVideo(p->engine, p, f, pa, cid, !live); });
+			      [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid); });
 		};
 		if (j.isEmpty() || st == "cancelled") {
 			say(MainWindow::tr("No video yet"), "say");
 			keyOf(MainWindow::tr("Extract video"), "",
-			      [p, f, pa, cid, live] { Pages::makeVideo(p->engine, p, f, pa, cid, !live); });
+			      [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid); });
 			act->setAccessibleName(MainWindow::tr("Extract video using clip"));
 		} else if (gone) {
 			say(MainWindow::tr("Video not found"), "sayRed");
@@ -425,8 +424,6 @@ public:
 				extractAgain();
 			else if (st == "paused")
 				keyOf(MainWindow::tr("Resume"), "", [p, jid] { p->engine->setPaused(jid, false); });
-			else if (live && j.value("when").toString() == "after")
-				keyOf(MainWindow::tr("Start now"), "", [p, jid] { p->engine->startNow(jid); });
 			else
 				toList();
 		}
@@ -534,20 +531,14 @@ private:
 		ServicesPage *p = page;
 		const QString f = file, pa = path, cid = id, out = job.value("output").toString();
 		const QJsonObject j = job;
-		const bool live = isLive;
 		m.addAction(MainWindow::tr("Edit clip…"), p, [p, f, pa, cid] { emit p->editClip(f, pa, cid); });
 		if (!Pages::queued(j) && Pages::hopeless(j, clip)) {
 			/* nothing to ask for */
 		} else if (!Pages::queued(j)) {
-			m.addAction(MainWindow::tr("Extract video using clip now"), p,
-				    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, true); });
-			if (live)
-				m.addAction(MainWindow::tr("Extract it after the service"), p,
-					    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid, false); });
+			m.addAction(MainWindow::tr("Extract video using clip"), p,
+				    [p, f, pa, cid] { Pages::makeVideo(p->engine, p, f, pa, cid); });
 		} else {
 			const QString jid = j.value("id").toString();
-			if (j.value("state").toString() == "waiting" && live && j.value("when").toString() == "after")
-				m.addAction(MainWindow::tr("Start now"), p, [p, jid] { p->engine->startNow(jid); });
 			m.addAction(MainWindow::tr("Video queue"), p, [p, jid] { emit p->goToWaiting(jid); });
 		}
 		if (!out.isEmpty() && QFileInfo::exists(out)) {
@@ -576,7 +567,7 @@ private:
 	QPushButton *act = nullptr;
 	QString shown, pictureOf, search;
 	QJsonObject job;
-	bool isLive = false, keyFocus = false;
+	bool keyFocus = false;
 };
 
 struct ServicesPage::DateBox {
@@ -736,27 +727,11 @@ void ServicesPage::readLists()
 					const QJsonObject j = latest.value(d->file + "|" + cl.value("id").toString());
 					if (j.isEmpty() || j.value("state").toString() == "cancelled")
 						Pages::makeVideo(engine, this, d->file, d->path,
-								 cl.value("id").toString(), !live);
+								 cl.value("id").toString());
 				}
 			});
 			hh->addWidget(d->all);
 			d->more = more(d->head, tr("More for this session"), [this, d](QMenu &m) {
-				bool someWithout = false;
-				for (const QJsonObject &cl : d->clips) {
-					const QJsonObject j = latest.value(d->file + "|" + cl.value("id").toString());
-					someWithout = someWithout || j.isEmpty() ||
-						      j.value("state").toString() == "cancelled";
-				}
-				if (someWithout && live)
-					m.addAction(tr("Extract all now"), this, [this, d] {
-						for (const QJsonObject &cl : d->clips) {
-							const QJsonObject j =
-								latest.value(d->file + "|" + cl.value("id").toString());
-							if (j.isEmpty() || j.value("state").toString() == "cancelled")
-								Pages::makeVideo(engine, this, d->file, d->path,
-										 cl.value("id").toString(), true);
-						}
-					});
 				m.addAction(open.value(d->name) ? tr("Fold the clips") : tr("Show the clips"), this,
 					    [this, d] { setOpen(d, !open.value(d->name)); });
 				/* the files the phone had saved beside the recording for video editors */
@@ -1002,7 +977,7 @@ void ServicesPage::build(Day *d)
 		auto *row = new ClipRow(this, d->file, d->path, cl, d->tone, d->rows);
 		if (row->key == selected)
 			row->setProperty("sel", true);
-		row->setJob(latest.value(row->key), jobs, live, engine->settings.pausedAll);
+		row->setJob(latest.value(row->key), jobs, engine->heldByStream(), engine->settings.pausedAll);
 		d->rowsLay->addWidget(row);
 		d->list << row;
 	}
@@ -1079,10 +1054,10 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	if (said != d->head->accessibleName())
 		d->head->setAccessibleName(said);
 	d->head->setProperty("expanded", isOpen);
-	d->all->setText(live ? tr("Extract all after the service") : tr("Extract all now"));
+	d->all->setText(tr("Extract all"));
 	d->all->setVisible(isOpen && without > 0);
 	for (ClipRow *r : d->list)
-		r->setJob(latest.value(r->key), jobs, live, engine->settings.pausedAll);
+		r->setJob(latest.value(r->key), jobs, engine->heldByStream(), engine->settings.pausedAll);
 }
 
 void ServicesPage::refresh(const QJsonArray &all)

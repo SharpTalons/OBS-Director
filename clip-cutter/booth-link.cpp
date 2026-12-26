@@ -429,9 +429,8 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 		if (!who.controller)
 			err = users().value("controller").toString().isEmpty() ? "no_controller" : "not_controller";
 		else
-			err = booth.request(file, who, args.value("clipId").toString(), args.value("when").toString(),
-					    args.value("clip").toObject(), &out,
-					    args.value("piece").toBool() ? "piece" : "");
+			err = booth.request(file, who, args.value("clipId").toString(), args.value("clip").toObject(),
+					    &out, args.value("piece").toBool() ? "piece" : "");
 		requestsChanged = true;
 	} else if (cmd == "video.fetch") {
 		err = fetchVideo(c, args, &out);

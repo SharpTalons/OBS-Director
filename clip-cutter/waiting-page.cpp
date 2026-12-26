@@ -237,11 +237,11 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	pauseAllKey->setText(engine->settings.pausedAll ? tr("Resume all") : tr("Pause all"));
 	pauseAllKey->setProperty("glyph", engine->settings.pausedAll ? "play" : "pause");
 	Kit::reIcon(pauseAllKey);
-	const bool live = engine->serviceLive();
+	const bool live = engine->serviceLive(), stream = engine->heldByStream();
 	/* the engine's line once: in the banner while it shows (OBS records or streams), else here */
 	setSub(live ? QString() : engine->line());
 	QJsonObject now;
-	QList<QJsonObject> next, after, needs;
+	QList<QJsonObject> next, needs;
 	order.clear();
 	for (const QJsonValue &v : jobs) {
 		const QJsonObject j = v.toObject();
@@ -253,7 +253,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		} else if (st == "missing" || st == "failed") {
 			needs << j;
 		} else if (st != "done" && st != "cancelled") {
-			(j.value("when").toString() == "after" && live && st != "paused" ? after : next) << j;
+			next << j;
 		}
 	}
 
@@ -297,10 +297,10 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 	}
 
 	QStringList sig;
-	for (const auto *list : {&next, &after, &needs}) {
+	for (const auto *list : {&next, &needs}) {
 		sig << "|";
 		for (const QJsonObject &j : *list)
-			sig << j.value("id").toString() + j.value("state").toString() + j.value("when").toString() +
+			sig << j.value("id").toString() + j.value("state").toString() + (stream ? "s" : "") +
 					j.value("errorCode").toString() + (engine->settings.pausedAll ? "h" : "") +
 					(j.value("errorCode").toString() == "nothing_captured" &&
 							 !hopeless(j, listClip(j))
@@ -318,8 +318,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			if (!l)
 				continue;
 			const auto say = qScopeGuard([l] { Kit::sayRow(l->parentWidget()); });
-			const QString words = queueWords(j, jobs, live, engine->settings.pausedAll);
-			if (j.value("state").toString() == "paused" || speed <= 0) {
+			const QString words = queueWords(j, jobs, stream, engine->settings.pausedAll);
+			if (j.value("state").toString() == "paused" || speed <= 0 || stream) {
 				l->setText(words);
 				continue;
 			}
@@ -436,27 +436,23 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			} else if (!hopeless(j, listClip(j))) {
 				/* of the start and end it has now; the old job leaves the list */
 				act = key(tr("Extract again"), "amber", r);
-				connect(act, &QPushButton::clicked, this, [this, j, id, live] {
+				connect(act, &QPushButton::clicked, this, [this, j, id] {
 					const QString path =
 						j.value("sources").toArray().at(0).toObject().value("path").toString();
 					if (makeVideo(engine, this, j.value("file").toString(), path,
-						      j.value("clipId").toString(), !live))
+						      j.value("clipId").toString()))
 						engine->cancel(id);
 				});
 			}
 		} else if (st == "paused") {
-			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "say", r);
+			say = Kit::pill(queueWords(j, jobs, stream, engine->settings.pausedAll), "say", r);
 			act = key(tr("Resume"), "", r);
 			connect(act, &QPushButton::clicked, this, [this, id] { engine->setPaused(id, false); });
 		} else if (j.value("errorCode").toString() == "disk_full") {
-			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "sayRed", r);
+			say = Kit::pill(queueWords(j, jobs, stream, engine->settings.pausedAll), "sayRed", r);
 			say->setToolTip(j.value("error").toString());
-		} else if (!draggable) {
-			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "say", r);
-			act = key(tr("Start now"), "", r);
-			connect(act, &QPushButton::clicked, this, [this, id] { engine->startNow(id); });
 		} else {
-			say = Kit::label(queueWords(j, jobs, live, engine->settings.pausedAll), "sub", r);
+			say = Kit::label(queueWords(j, jobs, stream, engine->settings.pausedAll), "sub", r);
 			say->setProperty("words", say->text());
 			etas[id] = say;
 			if (index > 0) {
@@ -481,8 +477,6 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 				if (st != "missing" && st != "failed")
 					m.addAction(st == "paused" ? tr("Resume") : tr("Pause"), this,
 						    [this, id, st] { engine->setPaused(id, st != "paused"); });
-				if (st == "waiting" && j.value("when").toString() == "after")
-					m.addAction(tr("Start now"), this, [this, id] { engine->startNow(id); });
 				m.addAction(tr("Find recording…"), this, [this, j] { findRecording(engine, this, j); });
 				if (!j.value("detail").toString().isEmpty())
 					m.addAction(tr("Details"), this, [this, j] { Pages::showDetails(this, j); });
@@ -504,17 +498,12 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		for (int i = 0; i < next.size(); i++)
 			row(next[i], true, i, int(next.size()));
 	}
-	if (!after.isEmpty()) {
-		section(tr("After the service"));
-		for (int i = 0; i < after.size(); i++)
-			row(after[i], false, i, int(after.size()));
-	}
 	if (!needs.isEmpty()) {
 		section(tr("Needs you"));
 		for (int i = 0; i < needs.size(); i++)
 			row(needs[i], false, i, int(needs.size()));
 	}
-	nothing->setVisible(now.isEmpty() && next.isEmpty() && after.isEmpty() && needs.isEmpty());
+	nothing->setVisible(now.isEmpty() && next.isEmpty() && needs.isEmpty());
 	etaUpdate();
 	focused.restore(holder);
 }

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-26
+
 ### Changed
 - Edit audio (phone and browser) and the PC app's video editor: each end of a clip is a thin line with a small bar to hold, in place of the thick handle.
 - Edit audio: with a finger, press and hold a bar until it lifts, then drag it. A quick drag moves the playhead instead, so an end no longer moves by accident.

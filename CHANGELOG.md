@@ -5,6 +5,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: a **Set up this phone** screen asks once for everything the app needs, with **Allow all**, and **Settings, Permissions** shows the same list any time. Android no longer asks for notifications by itself when the app starts.
+
+### Changed
+- Phone: **everything you save goes in one OBS Director folder** at the top of the phone's storage, in Videos, Clips, Sessions, Clip lists, Clip Studio and Logs. Files already saved in Movies, Music and Download are moved there. Until you allow access to the phone's storage they go to Download › OBS Director. A session's own sound can now be saved to the phone from its share sheet.
+
 ## [0.38.0] - 2026-12-26
 
 ### Added

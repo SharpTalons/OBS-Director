@@ -25,8 +25,9 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.audio.PlayFocus.init(this)
         // a playing clip's name and controls on the lock screen
         dev.sharptalons.obsdirector.service.ClipMedia.init(this)
-        // files the old automatic copy left in Music › OBS Director go; only exported files stay there now
-        dev.sharptalons.obsdirector.core.Exports.removeOldCopies(this)
+        // files the old automatic copy left in Music › OBS Director go; then what older versions saved in Movies, Music
+        // and Download moves into the one OBS Director folder
+        dev.sharptalons.obsdirector.core.Exports.removeOldCopies(this) { dev.sharptalons.obsdirector.core.FolderMove.start(this) }
         // AAC copies of OBS recordings on their way to this phone, carried on from where they stopped
         dev.sharptalons.obsdirector.core.SyncManager.init(this)
         // choppy clips take the clean sound of a synced OBS copy

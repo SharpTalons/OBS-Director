@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,6 +68,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.Need
+import dev.sharptalons.obsdirector.core.allowedLine
 import dev.sharptalons.obsdirector.core.LinkState
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.SettingWords
@@ -74,7 +77,6 @@ import dev.sharptalons.obsdirector.core.searchSettings
 import dev.sharptalons.obsdirector.update.UpdateController
 import dev.sharptalons.obsdirector.update.Updates
 import kotlinx.coroutines.launch
-import androidx.core.net.toUri
 
 /** One setting, as its page and the search both show it. */
 private sealed class Item(val id: String, val label: String, val value: String, val words: String) {
@@ -98,7 +100,7 @@ private class Page(val id: String, val title: String, val icon: ImageVector, val
 private fun parentOf(page: String) = if (page == "storage") "files" else ""
 
 /**
- * Settings: the PC, the browser link, search, then eight rows that each open their own page (back, title, its settings).
+ * Settings: the PC, the browser link, search, then nine rows that each open their own page (back, title, its settings).
  * A value stands under its name, never cut. Two to four short options are chosen right there as a connected button
  * group; longer lists open today's sheet; switches flip in place. Search lists matching settings from every page and
  * changes them there. Everything is saved on this phone as soon as it changes, under today's keys.
@@ -159,19 +161,14 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Director.toast(when { n < 0 -> "That file couldn't be restored."; n == 0 -> "Nothing new: this phone has those clips already."; n == 1 -> "Restored 1 clip."; else -> "Restored $n clips." })
         }
     }
-    // checked again each time Settings comes back to the front, after the person visits Android's page, so the row says the new state
-    var canBubble by remember { mutableStateOf(dev.sharptalons.obsdirector.service.BubbleService.canShow(context)) }
-    var batteryOk by remember { mutableStateOf(dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)) }
-    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        canBubble = dev.sharptalons.obsdirector.service.BubbleService.canShow(context)
-        batteryOk = dev.sharptalons.obsdirector.core.AppLog.batteryUnrestricted(context)
-        onPauseOrDispose { }
-    }
+    // the permissions, read again each time Settings comes back to the front, so every row says the new state
+    val permissions = rememberPermissionAsk()
+    val canBubble = Need.OVERLAY in permissions.allowed
+    val batteryOk = Need.BACKGROUND in permissions.allowed
     fun set(change: (dev.sharptalons.obsdirector.core.Settings) -> dev.sharptalons.obsdirector.core.Settings) = Prefs.update(change)
-    fun openBattery() = dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-    fun openOverlay() = dev.sharptalons.obsdirector.MainIntents.openElsewhere(context,
-        android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, ("package:" + context.packageName).toUri()))
-    val folder = dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context).let { if (it.endsWith("OBS Director")) it else "$it › OBS Director" }
+    fun openBattery() = permissions.ask(Need.BACKGROUND)
+    fun openOverlay() = permissions.ask(Need.OVERLAY)
+    val folder = dev.sharptalons.obsdirector.core.SavedFiles.chosenFolder(context)
     val plugin = Director.pluginVersion
     val app = Updates.CURRENT_VERSION.substringBefore('-')
     val update = UpdateController.update
@@ -279,6 +276,15 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             }, "tap click"),
             Item.Action("batteryUse", "Battery use in the background", if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change", run = { openBattery() }),
         )),
+        Page("permissions", "Permissions", Icons.Outlined.VerifiedUser, allowedLine(permissions.needs, permissions.allowed),
+            !permissions.allowed.containsAll(permissions.needs), permissions.needs.map { need ->
+            Item.Custom(need.name, need.title, "permission permissions allow access " + need.why) {
+                // the rows line up with the other pages', with the same hairlines
+                if (need != permissions.needs.first()) Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
+                PermissionRow(need, permissions, edge = 0.dp)
+                if (need == permissions.needs.last()) SaidOnReturn(permissions)
+            }
+        }),
         Page("help", "Help and about", Icons.AutoMirrored.Outlined.HelpOutline,
             when {
                 update != null -> "Update to ${update.version} is ready"
@@ -301,7 +307,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Info("back", "Back on Monitor", "While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left."),
             Item.Info("privacy", "Privacy", "Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates."),
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
-            Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else "OBS Director › Logs", run = {
+            Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.LOGS), run = {
                 dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
             }, words = "troubleshooting"),
             Item.Action("logShare", "Share the log", if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB", run = {
@@ -324,7 +330,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     return pages
 }
 
-/** The first page: the PC, the browser link, search, and the eight rows (or, while searching, what was found). */
+/** The first page: the PC, the browser link, search, and the nine rows (or, while searching, what was found). */
 @Composable
 private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Unit, onConnect: () -> Unit, chosen: String?, open: (String) -> Unit) {
     val link by Director.link.collectAsState()

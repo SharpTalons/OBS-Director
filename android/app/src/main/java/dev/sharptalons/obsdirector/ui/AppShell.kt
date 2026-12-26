@@ -80,6 +80,7 @@ import dev.sharptalons.obsdirector.MainIntents
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.LinkState
+import dev.sharptalons.obsdirector.core.Permissions
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.update.UpdateController
 import kotlinx.coroutines.delay
@@ -109,6 +110,17 @@ fun AppShell() {
     val awaiting by Director.awaitingApproval.collectAsState()
 
     val settings by Prefs.settings.collectAsState()
+    // "Set up this phone", once, before anything else (the connect box, the guide and an update wait for it): on a new
+    // phone, and once after the update that brought it. Not when everything is allowed already.
+    val context = LocalContext.current
+    var setupOpen by rememberSaveable {
+        mutableStateOf(!settings.setupSeen && Permissions.needs(context).let { !Permissions.allowedOf(context, it).containsAll(it) })
+    }
+    LaunchedEffect(setupOpen) { if (!setupOpen && !Prefs.settings.value.setupSeen) Prefs.update { it.copy(setupSeen = true) } }
+    if (setupOpen) {
+        SetupScreen { setupOpen = false }
+        return
+    }
     // The connect pop-up, from the connect icon in the top bar. On first run (no PC paired
     // yet) it opens by itself, once.
     var connectOpen by rememberSaveable { mutableStateOf(false) }

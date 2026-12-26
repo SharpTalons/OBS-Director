@@ -1,24 +1,34 @@
 package dev.sharptalons.obsdirector.core
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Files the person saves from the app all go in one folder called OBS Director, in subfolders:
- * Videos, Clips, Sessions, Clip lists and Clip Studio. The app's own working files (sound being
- * recorded, videos being downloaded) stay in its private storage and never show here.
+ * Videos, Clips, Sessions, Clip lists, Clip Studio and Logs, each made when first needed. The app's
+ * own working files (sound being recorded, videos being downloaded) stay in its private storage and
+ * never show here.
  *
- * Android 10 and later don't let an app write at the top of the phone's storage by itself, so:
- * once the person chooses a folder (Settings › Files, the system's folder picker), files go into
- * an OBS Director folder there. Until then they go to Movies › OBS Director (videos), Music ›
- * OBS Director (sound) or Download › OBS Director (anything else), which every gallery and file
- * app can see.
+ * The folder is at the top of the phone's storage once the person allows it (all files access; on
+ * Android 10 the storage permission). Without that it is Download › OBS Director, sound and video
+ * too. A folder the person chose in Settings › Files (the system's folder picker) wins over both.
+ *
+ * What [save] hands back is a file: address in the main folder, a content: address in Download, or
+ * a document address in the chosen folder. A file: address is for keeping and for [delete] and
+ * [replace] only: never put it in an Intent (Android throws FileUriExposedException).
  */
 object SavedFiles {
+    const val MAIN = "OBS Director"
     const val VIDEOS = "Videos"
     const val CLIPS = "Clips"
     const val SESSIONS = "Sessions"
@@ -26,18 +36,52 @@ object SavedFiles {
     const val STUDIO = "Clip Studio"
     const val LOGS = "Logs"
 
-    /** Where [sub] is, in words, for the screens: "OBS Director › Videos". */
-    fun where(sub: String): String = "OBS Director › $sub"
+    /** Held by every save, replace and delete, and by [FolderMove] for each file it moves. */
+    val lock = Any()
 
-    /** The folder the person chose, in words, for Settings › Files. */
-    fun chosenFolder(context: Context): String {
-        val tree = Prefs.settings.value.filesTree
-        if (tree.isEmpty()) return "Movies and Music › OBS Director"
-        val id = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(tree)) }.getOrNull() ?: return "The folder you chose"
-        // "primary:Documents" -> "Documents › OBS Director"
-        val path = id.substringAfter(':').ifBlank { "Phone storage" }.replace("/", " › ")
-        return "$path › OBS Director"
+    /** files moved into the main folder this run of the app: old path -> new file */
+    private val moved = ConcurrentHashMap<String, File>()
+    /** the paths behind the Download addresses handed out this run of the app */
+    private val paths = ConcurrentHashMap<String, String>()
+
+    /** Whether the app may write at the top of the phone's storage. */
+    fun hasAccess(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    @Suppress("DEPRECATION")
+    fun storageRoot(): File = Environment.getExternalStorageDirectory()
+
+    fun mainFolder(): File = File(storageRoot(), MAIN)
+
+    private fun places(context: Context) = savePlaces(Prefs.settings.value.filesTree.isNotEmpty(), hasAccess(context))
+
+    /** The OBS Director folder of [place], in words. */
+    private fun folderWords(place: Place): String = when (place) {
+        Place.MAIN -> "Phone storage › $MAIN"
+        Place.DOWNLOAD -> "Download › $MAIN"
+        Place.CHOSEN -> {
+            val id = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(Prefs.settings.value.filesTree)) }.getOrNull()
+            // "primary:Documents" -> "Documents › OBS Director"
+            if (id == null) "The folder you chose › $MAIN" else id.substringAfter(':').ifBlank { "Phone storage" }.replace("/", " › ") + " › $MAIN"
+        }
     }
+
+    private fun subWords(place: Place, sub: String) = if (place == Place.MAIN) "$MAIN › $sub" else folderWords(place) + " › $sub"
+
+    /** Where a file for [sub] would go now, in words, for the screens: "OBS Director › Videos". */
+    fun where(context: Context, sub: String): String = subWords(places(context).first(), sub)
+
+    /** Where the file saved at [address] really is, in words. */
+    fun wordsFor(context: Context, address: String, sub: String): String = when {
+        address.startsWith("file:") -> subWords(Place.MAIN, sub)
+        runCatching { DocumentsContract.isDocumentUri(context, Uri.parse(address)) }.getOrDefault(false) -> subWords(Place.CHOSEN, sub)
+        else -> subWords(Place.DOWNLOAD, sub)
+    }
+
+    /** The folder files are saved in now, in words, for Settings and Files. */
+    fun chosenFolder(context: Context): String = folderWords(places(context).first())
 
     /** Keeps the folder chosen in the system's picker (the permission lasts across restarts). */
     fun choose(context: Context, tree: Uri) {
@@ -48,74 +92,152 @@ object SavedFiles {
         Prefs.update { it.copy(filesTree = tree.toString()) }
     }
 
-    fun forget() = Prefs.update { it.copy(filesTree = "") }
+    /** Back to the main folder (or Download); what older versions left elsewhere moves in too. */
+    fun forget(context: Context) {
+        Prefs.update { it.copy(filesTree = "") }
+        FolderMove.start(context)
+    }
 
     /**
-     * Copies [src] into OBS Director › [sub] as [name]; the content address it was saved at, or
-     * null if it couldn't be saved.
+     * Copies [src] into OBS Director › [sub] as [name] (never over another file); the address it was
+     * saved at ([wordsFor] says where that is), or null if it couldn't be saved.
      */
-    fun save(context: Context, src: File, sub: String, name: String, mime: String): Uri? {
-        val tree = Prefs.settings.value.filesTree
-        if (tree.isNotEmpty()) {
-            val uri = runCatching { saveToTree(context, Uri.parse(tree), src, sub, name, mime) }.getOrNull()
+    fun save(context: Context, src: File, sub: String, name: String, mime: String): Uri? = synchronized(lock) {
+        for (place in places(context)) {
+            val uri = runCatching {
+                when (place) {
+                    Place.CHOSEN -> saveToTree(context, Uri.parse(Prefs.settings.value.filesTree), src, sub, name, mime)
+                    Place.MAIN -> saveToMain(context, src, sub, name, mime)
+                    Place.DOWNLOAD -> saveToDownload(context, src, sub, name, mime)
+                }
+            }.onFailure { AppLog.w("files", "Couldn't save $name to ${subWords(place, sub)}: ${it.message}") }.getOrNull()
             if (uri != null) return uri
-            AppLog.w("files", "Couldn't write to the chosen folder; saving to the phone's media folders instead.")
+            AppLog.w("files", "Not saved to ${subWords(place, sub)}.")
         }
-        return runCatching { saveToMedia(context, src, sub, name, mime) }.getOrNull()
+        null
     }
 
-    /**
-     * Puts [src] in OBS Director › [sub] in place of the file saved at [old] (empty: there was none), as [name]. The new one is
-     * saved first under a passing name, so a failure leaves the old one as it was; only then the old one goes and the new one
-     * takes the name (one file, no "(1)"). The new one's address, or null (the old one kept) if it couldn't be saved.
-     */
-    fun replace(context: Context, old: String, src: File, sub: String, name: String, mime: String): Uri? {
-        if (old.isEmpty()) return save(context, src, sub, name, mime)
-        val dot = name.lastIndexOf('.')
-        val passing = if (dot > 0) name.substring(0, dot) + " (saving)" + name.substring(dot) else "$name (saving)"
-        val uri = save(context, src, sub, passing, mime) ?: return null
-        delete(context, old)
-        return rename(context, uri, name)
+    /** Puts [src] in OBS Director › [sub] in place of the file saved at [old]: [PlainFiles.replace]. */
+    fun replace(context: Context, old: String, src: File, sub: String, name: String, mime: String): Uri? = synchronized(lock) {
+        PlainFiles.replace(old, name, save = { save(context, src, sub, it, mime) }, delete = { delete(context, it) },
+            rename = { uri, to -> rename(context, uri, to) })
     }
 
-    /** Gives the file saved at [uri] the name [name]; its address after (the same unless the folder says otherwise). */
+    /** Gives the file saved at [uri] the name [name]; its address after. */
     private fun rename(context: Context, uri: Uri, name: String): Uri = runCatching {
-        if (DocumentsContract.isDocumentUri(context, uri)) DocumentsContract.renameDocument(context.contentResolver, uri, name) ?: uri
-        else { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null); uri }
+        val file = PlainFiles.fileOf(uri.toString())
+        when {
+            file != null -> {
+                val now = PlainFiles.rename(file, name)
+                scan(context, listOf(file.path, now.path))
+                Uri.parse(PlainFiles.addressOf(now))
+            }
+            DocumentsContract.isDocumentUri(context, uri) -> DocumentsContract.renameDocument(context.contentResolver, uri, name) ?: uri
+            else -> { context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null); uri }
+        }
     }.getOrElse { AppLog.w("files", "Couldn't rename a saved file: ${it.message}"); uri }
 
     /** Deletes a file saved with [save]. */
     fun delete(context: Context, uri: String) {
         if (uri.isEmpty()) return
-        val u = Uri.parse(uri)
-        runCatching {
-            if (DocumentsContract.isDocumentUri(context, u)) DocumentsContract.deleteDocument(context.contentResolver, u)
-            else context.contentResolver.delete(u, null, null)
-        }.onFailure { AppLog.w("files", "Couldn't delete a saved file: ${it.message}") }
+        synchronized(lock) {
+            val address = current(uri)
+            runCatching {
+                val file = PlainFiles.fileOf(address)
+                val u = Uri.parse(address)
+                when {
+                    file != null -> { check(PlainFiles.delete(file)) { "${file.name} is still there" }; scan(context, listOf(file.path)) }
+                    DocumentsContract.isDocumentUri(context, u) -> DocumentsContract.deleteDocument(context.contentResolver, u)
+                    else -> context.contentResolver.delete(u, null, null)
+                }
+            }.onFailure { AppLog.w("files", "Couldn't delete a saved file: ${it.message}") }
+        }
     }
 
-    private fun saveToMedia(context: Context, src: File, sub: String, name: String, mime: String): Uri? {
-        val (collection, root) = when {
-            mime.startsWith("video/") -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Movies"
-            mime.startsWith("audio/") -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Music"
-            else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to "Download"
+    /** [address], or where its file is now if it was moved to the main folder while someone still held the old one. */
+    fun current(address: String): String {
+        val path = PlainFiles.fileOf(address)?.path ?: paths[address] ?: return address
+        if (File(path).exists()) return address
+        return moved[path]?.let(PlainFiles::addressOf) ?: address
+    }
+
+    /** [FolderMove] moved the file at [from] to [to]. */
+    internal fun movedTo(from: String, to: File) { moved[from] = to }
+
+    /** The file [address] stands for, if it can be told: a file: address, one in the media store, or a document on this phone. */
+    @Suppress("DEPRECATION")
+    fun pathOf(context: Context, address: String): String? = runCatching {
+        PlainFiles.fileOf(address)?.path ?: Uri.parse(address).let { u ->
+            when (u.authority) {
+                MediaStore.AUTHORITY -> context.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)
+                    ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                "com.android.externalstorage.documents" -> DocumentsContract.getDocumentId(u).takeIf { it.startsWith("primary:") }
+                    ?.let { File(storageRoot(), it.substringAfter(':')).path }
+                else -> null
+            }
         }
+    }.getOrNull()
+
+    /** The names already in OBS Director › [sub], where the next file would go (lower case). */
+    fun takenNames(context: Context, sub: String): Set<String> = runCatching {
+        val names = when (places(context).first()) {
+            Place.MAIN -> File(mainFolder(), sub).list()?.toList().orEmpty()
+            Place.DOWNLOAD -> downloadNames(context, sub)
+            Place.CHOSEN -> treeNames(context, Uri.parse(Prefs.settings.value.filesTree), sub)
+        }
+        names.map { it.lowercase() }.toSet()
+    }.getOrDefault(emptySet())
+
+    fun scan(context: Context, paths: List<String>) {
+        if (paths.isNotEmpty()) runCatching { MediaScannerConnection.scanFile(context.applicationContext, paths.toTypedArray(), null, null) }
+    }
+
+    private fun saveToMain(context: Context, src: File, sub: String, name: String, mime: String): Uri {
+        val file = PlainFiles.write(src, File(mainFolder(), sub), name)
+        runCatching { MediaScannerConnection.scanFile(context.applicationContext, arrayOf(file.path), arrayOf(mime), null) }
+        return Uri.parse(PlainFiles.addressOf(file))
+    }
+
+    /** this app's own files in Download › OBS Director › [sub] */
+    private fun downloadNames(context: Context, sub: String): List<String> {
+        val names = ArrayList<String>()
+        context.contentResolver.query(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf("Download/$MAIN/$sub/"), null)?.use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { names += it }
+        }
+        return names
+    }
+
+    private fun saveToDownload(context: Context, src: File, sub: String, name: String, mime: String): Uri? {
+        val taken = runCatching { downloadNames(context, sub).map { it.lowercase() }.toSet() }.getOrDefault(emptySet())
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, PlainFiles.freeName(PlainFiles.safeName(name)) { it.lowercase() in taken })
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "$root/OBS Director/$sub")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$MAIN/$sub")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val resolver = context.contentResolver
-        val uri = resolver.insert(collection, values) ?: return null
+        val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values) ?: return null
         try {
             resolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: error("no stream")
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            pathOf(context, uri.toString())?.let { paths[uri.toString()] = it }
             return uri
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
         }
+    }
+
+    private fun treeNames(context: Context, tree: Uri, sub: String): List<String> {
+        val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val dir = child(context, tree, top, MAIN)?.let { child(context, tree, it, sub) } ?: return emptyList()
+        val names = ArrayList<String>()
+        context.contentResolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir)),
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { names += it }
+        }
+        return names
     }
 
     private fun saveToTree(context: Context, tree: Uri, src: File, sub: String, name: String, mime: String): Uri? {
@@ -126,7 +248,12 @@ object SavedFiles {
         val dir = child(context, tree, app, sub) ?: DocumentsContract.createDocument(resolver, app,
             DocumentsContract.Document.MIME_TYPE_DIR, sub) ?: return null
         val doc = DocumentsContract.createDocument(resolver, dir, mime, name) ?: return null
-        resolver.openOutputStream(doc)?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: return null
+        try {
+            resolver.openOutputStream(doc)?.use { out -> src.inputStream().use { it.copyTo(out) } } ?: error("no stream")
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+            throw e
+        }
         return doc
     }
 

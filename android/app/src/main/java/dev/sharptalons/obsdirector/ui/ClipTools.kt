@@ -88,9 +88,7 @@ internal fun playAac(file: String) = playAacAt(file, 0)
 internal fun shareAac(context: Context, file: String) {
     val f = Director.aacFile(file)
     if (!f.exists()) return
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.share", f)
-    dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND).setType("audio/mp4").putExtra(Intent.EXTRA_STREAM, uri)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share the AAC file").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    dev.sharptalons.obsdirector.core.ShareOut.open(context, f, "audio/mp4", "Share the AAC file")
 }
 
 /**
@@ -118,10 +116,11 @@ internal suspend fun shareClipsAudio(context: Context, clips: List<Pair<Recordin
 /** Cuts the clip as it is now and puts it in OBS Director › Clips on this phone (Save to phone on the clip sheet). */
 internal suspend fun saveClipAudio(context: Context, r: Recording, c: Clip) {
     val out = cutClipAudio(context, r, c) ?: return
-    val ok = withContext(Dispatchers.IO) {
-        dev.sharptalons.obsdirector.core.SavedFiles.save(context, out, dev.sharptalons.obsdirector.core.SavedFiles.CLIPS, out.name, "audio/mp4") != null
+    val saved = withContext(Dispatchers.IO) {
+        dev.sharptalons.obsdirector.core.SavedFiles.save(context, out, dev.sharptalons.obsdirector.core.SavedFiles.CLIPS, out.name, "audio/mp4")
+            ?.let { dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, it.toString(), dev.sharptalons.obsdirector.core.SavedFiles.CLIPS) }
     }
-    Director.toast(if (ok) "Saved to " + dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.CLIPS) + "." else "Couldn't save the clip to the phone.")
+    Director.toast(if (saved != null) "Saved to $saved." else "Couldn't save the clip to the phone.")
 }
 
 /** The clip's sound as it is now (edits included), cut into a file to share or save; null (with a message) when it can't be. */

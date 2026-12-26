@@ -21,7 +21,7 @@ data class Settings(
     /** How far the mix is turned down while a clip plays, percent (80 to 100, where 100 = silent). */
     val duckPct: Int = 80,
     val keepDays: Int = 30, // 0 = forever
-    /** the folder the person chose for saved files (a document tree); empty: Movies or Music › OBS Director */
+    /** the folder the person chose for saved files (a document tree); empty: the OBS Director folder ([SavedFiles]) */
     val filesTree: String = "",
     // clips
     val leadMinutes: Int = 1,
@@ -50,6 +50,8 @@ data class Settings(
     val remindMin: Int = 10,
     /** the three-step walkthrough (Connect, Listen, Clip) has been shown */
     val walkthroughSeen: Boolean = false,
+    /** "Set up this phone" (the permissions) has been shown */
+    val setupSeen: Boolean = false,
     // alerts
     val silenceSeconds: Int = 10, // 0 = off
     val alertClipping: Boolean = true,
@@ -122,6 +124,7 @@ object Prefs {
             clipLastSec = sp.getInt("clipLastSec", d.clipLastSec),
             remindMin = sp.getInt("remindMin", d.remindMin),
             walkthroughSeen = sp.getBoolean("walkthroughSeen", d.walkthroughSeen),
+            setupSeen = sp.getBoolean("setupSeen", d.setupSeen),
             diskHours = sp.getInt("diskHours", d.diskHours),
             dropsPerMinute = sp.getInt("dropsPerMinute", d.dropsPerMinute),
             holdMs = sp.getInt("holdMs", d.holdMs).coerceAtLeast(1000),  // 0.5 s is no longer offered
@@ -170,6 +173,7 @@ object Prefs {
             putInt("clipLastSec", s.clipLastSec)
             putInt("remindMin", s.remindMin)
             putBoolean("walkthroughSeen", s.walkthroughSeen)
+            putBoolean("setupSeen", s.setupSeen)
             putInt("diskHours", s.diskHours)
             putInt("dropsPerMinute", s.dropsPerMinute)
             putInt("holdMs", s.holdMs)

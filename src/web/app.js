@@ -699,6 +699,7 @@ const state = {
 	statusAt: 0,
 	clipStart: null,
 	clipName: null, // {name, number} of the running clip
+	cancelledName: null, // and of one just cancelled, while Undo can bring it back
 	aacJobs: {}, // OBS recordings being saved as AAC: {file: {stage, percent}}
 	lastSaved: '',
 	alerts: [],
@@ -2056,6 +2057,9 @@ function keepClipping() { reminder.showing = 0; render(); }
 function cancelClip() {
 	const kept = { running: store.get('runningClip'), start: state.clipStart, name: state.clipName };
 	store.set('runningClip', null); state.clipStart = null; state.clipName = null; state.lastSaved = 'Clip cancelled. Nothing saved.';
+	/* its number is kept for it while Undo can still bring it back */
+	state.cancelledName = kept.name;
+	setTimeout(() => { if (state.cancelledName === kept.name) state.cancelledName = null; }, 10000);
 	/* the cancel is news for a moment, not a standing line */
 	setTimeout(() => { if (state.lastSaved === 'Clip cancelled. Nothing saved.') { state.lastSaved = ''; render(); } }, 10000);
 	offerUndo('Clip cancelled', () => {
@@ -2953,7 +2957,8 @@ function boothOverlaps(clips) {
 	for (let i = 0; i < live.length; i++) for (let j = i + 1; j < live.length; j++) {
 		const a = live[i], b = live[j], ms = Math.min(a.to, b.to) - Math.max(a.from, b.from);
 		if (ms <= 0) continue;
-		const duplicate = ms >= 0.8 * Math.min(a.to - a.from, b.to - b.from);
+		/* the same clip twice: most of the shorter one, and not just a small part of a long one */
+		const duplicate = ms >= 0.8 * Math.min(a.to - a.from, b.to - b.from) && ms >= 0.5 * Math.max(a.to - a.from, b.to - b.from);
 		(out[a.id] = out[a.id] || []).push({ other: b, ms, duplicate });
 		(out[b.id] = out[b.id] || []).push({ other: a, ms, duplicate });
 	}
@@ -6738,6 +6743,9 @@ function openEditor(r, c) {
  * - Keys, with the sound focused: arrows 1 s (Shift 5 s), Space plays, Home to the start, End to 3 s before the end.
  *   Ctrl+Z undoes. Escape leaves fine-tuning, then closes.
  *
+ * - Save as copy: under the three keys. Saves what is on screen as a new clip, leaves this one as it was and goes back to
+ *   it, so one long clip gives several short ones.
+ *
  * Nothing changes until Save. Close or Escape with changes asks first.
  */
 /** A length or a time, only as long as it needs to be: "0:42", "12:09", "1:04:32". */
@@ -6822,6 +6830,27 @@ const EditView = {
 };
 
 const NOTHING_LEFT = 'That would leave almost nothing of the clip.';
+const COPY_FIRST = 'Move the start or the end first, then save that part as a copy.';
+/** the second of two quick taps on "Save as copy" does nothing */
+const COPY_QUICK_MS = 700;
+/** The number a copy of [c] gets: counted by name as new clips are (a clip from before names, within its own recording),
+ * past the one a running clip, or one just cancelled that Undo can bring back, will take. */
+function copyNumber(r, c) {
+	const name = c.name || '';
+	const same = (name ? recordings.flatMap((x) => x.clips) : r.clips).filter((x) => (x.name || '') === name);
+	let n = Math.max(same.length, ...same.map((x) => x.number || 0)) + 1;
+	const held = (state.clipStart !== null && state.clipName) || state.cancelledName;
+	if (held && held.name === name) n = Math.max(n, held.number + 1);
+	return n;
+}
+/** A new clip in [r] made from these ends and cut-outs of [c], which isn't touched. It takes c's note and tags; the rest is
+ * a new clip's. Its sound is the recording's, as c's is, so nothing of it is copied. */
+function copyOfClip(r, c, start, end, skips) {
+	const copy = { id: newId(), startMs: start, endMs: end, note: c.note || '', createdAt: Date.now(), name: c.name || '', number: copyNumber(r, c), pc: state.pc || '' };
+	if (c.tags) copy.tags = c.tags.slice();
+	if (skips.length) copy.skips = skips.map((k) => k.slice());
+	return copy;
+}
 const GLIDE_MS = 250;
 
 function editorPage() {
@@ -6993,6 +7022,22 @@ function editorPage() {
 		r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
 		view.edit = null; backToClip(); toast('Clip saved · ' + hms(kept)); render();
 	};
+	/* Save as copy: what is on screen becomes a new clip, and this one is shown as it was, ready for the next part */
+	const saveCopy = () => {
+		if (t.saved || performance.now() - (t.copiedAt || -1e9) < COPY_QUICK_MS) return;
+		if (!changed()) return toast(COPY_FIRST);
+		t.copiedAt = performance.now();
+		const copy = copyOfClip(r, c, t.start, t.end, ownSkips());
+		stopTrim();
+		r.clips.push(copy); r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
+		const b = edit();
+		restore({ start: c.startMs, end: c.endMs, skips: cleanSkips(c) }); noteChange(b);
+		t.mode = { k: 'clip' }; t.back = null; t.hearing = null; t.announced = '';
+		glide(EditView.fit(c.startMs, c.endMs));
+		feedback.detent();
+		render();
+		toast('Saved as Clip ' + copy.number + ' · ' + hms(keptMs(copy)));
+	};
 	const top = edTop({ small: 'Edit audio', title: clipName(c, r), titleId: 'editor-title', closeName: 'Close the editor', onclose: askOrLeave, action: 'Save', actionOff: !changed(), onaction: doSave });
 	const save = top.querySelector('.ex-action');
 
@@ -7052,7 +7097,9 @@ function editorPage() {
 		h('div.ea-transport', round('Back 5 seconds', 'back5', () => place(t.head - 5000), { key: 'back5', size: 34 }),
 			h('button.ea-play', { type: 'button', 'data-key': 'ex-play', 'aria-label': sounding ? 'Pause' : 'Play', onclick: playPause }, icon(sounding ? 'pause' : 'play', 36)),
 			round('On 5 seconds', 'fwd5', () => place(t.head + 5000), { key: 'fwd5', size: 34 })),
-		h('div.ea-bigs', bigKey('Start here', 'startHere', '', can().start, () => endHere('start')), bigKey('Cut out', 'cut', '.red', can().cut, cutOut), bigKey('End here', 'endHere', '', can().end, () => endHere('end')))];
+		h('div.ea-bigs', bigKey('Start here', 'startHere', '', can().start, () => endHere('start')), bigKey('Cut out', 'cut', '.red', can().cut, cutOut), bigKey('End here', 'endHere', '', can().end, () => endHere('end'))),
+		/* tonal: Save stays the page's bright key. Off like the others until something is changed, and a tap says why */
+		h('div.ea-row', h('button.ea-wide.ea-copy' + (changed() ? '' : '.cant'), { type: 'button', 'data-key': 'save-copy', 'aria-description': changed() ? null : 'Not possible here', onclick: saveCopy }, icon('copy', 22), h('span', 'Save as copy')))];
 	const panelHead = (cls, words) => h('div.ea-head', h('span.ea-dot' + cls), h('b', { 'aria-live': 'polite' }, words), h('button.ea-done', { type: 'button', 'data-key': 'done', onclick: done }, 'Done'));
 	const nudges = (what, run) => h('div.ea-nudges', [[-1000, '−1', 'second', '1 second earlier'], [-100, '−0.1', 'tenth', 'a tenth of a second earlier'],
 		[100, '+0.1', 'tenth', 'a tenth of a second later'], [1000, '+1', 'second', '1 second later']].map(([by, fig, unit, name]) =>
@@ -7246,6 +7293,10 @@ function editorPage() {
 			b.classList.toggle('cant', !yes);
 			if (yes) b.removeAttribute('aria-description'); else b.setAttribute('aria-description', 'Not possible here');
 		});
+		for (const b of panel.querySelectorAll('.ea-copy')) {
+			b.classList.toggle('cant', !ch);
+			if (ch) b.removeAttribute('aria-description'); else b.setAttribute('aria-description', 'Not possible here');
+		}
 		for (const [el, which] of [[startSpot, 'start'], [endSpot, 'end']]) {
 			el.setAttribute('aria-valuemax', String(Math.round(total() / 1000)));
 			el.setAttribute('aria-valuenow', String(Math.round(half(which) / 1000)));

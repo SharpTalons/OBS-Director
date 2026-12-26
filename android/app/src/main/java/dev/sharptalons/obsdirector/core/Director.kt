@@ -1100,6 +1100,8 @@ object Director {
     fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
+    /** the name and number of the running clip, or of one just cancelled that Undo can bring back */
+    internal fun reservedClip(): Pair<String, Int>? = runningName?.takeIf { runningClip.value != null } ?: cancelled?.name
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
     private var idleName: Pair<String, String?>? = null
 

@@ -453,7 +453,8 @@ object Booth {
             val a = live[i]; val b = live[j]
             val ms = minOf(a.toMs, b.toMs) - maxOf(a.fromMs, b.fromMs)
             if (ms <= 0) continue
-            val dup = ms >= 0.8 * minOf(a.toMs - a.fromMs, b.toMs - b.fromMs)
+            // the same clip twice: most of the shorter one, and not just a small part of a long one
+            val dup = ms >= 0.8 * minOf(a.toMs - a.fromMs, b.toMs - b.fromMs) && ms >= 0.5 * maxOf(a.toMs - a.fromMs, b.toMs - b.fromMs)
             out.getOrPut(a.id) { ArrayList() } += Overlap(b, ms, dup)
             out.getOrPut(b.id) { ArrayList() } += Overlap(a, ms, dup)
         }

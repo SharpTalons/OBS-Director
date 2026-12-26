@@ -52,6 +52,11 @@ object RepairManager {
 
     fun kick() { wake.trySend(Unit) }
 
+    /** Files being made for a clip not saved yet ([ClipCopy]): not to be cleared away as unused. */
+    private val held = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    fun hold(name: String) { held += name }
+    fun release(names: Collection<String>) { held -= names.toSet() }
+
     /** The person chose: "live" or "obs". */
     fun choose(file: String, clipId: String, source: String) {
         ClipStore.update(file) { r -> r.copy(clips = r.clips.map { if (it.id == clipId) it.copy(sourceChosen = true, audioSource = source) else it }) }
@@ -105,7 +110,7 @@ object RepairManager {
             }
         }
         // repaired sound no clip uses any more (a clip deleted, or trimmed and made again)
-        val used = ClipStore.recordings.value.flatMap { r -> r.clips.map { it.repairedFile } }.toSet()
+        val used = held.toSet() + ClipStore.recordings.value.flatMap { r -> r.clips.map { it.repairedFile } }
         dir.listFiles()?.forEach { if (it.name.removeSuffix(".env") !in used) it.delete() }
         if (repaired > 0) Director.toast(if (repaired == 1) "1 choppy clip replaced with the clean OBS sound." else "$repaired choppy clips replaced with the clean OBS sound.")
         else if (failedLineUp > 0) Director.toast("Couldn't line up the OBS copy with ${if (failedLineUp == 1) "a choppy clip" else "$failedLineUp choppy clips"}, so ${if (failedLineUp == 1) "it keeps" else "they keep"} the live sound.")

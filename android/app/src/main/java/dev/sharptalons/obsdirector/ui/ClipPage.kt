@@ -115,7 +115,7 @@ object RepairWish {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
-                      onPlayVideo: (PhoneVideo) -> Unit, onBack: () -> Unit, editBack: Boolean = true) {
+                      onPlayVideo: (PhoneVideo) -> Unit, onBack: () -> Unit, onQueue: () -> Unit, editBack: Boolean = true) {
     val all by ClipStore.recordings.collectAsState()
     val loading by ClipPlayer.loading.collectAsState()
     val busy by Busy.now.collectAsState()
@@ -138,7 +138,6 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val onPhone = pv?.let { phone["${it.file}|${c.id}"] } ?: r.obsFiles().firstNotNullOfOrNull { f -> phone["$f|${c.id}"] }
     val arriving = pv?.let { coming["${it.file}|${c.id}"] }
     val job = pv?.job
-    var extracting by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
     var shareAsk by remember { mutableStateOf(false) }
     val asks by Booth.requests.collectAsState()
@@ -168,15 +167,19 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // paused (by the person, or by another app): the key says Play, and carries on from there
+            val playback by ClipPlayer.playback.collectAsState()
+            val paused = playback.playing && playback.key == key && playback.paused
+            val audioLabel = if (loading == key) "Loading…" else if (playing && !paused) "Playing…" else "Play audio"
+            val playAudio = { if (paused) { PlayerUi.page.value = true; ClipPlayer.resume() } else onPlay() }
             // the picture: tapping it plays the video when there is one, else the sound
-            ClipPicture(r, c, onPhone) { if (onPhone != null) onPlayVideo(onPhone) else onPlay() }
+            ClipPicture(r, c, onPhone) { if (onPhone != null) onPlayVideo(onPhone) else playAudio() }
             // the players: Play video bright and Play audio tonal, or Play audio alone and bright
-            val audioLabel = if (loading == key) "Loading…" else if (playing) "Playing…" else "Play audio"
             val players: @Composable (Modifier) -> Unit = { m ->
                 if (onPhone != null) {
                     PlayPill("Play video", Icons.Outlined.PlayArrow, main = true, modifier = m) { onPlayVideo(onPhone) }
-                    PlayPill(audioLabel, Icons.Outlined.Headphones, working = loading == key, modifier = m, onClick = onPlay)
-                } else PlayPill(audioLabel, Icons.Outlined.PlayArrow, main = true, working = loading == key, modifier = m, onClick = onPlay)
+                    PlayPill(audioLabel, Icons.Outlined.Headphones, working = loading == key, modifier = m, onClick = playAudio)
+                } else PlayPill(audioLabel, Icons.Outlined.PlayArrow, main = true, working = loading == key, modifier = m, onClick = playAudio)
             }
             if (big) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.fillMaxWidth()) }
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.weight(1f)) }
@@ -199,10 +202,11 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                         VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> downloading = true
                         VideoAct.UPDATE -> ClipStudioing.fix(r, c)
                         VideoAct.TRY_ROOM -> tryRoom(context, pv?.let { room["${it.file}|${c.id}"] } ?: 0)
+                        VideoAct.QUEUE -> onQueue()
+                        VideoAct.EXTRACT, VideoAct.ASK, VideoAct.EXTRACT_AGAIN -> pv?.request()
                         null -> {}
-                        else -> extracting = true
                     }
-                }, onAgain = { extracting = true }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else extracting = true })
+                }, onAgain = { pv?.request() }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else onQueue() })
             }
             // plain rows: the sound's repair, the booth list, Delete clip
             Column {
@@ -219,12 +223,6 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             unfinished = (onPhone?.key ?: "${r.file}|${c.id}") in unsaved)
     }
 
-    val jobsNow by Booth.jobs.collectAsState()
-    val pcOnce by Booth.once.collectAsState()
-    if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
-        queued = queuedJob(jobsNow, boothLists, pv.file, pv.fileClip), canChange = pcOnce,
-        onGo = { now -> pv.request(now) },
-        onDismiss = { extracting = false })
     if (downloading && pv != null && job != null)
         DownloadSheet(pv.file, c.id, job, c.shortName(), clipTitle(r, c), pv.fileClip.keptMs) { downloading = false }
     if (shareAsk && onPhone != null) ShareWhat(c.shortName(), onVideo = {

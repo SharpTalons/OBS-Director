@@ -3,7 +3,6 @@ package dev.sharptalons.obsdirector.ui
 import dev.sharptalons.obsdirector.core.SizeChoice
 import dev.sharptalons.obsdirector.core.VideoSizes
 import androidx.compose.runtime.collectAsState
-import dev.sharptalons.obsdirector.core.VideoQueue
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.filled.PlayArrow
 import android.media.MediaMetadataRetriever
@@ -23,7 +22,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Stop
@@ -145,47 +143,6 @@ internal fun DownloadSheet(obsFile: String, clipId: String, job: VideoJob, headi
         }
         Text((if (space.totalBytes > 0) "${bytesText(space.freeBytes)} free here. " else "") + "It goes to " +
             dev.sharptalons.obsdirector.core.SavedFiles.where(dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS) + " on this phone, and stays on the PC too.",
-            style = Type.body.copy(color = T.text2))
-    }
-}
-
-/**
- * Extract video using clip (box 14): the clip's card and when (now or after the service). The PC keeps the video in full
- * camera quality; the size is asked when it is downloaded. A listener asks the controller for it instead.
- */
-@Composable
-internal fun ExtractSheet(obsFile: String, n: Int?, clip: Clip, lengthMs: Long, recording: Boolean, controller: Boolean,
-                          onGo: (now: Boolean) -> Unit, onDismiss: () -> Unit, queued: VideoJob? = null, canChange: Boolean = true) {
-    // already on the PC's queue: the sheet changes when that one job starts, it never adds one
-    val whenFirst = queued?.whenToMake ?: if (recording) "after" else "now"
-    var whenTo by rememberSaveable(obsFile, clip.id) { mutableStateOf(whenFirst) }
-    // only a video the PC hasn't begun can start at another time, and only a PC that knows how can change it
-    val whenOpen = queued == null || canChange && !VideoQueue.started(queued)
-    // the booth list's number, else the clip's own
-    val num = n ?: clip.number.takeIf { it > 0 }
-    val name = clip.note.trim().ifEmpty { num?.let { "Clip $it" } ?: "This clip" }
-    val title = when { queued != null -> "Already in the queue"; controller -> "Extract video using clip"; else -> "Ask for the video" }
-    val sub = when {
-        queued == null -> (if (controller) "" else "The controller approves it. ") + "Cut from the OBS recording on the PC."
-        whenOpen -> "The PC extracts this video once. You can change when it starts."
-        else -> "The PC extracts this video once."
-    }
-    BoxSheet(title, sub, onClose = onDismiss,
-        closeName = if (queued != null) "Close" else if (controller) "Close Extract video" else "Close Ask for the video",
-        main = if (queued != null) BoxKey("Save change", enabled = whenOpen && whenTo != whenFirst) { onGo(whenTo == "now"); onDismiss() }
-            else BoxKey(if (controller) "Extract video using clip" else "Ask for it", Icons.Outlined.Laptop) { onGo(whenTo == "now"); onDismiss() },
-        second = if (queued != null) BoxKey("Close", onClick = onDismiss) else null) {
-        // the name, and under it the number (when the name isn't already it) and the length
-        ClipCard(name, listOfNotNull(num?.let { "Clip $it" }?.takeIf { it != name }, clipLength(lengthMs)).joinToString(" · "))
-        // this phone's own clip says what of it OBS wasn't recording, before the video is asked for
-        val recs by dev.sharptalons.obsdirector.core.ClipStore.recordings.collectAsState()
-        recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clip.id }?.let { notRecordedNow(r, it) } }?.let { WarnLine(it) }
-        if (whenOpen) ChoiceCards("When", listOf(
-            Triple("now", "Now", if (queued != null) "As soon as the videos ahead of it are done."
-                else "Ready in about ${maxOf(1, lengthMs / 60_000)} min. The PC works harder" + (if (recording) " while OBS records." else ".")),
-            Triple("after", "After the service", "Starts when OBS stops recording and streaming.")), whenTo) { whenTo = it }
-        else if (queued != null && !canChange) Text("The PC app needs the update to change when it starts.", style = Type.body.copy(color = T.text2))
-        if (controller) Text("The PC keeps it in full camera quality. You choose the size when you download it to this phone.",
             style = Type.body.copy(color = T.text2))
     }
 }

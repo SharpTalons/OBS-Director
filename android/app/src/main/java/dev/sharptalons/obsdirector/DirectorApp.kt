@@ -21,6 +21,7 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.StudioProjects.init(this)
         pruneStudioProjects()
         dev.sharptalons.obsdirector.audio.ClipPlayer.init(this)
+        dev.sharptalons.obsdirector.audio.PlayFocus.init(this)
         // a playing clip's name and controls on the lock screen
         dev.sharptalons.obsdirector.service.ClipMedia.init(this)
         // files the old automatic copy left in Music › OBS Director go; only exported files stay there now

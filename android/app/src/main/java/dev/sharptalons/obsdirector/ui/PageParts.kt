@@ -212,7 +212,7 @@ internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: Phone
     canExtract = canExtract, noRetry = noRetry, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
     soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
-    job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
+    job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
     errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
     warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded, unrecorded = unrecorded,

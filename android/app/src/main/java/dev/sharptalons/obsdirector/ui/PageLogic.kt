@@ -24,28 +24,31 @@ internal enum class VideoStep { DOWNLOADING, CHANGED, FAILED, EXTRACTING, WAITIN
 internal enum class VideoTone { OK, AMBER, RED, BLUE, PLAIN }
 
 /** What the button of the card does; [VideoCard.buttonName] is its whole name for TalkBack. */
-internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, CHANGE, WHEN_READY, TRY_ROOM }
+internal enum class VideoAct { EXTRACT, ASK, DOWNLOAD, UPDATE, EXTRACT_AGAIN, QUEUE, WHEN_READY, TRY_ROOM }
 
 /**
- * Where a video waiting on the PC stands: the pill's [words] ("In the queue · next"), how many go [ahead] of it, whether it
- * waits for the service's end ([after]), is [paused], or the PC app isn't running ([off]).
+ * Where a video waiting on the PC stands: the pill's [words] ("In the queue · next"), how many go [ahead] of it, whether it is
+ * [paused], waits for the stream to end ([stream]), or the PC app isn't running ([off]).
  */
-internal data class QueuePlace(val words: String, val ahead: Int = 0, val after: Boolean = false, val paused: Boolean = false, val off: Boolean = false, val space: Boolean = false)
+internal data class QueuePlace(val words: String, val ahead: Int = 0, val paused: Boolean = false, val off: Boolean = false, val space: Boolean = false, val stream: Boolean = false)
 
-/** [job]'s place among [jobs], while it waits; null for a job that doesn't. [live]: OBS records or streams. */
-internal fun queuePlace(job: VideoJob?, jobs: List<VideoJob>, live: Boolean, app: PcApp?): QueuePlace? {
+/** [job]'s place among [jobs], while it waits; null for a job that doesn't. */
+internal fun queuePlace(job: VideoJob?, jobs: List<VideoJob>, app: PcApp?): QueuePlace? {
     if (job == null || job.state != "waiting" && job.state != "paused") return null
-    val paused = job.state == "paused" || app?.paused == true
-    val after = live && job.whenToMake == "after"
-    return QueuePlace(VideoQueue.words(job, jobs, live, app?.paused == true), VideoQueue.ahead(job, jobs, live), after, paused, app?.running == false, VideoQueue.noSpace(job))
+    val stream = job.state == "waiting" && app?.waitsForStream == true
+    val paused = job.state == "paused" || app?.paused == true && !stream
+    return QueuePlace(VideoQueue.words(job, jobs, app), VideoQueue.ahead(job, jobs), paused, app?.running == false, VideoQueue.noSpace(job), stream)
 }
+
+/** Why everything waits while OBS streams, on a waiting video's page and above the video queue. */
+internal const val STREAM_FULL = "OBS is streaming, so the PC waits. It carries on by itself when the stream ends."
 
 /** The waiting video's one line on Clip info. */
 private fun queueLine(q: QueuePlace): String = when {
+    q.stream -> STREAM_FULL
     q.space -> "Waiting for space on the PC. It starts by itself once there is room."
     q.off -> "The PC app isn't running. It starts it once it is."
     q.paused -> "Paused on the PC."
-    q.after -> "Starts when OBS stops recording and streaming."
     q.ahead == 0 -> "The PC starts it as soon as it can."
     q.ahead == 1 -> "1 video is ahead of it."
     else -> "${q.ahead} videos are ahead of it."
@@ -80,7 +83,6 @@ internal data class VideoFacts(
     /** the newest job on the PC for this clip: its state (null: none), how far, when, and what went wrong */
     val job: String? = null,
     val progress: Double = 0.0,
-    val after: Boolean = false,
     val error: String = "",
     val detail: String = "",
     /** the clip changed since the PC's video was made (its booth list signature differs) */
@@ -184,7 +186,7 @@ internal fun changeWords(shrankMs: Long, grewMs: Long): String =
 
 /**
  * The one state of a clip's video, the first that fits: downloading; the sound changed; failed or missing; extracting;
- * waiting on the PC (or after the service); comes to this phone by itself; ready on the PC; on this phone; none yet.
+ * waiting on the PC; comes to this phone by itself; ready on the PC; on this phone; none yet.
  * Null: no card (the clip isn't in an OBS recording the PC can cut, and no video is on the phone). The conditions are
  * the ones the clip page had before as separate rows.
  */
@@ -264,11 +266,11 @@ private fun videoState(f: VideoFacts): VideoCard? {
             button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later, quiet = chosen,
             percent = pct(f.progress), extracted = f.progress.toFloat().coerceIn(0f, 1f), extractedLabel = "Extracting", short = "Extracting " + pct(f.progress))
         f.canExtract && pending -> {
-            val q = f.queue ?: QueuePlace("In the queue", after = f.after)
+            val q = f.queue ?: QueuePlace("In the queue")
             VideoCard(VideoStep.WAITING, VideoTone.PLAIN, q.words, queueLine(q),
-                button = whenReady ?: "Change when", buttonName = if (whenReady != null) whenReadyName else "Change when it starts", act = whenReadyAct ?: VideoAct.CHANGE,
-                quiet = chosen, second = if (whenReady != null) "Change when" else null, secondName = if (whenReady != null) "Change when it starts" else null,
-                secondAct = if (whenReady != null) VideoAct.CHANGE else null, note = later, extractedLabel = "Extracting", short = q.words)
+                button = whenReady ?: "Video queue", buttonName = if (whenReady != null) whenReadyName else "Open the video queue", act = whenReadyAct ?: VideoAct.QUEUE,
+                quiet = chosen || whenReady == null, second = if (whenReady != null) "Video queue" else null, secondName = if (whenReady != null) "Open the video queue" else null,
+                secondAct = if (whenReady != null) VideoAct.QUEUE else null, note = later, extractedLabel = "Extracting", short = q.words)
         }
         f.canExtract && f.wanted && !f.onPhone && f.job != "done" -> VideoCard(VideoStep.COMING, VideoTone.PLAIN, later.orEmpty(),
             "You don't need to do anything", button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, quiet = true, short = "Downloads when ready")

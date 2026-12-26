@@ -60,7 +60,6 @@ class PageLogicTest {
         val x = videoCard(off.copy(job = "cutting", progress = 0.45))!!
         assertEquals("45%", x.percent); assertEquals(0.45f, x.extracted, 0.001f); assertEquals(VideoAct.WHEN_READY, x.act)
         assertNull("a listener gets no download", videoCard(off.copy(job = "cutting", controller = false))!!.button)
-        assertEquals("In the queue · after the service", videoCard(off.copy(job = "waiting", after = true, queue = QueuePlace("In the queue · after the service", after = true)))!!.title)
         assertEquals("The PC starts it as soon as it can.", videoCard(off.copy(job = "waiting", wanted = true))!!.line)
         val r = videoCard(off.copy(job = "done"))!!
         assertEquals(VideoAct.DOWNLOAD, r.act); assertEquals("Download extracted video to this phone", r.buttonName)
@@ -75,13 +74,13 @@ class PageLogicTest {
     @Test fun downloadWhenReadyIsTheMainActionWhileItWaits() {
         val w = videoCard(off.copy(job = "waiting"))!!
         assertEquals("Download when ready", w.button); assertEquals(VideoAct.WHEN_READY, w.act)
-        assertEquals("Change when", w.second); assertEquals(VideoAct.CHANGE, w.secondAct); assertNull(w.note)
+        assertEquals("Video queue", w.second); assertEquals(VideoAct.QUEUE, w.secondAct); assertNull(w.note)
         val chosen = videoCard(off.copy(job = "waiting", wanted = true, wantedSize = "720p"))!!
-        assertEquals("Change size", chosen.button); assertTrue("two quiet keys once chosen", chosen.quiet && chosen.second == "Change when"); assertEquals("Downloads when ready · 720p", chosen.note)
+        assertEquals("Change size", chosen.button); assertTrue("two quiet keys once chosen", chosen.quiet && chosen.second == "Video queue"); assertEquals("Downloads when ready · 720p", chosen.note)
         val running = videoCard(off.copy(job = "cutting", wanted = true, wantedSize = "480p"))!!
         assertNull("only the download while it is made", running.second); assertEquals("Downloads when ready · 480p", running.note)
         val listener = videoCard(off.copy(job = "waiting", controller = false))!!
-        assertEquals("Change when", listener.button); assertEquals(VideoAct.CHANGE, listener.act); assertNull(listener.second)
+        assertEquals("Video queue", listener.button); assertEquals(VideoAct.QUEUE, listener.act); assertTrue(listener.quiet); assertNull(listener.second)
     }
 
     /** The card a real phone showed after a failed extraction: ffmpeg's own words, many lines of them. */
@@ -127,7 +126,7 @@ class PageLogicTest {
         assertEquals("Sound changed" to VideoTone.AMBER, rowStatus(videoCard(off.copy(onPhone = true, soundChanged = true))))
         assertEquals("Ready on the PC" to VideoTone.OK, rowStatus(videoCard(off.copy(job = "done"))))
         assertEquals("In the queue · next" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", queue = QueuePlace("In the queue · next")))))
-        assertEquals("In the queue" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting", after = true))))
+        assertEquals("In the queue" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(job = "waiting"))))
         assertEquals("Downloads when ready" to VideoTone.PLAIN, rowStatus(videoCard(off.copy(wanted = true))))
         assertEquals("Downloading" to VideoTone.BLUE, rowStatus(videoCard(off.copy(downloading = true))))
         assertNull(rowStatus(null))

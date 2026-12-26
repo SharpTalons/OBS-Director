@@ -4,7 +4,7 @@ import java.security.MessageDigest
 
 /**
  * The PC's video queue, as this phone reads it from the job list. The PC app takes one job at a time: those it was given an
- * order for first, then the oldest; it passes over paused ones, and "after the service" ones while OBS records or streams
+ * order for first, then the oldest; it passes over paused ones, and holds the whole list while OBS streams
  * (clip-cutter/cutter-engine.cpp, CutterEngine::jobs and tick). Kept apart from the screen so it can be tested.
  */
 object VideoQueue {
@@ -14,8 +14,6 @@ object VideoQueue {
 
     fun running(j: VideoJob) = j.state in WORKING
     fun active(j: VideoJob) = j.state in ACTIVE
-    /** Whether the PC has begun on it: its "when" can't be changed any more. */
-    fun started(j: VideoJob) = running(j) || j.progress > 0
 
     /** The job that stands for clip [clipId] of [file] cut as it is now ([cut]): waiting, paused or being made. */
     fun active(jobs: List<VideoJob>, file: String, clipId: String, cut: String): VideoJob? =
@@ -25,9 +23,9 @@ object VideoQueue {
     fun inOrder(jobs: List<VideoJob>): List<VideoJob> = jobs.filter { active(it) }
         .sortedWith(compareBy({ !running(it) }, { it.order ?: Int.MAX_VALUE }, { it.created }))
 
-    /** How many go before [job] (being made, or waiting and taken earlier); [live]: OBS records or streams. */
-    fun ahead(job: VideoJob, jobs: List<VideoJob>, live: Boolean): Int = inOrder(jobs).takeWhile { it.id != job.id }
-        .count { running(it) || (it.state == "waiting" && !(live && it.whenToMake == "after")) }
+    /** How many go before [job] (being made, or waiting and taken earlier). */
+    fun ahead(job: VideoJob, jobs: List<VideoJob>): Int = inOrder(jobs).takeWhile { it.id != job.id }
+        .count { running(it) || it.state == "waiting" }
 
     /** "next" for the first in line, else its place: "3rd". */
     fun place(ahead: Int): String {
@@ -37,12 +35,20 @@ object VideoQueue {
         return "$n$end"
     }
 
-    /** A waiting video's words. [held]: the PC app is paused. */
-    fun words(job: VideoJob, jobs: List<VideoJob>, live: Boolean, held: Boolean): String = "In the queue · " + when {
-        job.state == "paused" || held -> "paused"
-        noSpace(job) -> "waiting for space"
-        live && job.whenToMake == "after" -> "after the service"
-        else -> place(ahead(job, jobs, live))
+    /** the short words for a video the PC holds back because OBS streams */
+    const val WAITS_STREAM = "Waiting · OBS is streaming"
+    const val WAITS_SAVE = "In the queue · waiting for OBS to save this moment"
+    /** OBS hasn't written the clip's last seconds yet. */
+    fun stillRecording(j: VideoJob) = j.state == "waiting" && j.errorCode == "still_recording"
+
+    /** A waiting video's words; [app]: what the PC app says of itself. One paused by hand says so whatever else holds. */
+    fun words(job: VideoJob, jobs: List<VideoJob>, app: PcApp?): String = when {
+        job.state == "paused" -> "In the queue · paused"
+        app?.waitsForStream == true -> WAITS_STREAM
+        app?.paused == true -> "In the queue · paused"
+        stillRecording(job) -> WAITS_SAVE
+        noSpace(job) -> "In the queue · waiting for space"
+        else -> "In the queue · " + place(ahead(job, jobs))
     }
 
     /** Whether it waits for room on the PC's drive (it carries on by itself). */

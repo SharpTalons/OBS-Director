@@ -573,6 +573,7 @@ fun MonitorClipInfo(modifier: Modifier, onOpenRecording: (String) -> Unit) {
             // its video plays where the session's videos are: Recordings, at this clip
             onPlayVideo = { monitorClip.value = null; onOpenRecording("${r.file}|${c.id}") },
             onBack = { monitorClip.value = null },
+            onQueue = { queueAsked.value = true; monitorClip.value = null; onOpenRecording("") },
             // the editors open over this page, so it is still here when they close
             editBack = false)
     }

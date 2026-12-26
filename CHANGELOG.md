@@ -10,7 +10,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - PC app: in the video editor, the start and end are thin lines with a small bar to drag.
 
 ### Fixed
-- Browser: a playing clip or video pauses when another app takes the sound, like other players.
+- **A playing clip or video pauses when another app starts playing,** on the phone and in the browser, like other players. On the phone also when a call comes in or headphones are pulled out.
+- Phone: a paused clip's page no longer says "Playing…", and Play carries on where it stopped.
 - Browser: headphone keys and the lock screen control what is playing.
 - PC app: a clip from a plain MP4 that is still being recorded says why it waits.
 - Browser: messages are no longer hidden behind a clip's page or the player.

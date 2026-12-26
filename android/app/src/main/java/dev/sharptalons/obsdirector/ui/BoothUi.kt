@@ -51,6 +51,7 @@ import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Overlap
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.PcApp
 import dev.sharptalons.obsdirector.core.VideoJob
 import dev.sharptalons.obsdirector.core.VideoRequest
 
@@ -64,7 +65,7 @@ import dev.sharptalons.obsdirector.core.VideoRequest
 internal fun BoothClip.asClip() = Clip(id, fromMs, toMs, skips = skips)
 
 /** A video's state in a few words, with its tone; null for no video. */
-internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = when {
+internal fun videoWords(j: VideoJob?, clipSig: String?, app: PcApp? = null): Pair<String, Tint>? = when {
     j == null -> null
     j.state == "done" && clipSig != null && j.sig.isNotEmpty() && j.sig != clipSig -> "Changed since the video" to Tints.amber
     j.state == "done" -> "Video ready" to Tints.ok
@@ -73,7 +74,8 @@ internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = w
     j.state == "failed" -> (if (j.errorCode == "nothing_captured") "This clip has no video" else "Video didn't work") to Tints.rec
     j.state == "missing" -> "Recording not found on the PC" to Tints.rec
     j.state == "paused" -> "In the queue · paused" to Tints.neutral
-    j.whenToMake == "after" -> "In the queue · after the service" to Tints.neutral
+    app?.waitsForStream == true -> VideoQueue.WAITS_STREAM to Tints.neutral
+    VideoQueue.stillRecording(j) -> VideoQueue.WAITS_SAVE to Tints.neutral
     else -> "In the queue" to Tints.neutral
 }
 
@@ -95,8 +97,7 @@ private fun RequestCard(q: VideoRequest) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Tints.amber.bg).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("${q.by.ifBlank { "Someone" }} asks for the video of ${q.clip.name}", style = Type.row.copy(color = Tints.amber.ink))
-        Text(BoothClock.span(q.clip.fromMs, q.clip.toMs) + " · " + clipLength(q.clip.keptMs) +
-            (if (q.whenToMake == "after") " · after the service" else " · now"), style = Type.meta.copy(color = Tints.amber.ink))
+        Text(BoothClock.span(q.clip.fromMs, q.clip.toMs) + " · " + clipLength(q.clip.keptMs), style = Type.meta.copy(color = Tints.amber.ink))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BoothButton("Approve", Icons.Outlined.Check, strong = true) { Booth.decide(q.rid, true) }
             BoothButton("Decline", Icons.Outlined.Close) { Booth.decide(q.rid, false) }
@@ -176,6 +177,7 @@ internal fun BoothSection(file: String) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, video: VideoJob?, controller: Boolean) {
+    val app by Booth.app.collectAsState()
     var asking by remember { mutableStateOf(false) }
     val settings by Prefs.settings.collectAsState()
     val mine = c.byId == settings.deviceId
@@ -197,7 +199,7 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             if (c.edited) add("Changed by ${if (mine) "you" else c.by.ifBlank { "its maker" }}" to Tints.amber)
             overlaps.forEach { o -> add((if (o.duplicate) "Same as Clip ${o.other.n}" else "Overlaps Clip ${o.other.n} by ${clipLength(o.ms)}") to
                 if (o.duplicate) Tints.orange else Tints.neutral) }
-            videoWords(video, c.sig)?.let { add(it) }
+            videoWords(video, c.sig, app)?.let { add(it) }
             video?.takeIf { it.done }?.let { missingNow(it) }?.let { add(it to Tints.amber) }
         }
         if (labels.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite },
@@ -216,14 +218,11 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
                 val label = when { !controller -> "Ask for the video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract video" }
                 // no key where a new try would only fail the same way
                 if ((video == null || video.done || video.state == "failed" || video.state == "missing") && !sameFailureAgain(video, c.asClip()))
-                    BoothButton(label, Icons.Outlined.Movie, strong = controller && c.state == "official" && (video == null || again)) { asking = true }
+                    BoothButton(label, Icons.Outlined.Movie, strong = controller && c.state == "official" && (video == null || again)) { Booth.requestVideo(file, c.id, Clip(c.id, c.fromMs, c.toMs, note = c.title, number = c.n, skips = c.skips), personal = false) }
             }
             if (controller && c.state == "official" && !mine) BoothButton("Put aside") { Booth.setState(file, c.id, "hidden", "${c.name} put aside.") }
         }
     }
-    if (asking) ExtractSheet(file, c.n, Clip(c.id, c.fromMs, c.toMs), c.keptMs, Director.status.collectAsState().value.let { it.recActive && it.file == file }, controller,
-        onGo = { now -> Booth.requestVideo(file, c.id, now, Clip(c.id, c.fromMs, c.toMs, note = c.title, number = c.n, skips = c.skips), personal = false) },
-        onDismiss = { asking = false })
 }
 
 /**
@@ -256,17 +255,12 @@ internal fun boothPlace(onList: BoothClip, mine: Clip, controller: Boolean): Str
     else -> "Put aside on the booth list"
 }
 
-/** The job that already stands for clip [fileClip] (in file times) of [file] as it is now: asking again would make nothing new. */
-internal fun queuedJob(jobs: List<VideoJob>, lists: Map<String, List<BoothClip>>, file: String, fileClip: Clip): VideoJob? =
-    VideoQueue.active(jobs, file, fileClip.id, VideoQueue.cut(lists[file]?.firstOrNull { it.id == fileClip.id && it.state == "official" }
-        ?.let { Clip(it.id, it.fromMs, it.toMs, skips = it.skips) } ?: fileClip))
-
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
 internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
     /** the clip changed since its video was made */
     val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
     internal var fileSig: String? = null
-    fun request(now: Boolean) = Booth.requestVideo(file, fileClip.id, now, fileClip, personal = !official)
+    fun request() = Booth.requestVideo(file, fileClip.id, fileClip, personal = !official)
 }
 
 /** The clip's original video, or null when it has none to have (not in an OBS recording, or a PC without booth lists). */

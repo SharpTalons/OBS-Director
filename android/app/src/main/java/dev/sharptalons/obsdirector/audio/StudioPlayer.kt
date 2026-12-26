@@ -28,6 +28,8 @@ import kotlin.math.abs
  * error, does not crash: [ready] is false, and play then keeps the time by the clock ([silent]) so the pictures, the words and
  * the song still play. The song's loudness and the clip's are [gains], read about 20 times
  * a second while it plays; a volume above 1 (the export allows 150%) plays at 1 in the preview.
+ *
+ * It gives way to other apps as a player does: the parts' player sees to it, and by the clock (when that holds nothing) [PlayFocus].
  */
 class StudioPlayer(context: Context) {
     /** [fromMs]..[toMs] of [file]; only pieces with [toMs] after [fromMs] are played. */
@@ -65,6 +67,9 @@ class StudioPlayer(context: Context) {
     private var songLoaded = false
     private var songFile: File? = null
     private var songSeekedAt = 0L
+    private val asked = JustAsked()
+    /** the sound held while playing by the clock */
+    private val clockFocus = PlayFocus(playing = { playing }, pause = { pause() }, play = { play() })
     /** where the playhead is while nothing is loaded */
     private var resting = 0L
     /** while [silent]: the clock's time when it started, and the playhead then */
@@ -78,6 +83,13 @@ class StudioPlayer(context: Context) {
                 song?.pause()
                 handler.removeCallbacks(tick)
             }
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            val taken = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+            if (!taken || silent || playWhenReady || !playing) return
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) asked.refused()
+            pause()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -97,6 +109,7 @@ class StudioPlayer(context: Context) {
             if (silent && at >= lengthMs) {
                 // the clock reached the end: as the player's own end
                 ended = true; playing = false; silent = false
+                clockFocus.release()
                 song?.pause()
                 return
             }
@@ -189,7 +202,14 @@ class StudioPlayer(context: Context) {
         if (ended) seek(0)
         if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
         applyGains(position())
-        if (ready) p.play() else { silent = true; clockFrom = resting; clockAt = android.os.SystemClock.elapsedRealtime() }
+        if (ready) {
+            clockFocus.release()
+            asked.now()
+            p.play()
+        } else {
+            if (!clockFocus.ask()) return
+            silent = true; clockFrom = resting; clockAt = android.os.SystemClock.elapsedRealtime()
+        }
         song?.playWhenReady = true
         playing = true
         handler.removeCallbacks(tick)
@@ -199,6 +219,7 @@ class StudioPlayer(context: Context) {
     fun pause() {
         mainThread()
         if (released) return
+        clockFocus.paused()
         if (silent) resting = position()
         silent = false
         main?.pause(); song?.pause()
@@ -257,6 +278,7 @@ class StudioPlayer(context: Context) {
         released = true
         playing = false; ready = false
         handler.removeCallbacksAndMessages(null)
+        clockFocus.release()
         main?.release(); song?.release()
         main = null; song = null
     }

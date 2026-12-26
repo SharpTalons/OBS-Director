@@ -17,7 +17,9 @@ import kotlin.math.sqrt
  *   is made; [flush] closes the piece being written when a clip needs it sooner.
  * - **Loudness:** one value per 100 ms, for the trimmer's picture and its pauses.
  * - **OBS:** which stretches OBS was recording ([ObsSpan]), from the recording flag and file time
- *   in each packet; a pause, a new file or a jump in file time starts a new stretch.
+ *   in each packet; a pause, a new file or a jump in file time starts a new stretch. The name comes
+ *   from the status, which can be half a second behind the sound: at the start of a new recording
+ *   the stretch waits without a name until the new one is heard of.
  *
  * [write] runs on the audio thread and never blocks it; finishing a piece happens on its own thread.
  */
@@ -26,6 +28,8 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     companion object {
         const val SEGMENT_MS = 60_000L
         private const val PACKET_MS = AudioEngine.FRAMES_PER_PACKET * 1000L / AudioEngine.RATE
+        /** how long a stretch waits for a new name before the one given is taken (OBS may write over a file of the same name) */
+        private const val NAME_WAIT_MS = 5_000L
     }
 
     private val lock = Any()
@@ -38,7 +42,11 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     private var windowFrames = 0
 
     private val spans = ArrayList<ObsSpan>()
+    /** the stretch OBS is recording now; its file is "" while its name isn't known yet */
     private var open: ObsSpan? = null
+    /** while [open] has no name: the old one that may still be given for it */
+    private var oldName = ""
+    private var lastName = ""
 
     private val segments = ArrayList<AudioSeg>()
     /** Guards the piece being written: the audio thread writes it, [flush] may close it. */
@@ -52,25 +60,13 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     @Volatile private var flushWanted = false
     @Volatile private var finished = false
 
-    /** One packet of the mix: [file] and [fileMs] are what OBS says it is recording, if [recording]. */
+    /** One packet of the mix: [file] ("" when not known) and [fileMs] are what OBS says it is recording, if [recording]. */
     fun write(pcm: ShortArray, gap: Boolean, recording: Boolean, file: String, fileMs: Long) {
         if (finished) return
         val t = posMs
 
         // the stretches OBS is recording
-        synchronized(lock) {
-            val o = open
-            if (recording && file.isNotEmpty()) {
-                val expected = o?.let { it.fileStartMs + (t - it.fromMs) }
-                open = if (o == null || o.file != file || abs(fileMs - (expected ?: fileMs)) > 250) {
-                    if (o != null) spans.add(o)
-                    ObsSpan(file, t, t + PACKET_MS, fileMs)
-                } else o.copy(toMs = t + PACKET_MS)
-            } else if (o != null) {
-                spans.add(o)
-                open = null
-            }
-        }
+        synchronized(lock) { stretch(t, recording, file, fileMs) }
 
         if (gap) synchronized(lock) { gapLog.add(t, PACKET_MS) }
 
@@ -100,6 +96,33 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
             flushWanted = false
             frames += pcm.size / 2
         }
+    }
+
+    private fun stretch(t: Long, recording: Boolean, file: String, fileMs: Long) {
+        if (!recording) { endStretch(); return }
+        if (file.isNotEmpty()) lastName = file
+        val o = open
+        val drift = if (o == null) 0L else fileMs - (o.fileStartMs + (t - o.fromMs))
+        if (o == null || abs(drift) > 250) {
+            // a new stretch. Its name isn't known yet when none is given, or when the file time went back and the
+            // name given is still the one of the stretch before
+            val wentBack = if (o != null) drift < 0 else spans.lastOrNull()?.let { fileMs < it.fileStartMs + (it.toMs - it.fromMs) - 1000 } == true
+            val before = o?.file?.ifEmpty { oldName } ?: spans.lastOrNull()?.file.orEmpty()
+            endStretch()
+            oldName = if (wentBack) before else ""
+            open = ObsSpan(if (file == oldName) "" else file, t, t + PACKET_MS, fileMs)
+        } else open = when {
+            // the new name takes the stretch from its first moment
+            o.file.isEmpty() -> o.copy(toMs = t + PACKET_MS, file = if (file != oldName || t - o.fromMs >= NAME_WAIT_MS) file else "")
+            file.isNotEmpty() && file != o.file -> { spans.add(o); ObsSpan(file, t, t + PACKET_MS, fileMs) }
+            else -> o.copy(toMs = t + PACKET_MS)
+        }
+    }
+
+    /** Puts the running stretch away; one that never got a name takes the last one given, or goes. */
+    private fun endStretch() {
+        open?.let { o -> (if (o.file.isEmpty()) o.copy(file = lastName) else o).takeIf { it.file.isNotEmpty() }?.let { spans.add(it) } }
+        open = null
     }
 
     /** Hands the piece being written to its own thread to finish, and starts a new one with the next packet. */
@@ -142,9 +165,9 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     fun envelope(): List<Float> = synchronized(lock) { ArrayList(envelope) }
     /** Only values [from] until [to] of the loudness (clamped), so a screen showing a part doesn't copy the whole session. */
     fun envelope(from: Int, to: Int): List<Float> = synchronized(lock) { val a = from.coerceIn(0, envelope.size); ArrayList(envelope.subList(a, to.coerceIn(a, envelope.size))) }
-    fun spans(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open) }
+    fun spans(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open?.takeIf { it.file.isNotEmpty() }) }
     /** As [spans], with the stretch OBS is still recording running on: a clip may reach a moment past what is written. */
-    fun spansRunningOn(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open?.copy(toMs = Long.MAX_VALUE / 4)) }
+    fun spansRunningOn(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open?.takeIf { it.file.isNotEmpty() }?.copy(toMs = Long.MAX_VALUE / 4)) }
     fun segments(): List<AudioSeg> = synchronized(lock) { ArrayList(segments) }
     fun sessionGaps(): List<dev.sharptalons.obsdirector.core.Gap> = synchronized(lock) { gapLog.snapshot() }
 
@@ -152,7 +175,7 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     fun finish() {
         if (finished) return
         finished = true
-        synchronized(lock) { open?.let { spans.add(it) }; open = null }
+        synchronized(lock) { endStretch() }
         synchronized(recLock) {
             recorder?.let { r ->
                 r.finish()

@@ -133,6 +133,7 @@ import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.RepairManager
 import dev.sharptalons.obsdirector.core.VideoEdit
 import dev.sharptalons.obsdirector.core.VideoPart
+import dev.sharptalons.obsdirector.core.ClipLists
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -154,11 +155,13 @@ internal data class Playing(val title: String, val sub: String, val r: Recording
 internal fun playingOf(all: List<Recording>, key: String): Playing {
     if (key.startsWith("aac:")) {
         val file = key.removePrefix("aac:")
-        return Playing(file.substringBeforeLast('.') + ".m4a", "OBS recording, saved on this phone", null, null, file)
+        // the PC's copy, or else what the phone heard itself
+        return if (runCatching { Director.aacFile(file).exists() }.getOrDefault(true)) Playing(file.substringBeforeLast('.') + ".m4a", "OBS recording, saved on this phone", null, null, file)
+            else Playing(file.substringBeforeLast('.'), "OBS recording, heard on this phone", null, null, file)
     }
     val r = all.firstOrNull { key.startsWith(it.file + ":") }
     val c = r?.clips?.firstOrNull { clipKey(r, it) == key }
-    return if (r != null && c != null) Playing(clipTitle(r, c), "${clockAt(r, c.startMs)} · ${recordingDay(c.createdAt)}", r, c, null)
+    return if (r != null && c != null) Playing(clipTitle(r, c), "${clipClock(r, c)} · ${recordingDay(c.createdAt)}", r, c, null)
     else Playing("Playing", "", null, null, null)
 }
 
@@ -518,8 +521,8 @@ private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolea
     val (prev, next) = if (r != null && c != null) PlayerTimes.neighbours(r.clips, c.id) else null to null
     val loud = soundOf(r, c, what.aac, from, to)
     return PageModel(key, false, r, c, what.aac, null, null, c != null && videos.values.any { it.clipId == c.id },
-        c?.shortName() ?: what.title.substringBeforeLast('.'),
-        listOfNotNull(if (c == null) "AAC file" else if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else "Live sound",
+        c?.shortName() ?: what.aac?.substringBeforeLast('.') ?: what.title,
+        listOfNotNull(if (c == null) (if (what.aac == null || Director.aacFile(what.aac).exists()) "AAC file" else "Live sound") else if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else "Live sound",
             c?.let { recordingDay(it.createdAt) } ?: "on this phone").joinToString(" · "),
         c?.tags?.firstOrNull()?.let { tagLabel(it) },
         PlayerTimes.kept(if (p.key == key) p.posMs else from, from, to, skips), PlayerTimes.length(from, to, skips).coerceAtLeast(1), soundOn && !p.paused, soundOn && p.ended, isLoading,
@@ -533,31 +536,58 @@ private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolea
 private fun clipKey0(r: Recording?, c: Clip?, path: String) = if (r != null && c != null) clipKey(r, c) else "video:$path"
 
 /**
- * The clip's real sound as loudness 0..1 at a moment (the entry's own time): its peaks every 10 ms, worked out once and kept
- * ([PeaksCache]); until then the rough loudness the phone kept while it recorded; null when neither is known.
+ * The sound of clip [c] of [r], or of OBS recording [aac], between [fromMs] and [toMs]: at once from the loudness the phone
+ * kept while it recorded, then a clip's peaks every 10 ms, worked out once and kept ([PeaksCache]). A whole recording is
+ * only read from its file when there is no loudness for it at all. Null when nothing is known.
  */
 @Composable
-private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: Long): ((Long) -> Float)? {
+private fun rememberLoud(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: Long): Loud? {
     val context = LocalContext.current
-    val real by androidx.compose.runtime.produceState<Pair<FloatArray, Long>?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, toMs) {
+    val all by ClipStore.recordings.collectAsState()
+    // (a length not known yet is taken from the recording)
+    val end = if (aac != null && toMs > 86_400_000L) ClipLists.length(all, aac) else toMs
+    val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope)) {
+        when {
+            r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+                ?: clipRough(r, fromMs, end)?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
+            aac != null -> fileRough(all, aac, end)?.let { Loud(it, 0, 100) }
+            else -> null
+        }
+    }
+    val real by androidx.compose.runtime.produceState<Loud?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, end) {
+        value = null
         value = withContext(Dispatchers.Default) {
             runCatching {
                 when {
-                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, toMs) to fromMs
-                    aac != null -> PeaksCache.peaks(context, Director.aacFile(aac), toMs) to 0L
+                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+                        ?: roughPeaks(RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope), fromMs, end)
+                            ?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
+                    aac != null && rough == null -> PeaksCache.peaks(context, Director.aacFile(aac), end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, 0, 10) }
                     else -> null
                 }
-            }.getOrNull()?.takeIf { it.first.any { v -> v > 0f } }
+            }.getOrNull()
         }
     }
-    val envelope = remember(r, c) { r?.let { rec -> c?.let { RepairManager.envelopeFor(it, Director.liveEnvelope(rec.file) ?: rec.envelope) } }?.takeIf { it.isNotEmpty() } }
-    val rl = real
-    return remember(rl, envelope) {
-        when {
-            rl != null -> { val scale = PeaksCache.scale(rl.first); { ms: Long -> (rl.first.getOrElse(((ms - rl.second) / 10).toInt()) { 0f } / scale).coerceIn(0f, 1f) } }
-            envelope != null -> { ms: Long -> envelope.getOrElse((ms / Trim.ENVELOPE_MS).toInt()) { 0f }.coerceIn(0f, 1f) }
-            else -> null
-        }
+    return real ?: rough
+}
+
+/** The phone's loudness across OBS recording [file] as peaks are (squared); null when none of it is known. */
+private fun fileRough(all: List<Recording>, file: String, lengthMs: Long): FloatArray? {
+    val sessions = all.mapNotNull { r ->
+        val spans = r.obsSpans().filter { it.file == file }.map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+        if (spans.isEmpty()) null else (Director.liveEnvelope(r.file) ?: r.envelope) to spans
+    }
+    val env = fileEnvelope(lengthMs, sessions) ?: return null
+    for (i in env.indices) env[i] = env[i] * env[i]
+    return env
+}
+
+/** The clip's sound as loudness 0..1 at a moment (the entry's own time), see [rememberLoud]; null when nothing is known. */
+@Composable
+private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: Long): ((Long) -> Float)? {
+    val loud = rememberLoud(r, c, aac, fromMs, toMs)
+    return remember(loud) {
+        loud?.let { l -> val scale = PeaksCache.scale(l.values); { ms: Long -> (l.values.getOrElse(((ms - l.fromMs) / l.stepMs).toInt()) { 0f } / scale).coerceIn(0f, 1f) } }
     }
 }
 
@@ -912,6 +942,8 @@ private fun barLoudness(f: (Long) -> Float, from: Long, to: Long): Float {
 private fun PageTools(m: PageModel, context: android.content.Context, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
     val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
     val r = m.r; val c = m.c
+    // the phone's own sound of a recording is no file to share: then there is no key, and no bar
+    if (r == null && m.item == null && m.aac != null && !Director.aacFile(m.aac).exists()) { Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars)); return }
     Box(Modifier.fillMaxWidth().background(T.surface).windowInsetsPadding(WindowInsets.navigationBars).padding(vertical = 4.dp)) {
         ToolRow(fit = true) {
             if (r != null && c != null) {
@@ -924,7 +956,7 @@ private fun PageTools(m: PageModel, context: android.content.Context, onNote: ()
                 else ToolKey("Share", Icons.Outlined.Share) { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) } }
             } else {
                 if (m.item != null) ToolKey("Send to Clip Studio", Icons.Outlined.Movie) { PlayerUi.page.value = false; m.item.onEditVideo() }
-                if (m.aac != null) ToolKey("Share", Icons.Outlined.Share) { shareAac(context, m.aac) }
+                if (m.aac != null && Director.aacFile(m.aac).exists()) ToolKey("Share", Icons.Outlined.Share) { shareAac(context, m.aac) }
                 else if (m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
             }
         }
@@ -1020,39 +1052,26 @@ internal fun FullVideoSheet(i: VideoNow.Item) { LaunchedEffect(i) { PlayerUi.pag
 
 /**
  * The sound drawn inside the player's artwork: bars, the part already played solid, the rest faint.
- * With [r] and [c] (a clip) or [aac] (an OBS recording's AAC on this phone), the bars are the real
- * sound, worked out once and kept ([PeaksCache]); until then, the rough loudness in [envelope].
+ * With [r] and [c] (a clip) or [aac] (an OBS recording's sound), the bars are the real sound
+ * ([rememberLoud]), else the loudness in [envelope]. A flat line when nothing is known.
  */
 @Composable
 internal fun CookieWave(envelope: List<Float>?, fromMs: Long, toMs: Long, atMs: Long, modifier: Modifier, bars: Int = 30,
                         r: Recording? = null, c: Clip? = null, aac: String? = null, color: Color = T.onPrimaryContainer) {
-    val context = LocalContext.current
     val span = (toMs - fromMs).coerceAtLeast(1)
-    // the real sound: its peaks every 10 ms, and the time the first one is at
-    val real by androidx.compose.runtime.produceState<Pair<FloatArray, Long>?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, toMs) {
-        value = withContext(Dispatchers.Default) {
-            runCatching {
-                when {
-                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, toMs) to fromMs
-                    aac != null -> PeaksCache.peaks(context, Director.aacFile(aac), toMs) to 0L
-                    else -> null
-                }
-            }.getOrNull()?.takeIf { it.first.any { v -> v > 0f } }
-        }
-    }
-    val env = envelope ?: remember(r, c) { r?.let { rec -> c?.let { RepairManager.envelopeFor(it, Director.liveEnvelope(rec.file) ?: rec.envelope) } }?.takeIf { it.isNotEmpty() } }
-    val scale = remember(real) { real?.let { PeaksCache.scale(it.first) } ?: 1f }
+    val loud = rememberLoud(r, c, aac, fromMs, toMs) ?: remember(envelope) { envelope?.let { roughPeaks(it, 0, it.size * 100L) }?.let { Loud(it, 0, 100) } }
+    val scale = remember(loud) { loud?.let { PeaksCache.scale(it.values) } ?: 1f }
     Canvas(modifier.clearAndSetSemantics { }) {
+        if (loud == null) {
+            drawLine(color.copy(alpha = 0.45f), Offset(0f, size.height / 2), Offset(size.width, size.height / 2), strokeWidth = 2.dp.toPx())
+            return@Canvas
+        }
         val bw = size.width / bars
         for (k in 0 until bars) {
             val t = fromMs + span * k / bars
-            val rl = real
-            val a = if (rl != null) {
-                val i0 = ((t - rl.second) / 10).toInt(); val i1 = ((fromMs + span * (k + 1) / bars - rl.second) / 10).toInt()
-                var p = 0f; for (i in i0..maxOf(i0, i1 - 1)) p = maxOf(p, rl.first.getOrElse(i) { 0f })
-                (p / scale).coerceIn(0.08f, 1f)
-            } else (env?.getOrNull((t / Trim.ENVELOPE_MS).toInt()) ?: (0.35f + 0.4f * kotlin.math.abs(kotlin.math.sin(k * 0.9f)))).coerceIn(0.1f, 1f)
-            val h = a * size.height
+            val i0 = ((t - loud.fromMs) / loud.stepMs).toInt(); val i1 = ((fromMs + span * (k + 1) / bars - loud.fromMs) / loud.stepMs).toInt()
+            var p = 0f; for (i in i0..maxOf(i0, i1 - 1)) p = maxOf(p, loud.values.getOrElse(i) { 0f })
+            val h = (p / scale).coerceIn(0.08f, 1f) * size.height
             val played = t <= atMs
             drawRoundRect(if (played) color else color.copy(alpha = 0.45f), Offset(k * bw + bw * 0.2f, (size.height - h) / 2),
                 Size(bw * 0.6f, h), CornerRadius(bw * 0.3f))

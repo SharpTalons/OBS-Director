@@ -1,5 +1,8 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import dev.sharptalons.obsdirector.net.ok
@@ -269,6 +272,14 @@ object Booth {
         if (!availableState.value) return
         val res = Director.rpc("list.get", mapOf("file" to JsonPrimitive(file))) ?: return
         if (res.ok()) res.data()?.let { putList(it) }
+    }
+
+    /** Asks the PC again for its videos and the booth lists of [files]; false when any of it got no answer. */
+    suspend fun refreshAll(files: List<String>): Boolean = coroutineScope {
+        if (!availableState.value) return@coroutineScope true
+        val videos = async { Director.rpc("video.list", emptyMap()).also { take(it) } }
+        val lists = files.map { f -> async { Director.rpc("list.get", mapOf("file" to JsonPrimitive(f))).also { res -> if (res?.ok() == true) res.data()?.let { putList(it) } } } }
+        (lists + videos).awaitAll().all { it != null && it["error"]?.jsonPrimitive?.content !in Director.NO_ANSWER }
     }
 
     /** The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the ones it no longer has). */

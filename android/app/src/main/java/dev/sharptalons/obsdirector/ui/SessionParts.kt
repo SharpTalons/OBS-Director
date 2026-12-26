@@ -1,5 +1,9 @@
 package dev.sharptalons.obsdirector.ui
 
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.async
 import dev.sharptalons.obsdirector.core.VideoQueue
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -109,6 +113,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.audio.ClipPlayer
+import dev.sharptalons.obsdirector.core.pickLength
+import dev.sharptalons.obsdirector.core.ownSound
+import dev.sharptalons.obsdirector.core.coversHalf
+import dev.sharptalons.obsdirector.core.SyncManager
+import dev.sharptalons.obsdirector.core.SoundLengths
+import dev.sharptalons.obsdirector.core.ClipLists
+import dev.sharptalons.obsdirector.audio.ClipPlaylist
+import androidx.media3.common.C
 import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Clip
@@ -148,22 +160,63 @@ internal object ListDo {
     /** plays a kept session's own sound from moment [atMs] */
     var playKept: (Recording, Long, Long) -> Unit = { r, len, at -> playSessionAt(r, len, at) }
     var stop: () -> Unit = { ClipPlayer.stop() }
+    /** pull to refresh: asks the PC again about the open recordings [files]; what to say afterwards, null when all went well */
+    var refresh: suspend (List<String>) -> String? = { refreshRecordings(it) }
 }
 
-/** Plays OBS recording [file]'s sound on this phone from [atMs] (the live mix is lowered while it plays), or moves to [atMs] if it is playing. */
-internal fun playAacAt(file: String, atMs: Long) {
-    val s = ClipPlayer.playback.value
-    if (s.playing && s.key == "aac:$file") { ClipPlayer.seek(atMs); if (s.paused) ClipPlayer.resume(); return }
-    // the file and its length are read off the main thread; then it plays
-    soundScope.launch {
-        val f = Director.aacFile(file)
-        val ms = withContext(Dispatchers.IO) {
-            if (!f.exists()) null else runCatching {
-                android.media.MediaMetadataRetriever().run { try { setDataSource(f.path); extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() } finally { release() } }
-            }.getOrNull() ?: (Long.MAX_VALUE / 4)
+/** Everything the list shows that comes from the PC, asked for again, all together and for 8 s at most. */
+private suspend fun refreshRecordings(files: List<String>): String? {
+    Director.connectLast()
+    val answered = withTimeoutOrNull(8_000) {
+        Director.link.first { it == LinkState.CONNECTED || it == LinkState.DISCONNECTED }
+        if (Director.link.value != LinkState.CONNECTED) return@withTimeoutOrNull false
+        withContext(Dispatchers.Default) {
+            coroutineScope {
+                val recordings = async { SyncManager.reconcile() }
+                val booth = async { Booth.refreshAll(files) }
+                recordings.await() && booth.await()
+            }
         }
-        if (ms == null) { Director.toast("The AAC file isn't on this phone."); return@launch }
-        if (!ClipPlayer.play("aac:$file", listOf(f to 0L), 0, ms, atMs.coerceIn(0, ms))) Director.toast("Couldn't play the AAC file.")
+    }
+    return when {
+        Director.link.value != LinkState.CONNECTED -> "Not connected to the PC. This is what's on this phone."
+        answered != true -> "The PC didn't answer. Pull down to try again."
+        else -> null
+    }
+}
+
+/**
+ * Plays OBS recording [file]'s sound from [atMs] (the live mix is lowered while it plays), or moves to [atMs] if it is
+ * playing: the PC's clean copy when it is on the phone, else the phone's own pieces when they are at least half of it.
+ */
+internal fun playAacAt(file: String, atMs: Long) {
+    val key = "aac:$file"
+    val s = ClipPlayer.playback.value
+    if (s.playing && s.key == key) { ClipPlayer.seek(atMs); if (s.paused) ClipPlayer.resume(); return }
+    val ticket = ClipPlayer.reserve(key)
+    val recs = ClipStore.recordings.value
+    val status = Director.status.value
+    val live = status.recActive && status.file == file && Director.link.value == LinkState.CONNECTED
+    // the disk is looked at off the main thread; then it plays
+    soundScope.launch {
+        val found = withContext(Dispatchers.IO) {
+            val f = Director.aacFile(file)
+            val known = ClipLists.length(recs, file)
+            if (f.exists()) {
+                val (ms, read) = pickLength(SyncManager.trueLength(file), SoundLengths.of(f), known)
+                Triple(listOf(ClipPlaylist.Item(f, 0, C.TIME_END_OF_SOURCE, 0)), ms.takeIf { it > 0 } ?: (Long.MAX_VALUE / 4), if (read) f else null)
+            } else {
+                val length = SyncManager.trueLength(file).takeIf { it > 0 } ?: known
+                val own = ownSound(recs, file, ClipStore.sessionsDir)
+                if (!live && coversHalf(own, length)) Triple(own, length, null) else null
+            }
+        }
+        if (!ClipPlayer.isCurrent(ticket)) return@launch
+        if (found == null) { ClipPlayer.cancel(ticket); Director.toast("The AAC file isn't on this phone."); return@launch }
+        val (items, ms, unread) = found
+        if (!ClipPlayer.playItems(key, items, 0, ms, atMs.coerceIn(0, ms), ticket)) { Director.toast("Couldn't play the AAC file."); return@launch }
+        // its real length, for this time and the next
+        if (unread != null) withContext(Dispatchers.IO) { SoundLengths.read(unread) }?.let { ClipPlayer.lengthen(key, it) }
     }
 }
 
@@ -180,6 +233,11 @@ private fun playSessionAt(r: Recording, lengthMs: Long, atMs: Long) {
 /** The key the player gives a session's sound while it plays: "aac:file" for an OBS recording, "session:entry" for a kept one. */
 internal fun soundKey(s: ListSession) = if (s.obs != null) "aac:${s.obs.file}" else "session:${s.id}"
 
+/** The last sessions' sound worked out, the longest unused going first. */
+private val sessionPeaks = object : LinkedHashMap<Any, FloatArray>(48, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Any, FloatArray>?) = size > 40
+}
+
 /** The session's sound: across OBS recording [o] the loudness the phone kept, else the peaks of its sound on this phone; a kept session's own. Null when none. */
 @Composable
 internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Boolean): FloatArray? {
@@ -194,7 +252,9 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
         }
     }
     val soundKey = sources.map { (f, es) -> Triple(f, System.identityHashCode(es.first), es.second) } to System.identityHashCode(s.kept?.envelope)
-    return produceState<FloatArray?>(null, s.id, s.lengthMs, soundKey, here, tick) {
+    // what was drawn last for this very sound: coming back to the list draws it at once
+    val key = listOf(s.id, s.lengthMs, soundKey, here)
+    return produceState(synchronized(sessionPeaks) { sessionPeaks[key] }, s.id, s.lengthMs, soundKey, here, tick) {
         value = withContext(Dispatchers.Default) {
             if (o == null) s.kept?.envelope?.toFloatArray()?.takeIf { e -> e.any { it > 0f } }
             else {
@@ -203,6 +263,7 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
                     ?: if (here) runCatching { PeaksCache.peaks(context, Director.aacFile(o.file), o.durationMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } } else null
             }
         }
+        value?.let { synchronized(sessionPeaks) { sessionPeaks[key] = it } }
     }.value
 }
 
@@ -555,12 +616,13 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
 /** A clip's video facts, as its row, its ⋮ and Clip info all see them: the card (null: none) and the video on this phone. */
 @Composable
 internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
-    val file = x.file
-    val inFile = x.inFile
     val phone by PhoneVideos.videos.collectAsState()
-    if (file == null || inFile == null) return null to null
+    if (x.file == null || x.inFile == null) return null to null
     val available by Booth.available.collectAsState()
     val jobs by Booth.jobs.collectAsState()
+    // the recording whose video stands for it (the one it belongs to, unless only the other has one), and its part there
+    val file = videoFile(x.r, x.c, phone.keys, jobs) ?: x.file
+    val inFile = if (file == x.file) x.inFile else remember(x.r, x.c, file) { x.r.partIn(file, x.c) } ?: x.inFile
     val lists by Booth.lists.collectAsState()
     val coming by PhoneVideos.coming.collectAsState()
     val wanted by PhoneVideos.wanted.collectAsState()
@@ -577,7 +639,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video))) to video
+        VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video)).copy(elsewhere = elsewhere(x.r, x.c, file))) to video
 }
 
 /**
@@ -600,7 +662,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
         !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
     val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED && it.act != null }
     // in an OBS recording its time in the recording; else the time of day it was made
-    val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clockAt(x.r, x.c.startMs)) + " · " + x.by
+    val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clipClock(x.r, x.c)) + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
         .drawBehind {
             val inset = CARD_INSET.toPx()

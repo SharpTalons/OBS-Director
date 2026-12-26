@@ -66,6 +66,8 @@ internal data class VideoFacts(
     val notRecorded: String? = null,
     /** ms of the clip a finished video lacks because it was never recorded ([unrecordedInVideo]) */
     val unrecorded: Long = 0,
+    /** some of what it lacks was recorded, in another recording */
+    val elsewhere: Boolean = false,
     val controller: Boolean,
     /** the video on this phone: its picture's size in words ("480p"), its bytes, and whether Clip Studio added to it */
     val onPhone: Boolean = false,
@@ -197,7 +199,7 @@ internal fun changeWords(shrankMs: Long, grewMs: Long): String =
  */
 internal fun unrecordedInVideo(recs: List<Recording>, file: String, clipId: String, spans: (Recording) -> List<ObsSpan>, madeOf: (String) -> Boolean): Long {
     val r = recs.firstOrNull { r -> r.clips.any { it.id == clipId } } ?: return 0
-    val ms = notRecordedMs(r.clips.first { it.id == clipId }, spans(r))
+    val ms = notRecordedMs(r.clips.first { it.id == clipId }, spans(r).filter { it.file == file })
     if (ms == 0L) return 0
     // what is asked for: the clip's part in the file, or as it stands on the booth list, with the holes cut out
     val asked = listOfNotNull(r.copy(obs = spans(r)).forObsFile(file).clips.firstOrNull { it.id == clipId },
@@ -206,7 +208,8 @@ internal fun unrecordedInVideo(recs: List<Recording>, file: String, clipId: Stri
 }
 
 private fun wholeSeconds(ms: Long) = clipLength((ms + 500) / 1000 * 1000)
-internal fun unrecordedWords(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it wasn't recorded." else null
+internal fun unrecordedWords(ms: Long, elsewhere: Boolean = false): String? =
+    if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it " + (if (elsewhere) "isn't in this recording." else "wasn't recorded.") else null
 internal fun unrecordedShort(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " missing" else null
 
 /**
@@ -223,7 +226,7 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
     // there is a video to speak of: ready on the PC, or on this phone with no other being made. The PC's own warning wins
     if (done || f.onPhone && (f.job == null || f.job == "cancelled")) {
         val pc = f.warning.takeIf { done && it.isNotBlank() }
-        return card.copy(warn = pc ?: unrecordedWords(f.unrecorded), missing = if (pc != null) f.missing else unrecordedShort(f.unrecorded))
+        return card.copy(warn = pc ?: unrecordedWords(f.unrecorded, f.elsewhere), missing = if (pc != null) f.missing else unrecordedShort(f.unrecorded))
     }
     return card.copy(warn = f.notRecorded?.takeIf { f.canExtract })
 }
@@ -340,6 +343,20 @@ internal fun fileEnvelope(lengthMs: Long, sessions: List<Pair<List<Float>, List<
     return if (any) out else null
 }
 
+/** Sound as loudness, one value 0..1 (linear) every [stepMs] from [fromMs]. */
+internal class Loud(val values: FloatArray, val fromMs: Long, val stepMs: Long)
+
+/**
+ * The phone's loudness [envelope] between [fromMs] and [toMs] as peaks are: it keeps the square root of the peak, one
+ * value per 100 ms, so each is squared. Null when there is nothing but silence, or none of it.
+ */
+internal fun roughPeaks(envelope: List<Float>, fromMs: Long, toMs: Long): FloatArray? {
+    val a = (fromMs / 100).toInt().coerceIn(0, envelope.size)
+    val b = ((toMs + 99) / 100).coerceAtMost(envelope.size.toLong()).toInt()
+    if (b <= a) return null
+    return FloatArray(b - a) { val e = envelope[a + it]; e * e }.takeIf { p -> p.any { it > 0f } }
+}
+
 /** [values] in [bars] buckets, each the loudest it holds. */
 internal fun bucketPeaks(values: FloatArray, bars: Int): FloatArray {
     if (bars <= 0 || values.isEmpty()) return FloatArray(0)
@@ -363,11 +380,11 @@ internal fun rowStatus(card: VideoCard?, choppy: Boolean = false): Pair<String, 
 }
 
 /** One clip in the list: its entry and the clip, its OBS recording ([file], null for a clip no OBS recording holds) and its part in it, its number, who made it. */
-internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String) {
+internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String, val videoFile: String? = file) {
     /** "entry|clip id", the way the app names one clip everywhere */
     val id: String get() = "${r.file}|${c.id}"
-    /** "obs file|clip id", the key of its video on this phone */
-    val videoKey: String? get() = file?.let { "$it|${c.id}" }
+    /** "obs file|clip id", the key of its video on this phone ([videoFile] may be the other recording of a clip that ran across two) */
+    val videoKey: String? get() = file?.let { "${videoFile ?: it}|${c.id}" }
 }
 
 /** A session of the list: an OBS recording [obs] with its clips, or a session the phone kept with only its sound ([kept]). */
@@ -399,6 +416,18 @@ internal fun shareWords(shared: Int, asked: Int): String? = when {
 /** An OBS recording's sound was asked for and still on its way ([state] of its sync): Undo of Remove from list asks again. */
 internal fun soundAsked(state: String?) = state == "wanted" || state == "waiting_pc" || state == "fetching" || state == "verifying"
 
+/**
+ * The OBS recording whose video stands for clip [c]: the one it belongs to, unless only another of its entry's recordings
+ * has one (made while a clip was still listed in both): then that one, so no video is lost from sight. [onPhone]: the
+ * keys of the videos on this phone; [jobs]: the PC's, when they count too.
+ */
+internal fun videoFile(r: Recording, c: Clip, onPhone: Set<String>, jobs: List<VideoJob> = emptyList()): String? {
+    val home = r.homeFile(c)
+    fun has(f: String) = "$f|${c.id}" in onPhone || jobs.any { it.file == f && it.clipId == c.id && it.kind.isEmpty() && it.state != "cancelled" }
+    if (home != null && has(home)) return home
+    return r.obsFiles().firstOrNull { it != home && has(it) } ?: home
+}
+
 /** A clip as the booth list knows it: its number and who made it ("" when not known). */
 internal data class OnList(val n: Int, val by: String)
 
@@ -408,15 +437,18 @@ internal data class OnList(val n: Int, val by: String)
  * then the kept sessions. [me] names this phone's own clips.
  */
 internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: Map<String, Map<String, OnList>>, me: String,
-                          now: Long = System.currentTimeMillis()): Pair<List<ListSession>, List<ListClip>> {
+                          now: Long = System.currentTimeMillis(), videos: Set<String> = emptySet()): Pair<List<ListSession>, List<ListClip>> {
     val inObs = HashSet<String>()
     val sessions = obs.map { o ->
-        val its = all.flatMap { r -> r.forObsFile(o.file).clips.mapNotNull { fc -> r.clips.firstOrNull { it.id == fc.id }?.let { Triple(r, it, fc) } } }
+        val its = all.flatMap { r ->
+            val own = r.clips.associateBy { it.id }
+            r.forObsFile(o.file).clips.mapNotNull { fc -> own[fc.id]?.let { Triple(r, it, fc) } }
+        }
             .sortedBy { it.third.startMs }
             .mapIndexed { i, (r, c, fc) ->
                 inObs += "${r.file}|${c.id}"
                 val on = booth[o.file]?.get(c.id)
-                ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me)
+                ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
             }
         ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its)
     } + all.filter { isKeptSession(it) }.map { r ->
@@ -446,7 +478,7 @@ internal fun clipMatches(r: Recording, c: Clip, query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isEmpty()) return true
     return listOf(c.note, c.name, c.fullName() ?: "", c.tags.joinToString(" ") { tagLabel(it) }, clipTitle(r, c),
-        if (c.number > 0) "clip ${c.number}" else "", clockAt(r, c.startMs)).any { it.lowercase().contains(q) }
+        if (c.number > 0) "clip ${c.number}" else "", clipClock(r, c)).any { it.lowercase().contains(q) }
 }
 
 /** Whether clip [x] passes [f]; [hasVideo] says whether its video is on this phone. */
@@ -754,5 +786,5 @@ internal fun notRecordedMs(c: Clip, spans: List<ObsSpan>): Long {
     return if (missing < 1000) 0 else missing
 }
 
-internal fun notRecordedWords(ms: Long): String? =
-    if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip wasn't recorded, so it won't be in the video." else null
+internal fun notRecordedWords(ms: Long, elsewhere: Boolean = false): String? =
+    if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip " + (if (elsewhere) "isn't in this recording" else "wasn't recorded") + ", so it won't be in the video." else null

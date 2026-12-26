@@ -158,23 +158,30 @@ private fun BigKey(label: String, icon: ImageVector, enabled: Boolean, onClick: 
 }
 
 /**
- * A clip's real sound, one value 0..1 per step, for its picture: the peaks read from its audio when they can be, else the
- * loudness the phone kept while recording. Null when neither is known (then a flat line is drawn, never made-up bars).
+ * A clip's real sound, one value 0..1 per step, for its picture: at once the loudness the phone kept while recording, then
+ * the peaks read from its audio when they can be. Null when neither is known (then a flat line is drawn, never made-up bars).
  */
 @Composable
 internal fun rememberClipPeaks(r: Recording, c: Clip): FloatArray? {
     val context = LocalContext.current
+    val rough = remember(r.file, c.id, c.startMs, c.endMs, c.repairedFile, System.identityHashCode(r.envelope)) {
+        PeaksCache.inMemory(r, c, c.startMs, c.endMs)?.takeIf { p -> p.any { it > 0f } } ?: clipRough(r, c.startMs, c.endMs)
+    }
     val peaks by produceState<FloatArray?>(null, r.file, c.id, c.startMs, c.endMs, c.repairedFile) {
+        value = null
         value = withContext(Dispatchers.Default) {
             runCatching { PeaksCache.forClip(context, r, c, c.startMs, c.endMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } }
-                ?: run {
-                    val env = RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
-                    val a = (c.startMs / 100).toInt().coerceAtLeast(0); val b = (c.endMs / 100).toInt().coerceAtMost(env.size)
-                    if (b > a) env.subList(a, b).toFloatArray().takeIf { p -> p.any { it > 0f } } else null
-                }
+                ?: roughPeaks(RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope), c.startMs, c.endMs)
         }
     }
-    return peaks
+    return peaks ?: rough
+}
+
+/** [roughPeaks] of entry [r]'s own loudness, the running session's too. */
+internal fun clipRough(r: Recording, fromMs: Long, toMs: Long): FloatArray? {
+    val a = (fromMs / 100).toInt().coerceAtLeast(0); val b = ((toMs + 99) / 100).toInt().coerceAtLeast(a)
+    val live = Director.liveEnvelopePart(r.file, a until b)
+    return if (live != null) roughPeaks(live, 0, (b - a) * 100L) else roughPeaks(r.envelope, fromMs, toMs)
 }
 
 /**
@@ -221,8 +228,19 @@ internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: Phone
         job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut)))
 
 /** "0:40 of this clip wasn't recorded…" for clip [c] of entry [r], by the stretches OBS was recording (the live ones while it goes on). */
-internal fun notRecordedNow(r: Recording, c: Clip): String? =
-    notRecordedWords(notRecordedMs(c, dev.sharptalons.obsdirector.core.Director.liveSpans(r.file) ?: r.obsSpans()))
+internal fun notRecordedNow(r: Recording, c: Clip): String? {
+    val spans = dev.sharptalons.obsdirector.core.Director.liveSpans(r.file) ?: r.obsSpans()
+    // the video is cut from the one recording the clip belongs to: what another recording holds isn't in it either
+    val home = dev.sharptalons.obsdirector.core.homeOf(c, spans) ?: return notRecordedWords(notRecordedMs(c, spans))
+    val ms = notRecordedMs(c, spans.filter { it.file == home })
+    return notRecordedWords(ms, ms != notRecordedMs(c, spans))
+}
+
+/** Whether some of what [file]'s video of clip [c] lacks was recorded after all, in another recording. */
+internal fun elsewhere(r: Recording, c: Clip, file: String): Boolean {
+    val spans = dev.sharptalons.obsdirector.core.Director.liveSpans(r.file) ?: r.obsSpans()
+    return notRecordedMs(c, spans.filter { it.file == file }) != notRecordedMs(c, spans)
+}
 
 /**
  * [unrecordedInVideo] for the video of clip [clipId]: the one on this phone, else the PC's finished [job]. A downloaded video

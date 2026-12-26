@@ -155,7 +155,7 @@ private fun sourcesOf(paths: Collection<String>): Map<String, StudioSource> =
 
 @Composable
 internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, fixNow: Boolean = false, onClose: () -> Unit) {
-    val inFile = remember(r, c, v.obsFile) { r.forObsFile(v.obsFile).clips.firstOrNull { it.id == c.id } ?: c }
+    val inFile = remember(r, c, v.obsFile) { r.partIn(v.obsFile, c) ?: c }
     val loaded by produceState<VideoState?>(null, v.key) {
         value = withContext(Dispatchers.IO) {
             val plain = VideoEdit.partsOf(v.copy(parts = emptyList()))

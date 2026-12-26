@@ -14,6 +14,7 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.AppLog.init(this)
         Prefs.init(this)
         ClipStore.init(this)
+        dev.sharptalons.obsdirector.core.SoundLengths.init(this)
         dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)

@@ -82,15 +82,8 @@ import kotlin.math.abs
 internal fun playClip(r: Recording, c: Clip, key: String, from: Long = c.startMs, to: Long = c.endMs, at: Long = from) =
     Director.playClip(r, c, key, from, to, at)
 
-/** Plays an OBS recording's AAC saved on this phone (the live mix is lowered while it plays). */
-internal fun playAac(file: String) {
-    val f = Director.aacFile(file)
-    if (!f.exists()) { Director.toast("The AAC file isn't on this phone."); return }
-    val ms = runCatching {
-        android.media.MediaMetadataRetriever().run { try { setDataSource(f.path); extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() } finally { release() } }
-    }.getOrNull() ?: Long.MAX_VALUE / 4
-    if (!ClipPlayer.play("aac:$file", listOf(f to 0L), 0, ms)) Director.toast("Couldn't play the AAC file.")
-}
+/** Plays an OBS recording's sound from its start (see [playAacAt]). */
+internal fun playAac(file: String) = playAacAt(file, 0)
 
 internal fun shareAac(context: Context, file: String) {
     val f = Director.aacFile(file)

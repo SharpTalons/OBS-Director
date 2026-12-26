@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: **pull down on Recordings to refresh.** The PC is asked again for its recordings, videos and booth lists. If it isn't connected, the app tries the PC you used last and says what it found.
+
+### Changed
+- Phone: **Play on a recording starts at once,** also before the PC's copy of its sound is on the phone: the phone plays what it heard itself (when that is at least half of the recording). Saving the PC's copy is still in the recording's ⋮.
+- Phone: the app opens faster with many long sessions, and waveforms are drawn as soon as they show.
+
+### Fixed
+- **A clip that runs from one OBS recording into the next is listed once,** in the one that holds most of it, not in both.
+- Phone: the first moments of a new OBS recording are no longer saved under the name of the recording before. Sessions already saved that way are put right.
+- Phone: a waveform that isn't known is a flat line, no longer made-up bars.
+
 ## [0.37.0] - 2026-12-26
 
 ### Changed

@@ -172,14 +172,15 @@ object SyncManager {
     /** how long OBS recording [file] really is, as the PC measured it; 0 when it hasn't said */
     fun trueLength(file: String): Long = lengths[file] ?: 0
 
-    private suspend fun reconcile() {
-        val r = Director.rpc("recordings.list", emptyMap()) ?: return
+    /** Asks the PC for its recordings and takes in what it says; false when it didn't answer. */
+    suspend fun reconcile(): Boolean {
+        val r = Director.rpc("recordings.list", emptyMap()) ?: return false
         if (!r.ok()) {
             if (r.error() == "unknown_command") supported = false
-            return
+            return r.error() !in Director.NO_ANSWER
         }
         supported = true
-        val d = r.data() ?: return
+        val d = r.data() ?: return false
         val port = d.int("port", 4470)
         val seen = HashSet<String>()
         for (el in runCatching { d["recordings"]!!.jsonArray }.getOrDefault(emptyList())) {
@@ -193,6 +194,7 @@ object SyncManager {
             Director.rpc("recording.sync.want", mapOf("file" to JsonPrimitive(s.file), "want" to JsonPrimitive(true)))?.data()?.let { applyCatalog(it, port) }
         // a synced copy deleted from the phone since: no longer synced
         for (s in state.value.values) if (s.state == Sync.SYNCED && !Director.aacFile(s.file).exists()) forget(s.file)
+        return true
     }
 
     private fun applyCatalog(o: JsonObject, port: Int = 4470) {

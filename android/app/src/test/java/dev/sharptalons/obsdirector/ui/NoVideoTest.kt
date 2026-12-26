@@ -13,7 +13,7 @@ import org.junit.Test
 class NoVideoTest {
     private val clip = Clip("c", 100_000, 140_000)
     private fun job(code: String, of: Clip = clip) =
-        VideoJob("j", "a.mkv", "c", 1, "", "Me", VideoQueue.signature(VideoQueue.cut(of), ""), "failed", 0.0, "now", "", "said", 1, errorCode = code)
+        VideoJob("j", "a.mkv", "c", 1, "", "Me", VideoQueue.signature(VideoQueue.cut(of), ""), "failed", 0.0, "", "said", 1, errorCode = code)
     private fun card(code: String, now: Clip = clip, controller: Boolean = true) =
         videoCard(VideoFacts(canExtract = true, controller = controller, job = "failed", errorCode = code, noRetry = sameFailureAgain(job(code), now)))!!
 

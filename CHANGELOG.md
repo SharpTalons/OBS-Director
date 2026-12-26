@@ -5,6 +5,19 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- Edit audio (phone and browser) and the PC app's video editor: each end of a clip is a thin line with a small bar to hold, in place of the thick handle.
+- Edit audio: with a finger, press and hold a bar until it lifts, then drag it. A quick drag moves the playhead instead, so an end no longer moves by accident.
+- **Extract video starts at once,** also while OBS records. The "now or after the service" choice is gone. A video only waits while OBS is streaming, and says so. In the PC app, a session's key is "Extract all".
+
+### Fixed
+- **A playing clip or video pauses when another app starts playing,** on the phone and in the browser, like other players. On the phone also when a call comes in or headphones are pulled out.
+- Phone: a paused clip's page no longer says "Playing…", and Play carries on where it stopped.
+- Browser: headphone keys and the lock screen control what is playing.
+- PC app: a clip from a plain MP4 that is still being recorded says why it waits.
+- PC app: a clip extracted while OBS records no longer loses its last moment when OBS hasn't written it yet.
+- Browser: messages are no longer hidden behind a clip's page or the player.
+
 ## [0.36.0] - 2026-12-26
 
 ### Changed

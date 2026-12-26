@@ -20,6 +20,7 @@ import java.io.File
  * session audio is in pieces (saved a minute at a time); they play as one ExoPlayer playlist of
  * clipped items with the cut-outs left out, so a 37 minute sermon is one player, made once, and a
  * seek only moves it. It can be paused and moved to any point of the stretch ([seek]).
+ * ExoPlayer sees to who may sound: another app, a call or headphones pulled out pause it, and [State.paused] follows.
  * Main thread only, as ExoPlayer is.
  */
 object ClipPlayer {
@@ -58,6 +59,7 @@ object ClipPlayer {
     // each start or stop takes the next ticket: a start whose sound finished loading after a newer
     // start (or a stop) was asked for is dropped, so two sounds can never play over each other.
     private var latest = 0L
+    private val asked = JustAsked()
     private val loadingState = MutableStateFlow<String?>(null)
 
     /** The key of a start whose sound is still loading, for a "Loading…" on its button. */
@@ -79,6 +81,13 @@ object ClipPlayer {
             if (playbackState == Player.STATE_ENDED && state.value.playing) reachedEnd()
         }
 
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS && !playWhenReady && state.value.playing) asked.refused()
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS || reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) follow()
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) = follow()
+
         override fun onPlayerError(error: PlaybackException) {
             AppLog.w("play", "Couldn't play ${state.value.key}: ${error.errorCodeName}")
             dev.sharptalons.obsdirector.core.Director.toast("Couldn't play this audio.")
@@ -94,7 +103,8 @@ object ClipPlayer {
         val extractors = androidx.media3.extractor.DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setConstantBitrateSeekingAlwaysEnabled(true)
         return ExoPlayer.Builder(c)
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(c, extractors))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), false)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
+            .setHandleAudioBecomingNoisy(true)
             .build()
     }
 
@@ -113,14 +123,15 @@ object ClipPlayer {
         items = list
         val at = ClipPlaylist.pastSkips(atMs.coerceAtMost(toMs).coerceAtLeast(fromMs), skips)
         val (i, off) = ClipPlaylist.place(list, at)
+        // (it asks for the sound when it is to play, not while it only loads)
+        p.playWhenReady = false
         p.setMediaItems(list.map { x ->
             MediaItem.Builder().setUri(Uri.fromFile(x.file)).setClippingConfiguration(
                 MediaItem.ClippingConfiguration.Builder().setStartPositionMs(x.fileFromMs).setEndPositionMs(x.fileToMs).build()).build()
         }, i, off)
         p.prepare()
-        p.playWhenReady = !paused
-        state.value = State(key, fromMs, toMs, list[i].atMs + off, true, paused, skips)
-        if (!paused) tick()
+        state.value = State(key, fromMs, toMs, list[i].atMs + off, true, true, skips)
+        if (!paused) resume()
         return true
     }
 
@@ -132,16 +143,31 @@ object ClipPlayer {
         val to = ClipPlaylist.pastSkips(ms.coerceAtMost(s.toMs).coerceAtLeast(s.fromMs), s.skips)
         if (to >= s.toMs && s.toMs > s.fromMs) { state.value = s.copy(posMs = s.toMs); reachedEnd(); return }
         val p = exo
-        if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off); if (!s.paused) p.playWhenReady = true }
+        if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off) }
         state.value = s.copy(posMs = to, ended = false)
     }
 
     fun pause() {
         val s = state.value
-        if (!s.sounding) return
-        handler.removeCallbacksAndMessages(null)
+        // also while something else holds the sound for a moment: it then doesn't carry on by itself
+        if (!s.playing || s.paused && exo?.playWhenReady != true) return
         exo?.pause()
+        if (!s.paused) stopped(s)
+    }
+
+    private fun stopped(s: State) {
+        handler.removeCallbacksAndMessages(null)
         state.value = s.copy(paused = true, posMs = position() ?: s.posMs)
+    }
+
+    /** Takes over what ExoPlayer did by itself about who may sound. */
+    private fun follow() {
+        val s = state.value
+        val p = exo ?: return
+        if (!s.playing) return
+        val paused = !p.playWhenReady || p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        if (paused == s.paused) return
+        if (paused) stopped(s) else { state.value = s.copy(paused = false); tick() }
     }
 
     /** Plays on; from the start again when it [State.ended]. */
@@ -149,7 +175,11 @@ object ClipPlayer {
         val s = state.value
         if (!s.playing || !s.paused) return
         if (s.ended) { state.value = s.copy(ended = false); seek(s.fromMs) }
-        exo?.play()
+        exo?.let { p ->
+            if (p.playWhenReady) p.pause() // cut short by something else: ask for the sound again
+            asked.now()
+            p.play()
+        }
         state.value = state.value.copy(paused = false)
         tick()
     }

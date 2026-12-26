@@ -698,7 +698,7 @@ void DirectorServer::admit(Client &c)
 	w["hasController"] = !controllerId.isEmpty();
 	w["users"] = true; /* listeners send their clip list with list.submit; videos come with video.fetch */
 	w["videoApproval"] = booth.approval();
-	/* one job per video: asking again answers it, and changes its "when" while it waits (0.34) */
+	/* one job per video: asking again answers it (0.34) */
 	w["videoOnce"] = true;
 	/* jobs and lists say the picture's size; video.fetch knows every size (0.34) */
 	w["videoSizes"] = true;
@@ -1840,9 +1840,8 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 		if (!who.controller)
 			err = controllerId.isEmpty() ? "no_controller" : "not_controller";
 		else
-			err = booth.request(file, who, args.value("clipId").toString(), args.value("when").toString(),
-					    args.value("clip").toObject(), &out,
-					    args.value("piece").toBool() ? "piece" : "");
+			err = booth.request(file, who, args.value("clipId").toString(), args.value("clip").toObject(),
+					    &out, args.value("piece").toBool() ? "piece" : "");
 		requestsChanged = true;
 		if (err.isEmpty() && out.value("state") == "waiting_approval")
 			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device), true);
@@ -1914,8 +1913,8 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 void DirectorServer::pollBooth()
 {
 	readUserActions();
-	/* tells Clip Cutter whether the service is still on (it waits for "after the service",
-	 * and pauses while streaming); it counts this as gone once it is 15 s old */
+	/* tells Clip Cutter whether OBS records (a recording still being written) or streams (it
+	 * waits); it counts this as gone once it is 15 s old */
 	booth.writeState(obs_frontend_recording_active(), obs_frontend_streaming_active(),
 			 obs_frontend_recording_paused());
 	const QJsonObject videos{{"jobs", booth.jobs()},

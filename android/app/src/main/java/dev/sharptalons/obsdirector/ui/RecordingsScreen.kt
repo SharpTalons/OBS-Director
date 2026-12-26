@@ -247,7 +247,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var keptMenu by rememberSaveable { mutableStateOf<String?>(null) }
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var shareFor by rememberSaveable { mutableStateOf<String?>(null) }
-    var extractFor by rememberSaveable { mutableStateOf<String?>(null) }
     var phoneFor by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteVideo by rememberSaveable { mutableStateOf<String?>(null) }
     var watch by remember { mutableStateOf<String?>(null) } // a video's key: it opens in the app's player
@@ -257,12 +256,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var confirmKept by rememberSaveable { mutableStateOf<String?>(null) }
     var requestsOpen by rememberSaveable { mutableStateOf(false) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(queueAsked.value) { if (queueAsked.value) { queueAsked.value = false; queueOpen = true } }
     var askLater by remember { mutableStateOf<Pair<String, String>?>(null) }
     // not kept: a question that couldn't be asked at once doesn't come up after the person has gone elsewhere
     var downloadAsk by remember { mutableStateOf<String?>(null) }
     val jobsNow by Booth.jobs.collectAsState()
     val pcApp by Booth.app.collectAsState()
-    val pcOnce by Booth.once.collectAsState()
     val boothOn by Booth.available.collectAsState()
     // finding clips again once there are weeks of them: words, Starred, Has a video, Has a note, one tag
     var query by rememberSaveable { mutableStateOf("") }
@@ -324,12 +323,19 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         else Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) }
     }
     // what a video button does, the same from the row, its ⋮ and Clip info's card
+    fun extract(x: ListClip) {
+        val file = x.file ?: return
+        val inFile = x.inFile ?: return
+        Booth.requestVideo(file, x.c.id, inFile, personal = Booth.lists.value[file]?.firstOrNull { it.id == x.c.id }?.state != "official")
+    }
     fun act(x: ListClip, a: VideoAct?) = when (a) {
         VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> phoneFor = x.id
         VideoAct.UPDATE -> ClipStudioing.fix(x.r, x.c)
         VideoAct.TRY_ROOM -> tryRoom(context, x.file?.let { PhoneVideos.noRoom.value["$it|${x.c.id}"] } ?: 0)
         null -> {}
-        else -> extractFor = x.id
+        VideoAct.QUEUE -> queueOpen = true
+        VideoAct.EXTRACT, VideoAct.ASK, VideoAct.EXTRACT_AGAIN -> extract(x)
+        null -> {}
     }
     fun toggleSelect(x: ListClip) {
         selecting = true
@@ -398,7 +404,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             ClipPage(open.r, open.c, playing = playingKey == k,
                 onPlay = { PlayerUi.openWhenPlaying(k); playClip(open.r, open.c, k) },
                 onShare = { Busy.launch(scope, "share:$k") { shareClipAudio(context, open.r, open.c) } },
-                onDelete = { confirmClip = open.id }, onPlayVideo = { v -> watch = v.key }, onBack = { info = null })
+                onDelete = { confirmClip = open.id }, onPlayVideo = { v -> watch = v.key }, onBack = { info = null }, onQueue = { queueOpen = true })
         } else Column(Modifier.fillMaxSize()) {
             // the search, or while choosing clips how many are chosen
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)) {
@@ -435,7 +441,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             Text("Look", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary))
                         }
                         // the PC's video queue, while anything is on it (only while connected: the booth knows nothing otherwise)
-                        queueLine?.let { QueueLine(it, pcAppWords(pcApp)) { queueOpen = true } }
+                        queueLine?.let { QueueLine(it, if (pcApp?.waitsForStream == true) "OBS is streaming" else pcAppWords(pcApp)) { queueOpen = true } }
                     }
                 }
                 if (sessions.isEmpty() && loose.isEmpty()) item("empty") {
@@ -628,7 +634,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 if (later != null) MenuRow(Icons.Outlined.FileDownload, later) { done(); phoneFor = x.id }
             } else if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; else -> Icons.Outlined.Laptop },
                 card.buttonName ?: card.button.orEmpty()) { done(); act(x, card.act) }
-            if (card?.again == true) MenuRow(Icons.Outlined.Laptop, "Extract video again") { done(); extractFor = x.id }
+            if (card?.again == true) MenuRow(Icons.Outlined.Laptop, "Extract video again") { done(); extract(x) }
             MenuRow(Icons.Outlined.Share, "Share") { done(); share(x) }
             MenuRow(Icons.Outlined.Info, "Clip info") { done(); info = x.id }
             if (video != null) MenuRow(Icons.Outlined.Delete, "Delete video", danger = true) { done(); deleteVideo = video.key }
@@ -640,16 +646,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         if (v == null) LaunchedEffect(x.id) { shareFor = null }
         else ShareWhat(x.c.shortName(), onVideo = { shareFor = null; ShareOut.open(context, File(v.path), "video/mp4", clipTitle(x.r, x.c)) },
             onAudio = { shareFor = null; Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) } }, onDismiss = { shareFor = null })
-    }
-    find(extractFor)?.let { x ->
-        val file = x.file; val inFile = x.inFile
-        if (file == null || inFile == null) LaunchedEffect(x.id) { extractFor = null }
-        else ExtractSheet(file, x.n, x.c, inFile.keptMs, status.recActive && status.file == file, controller = controller,
-            queued = queuedJob(jobsNow, boothLists, file, inFile), canChange = pcOnce,
-            onGo = { now ->
-                val official = boothLists[file]?.firstOrNull { it.id == x.c.id }?.state == "official"
-                Booth.requestVideo(file, x.c.id, now, inFile, personal = !official)
-            }, onDismiss = { extractFor = null })
     }
     find(downloadAsk)?.let { x ->
         val job = x.file?.let { f -> Booth.latestVideos(f, jobsNow)[x.c.id] }

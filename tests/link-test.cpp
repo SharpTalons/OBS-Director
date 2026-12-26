@@ -186,9 +186,10 @@ int main(int argc, char **argv)
 	// a video, and video.fetch in each size
 	r = phone.cmd("video.request", {{"file", file},
 					{"clipId", "c"},
-					{"when", "now"},
+					{"when", "after"}, /* from an older phone: taken and ignored */
 					{"clip", QJsonObject{{"id", "c"}, {"from", 500}, {"to", 2500}}}});
 	const QString job = r.value("data").toObject().value("job").toObject().value("id").toString();
+	CHECK(r.value("data").toObject().value("job").toObject().value("when").toString() == "now");
 	CHECK(!job.isEmpty());
 	const auto ready = [&](const QString &id) {
 		return !phone.next(

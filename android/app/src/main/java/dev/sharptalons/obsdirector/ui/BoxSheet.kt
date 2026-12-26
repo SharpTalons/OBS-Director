@@ -15,10 +15,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -194,26 +191,6 @@ internal fun BoxError(text: String, center: Boolean = false) {
 @Composable
 internal fun BoxLabel(text: String) {
     Text(text, style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.text2), modifier = Modifier.semantics { heading() })
-}
-
-/** Two or three choice cards side by side: a title and a line each; the chosen one has a blue edge and a faint blue fill. */
-@Composable
-internal fun ChoiceCards(label: String, options: List<Triple<String, String, String>>, current: String, onPick: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BoxLabel(label)
-        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            options.forEach { (id, title, line) ->
-                val on = id == current
-                Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(if (on) T.primaryContainer.copy(alpha = 0.45f) else T.surface2)
-                    .then(if (on) Modifier.border(2.dp, T.primary, RoundedCornerShape(18.dp)) else Modifier)
-                    .clickable(role = Role.RadioButton) { onPick(id) }.semantics(mergeDescendants = true) { selected = on }.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.text))
-                    Text(line, style = Type.body.copy(fontSize = 13.sp, lineHeight = 18.sp, color = T.text2))
-                }
-            }
-        }
-    }
 }
 
 /** One choice of a list of radio rows: a ring, its name and a line, and a figure at the end; [why] replaces the line when it can't be chosen. */

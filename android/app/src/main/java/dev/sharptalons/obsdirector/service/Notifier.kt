@@ -120,7 +120,7 @@ object Notifier {
 
     private const val ID_VIDEO_FAILED = 6
 
-    /** A video didn't work. No key: the page's Extract again asks when to start, which a key here couldn't. [tag] takes it away. */
+    /** A video didn't work. No key: extracting again is asked for on the clip's page. [tag] takes it away. */
     fun videoFailed(context: Context, tag: String, title: String, text: String, open: String) {
         if (!allowed(context)) return
         val n = NotificationCompat.Builder(context, CH_VIDEOS)

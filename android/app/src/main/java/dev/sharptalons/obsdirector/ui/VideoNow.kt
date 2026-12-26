@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.sharptalons.obsdirector.audio.ClipPlayer
+import dev.sharptalons.obsdirector.audio.PlayFocus
 import dev.sharptalons.obsdirector.core.AppLog
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.Director
@@ -93,6 +94,9 @@ object VideoNow {
     val parts = MutableStateFlow<List<dev.sharptalons.obsdirector.core.VideoPart>?>(null)
 
     private var mp: MediaPlayer? = null
+    private var focus: PlayFocus? = null
+    private fun focus() = focus ?: PlayFocus(playing = { playing.value }, pause = { mp?.pause(); playing.value = false },
+        play = { mp?.start(); playing.value = true }).also { focus = it }
     private var ticker: Job? = null
     private val scope = MainScope()
 
@@ -120,12 +124,12 @@ object VideoNow {
                 val t = pos.value.coerceIn(0, it.duration)
                 if (t > 0) runCatching { it.seekTo(t) }
                 pos.value = t
-                if (!paused) { it.start(); playing.value = true }
+                if (!paused && focus().ask()) { it.start(); playing.value = true }
                 tick()
             }
             // handled here, so MediaPlayer doesn't go on to call it finished
             m.setOnErrorListener { _, what, extra -> failed(m, "error $what/$extra"); true }
-            m.setOnCompletionListener { if (mp === m) { playing.value = false; pos.value = dur.value; ended.value = true } }
+            m.setOnCompletionListener { if (mp === m) { playing.value = false; pos.value = dur.value; ended.value = true; focus?.release() } }
             m.prepareAsync()
         }.onFailure { failed(m, it.message ?: "can't open") }
     }
@@ -141,6 +145,7 @@ object VideoNow {
         ticker?.cancel(); ticker = null
         runCatching { m.release() }; mp = null
         ready.value = false; playing.value = false; ended.value = false
+        focus?.release()
     }
 
     private fun tick() {
@@ -158,8 +163,13 @@ object VideoNow {
             return
         }
         if (!ready.value) return
-        if (playing.value) { m.pause(); playing.value = false }
-        else { if (ended.value || pos.value >= dur.value - 50) seek(0); if (ClipPlayer.playback.value.playing) ClipPlayer.stop(); m.start(); playing.value = true; ended.value = false }
+        if (playing.value) { focus?.paused(); m.pause(); playing.value = false }
+        else {
+            if (ClipPlayer.playback.value.playing) ClipPlayer.stop()
+            if (!focus().ask()) return
+            if (ended.value || pos.value >= dur.value - 50) seek(0)
+            m.start(); playing.value = true; ended.value = false
+        }
     }
 
     /** Moves to [to]; before it has loaded, it starts there once it has. */
@@ -175,11 +185,12 @@ object VideoNow {
     fun close() {
         ticker?.cancel(); ticker = null
         mp?.let { runCatching { it.release() } }; mp = null
+        focus?.release(); focus = null
         itemState.value = null; ready.value = false; playing.value = false; ended.value = false; pip.value = false; parts.value = null
     }
 
     /** Pauses, for when something else starts to play. */
-    fun pause() { if (playing.value) toggle() }
+    fun pause() { focus?.paused(); if (playing.value) toggle() }
 
     /**
      * Audio only: the picture stops and the clip's sound carries on from the same moment (cut-out parts of the sound and parts taken

@@ -634,8 +634,14 @@ void MainWindow::refreshTop()
 	const ObsNow o = obsNow();
 	const bool live = o.live, streaming = o.streaming, obs = o.open;
 	const bool canOpen = !ObsLauncher::exe().isEmpty();
+	/* over the queue, while something waits there for the stream: the whole of why, once */
+	bool queued = false;
+	for (const QJsonValue &v : engine->jobs())
+		queued = queued || v.toObject().value("state").toString() == "waiting";
+	const QString why = tr("OBS is streaming, so the PC waits. It carries on by itself when the stream ends.");
 	for (Pages::Banner *b : banners)
-		b->set(live, streaming, engine->line());
+		b->set(live, streaming,
+		       b == banners.value(1) && queued && engine->heldByStream() ? why : engine->line());
 	for (QPushButton *k : openKeys) {
 		if (obs)
 			k->setText(tr("Open OBS"));

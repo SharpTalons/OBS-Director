@@ -553,34 +553,37 @@ void TimelineView::paintEvent(QPaintEvent *)
 		}
 	}
 
-	/* the chunky start and end */
-	for (const double x : {x0, x1}) {
-		const QRectF pill(x - 6, r.top() + 4, 12, r.height() - 8);
-		p.setPen(Qt::NoPen);
-		p.setBrush(Kit::blue);
-		p.drawRoundedRect(pill, 6, 6);
-		p.setBrush(Kit::onBlue);
-		for (int i = -1; i <= 1; i++)
-			p.drawRect(QRectF(x - 2.5, mid + i * 5 - 0.5, 5, 1.2));
-	}
+	/* an end: a thin line the height of the sound, with a small bar on it to hold */
+	bool behind = false; /* the playhead passes behind such a bar, which stays whole to hold */
+	const auto end = [&](double x, const QColor &c) {
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(c, 2));
+		p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()));
+		p.setPen(QPen(Kit::edPicture, 1.5));
+		p.setBrush(c);
+		p.drawRoundedRect(QRectF(x - 4, mid - 18, 8, 36), 4, 4);
+		if (std::abs(x - xOf(playhead)) < 6)
+			behind = true;
+	};
+	end(x0, Kit::blue);
+	end(x1, Kit::blue);
 	/* the chosen cut-out's two ends, to drag */
-	if (chosen >= 0 && chosen < edit.skips.size())
-		for (const double x : {xOf(edit.skips[chosen].first), xOf(edit.skips[chosen].second)}) {
-			const QRectF pill(x - 5, r.top() + 14, 10, r.height() - 28);
-			p.setPen(Qt::NoPen);
-			p.setBrush(Kit::rec);
-			p.drawRoundedRect(pill, 5, 5);
-			p.setBrush(Kit::redBg);
-			for (int i = -1; i <= 1; i++)
-				p.drawRect(QRectF(x - 2, mid + i * 5 - 0.5, 4, 1.2));
-		}
+	if (chosen >= 0 && chosen < edit.skips.size()) {
+		end(xOf(edit.skips[chosen].first), Kit::rec);
+		end(xOf(edit.skips[chosen].second), Kit::rec);
+	}
 	p.restore();
 
 	/* the playhead, with its knob on the ruler */
 	const double px = xOf(playhead);
 	if (px >= r.left() - 1 && px <= r.right() + 1) {
 		p.setPen(QPen(Kit::text, 2));
-		p.drawLine(QPointF(px, kRuler - 4), QPointF(px, r.bottom()));
+		if (behind) {
+			p.drawLine(QPointF(px, kRuler - 4), QPointF(px, mid - 19));
+			p.drawLine(QPointF(px, mid + 19), QPointF(px, r.bottom()));
+		} else {
+			p.drawLine(QPointF(px, kRuler - 4), QPointF(px, r.bottom()));
+		}
 		p.setPen(Qt::NoPen);
 		p.setBrush(Kit::text);
 		p.drawEllipse(QPointF(px, kRuler - 4), 6, 6);
@@ -2297,7 +2300,7 @@ bool ClipEditor::save(bool makeVideo)
 		clip = original.applyTo(now);
 	}
 	if (makeVideo)
-		err = booth.request(file, me, id, "now", {}, &out);
+		err = booth.request(file, me, id, {}, &out);
 	engine->tick();
 	if (!err.isEmpty()) {
 		/* the times are on the list now; only the video didn't happen, and that is what is said */

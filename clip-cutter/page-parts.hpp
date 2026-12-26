@@ -55,9 +55,9 @@ QString bytes(qint64 b);
 /* asked for and still to come: waiting, paused or being made */
 bool queued(const QJsonObject &job);
 /* a video's state in the phone's words while it is on the list (core/VideoQueue.kt): "Extracting
- * 45%", "In the queue · next", "In the queue · 3rd", "Starts after the service", … [live]: OBS
- * records or streams; [held]: Pause all */
-QString queueWords(const QJsonObject &job, const QJsonArray &jobs, bool live, bool held);
+ * 45%", "In the queue · next", "In the queue · 3rd", "Waiting · OBS is streaming", … [stream]: the
+ * list waits because OBS streams (CutterEngine::heldByStream); [held]: Pause all */
+QString queueWords(const QJsonObject &job, const QJsonArray &jobs, bool stream, bool held);
 /* nothing of the clip was recorded, and its start and end are as they were asked for: asking
  * again gives the same, so no key offers it. [clip] as the booth list has it, empty when not on it */
 bool hopeless(const QJsonObject &job, const QJsonObject &clip);
@@ -74,9 +74,8 @@ QHash<QString, QJsonObject> latestJobs(const QJsonArray &jobs);
 bool openFile(const QString &path);
 void showInFolder(const QString &path);
 void openVideosFolder(CutterEngine *engine);
-/* asks for the clip's video as the booth would, now or after the service; says why it can't */
-bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
-	       bool now);
+/* asks for the clip's video as the booth would; says why it can't */
+bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId);
 /* asks where a moved recording is now and tries its video again */
 void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &job);
 /* what went wrong, with ffmpeg's own words behind "Show Details…" */

@@ -10,7 +10,7 @@ class WishesTest {
     private val cut = VideoQueue.cut(clip)
     private val wish = PhoneVideos.Wanted("r.mkv", "a", true, "Sermon", 7_000, "720", cut = cut, mine = cut)
     private fun job(of: Clip, state: String = "done", created: Long = 1, id: String = "j", kind: String = "") =
-        VideoJob(id, "r.mkv", "a", 1, of.note, "Ama", VideoQueue.signature(of), state, 0.0, "now", "", "", created, kind)
+        VideoJob(id, "r.mkv", "a", 1, of.note, "Ama", VideoQueue.signature(of), state, 0.0, "", "", created, kind)
 
     private fun next(w: PhoneVideos.Wanted, mineNow: String?, vararg jobs: VideoJob) = Wishes.next(w, mineNow, jobs.toList())
 

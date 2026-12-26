@@ -32,9 +32,8 @@ the Free Software Foundation; either version 2 of the License, or
  * A finished video's name is never taken from another clip's: that one gets " (2)". An earlier
  * video of the same clip is renamed " (earlier 1)", and every job that had it follows.
  *
- * "After the service" videos wait until OBS has stopped both recording and streaming
- * (state.json, which the plugin rewrites every 2 s; older than 15 s means OBS isn't running),
- * and everything pauses while OBS streams, if Settings say so.
+ * Videos are made while OBS records; no new one starts while OBS streams, if Settings say so
+ * (state.json, which the plugin rewrites every 2 s; older than 15 s means OBS isn't running).
  *
  * Beside that, one at a time and whatever the list is doing, ffprobe finds the size and frame
  * rate of each job's recording, of the recordings devices ask about (media/wanted) and of
@@ -137,13 +136,14 @@ public:
 	void cancel(const QString &id);
 	void setPaused(const QString &id, bool paused);
 	void moveJob(const QString &id, int delta);
-	void startNow(const QString &id); /* an "after the service" video, made now */
 	void retry(const QString &id);
 	void setMoved(const QString &oldPath, const QString &newPath);
 	void setPausedAll(bool paused);
 
 	/* the service is on: OBS recording or streaming, as state.json says */
 	bool serviceLive(bool *streaming = nullptr) const;
+	/* no video starts: OBS streams, Settings say to wait, and nobody paused the list by hand */
+	bool heldByStream() const;
 	/* the H.264 encoder to use: a graphics card's if it works here, else libx264 */
 	QString encoder();
 	/* the graphics-card setting changed: the encoder is found out again; a test still running
@@ -195,7 +195,7 @@ private:
 	bool stillRecording(const QString &path) const;
 	/* whether a clip that needs [lacking] seconds more of [path] than are in it should wait */
 	bool keepWaiting(const QString &path, double lacking);
-	void waitForRecording(const QString &path, double lacking, const QString &detail);
+	void waitForRecording(const QString &path, double lacking, const QString &detail, const QString &words = {});
 	/* the recordings of the parts, each once */
 	QStringList recordings() const;
 	/* a piece failed every way: finds out why, then ends the job */

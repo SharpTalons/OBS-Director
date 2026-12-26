@@ -278,7 +278,7 @@ static void testVideoAndClipFiles()
 	CHECK(!QFileInfo::exists(QDir(BoothFiles::mediaWanted()).filePath("other.mkv.json")));
 	BoothActor booth{"booth-phone-0000001", "Booth", true};
 	QJsonObject out;
-	CHECK(b.request(file, booth, "p", "now", QJsonObject{{"id", "p"}, {"from", 0}, {"to", 5000}}, &out).isEmpty());
+	CHECK(b.request(file, booth, "p", QJsonObject{{"id", "p"}, {"from", 0}, {"to", 5000}}, &out).isEmpty());
 	CHECK(!out.value("job").toObject().contains("video"));
 	const QString id = out.value("job").toObject().value("id").toString();
 	const QJsonObject found{{"w", 854}, {"h", 480}, {"fps", 25}, {"fpsNum", 25}, {"fpsDen", 1}};
@@ -382,10 +382,10 @@ int main()
 	CHECK(b.suggest(file, booth, clip("bad", 5000, 5050), &out) == "bad_times");
 
 	// videos: Ana's request waits for approval; the controller's goes straight to Clip Cutter
-	CHECK(b.request(file, ana, "a", "after", {}, &out).isEmpty());
+	CHECK(b.request(file, ana, "a", {}, &out).isEmpty());
 	CHECK(out.value("state").toString() == "waiting_approval");
 	const QString rid = out.value("request").toObject().value("rid").toString();
-	CHECK(b.request(file, ana, "a", "after", {}, &out).isEmpty()); // asked twice: one request
+	CHECK(b.request(file, ana, "a", {}, &out).isEmpty()); // asked twice: one request
 	CHECK(b.pending().size() == 1);
 	CHECK(b.decide(rid, ana, true, &out) == "not_controller");
 	CHECK(b.decide(rid, booth, true, &out).isEmpty());
@@ -398,9 +398,9 @@ int main()
 
 	// a personal clip (not on the list) can be asked for too; approval off lets it through
 	b.setApproval(false);
-	CHECK(b.request(file, ana, "p1", "now", clip("p1", 1000, 9000), &out).isEmpty());
+	CHECK(b.request(file, ana, "p1", clip("p1", 1000, 9000), &out).isEmpty());
 	CHECK(out.value("state").toString() == "queued");
-	CHECK(b.request("nope.mkv", ana, "a", "now", {}, &out) == "unknown_recording");
+	CHECK(b.request("nope.mkv", ana, "a", {}, &out) == "unknown_recording");
 
 	// Clip Cutter's word on a job, and "ready" once
 	b.newlyDone();
@@ -447,50 +447,38 @@ int main()
 		return QJsonObject();
 	};
 	CHECK(b.suggest(file, booth, clip("q", 400000, 460000, "Testimony"), &out).isEmpty());
-	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
+	CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
 	const QString first = out.value("job").toObject().value("id").toString();
 	CHECK(!out.value("already").toBool());
 	CHECK(out.value("job").toObject().value("state").toString() == "waiting");
 	const qsizetype one = count();
 	for (const char *state : {"waiting", "paused", "cutting", "checking"}) {
 		setStatus(first, QJsonObject{{"state", state}});
-		CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
+		CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
 		CHECK(out.value("state").toString() == "queued");
 		CHECK(out.value("already").toBool());
 		CHECK(out.value("job").toObject().value("id").toString() == first);
 		CHECK(out.value("job").toObject().value("state").toString() == QString(state));
 		CHECK(count() == one);
 	}
-	// another "when" changes the one job while it hasn't started; the engine reads what the plugin reads
-	setStatus(first, QJsonObject{{"state", "waiting"}});
-	CHECK(b.request(file, booth, "q", "now", {}, &out).isEmpty());
-	CHECK(out.value("already").toBool() && count() == one);
-	CHECK(view(first).value("when").toString() == "now");
-	CHECK(out.value("job").toObject().value("when").toString() == "now");
-	// "Start now" at the PC (in the status file), then "after the service" from a phone: the later word wins
-	QThread::msleep(5);
-	setStatus(first,
-		  QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
-	QThread::msleep(5);
-	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
-	CHECK(view(first).value("when").toString() == "after");
-	QThread::msleep(5);
-	setStatus(first,
-		  QJsonObject{{"state", "waiting"}, {"when", "now"}, {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
-	CHECK(view(first).value("when").toString() == "now");
-	// a status written before 0.34 has no time: it was "Start now", and holds until a phone says otherwise
-	CHECK(BoothFiles::whenOf(QJsonObject{{"when", "after"}}, QJsonObject{{"when", "now"}}) == "now");
-	CHECK(BoothFiles::whenOf(QJsonObject{{"when", "after"}, {"whenAt", 5}}, QJsonObject{{"when", "now"}}) ==
-	      "after");
-	// once it has started, "when" is left alone
-	setStatus(first, QJsonObject{{"state", "cutting"}});
-	const QString whenBefore = view(first).value("when").toString();
-	CHECK(b.request(file, booth, "q", whenBefore == "now" ? "after" : "now", {}, &out).isEmpty());
-	CHECK(out.value("already").toBool() && view(first).value("when").toString() == whenBefore);
+	// every job is "now" (older phones show the right thing), also one kept from before that says
+	// "after", in its status file too
+	{
+		const QString path = QDir(BoothFiles::jobs()).filePath(first + ".json");
+		QJsonObject j = BoothFiles::readJson(path);
+		CHECK(j.value("when").toString() == "now");
+		j["when"] = "after";
+		BoothFiles::writeJson(path, j);
+		setStatus(first, QJsonObject{{"state", "waiting"}, {"when", "after"}, {"whenAt", 1}});
+		CHECK(view(first).value("when").toString() == "now");
+		CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
+		CHECK(out.value("already").toBool() && count() == one);
+		CHECK(out.value("job").toObject().value("when").toString() == "now");
+	}
 	// finished, failed and cancelled jobs never block a new one
 	for (const char *state : {"done", "failed", "cancelled"}) {
 		setStatus(first, QJsonObject{{"state", state}});
-		CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
+		CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
 		CHECK(!out.value("already").toBool());
 		const QString again = out.value("job").toObject().value("id").toString();
 		CHECK(again != first && count() == one + 1);
@@ -499,53 +487,38 @@ int main()
 	setStatus(first, QJsonObject{{"state", "waiting"}});
 	// the clip changed and its job hasn't started: the new one takes its place
 	CHECK(b.suggest(file, booth, clip("q", 400000, 470000, "Testimony"), &out).isEmpty());
-	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
+	CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
 	const QString second = out.value("job").toObject().value("id").toString();
 	CHECK(second != first && !out.value("already").toBool() && count() == one);
-	// ... in the list, too: its place in the order the person gave, its "when" and its pause
+	// ... in the list, too: its place in the order the person gave, and its pause
 	{
-		const auto ask = [&](const char *when, qint64 to) {
+		const auto ask = [&](qint64 to) {
 			CHECK(b.suggest(file, booth, clip("r", 500000, to, "Reading"), &out).isEmpty());
-			CHECK(b.request(file, booth, "r", when, {}, &out).isEmpty());
+			CHECK(b.request(file, booth, "r", {}, &out).isEmpty());
 			return out.value("job").toObject().value("id").toString();
 		};
 		const QString orderFile = QDir(BoothFiles::root()).filePath("cutter/settings.json");
 		const QJsonObject kept = BoothFiles::readJson(orderFile);
 		const qsizetype had = count();
-		const QString old = ask("now", 510000);
+		const QString old = ask(510000);
 		const qint64 created = view(old).value("created").toInteger();
 		QJsonObject withOrder = kept;
 		withOrder["order"] = QJsonArray{"x1", old, "x2"};
 		BoothFiles::writeJson(orderFile, withOrder);
 		setStatus(old, QJsonObject{{"state", "paused"}});
 		QThread::msleep(5);
-		// asked again without saying when: as it was
-		const QString changed = ask("", 520000);
+		const QString changed = ask(520000);
 		CHECK(changed != old && count() == had + 1 && view(old).isEmpty());
 		CHECK(view(changed).value("state").toString() == "paused");
 		CHECK(out.value("job").toObject().value("state").toString() == "paused");
-		CHECK(view(changed).value("when").toString() == "now");
 		CHECK(view(changed).value("order").toInt(-1) == 1);
 		CHECK(view(changed).value("created").toInteger() == created);
 		CHECK(BoothFiles::readJson(orderFile).value("order").toArray() == (QJsonArray{"x1", changed, "x2"}));
-		// saying when: that is what it gets
-		const QString later = ask("after", 530000);
-		CHECK(view(later).value("when").toString() == "after" &&
-		      view(later).value("state").toString() == "paused");
+		// and again: still paused, in the same place
+		const QString later = ask(530000);
+		CHECK(view(later).value("state").toString() == "paused");
 		CHECK(view(later).value("order").toInt(-1) == 1 && count() == had + 1);
-		// "Start now" at the PC is carried over as well
-		QThread::msleep(5);
-		setStatus(later, QJsonObject{{"state", "waiting"},
-					     {"when", "now"},
-					     {"whenAt", QDateTime::currentMSecsSinceEpoch()}});
-		const QString started = ask("", 540000);
-		CHECK(view(started).value("when").toString() == "now" &&
-		      view(started).value("state").toString() == "waiting");
-		// nothing said and nothing to replace: after the service, as before
-		QFile::remove(QDir(BoothFiles::jobs()).filePath(started + ".json"));
-		const QString fresh = ask("", 540000);
-		CHECK(view(fresh).value("when").toString() == "after");
-		QFile::remove(QDir(BoothFiles::jobs()).filePath(fresh + ".json"));
+		QFile::remove(QDir(BoothFiles::jobs()).filePath(later + ".json"));
 		BoothFiles::writeJson(orderFile, kept);
 		CHECK(count() == had);
 	}
@@ -553,7 +526,7 @@ int main()
 	{
 		const qsizetype had = count();
 		CHECK(b.suggest(file, booth, clip("s", 600000, 610000, "Song"), &out).isEmpty());
-		CHECK(b.request(file, booth, "s", "after", {}, &out).isEmpty());
+		CHECK(b.request(file, booth, "s", {}, &out).isEmpty());
 		const QString old = out.value("job").toObject().value("id").toString();
 		CHECK(b.suggest(file, booth, clip("s", 600000, 620000, "Song"), &out).isEmpty());
 #ifdef Q_OS_UNIX
@@ -563,7 +536,7 @@ int main()
 		none.rlim_cur = 0;
 		signal(SIGXFSZ, SIG_IGN);
 		setrlimit(RLIMIT_FSIZE, &none);
-		const QString err = b.request(file, booth, "s", "after", {}, &out);
+		const QString err = b.request(file, booth, "s", {}, &out);
 		setrlimit(RLIMIT_FSIZE, &was);
 		CHECK(err == "write_failed");
 		CHECK(!view(old).isEmpty() && count() == had + 1);
@@ -581,18 +554,18 @@ int main()
 	// but one being made is finished; the new one is a job of its own
 	setStatus(second, QJsonObject{{"state", "cutting"}});
 	CHECK(b.suggest(file, booth, clip("q", 400000, 480000, "Testimony"), &out).isEmpty());
-	CHECK(b.request(file, booth, "q", "after", {}, &out).isEmpty());
+	CHECK(b.request(file, booth, "q", {}, &out).isEmpty());
 	CHECK(count() == one + 1);
 	// missing pieces with other times are different jobs; the same piece is one
 	const qsizetype before = count();
-	CHECK(b.request(file, booth, "q-p", "now", clip("q-p", 1000, 4000), &out, "piece").isEmpty());
-	CHECK(b.request(file, booth, "q-p", "now", clip("q-p", 8000, 9000), &out, "piece").isEmpty());
+	CHECK(b.request(file, booth, "q-p", clip("q-p", 1000, 4000), &out, "piece").isEmpty());
+	CHECK(b.request(file, booth, "q-p", clip("q-p", 8000, 9000), &out, "piece").isEmpty());
 	CHECK(count() == before + 2);
-	CHECK(b.request(file, booth, "q-p", "now", clip("q-p", 8000, 9000), &out, "piece").isEmpty());
+	CHECK(b.request(file, booth, "q-p", clip("q-p", 8000, 9000), &out, "piece").isEmpty());
 	CHECK(out.value("already").toBool() && count() == before + 2);
 	// approving a request for what is already queued answers that job
 	b.setApproval(true);
-	CHECK(b.request(file, ana, "q", "after", {}, &out).isEmpty());
+	CHECK(b.request(file, ana, "q", {}, &out).isEmpty());
 	const QString waits = out.value("request").toObject().value("rid").toString();
 	CHECK(b.decide(waits, booth, true, &out).isEmpty());
 	CHECK(out.value("already").toBool() && count() == before + 2);
@@ -603,6 +576,7 @@ int main()
 	BoothFiles::writeJson(cutterSettings, QJsonObject{{"order", QJsonArray{second, first}}, {"pausedAll", true}});
 	CHECK(view(second).value("order").toInt(-1) == 0);
 	CHECK(BoothFiles::cutterState(false).value("paused").toBool());
+	CHECK(!BoothFiles::cutterState(true).contains("waitsFor")); /* paused by hand says so itself */
 	CHECK(!BoothFiles::cutterState(false).value("running").toBool());
 	{
 		QDir().mkpath(QFileInfo(BoothFiles::cutterLock()).absolutePath());
@@ -612,6 +586,29 @@ int main()
 	}
 	BoothFiles::writeJson(cutterSettings, QJsonObject{{"pauseWhileStreaming", true}});
 	CHECK(!BoothFiles::cutterState(false).value("paused").toBool());
+	CHECK(!BoothFiles::cutterState(false).contains("waitsFor"));
+	CHECK(!BoothFiles::cutterState(true).contains("waitsFor")); /* the PC app isn't running */
+	{
+		QLockFile app(BoothFiles::cutterLock());
+		QDir().mkpath(QFileInfo(BoothFiles::cutterLock()).absolutePath());
+		CHECK(app.lock());
+		CHECK(BoothFiles::cutterState(true).value("waitsFor").toString() == "stream");
+		const QString settings = QDir(BoothFiles::root()).filePath("cutter/settings.json");
+		const QJsonObject kept = BoothFiles::readJson(settings);
+		BoothFiles::writeJson(settings, QJsonObject{{"pauseWhileStreaming", false}});
+		CHECK(!BoothFiles::cutterState(true).contains("waitsFor"));
+		BoothFiles::writeJson(settings, kept);
+	}
+	/* a request kept from before every video was made at once */
+	{
+		BoothFiles::writeJson(
+			BoothFiles::requestsFile(),
+			QJsonObject{{"approval", true},
+				    {"pending", QJsonArray{QJsonObject{{"rid", "r1"}, {"when", "after"}}}}});
+		BoothLists again;
+		again.load();
+		CHECK(again.pending().at(0).toObject().value("when").toString() == "now");
+	}
 	CHECK(BoothFiles::cutterState(true).value("paused").toBool());
 	b.setApproval(false);
 

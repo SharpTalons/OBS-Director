@@ -1,29 +1,26 @@
 package dev.sharptalons.obsdirector.core
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The video queue as the PC app takes it, and what the phone may send. */
 class VideoQueueTest {
-    private fun job(id: String, state: String = "waiting", created: Long = 0, whenToMake: String = "now", kind: String = "", order: Int? = null,
+    private fun job(id: String, state: String = "waiting", created: Long = 0, kind: String = "", order: Int? = null,
                     clip: String = id, sig: String = "s", progress: Double = 0.0) =
-        VideoJob(id, "a.mkv", clip, 1, id, "Ama", sig, state, progress, whenToMake, "", "", created, kind, order)
+        VideoJob(id, "a.mkv", clip, 1, id, "Ama", sig, state, progress, "", "", created, kind, order)
 
     @Test fun thoseAheadAsTheEngineTakesThem() {
         val jobs = listOf(job("run", "cutting", 5), job("b", created = 20), job("a", created = 10), job("p", "paused", 1), job("d", "done", 0),
-            job("after", created = 2, whenToMake = "after"), job("copy", created = 15, kind = "phone"))
+            job("copy", created = 15, kind = "phone"))
         // the running one, then the oldest first; paused and finished ones are passed over, copies for a phone take their turn too
-        assertEquals(1, VideoQueue.ahead(jobs[5], jobs, live = false))
-        assertEquals(2, VideoQueue.ahead(jobs[2], jobs, live = false))
-        assertEquals(4, VideoQueue.ahead(jobs[1], jobs, live = false))
-        // during the service the ones for after it are passed over
-        assertEquals(1, VideoQueue.ahead(jobs[2], jobs, live = true))
+        assertEquals(1, VideoQueue.ahead(jobs[2], jobs))
+        assertEquals(2, VideoQueue.ahead(jobs[5], jobs))
+        assertEquals(3, VideoQueue.ahead(jobs[1], jobs))
         // moved by hand at the PC: those go first, in that order
         val moved = listOf(job("x", created = 1), job("y", created = 2, order = 1), job("z", created = 3, order = 0))
-        assertEquals(listOf(2, 1, 0), moved.map { VideoQueue.ahead(it, moved, false) })
+        assertEquals(listOf(2, 1, 0), moved.map { VideoQueue.ahead(it, moved) })
     }
 
     @Test fun thePlaceInWords() {
@@ -33,13 +30,11 @@ class VideoQueueTest {
     }
 
     @Test fun thePillSaysWhereAWaitingVideoStands() {
-        val jobs = listOf(job("run", "cutting", 1), job("a", created = 2), job("b", created = 3), job("l", created = 4, whenToMake = "after"))
-        assertEquals("In the queue · next", VideoQueue.words(jobs[1], jobs, live = false, held = false))
-        assertEquals("In the queue · 3rd", VideoQueue.words(jobs[2], jobs, live = false, held = false))
-        assertEquals("In the queue · after the service", VideoQueue.words(jobs[3], jobs, live = true, held = false))
-        assertEquals("In the queue · 4th", VideoQueue.words(jobs[3], jobs, live = false, held = false))
-        assertEquals("In the queue · paused", VideoQueue.words(jobs[1], jobs, live = false, held = true))
-        assertEquals("In the queue · paused", VideoQueue.words(job("p", "paused"), jobs, live = false, held = false))
+        val jobs = listOf(job("run", "cutting", 1), job("a", created = 2), job("b", created = 3))
+        assertEquals("In the queue · next", VideoQueue.words(jobs[1], jobs, null))
+        assertEquals("In the queue · 3rd", VideoQueue.words(jobs[2], jobs, null))
+        assertEquals("In the queue · paused", VideoQueue.words(jobs[1], jobs, PcApp(true, true)))
+        assertEquals("In the queue · paused", VideoQueue.words(job("p", "paused"), jobs, null))
     }
 
     @Test fun theLineOverRecordings() {
@@ -63,6 +58,5 @@ class VideoQueueTest {
         assertNull(VideoQueue.active(jobs, "b.mkv", "c", "1,9,"))
         for (state in listOf("waiting", "paused", "cutting", "checking")) assertTrue(state, VideoQueue.active(listOf(of("j", state)), "a.mkv", "c", "1,9,") != null)
         for (state in listOf("done", "failed", "cancelled", "missing")) assertNull(state, VideoQueue.active(listOf(of("j", state)), "a.mkv", "c", "1,9,"))
-        assertFalse(VideoQueue.started(job("j", "waiting"))); assertTrue(VideoQueue.started(job("j", "paused", progress = 0.3))); assertTrue(VideoQueue.started(job("j", "cutting")))
     }
 }

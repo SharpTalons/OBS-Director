@@ -58,13 +58,13 @@ import java.util.Locale
 internal fun rememberQueuePlace(job: VideoJob?): QueuePlace? {
     val jobs by Booth.jobs.collectAsState()
     val app by Booth.app.collectAsState()
-    val status by Director.status.collectAsState()
-    return queuePlace(job, jobs, status.recActive || status.streamActive, app)
+    return queuePlace(job, jobs, app)
 }
 
 /** What is wrong with the PC app, in plain words; null while it works through its list. */
 internal fun pcAppWords(app: PcApp?): String? = when {
     app?.running == false -> "The PC app isn't running."
+    app?.waitsForStream == true -> STREAM_FULL
     app?.paused == true -> "The PC app is paused."
     else -> null
 }
@@ -86,6 +86,9 @@ internal fun QueuePill(words: String, progress: Float?, modifier: Modifier = Mod
         }
     }
 }
+
+/** Set where the video queue is asked for from a page that has none: Recordings opens it. */
+internal val queueAsked = androidx.compose.runtime.mutableStateOf(false)
 
 /** The line at the top of Recordings while anything waits or is being made: a tap opens the queue. */
 @Composable
@@ -114,9 +117,7 @@ internal class QueueClip(val name: String, val lengthMs: Long, val open: (() -> 
 internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?, onWhenReady: ((VideoJob) -> Unit)?, onDismiss: () -> Unit) {
     val jobs by Booth.jobs.collectAsState()
     val app by Booth.app.collectAsState()
-    val status by Director.status.collectAsState()
     val wanted by PhoneVideos.wanted.collectAsState()
-    val live = status.recActive || status.streamActive
     val room by PhoneVideos.noRoom.collectAsState()
     // and, after those, the videos that are ready but have no room on this phone
     val short = room.keys.mapNotNull { key -> jobs.filter { it.done && it.kind.isEmpty() && "${it.file}|${it.clipId}" == key }.maxByOrNull { it.created } }
@@ -141,7 +142,7 @@ internal fun QueueSheet(clipOf: (VideoJob) -> QueueClip, atOf: (String) -> Long?
                             Text(clip.name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 3, overflow = TextOverflow.Ellipsis)
                             if (copy) Text("Copy for a phone" + (if (j.height > 0) ", ${j.height}p" else ""), style = Type.body.copy(color = T.text2))
                             if (VideoQueue.running(j)) QueuePill((if (copy) "Making " else "Extracting ") + "${(j.progress.coerceIn(0.0, 1.0) * 100).toInt()}%", j.progress.toFloat())
-                            else if (!j.done) QueuePill(VideoQueue.words(j, jobs, live, app?.paused == true), null)
+                            else if (!j.done) QueuePill(VideoQueue.words(j, jobs, app), null)
                             val needs = if (j.done) room["$file|${j.clipId}"] else null
                             if (j.done) missingNow(j)?.let { Text(it, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.warning)) }
                             if (needs != null) {

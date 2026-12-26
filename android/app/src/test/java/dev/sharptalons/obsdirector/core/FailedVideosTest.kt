@@ -7,7 +7,7 @@ import org.junit.Test
 class FailedVideosTest {
     private fun job(id: String, state: String = "failed", by: String = "Me", kind: String = "", clip: String = "c$id",
                     created: Long = 1, title: String = "", error: String = "", code: String = "", reason: String = "") =
-        VideoJob(id, "service.mkv", clip, 3, title, by, "", state, 0.0, "now", "", error, created, kind, errorCode = code, reason = reason)
+        VideoJob(id, "service.mkv", clip, 3, title, by, "", state, 0.0, "", error, created, kind, errorCode = code, reason = reason)
 
     /** A phone that has run this version before. */
     private fun phone() = FailedVideos(emptyMap())

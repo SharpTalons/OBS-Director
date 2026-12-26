@@ -131,6 +131,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.transformer.Transformer
 import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.audio.PlayFocus
 import dev.sharptalons.obsdirector.audio.StudioPlayer
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Cuts
@@ -963,8 +964,9 @@ internal fun Viewer(made: Made, ratio: Float, onShare: () -> Unit, onEdit: () ->
     var playing by remember { mutableStateOf(false) }
     var pos by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
+    val focus = remember { PlayFocus(playing = { playing }, pause = { view?.pause(); playing = false }, play = { view?.start(); playing = true }) }
     LaunchedEffect(playing) { while (playing) { view?.let { pos = it.currentPosition.toLong() }; delay(100) } }
-    DisposableEffect(Unit) { onDispose { runCatching { view?.stopPlayback() } } }
+    DisposableEffect(Unit) { onDispose { focus.release(); runCatching { view?.stopPlayback() } } }
     Column(Modifier.fillMaxSize().background(T.ground).safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onEdit).semantics { contentDescription = "Back to Clip Studio" },
@@ -977,17 +979,18 @@ internal fun Viewer(made: Made, ratio: Float, onShare: () -> Unit, onEdit: () ->
         Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black), contentAlignment = Alignment.Center) {
             AndroidView(factory = { ctx ->
                 VideoView(ctx).apply {
+                    setAudioFocusRequest(android.media.AudioManager.AUDIOFOCUS_NONE) // [focus] sees to it
                     setVideoURI(made.uri ?: Uri.fromFile(made.file))
                     setOnPreparedListener { mp -> duration = mp.duration.toLong(); seekTo(1) }
-                    setOnCompletionListener { playing = false; pos = duration }
+                    setOnCompletionListener { focus.release(); playing = false; pos = duration }
                     view = this
                 }
             }, modifier = Modifier.wrapContentSize().aspectRatio(ratio, matchHeightConstraintsFirst = ratio < 1f))
             if (!playing) Box(Modifier.size(64.dp).clip(CircleShape).background(T.ground.copy(alpha = 0.72f))
-                .clickable(role = Role.Button) { view?.let { if (pos >= duration - 100) it.seekTo(0); it.start(); playing = true } }
+                .clickable(role = Role.Button) { view?.let { if (focus.ask()) { if (pos >= duration - 100) it.seekTo(0); it.start(); playing = true } } }
                 .semantics { contentDescription = "Play" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(32.dp))
-            } else Box(Modifier.fillMaxSize().clickable(onClickLabel = "Pause", role = Role.Button) { view?.pause(); playing = false }
+            } else Box(Modifier.fillMaxSize().clickable(onClickLabel = "Pause", role = Role.Button) { focus.paused(); view?.pause(); playing = false }
                 .semantics { contentDescription = "Pause" })
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {

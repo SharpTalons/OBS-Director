@@ -226,7 +226,7 @@ body[data-rec="on"] .mark span { background: var(--rec); }
 .banners { display: flex; flex-direction: column; gap: 8px; padding: 0 20px; }
 .banners:not(:empty) { padding-top: 12px; }
 
-.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30; max-width: calc(100% - 32px); background: var(--inverse-surface); color: var(--on-inverse-surface); border-radius: 8px; padding: 14px 16px; font-weight: 400; box-shadow: 0 4px 12px var(--shadow-toast); }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 30; width: max-content; max-width: calc(100% - 32px); background: var(--inverse-surface); color: var(--on-inverse-surface); border-radius: 8px; padding: 14px 16px; font-weight: 400; box-shadow: 0 4px 12px var(--shadow-toast); }
 /* on a phone it sits above the tab bar, never on it (this comes after the rule above so it wins) */
 @media (max-width: 760px) { .toast { bottom: calc(96px + env(safe-area-inset-bottom)); } }
 
@@ -1332,7 +1332,7 @@ html.glass .rl-asks { background: var(--glass-faint); }
 .ea-chip span { display: block; border: 1px solid var(--line-strong); border-radius: 999px; padding: 6px 14px; }
 .ea-chip:hover span { background: var(--surface-2); }
 .ea-msg { position: absolute; top: 4px; left: 8px; right: 8px; margin: 0 auto; width: fit-content; max-width: calc(100% - 16px); z-index: 3; padding: 12px 16px; border-radius: 8px; background: var(--inverse-surface); color: var(--on-inverse-surface); font-size: .875rem; box-shadow: 0 4px 12px var(--shadow-toast); }
-.ex-sound.ea-sound { flex: 1 1 auto; min-height: calc(6rem + 130px); max-height: none; margin: 0; position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: pointer; }
+.ex-sound.ea-sound { flex: 1 1 auto; min-height: calc(6rem + 130px); max-height: none; margin: 0; position: relative; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; }
 .ex-sound:focus-visible, .ex-over:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -2px; }
 .ex-canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ea-spot { position: absolute; top: calc(2.25rem); bottom: calc(2.25rem); width: 48px; border: 0; padding: 0; background: transparent; pointer-events: none; border-radius: 12px; }
@@ -1894,25 +1894,16 @@ dialog.box:focus { outline: none; }
 .box-main { width: 100%; min-height: 56px; border-radius: 28px; justify-content: center; font-size: 1.0625rem; font-weight: 600; }
 .box-main:disabled { background: var(--surface-2); color: var(--muted); opacity: 1; }
 .box-second { width: 100%; min-height: 48px; border-radius: 24px; justify-content: center; font-size: 1rem; font-weight: 600; }
-:is(.box-x, .box-main, .box-second, .box-card, .box-radio, .box-chip, .chat-akey, .chat-fail, .chat-new, .chat-run button, .chat-clipbtn):focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+:is(.box-x, .box-main, .box-second, .box-radio, .box-chip, .chat-akey, .chat-fail, .chat-new, .chat-run button, .chat-clipbtn):focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
 .box-line { margin: 0; color: var(--text-2); font-size: .9375rem; line-height: 1.45; }
 .box-say { margin: 0; text-align: center; font-size: 1.0625rem; line-height: 1.45; }
 .box-say.small { font-size: .9375rem; color: var(--text-2); }
 .box-error { margin: 0; color: var(--rec-ink); font-weight: 500; line-height: 1.4; }
-.box-label { font-size: .875rem; font-weight: 600; color: var(--text-2); }
-.box-group { display: flex; flex-direction: column; gap: 8px; }
 /* the clip a box is about */
 .box-clip { display: flex; align-items: center; gap: 16px; }
 .box-clip b { display: block; font-size: 1.0625rem; font-weight: 600; overflow-wrap: anywhere; }
 .box-clip small { display: block; color: var(--text-2); font-size: .9375rem; }
 .box-cliptile { flex: none; width: 104px; height: 66px; border-radius: 14px; background: var(--blue-tint); color: var(--on-blue-tint); display: grid; place-items: center; }
-/* two choice cards side by side */
-.box-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.box-card { display: flex; flex-direction: column; gap: 2px; padding: 14px; border: 2px solid transparent; border-radius: 18px; background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
-.box-card b { font-size: 1rem; font-weight: 600; }
-.box-card small { font-size: .8125rem; line-height: 18px; color: var(--text-2); }
-.box-card.on { border-color: var(--blue-ink); background: var(--blue-tint); }
-.box-card.on small { color: var(--on-blue-tint); }
 /* sizes as radio rows */
 .box-radios { display: flex; flex-direction: column; }
 .box-radio { display: flex; align-items: center; gap: 14px; min-height: 64px; padding: 8px 4px; border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }

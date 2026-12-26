@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-26
+
 ### Changed
 - **Clip Studio is simpler, on the phone and in the browser:** five tabs instead of seven, one Export button, and slimmer empty rows. The thumbnail is chosen when you export. On the phone, Export asks whether to replace the video on the phone or make a separate file.
 - **The PC app uses the same names as the phone:** Services is now Sessions, Waiting list is Video queue, Made videos is Videos, and Making now is Extracting.

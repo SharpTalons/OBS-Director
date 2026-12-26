@@ -1107,7 +1107,7 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-pill { flex: none; min-width: 60px; min-height: 40px; box-sizing: border-box; padding: 3px 9px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--day); color: var(--day-ink); }
 .rl-name .rl-pill b { font-size: 1.0625rem; font-weight: 700; line-height: 1.25; font-variant-numeric: tabular-nums; overflow: visible; }
 .rl-name .rl-pill small { display: none; color: inherit; font-size: max(10px, 0.6875rem); font-weight: 600; line-height: 13px; overflow: visible; }
-.rl-shead.stuck .rl-pill small { display: block; }
+.rl-shead.stuck .rl-pill small, .rl-name .rl-pill.dated small { display: block; }
 .rl-pill small::after { content: attr(data-date); }
 .rl-card:not(.open) > .rl-strip { margin-top: 2px; }
 .rl-card.loose h4 { margin: 0; font-size: 1.0625rem; font-weight: 500; }

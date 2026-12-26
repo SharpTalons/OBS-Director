@@ -1,6 +1,7 @@
 package dev.sharptalons.obsdirector.core
 
 import android.content.Context
+import androidx.core.content.edit
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +66,7 @@ object SyncManager {
 
     fun init(context: Context) {
         app = context.applicationContext
+        loadTimes()
         runCatching {
             val list: List<ObsRecordingSync> = json.decodeFromString(file.readText())
             state.value = list.associateBy { it.file }.mapValues { Sync.reduce(it.value, Sync.Event.Restart) }
@@ -168,6 +170,27 @@ object SyncManager {
 
     // ---------------------------------------------------------------- the PC's catalog
 
+    private val timesState = MutableStateFlow<List<dev.sharptalons.obsdirector.ui.RecTimes>>(emptyList())
+    /** every recording the PC knows of, kept so the date boxes don't move while it is away */
+    internal val times: StateFlow<List<dev.sharptalons.obsdirector.ui.RecTimes>> get() = timesState
+    private val timesStore get() = app.getSharedPreferences("recordingTimes", Context.MODE_PRIVATE)
+
+    private fun loadTimes() {
+        timesState.value = timesStore.all.mapNotNull { (file, v) ->
+            val (at, length) = (v as? String)?.split(',')?.takeIf { it.size == 2 } ?: return@mapNotNull null
+            dev.sharptalons.obsdirector.ui.RecTimes(file, at.toLongOrNull() ?: return@mapNotNull null, length.toLongOrNull() ?: 0)
+        }
+    }
+
+    private fun keepTimes(list: List<dev.sharptalons.obsdirector.ui.RecTimes>) {
+        if (list.toSet() == timesState.value.toSet()) return
+        timesState.value = list
+        timesStore.edit {
+            clear()
+            list.forEach { putString(it.file, "${it.startedAt},${it.lengthMs}") }
+        }
+    }
+
     private val lengths = java.util.concurrent.ConcurrentHashMap<String, Long>()
     /** how long OBS recording [file] really is, as the PC measured it; 0 when it hasn't said */
     fun trueLength(file: String): Long = lengths[file] ?: 0
@@ -183,12 +206,15 @@ object SyncManager {
         val d = r.data() ?: return false
         val port = d.int("port", 4470)
         val seen = HashSet<String>()
+        val pcTimes = ArrayList<dev.sharptalons.obsdirector.ui.RecTimes>()
         for (el in runCatching { d["recordings"]!!.jsonArray }.getOrDefault(emptyList())) {
             val o = runCatching { el.jsonObject }.getOrNull() ?: continue
             seen += o.str("file")
+            if (o.long("startedAt") > 0) pcTimes += dev.sharptalons.obsdirector.ui.RecTimes(o.str("file"), o.long("startedAt"), o.long("durationMs"))
             o.long("durationMs").let { if (it > 0) lengths[o.str("file")] = it }
             applyCatalog(o, port)
         }
+        keepTimes(pcTimes)
         // marked here while the PC couldn't be told: tell it now
         for (s in state.value.values) if (s.state == Sync.WANTED && s.file in seen && s.token.isEmpty())
             Director.rpc("recording.sync.want", mapOf("file" to JsonPrimitive(s.file), "want" to JsonPrimitive(true)))?.data()?.let { applyCatalog(it, port) }

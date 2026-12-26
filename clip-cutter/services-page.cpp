@@ -31,6 +31,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSet>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -93,9 +94,11 @@ private:
 class TimePill : public QWidget {
 public:
 	explicit TimePill(QWidget *parent) : QWidget(parent) { setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed); }
-	void set(const QString &t, const Kit::DayTone &of)
+	/* [day]: "27 Dec" under the time, for a recording in the box of the day before */
+	void set(const QString &t, const Kit::DayTone &of, const QString &day = {})
 	{
 		text = t;
+		date = t.isEmpty() ? QString() : day;
 		tone = of;
 		setAccessibleName(t);
 		setVisible(!t.isEmpty());
@@ -104,7 +107,10 @@ public:
 	}
 	QSize sizeHint() const override
 	{
-		return {std::max(Kit::px(60), QFontMetrics(bold()).horizontalAdvance(text) + 18), Kit::px(36)};
+		const int wide = std::max(QFontMetrics(bold()).horizontalAdvance(text),
+					  QFontMetrics(tiny()).horizontalAdvance(date));
+		const int high = date.isEmpty() ? 0 : QFontMetrics(bold()).height() + QFontMetrics(tiny()).height() + 4;
+		return {std::max(Kit::px(60), wide + 18), std::max(Kit::px(36), high)};
 	}
 
 protected:
@@ -117,7 +123,15 @@ protected:
 		p.drawRoundedRect(QRectF(rect()), 14, 14);
 		p.setPen(tone.onFill);
 		p.setFont(bold());
-		p.drawText(rect(), Qt::AlignCenter, text);
+		if (date.isEmpty()) {
+			p.drawText(rect(), Qt::AlignCenter, text);
+			return;
+		}
+		const int top = QFontMetrics(bold()).height(), under = QFontMetrics(tiny()).height();
+		const int y = (height() - top - under) / 2;
+		p.drawText(QRect(0, y, width(), top), Qt::AlignCenter, text);
+		p.setFont(tiny());
+		p.drawText(QRect(0, y + top, width(), under), Qt::AlignCenter, date);
 	}
 
 private:
@@ -128,7 +142,14 @@ private:
 		f.setWeight(QFont::Bold);
 		return f;
 	}
-	QString text;
+	QFont tiny() const
+	{
+		QFont f = font();
+		f.setPixelSize(Kit::px(11));
+		f.setWeight(QFont::DemiBold);
+		return f;
+	}
+	QString text, date;
 	Kit::DayTone tone;
 };
 
@@ -596,7 +617,8 @@ struct ServicesPage::DateBox {
 struct ServicesPage::Day {
 	QString name, file, path;
 	qint64 stamp = -1, began = 0;
-	QDate date; /* the service's, not valid when nothing says it */
+	QDate date;    /* the service's, not valid when nothing says it */
+	QDate boxDate; /* its date box's: the day its session began */
 	QList<QJsonObject> clips;
 	QWidget *box = nullptr, *rows = nullptr; /* box: the card */
 	ServiceCard *card = nullptr;
@@ -800,6 +822,62 @@ void ServicesPage::readLists()
 		emit namesChanged();
 }
 
+QHash<QString, QDate> ServicesPage::sessionDays(QList<RecTimes> all)
+{
+	std::sort(all.begin(), all.end(), [](const RecTimes &a, const RecTimes &b) {
+		return a.startedAt != b.startedAt ? a.startedAt < b.startedAt : a.base < b.base;
+	});
+	QHash<QString, QDate> days;
+	qint64 end = -1;
+	QDate began;
+	for (const RecTimes &r : all) {
+		if (end < 0 || r.startedAt - end > kSessionJoinMs)
+			began = QDateTime::fromMSecsSinceEpoch(r.startedAt).date();
+		days.insert(r.base, began);
+		end = r.endedAt;
+	}
+	return days;
+}
+
+QList<ServicesPage::RecTimes> ServicesPage::recordingTimes() const
+{
+	const qint64 now = QDateTime::currentMSecsSinceEpoch();
+	/* a file last written when OBS stopped; still growing, it runs until now; one written long
+	 * after, or before it began, says nothing */
+	auto stopped = [now](const QFileInfo &file, qint64 began) -> qint64 {
+		if (!file.exists())
+			return -1;
+		const qint64 at = file.lastModified().toMSecsSinceEpoch();
+		if (at < began || at - began > 24 * 3600 * 1000)
+			return -1;
+		return std::abs(now - at) < 60000 ? now : at;
+	};
+	auto beganAt = [](const QString &file) -> qint64 {
+		const MainWindow::Start at = MainWindow::serviceStart(file);
+		return at.date.isValid() && at.time.isValid() ? QDateTime(at.date, at.time).toMSecsSinceEpoch() : -1;
+	};
+	QHash<QString, RecTimes> all;
+	QSet<QString> dirs;
+	for (const Day *d : days) {
+		const QString found = engine->locate(d->path);
+		dirs << QFileInfo(found.isEmpty() ? d->path : found).absolutePath();
+		const qint64 began = beganAt(d->file);
+		const QString base = QFileInfo(d->file).completeBaseName();
+		if (began >= 0)
+			all.insert(base, {base, began, found.isEmpty() ? -1 : stopped(QFileInfo(found), began)});
+	}
+	/* recordings no list speaks of (no clips were marked in them) join their neighbours too */
+	for (const QString &dir : dirs)
+		for (const QFileInfo &file :
+		     QDir(dir).entryInfoList({"*.mkv", "*.mp4", "*.mov", "*.m4v", "*.flv", "*.ts"}, QDir::Files)) {
+			const QString base = file.completeBaseName();
+			const qint64 began = all.contains(base) ? -1 : beganAt(file.fileName());
+			if (began >= 0)
+				all.insert(base, {base, began, stopped(file, began)});
+		}
+	return all.values();
+}
+
 /* the cards into their date boxes, newest first, each box in its colour. A card already in its
  * place isn't touched, so the keyboard's place stays */
 void ServicesPage::regroup()
@@ -807,18 +885,22 @@ void ServicesPage::regroup()
 	QList<QDate> dates;
 	QList<QString> keys;
 	QHash<QString, QList<Day *>> in;
+	/* from every recording, whatever a search shows */
+	const QHash<QString, QDate> carried = sessionDays(recordingTimes());
 	for (Day *d : days) {
+		d->boxDate = d->date.isValid() ? carried.value(QFileInfo(d->file).completeBaseName(), d->date)
+					       : QDate();
 		if (d->clips.isEmpty()) {
 			/* out of its date box, which may go with this */
 			d->box->hide();
 			d->box->setParent(widget());
 			continue;
 		}
-		const QString k = d->date.isValid() ? d->date.toString(Qt::ISODate) : "?" + d->name;
+		const QString k = d->boxDate.isValid() ? d->boxDate.toString(Qt::ISODate) : "?" + d->name;
 		if (!in.contains(k)) {
 			keys << k;
-			if (d->date.isValid())
-				dates << d->date;
+			if (d->boxDate.isValid())
+				dates << d->boxDate;
 		}
 		in[k] << d;
 	}
@@ -858,7 +940,7 @@ void ServicesPage::regroup()
 			v->addLayout(b->cards);
 		}
 		b->list = in.value(k);
-		b->date = b->list.first()->date;
+		b->date = b->list.first()->boxDate;
 		const Kit::Hue hue = b->date.isValid() ? hues.value(dated++) : Kit::Hue::Weekday;
 		b->tone = b->date.isValid() ? Kit::hueTone(hue) : Kit::DayTone();
 		for (int i = 0; i < b->list.size(); i++) {
@@ -1046,7 +1128,7 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	d->title->setFullText(countsHead ? sub : at.date.isValid() ? at.rest : QFileInfo(d->file).completeBaseName());
 	d->sub->setFullText(sub);
 	d->sub->setVisible(!countsHead);
-	d->time->set(time, d->tone);
+	d->time->set(time, d->tone, d->date != d->boxDate ? QLocale().toString(d->date, "d MMM") : QString());
 	d->card->setTone(d->tone);
 	const bool isOpen = open.value(d->name);
 	/* the service's name has the date, the time and the rest (or the file's name), so no heading here */

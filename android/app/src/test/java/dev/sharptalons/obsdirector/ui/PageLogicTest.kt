@@ -374,6 +374,46 @@ class PageLogicTest {
         assertEquals("1 clip", dayFacts(0, 1))
     }
 
+    private fun dec(d: Int, h: Int, min: Int) = java.util.Calendar.getInstance().apply { clear(); set(2026, 11, d, h, min, 0) }.timeInMillis
+    private val minute = 60_000L
+    private fun span(file: String, at: Long, minutes: Int, live: Boolean = false) = RecTimes(file, at, minutes * minute, live)
+    private fun boxOf(vararg r: RecTimes) = sessionDays(r.toList()).mapValues { dateKey(it.value).takeLast(2) }
+
+    @Test fun aRecordingSoonAfterTheLastStaysInItsSession() {
+        val a = span("a", dec(26, 21, 30), 145) // ends 23:55
+        assertEquals("5 minutes, past midnight", "26", boxOf(a, span("b", dec(27, 0, 0), 30))["b"])
+        assertEquals("exactly 10", "26", boxOf(a, span("b", dec(27, 0, 5), 30))["b"])
+        assertEquals("11", "27", boxOf(a, span("b", dec(27, 0, 6), 30))["b"])
+        assertEquals("before the last one ended", "26", boxOf(a, span("b", dec(26, 23, 50), 30), span("c", dec(27, 0, 25), 5))["c"])
+        // a chain of three: the third follows the second
+        assertEquals(mapOf("a" to "26", "b" to "26", "c" to "26"), boxOf(span("c", dec(27, 0, 45), 20), span("b", dec(27, 0, 5), 30), a))
+        assertEquals("length unknown takes nothing in", "27", boxOf(span("a", dec(26, 23, 55), 0), span("b", dec(27, 0, 0), 30))["b"])
+        assertEquals("still running: its length so far", "26", boxOf(span("a", dec(26, 23, 55), 10, live = true), span("b", dec(27, 0, 14), 1))["b"])
+        assertEquals("just started", "26", boxOf(span("a", dec(26, 23, 55), 0, live = true), span("b", dec(27, 0, 0), 1))["b"])
+        assertEquals("hours apart on one date", mapOf("a" to "26", "b" to "26"), boxOf(span("a", dec(26, 9, 0), 60), span("b", dec(26, 15, 0), 60)))
+        // known twice (the phone heard only part of it, the PC knows it all): the longer length counts
+        assertEquals("26", boxOf(span("a", dec(26, 21, 30), 20), a, span("b", dec(27, 0, 0), 30))["b"])
+    }
+
+    @Test fun aServicePastMidnightIsOneBoxAlsoInASearch() {
+        fun rec(name: String, at: Long, minutes: Int, note: String) = Recording("session-$name", at, minutes * minute, session = true,
+            obs = listOf(ObsSpan("$name.mkv", 0, minutes * minute, 0)), clips = listOf(Clip(name, 1000, 2000, note = note, createdAt = at + 1000)))
+        val recs = listOf(rec("one", dec(26, 21, 30), 148, "alpha"), rec("two", dec(27, 0, 5), 30, "beta"))
+        val all = recs.map { ObsRecording(it.obs[0].file, it.startedAt, it.durationMs, false) }
+        val (sessions, rest) = listSessions(recs, all, emptyMap(), "Me")
+        for (filter in listOf(ListFilter(), ListFilter(query = "beta"))) {
+            val lines = listLines(sessions, rest, { true }, filter, { false }, true)
+            assertEquals(listOf("day-2026-12-26"), lines.filterIsInstance<Line.DayHead>().map { it.key })
+            assertTrue(lines.filter { it !is Line.Month && it !is Line.Count }.all { it.boxKey == "2026-12-26" })
+        }
+        assertEquals("2 recordings · 2 clips", listLines(sessions, rest, { true }, ListFilter(), { false }, true)
+            .filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
+        // the first one taken off the list still joins the second
+        val (later, loose) = listSessions(recs.drop(1), all.drop(1), emptyMap(), "Me")
+        val recorded = all.map { RecTimes(it.file, it.startedAt, it.durationMs) }
+        assertEquals("day-2026-12-26", listLines(later, loose, { true }, ListFilter(), { false }, true, recorded = recorded).filterIsInstance<Line.DayHead>().single().key)
+    }
+
     @Test fun aHeadingForEachMonth() {
         val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)))
         val (sessions, rest) = listSessions(listOf(recA, nov), obs.take(1) + ObsRecording("nov.mkv", t0 - 40 * day, 1000, false), emptyMap(), "Me")

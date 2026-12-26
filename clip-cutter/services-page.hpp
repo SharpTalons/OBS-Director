@@ -20,6 +20,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "page-parts.hpp"
 
+#include <QDate>
 #include <QHash>
 #include <QJsonArray>
 #include <QPair>
@@ -46,6 +47,16 @@ public:
 	/* the folded state of each day, by its list's file name */
 	bool isOpen(const QString &listName) const { return open.value(listName); }
 
+	/* a recording that starts this soon after the one before it ends (or before that) is the same
+	 * session, past midnight too */
+	static constexpr qint64 kSessionJoinMs = 10 * 60 * 1000;
+	struct RecTimes {
+		QString base;              /* the recording's name without its ending */
+		qint64 startedAt, endedAt; /* ms; endedAt -1: not known */
+	};
+	/* for each recording, by name: its date box's day, the day of the recording its session began with */
+	static QHash<QString, QDate> sessionDays(QList<RecTimes> all);
+
 signals:
 	void editClip(const QString &file, const QString &path, const QString &clipId);
 	void goToUsers();
@@ -65,6 +76,9 @@ private:
 	QString listWords(Day *d);
 	qint64 folderStamp(const QString &folder);
 	QHash<QString, qint64> folders; /* each folder's stamp, for this refresh */
+	/* when every recording the app can see began and stopped: the listed ones and the others
+	 * beside them */
+	QList<RecTimes> recordingTimes() const;
 	void readLists();
 	void build(Day *d);
 	void setOpen(Day *d, bool on);

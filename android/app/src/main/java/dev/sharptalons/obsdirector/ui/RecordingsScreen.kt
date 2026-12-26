@@ -302,11 +302,16 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
 
     val filter = ListFilter(query, starred, hasVideo, hasNote, tag)
     val obs = remember(all, status, link, settings.hiddenObs) { Director.obsRecordings(all, status) }
+    // every recording this phone and the PC know of, taken off the list or not: what the date boxes are worked out from
+    val pcTimes by SyncManager.times.collectAsState()
+    val recorded = remember(all, status, link, pcTimes) {
+        Director.obsRecordings(all, status, removedToo = true).map { RecTimes(it.file, it.startedAt, it.durationMs, it.live) } + pcTimes
+    }
     val booth = remember(boothLists) { boothLists.mapValues { (_, l) -> l.associate { it.id to OnList(it.n, it.by) } } }
     val me = settings.deviceName.ifBlank { "This phone" }
     val (sessions, loose) = remember(all, obs, booth, me, today, phoneVideos.keys) { listSessions(all, obs, booth, me, today, phoneVideos.keys) }
-    val lines = remember(sessions, loose, folded, filter, phoneVideos, controller) {
-        listLines(sessions, loose, { it !in folded }, filter, { x -> x.videoKey?.let { it in phoneVideos } == true }, controller, sent = sentLists.keys)
+    val lines = remember(sessions, loose, folded, filter, phoneVideos, controller, recorded) {
+        listLines(sessions, loose, { it !in folded }, filter, { x -> x.videoKey?.let { it in phoneVideos } == true }, controller, sent = sentLists.keys, recorded = recorded)
     }
     // what can be chosen is what the list shows: a row that leaves it (a chip, a search, a fold, deleted) leaves the selection
     val shownIds = remember(lines) { lines.filterIsInstance<Line.Row>().map { it.x.id }.toSet() }
@@ -499,13 +504,14 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             DayHeading(line.at, dateKey(line.at) == dateKey(today), sessionWords(line.at, time = false, now = today), dayFacts(line.sessions, line.clips), line.hue)
                         }
                         is Line.DayFoot -> item(line.key) { DayFoot(line.hue) }
-                        is Line.Loose -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), null) } }
+                        is Line.Loose -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), false, null) } }
                         // a search's card: tapping a session's header clears the filter and opens it
                         is Line.Match -> item(line.key) {
                             val s = line.s
                             val facts = if (s == null) looseFacts(line.shown, line.of) else matchFacts(s.lengthMs, s.live, line.shown, line.of, line.videos)
                             BoxPart(line.hue, line.boxTop, line.boxEnd) {
                                 CardHead(s?.at, line.hue, if (s == null) "No recording" else facts, facts.takeIf { s == null },
+                                    s != null && dateKey(s.at) != line.boxKey,
                                     if (s != null) ({ clearFilter(); setOpen(s.id, true); goTo = s.id to null }) else null)
                             }
                         }
@@ -533,14 +539,14 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val stuck by remember(line.key) {
                                 derivedStateOf {
                                     val seen = listState.layoutInfo.visibleItemsInfo
-                                    seen.firstOrNull { it.key == line.key }?.offset == 0 && seen.none { it.key == "day-" + dateKey(s.at) && it.offset >= 0 }
+                                    seen.firstOrNull { it.key == line.key }?.offset == 0 && seen.none { it.key == "day-" + line.boxKey && it.offset >= 0 }
                                 }
                             }
                             BoxPart(line.hue, line.boxTop, line.boxEnd) {
                                 Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
                                     val behind = s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sentLists) && !line.open && rememberListState(s.obs.file).kind == ListKind.CHANGED
-                                    SessionHead(s.at, line.hue, stuck, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos), exception, s.obs?.baseName, line.open,
+                                    SessionHead(s.at, line.hue, stuck || dateKey(s.at) != line.boxKey, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos), exception, s.obs?.baseName, line.open,
                                         mark = if (behind) "The PC has an older list" else null,
                                         onToggle = { toggleSession(s, line.open) },
                                         onMore = { if (s.obs != null) sheetObs = s.obs.file else keptMenu = s.id })

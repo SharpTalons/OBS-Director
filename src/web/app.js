@@ -2152,7 +2152,7 @@ function cancelClip() {
 /* =============================================================== OBS recordings, and their sound as AAC */
 
 /** The OBS recordings this browser was connected for, newest first: [{file, startedAt, durationMs, live}] */
-function obsRecordings() {
+function obsRecordings(removedToo = false) {
 	const found = new Map();
 	const add = (o) => {
 		const had = found.get(o.file);
@@ -2167,7 +2167,7 @@ function obsRecordings() {
 	if (connected && s.recActive && s.file) add({ file: s.file, startedAt: Date.now() - s.fileTimeMs, durationMs: s.fileTimeMs });
 	const hidden = new Set(settings.hiddenObs || []);
 	return [...found.values()].map((o) => Object.assign(o, { live: connected && !!s.recActive && o.file === s.file }))
-		.filter((o) => o.live || !hidden.has(o.file)).sort((a, b) => b.startedAt - a.startedAt);
+		.filter((o) => removedToo || o.live || !hidden.has(o.file)).sort((a, b) => b.startedAt - a.startedAt);
 }
 /**
  * The whole OBS recording as a strip, each clip marked where it falls, so what's covered (and
@@ -2499,6 +2499,8 @@ const booth = {
 	pictures: store.get('pictures', {}),
 	/** recording -> how long it really is, as the PC measured it */
 	trueLength: new Map(),
+	/** every recording the PC knows of ({file, startedAt, durationMs}), kept so the date boxes don't move while it is away */
+	times: store.get('recordingTimes', []),
 	/** 'file|clip' -> this browser's mark for a video asked for and not answered yet */
 	pending: new Map(),
 };
@@ -2528,7 +2530,14 @@ async function loadVideos(wait) {
 }
 async function loadLengths(wait) {
 	const res = await command('recordings.list', {}, wait);
-	if (res.ok && res.data && Array.isArray(res.data.recordings)) for (const x of res.data.recordings) if (x.durationMs > 0) booth.trueLength.set(x.file, x.durationMs);
+	if (!res.ok || !res.data || !Array.isArray(res.data.recordings)) return res;
+	for (const x of res.data.recordings) if (x.durationMs > 0) booth.trueLength.set(x.file, x.durationMs);
+	const times = res.data.recordings.filter((x) => x.startedAt > 0).map((x) => ({ file: x.file, startedAt: x.startedAt, durationMs: x.durationMs || 0 }));
+	if (JSON.stringify(times) !== JSON.stringify(booth.times)) {
+		booth.times = times;
+		store.set('recordingTimes', times);
+		render();
+	}
 	return res;
 }
 /** list.changed, video.requests, video.jobs, video.ready, video.settings */
@@ -5014,22 +5023,54 @@ function dateSaid(at, options) {
 	if (!f) dateFormats.set(key, f = new Intl.DateTimeFormat(undefined, options));
 	return f.format(at);
 }
+/** A recording that starts this soon after the one before it ends (or before that) is the same session, past midnight too. */
+const SESSION_JOIN_MS = 10 * 60000;
+/**
+ * For each OBS recording ({ file, startedAt, durationMs (0: not known), live }), by file: a moment of its date box's day, the
+ * start of the recording its session began with. Worked out over all of them, before a search narrows anything.
+ */
+function sessionDays(all) {
+	const byFile = new Map();
+	for (const o of all) {
+		const had = byFile.get(o.file);
+		byFile.set(o.file, had ? { file: o.file, startedAt: Math.min(had.startedAt, o.startedAt), durationMs: Math.max(had.durationMs, o.durationMs), live: had.live || o.live } : o);
+	}
+	const days = new Map();
+	let end = null, began = 0;
+	for (const o of [...byFile.values()].sort((a, b) => a.startedAt - b.startedAt || a.file.localeCompare(b.file))) {
+		if (end === null || o.startedAt - end > SESSION_JOIN_MS) began = o.startedAt;
+		days.set(o.file, began);
+		end = o.live || o.durationMs > 0 ? o.startedAt + (o.durationMs || 0) : null;
+	}
+	return days;
+}
+/** [sessionDays] of all this browser and the PC know: a recording taken off the list still joins its neighbours. */
+const boxDays = () => sessionDays(obsRecordings(true).concat(booth.times));
 const monthName = (at) => dateSaid(at, { month: 'long', year: 'numeric' });
 /** The day's own colour: Sunday blue, Saturday teal, Monday to Friday violet; rose is only a neighbour's way out (boxHues). */
 const dayHue = (at) => ['sun', 'week', 'week', 'week', 'week', 'week', 'sat'][new Date(at).getDay()];
 /**
- * The order of the list, newest first: a heading before the first card of each month, each session ({ at, o }) as its card, and
- * clips no OBS recording holds ({ at, x }) next to each other on the same day sharing one card ({ at, loose: [...] }).
+ * The order of the list: the date boxes, the one with the newest thing first, a heading before the first of each month. In a
+ * box, newest first: each session ({ at, o, day }) as its card, and clips no OBS recording holds ({ at, x }) next to each other
+ * on the same day sharing one card ({ at, loose: [...] }). [day], a moment of the box's day: [sessionDays], else [at]'s own.
  */
 function listPlan(entries) {
-	const out = [];
-	let month = '', loose = null;
+	const boxes = new Map();
+	let loose = null;
 	for (const e of entries) {
-		const m = monthName(e.at);
-		if (m !== month) { out.push({ month: m }); month = m; loose = null; }
-		if (e.o || e.loose) { out.push(e); loose = null; continue; }
-		if (!loose || new Date(e.at).toDateString() !== new Date(loose.at).toDateString()) { loose = { at: e.at, loose: [] }; out.push(loose); }
+		const day = e.day || e.at, key = new Date(day).toDateString();
+		if (!boxes.has(key)) boxes.set(key, { day, items: [] });
+		const items = boxes.get(key).items;
+		if (e.o || e.loose) { items.push(e); loose = null; continue; }
+		if (!loose || new Date(e.at).toDateString() !== new Date(loose.at).toDateString()) { loose = { at: e.at, loose: [] }; items.push(loose); }
 		loose.loose.push(e);
+	}
+	const out = [];
+	let month = '';
+	for (const { day, items } of boxes.values()) {
+		const m = monthName(day);
+		if (m !== month) { out.push({ month: m }); month = m; }
+		for (const p of items) out.push(Object.assign({}, p, { day }));
 	}
 	return out;
 }
@@ -5444,14 +5485,15 @@ function openSession(file, clipId) {
 
 /** A session's time in a pill of its date's colour; the date shows under it once the date's heading has scrolled away. */
 const clockMinutes = (at) => pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
-/* (the date is the stylesheet's to show, so the header's name is the same stuck or not) */
-const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
+/* (the date is the stylesheet's to show, so the header's name is the same stuck or not; a recording in the box of the day before
+   always shows it) */
+const timePill = (at, day = at) => h('span.rl-pill' + (new Date(at).toDateString() !== new Date(day).toDateString() ? '.dated' : ''), { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
 /**
  * One session in its date's box, as one card: its header (time, length and clips, an exception line, open: the OBS
  * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
  * matched, of [total]; the header then opens the session.
  */
-function sessionSection(o, items, all, found = false, total = 0) {
+function sessionSection(o, items, all, found = false, total = 0, day = o.startedAt) {
 	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file);
 	const st = obsState(o);
 	const videos = booth.available ? items.filter((x) => { const v = clipVideo(x.r, x.c, file, rlVideos); return v && v.state === 'done'; }).length : 0;
@@ -5466,7 +5508,7 @@ function sessionSection(o, items, all, found = false, total = 0) {
 	const olderList = state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list';
 	const head = h('div.rl-shead',
 		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
-			timePill(o.startedAt), ' ',
+			timePill(o.startedAt, day), ' ',
 			h('span.rl-words', h('b.rl-title', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
 				behind ? h('small.rl-exc.amber', olderList) : null, ' ',
 				/* open: the OBS file's own name, to match it with the file on the PC */
@@ -5607,19 +5649,20 @@ function recordingsPage() {
 
 	const atOf = (r, c) => c.createdAt || r.startedAt;
 	const looseRow = ([r, c]) => clipItemRow({ r, c, fc: null, n: c.number, by: settings.deviceName || 'This browser', file: null }, q);
-	const hues = dayHues(obs, allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
+	const days = boxDays();
+	const hues = dayHues(obs.map((o) => ({ startedAt: days.get(o.file) || o.startedAt })), allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
 	/* the cards in the list's order: a month heading before each month's first; the cards of one date in a box of that date's colour */
 	const cards = (entries) => {
 		const out = [];
 		let box = null;
-		for (const p of listPlan(entries.sort((a, b) => b.at - a.at))) {
+		for (const p of listPlan(entries.sort((a, b) => b.at - a.at).map((e) => (e.o ? Object.assign({}, e, { day: days.get(e.o.file) }) : e)))) {
 			if (p.month) { out.push(h('h2.rl-month', p.month)); box = null; continue; }
-			const day = new Date(p.at).toDateString();
-			if (!box || box.day !== day) { box = { day, at: p.at, sessions: 0, clips: 0, cards: [], el: h('div.day-box') }; out.push(box); }
+			const day = new Date(p.day).toDateString();
+			if (!box || box.day !== day) { box = { day, at: p.day, sessions: 0, clips: 0, cards: [], el: h('div.day-box') }; out.push(box); }
 			const items = p.loose ? p.loose : p.items || sessionItems(p.o.file, all);
 			if (p.o) box.sessions++;
 			box.clips += items.length;
-			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, items, all, !!p.items, p.total));
+			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, items, all, !!p.items, p.total, p.day));
 		}
 		return out.map((b) => (b.cards ? dayBox(b, hues.get(b.day)) : b));
 	};
@@ -9709,13 +9752,13 @@ function clipIn(file, clipId) {
 function queueBox() {
 	const close = () => { view.queueOpen = false; render(); };
 	const jobs = allJobs(), coming = Queue.inOrder(jobs).filter((j) => !j.kind || j.kind === 'phone');
-	const obs = obsRecordings(), hues = dayHues(obs);
+	const obs = obsRecordings(), days = boxDays(), hues = dayHues(obs.map((o) => ({ startedAt: days.get(o.file) || o.startedAt })));
 	const files = [...new Set(coming.map((j) => j.file))];
 	const body = files.map((file) => {
 		const o = obs.find((x) => x.file === file), its = coming.filter((j) => j.file === file);
 		const at = o ? o.startedAt : its[0].created;
 		const d = new Date(at);
-		return h('section.q-day.day-' + ((o && hues.get(d.toDateString())) || dayHue(at)),
+		return h('section.q-day.day-' + ((o && hues.get(new Date(days.get(file) || at).toDateString())) || dayHue(at)),
 			h('h3', o ? d.toLocaleDateString(undefined, { weekday: 'long' }) + ' ' + d.getDate() + ' ' + d.toLocaleDateString(undefined, { month: 'long' }) + ' · ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) : fileBase(file)),
 			its.map((j) => {
 				const mine = clipIn(file, j.clipId), on = (booth.lists[file] || []).find((b) => b.id === j.clipId);

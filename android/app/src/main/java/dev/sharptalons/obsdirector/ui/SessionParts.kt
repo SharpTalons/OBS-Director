@@ -403,6 +403,12 @@ internal fun DateTile(at: Long, tone: DayTone, today: Boolean) {
 }
 
 /**
+ * The date under a pill's time: "25 Dec".
+ */
+@Composable
+private fun pillDate(at: Long): String = remember(at) { SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at)) }
+
+/**
  * A session's time ("10:00") in a pill of its day's colour; TalkBack hears the date with it. [date] ("25 Dec") goes under the
  * time, inside the room the header already has, so a header never grows as it sticks.
  */
@@ -423,14 +429,15 @@ private fun TimePill(at: Long, hue: DayHue, date: String? = null) {
 /**
  * A session card's header: its time in a pill, "1:42:10 · 4 clips · 2 videos" as its heading, an exception line only when there
  * is one (Recording now in red, Saving 40%, a failed save, Sound kept until …), and when open the OBS file's name, quietly;
- * ⋮ and the chevron. [showDate]: it sticks at the top with its date box's heading scrolled away, so it shows the date too.
+ * ⋮ and the chevron. [showDate]: it sticks at the top with its date box's heading scrolled away, or it began on another day than its box, so it
+ * shows the date too.
  * A tap on the words or the chevron opens or folds it in place. [title] names it to TalkBack ("Sunday, 10:00").
  */
 @Composable
 internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String, facts: String, exception: Pair<String, Color>?, file: String?, open: Boolean,
                          mark: String? = null, onToggle: () -> Unit, onMore: () -> Unit) {
     val big = bigText()
-    val date = if (showDate) remember(at) { SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(at)) } else null
+    val date = if (showDate) pillDate(at) else null
     // large text on a narrow phone: the time and the keys on a line of their own, so the words get the card's whole width
     val stacked = LocalDensity.current.fontScale > 1.1f && with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 390.dp
     val words: @Composable (Modifier) -> Unit = { modifier ->
@@ -479,13 +486,13 @@ internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String
  * one, opens the session.
  */
 @Composable
-internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String?, onOpen: (() -> Unit)?) {
+internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String?, showDate: Boolean, onOpen: (() -> Unit)?) {
     val big = bigText()
     Row(Modifier.fillMaxWidth().clip(cardTop()).background(T.surface).heightIn(min = 64.dp)
         .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open the session", onClick = onOpen) else Modifier)
         .semantics(mergeDescendants = true) { heading() }.padding(start = CARD_INSET, end = 16.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (at != null) TimePill(at, hue)
+        if (at != null) TimePill(at, hue, if (showDate) pillDate(at) else null)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
             if (facts != null) Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)

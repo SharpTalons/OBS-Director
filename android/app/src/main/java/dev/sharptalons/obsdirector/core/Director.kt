@@ -1222,7 +1222,8 @@ object Director {
      * The OBS recordings the phone was connected for, newest first, from the sessions' OBS spans
      * (and entries from before 0.9.0, which were one recording each).
      */
-    fun obsRecordings(recs: List<Recording>, s: Status): List<ObsRecording> {
+    /** [removedToo]: also those taken off the list here, which still join their neighbours into one session. */
+    fun obsRecordings(recs: List<Recording>, s: Status, removedToo: Boolean = false): List<ObsRecording> {
         val found = LinkedHashMap<String, ObsRecording>()
         fun add(o: ObsRecording) {
             val had = found[o.file]
@@ -1234,7 +1235,7 @@ object Director {
         }
         if (s.recActive && s.file.isNotBlank()) add(ObsRecording(s.file, System.currentTimeMillis() - s.fileTimeMs, s.fileTimeMs, true))
         val hidden = Prefs.settings.value.hiddenObs
-        return found.values.filter { it.file !in hidden || (s.recActive && it.file == s.file) }
+        return found.values.filter { removedToo || it.file !in hidden || (s.recActive && it.file == s.file) }
             .map { it.copy(live = s.recActive && it.file == s.file && linkState.value == LinkState.CONNECTED) }.sortedByDescending { it.startedAt }
     }
 

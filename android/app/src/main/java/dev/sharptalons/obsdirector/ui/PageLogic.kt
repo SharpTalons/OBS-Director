@@ -517,6 +517,8 @@ internal sealed class Line(val key: String) {
     /** its card is the first, or the last, in that box: the card's corners there are the big ones */
     var boxTop = true
     var boxEnd = true
+    /** its date box's day ("2026-12-26"), which a recording carried past midnight doesn't share */
+    var boxKey = ""
     /** a month's heading ("December 2026"), before the first date box of that month; [month] ("2026-12") its key */
     class Month(val label: String, month: String) : Line("month-$month")
     /** a date box's heading: the day ([at] a moment of it), and how many [sessions] and [clips] it holds */
@@ -547,27 +549,61 @@ internal sealed class Line(val key: String) {
     class Count(val shown: Int, val total: Int) : Line("count")
 }
 
-/** A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what it draws. */
-private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>)
+/** A recording that starts this soon after the one before it ends (or before that) is the same session, past midnight too. */
+internal const val SESSION_JOIN_MS = 10 * 60_000L
+
+/** An OBS recording as the date boxes count it. [lengthMs] 0: not known, unless [live] (then its length so far). */
+internal data class RecTimes(val file: String, val startedAt: Long, val lengthMs: Long, val live: Boolean = false)
+
+/**
+ * For each recording, by file: a moment of its date box's day, the start of the recording its session began with. A file
+ * given twice counts once, with the earlier start and the longer length. Worked out over all of them, before a search
+ * narrows anything.
+ */
+internal fun sessionDays(all: List<RecTimes>): Map<String, Long> {
+    val days = HashMap<String, Long>()
+    var end: Long? = null
+    var began = 0L
+    all.groupBy { it.file }.map { (file, same) -> RecTimes(file, same.minOf { it.startedAt }, same.maxOf { it.lengthMs }, same.any { it.live }) }
+        .sortedWith(compareBy<RecTimes> { it.startedAt }.thenBy { it.file })
+        .forEach { r ->
+            val last = end
+            if (last == null || r.startedAt - last > SESSION_JOIN_MS) began = r.startedAt
+            days[r.file] = began
+            end = if (r.live || r.lengthMs > 0) r.startedAt + r.lengthMs else null
+        }
+    return days
+}
+
+/**
+ * A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what
+ * it draws, [day] a moment of the day whose box it goes in.
+ */
+private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>, val day: Long = at)
 
 /** The cards of each day in a box of that day's colour, under a heading for each month. */
 private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) -> String, date: (Long) -> String): MutableList<Line> {
-    val days = ArrayList<Pair<String, MutableList<Card>>>()
-    for (card in cards) {
-        val d = date(card.at)
-        if (days.lastOrNull()?.first == d) days.last().second += card else days += d to mutableListOf(card)
-    }
-    val hues = boxHues(days.map { it.second.first().at })
+    // [cards] is newest first, so the box holding the newest thing is on top
+    val days = LinkedHashMap<String, MutableList<Card>>()
+    for (card in cards) days.getOrPut(date(card.day)) { mutableListOf() } += card
+    val hues = boxHues(days.values.map { it.first().day })
     val out = ArrayList<Line>()
     var lastMonth: String? = null
-    days.forEachIndexed { i, (day, its) ->
-        val at = its.first().at
+    val months = HashMap<String, Int>()
+    days.entries.forEachIndexed { i, (day, its) ->
+        val at = its.first().day
         val m = monthOf(at)
-        if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m }
+        if (m != lastMonth) {
+            // a box carried over a month's end can sit between two of the next month: each heading keeps its own key
+            val nth = months.merge(m, 1, Int::plus)!!
+            out += Line.Month(month(at), if (nth == 1) m else "$m-$nth")
+            lastMonth = m
+        }
         val box = ArrayList<Line>()
         box += Line.DayHead(at, day, its.count { it.session }, its.sumOf { it.clips })
         its.forEachIndexed { k, card -> card.lines.forEach { it.boxTop = k == 0; it.boxEnd = k == its.lastIndex; box += it } }
         box += Line.DayFoot(day)
+        box.forEach { it.boxKey = day }
         box.forEach { it.hue = hues[i] }
         out += box
     }
@@ -581,7 +617,10 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
  * videos from the PC. [month] names a month, [monthOf] and [date] are its and a day's keys.
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet()): List<Line> {
+                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
+                       recorded: List<RecTimes> = emptyList()): List<Line> {
+    // from every recording known, whatever the search shows
+    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live) } })
     fun rows(xs: List<ListClip>, s: ListSession?) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
@@ -592,7 +631,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val at = s?.at ?: list.maxOf { it.first.c.createdAt }
             val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
             val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
-            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"))
+            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"), s?.let { days[it.id] } ?: at)
         }.sortedByDescending { it.at }
         return boxes(cards, month, monthOf, date).apply { add(Line.Count(shown.size, all.size)) }
     }
@@ -626,7 +665,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
         }
         lines += Line.Foot(s.id)
         lines += Line.End(s)
-        cards += Card(at, true, s.clips.size, lines)
+        cards += Card(at, true, s.clips.size, lines, days[s.id] ?: at)
         i++
     }
     return boxes(cards, month, monthOf, date)

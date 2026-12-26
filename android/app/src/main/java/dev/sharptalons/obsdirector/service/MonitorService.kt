@@ -114,10 +114,15 @@ class MonitorService : Service() {
             .addAction(0, "Disconnect", action(ACTION_DISCONNECT, 3))
             .build()
 
-    /** Swiped away from recent apps: save a running clip before Android may stop the app. */
+    /**
+     * Swiped away from recent apps: a running clip is saved before Android may stop the app. Listening, playing and saving carry
+     * on; with nothing going on the app is closed, as swiping any app away does, and lets go of the PC.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
         dev.sharptalons.obsdirector.core.AppLog.i("service", "The app was swiped away from recent apps.")
+        val busy = Director.busy() || Director.busyBesidesListening()
         Director.onAppClosing()
+        if (!busy) { Director.disconnect(); stopSelf() }
         super.onTaskRemoved(rootIntent)
     }
 

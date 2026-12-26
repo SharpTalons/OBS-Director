@@ -35,7 +35,7 @@ object MainIntents {
     var startScreen by androidx.compose.runtime.mutableStateOf<String?>(null)
     /** the session (and clip) Recordings opens with, from a notification */
     var startOpen: String? = null
-    /** Set just before the app opens another one on purpose (share, settings, the installer), so going there doesn't close it. */
+    /** Set just before the app opens another one on purpose (share, settings, the installer), so a playing video doesn't go into the small window over it. */
     @Volatile var leavingOnPurpose = false
     fun openElsewhere(context: android.content.Context, intent: android.content.Intent) {
         leavingOnPurpose = true
@@ -163,30 +163,18 @@ class MainActivity : ComponentActivity() {
         dev.sharptalons.obsdirector.ui.VideoNow.pip.value = isInPictureInPictureMode
     }
 
-    /** Screen off or another app in front: the mix carries on in the service, video always stops. */
+    /**
+     * Screen off or another app in front: the app stays as it is, like any other, connected if it was. The mix, a clip and what
+     * plays carry on in the service, with the bubble to come back; the live picture stops, and a clip's video waits paused.
+     */
     override fun onStop() {
-        // the small video window was closed (or the screen went off): the video stops with it
-        dev.sharptalons.obsdirector.ui.VideoNow.close()
+        val v = dev.sharptalons.obsdirector.ui.VideoNow
+        // the small video window was closed, or the video hadn't loaded yet: it goes, so it can't start by itself later
+        if (v.pip.value || !v.ready.value) v.close() else v.pause()
         videoWasOn = Director.video.value
         if (videoWasOn) Director.setVideo(false)
-        if (!closing && !isChangingConfigurations && !isFinishing) {
-            val screenOn = getSystemService(android.os.PowerManager::class.java)?.isInteractive ?: true
-            when {
-                // listening, clipping, playing or saving: it carries on, with the bubble to come back
-                Director.busy() -> dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
-                // the screen went off, or the app opened another one itself: it waits as it is
-                !screenOn || MainIntents.leavingOnPurpose -> {}
-                // nothing going on and you switched away: the app closes, rather than leave a bubble
-                else -> {
-                    dev.sharptalons.obsdirector.core.AppLog.w("lifecycle", "Closing the app: you switched away while nothing was going on (listening off, no clip running, nothing playing). Connected: ${Director.link.value}.")
-                    closing = true
-                    Director.onAppClosing()
-                    Director.disconnect()
-                    dev.sharptalons.obsdirector.service.MonitorService.stop(this)
-                    finishAndRemoveTask()
-                }
-            }
-        }
+        // only while something is going on (it looks for itself)
+        if (!closing && !isChangingConfigurations && !isFinishing) dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
         super.onStop()
     }
 
@@ -203,7 +191,7 @@ class MainActivity : ComponentActivity() {
         dev.sharptalons.obsdirector.core.PhoneVideos.retry()
         if (videoWasOn) {
             videoWasOn = false
-            Director.toast("Video stopped with the screen. Turn it on again if you need it.")
+            Director.toast("The live video stopped while you were away. Turn it on again if you need it.")
         }
     }
 }

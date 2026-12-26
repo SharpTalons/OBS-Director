@@ -163,7 +163,7 @@ object AppLog {
                 newest = maxOf(newest, e.timestamp)
                 // installing an update stops the old app; Android reports that as "unknown" with this note
                 val updated = e.reason == 15 || e.description?.contains("PackageUpdate", ignoreCase = true) == true
-                // nothing on screen and no service running (the app had closed itself, or you'd left
+                // nothing on screen and no service running (you'd left
                 // it idle): Android tidying such an app away to free memory is normal, not a fault
                 val idle = e.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
                 val fault = e.reason in 4..7 // crash, native crash, not responding, failed to start

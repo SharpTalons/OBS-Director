@@ -859,6 +859,8 @@ QList<ServicesPage::RecTimes> ServicesPage::recordingTimes() const
 	QHash<QString, RecTimes> all;
 	QSet<QString> dirs;
 	for (const Day *d : days) {
+		if (d->path.isEmpty())
+			continue;
 		const QString found = engine->locate(d->path);
 		dirs << QFileInfo(found.isEmpty() ? d->path : found).absolutePath();
 		const qint64 began = beganAt(d->file);
@@ -885,8 +887,16 @@ void ServicesPage::regroup()
 	QList<QDate> dates;
 	QList<QString> keys;
 	QHash<QString, QList<Day *>> in;
-	/* from every recording, whatever a search shows */
-	const QHash<QString, QDate> carried = sessionDays(recordingTimes());
+	/* from every recording, whatever a search shows. This comes with each step of a video being made:
+	 * the folders are read again only when a list changed, or now and then */
+	QString lists;
+	for (const Day *d : days)
+		lists += d->name + "|" + QString::number(d->stamp) + "\n";
+	if (lists != carriedFor || !carriedAt.isValid() || carriedAt.elapsed() > 30000) {
+		carried = sessionDays(recordingTimes());
+		carriedFor = lists;
+		carriedAt.start();
+	}
 	for (Day *d : days) {
 		d->boxDate = d->date.isValid() ? carried.value(QFileInfo(d->file).completeBaseName(), d->date)
 					       : QDate();
@@ -1326,5 +1336,6 @@ void ServicesPage::refreshNow()
 {
 	for (Day *d : days)
 		d->stamp = -1; /* every list read again */
+	carriedAt.invalidate();
 	refresh(engine->jobs());
 }

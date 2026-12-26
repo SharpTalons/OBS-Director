@@ -21,6 +21,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "page-parts.hpp"
 
 #include <QDate>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonArray>
 #include <QPair>
@@ -79,6 +80,10 @@ private:
 	/* when every recording the app can see began and stopped: the listed ones and the others
 	 * beside them */
 	QList<RecTimes> recordingTimes() const;
+	/* what sessionDays last said, for which lists, and when */
+	QHash<QString, QDate> carried;
+	QString carriedFor;
+	QElapsedTimer carriedAt;
 	void readLists();
 	void build(Day *d);
 	void setOpen(Day *d, bool on);

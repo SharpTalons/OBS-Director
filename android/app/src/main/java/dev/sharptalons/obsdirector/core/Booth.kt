@@ -396,7 +396,7 @@ object Booth {
     /** What is said once the PC has the request; [already]: it had it before. [missing]: what of the clip wasn't recorded. */
     internal fun askedWords(already: Boolean, app: PcApp?, missing: String?): String = listOfNotNull(when {
         app?.waitsForStream == true -> "OBS is streaming. The PC extracts this video when the stream ends."
-        already -> "It's in the queue."
+        already || app?.paused == true || app?.running == false -> "It's in the queue."
         else -> "The PC is extracting the video."
     }, missing).joinToString(" ")
 

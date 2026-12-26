@@ -45,7 +45,9 @@ class ExtractNowTest {
 
     @Test fun `what is said once it is asked for`() {
         assertEquals("The PC is extracting the video.", Booth.askedWords(false, free, null))
-        assertEquals("It's in the queue.", Booth.askedWords(true, byHand, null))
+        assertEquals("It's in the queue.", Booth.askedWords(true, free, null))
+        // nothing is being extracted while the PC app is paused by hand or closed
+        for (app in listOf(byHand, PcApp(running = false, paused = false))) assertEquals("It's in the queue.", Booth.askedWords(false, app, null))
         for (already in listOf(false, true)) assertEquals("OBS is streaming. The PC extracts this video when the stream ends.", Booth.askedWords(already, streaming, null))
         assertEquals("The PC is extracting the video. 0:40 of this clip wasn't recorded, so it won't be in the video.",
             Booth.askedWords(false, free, notRecordedWords(40_000)))

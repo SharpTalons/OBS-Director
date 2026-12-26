@@ -2806,7 +2806,7 @@ function queuePlace(j) {
 	return { words: Queue.words(j, jobs, held), ahead: Queue.ahead(j, jobs), stream: j.state !== 'paused' && streamHolds(), paused: j.state === 'paused' || held, off: !!(booth.app && booth.app.running === false), space: Queue.noSpace(j) };
 }
 /** What is said of a video just asked for: [already] when it was on the queue before. */
-const askedWords = (already) => (streamHolds() ? 'OBS is streaming. The PC extracts this video when the stream ends.' : already ? "It's in the queue." : 'The PC is extracting the video.');
+const askedWords = (already) => (streamHolds() ? 'OBS is streaming. The PC extracts this video when the stream ends.' : already || pcAppWords() ? "It's in the queue." : 'The PC is extracting the video.');
 /**
  * Extract video using clip (or, for a listener, Ask for the video), at once: the video of a clip on the booth list ([clipId]), or
  * of this browser's own clip that isn't on it ([personal]); [fileClip] is the clip in file times either way. One video is one

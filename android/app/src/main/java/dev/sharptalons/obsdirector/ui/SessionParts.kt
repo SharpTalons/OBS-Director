@@ -167,7 +167,8 @@ internal object ListDo {
 /** Everything the list shows that comes from the PC, asked for again, all together and for 8 s at most. */
 private suspend fun refreshRecordings(files: List<String>): String? {
     Director.connectLast()
-    val answered = withTimeoutOrNull(8_000) {
+    // an answer that can't be read counts as none
+    val answered = withTimeoutOrNull(8_000) { try {
         Director.link.first { it == LinkState.CONNECTED || it == LinkState.DISCONNECTED }
         if (Director.link.value != LinkState.CONNECTED) return@withTimeoutOrNull false
         withContext(Dispatchers.Default) {
@@ -177,7 +178,9 @@ private suspend fun refreshRecordings(files: List<String>): String? {
                 recordings.await() && booth.await()
             }
         }
-    }
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+        dev.sharptalons.obsdirector.core.AppLog.e("refresh", "The PC's answer couldn't be read.", e); false
+    } }
     return when {
         Director.link.value != LinkState.CONNECTED -> "Not connected to the PC. This is what's on this phone."
         answered != true -> "The PC didn't answer. Pull down to try again."

@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -279,7 +280,7 @@ object Booth {
         if (!availableState.value) return@coroutineScope true
         val videos = async { Director.rpc("video.list", emptyMap()).also { take(it) } }
         val lists = files.map { f -> async { Director.rpc("list.get", mapOf("file" to JsonPrimitive(f))).also { res -> if (res?.ok() == true) res.data()?.let { putList(it) } } } }
-        (lists + videos).awaitAll().all { it != null && it["error"]?.jsonPrimitive?.content !in Director.NO_ANSWER }
+        (lists + videos).awaitAll().all { it != null && it.err() !in Director.NO_ANSWER }
     }
 
     /** The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the ones it no longer has). */
@@ -496,12 +497,13 @@ object Booth {
         val file = d["file"]?.jsonPrimitive?.content ?: return
         parseVideo(d["video"])?.let { v ->
             if (picturesState.value[file] != v) {
-                picturesState.value = (picturesState.value - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value }
+                picturesState.update { all -> (all - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value } }
                 pictureStore()?.let { f -> runCatching { f.writeText(Json.encodeToString(picturesState.value)) } }
             }
         }
         val clips = (d["clips"] as? JsonArray)?.mapNotNull { parseClip(it) } ?: return
-        listsState.value = listsState.value + (file to clips.sortedBy { it.fromMs })
+        // lists asked for together can arrive together: each is added to what is there at that moment
+        listsState.update { it + (file to clips.sortedBy { c -> c.fromMs }) }
     }
 
     private fun JsonObject.data(): JsonObject? = runCatching { this["data"]?.jsonObject }.getOrNull()

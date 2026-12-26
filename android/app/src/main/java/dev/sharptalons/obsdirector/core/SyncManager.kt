@@ -177,8 +177,10 @@ object SyncManager {
 
     private fun loadTimes() {
         timesState.value = timesStore.all.mapNotNull { (file, v) ->
-            val (at, length) = (v as? String)?.split(',')?.takeIf { it.size == 2 } ?: return@mapNotNull null
-            dev.sharptalons.obsdirector.ui.RecTimes(file, at.toLongOrNull() ?: return@mapNotNull null, length.toLongOrNull() ?: 0)
+            // start, length and, from 0.40 on, end
+            val kept = (v as? String)?.split(',') ?: return@mapNotNull null
+            dev.sharptalons.obsdirector.ui.RecTimes(file, kept[0].toLongOrNull() ?: return@mapNotNull null, kept.getOrNull(1)?.toLongOrNull() ?: 0,
+                endedAt = kept.getOrNull(2)?.toLongOrNull() ?: 0)
         }
     }
 
@@ -187,7 +189,7 @@ object SyncManager {
         timesState.value = list
         timesStore.edit {
             clear()
-            list.forEach { putString(it.file, "${it.startedAt},${it.lengthMs}") }
+            list.forEach { putString(it.file, "${it.startedAt},${it.lengthMs},${it.endedAt}") }
         }
     }
 
@@ -210,7 +212,7 @@ object SyncManager {
         for (el in runCatching { d["recordings"]!!.jsonArray }.getOrDefault(emptyList())) {
             val o = runCatching { el.jsonObject }.getOrNull() ?: continue
             seen += o.str("file")
-            if (o.long("startedAt") > 0) pcTimes += dev.sharptalons.obsdirector.ui.RecTimes(o.str("file"), o.long("startedAt"), o.long("durationMs"))
+            if (o.long("startedAt") > 0) pcTimes += dev.sharptalons.obsdirector.ui.RecTimes(o.str("file"), o.long("startedAt"), o.long("durationMs"), endedAt = o.long("endedAt"))
             o.long("durationMs").let { if (it > 0) lengths[o.str("file")] = it }
             applyCatalog(o, port)
         }

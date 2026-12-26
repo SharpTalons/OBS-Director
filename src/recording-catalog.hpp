@@ -51,6 +51,9 @@ struct CatalogEntry {
 	QString path;
 	qint64 startedAt = 0;
 	qint64 durationMs = 0;
+	/* when OBS stopped it (0: not known, from before 0.40); later than its start and length say
+	 * when it was paused */
+	qint64 endedAt = 0;
 	/* the recording's audio tracks, as OBS's RecTracks bitmask (bit 0 = track 1) */
 	int recTracks = 1;
 	CatalogAac aac;

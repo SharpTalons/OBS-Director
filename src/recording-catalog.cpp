@@ -94,6 +94,7 @@ void RecordingCatalog::load(const QString &d)
 				continue;
 			e.startedAt = qint64(o.value("startedAt").toDouble());
 			e.durationMs = qint64(o.value("durationMs").toDouble());
+			e.endedAt = qint64(o.value("endedAt").toDouble());
 			e.recTracks = o.value("recTracks").toInt(1);
 			e.aac = aacFromJson(o.value("aac").toObject());
 			e.syncWanted = fromArray(o.value("syncWanted"));
@@ -131,6 +132,7 @@ bool RecordingCatalog::save() const
 					{"path", e.path},
 					{"startedAt", double(e.startedAt)},
 					{"durationMs", double(e.durationMs)},
+					{"endedAt", double(e.endedAt)},
 					{"recTracks", e.recTracks},
 					{"aac", aacToJson(e.aac)},
 					{"syncWanted", toArray(e.syncWanted)},
@@ -269,6 +271,7 @@ QJsonObject RecordingCatalog::forDevice(const CatalogEntry &e, const QString &de
 	return QJsonObject{{"file", e.file},
 			   {"startedAt", double(e.startedAt)},
 			   {"durationMs", double(e.durationMs)},
+			   {"endedAt", double(e.endedAt)},
 			   {"aac", aac},
 			   {"syncWanted", e.syncWanted.contains(deviceId)},
 			   {"synced", e.syncedBy.contains(deviceId)}};

@@ -552,25 +552,28 @@ internal sealed class Line(val key: String) {
 /** A recording that starts this soon after the one before it ends (or before that) is the same session, past midnight too. */
 internal const val SESSION_JOIN_MS = 10 * 60_000L
 
-/** An OBS recording as the date boxes count it. [lengthMs] 0: not known, unless [live] (then its length so far). */
-internal data class RecTimes(val file: String, val startedAt: Long, val lengthMs: Long, val live: Boolean = false)
+/**
+ * An OBS recording as the date boxes count it. [lengthMs] 0: not known, unless [live] (then its length so far). [endedAt]: when
+ * OBS stopped it (0: not known), which after a pause is later than its start and length say.
+ */
+internal data class RecTimes(val file: String, val startedAt: Long, val lengthMs: Long, val live: Boolean = false, val endedAt: Long = 0)
 
 /**
  * For each recording, by file: a moment of its date box's day, the start of the recording its session began with. A file
- * given twice counts once, with the earlier start and the longer length. Worked out over all of them, before a search
+ * given twice counts once, with the earlier start, the longer length and the later end. Worked out over all of them, before a search
  * narrows anything.
  */
 internal fun sessionDays(all: List<RecTimes>): Map<String, Long> {
     val days = HashMap<String, Long>()
     var end: Long? = null
     var began = 0L
-    all.groupBy { it.file }.map { (file, same) -> RecTimes(file, same.minOf { it.startedAt }, same.maxOf { it.lengthMs }, same.any { it.live }) }
+    all.groupBy { it.file }.map { (file, same) -> RecTimes(file, same.minOf { it.startedAt }, same.maxOf { it.lengthMs }, same.any { it.live }, same.maxOf { it.endedAt }) }
         .sortedWith(compareBy<RecTimes> { it.startedAt }.thenBy { it.file })
         .forEach { r ->
             val last = end
             if (last == null || r.startedAt - last > SESSION_JOIN_MS) began = r.startedAt
             days[r.file] = began
-            end = if (r.live || r.lengthMs > 0) r.startedAt + r.lengthMs else null
+            end = if (r.live || r.lengthMs > 0 || r.endedAt > 0) maxOf(r.startedAt + r.lengthMs, r.endedAt) else null
         }
     return days
 }
@@ -620,7 +623,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
                        controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
                        recorded: List<RecTimes> = emptyList()): List<Line> {
     // from every recording known, whatever the search shows
-    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live) } })
+    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) } })
     fun rows(xs: List<ListClip>, s: ListSession?) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }

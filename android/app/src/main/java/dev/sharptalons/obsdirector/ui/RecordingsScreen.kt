@@ -305,7 +305,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     // every recording this phone and the PC know of, taken off the list or not: what the date boxes are worked out from
     val pcTimes by SyncManager.times.collectAsState()
     val recorded = remember(all, status, link, pcTimes) {
-        Director.obsRecordings(all, status, removedToo = true).map { RecTimes(it.file, it.startedAt, it.durationMs, it.live) } + pcTimes
+        Director.obsRecordings(all, status, removedToo = true).map { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) } + pcTimes
     }
     val booth = remember(boothLists) { boothLists.mapValues { (_, l) -> l.associate { it.id to OnList(it.n, it.by) } } }
     val me = settings.deviceName.ifBlank { "This phone" }

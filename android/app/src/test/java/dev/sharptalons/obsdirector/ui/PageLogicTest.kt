@@ -391,6 +391,12 @@ class PageLogicTest {
         assertEquals("still running: its length so far", "26", boxOf(span("a", dec(26, 23, 55), 10, live = true), span("b", dec(27, 0, 14), 1))["b"])
         assertEquals("just started", "26", boxOf(span("a", dec(26, 23, 55), 0, live = true), span("b", dec(27, 0, 0), 1))["b"])
         assertEquals("hours apart on one date", mapOf("a" to "26", "b" to "26"), boxOf(span("a", dec(26, 9, 0), 60), span("b", dec(26, 15, 0), 60)))
+        // an hour's pause: it ended when OBS stopped, not at its start and length
+        val paused = span("a", dec(26, 21, 30), 85)
+        assertEquals("the end not known", "27", boxOf(paused, span("b", dec(27, 0, 0), 30))["b"])
+        assertEquals("the end known", "26", boxOf(paused.copy(endedAt = dec(26, 23, 55)), span("b", dec(27, 0, 0), 30))["b"])
+        assertEquals("only the PC knows the end", "26", boxOf(paused, paused.copy(endedAt = dec(26, 23, 55)), span("b", dec(27, 0, 0), 30))["b"])
+        assertEquals("the end known, no length", "26", boxOf(span("a", dec(26, 21, 30), 0).copy(endedAt = dec(26, 23, 55)), span("b", dec(27, 0, 0), 30))["b"])
         // known twice (the phone heard only part of it, the PC knows it all): the longer length counts
         assertEquals("26", boxOf(span("a", dec(26, 21, 30), 20), a, span("b", dec(27, 0, 0), 30))["b"])
     }

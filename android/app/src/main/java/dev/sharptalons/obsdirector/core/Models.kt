@@ -82,9 +82,10 @@ data class Clip(
 
 /**
  * One OBS recording the phone was connected for: [file] is its name on the PC, [startedAt] when it
- * began (wall clock), [live] while OBS is still making it. Worked out from the sessions' OBS spans.
+ * began (wall clock), [live] while OBS is still making it, [endedAt] the last moment this phone saw it (0: not known); after a
+ * pause that is later than its start and length say. Worked out from the sessions' OBS spans.
  */
-data class ObsRecording(val file: String, val startedAt: Long, val durationMs: Long, val live: Boolean) {
+data class ObsRecording(val file: String, val startedAt: Long, val durationMs: Long, val live: Boolean, val endedAt: Long = 0) {
     val baseName: String get() = file.substringBeforeLast('.')
 }
 

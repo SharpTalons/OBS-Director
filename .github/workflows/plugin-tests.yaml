@@ -33,3 +33,25 @@ jobs:
             clip-cutter/booth-backup.cpp src/booth-lists.cpp moc_booth-link.cpp moc_cutter-engine.cpp qrc_web.cpp \
             $(pkg-config --libs Qt6Network) -o link-test
           ./link-test
+
+  browser:
+    name: Browser version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tests/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install the browser 📦
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+
+      - name: Check the browser version against a stand-in PC 🧪
+        run: npm test

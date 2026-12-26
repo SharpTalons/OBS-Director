@@ -1,0 +1,8 @@
+{
+  "name": "obs-director-web-checks",
+  "private": true,
+  "description": "Checks of the browser version (src/web) in a real browser, against a stand-in PC",
+  "license": "GPL-2.0-or-later",
+  "scripts": { "test": "node --test checks.test.js" },
+  "dependencies": { "playwright": "1.63.0" }
+}

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-26
+
 ### Added
 - Phone: a **Set up this phone** screen asks once for everything the app needs, with **Allow all**, and **Settings, Permissions** shows the same list any time. Android no longer asks for notifications by itself when the app starts.
 

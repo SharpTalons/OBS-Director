@@ -14,7 +14,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: Play on a clip starts sooner.
 - Phone: the app opens faster with many long sessions, and waveforms are drawn as soon as they show.
 - **Recording headers no longer say "Morning", "Afternoon", "Evening" or "Night".** In the phone app and the browser they show the time, the length and the number of clips. In the PC app they show the time and the number of clips; where the file name says more than the date and time, those words are the heading.
-- **A service that passes midnight stays one session** when OBS starts a new file within 10 minutes of the last one ending. (phone, browser and PC app)
+- **A service that passes midnight stays one session** when OBS starts a new file within 10 minutes of the last one ending, in the phone app, the browser and the PC app.
 - **One ring goes round a whole day's session** in Recordings, with all its OBS recordings joined inside it, instead of a ring round each open recording. The date's heading counts "recordings". In the phone app, the browser and the PC app; in the PC app an open recording keeps its tinted head.
 
 ### Fixed

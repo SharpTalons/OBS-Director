@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.core.Need
 import dev.sharptalons.obsdirector.core.PhoneStorage
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.SavedFiles
@@ -85,7 +86,7 @@ private fun kindLook(id: String): Pair<ImageVector, Tint> = when (id) {
 /**
  * Files, reached from Settings › Files and storage (Back goes there): the total used, one bar by kind, the room still
  * free, then each kind with its size (a tap goes where those things live, if there is such a place), the one folder
- * everything is saved in with Change, and the Gallery note.
+ * everything is saved in with Change (and, while that is Download, the key that asks for the main folder), and a note.
  */
 @Composable
 internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
@@ -98,7 +99,9 @@ internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
     var read by remember { mutableStateOf<Triple<StoreSizes, PhoneStorage.Space, String>?>(null) }
     var again by remember { mutableIntStateOf(0) }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) { again++; onPauseOrDispose { } }
-    LaunchedEffect(again, settings.filesTree) {
+    val permissions = rememberPermissionAsk()
+    val access = Need.FILES in permissions.allowed
+    LaunchedEffect(again, settings.filesTree, access) {
         read = withContext(Dispatchers.IO) { Triple(sizes(context), PhoneStorage.read(context), SavedFiles.chosenFolder(context)) }
     }
     val s = read?.first
@@ -149,11 +152,19 @@ internal fun FilesPage(onBack: () -> Unit, onOpen: (String) -> Unit) {
                 modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
                     .clickable(role = Role.Button, onClickLabel = "Change the folder") { pickFolder.launch(null) }.padding(horizontal = 18.dp).wrapContentHeight())
         }
-        if (settings.filesTree.isNotEmpty()) Text("Use the standard folders instead", textAlign = TextAlign.Center,
+        val toDownload = settings.filesTree.isEmpty() && !access
+        if (toDownload) Text("Move it to the main folder", textAlign = TextAlign.Center,
             style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { SavedFiles.forget() }.wrapContentHeight())
-        Text("Videos also show in the phone's Gallery and in Files › OBS Director.", textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { permissions.ask(Need.FILES) }.wrapContentHeight())
+        if (settings.filesTree.isNotEmpty()) Text("Use the main folder instead", textAlign = TextAlign.Center,
+            style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { SavedFiles.forget(context) }.wrapContentHeight())
+        SaidOnReturn(permissions)
+        Text(when {
+            settings.filesTree.isNotEmpty() -> "Saved files go to the folder you chose."
+            toDownload -> "Videos show in the phone's Gallery. In a file app, look in Download › OBS Director."
+            else -> "Videos show in the phone's Gallery. In a file app, open OBS Director in the phone's storage."
+        }, textAlign = TextAlign.Center,
             style = Type.support.copy(color = T.text2), modifier = Modifier.fillMaxWidth().padding(top = 8.dp, start = 8.dp, end = 8.dp))
     }
 }
-

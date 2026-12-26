@@ -462,7 +462,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 val mb = "%.1f MB".format(out.length() / 1_000_000.0)
                 progress = null; ui.exportOpen = false
                 ed.markClean()
-                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in OBS Director › Clip Studio" else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
+                made = Made(out, uri, name, (listOf(if (uri != null) "Saved in " + dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, uri.toString(), dev.sharptalons.obsdirector.core.SavedFiles.STUDIO) else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
             }
         }
         if (running == null) progress = null
@@ -832,7 +832,7 @@ private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
                 Lab("Where it goes")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OptCard("Replace the video on this phone", "The one the PC made is kept, so Start again still works", ui.replace) { if (!busy) ui.replace = true }
-                    OptCard("A separate file", "A new file in OBS Director › Clip Studio. The video on this phone stays as it is.", !ui.replace) { if (!busy) ui.replace = false }
+                    OptCard("A separate file", "A new file in ${dev.sharptalons.obsdirector.core.SavedFiles.where(androidx.compose.ui.platform.LocalContext.current, dev.sharptalons.obsdirector.core.SavedFiles.STUDIO)}. The video on this phone stays as it is.", !ui.replace) { if (!busy) ui.replace = false }
                 }
             }
             // the thumbnail, where there is one to choose: a video's moment, or a photo
@@ -890,7 +890,7 @@ private fun NewFile(ed: StudioEditor, side: StudioSide, total: Long, busy: Boole
         OptCard("Full size", "$fw × $fh · about ${StudioExport.sizeLabel(bytes(false))}", !p.small) { if (!busy) ed.edit { copy(small = false) } }
         OptCard("WhatsApp size", "$sw × $sh · about ${StudioExport.sizeLabel(bytes(true))}", p.small) { if (!busy) ed.edit { copy(small = true) } }
     }
-    Text("Saved in OBS Director › Clip Studio. If that name is taken, it gets (2) after it.", style = Type.meta)
+    Text("Saved in ${dev.sharptalons.obsdirector.core.SavedFiles.where(androidx.compose.ui.platform.LocalContext.current, dev.sharptalons.obsdirector.core.SavedFiles.STUDIO)}. If that name is taken, it gets (2) after it.", style = Type.meta)
 }
 
 /** The picture alone on black, with play, the time and a line to scrub along; it turns with the phone, and Back leaves. */

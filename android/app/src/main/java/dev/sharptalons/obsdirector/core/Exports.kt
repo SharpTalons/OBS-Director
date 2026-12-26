@@ -15,7 +15,7 @@ import java.io.File
 
 /**
  * Files that leave the app on purpose. Nothing is copied into the phone's shared storage by
- * itself: a clip appears in the file manager (Music › OBS Director) only when the person picks
+ * itself: a clip appears in the file manager (OBS Director › Clips) only when the person picks
  * Save to phone in the share sheet ([ShareOut]), cut from the clip as it is now, edits included.
  */
 object Exports {
@@ -30,19 +30,20 @@ object Exports {
     /**
      * Versions before this one copied every clip and saved recording into Music › OBS Director by
      * themselves. Those copies are removed, once, using the list that feature kept; files the
-     * person exported afterwards are never in that list.
+     * person exported afterwards are never in that list. [then] runs when that is done.
      */
-    fun removeOldCopies(context: Context) {
+    fun removeOldCopies(context: Context, then: () -> Unit) {
         val index = File(context.filesDir, "library.json")
-        if (!index.exists()) return
+        if (!index.exists()) return then()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val uris = runCatching {
                 Json { ignoreUnknownKeys = true }.decodeFromString<Map<String, Map<String, String>>>(index.readText()).values.mapNotNull { it["uri"] }
             }.getOrDefault(emptyList())
             var left = 0
-            for (u in uris) if (runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }.getOrDefault(0) == 0) left++
+            for (u in uris) if (synchronized(SavedFiles.lock) { runCatching { context.contentResolver.delete(Uri.parse(u), null, null) }.getOrDefault(0) } == 0) left++
             AppLog.i("store", "Removed ${uris.size - left} files the automatic copy had put in $FOLDER.")
             index.delete()
+            then()
         }
     }
 }

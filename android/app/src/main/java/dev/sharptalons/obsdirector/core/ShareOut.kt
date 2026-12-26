@@ -1,19 +1,17 @@
 package dev.sharptalons.obsdirector.core
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LabeledIntent
 import android.net.Uri
-import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import dev.sharptalons.obsdirector.R
 import java.io.File
 
 /**
  * Sends a file out of the app with Android's share sheet. Its first target is the app's own
- * **Save to phone**, which copies the file into the phone's storage: audio into Music › OBS
- * Director, anything else into Download › OBS Director. The file is always made fresh just before,
+ * **Save to phone**, which copies the file into its subfolder of the OBS Director folder
+ * ([SavedFiles]). The file is always made fresh just before,
  * so what's shared or saved is the clip as it is now, edits included.
  */
 object ShareOut {
@@ -39,26 +37,28 @@ object ShareOut {
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }
 
-    /** Which OBS Director subfolder [mime] goes in: sound to Clips, clip lists to Clip lists, videos to Videos, logs to Logs. */
-    private fun subFor(mime: String, name: String) = when {
-        mime.startsWith("audio/") -> SavedFiles.CLIPS
+    /**
+     * Which OBS Director subfolder a shared file goes in: a session's own sound (shared from the app's "aac" folder) to
+     * Sessions, other sound to Clips, clip lists to Clip lists, videos to Videos, logs to Logs.
+     */
+    internal fun subFor(mime: String, name: String, from: String = "") = when {
+        mime.startsWith("audio/") -> if (from == "aac") SavedFiles.SESSIONS else SavedFiles.CLIPS
         mime.startsWith("video/") -> SavedFiles.VIDEOS
         name.startsWith("OBS-Director-log-") -> SavedFiles.LOGS
         listOf(".edl", ".csv", ".xml", ".fcpxml").any { name.endsWith(it, true) } || mime.startsWith("text/") -> SavedFiles.LISTS
         else -> SavedFiles.CLIPS
     }
 
-    /** Where [mime] goes on the phone, as the person sees it. */
-    fun placeFor(mime: String, name: String = "") = SavedFiles.where(subFor(mime, name))
-
-    /** Copies [uri] (one of this app's own shared files) into OBS Director on the phone. Returns false if it couldn't. */
-    fun saveToPhone(context: Context, uri: Uri, name: String, mime: String): Boolean {
+    /** Copies [uri] (one of this app's own shared files) into OBS Director on the phone. Where it went, in words; null if it couldn't. */
+    fun saveToPhone(context: Context, uri: Uri, name: String, mime: String): String? {
         val tmp = File(context.cacheDir, "save-" + System.nanoTime())
         return try {
             val copied = runCatching {
                 context.contentResolver.openInputStream(uri)?.use { input -> tmp.outputStream().use { input.copyTo(it) }; true } ?: false
             }.getOrDefault(false)
-            copied && SavedFiles.save(context, tmp, subFor(mime, name), name, mime) != null
+            if (!copied) return null
+            val sub = subFor(mime, name, uri.pathSegments.firstOrNull().orEmpty())
+            SavedFiles.save(context, tmp, sub, name, mime)?.let { SavedFiles.wordsFor(context, it.toString(), sub) }
         } finally {
             tmp.delete()
         }

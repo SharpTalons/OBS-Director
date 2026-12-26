@@ -752,7 +752,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     }
     deleteVideo?.let { key ->
         ConfirmDelete(title = "Delete this video?",
-            body = "It goes from this phone and from OBS Director › Videos. The clip stays, and the PC still has the video it extracted.",
+            body = "It goes from this phone" + phoneVideos[key]?.savedUri.orEmpty().let { saved ->
+                if (saved.isEmpty()) "" else " and from " + dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, saved, dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS)
+            } + ". The clip stays, and the PC still has the video it extracted.",
             confirmLabel = "Delete video", onConfirm = { PhoneVideos.delete(key) }, onDone = { deleteVideo = null })
     }
     if (requestsOpen) MenuSheet("Videos asked for", "Say yes or no to each", onDismiss = { requestsOpen = false }) { VideoRequestsCard() }

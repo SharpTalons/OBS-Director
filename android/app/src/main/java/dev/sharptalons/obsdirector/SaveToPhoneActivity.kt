@@ -22,10 +22,10 @@ class SaveToPhoneActivity : Activity() {
         if (uri == null || name == null || uri.authority != "$packageName.share") { finish(); return }
         val app = applicationContext
         Thread {
-            val ok = ShareOut.saveToPhone(app, uri, name, mime)
-            if (!ok) AppLog.w("share", "Couldn't save $name to the phone.")
+            val saved = ShareOut.saveToPhone(app, uri, name, mime)
+            if (saved == null) AppLog.w("share", "Couldn't save $name to the phone.")
             runOnUiThread {
-                Toast.makeText(app, if (ok) "Saved to ${ShareOut.placeFor(mime, name)}" else "Couldn't save it to the phone", Toast.LENGTH_LONG).show()
+                Toast.makeText(app, if (saved != null) "Saved to $saved" else "Couldn't save it to the phone", Toast.LENGTH_LONG).show()
             }
         }.start()
         finish()

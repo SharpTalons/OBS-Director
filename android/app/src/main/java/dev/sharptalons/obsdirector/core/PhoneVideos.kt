@@ -245,9 +245,13 @@ object PhoneVideos {
     private fun store() = File(app.filesDir, "videos.json")
     private fun dir() = File(app.filesDir, "videos").apply { mkdirs() }
 
-    private fun save() {
-        runCatching { store().writeText(json.encodeToString(videosState.value.values.toList())) }
-    }
+    /** written beside the list and renamed over it, so it is never left half written */
+    @Synchronized
+    private fun save(): Boolean = runCatching {
+        val beside = File(app.filesDir, "videos.json.new")
+        beside.writeText(json.encodeToString(videosState.value.values.toList()))
+        check(beside.renameTo(store())) { "rename" }
+    }.isSuccess
 
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
      *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
@@ -296,7 +300,7 @@ object PhoneVideos {
         // the file is named by its picture's true size, 1080p, 720p, 480p (not "full")
         val size = qualityOf(out, if (quality != "full") "${quality}p" else job.video?.let { VideoSizes.name(it.short) } ?: "Original")
         val name = (title.ifBlank { "Clip" } + " · " + size + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        say(key, "Saving to ${SavedFiles.where(SavedFiles.VIDEOS)}")
+        say(key, "Saving to ${SavedFiles.where(app, SavedFiles.VIDEOS)}")
         val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
         // a video replaced by this one goes from the phone
         videosState.value[key]?.let { old -> if (old.path != out.path) remove(old, keepFile = false) }
@@ -307,9 +311,8 @@ object PhoneVideos {
             out.length(), System.currentTimeMillis(), lengthMs,
             fromMs = clip?.fromMs ?: mine?.startMs ?: 0, toMs = clip?.toMs ?: mine?.endMs ?: 0,
             skips = clip?.skips ?: mine?.cleanSkips() ?: emptyList(), size = size)
-        videosState.value = videosState.value + (key to v)
-        save()
-        Director.toast(if (uri != null) "Saved to ${SavedFiles.where(SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
+        keep(v)
+        Director.toast(if (uri != null) "Saved to ${SavedFiles.wordsFor(app, uri.toString(), SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
         return true
     }
 
@@ -370,15 +373,36 @@ object PhoneVideos {
 
     /** Puts [v] in place of the video with its key, and keeps the list. */
     fun put(v: PhoneVideo) {
-        videosState.value = videosState.value + (v.key to v)
-        save()
+        // seen at once; the rest off the main thread, as it waits its turn while a file is being copied
+        videosState.update { it + (v.key to v) }
+        scope.launch {
+            synchronized(SavedFiles.lock) {
+                videosState.update { all -> all[v.key]?.let { all + (v.key to it.copy(savedUri = SavedFiles.current(it.savedUri))) } ?: all }
+                save()
+            }
+        }
+    }
+
+    /** [v] in the list, its saved copy by the address it has now (it may have moved to the main folder meanwhile). */
+    private fun keep(v: PhoneVideo) {
+        synchronized(SavedFiles.lock) {
+            val now = v.copy(savedUri = SavedFiles.current(v.savedUri))
+            videosState.update { it + (now.key to now) }
+            save()
+        }
+    }
+
+    /** The saved copies at [from] are at [to] now; false when that couldn't be written down. */
+    internal fun moved(from: List<String>, to: String): Boolean {
+        videosState.update { all -> all.mapValues { (_, v) -> if (v.savedUri in from) v.copy(savedUri = to) else v } }
+        return save()
     }
 
     /** Deletes a clip's video from the phone, and from OBS Director › Videos. */
     fun delete(key: String) {
         val v = videosState.value[key] ?: return
         remove(v, keepFile = false)
-        videosState.value = videosState.value - key
+        videosState.update { it - key }
         save()
     }
 
@@ -392,9 +416,8 @@ object PhoneVideos {
         // that may have made the room something waits for
         retry()
             val uri = SavedFiles.save(app, target, SavedFiles.VIDEOS, v.name.ifBlank { target.name }, "video/mp4")
-            videosState.value = videosState.value + (key to v.copy(savedUri = uri?.toString() ?: "", bytes = target.length(),
+            keep(v.copy(savedUri = uri?.toString() ?: "", bytes = target.length(),
                 savedAt = System.currentTimeMillis(), lengthMs = lengthMs))
-            save()
         }
     }
 
@@ -404,7 +427,8 @@ object PhoneVideos {
             // its hidden copies and the photos put over it go with it
             (listOf(v.original, v.base) + v.photos.map { it.path }).filter { it.isNotEmpty() }.forEach { File(it).delete() }
         }
-        SavedFiles.delete(app, v.savedUri)
+        // off the main thread: it waits its turn while files are being moved
+        scope.launch { SavedFiles.delete(app, v.savedUri) }
     }
 
     /** A plain GET from the PC's web port into [out], saying how far it is; true when it came whole. */

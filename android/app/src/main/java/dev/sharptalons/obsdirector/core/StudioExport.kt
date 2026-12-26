@@ -20,7 +20,6 @@ import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.VideoEncoderSettings
 import android.graphics.Matrix
 import android.net.Uri
-import android.provider.MediaStore
 import android.text.Spannable
 import android.text.SpannableString
 import android.text.style.AbsoluteSizeSpan
@@ -562,18 +561,8 @@ object StudioExport {
         return TextOverlay.createStaticTextOverlay(text, StaticOverlaySettings.Builder().setBackgroundFrameAnchor(0f, -0.72f).build())
     }
 
-    /** the name [name] (".mp4" added) would get in Movies › OBS Director: itself, or with (2), (3)… if that is taken */
-    fun freeName(context: Context, name: String): String {
-        val base = fileName(name)
-        val taken = HashSet<String>()
-        runCatching {
-            context.contentResolver.query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media.DISPLAY_NAME),
-                "${MediaStore.Video.Media.RELATIVE_PATH} LIKE ?", arrayOf("Movies/OBS Director%"), null)?.use { c ->
-                while (c.moveToNext()) c.getString(0)?.let { taken += it.lowercase() }
-            }
-        }
-        return untaken(base, taken)
-    }
+    /** the name [name] (".mp4" added) would get in OBS Director › Clip Studio: itself, or with (2), (3)… if that is taken */
+    fun freeName(context: Context, name: String): String = untaken(fileName(name), SavedFiles.takenNames(context, SavedFiles.STUDIO))
 
     /** [base], or [base] (2), (3)… whichever isn't in [taken] (lower case, with ".mp4") */
     fun untaken(base: String, taken: Set<String>): String {

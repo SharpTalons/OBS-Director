@@ -1,13 +1,11 @@
 package dev.sharptalons.obsdirector
 
-import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -50,7 +48,6 @@ class MainActivity : ComponentActivity() {
 
     private var closing = false
 
-    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var videoWasOn = false
     /** the text size step this window was made with */
     private var textSize = 0
@@ -65,7 +62,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         // a shortcut or a notification acts once: not again when the window is made anew with the same one (a new text size,
         // a phone setting). A window Android closed and a tap opens again has another one, and that one is acted on
         handled = savedInstanceState?.getString(HANDLED)
@@ -192,6 +188,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onStop()
+    }
+
+    /** Just after access to the phone's storage is given, the saved files move into the one folder. */
+    override fun onResume() {
+        super.onResume()
+        dev.sharptalons.obsdirector.core.FolderMove.look(this)
     }
 
     override fun onStart() {

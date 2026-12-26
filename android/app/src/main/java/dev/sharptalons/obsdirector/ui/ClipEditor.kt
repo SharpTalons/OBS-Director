@@ -417,15 +417,19 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             CopyTap.SAVE -> {}
         }
         if (trimPlaying) ClipPlayer.stop()
+        val asked = edit()
         scope.launch {
             // once tapped it is saved, also if the editor is closed meanwhile
             withContext(NonCancellable) {
                 val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips) }.getOrNull()
                 copying.done(android.os.SystemClock.elapsedRealtime())
                 if (made == null) return@withContext Director.toast("Couldn't save the copy.")
-                val b = edit(); val saved = savedEdit(c); start = saved.start; end = saved.end; skips = saved.skips; noteChange(b)
-                chosen = Mode.Clip; back = null; hearing = null
-                glide(EditView.fit(c.startMs, c.endMs))
+                // moved again while it was saved: that stays as it is
+                if (edit() == asked) {
+                    val saved = savedEdit(c); start = saved.start; end = saved.end; skips = saved.skips; noteChange(asked)
+                    chosen = Mode.Clip; back = null; hearing = null
+                    glide(EditView.fit(c.startMs, c.endMs))
+                }
                 Feedback.detent()
                 Director.toast("Saved as ${clipNo(made)} · ${hms(made.keptMs)}")
             }

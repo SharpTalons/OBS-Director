@@ -132,7 +132,8 @@ private:
 	Kit::DayTone tone;
 };
 
-/* a date's box: its colour softly over the page, holding the heading and its services */
+/* a date's box: its colour softly over the page, one ring in its bright colour round it, holding the
+ * heading and its services */
 class DateFrame : public QFrame {
 public:
 	using QFrame::QFrame;
@@ -151,14 +152,17 @@ protected:
 		p.setBrush(tone.fill.isValid() ? Kit::mix(Kit::ground, tone.fill, Kit::isLight() ? 0.14 : 0.22)
 					       : Kit::surface2);
 		p.drawRoundedRect(QRectF(rect()), 22, 22);
+		p.setBrush(Qt::NoBrush);
+		p.setPen(QPen(tone.bright.isValid() ? tone.bright : Kit::blue, 2));
+		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 21, 21);
 	}
 
 private:
 	Kit::DayTone tone;
 };
 
-/* one service: its head, then its clips; open, it is bordered in its date's colour and the head is
- * softly tinted */
+/* one service: its head, then its clips, on a card; the cards of a date box read as one, so only the
+ * box's first has the big corners at its top and its last at its foot. Open, the head is softly tinted */
 class ServiceCard : public QFrame {
 public:
 	using QFrame::QFrame;
@@ -167,37 +171,44 @@ public:
 		tone = t;
 		update();
 	}
+	/* first, last of the cards its date box shows */
+	void setEnds(bool isFirst, bool isLast)
+	{
+		first = isFirst;
+		last = isLast;
+		update();
+	}
 	QWidget *head = nullptr, *rows = nullptr;
 
 protected:
-	void paintEvent(QPaintEvent *e) override
+	void paintEvent(QPaintEvent *) override
 	{
-		QFrame::paintEvent(e);
-		if (rows->isHidden())
-			return;
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
-		const QColor edge = tone.bright.isValid() ? tone.bright : Kit::blue;
-		if (tone.fill.isValid()) {
-			QPainterPath inside;
-			inside.addRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
-			p.save();
-			p.setClipPath(inside);
-			QColor tint = tone.fill;
-			tint.setAlphaF(0.14f);
-			p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1), tint);
-			p.restore();
-		}
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(edge, 2));
-		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
+		const QRectF r(rect());
+		const qreal t = first ? 16 : 4, b = last ? 16 : 4;
+		QPainterPath shape;
+		shape.moveTo(r.left(), r.top() + t);
+		shape.arcTo(r.left(), r.top(), 2 * t, 2 * t, 180, -90);
+		shape.arcTo(r.right() - 2 * t, r.top(), 2 * t, 2 * t, 90, -90);
+		shape.arcTo(r.right() - 2 * b, r.bottom() - 2 * b, 2 * b, 2 * b, 0, -90);
+		shape.arcTo(r.left(), r.bottom() - 2 * b, 2 * b, 2 * b, 270, -90);
+		shape.closeSubpath();
+		p.fillPath(shape, Kit::surface);
+		if (rows->isHidden() || !tone.fill.isValid())
+			return;
+		p.setClipPath(shape);
+		QColor tint = tone.fill;
+		tint.setAlphaF(0.14f);
+		p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1), tint);
 	}
 
 private:
 	Kit::DayTone tone;
+	bool first = true, last = true;
 };
 
-/* a service's head: its time, the part of the day, "4 clips · 2 videos", ⋮ and the chevron; a
+/* a service's head: its time, "4 clips · 2 videos", ⋮ and the chevron; a
  * click (or Enter, Space, ← →) folds it */
 class DayHead : public QFrame {
 public:
@@ -843,7 +854,7 @@ void ServicesPage::regroup()
 			head->addLayout(words, 1);
 			v->addLayout(head);
 			b->cards = new QVBoxLayout;
-			b->cards->setSpacing(6);
+			b->cards->setSpacing(2);
 			v->addLayout(b->cards);
 		}
 		b->list = in.value(k);
@@ -881,7 +892,7 @@ void ServicesPage::regroup()
 	}
 }
 
-/* "Today", "2 services · 6 clips" and the date tile */
+/* "Today", "2 recordings · 6 clips" and the date tile */
 void ServicesPage::sayBox(DateBox *b)
 {
 	int clips = 0;
@@ -900,7 +911,7 @@ void ServicesPage::sayBox(DateBox *b)
 		       (b->date.year() != today.year() ? " · " + QString::number(b->date.year()) : QString());
 	b->name->setFullText(name);
 	const int n = int(b->list.size());
-	b->facts->setFullText((n == 1 ? tr("1 session") : tr("%1 sessions").arg(n)) + " · " +
+	b->facts->setFullText((n == 1 ? tr("1 recording") : tr("%1 recordings").arg(n)) + " · " +
 			      (clips == 1 ? tr("1 clip") : tr("%1 clips").arg(clips)));
 	const QString ink = b->tone.bright.isValid() ? "color: " + b->tone.bright.name() + ";"
 						     : QStringLiteral("color: {text2};");
@@ -1019,34 +1030,29 @@ void ServicesPage::updateDay(Day *d, bool recording)
 	QString sub = n == 1 ? tr("1 clip") : tr("%1 clips").arg(n);
 	if (made > 0)
 		sub += " · " + (made == 1 ? tr("1 video") : tr("%1 videos").arg(made));
-	d->sub->setFullText(sub);
 	d->mark->setVisible(recording);
 	d->listFrom = listWords(d);
 	d->listLine->setFullText(d->listFrom);
 	d->listLine->setVisible(!d->listFrom.isEmpty());
-	/* the time in its pill (with seconds when two would read the same) and the part of the day */
+	/* the time in its pill (with seconds when two would read the same); beside it the heading: what the
+	 * name says besides the date, else the counts. A file without a date is headed by its name. */
 	const MainWindow::Start at = MainWindow::serviceStart(d->file);
-	QString time, title;
+	QString time;
 	if (at.time.isValid()) {
 		const bool seconds = MainWindow::serviceName(d->file).contains(at.time.toString("HH:mm:ss"));
 		time = at.time.toString(seconds ? "HH:mm:ss" : "HH:mm");
-		const int h = at.time.hour();
-		title = h >= 5 && h <= 11    ? tr("Morning")
-			: h >= 12 && h <= 16 ? tr("Afternoon")
-			: h >= 17 && h <= 21 ? tr("Evening")
-					     : tr("Night");
 	}
-	if (!at.date.isValid())
-		title = QFileInfo(d->file).completeBaseName();
-	else if (title.isEmpty())
-		title = tr("Session");
-	if (at.date.isValid() && !at.rest.isEmpty())
-		title += " · " + at.rest;
-	d->title->setFullText(title);
+	const bool countsHead = at.date.isValid() && at.rest.isEmpty();
+	d->title->setFullText(countsHead	      ? sub
+			      : at.date.isValid() ? at.rest
+						  : QFileInfo(d->file).completeBaseName());
+	d->sub->setFullText(sub);
+	d->sub->setVisible(!countsHead);
 	d->time->set(time, d->tone);
 	d->card->setTone(d->tone);
 	const bool isOpen = open.value(d->name);
-	const QString said = MainWindow::serviceName(d->file) + ", " + d->title->text() + ", " +
+	/* the service's name has the date, the time and the rest (or the file's name), so no heading here */
+	const QString said = MainWindow::serviceName(d->file) + ", " +
 			     QString(sub).replace(QStringLiteral(" · "), QStringLiteral(", ")) +
 			     (recording ? ", " + tr("Recording now") : QString()) +
 			     (d->listFrom.isEmpty() ? QString() : ", " + d->listFrom) +
@@ -1141,6 +1147,12 @@ void ServicesPage::filter()
 			b->outer->setVisible(any);
 			if (!any)
 				continue;
+			QList<ServiceCard *> cards;
+			for (const Day *d : b->list)
+				if (!d->box->isHidden())
+					cards << d->card;
+			for (ServiceCard *c : cards)
+				c->setEnds(c == cards.first(), c == cards.last());
 			b->month->setVisible(!b->month->text().isEmpty() && b->month->text() != month);
 			month = b->month->text();
 		}

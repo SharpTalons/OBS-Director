@@ -146,9 +146,12 @@ object ClipStore {
         save(state.value.map { if (it.file == fileName) change(it) else it })
     }
 
-    fun addClip(fileName: String, clip: Clip) {
-        update(fileName) { r -> r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
-        ClipKeeper.schedule(fileName, clip.id)
+    /** Adds [clip]; false when that recording isn't here any more. */
+    fun addClip(fileName: String, clip: Clip): Boolean {
+        var added = false
+        update(fileName) { r -> added = true; r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
+        if (added) ClipKeeper.schedule(fileName, clip.id)
+        return added
     }
 
     fun updateClip(fileName: String, clip: Clip) {

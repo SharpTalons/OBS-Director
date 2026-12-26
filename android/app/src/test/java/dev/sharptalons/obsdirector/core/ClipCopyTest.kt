@@ -102,6 +102,7 @@ class ClipCopyTest {
         assertFalse(ClipCopy.covered(segs, 10_000, 110_000) { it != "b" })
         assertFalse(ClipCopy.covered(segs, 10_000, 110_000) { it != "a" })
         assertFalse(ClipCopy.covered(emptyList(), 10_000, 20_000) { true })
+        assertFalse("half a second missing in the middle", ClipCopy.covered(listOf(AudioSeg("a", 0, 60_000), AudioSeg("b", 60_500, 120_000)), 10_000, 110_000) { true })
     }
 
     @Test fun aPartOfALongClipIsNotTheSameClip() {

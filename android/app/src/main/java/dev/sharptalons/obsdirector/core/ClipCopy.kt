@@ -16,6 +16,8 @@ import java.io.File
 object ClipCopy {
     /** how much of a clip's end the session's pieces may fall short by and still count as holding it */
     private const val SHORT_MS = 1_000L
+    /** the most that may be missing between two pieces */
+    private const val JOIN_MS = 100L
 
     /** The copy of [c] as it is to be saved. [reserved]: the name and number a clip still running will take. */
     fun of(all: List<Recording>, r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>, id: String, now: Long,
@@ -34,7 +36,7 @@ object ClipCopy {
         var at = fromMs
         for (s in segments.sortedBy { it.startMs }) {
             if (s.endMs <= at || !exists(s.name)) continue
-            if (s.startMs > at + SHORT_MS) break
+            if (s.startMs > at + JOIN_MS) break
             at = s.endMs
         }
         return at >= toMs - SHORT_MS
@@ -69,8 +71,8 @@ object ClipCopy {
         return if (out.audioSource == "obs" && out.repairedFile.isEmpty()) out.copy(audioSource = "live") else out
     }
 
-    /** Saves the copy of [c] with these ends and cut-outs, its sound with it, and returns it. */
-    suspend fun save(r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>): Clip = withContext(Dispatchers.IO) {
+    /** Saves the copy of [c] with these ends and cut-outs, its sound with it, and returns it; null when the recording has gone meanwhile. */
+    suspend fun save(r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>): Clip? = withContext(Dispatchers.IO) {
         val id = ClipStore.newId()
         val now = System.currentTimeMillis()
         val pc = Director.pc.value?.name ?: Prefs.settings.value.lastPcName
@@ -81,9 +83,9 @@ object ClipCopy {
         val made = withSound(c, copy, has, ClipKeeper.dir, RepairManager.dir, "${r.file}-$id-$now") {
             held += it; ClipKeeper.hold(listOf(it)); RepairManager.hold(it)
         }
-        ClipStore.addClip(r.file, made)
+        val added = ClipStore.addClip(r.file, made)
         ClipKeeper.release(held)
         RepairManager.release(held)
-        made
+        if (added) made else null
     }
 }

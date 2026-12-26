@@ -499,17 +499,17 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             DayHeading(line.at, dateKey(line.at) == dateKey(today), sessionWords(line.at, time = false, now = today), dayFacts(line.sessions, line.clips), line.hue)
                         }
                         is Line.DayFoot -> item(line.key) { DayFoot(line.hue) }
-                        is Line.Loose -> item(line.key) { BoxPart(line.hue) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), null) } }
+                        is Line.Loose -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), null) } }
                         // a search's card: tapping a session's header clears the filter and opens it
                         is Line.Match -> item(line.key) {
                             val s = line.s
                             val facts = if (s == null) looseFacts(line.shown, line.of) else matchFacts(s.lengthMs, s.live, line.shown, line.of, line.videos)
-                            BoxPart(line.hue) {
-                                CardHead(s?.at, line.hue, if (s == null) "No recording" else partOfDay(s.at), facts,
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) {
+                                CardHead(s?.at, line.hue, if (s == null) "No recording" else facts, facts.takeIf { s == null },
                                     if (s != null) ({ clearFilter(); setOpen(s.id, true); goTo = s.id to null }) else null)
                             }
                         }
-                        is Line.Foot -> item(line.key) { BoxPart(line.hue) { CardFoot() } }
+                        is Line.Foot -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardFoot() } }
                         is Line.Count -> item(line.key) {
                             Column(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (line.shown == 0) Text("No clips match", style = Type.lead.copy(fontSize = 18.sp, fontWeight = FontWeight.Medium))
@@ -536,7 +536,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                     seen.firstOrNull { it.key == line.key }?.offset == 0 && seen.none { it.key == "day-" + dateKey(s.at) && it.offset >= 0 }
                                 }
                             }
-                            BoxPart(line.hue) {
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) {
                                 Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
                                     val behind = s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sentLists) && !line.open && rememberListState(s.obs.file).kind == ListKind.CHANGED
@@ -550,7 +550,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                         is Line.Strip -> item(line.key) {
                             val s = line.s
                             val len = s.lengthMs.coerceAtLeast(1)
-                            BoxPart(line.hue) { CardPart(null, ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) { CardPart(ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
                                 s.clips.mapNotNull { it.inFile }.map { (it.startMs.toFloat() / len)..(it.endMs.toFloat() / len) }, s.title) { setOpen(s.id, true) } } }
                         }
                         is Line.Sound -> item(line.key) {
@@ -563,7 +563,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 else SessionSound(here = s.kept?.segments?.isNotEmpty() == true, line = "No sound was saved for this session")
                             val clips = s.clips.filter { it.inFile != null }
                             val tone = DayTones.of(line.hue)
-                            BoxPart(line.hue) { CardPart(tone.bright) { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { it.inFile!!.startMs to it.inFile.endMs }, clips.map { it.n },
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) { CardPart { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { it.inFile!!.startMs to it.inFile.endMs }, clips.map { it.n },
                                 headMs = if (playing) playbackNow.value.posMs else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
                                 onSeek = { ms ->
                                     when {
@@ -586,18 +586,18 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                     }
                                 }, tone = tone) } }
                         }
-                        is Line.SendLine -> item(line.key) { BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright) { SendLine(line.s.id) { listFor = line.s.id } } } }
+                        is Line.SendLine -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardPart { SendLine(line.s.id) { listFor = line.s.id } } } }
                         is Line.NoClips -> item(line.key) {
                             val s = line.s
                             val k = s.kept
-                            BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright, ends = true) {
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) { CardPart(ends = true) {
                                 NoClips(kept = k != null, hasSound = k?.segments?.isNotEmpty() == true, keptLine = null) {
                                     if (k != null) makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null)
                                 }
                             } }
                         }
                         is Line.OnlyController -> item(line.key) {
-                            BoxPart(line.hue) { CardPart(DayTones.of(line.hue).bright, ends = true) { Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) { CardPart(ends = true) { Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
                                 Icon(Icons.Outlined.Lock, null, tint = T.text2, modifier = Modifier.size(16.dp))
                                 Text("Only the controller can get video from the PC", style = Type.body.copy(fontSize = 14.sp, color = T.text2))
@@ -612,13 +612,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val tone = DayTones.of(line.hue)
                             val ends = lines.getOrNull(at + 1) is Line.Foot
                             val row: @Composable () -> Unit = {
-                                CardPart(if (line.open) tone.bright else null, sides = 0.dp, ends = ends) { ClipLine(x, card, video, playing = playingKey == k, loading = loading == k, flashing = flash == x.id, query = query,
+                                CardPart(sides = 0.dp, ends = ends) { ClipLine(x, card, video, playing = playingKey == k, loading = loading == k, flashing = flash == x.id, query = query,
                                     tags = settings.showTags, selecting = selecting, selected = x.id in selected, tone = tone, last = line.last,
                                     onThumb = { if (video != null) watch = video.key else playSound(x) },
                                     onOpen = { info = x.id }, onSelect = { toggleSelect(x) }, onButton = { act(x, card?.act) }, onMore = { menuFor = x.id }) }
                             }
                             // swipe right to star it, left to delete it (with Undo); not while choosing. The corners cut the swipe's ground too
-                            BoxPart(line.hue) {
+                            BoxPart(line.hue, line.boxTop, line.boxEnd) {
                                 Box(Modifier.cardEnd(ends)) {
                                     if (selecting) row() else SwipeClip(k, x.c.favourite, onStar = { ClipStore.updateClip(x.r.file, x.c.copy(favourite = !x.c.favourite)) },
                                         onDelete = { confirmClip = x.id }) { row() }

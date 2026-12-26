@@ -72,6 +72,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -278,13 +282,21 @@ internal fun keptUntilWords(startedAt: Long, days: Int): String =
 private val BOX_TOP = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 private val BOX_CORNER = 28.dp
 private val CARD_CORNER = 20.dp
-internal val CARD_TOP = RoundedCornerShape(topStart = CARD_CORNER, topEnd = CARD_CORNER)
-private val CARD_FOOT = RoundedCornerShape(bottomStart = CARD_CORNER, bottomEnd = CARD_CORNER)
+/** where two cards of a box meet */
+private val JOINT_CORNER = 4.dp
 /** how far the cards sit inside their date box */
 private val BOX_INSET = 8.dp
 
-/** The round bottom corners, on the part that ends a card ([ends]). */
-internal fun Modifier.cardEnd(ends: Boolean): Modifier = if (ends) clip(CARD_FOOT) else this
+/** Where the card being drawn lies in its date box: first, last. The cards of a box read as one, so only its ends are round. */
+private val LocalBoxPlace = compositionLocalOf { true to true }
+
+@Composable
+private fun cardTop(): Shape = (if (LocalBoxPlace.current.first) CARD_CORNER else JOINT_CORNER).let { RoundedCornerShape(topStart = it, topEnd = it) }
+
+/** The bottom corners, on the part that ends a card ([ends]). */
+@Composable
+internal fun Modifier.cardEnd(ends: Boolean): Modifier =
+    if (ends) clip((if (LocalBoxPlace.current.second) CARD_CORNER else JOINT_CORNER).let { RoundedCornerShape(bottomStart = it, bottomEnd = it) }) else this
 
 /** A month's heading over its date boxes: "December 2026". */
 @Composable
@@ -293,20 +305,26 @@ internal fun MonthHeading(label: String) {
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp).semantics { heading() })
 }
 
-/** A part of a date box between its heading and its foot: the day's colour, and the card inside it. */
+/**
+ * A part of a date box between its heading and its foot: the day's colour, the card inside it ([first], [last] of the box),
+ * and its share of the box's ring.
+ */
 @Composable
-internal fun BoxPart(hue: DayHue, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxWidth().background(DayTones.of(hue).box).padding(horizontal = BOX_INSET)) { content() }
+internal fun BoxPart(hue: DayHue, first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+    val tone = DayTones.of(hue)
+    Box(Modifier.fillMaxWidth().background(tone.box).boxRing(tone.bright).padding(horizontal = BOX_INSET)) {
+        CompositionLocalProvider(LocalBoxPlace provides (first to last)) { content() }
+    }
 }
 
 /**
- * A date box's heading: the date tile (today's filled bright), the day's name big ("Today", "Sunday") and "2 sessions · 5 clips"
+ * A date box's heading: the date tile (today's filled bright), the day's name big ("Today", "Sunday") and "2 recordings · 5 clips"
  * in the day's colour.
  */
 @Composable
 internal fun DayHeading(at: Long, today: Boolean, name: String, facts: String, hue: DayHue) {
     val tone = DayTones.of(hue)
-    Row(Modifier.fillMaxWidth().clip(BOX_TOP).background(tone.box).padding(start = BOX_INSET + CARD_INSET, end = 12.dp, top = 14.dp, bottom = 12.dp)
+    Row(Modifier.fillMaxWidth().clip(BOX_TOP).background(tone.box).boxRing(tone.bright, top = true).padding(start = BOX_INSET + CARD_INSET, end = 12.dp, top = 14.dp, bottom = 12.dp)
         .semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
         DateTile(at, tone, today)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -316,42 +334,55 @@ internal fun DayHeading(at: Long, today: Boolean, name: String, facts: String, h
     }
 }
 
-/** A date box's foot: its round bottom corners (which also round what little of the box lies beside the last card), then the gap to the next box. */
+/**
+ * A date box's foot: its round bottom corners with the ring round them, then the gap to the next box. The corners are taller
+ * than this foot, so they are drawn up into the last card's part, in the room beside that card.
+ */
 @Composable
 internal fun DayFoot(hue: DayHue) {
-    val box = DayTones.of(hue).box
+    val tone = DayTones.of(hue)
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(12.dp).drawBehind {
-            drawRect(box)
-            // the corners are taller than this foot: the page ground is put back outside them, up into the part above
+        Box(Modifier.fillMaxWidth().height(20.dp).drawBehind {
+            drawRect(tone.box)
             val r = CornerRadius(BOX_CORNER.toPx())
-            val reach = BOX_CORNER.toPx()
-            // only the two corners: the strip [reach] high at the foot, less the round shape
+            // whole pixels, so the two rings meet with no dim row between them
+            val reach = BOX_CORNER.roundToPx().toFloat()
+            val side = BOX_INSET.toPx()
+            // above this foot, the part before has drawn its ring straight: the box's colour goes back over it
+            val over = reach - size.height
+            if (over > 0) for (x in floatArrayOf(0f, size.width - side)) drawRect(tone.box, Offset(x, -over), Size(side, over))
+            // the page ground outside the round corners
             clipRect(top = size.height - reach, bottom = size.height) {
                 drawPath(Path().apply {
                     fillType = PathFillType.EvenOdd
                     addRect(Rect(0f, size.height - reach, size.width, size.height))
                     addRoundRect(RoundRect(0f, size.height - reach * 2, size.width, size.height, bottomLeftCornerRadius = r, bottomRightCornerRadius = r))
                 }, T.ground)
+                ringStroke(tone.bright, size.height - reach * 2, size.height - RING.toPx() / 2)
             }
         })
         Spacer(Modifier.height(18.dp))
     }
 }
 
-/**
- * An open session's outline, 2 dp in its day's bright colour: the card is drawn in parts, each its share of it; [top] and
- * [bottom] where it ends. Over a row's selected or flashing ground.
- */
-internal fun Modifier.cardOutline(color: Color?, top: Boolean = false, bottom: Boolean = false): Modifier = if (color == null) this else drawWithContent {
-    drawContent()
-    val w = 2.dp.toPx(); val r = CARD_CORNER.toPx()
-    clipRect {
-        val from = if (top) w / 2 else -r * 2
-        val to = if (bottom) size.height - w / 2 else size.height + r * 2
-        drawRoundRect(color, Offset(w / 2, from), Size(size.width - w, to - from), CornerRadius(r - w / 2), style = Stroke(w))
-    }
+private val RING = 2.dp
+
+/** The box's ring between [from] and [to] (the middle of the line), its corners those of the box. */
+private fun DrawScope.ringStroke(color: Color, from: Float, to: Float) {
+    val w = RING.toPx()
+    drawRoundRect(color, Offset(w / 2, from), Size(size.width - w, to - from), CornerRadius(BOX_CORNER.toPx() - w / 2), style = Stroke(w))
 }
+
+/**
+ * The ring round a date box, 2 dp in its day's bright colour: the box is drawn in parts, each its share of it; [top] where it
+ * begins ([DayFoot] ends it). Over whatever the part holds, a swiped or flashing row too.
+ */
+private fun Modifier.boxRing(color: Color, top: Boolean = false): Modifier = drawWithContent {
+    drawContent()
+    val r = BOX_CORNER.toPx()
+    clipRect { ringStroke(color, if (top) RING.toPx() / 2 else -r * 2, size.height + r * 2) }
+}
+
 
 /**
  * A card's date tile: the day number big and the short month under it, in the day's colour (today's filled with the bright
@@ -390,8 +421,8 @@ private fun TimePill(at: Long, hue: DayHue, date: String? = null) {
 }
 
 /**
- * A session card's header: its time in a pill, the part of the day, "1:42:10 · 4 clips · 2 videos", an exception line only when
- * there is one (Recording now in red, Saving 40%, a failed save, Sound kept until …), and when open the OBS file's name, quietly;
+ * A session card's header: its time in a pill, "1:42:10 · 4 clips · 2 videos" as its heading, an exception line only when there
+ * is one (Recording now in red, Saving 40%, a failed save, Sound kept until …), and when open the OBS file's name, quietly;
  * ⋮ and the chevron. [showDate]: it sticks at the top with its date box's heading scrolled away, so it shows the date too.
  * A tap on the words or the chevron opens or folds it in place. [title] names it to TalkBack ("Sunday, 10:00").
  */
@@ -405,10 +436,10 @@ internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String
     val words: @Composable (Modifier) -> Unit = { modifier ->
         Column(modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = if (open) "Fold" else "Open", onClick = onToggle)
             .semantics(mergeDescendants = true) { heading(); stateDescription = if (open) "Open" else "Folded" }.padding(vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(partOfDay(at), style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+            // one line sits level with the time pill
+            verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically)) {
+            Text(facts, style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"),
                 maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
-            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
             if (exception != null) Text(exception.first, style = Type.body.copy(color = exception.second), maxLines = if (big) 3 else 2,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             if (mark != null) Text(mark, style = Type.body.copy(color = T.warning), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
@@ -424,7 +455,7 @@ internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String
             Icon(if (open) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null, tint = T.text2)
         }
     }
-    val card = Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).cardOutline(if (open) DayTones.of(hue).bright else null, top = true)
+    val card = Modifier.fillMaxWidth().clip(cardTop()).background(T.surface)
         .heightIn(min = 72.dp).padding(start = CARD_INSET, top = 10.dp, bottom = 8.dp)
     if (stacked) Column(card) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -444,19 +475,20 @@ internal fun SessionHead(at: Long, hue: DayHue, showDate: Boolean, title: String
 
 /**
  * The header of a card that isn't an open-and-fold session: clips no OBS recording holds ("No recording"), or a search's card
- * ([at] its session's start, with its time pill). [onOpen], when there is one, opens the session.
+ * ([at] its session's start, with its time pill; its facts are then the [title], with no line under it). [onOpen], when there is
+ * one, opens the session.
  */
 @Composable
-internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String, onOpen: (() -> Unit)?) {
+internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String?, onOpen: (() -> Unit)?) {
     val big = bigText()
-    Row(Modifier.fillMaxWidth().clip(CARD_TOP).background(T.surface).heightIn(min = 64.dp)
+    Row(Modifier.fillMaxWidth().clip(cardTop()).background(T.surface).heightIn(min = 64.dp)
         .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClickLabel = "Open the session", onClick = onOpen) else Modifier)
         .semantics(mergeDescendants = true) { heading() }.padding(start = CARD_INSET, end = 16.dp, top = 10.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (at != null) TimePill(at, hue)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
-            Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
+            if (facts != null) Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), maxLines = if (big) 3 else 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -465,20 +497,18 @@ internal fun CardHead(at: Long?, hue: DayHue, title: String, facts: String, onOp
 internal val CARD_INSET = 10.dp
 
 /**
- * A part of a card between its header and foot, on the card's surface, [sides] in from its edges. [outline]: an open session's
- * colour; [ends]: the card's last part, with its round bottom corners.
+ * A part of a card between its header and foot, on the card's surface, [sides] in from its edges. [ends]: the card's last part,
+ * with its bottom corners.
  */
 @Composable
-internal fun CardPart(outline: Color?, sides: Dp = CARD_INSET, ends: Boolean = false, content: @Composable () -> Unit) {
-    // an outlined card ends 2 dp lower, so its last content keeps the same room above the line
-    Box(Modifier.fillMaxWidth().cardEnd(ends).background(T.surface).cardOutline(outline, bottom = ends).padding(horizontal = sides)
-        .padding(bottom = if (outline != null && ends) 2.dp else 0.dp)) { content() }
+internal fun CardPart(sides: Dp = CARD_INSET, ends: Boolean = false, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxWidth().cardEnd(ends).background(T.surface).padding(horizontal = sides)) { content() }
 }
 
-/** The gap under a card, to the next one. */
+/** The gap under a card, to the next one of its box: the box's colour, the line between them. The last card has none. */
 @Composable
 internal fun CardFoot() {
-    Spacer(Modifier.height(8.dp))
+    Spacer(Modifier.height(if (LocalBoxPlace.current.second) 0.dp else 2.dp))
 }
 
 /** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */

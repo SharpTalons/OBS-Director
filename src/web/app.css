@@ -1080,19 +1080,20 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-selhead .line-action[hidden] { display: none; }
 .rl-asks { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; padding: 0 16px; border: 0; border-radius: 24px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .rl-asks b { color: var(--blue-ink); font-weight: 600; }
-/* a box for each date, in the date's colour; each session a card inside it. A session's header sticks under the search while its
-   rows scroll, square once stuck (the card's own corners round it at its top, so nothing shows through them) */
-.day-box { margin-top: 12px; padding: 0 8px 8px; border-radius: 28px; background: color-mix(in srgb, var(--day) 22%, var(--ground)); }
+/* a box for each date, in the date's colour, one ring round it: the day is the session, its OBS recordings are its parts, a card
+   each, joined with 2 px between them. A card's header sticks under the search while its rows scroll, square once stuck (the
+   card's own corners round it at its top, so nothing shows through them) */
+.day-box { position: relative; margin-top: 12px; padding: 0 8px 8px; border-radius: 28px; background: color-mix(in srgb, var(--day) 22%, var(--ground)); }
+/* the ring, in the date's bright colour; over everything in the box, stuck headers too */
+.day-box::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 2px solid var(--day-line); border-radius: inherit; pointer-events: none; }
 .day-head { display: flex; align-items: center; gap: 14px; padding: 14px 8px 12px; }
 .day-head h3 { margin: 0; font-size: 1.375rem; font-weight: 600; line-height: 1.25; }
 .day-head small { color: var(--day-ink-soft); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
-.day-cards { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+/* the cards read as one: round at the group's corners only (side by side on a wide window too, so a row's cards are one height) */
+.day-cards { display: flex; flex-wrap: wrap; gap: 2px; border-radius: 20px; overflow: clip; }
 .day-cards > .rl-card { flex: 1 1 420px; }
 .day-cards > .rl-card.open, .day-cards > .rl-card.found { flex-basis: 100%; }
-.rl-card { min-width: 0; padding: 0 10px 10px; border-radius: 20px; background: var(--surface); overflow: clip; }
-.rl-card.open { position: relative; }
-/* the open session's outline, in its date's bright colour; over its stuck header too */
-.rl-card.open::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 2px solid var(--day-line); border-radius: inherit; pointer-events: none; }
+.rl-card { min-width: 0; padding: 0 10px 10px; border-radius: 4px; background: var(--surface); overflow: clip; }
 .rl-shead { position: sticky; top: calc(var(--rl-head, 112px) - 20px); z-index: 4; display: flex; align-items: center; gap: 2px; margin: 0 -10px; padding: 4px 4px 4px 10px; background: var(--surface); }
 .rl-shead.stuck { border-bottom: 1px solid var(--rule); }
 .rl-pill { flex: none; min-width: 60px; min-height: 40px; box-sizing: border-box; padding: 3px 9px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--day); color: var(--day-ink); }
@@ -1106,7 +1107,7 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-month { margin: 22px 0 -2px; font-size: 0.9375rem; font-weight: 600; color: var(--text-2); }
 .rl-shead > .rl-name { gap: 12px; flex-direction: row; align-items: center; justify-content: flex-start; }
 .rl-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.rl-name .rl-title { font-size: 1.0625rem; font-weight: 500; }
+.rl-name .rl-title { font-size: 1.0625rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rl-name .rl-file { color: var(--muted); font-size: 0.8125rem; }
 /* the date tile: the day big, the short month under it; today's filled with the day's bright tone */
 .rl-tile { flex: none; min-width: 52px; min-height: 56px; box-sizing: border-box; padding: 4px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--day); color: var(--day-ink); }

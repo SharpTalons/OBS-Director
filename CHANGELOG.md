@@ -12,6 +12,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ### Changed
 - Phone: **Play on a recording starts at once,** also before the PC's copy of its sound is on the phone: the phone plays what it heard itself (when that is at least half of the recording). Saving the PC's copy is still in the recording's ⋮.
 - Phone: the app opens faster with many long sessions, and waveforms are drawn as soon as they show.
+- **Recording headers no longer say "Morning", "Afternoon", "Evening" or "Night".** In the phone app and the browser they show the time, the length and the number of clips. In the PC app they show the time and the number of clips; where the file name says more than the date and time, those words are the heading.
+- **One ring goes round a whole day's session** in Recordings, with all its OBS recordings joined inside it, instead of a ring round each open recording. The date's heading counts "recordings". In the phone app, the browser and the PC app; in the PC app an open recording keeps its tinted head.
 
 ### Fixed
 - **A clip that runs from one OBS recording into the next is listed once,** in the one that holds most of it, not in both.

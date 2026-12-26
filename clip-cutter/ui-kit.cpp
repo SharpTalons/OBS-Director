@@ -523,7 +523,7 @@ QLabel[pill="sayRed"] { background: transparent; color: {rec}; font-weight: 500;
 QLabel[pill="sayBlue"] { background: transparent; color: {blue}; font-weight: 600; padding: 0; }
 QWidget#pageHead { background: {ground}; }
 QFrame#banner { background: {surface2}; border-radius: 12px; }
-QFrame#serviceCard { background: {surface}; border: 1px solid {cardEdge}; border-radius: 16px; }
+QFrame#serviceCard { background: transparent; border: none; }
 QFrame#dayHead { background: transparent; border: none; border-radius: 15px; }
 QFrame#clipRow { background: transparent; border-bottom: 1px solid {divider}; }
 QFrame#clipRow[last="true"] { border-bottom: none; }

@@ -238,7 +238,7 @@ class PageLogicTest {
         assertEquals(listOf("foot-$fileA", "end-$fileA", "dayfoot-$day", "day-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
             keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
         val boxes = lines.filterIsInstance<Line.DayHead>()
-        assertEquals("1 session · 4 clips", dayFacts(boxes[0].sessions, boxes[0].clips))
+        assertEquals("1 recording · 4 clips", dayFacts(boxes[0].sessions, boxes[0].clips))
         assertEquals("one heading for the one month", 1, lines.count { it is Line.Month })
         // the kept session without clips: its sound and what to do, no clip list line
         val k = keys.indexOf("head-${kept.file}")
@@ -289,7 +289,7 @@ class PageLogicTest {
         assertEquals(listOf(null, fileA, fileB), lines.filterIsInstance<Line.Match>().map { it.s?.id })
         assertEquals(listOf(t0 + 3_700_000, t0, t0 - 7 * day), lines.filterIsInstance<Line.Match>().map { it.at })
         assertEquals(listOf("l1", "a2", "b1"), lines.filterIsInstance<Line.Row>().map { it.x.c.id })
-        assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last && !it.open })
+        assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last })
         assertEquals(3, lines.count { it is Line.Foot }); assertTrue(lines.first() is Line.Month)
         assertEquals("the loose clip and the morning share today's box", listOf(1 to 2, 1 to 1), lines.filterIsInstance<Line.DayHead>().map { it.sessions to it.clips })
         val count = lines.last() as Line.Count
@@ -307,8 +307,9 @@ class PageLogicTest {
         assertEquals(t0 + 3_800_000, cards[0].at)
         val rows = lines.filterIsInstance<Line.Row>().filter { it.s == null }
         assertEquals(listOf(false, true, true), rows.map { it.last })
-        assertTrue("no outline on a card of loose clips", rows.none { it.open })
-        assertTrue("an open session's rows are in its outline", lines.filterIsInstance<Line.Row>().filter { it.s != null }.all { it.open })
+        // in today's box the loose card is first and the recording's last; the day before has one card, both
+        assertEquals(listOf(true to false, true to true), cards.map { it.boxTop to it.boxEnd })
+        assertEquals(listOf(false to true), lines.filterIsInstance<Line.Row>().filter { it.s != null }.map { it.boxTop to it.boxEnd }.distinct())
         assertEquals("1 clip · not in an OBS recording", looseFacts(1)); assertEquals("2 clips · not in an OBS recording", looseFacts(2))
     }
 
@@ -369,10 +370,8 @@ class PageLogicTest {
         val lines = listLines(sessions, rest, { false }, ListFilter(), { false }, true)
         assertEquals(1, lines.count { it is Line.DayHead })
         assertEquals(listOf("eve.mkv", fileA), lines.filterIsInstance<Line.Head>().map { it.s.id })
-        assertEquals("2 sessions · 3 clips", lines.filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
+        assertEquals("2 recordings · 3 clips", lines.filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
         assertEquals("1 clip", dayFacts(0, 1))
-        fun at(h: Int) = java.util.Calendar.getInstance().apply { set(2026, 11, 20, h, 0, 0) }.timeInMillis
-        assertEquals(listOf("Night", "Morning", "Morning", "Afternoon", "Evening", "Night"), listOf(4, 5, 11, 12, 17, 22).map { partOfDay(at(it)) })
     }
 
     @Test fun aHeadingForEachMonth() {

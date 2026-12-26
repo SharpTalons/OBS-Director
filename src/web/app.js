@@ -2059,7 +2059,7 @@ function cancelClip() {
 	store.set('runningClip', null); state.clipStart = null; state.clipName = null; state.lastSaved = 'Clip cancelled. Nothing saved.';
 	/* its number is kept for it while Undo can still bring it back */
 	state.cancelledName = kept.name;
-	setTimeout(() => { if (state.cancelledName === kept.name) state.cancelledName = null; }, 10000);
+	setTimeout(() => { if (state.cancelledName === kept.name) state.cancelledName = null; }, 6000);
 	/* the cancel is news for a moment, not a standing line */
 	setTimeout(() => { if (state.lastSaved === 'Clip cancelled. Nothing saved.') { state.lastSaved = ''; render(); } }, 10000);
 	offerUndo('Clip cancelled', () => {
@@ -5336,19 +5336,17 @@ function openSession(file, clipId) {
 	if (clipId) setTimeout(() => showClip(clipId), 60);
 }
 
-/** "Morning", "Afternoon", "Evening", "Night". */
-const partOfDay = (at) => { const hh = new Date(at).getHours(); return hh >= 5 && hh <= 11 ? 'Morning' : hh >= 12 && hh <= 16 ? 'Afternoon' : hh >= 17 && hh <= 21 ? 'Evening' : 'Night'; };
 /** A session's time in a pill of its date's colour; the date shows under it once the date's heading has scrolled away. */
 const clockMinutes = (at) => pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
 /* (the date is the stylesheet's to show, so the header's name is the same stuck or not) */
 const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
 /**
- * One session in its date's box, as one card: its header (time, part of the day, length and clips, an exception line, open: the OBS
+ * One session in its date's box, as one card: its header (time, length and clips, an exception line, open: the OBS
  * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
  * matched, of [total]; the header then opens the session.
  */
 function sessionSection(o, items, all, found = false, total = 0) {
-	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file), part = partOfDay(o.startedAt);
+	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file);
 	const st = obsState(o);
 	const vids = booth.available ? rlVideos(file) : {}, videos = items.filter((x) => vids[x.c.id] && vids[x.c.id].state === 'done').length;
 	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), found ? items.length + ' of ' + clipsText(total) : items.length ? clipsText(items.length) : 'no clips', videos ? (videos === 1 ? '1 video' : videos + ' videos') : null].filter(Boolean).join(' · ');
@@ -5357,13 +5355,13 @@ function sessionSection(o, items, all, found = false, total = 0) {
 	/* a folded card says when the PC's list is behind (the open one has its line) */
 	const behind = !open && !found && (items.length || sentList(file)) && listStateFor(file).kind === 'changed';
 	const toggle = found ? () => openSession(file) : () => foldSession(file);
-	/* spoken: the part of the day with its date, so two mornings don't sound alike */
-	const spoken = part + ', ' + sessionDate(o.startedAt);
+	/* spoken: its date and time, so two sessions of a day don't sound alike */
+	const spoken = sessionDate(o.startedAt);
 	const olderList = state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list';
 	const head = h('div.rl-shead',
-		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + part + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
+		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
 			timePill(o.startedAt), ' ',
-			h('span.rl-words', h('b.rl-title', part), ' ', h('small.rl-facts', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
+			h('span.rl-words', h('b.rl-title', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
 				behind ? h('small.rl-exc.amber', olderList) : null, ' ',
 				/* open: the OBS file's own name, to match it with the file on the PC */
 				open ? h('small.rl-file', name) : null)),
@@ -5522,7 +5520,7 @@ function recordingsPage() {
 	const dayBox = (b, hue) => {
 		const d = new Date(b.at), now = Date.now(), near = nearDay(b.at, now);
 		const name = (near || dateSaid(d, { weekday: 'long' })) + (otherYear(b.at, now) ? ' · ' + d.getFullYear() : '');
-		const facts = [b.sessions ? (b.sessions === 1 ? '1 session' : b.sessions + ' sessions') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
+		const facts = [b.sessions ? (b.sessions === 1 ? '1 recording' : b.sessions + ' recordings') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
 		return h('section.day-box.day-' + hue, { 'aria-label': (near ? near + ', ' : '') + dayDate(b.at, now) + ', ' + facts },
 			h('div.day-head', h('span.rl-tile' + (near === 'Today' ? '.today' : ''), { 'aria-hidden': 'true' }, h('b', String(d.getDate())), h('small', dateSaid(d, { month: 'short' }).toUpperCase())),
 				h('span.rl-words', h('h3', name), h('small', facts))),
@@ -9926,7 +9924,7 @@ function settingRow(it, q) {
 						setSetting(it.id, to);
 						document.querySelector('[data-key="set-textSize-' + to + '"]')?.focus();
 					} }, h('span', { 'aria-hidden': 'true', style: { fontSize: 20 * f + 'px' } }, 'A')))),
-			h('span.se-example', '10:00 · Sunday morning, 3 clips'));
+			h('span.se-example', '10:00 · Sunday, 3 clips'));
 	}
 	if (it.kind === 'group') {
 		const pick = (v) => (it.set ? (it.set(v), render()) : setSetting(it.id, v));

@@ -514,6 +514,9 @@ private fun videosWords(n: Int) = when (n) { 0 -> null; 1 -> "1 video"; else -> 
  */
 internal sealed class Line(val key: String) {
     var hue: DayHue = DayHue.WEEKDAY
+    /** its card is the first, or the last, in that box: the card's corners there are the big ones */
+    var boxTop = true
+    var boxEnd = true
     /** a month's heading ("December 2026"), before the first date box of that month; [month] ("2026-12") its key */
     class Month(val label: String, month: String) : Line("month-$month")
     /** a date box's heading: the day ([at] a moment of it), and how many [sessions] and [clips] it holds */
@@ -532,13 +535,13 @@ internal sealed class Line(val key: String) {
     class Sound(val s: ListSession) : Line("sound-${s.id}")
     /** an open session's clip list line */
     class SendLine(val s: ListSession) : Line("send-${s.id}")
-    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it); [open]: in an open session */
-    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false, val open: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
+    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it) */
+    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
     class NoClips(val s: ListSession) : Line("none-${s.id}")
     class OnlyController(val s: ListSession) : Line("only-${s.id}")
-    /** the foot of a card: its round bottom corners and the gap to the next card; [open]: the card is an open session's */
-    class Foot(id: String, val open: Boolean = false) : Line("foot-$id")
+    /** the foot of a card: the gap to the next card in its box */
+    class Foot(id: String) : Line("foot-$id")
     /** where an open session ends: its header stops sticking here */
     class End(val s: ListSession) : Line("end-${s.id}")
     class Count(val shown: Int, val total: Int) : Line("count")
@@ -563,7 +566,7 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
         if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m }
         val box = ArrayList<Line>()
         box += Line.DayHead(at, day, its.count { it.session }, its.sumOf { it.clips })
-        its.forEach { box += it.lines }
+        its.forEachIndexed { k, card -> card.lines.forEach { it.boxTop = k == 0; it.boxEnd = k == its.lastIndex; box += it } }
         box += Line.DayFoot(day)
         box.forEach { it.hue = hues[i] }
         out += box
@@ -579,7 +582,7 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
                        controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet()): List<Line> {
-    fun rows(xs: List<ListClip>, s: ListSession?, open: Boolean) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex, open = open) }
+    fun rows(xs: List<ListClip>, s: ListSession?) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
         val shown = all.filter { (x, _) -> passes(x, filter, hasVideo(x)) }
@@ -589,7 +592,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val at = s?.at ?: list.maxOf { it.first.c.createdAt }
             val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
             val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
-            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s, false) + Line.Foot("match-$id"))
+            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"))
         }.sortedByDescending { it.at }
         return boxes(cards, month, monthOf, date).apply { add(Line.Count(shown.size, all.size)) }
     }
@@ -605,7 +608,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             while (j < entries.size && entries[j].second is ListClip && date(entries[j].first) == day) j++
             val run = entries.subList(i, j).map { it.second as ListClip }
             val id = day + "|" + run.first().id
-            cards += Card(at, false, run.size, listOf<Line>(Line.Loose(at, run, id)) + rows(run, null, false) + Line.Foot("loose-$id"))
+            cards += Card(at, false, run.size, listOf<Line>(Line.Loose(at, run, id)) + rows(run, null) + Line.Foot("loose-$id"))
             i = j
             continue
         }
@@ -618,10 +621,10 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             lines += Line.Sound(s)
             if (s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sent)) lines += Line.SendLine(s)
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
-            lines += rows(s.clips, s, true)
+            lines += rows(s.clips, s)
             if (!controller && s.obs != null && s.clips.isNotEmpty()) lines += Line.OnlyController(s)
         }
-        lines += Line.Foot(s.id, o)
+        lines += Line.Foot(s.id)
         lines += Line.End(s)
         cards += Card(at, true, s.clips.size, lines)
         i++
@@ -629,18 +632,10 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
     return boxes(cards, month, monthOf, date)
 }
 
-/** "2 sessions · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
+/** "2 recordings · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
 internal fun dayFacts(sessions: Int, clips: Int): String = listOfNotNull(
-    if (sessions > 0) (if (sessions == 1) "1 session" else "$sessions sessions") else null,
+    if (sessions > 0) (if (sessions == 1) "1 recording" else "$sessions recordings") else null,
     if (clips == 1) "1 clip" else if (clips == 0) "no clips" else "$clips clips").joinToString(" · ")
-
-/** The part of the day a session began in, beside its time. */
-internal fun partOfDay(at: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.HOUR_OF_DAY)) {
-    in 5..11 -> "Morning"
-    in 12..16 -> "Afternoon"
-    in 17..21 -> "Evening"
-    else -> "Night"
-}
 
 /** "1 clip · not in an OBS recording": a card of clips no OBS recording holds; a search's says "1 of 2 clips · …". */
 internal fun looseFacts(clips: Int, of: Int = clips): String =

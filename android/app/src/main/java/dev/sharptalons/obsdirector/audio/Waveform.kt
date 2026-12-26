@@ -47,6 +47,25 @@ object Waveform {
     }
 
     /**
+     * The peaks of [fromMs]..[toMs] from [pieces] (as in [chunk]), each piece read in one pass with one decoder. Null when a
+     * piece in the stretch can't be read that way, or there is none: then they are read in chunks.
+     */
+    fun whole(pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long): FloatArray? {
+        val out = FloatArray(((toMs - fromMs) / BIN_MS).toInt())
+        var any = false
+        for ((k, piece) in pieces.withIndex()) {
+            val (file, s) = piece
+            val a = maxOf(fromMs, s); val b = minOf(toMs, pieces.getOrNull(k + 1)?.second ?: Long.MAX_VALUE)
+            if (b <= a) continue
+            val p = PcmCodec.peaks(file, (a - s).toDouble(), (b - s).toDouble()) ?: return null
+            val off = ((a - fromMs) / BIN_MS).toInt()
+            for (i in p.indices) if (off + i < out.size) out[off + i] = p[i]
+            any = true
+        }
+        return out.takeIf { any }
+    }
+
+    /**
      * How loud [t0]..[t1] is (0..1, linear), for one bar: mostly its average, with some of its loudest
      * moment, so a bar covering several words still dips where they pause, and a short bang still shows.
      * From the chunks read from the audio where there are some, otherwise from the stored loudness

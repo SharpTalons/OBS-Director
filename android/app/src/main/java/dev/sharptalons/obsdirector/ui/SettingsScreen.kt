@@ -597,6 +597,6 @@ internal fun TextSizeRow(chosen: Int, pick: (Int) -> Unit) {
                 }
             }
         }
-        Text("10:00 · Sunday morning, 3 clips", style = Type.bodyLarge)
+        Text("10:00 · Sunday, 3 clips", style = Type.bodyLarge)
     }
 }

@@ -5,6 +5,24 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- **Save as copy in Edit audio** (phone and browser): saves the part you chose as a new clip and leaves the original as it was, so you can make several short clips from one long one.
+- **Pull down on Recordings to refresh** (phone and browser; in the browser also Refresh in the ⋮ menu). The PC is asked again for its recordings, videos and booth lists. If it isn't connected, the app says so and shows what is on this device; the phone first tries the PC you used last.
+
+### Changed
+- Phone: **Play on a recording starts at once,** also before the PC's copy of its sound is on the phone: the phone plays what it heard itself (when that is at least half of the recording). Saving the PC's copy is still in the recording's ⋮.
+- Browser: Play on a clip starts sooner.
+- Phone: the app opens faster with many long sessions, and waveforms are drawn as soon as they show.
+- **Recording headers no longer say "Morning", "Afternoon", "Evening" or "Night".** In the phone app and the browser they show the time, the length and the number of clips. In the PC app they show the time and the number of clips; where the file name says more than the date and time, those words are the heading.
+- **A service that passes midnight stays one session** when OBS starts a new file within 10 minutes of the last one ending, in the phone app, the browser and the PC app.
+- **One ring goes round a whole day's session** in Recordings, with all its OBS recordings joined inside it, instead of a ring round each open recording. The date's heading counts "recordings". In the phone app, the browser and the PC app; in the PC app an open recording keeps its tinted head.
+
+### Fixed
+- **A clip that runs from one OBS recording into the next is listed once,** in the one that holds most of it, not in both.
+- Phone and browser: the first moments of a new OBS recording are no longer saved under the name of the recording before. Sessions already saved that way are put right.
+- Phone: a waveform that isn't known is a flat line, no longer made-up bars.
+- Browser: Share on a clip's video, from its page or from the player, opens the box that asks the size. It did nothing.
+
 ## [0.37.0] - 2026-12-26
 
 ### Changed

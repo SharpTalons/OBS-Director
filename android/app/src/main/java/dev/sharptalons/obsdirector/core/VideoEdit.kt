@@ -211,11 +211,12 @@ object VideoEdit {
         }
         val missing = minus(now, had + cutOut)
         // the clip's sound outside the OBS recording: no picture there
-        val start = r.toObsFile(inSession.startMs) == null
-        val end = r.toObsFile(inSession.endMs - 1) == null
-        val span = r.obsSpans().firstOrNull { it.file == v.obsFile }
-        val noStart = if (start && span != null) (span.fromMs - inSession.startMs).coerceAtLeast(0) else 0L
-        val noEnd = if (end && span != null) (inSession.endMs - span.toMs).coerceAtLeast(0) else 0L
+        // (in another recording is outside this one too)
+        val start = r.toObsFile(inSession.startMs)?.first != v.obsFile
+        val end = r.toObsFile(inSession.endMs - 1)?.first != v.obsFile
+        val spans = r.obsSpans().filter { it.file == v.obsFile }
+        val noStart = if (start && spans.isNotEmpty()) (spans.first().fromMs - inSession.startMs).coerceAtLeast(0) else 0L
+        val noEnd = if (end && spans.isNotEmpty()) (inSession.endMs - spans.last().toMs).coerceAtLeast(0) else 0L
         val stillStart = parts.takeWhile { it.still }.sumOf { it.lengthMs }
         val stillEnd = parts.takeLastWhile { it.still }.sumOf { it.lengthMs }
         return Change(merge(removed), missing, (noStart - stillStart).coerceAtLeast(0), (noEnd - stillEnd).coerceAtLeast(0))

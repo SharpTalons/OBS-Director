@@ -135,7 +135,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val status by Director.status.collectAsState()
     val canSend by Director.canSendClipList.collectAsState()
     // the video on this phone: from the booth's record of it, or any the phone has for this clip
-    val onPhone = pv?.let { phone["${it.file}|${c.id}"] } ?: r.obsFiles().firstNotNullOfOrNull { f -> phone["$f|${c.id}"] }
+    val onPhone = pv?.let { phone["${it.file}|${c.id}"] } ?: videoFile(r, c, phone.keys)?.let { f -> phone["$f|${c.id}"] }
     val arriving = pv?.let { coming["${it.file}|${c.id}"] }
     val job = pv?.job
     var downloading by remember { mutableStateOf(false) }
@@ -145,7 +145,8 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val room by PhoneVideos.noRoom.collectAsState()
 
     // the clip's sound changed since its video was made
-    val inFile = pv?.fileClip ?: r.obsFiles().firstNotNullOfOrNull { f -> r.forObsFile(f).clips.firstOrNull { it.id == c.id } }
+    // the clip as the recording its video was cut from has it
+    val inFile = onPhone?.let { r.partIn(it.obsFile, c) } ?: pv?.fileClip ?: r.homeFile(c)?.let { r.partIn(it, c) }
     val change by produceState<VideoEdit.Change?>(null, onPhone, inFile) {
         value = if (onPhone == null || inFile == null) null
         else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(onPhone, inFile, r, c) }.getOrNull() }
@@ -156,9 +157,10 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
         sameFailureAgain(job, pv?.let { boothLists[it.file]?.firstOrNull { b -> b.id == c.id }?.asClip() ?: it.fileClip }),
         pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0, notRecorded = notRecordedNow(r, c),
-        unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0))
+        unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0)
+        .copy(elsewhere = (onPhone?.obsFile ?: pv?.file)?.let { elsewhere(r, c, it) } == true))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
-    val session = r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } }?.substringBeforeLast('.')
+    val session = r.homeFile(c)?.substringBeforeLast('.')
 
     Column(Modifier.fillMaxSize().background(T.ground)) {
         // the session named by its day and time; the OBS file's name stays where a file is meant (the ⋮ sheet, the PC)
@@ -187,7 +189,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(c.shortName(), style = Type.display.copy(fontSize = 26.sp, lineHeight = 32.sp), maxLines = if (big) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                Text(listOfNotNull(clipLength(c.keptMs), if (r.toObsFile(c.startMs) != null || !r.session) "at " + clockAt(r, c.startMs) else "made at " + clockAt(r, c.startMs), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
+                Text(listOfNotNull(clipLength(c.keptMs), if (r.homeFile(c) != null || !r.session) "at " + clipClock(r, c) else "made at " + clipClock(r, c), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
                     if (c.recovered) "saved after the app closed" else null).joinToString(" · "), style = Type.body.copy(fontSize = 15.sp, color = T.text2, fontFeatureSettings = "tnum"))
                 if (c.name.isNotBlank() && c.name != session) Text(c.name, style = Type.meta.copy(color = T.text2))
                 FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

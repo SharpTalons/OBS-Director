@@ -233,8 +233,8 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
 internal fun ClipBoothRow(r: Recording, c: Clip) {
     val available by Booth.available.collectAsState()
     if (!available) return
-    val file = r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } } ?: return
-    val fileClip = r.forObsFile(file).clips.first { it.id == c.id }
+    val file = r.homeFile(c) ?: return
+    val fileClip = r.partIn(file, c) ?: return
     LaunchedEffect(file) { Booth.load(file) }
     val lists by Booth.lists.collectAsState()
     val controller by Director.canSendClipList.collectAsState()
@@ -256,11 +256,13 @@ internal fun boothPlace(onList: BoothClip, mine: Clip, controller: Boolean): Str
 }
 
 /** A clip's original video on the PC, for the clip sheet's Extract video and Download to phone. */
-internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean) {
+internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob?, val official: Boolean, val n: Int?, val controller: Boolean,
+                         /** the recording it belongs to: a new video is always asked of that one */
+                         private val home: Pair<String, Clip> = file to fileClip) {
     /** the clip changed since its video was made */
     val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
     internal var fileSig: String? = null
-    fun request() = Booth.requestVideo(file, fileClip.id, fileClip, personal = !official)
+    fun request() = Booth.requestVideo(home.first, home.second.id, home.second, personal = !official)
 }
 
 /** The clip's original video, or null when it has none to have (not in an OBS recording, or a PC without booth lists). */
@@ -270,10 +272,14 @@ internal fun rememberClipVideo(r: Recording, c: Clip): ClipVideo? {
     val lists by Booth.lists.collectAsState()
     val jobs by Booth.jobs.collectAsState()
     val controller by Director.canSendClipList.collectAsState()
-    val file = remember(r, c.id) { r.obsFiles().firstOrNull { f -> r.forObsFile(f).clips.any { it.id == c.id } } }
+    val phone by PhoneVideos.videos.collectAsState()
+    val home = remember(r, c) { r.homeFile(c) }
+    val file = videoFile(r, c, phone.keys, jobs)
     LaunchedEffect(file) { if (file != null) Booth.load(file) }
     if (!available || file == null) return null
-    val fileClip = r.forObsFile(file).clips.firstOrNull { it.id == c.id } ?: return null
+    val fileClip = r.partIn(file, c) ?: return null
+    val homeClip = home?.let { r.partIn(it, c) }
     val onList = lists[file]?.firstOrNull { it.id == c.id }
-    return ClipVideo(file, fileClip, Booth.latestVideos(file, jobs)[c.id], onList?.state == "official", onList?.n, controller).also { it.fileSig = onList?.sig }
+    return ClipVideo(file, fileClip, Booth.latestVideos(file, jobs)[c.id], onList?.state == "official", onList?.n, controller,
+        if (home != null && homeClip != null) home to homeClip else file to fileClip).also { it.fileSig = onList?.sig }
 }

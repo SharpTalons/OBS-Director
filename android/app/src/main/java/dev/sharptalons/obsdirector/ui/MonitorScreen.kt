@@ -487,7 +487,7 @@ private fun LatestClips(onOpenRecording: (String) -> Unit) {
             latest.forEach { (r, c) ->
                 val key = clipKey(r, c)
                 val playing = playback.playing && playback.key == key
-                val video = r.obsFiles().firstNotNullOfOrNull { f -> if (r.forObsFile(f).clips.any { it.id == c.id }) videos["$f|${c.id}"] else null }
+                val video = videoFile(r, c, videos.keys)?.let { f -> videos["$f|${c.id}"] }
                 ClipTile(r, c, playing, video?.path, onPlay = { if (playing) ClipPlayer.stop() else playClip(r, c, key) },
                     onInfo = { monitorClip.value = "${r.file}|${c.id}" }, onNote = { NoteAsk.open(r.file, c.id) })
             }

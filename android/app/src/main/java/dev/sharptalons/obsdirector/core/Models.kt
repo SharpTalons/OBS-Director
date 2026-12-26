@@ -113,6 +113,28 @@ data class ObsSpan(
     val alignFailed: Boolean = false,
 )
 
+/**
+ * [spans] (in session order) with a fault of 0.37.0 and before put right: the first moments of a new recording were saved
+ * under the name of the one before (the status naming it lagged the sound). Such a stretch is short, at the very start of
+ * a file, and the next one, of another file, carries straight on from it: the two are one stretch of the second file.
+ */
+fun mendSpans(spans: List<ObsSpan>): List<ObsSpan> {
+    var out: ArrayList<ObsSpan>? = null
+    var i = 0
+    while (i < spans.size) {
+        val s = spans[i]
+        val n = spans.getOrNull(i + 1)
+        val stale = n != null && n.file != s.file && s.toMs - s.fromMs <= 5_000 && s.fileStartMs < 5_000 &&
+            kotlin.math.abs(n.fromMs - s.toMs) <= 100 && kotlin.math.abs(n.fileStartMs - (s.fileStartMs + n.fromMs - s.fromMs)) <= 300
+        if (stale) {
+            if (out == null) out = ArrayList(spans.subList(0, i))
+            out.add(n!!.copy(fromMs = s.fromMs, fileStartMs = (n.fileStartMs - (n.fromMs - s.fromMs)).coerceAtLeast(0)))
+            i += 2
+        } else { out?.add(s); i++ }
+    }
+    return out ?: spans
+}
+
 /** One piece of a session's saved audio (an .m4a in filesDir/sessions), from [startMs] to [endMs] of the session. */
 @Serializable
 data class AudioSeg(val name: String, val startMs: Long, val endMs: Long)
@@ -168,28 +190,54 @@ data class Recording(
     /** The OBS recording files this entry overlaps, in order. */
     fun obsFiles(): List<String> = obsSpans().map { it.file }.distinct()
 
+    /** The one OBS recording clip [c] belongs to ([homeOf]); null when OBS recorded none of it. */
+    fun homeFile(c: Clip): String? = homeOf(c, obsSpans())
+
+    /** Clip [c]'s part inside [file], in that file's times, whether or not the clip belongs there; null when it has none. */
+    fun partIn(file: String, c: Clip): Clip? = part(obsSpans().filter { it.file == file }, c)
+
+    private fun part(spans: List<ObsSpan>, c: Clip): Clip? {
+        val parts = spans.mapNotNull { s ->
+            val a = maxOf(c.startMs, s.fromMs); val b = minOf(c.endMs, s.toMs)
+            if (b > a) (s.fileStartMs + a - s.fromMs) to (s.fileStartMs + b - s.fromMs) else null
+        }
+        if (parts.isEmpty()) return null
+        // the cut-outs, in the file's times too
+        val skips = c.cleanSkips().flatMap { k -> spans.mapNotNull { s ->
+            val a = maxOf(k.fromMs, s.fromMs); val b = minOf(k.toMs, s.toMs)
+            if (b > a) Skip(s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs) else null
+        } }
+        return c.copy(startMs = parts.minOf { it.first }, endMs = parts.maxOf { it.second }, skips = skips)
+    }
+
     /**
-     * This entry's clips as one OBS recording sees them: each clip's part inside [file], in that
-     * file's times. Clips, or parts of them, outside the recording are left out. For the
-     * editor's clip lists and the sidecar files on the PC.
+     * The clips that belong to one OBS recording ([homeFile]), as it sees them: each clip's part inside [file], in that
+     * file's times. A clip that runs on from one recording into the next is in only one of them, and parts of it outside
+     * are left out. For the list, the editor's clip lists and the sidecar files on the PC.
      */
     fun forObsFile(file: String): Recording {
-        val spans = obsSpans().filter { it.file == file }
-        val mapped = clips.mapNotNull { c ->
-            val parts = spans.mapNotNull { s ->
-                val a = maxOf(c.startMs, s.fromMs); val b = minOf(c.endMs, s.toMs)
-                if (b > a) (s.fileStartMs + a - s.fromMs) to (s.fileStartMs + b - s.fromMs) else null
-            }
-            if (parts.isEmpty()) return@mapNotNull null
-            // the cut-outs, in the file's times too
-            val skips = c.cleanSkips().flatMap { k -> spans.mapNotNull { s ->
-                val a = maxOf(k.fromMs, s.fromMs); val b = minOf(k.toMs, s.toMs)
-                if (b > a) Skip(s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs) else null
-            } }
-            c.copy(startMs = parts.minOf { it.first }, endMs = parts.maxOf { it.second }, skips = skips)
-        }
+        val all = obsSpans()
+        val spans = all.filter { it.file == file }
+        val mapped = if (spans.isEmpty()) emptyList() else clips.mapNotNull { c -> if (homeOf(c, all) == file) part(spans, c) else null }
         return copy(file = file, clips = mapped, session = false, obs = emptyList(), segments = emptyList())
     }
+}
+
+/**
+ * Of the OBS recordings in [spans], the one holding the most of clip [c] (all its stretches in that file together, so a
+ * pause counts both sides); at a tie, the one it starts in. Null when none holds any of it.
+ */
+fun homeOf(c: Clip, spans: List<ObsSpan>): String? {
+    val held = LinkedHashMap<String, Long>(4)
+    var startsIn: String? = null
+    for (s in spans) {
+        val n = minOf(c.endMs, s.toMs) - maxOf(c.startMs, s.fromMs)
+        if (n <= 0) continue
+        held[s.file] = (held[s.file] ?: 0L) + n
+        if (c.startMs >= s.fromMs && c.startMs < s.toMs) startsIn = s.file
+    }
+    val most = held.values.maxOrNull() ?: return null
+    return startsIn?.takeIf { held[it] == most } ?: held.entries.first { it.value == most }.key
 }
 
 /** Someone who has seen a message: the OBS desk, or a phone or browser with Desk open. */

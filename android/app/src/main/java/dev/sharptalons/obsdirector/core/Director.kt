@@ -910,7 +910,9 @@ object Director {
         if (cap != null && now - lastPcmAt > SESSION_BREAK_MS) { endSession(); cap = null }
         lastPcmAt = now
         if (cap == null) cap = beginSession()
-        cap.write(pcm, gap, recording, statusState.value.file, fileTimeUs / 1000)
+        // a name only while the status says it is recording: else it is the last recording's
+        val file = statusState.value.let { if (it.recActive) it.file else "" }
+        cap.write(pcm, gap, recording, file, fileTimeUs / 1000)
     }
 
     /** A new session starts with the first sound after connecting. */
@@ -1098,6 +1100,8 @@ object Director {
     fun nextClipName(): String = "Clip " + (runningName?.second ?: nextClip().second)
 
     private var runningName: Pair<String, Int>? = null
+    /** the name and number of the running clip, or of one just cancelled that Undo can bring back */
+    internal fun reservedClip(): Pair<String, Int>? = runningName?.takeIf { runningClip.value != null } ?: cancelled?.name
     /** the name OBS would have given, kept for the clips of this session made while OBS isn't recording */
     private var idleName: Pair<String, String?>? = null
 
@@ -1218,7 +1222,8 @@ object Director {
      * The OBS recordings the phone was connected for, newest first, from the sessions' OBS spans
      * (and entries from before 0.9.0, which were one recording each).
      */
-    fun obsRecordings(recs: List<Recording>, s: Status): List<ObsRecording> {
+    /** [removedToo]: also those taken off the list here, which still join their neighbours into one session. */
+    fun obsRecordings(recs: List<Recording>, s: Status, removedToo: Boolean = false): List<ObsRecording> {
         val found = LinkedHashMap<String, ObsRecording>()
         fun add(o: ObsRecording) {
             val had = found[o.file]
@@ -1230,7 +1235,7 @@ object Director {
         }
         if (s.recActive && s.file.isNotBlank()) add(ObsRecording(s.file, System.currentTimeMillis() - s.fileTimeMs, s.fileTimeMs, true))
         val hidden = Prefs.settings.value.hiddenObs
-        return found.values.filter { it.file !in hidden || (s.recActive && it.file == s.file) }
+        return found.values.filter { removedToo || it.file !in hidden || (s.recActive && it.file == s.file) }
             .map { it.copy(live = s.recActive && it.file == s.file && linkState.value == LinkState.CONNECTED) }.sortedByDescending { it.startedAt }
     }
 
@@ -1282,6 +1287,16 @@ object Director {
 
     /** When the live mix last lost packets (elapsed ms): syncing stops for a while after one. */
     @Volatile var lastDropoutAt = 0L
+
+    /** What a command answers when the PC said nothing. */
+    val NO_ANSWER = setOf("timeout", "disconnected", "not_connected")
+
+    /** Connects to the PC used last, as Monitor's key does; nothing while a connection is up or being tried. */
+    fun connectLast() {
+        val s = Prefs.settings.value
+        val idle = linkState.value == LinkState.DISCONNECTED || linkState.value == LinkState.LOST && !s.autoReconnect
+        if (idle && s.lastIp.isNotBlank()) connect(FoundPc(s.lastPcName.ifBlank { "PC at ${s.lastIp}" }, s.lastIp, s.lastPort, lastSeen = 0))
+    }
 
     /** A command to the PC, or null when not connected. For SyncManager. */
     suspend fun rpc(cmd: String, args: Map<String, kotlinx.serialization.json.JsonElement>): JsonObject? =

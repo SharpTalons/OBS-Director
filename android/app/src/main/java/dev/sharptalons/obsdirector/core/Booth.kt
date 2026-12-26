@@ -1,5 +1,8 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import dev.sharptalons.obsdirector.net.ok
@@ -9,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -271,6 +275,14 @@ object Booth {
         if (res.ok()) res.data()?.let { putList(it) }
     }
 
+    /** Asks the PC again for its videos and the booth lists of [files]; false when any of it got no answer. */
+    suspend fun refreshAll(files: List<String>): Boolean = coroutineScope {
+        if (!availableState.value) return@coroutineScope true
+        val videos = async { Director.rpc("video.list", emptyMap()).also { take(it) } }
+        val lists = files.map { f -> async { Director.rpc("list.get", mapOf("file" to JsonPrimitive(f))).also { res -> if (res?.ok() == true) res.data()?.let { putList(it) } } } }
+        (lists + videos).awaitAll().all { it != null && it.err() !in Director.NO_ANSWER }
+    }
+
     /** The controller's own clips of [file] go onto its booth list, all of them (the PC takes off the ones it no longer has). */
     suspend fun sync(file: String, clips: List<Clip>): BoothAnswer {
         // "no booth list" only when this PC has said so: a lost link says nothing about it
@@ -441,7 +453,8 @@ object Booth {
             val a = live[i]; val b = live[j]
             val ms = minOf(a.toMs, b.toMs) - maxOf(a.fromMs, b.fromMs)
             if (ms <= 0) continue
-            val dup = ms >= 0.8 * minOf(a.toMs - a.fromMs, b.toMs - b.fromMs)
+            // the same clip twice: most of the shorter one, and not just a small part of a long one
+            val dup = ms >= 0.8 * minOf(a.toMs - a.fromMs, b.toMs - b.fromMs) && ms >= 0.5 * maxOf(a.toMs - a.fromMs, b.toMs - b.fromMs)
             out.getOrPut(a.id) { ArrayList() } += Overlap(b, ms, dup)
             out.getOrPut(b.id) { ArrayList() } += Overlap(a, ms, dup)
         }
@@ -485,12 +498,13 @@ object Booth {
         val file = d["file"]?.jsonPrimitive?.content ?: return
         parseVideo(d["video"])?.let { v ->
             if (picturesState.value[file] != v) {
-                picturesState.value = (picturesState.value - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value }
+                picturesState.update { all -> (all - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value } }
                 pictureStore()?.let { f -> runCatching { f.writeText(Json.encodeToString(picturesState.value)) } }
             }
         }
         val clips = (d["clips"] as? JsonArray)?.mapNotNull { parseClip(it) } ?: return
-        listsState.value = listsState.value + (file to clips.sortedBy { it.fromMs })
+        // lists asked for together can arrive together: each is added to what is there at that moment
+        listsState.update { it + (file to clips.sortedBy { c -> c.fromMs }) }
     }
 
     private fun JsonObject.data(): JsonObject? = runCatching { this["data"]?.jsonObject }.getOrNull()

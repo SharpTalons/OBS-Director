@@ -21,7 +21,8 @@ import java.io.File
  * doesn't ([Director.clipAudio]).
  */
 object ClipKeeper {
-    private lateinit var dir: File
+    internal lateinit var dir: File
+        private set
     private lateinit var prefs: android.content.SharedPreferences
     private const val TOLD = "noSessionAudioTold"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

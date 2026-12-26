@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
 import java.nio.ByteOrder
+import kotlin.math.abs
 
 /**
  * Decodes a stretch of an AAC file (the phone's session pieces, or an OBS copy) to 48 kHz stereo
@@ -25,11 +26,39 @@ object PcmCodec {
         val frames = ((toMs - fromMs) * RATE / 1000).toInt().coerceAtLeast(0)
         val out = ShortArray(frames * 2)
         if (frames == 0) return out
+        return if (read(file, fromMs, toMs, frames) { first, pcm, n ->
+                for (k in 0 until n) {
+                    val at = first + k
+                    if (at in 0 until frames) { out[at * 2] = pcm[k * 2]; out[at * 2 + 1] = pcm[k * 2 + 1] }
+                }
+            }) out else null
+    }
+
+    /**
+     * The loudest sample in every [Waveform.BIN_MS] of [fromMs]..[toMs] of [file], as [Waveform.peaks] of [decode] would
+     * give it, but in one pass that never holds the sound whole. Null if it can't be read.
+     */
+    fun peaks(file: File, fromMs: Double, toMs: Double): FloatArray? {
+        val frames = ((toMs - fromMs) * RATE / 1000).toInt().coerceAtLeast(0)
+        val step = (RATE * Waveform.BIN_MS / 1000).toInt()
+        val top = IntArray((frames + step - 1) / step)
+        if (frames == 0) return FloatArray(0)
+        val read = read(file, fromMs, toMs, frames) { first, pcm, n ->
+            for (k in 0 until n) {
+                val at = first + k
+                if (at in 0 until frames) top[at / step] = maxOf(top[at / step], abs(pcm[k * 2].toInt()), abs(pcm[k * 2 + 1].toInt()))
+            }
+        }
+        return if (read) FloatArray(top.size) { top[it] / 32768f } else null
+    }
+
+    /** Decodes [fromMs]..[toMs] of [file], giving [sink] each run of stereo frames with the output frame its first one is. */
+    private fun read(file: File, fromMs: Double, toMs: Double, frames: Int, sink: (first: Int, pcm: ShortArray, n: Int) -> Unit): Boolean {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
             ex.setDataSource(file.absolutePath)
-            val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return null
+            val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return false
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
             val inRate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -93,18 +122,15 @@ object PcmCodec {
                 val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 c.releaseOutputBuffer(o, false)
                 val put = { pcm: ShortArray, len: Int ->
-                    for (k in 0 until len / 2) {
-                        val at = place.toInt() + k
-                        if (at in 0 until frames) { out[at * 2] = pcm[k * 2]; out[at * 2 + 1] = pcm[k * 2 + 1] }
-                    }
+                    sink(place.toInt(), pcm, len / 2)
                     place += len / 2
                 }
                 if (inRate == RATE) put(st, st.size) else resampler.process(st, ratio, put)
                 if (eos || place >= frames) break
             }
-            return out
+            return true
         } catch (_: Exception) {
-            return null
+            return false
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }

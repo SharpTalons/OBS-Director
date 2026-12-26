@@ -14,25 +14,34 @@ object ClipStore {
     private lateinit var file: File
     lateinit var sessionsDir: File
         private set
+    /** each entry's loudness, beside the list */
+    private lateinit var loudness: LoudnessFiles
     private val state = MutableStateFlow<List<Recording>>(emptyList())
     val recordings: StateFlow<List<Recording>> get() = state
 
     fun init(context: Context) {
         file = File(context.filesDir, "recordings.json")
         sessionsDir = File(context.filesDir, "sessions").apply { mkdirs() }
+        loudness = LoudnessFiles(File(context.filesDir, "loudness"))
         loadedOk = true
-        val loaded = if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrElse {
+        val read = if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrElse {
             // the list couldn't be read: keep the unreadable file aside rather than let the next save replace it
             loadedOk = false
             AppLog.e("store", "The saved clips list couldn't be read, so it was set aside as recordings.broken.json.", it)
             runCatching { file.copyTo(File(context.filesDir, "recordings.broken.json"), overwrite = true) }
             emptyList()
         }
+        // values still in the list: written before 0.38, taken over into their own files now
+        val inList = read.any { it.envelope.isNotEmpty() }
+        val loaded = loudness.read(read).map { mended(it) }
         // a session still marked live: the app was closed or killed while it ran
         interrupted = loaded.firstOrNull { it.live && it.session }?.file
         state.value = loaded.map { if (it.live && it.session) recoverAudio(it) else it.copy(live = false) }
-        if (interrupted != null) save(state.value)
+        if (interrupted != null || inList || loaded.indices.any { loaded[it].obs != read[it].obs }) save(state.value)
+        else if (loadedOk) loudness.sweep(state.value)
     }
+
+    private fun mended(r: Recording) = if (r.session) mendSpans(r.obs).let { if (it === r.obs) r else r.copy(obs = it) } else r
 
     /**
      * The saved list was read (or there was none yet): [recordings] says what clips there are. False when it couldn't be read, or
@@ -70,12 +79,15 @@ object ClipStore {
     @Synchronized
     private fun save(list: List<Recording>) {
         state.value = list
+        // the loudness first: the JSON leaves it out only once its file has it
+        val kept = loudness.write(list)
         runCatching {
             val tmp = File(file.parentFile, "recordings.json.tmp")
             // straight to the file, not through one big string first: the list carries every
             // session's waveform, and building it whole each save made a sudden peak in memory
-            tmp.outputStream().buffered().use { json.encodeToStream(list, it) }
-            tmp.renameTo(file)
+            tmp.outputStream().buffered().use { json.encodeToStream(kept, it) }
+            // gone entries' files only once the list without them is in place
+            if (tmp.renameTo(file) && loadedOk) loudness.sweep(list)
         }
     }
 
@@ -114,7 +126,7 @@ object ClipStore {
         for (inc in incoming) {
             val have = list.firstOrNull { it.file == inc.file }
             if (have == null) {
-                list = list + inc.copy(live = false)
+                list = list + mended(inc.copy(live = false))
                 added += inc.clips.size
             } else {
                 val ids = have.clips.map { it.id }.toSet()
@@ -125,7 +137,7 @@ object ClipStore {
                 }
             }
         }
-        if (added > 0) save(list.sortedByDescending { it.startedAt })
+        if (added > 0) save(list.map { mended(it) }.sortedByDescending { it.startedAt })
         return added
     }
 
@@ -134,9 +146,12 @@ object ClipStore {
         save(state.value.map { if (it.file == fileName) change(it) else it })
     }
 
-    fun addClip(fileName: String, clip: Clip) {
-        update(fileName) { r -> r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
-        ClipKeeper.schedule(fileName, clip.id)
+    /** Adds [clip]; false when that recording isn't here any more. */
+    fun addClip(fileName: String, clip: Clip): Boolean {
+        var added = false
+        update(fileName) { r -> added = true; r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
+        if (added) ClipKeeper.schedule(fileName, clip.id)
+        return added
     }
 
     fun updateClip(fileName: String, clip: Clip) {

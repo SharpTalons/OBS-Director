@@ -99,7 +99,7 @@ fun ClipStudioHost() {
     if (r == null || c == null) { LaunchedEffect(key) { ClipStudioing.close() }; return }
     // a clip with its video on the phone opens on the video, unless the photo video was asked for
     val videos by PhoneVideos.videos.collectAsState()
-    val v = if (bits.getOrNull(2) == "photos") null else r.obsFiles().firstNotNullOfOrNull { f -> videos["$f|${c.id}"] }
+    val v = if (bits.getOrNull(2) == "photos") null else videoFile(r, c, videos.keys)?.let { f -> videos["$f|${c.id}"] }
     if (v != null) androidx.compose.runtime.key(key, v.savedAt) {
         VideoStudio(r, c, v, fixNow = bits.getOrNull(2) == "fix", onClose = { ClipStudioing.close() })
     } else androidx.compose.runtime.key(key) { ClipStudio(r, c) { ClipStudioing.close() } }
@@ -253,7 +253,7 @@ private fun ClipStudio(r: Recording, c: Clip, onClose: () -> Unit) {
     }
 
     var choosing by remember { mutableStateOf(false) }
-    val obsFile = r.obs.firstOrNull { it.fromMs < src.endMs && it.toMs > src.startMs }?.file
+    val obsFile = r.homeFile(src)?.takeIf { r.session }
     val side = StudioSide(
         title = clipName, actionEnabled = !loading,
         menu = {

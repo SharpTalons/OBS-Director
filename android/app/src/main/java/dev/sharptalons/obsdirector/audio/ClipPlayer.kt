@@ -65,7 +65,12 @@ object ClipPlayer {
     /** The key of a start whose sound is still loading, for a "Loading…" on its button. */
     val loading: StateFlow<String?> get() = loadingState
 
-    fun init(context: Context) { val app = context.applicationContext; make = { build(app) } }
+    fun init(context: Context) {
+        val app = context.applicationContext
+        make = { build(app) }
+        // the player is made ahead of the first Play, when the app has nothing to do: a moment after it opened, not while it does
+        handler.postDelayed({ Looper.myQueue().addIdleHandler { player(); false } }, 1500)
+    }
 
     /** A start is on its way for [key]: anything asked before it is dropped. Call on the main thread. */
     fun reserve(key: String): Long { latest++; loadingState.value = key; return latest }
@@ -105,6 +110,10 @@ object ClipPlayer {
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(c, extractors))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true)
+            // the files are on the phone: sound can start as soon as a little of it is read
+            .setLoadControl(androidx.media3.exoplayer.DefaultLoadControl.Builder().setBufferDurationsMs(
+                androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, androidx.media3.exoplayer.DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                150, 500).build())
             .build()
     }
 
@@ -115,9 +124,15 @@ object ClipPlayer {
     fun play(key: String, pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key),
              skips: List<Pair<Long, Long>> = emptyList(), paused: Boolean = false): Boolean {
         if (ticket != latest) return false
+        return playItems(key, ClipPlaylist.playlist(pieces, fromMs, toMs, skips), fromMs, toMs, atMs, ticket, skips, paused)
+    }
+
+    /** As [play], from a ready list of items in the stretch's times; a time no item holds goes to the next one. */
+    internal fun playItems(key: String, list: List<ClipPlaylist.Item>, fromMs: Long, toMs: Long, atMs: Long = fromMs, ticket: Long = reserve(key),
+                           skips: List<Pair<Long, Long>> = emptyList(), paused: Boolean = false): Boolean {
+        if (ticket != latest) return false
         loadingState.value = null
         release()
-        val list = ClipPlaylist.playlist(pieces, fromMs, toMs, skips)
         val p = player()
         if (list.isEmpty() || p == null || list.any { !it.file.exists() }) { state.value = State(); return false }
         items = list
@@ -135,6 +150,12 @@ object ClipPlayer {
         return true
     }
 
+    /** The length of what plays under [key] was read and differs from what it was taken to be. */
+    fun lengthen(key: String, toMs: Long) {
+        val s = state.value
+        if (s.playing && s.key == key) state.value = s.copy(toMs = toMs, posMs = minOf(s.posMs, toMs))
+    }
+
     /** Moves to [ms] of what is playing, playing on (or staying paused) from there. Never rebuilds the playlist. */
     fun seek(ms: Long) {
         val s = state.value
@@ -142,9 +163,10 @@ object ClipPlayer {
         // held within the stretch, even one turned round (it then stays at its start)
         val to = ClipPlaylist.pastSkips(ms.coerceAtMost(s.toMs).coerceAtLeast(s.fromMs), s.skips)
         if (to >= s.toMs && s.toMs > s.fromMs) { state.value = s.copy(posMs = s.toMs); reachedEnd(); return }
+        var at = to
         val p = exo
-        if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off) }
-        state.value = s.copy(posMs = to, ended = false)
+        if (p != null && items.isNotEmpty()) { val (i, off) = ClipPlaylist.place(items, to); p.seekTo(i, off); at = maxOf(to, items[i].atMs + off) }
+        state.value = s.copy(posMs = minOf(at, s.toMs), ended = false)
     }
 
     fun pause() {
@@ -266,11 +288,12 @@ internal object ClipPlaylist {
         return out
     }
 
-    /** The item holding stretch time [ms] and the time into it. */
+    /** The item holding stretch time [ms] and the time into it; in a hole between two, the start of the next. */
     internal fun place(list: List<Item>, ms: Long): Pair<Int, Long> {
         val i = list.indexOfLast { it.atMs <= ms }.coerceAtLeast(0)
         val x = list[i]
         val len = if (x.fileToMs == C.TIME_END_OF_SOURCE) Long.MAX_VALUE else x.fileToMs - x.fileFromMs
+        if (ms - x.atMs >= len && i < list.lastIndex) return i + 1 to 0L
         return i to (ms - x.atMs).coerceIn(0, len)
     }
 }

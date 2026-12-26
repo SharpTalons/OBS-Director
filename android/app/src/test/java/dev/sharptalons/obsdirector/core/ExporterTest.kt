@@ -101,11 +101,13 @@ class ExporterTest {
         assertTrue(Exporter.text(d).startsWith("a'b\n"))
     }
 
-    /** A recording split by OBS holds only its own part of a clip, in its own times. */
+    /** A recording split by OBS: a clip is listed with the file holding most of it, each part in that file's own times. */
     @Test fun eachFileOfASplitRecordingGetsItsOwnClips() {
         val r = Recording("session", 0, 200_000, session = true, obs = listOf(ObsSpan("one.mkv", 0, 100_000, 0), ObsSpan("two.mkv", 100_000, 200_000, 0)),
             clips = listOf(Clip("across", 90_000, 130_000, note = "Across", skips = listOf(Skip(95_000, 105_000))), Clip("later", 150_000, 160_000)))
-        val one = r.forObsFile("one.mkv").clips; val two = r.forObsFile("two.mkv").clips
+        val two = r.forObsFile("two.mkv").clips
+        assertEquals("most of it is in the second", emptyList<Clip>(), r.forObsFile("one.mkv").clips)
+        val one = listOf(r.partIn("one.mkv", r.clips[0])!!)
         assertEquals(listOf(90_000L to 100_000L), one.map { it.startMs to it.endMs }); assertEquals(listOf(Skip(95_000, 100_000)), one[0].skips)
         assertEquals(listOf(0L to 30_000L, 50_000L to 60_000L), two.map { it.startMs to it.endMs }); assertEquals(listOf(Skip(0, 5_000)), two[0].skips)
         assertTrue(Exporter.text(ClipListData("two.mkv", two, 100_000, null)).let { it.startsWith("two\n") && it.contains("Across") })

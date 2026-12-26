@@ -148,7 +148,12 @@ object PhoneVideos {
         }
     }
 
+    /** Looks again at which videos are still on this phone. */
+    fun look() { videosState.update { all -> all.filterValues { File(it.path).exists() } } }
+
     private fun mineOf(recs: List<Recording>, obsFile: String, clipId: String) = ClipLists.of(recs, obsFile).firstOrNull { it.id == clipId }
+        // a video asked for from a recording the clip doesn't belong to (any more): its part there
+        ?: recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { r.partIn(obsFile, it) } }
 
     /** What [w]'s clip's job on the PC means for it. */
     private fun follow(key: String, w: Wanted, jobs: List<VideoJob>) {
@@ -297,7 +302,7 @@ object PhoneVideos {
         videosState.value[key]?.let { old -> if (old.path != out.path) remove(old, keepFile = false) }
         // the clip as the video has it: from the booth list, else as the phone has it
         val clip = Booth.lists.value[obsFile]?.firstOrNull { it.id == clipId }
-        val mine = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.forObsFile(obsFile).clips.firstOrNull { it.id == clipId } }
+        val mine = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { r.partIn(obsFile, it) } }
         val v = PhoneVideo(obsFile, clipId, job.id, job.sig, quality, out.path, uri?.toString() ?: "", name,
             out.length(), System.currentTimeMillis(), lengthMs,
             fromMs = clip?.fromMs ?: mine?.startMs ?: 0, toMs = clip?.toMs ?: mine?.endMs ?: 0,

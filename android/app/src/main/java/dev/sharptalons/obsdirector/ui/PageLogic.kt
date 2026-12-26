@@ -66,6 +66,8 @@ internal data class VideoFacts(
     val notRecorded: String? = null,
     /** ms of the clip a finished video lacks because it was never recorded ([unrecordedInVideo]) */
     val unrecorded: Long = 0,
+    /** some of what it lacks was recorded, in another recording */
+    val elsewhere: Boolean = false,
     val controller: Boolean,
     /** the video on this phone: its picture's size in words ("480p"), its bytes, and whether Clip Studio added to it */
     val onPhone: Boolean = false,
@@ -197,7 +199,7 @@ internal fun changeWords(shrankMs: Long, grewMs: Long): String =
  */
 internal fun unrecordedInVideo(recs: List<Recording>, file: String, clipId: String, spans: (Recording) -> List<ObsSpan>, madeOf: (String) -> Boolean): Long {
     val r = recs.firstOrNull { r -> r.clips.any { it.id == clipId } } ?: return 0
-    val ms = notRecordedMs(r.clips.first { it.id == clipId }, spans(r))
+    val ms = notRecordedMs(r.clips.first { it.id == clipId }, spans(r).filter { it.file == file })
     if (ms == 0L) return 0
     // what is asked for: the clip's part in the file, or as it stands on the booth list, with the holes cut out
     val asked = listOfNotNull(r.copy(obs = spans(r)).forObsFile(file).clips.firstOrNull { it.id == clipId },
@@ -206,7 +208,8 @@ internal fun unrecordedInVideo(recs: List<Recording>, file: String, clipId: Stri
 }
 
 private fun wholeSeconds(ms: Long) = clipLength((ms + 500) / 1000 * 1000)
-internal fun unrecordedWords(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it wasn't recorded." else null
+internal fun unrecordedWords(ms: Long, elsewhere: Boolean = false): String? =
+    if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it " + (if (elsewhere) "isn't in this recording." else "wasn't recorded.") else null
 internal fun unrecordedShort(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " missing" else null
 
 /**
@@ -223,7 +226,7 @@ internal fun videoCard(f: VideoFacts): VideoCard? {
     // there is a video to speak of: ready on the PC, or on this phone with no other being made. The PC's own warning wins
     if (done || f.onPhone && (f.job == null || f.job == "cancelled")) {
         val pc = f.warning.takeIf { done && it.isNotBlank() }
-        return card.copy(warn = pc ?: unrecordedWords(f.unrecorded), missing = if (pc != null) f.missing else unrecordedShort(f.unrecorded))
+        return card.copy(warn = pc ?: unrecordedWords(f.unrecorded, f.elsewhere), missing = if (pc != null) f.missing else unrecordedShort(f.unrecorded))
     }
     return card.copy(warn = f.notRecorded?.takeIf { f.canExtract })
 }
@@ -340,6 +343,20 @@ internal fun fileEnvelope(lengthMs: Long, sessions: List<Pair<List<Float>, List<
     return if (any) out else null
 }
 
+/** Sound as loudness, one value 0..1 (linear) every [stepMs] from [fromMs]. */
+internal class Loud(val values: FloatArray, val fromMs: Long, val stepMs: Long)
+
+/**
+ * The phone's loudness [envelope] between [fromMs] and [toMs] as peaks are: it keeps the square root of the peak, one
+ * value per 100 ms, so each is squared. Null when there is nothing but silence, or none of it.
+ */
+internal fun roughPeaks(envelope: List<Float>, fromMs: Long, toMs: Long): FloatArray? {
+    val a = (fromMs / 100).toInt().coerceIn(0, envelope.size)
+    val b = ((toMs + 99) / 100).coerceAtMost(envelope.size.toLong()).toInt()
+    if (b <= a) return null
+    return FloatArray(b - a) { val e = envelope[a + it]; e * e }.takeIf { p -> p.any { it > 0f } }
+}
+
 /** [values] in [bars] buckets, each the loudest it holds. */
 internal fun bucketPeaks(values: FloatArray, bars: Int): FloatArray {
     if (bars <= 0 || values.isEmpty()) return FloatArray(0)
@@ -363,11 +380,11 @@ internal fun rowStatus(card: VideoCard?, choppy: Boolean = false): Pair<String, 
 }
 
 /** One clip in the list: its entry and the clip, its OBS recording ([file], null for a clip no OBS recording holds) and its part in it, its number, who made it. */
-internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String) {
+internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String, val videoFile: String? = file) {
     /** "entry|clip id", the way the app names one clip everywhere */
     val id: String get() = "${r.file}|${c.id}"
-    /** "obs file|clip id", the key of its video on this phone */
-    val videoKey: String? get() = file?.let { "$it|${c.id}" }
+    /** "obs file|clip id", the key of its video on this phone ([videoFile] may be the other recording of a clip that ran across two) */
+    val videoKey: String? get() = file?.let { "${videoFile ?: it}|${c.id}" }
 }
 
 /** A session of the list: an OBS recording [obs] with its clips, or a session the phone kept with only its sound ([kept]). */
@@ -399,6 +416,18 @@ internal fun shareWords(shared: Int, asked: Int): String? = when {
 /** An OBS recording's sound was asked for and still on its way ([state] of its sync): Undo of Remove from list asks again. */
 internal fun soundAsked(state: String?) = state == "wanted" || state == "waiting_pc" || state == "fetching" || state == "verifying"
 
+/**
+ * The OBS recording whose video stands for clip [c]: the one it belongs to, unless only another of its entry's recordings
+ * has one (made while a clip was still listed in both): then that one, so no video is lost from sight. [onPhone]: the
+ * keys of the videos on this phone; [jobs]: the PC's, when they count too.
+ */
+internal fun videoFile(r: Recording, c: Clip, onPhone: Set<String>, jobs: List<VideoJob> = emptyList()): String? {
+    val home = r.homeFile(c)
+    fun has(f: String) = "$f|${c.id}" in onPhone || jobs.any { it.file == f && it.clipId == c.id && it.kind.isEmpty() && it.state != "cancelled" }
+    if (home != null && has(home)) return home
+    return r.obsFiles().firstOrNull { it != home && has(it) } ?: home
+}
+
 /** A clip as the booth list knows it: its number and who made it ("" when not known). */
 internal data class OnList(val n: Int, val by: String)
 
@@ -408,15 +437,18 @@ internal data class OnList(val n: Int, val by: String)
  * then the kept sessions. [me] names this phone's own clips.
  */
 internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: Map<String, Map<String, OnList>>, me: String,
-                          now: Long = System.currentTimeMillis()): Pair<List<ListSession>, List<ListClip>> {
+                          now: Long = System.currentTimeMillis(), videos: Set<String> = emptySet()): Pair<List<ListSession>, List<ListClip>> {
     val inObs = HashSet<String>()
     val sessions = obs.map { o ->
-        val its = all.flatMap { r -> r.forObsFile(o.file).clips.mapNotNull { fc -> r.clips.firstOrNull { it.id == fc.id }?.let { Triple(r, it, fc) } } }
+        val its = all.flatMap { r ->
+            val own = r.clips.associateBy { it.id }
+            r.forObsFile(o.file).clips.mapNotNull { fc -> own[fc.id]?.let { Triple(r, it, fc) } }
+        }
             .sortedBy { it.third.startMs }
             .mapIndexed { i, (r, c, fc) ->
                 inObs += "${r.file}|${c.id}"
                 val on = booth[o.file]?.get(c.id)
-                ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me)
+                ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
             }
         ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its)
     } + all.filter { isKeptSession(it) }.map { r ->
@@ -446,7 +478,7 @@ internal fun clipMatches(r: Recording, c: Clip, query: String): Boolean {
     val q = query.trim().lowercase()
     if (q.isEmpty()) return true
     return listOf(c.note, c.name, c.fullName() ?: "", c.tags.joinToString(" ") { tagLabel(it) }, clipTitle(r, c),
-        if (c.number > 0) "clip ${c.number}" else "", clockAt(r, c.startMs)).any { it.lowercase().contains(q) }
+        if (c.number > 0) "clip ${c.number}" else "", clipClock(r, c)).any { it.lowercase().contains(q) }
 }
 
 /** Whether clip [x] passes [f]; [hasVideo] says whether its video is on this phone. */
@@ -482,6 +514,11 @@ private fun videosWords(n: Int) = when (n) { 0 -> null; 1 -> "1 video"; else -> 
  */
 internal sealed class Line(val key: String) {
     var hue: DayHue = DayHue.WEEKDAY
+    /** its card is the first, or the last, in that box: the card's corners there are the big ones */
+    var boxTop = true
+    var boxEnd = true
+    /** its date box's day ("2026-12-26"), which a recording carried past midnight doesn't share */
+    var boxKey = ""
     /** a month's heading ("December 2026"), before the first date box of that month; [month] ("2026-12") its key */
     class Month(val label: String, month: String) : Line("month-$month")
     /** a date box's heading: the day ([at] a moment of it), and how many [sessions] and [clips] it holds */
@@ -500,39 +537,73 @@ internal sealed class Line(val key: String) {
     class Sound(val s: ListSession) : Line("sound-${s.id}")
     /** an open session's clip list line */
     class SendLine(val s: ListSession) : Line("send-${s.id}")
-    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it); [open]: in an open session */
-    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false, val open: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
+    /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it) */
+    class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
     class NoClips(val s: ListSession) : Line("none-${s.id}")
     class OnlyController(val s: ListSession) : Line("only-${s.id}")
-    /** the foot of a card: its round bottom corners and the gap to the next card; [open]: the card is an open session's */
-    class Foot(id: String, val open: Boolean = false) : Line("foot-$id")
+    /** the foot of a card: the gap to the next card in its box */
+    class Foot(id: String) : Line("foot-$id")
     /** where an open session ends: its header stops sticking here */
     class End(val s: ListSession) : Line("end-${s.id}")
     class Count(val shown: Int, val total: Int) : Line("count")
 }
 
-/** A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what it draws. */
-private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>)
+/** A recording that starts this soon after the one before it ends (or before that) is the same session, past midnight too. */
+internal const val SESSION_JOIN_MS = 10 * 60_000L
+
+/** An OBS recording as the date boxes count it. [lengthMs] 0: not known, unless [live] (then its length so far). */
+internal data class RecTimes(val file: String, val startedAt: Long, val lengthMs: Long, val live: Boolean = false)
+
+/**
+ * For each recording, by file: a moment of its date box's day, the start of the recording its session began with. A file
+ * given twice counts once, with the earlier start and the longer length. Worked out over all of them, before a search
+ * narrows anything.
+ */
+internal fun sessionDays(all: List<RecTimes>): Map<String, Long> {
+    val days = HashMap<String, Long>()
+    var end: Long? = null
+    var began = 0L
+    all.groupBy { it.file }.map { (file, same) -> RecTimes(file, same.minOf { it.startedAt }, same.maxOf { it.lengthMs }, same.any { it.live }) }
+        .sortedWith(compareBy<RecTimes> { it.startedAt }.thenBy { it.file })
+        .forEach { r ->
+            val last = end
+            if (last == null || r.startedAt - last > SESSION_JOIN_MS) began = r.startedAt
+            days[r.file] = began
+            end = if (r.live || r.lengthMs > 0) r.startedAt + r.lengthMs else null
+        }
+    return days
+}
+
+/**
+ * A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what
+ * it draws, [day] a moment of the day whose box it goes in.
+ */
+private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>, val day: Long = at)
 
 /** The cards of each day in a box of that day's colour, under a heading for each month. */
 private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) -> String, date: (Long) -> String): MutableList<Line> {
-    val days = ArrayList<Pair<String, MutableList<Card>>>()
-    for (card in cards) {
-        val d = date(card.at)
-        if (days.lastOrNull()?.first == d) days.last().second += card else days += d to mutableListOf(card)
-    }
-    val hues = boxHues(days.map { it.second.first().at })
+    // [cards] is newest first, so the box holding the newest thing is on top
+    val days = LinkedHashMap<String, MutableList<Card>>()
+    for (card in cards) days.getOrPut(date(card.day)) { mutableListOf() } += card
+    val hues = boxHues(days.values.map { it.first().day })
     val out = ArrayList<Line>()
     var lastMonth: String? = null
-    days.forEachIndexed { i, (day, its) ->
-        val at = its.first().at
+    val months = HashMap<String, Int>()
+    days.entries.forEachIndexed { i, (day, its) ->
+        val at = its.first().day
         val m = monthOf(at)
-        if (m != lastMonth) { out += Line.Month(month(at), m); lastMonth = m }
+        if (m != lastMonth) {
+            // a box carried over a month's end can sit between two of the next month: each heading keeps its own key
+            val nth = months.merge(m, 1, Int::plus)!!
+            out += Line.Month(month(at), if (nth == 1) m else "$m-$nth")
+            lastMonth = m
+        }
         val box = ArrayList<Line>()
         box += Line.DayHead(at, day, its.count { it.session }, its.sumOf { it.clips })
-        its.forEach { box += it.lines }
+        its.forEachIndexed { k, card -> card.lines.forEach { it.boxTop = k == 0; it.boxEnd = k == its.lastIndex; box += it } }
         box += Line.DayFoot(day)
+        box.forEach { it.boxKey = day }
         box.forEach { it.hue = hues[i] }
         out += box
     }
@@ -546,8 +617,11 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
  * videos from the PC. [month] names a month, [monthOf] and [date] are its and a day's keys.
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet()): List<Line> {
-    fun rows(xs: List<ListClip>, s: ListSession?, open: Boolean) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex, open = open) }
+                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
+                       recorded: List<RecTimes> = emptyList()): List<Line> {
+    // from every recording known, whatever the search shows
+    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live) } })
+    fun rows(xs: List<ListClip>, s: ListSession?) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
         val shown = all.filter { (x, _) -> passes(x, filter, hasVideo(x)) }
@@ -557,7 +631,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val at = s?.at ?: list.maxOf { it.first.c.createdAt }
             val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
             val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
-            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s, false) + Line.Foot("match-$id"))
+            Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"), s?.let { days[it.id] } ?: at)
         }.sortedByDescending { it.at }
         return boxes(cards, month, monthOf, date).apply { add(Line.Count(shown.size, all.size)) }
     }
@@ -573,7 +647,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             while (j < entries.size && entries[j].second is ListClip && date(entries[j].first) == day) j++
             val run = entries.subList(i, j).map { it.second as ListClip }
             val id = day + "|" + run.first().id
-            cards += Card(at, false, run.size, listOf<Line>(Line.Loose(at, run, id)) + rows(run, null, false) + Line.Foot("loose-$id"))
+            cards += Card(at, false, run.size, listOf<Line>(Line.Loose(at, run, id)) + rows(run, null) + Line.Foot("loose-$id"))
             i = j
             continue
         }
@@ -586,29 +660,21 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             lines += Line.Sound(s)
             if (s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sent)) lines += Line.SendLine(s)
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
-            lines += rows(s.clips, s, true)
+            lines += rows(s.clips, s)
             if (!controller && s.obs != null && s.clips.isNotEmpty()) lines += Line.OnlyController(s)
         }
-        lines += Line.Foot(s.id, o)
+        lines += Line.Foot(s.id)
         lines += Line.End(s)
-        cards += Card(at, true, s.clips.size, lines)
+        cards += Card(at, true, s.clips.size, lines, days[s.id] ?: at)
         i++
     }
     return boxes(cards, month, monthOf, date)
 }
 
-/** "2 sessions · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
+/** "2 recordings · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
 internal fun dayFacts(sessions: Int, clips: Int): String = listOfNotNull(
-    if (sessions > 0) (if (sessions == 1) "1 session" else "$sessions sessions") else null,
+    if (sessions > 0) (if (sessions == 1) "1 recording" else "$sessions recordings") else null,
     if (clips == 1) "1 clip" else if (clips == 0) "no clips" else "$clips clips").joinToString(" · ")
-
-/** The part of the day a session began in, beside its time. */
-internal fun partOfDay(at: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.HOUR_OF_DAY)) {
-    in 5..11 -> "Morning"
-    in 12..16 -> "Afternoon"
-    in 17..21 -> "Evening"
-    else -> "Night"
-}
 
 /** "1 clip · not in an OBS recording": a card of clips no OBS recording holds; a search's says "1 of 2 clips · …". */
 internal fun looseFacts(clips: Int, of: Int = clips): String =
@@ -754,5 +820,5 @@ internal fun notRecordedMs(c: Clip, spans: List<ObsSpan>): Long {
     return if (missing < 1000) 0 else missing
 }
 
-internal fun notRecordedWords(ms: Long): String? =
-    if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip wasn't recorded, so it won't be in the video." else null
+internal fun notRecordedWords(ms: Long, elsewhere: Boolean = false): String? =
+    if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip " + (if (elsewhere) "isn't in this recording" else "wasn't recorded") + ", so it won't be in the video." else null

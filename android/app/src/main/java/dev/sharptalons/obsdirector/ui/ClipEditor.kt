@@ -39,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Forward5
 import androidx.compose.material.icons.outlined.KeyboardTab
@@ -118,6 +119,7 @@ import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.audio.Waveform
 import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.ClipCopy
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Feedback
@@ -127,6 +129,7 @@ import dev.sharptalons.obsdirector.core.Skip
 import dev.sharptalons.obsdirector.core.StudioExport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -186,6 +189,9 @@ fun ClipEditorHost() {
  *   move its sides, hear the join or put it back. Cut-outs that meet become one.
  * - **Waveform:** read from the audio files themselves ([Waveform]), so its peaks and pauses are the ones you hear.
  *
+ * - **Save as copy:** under the three keys. Saves what is on screen as a new clip ([ClipCopy]), leaves this one as it was
+ *   and goes back to it, so one long clip gives several short ones.
+ *
  * Nothing changes until Save. Close or Back with changes asks first; Back first leaves fine-tuning. Undo and Redo step through
  * every change, one step per finished gesture or key.
  */
@@ -196,6 +202,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     var head by remember { mutableLongStateOf(c.startMs) }
     var askDiscard by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) } // Save acts once, however often it is tapped on the way out
+    val copying = remember { CopyTaps() }
     // the parts cut out of the middle
     var skips by remember { mutableStateOf(c.cleanSkips()) }
     var chosen by remember { mutableStateOf<Mode>(Mode.Clip) }
@@ -320,10 +327,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     fun edit() = Edit(start, end, skips)
     /** The clip was [was] until a moment ago: remember that for Undo (nothing if it didn't change). */
     fun noteChange(was: Edit) {
-        if (was == edit()) return
-        past += was
-        if (past.size > 100) past.removeAt(0)
-        future.clear()
+        noteStep(past, future, was, edit())
     }
     /** Puts the ends and cut-outs back to [to] and says what changed. */
     fun restoreEnds(to: Edit, word: String) {
@@ -401,6 +405,35 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         head = ms.coerceIn(0, if (duration > 0) duration else Long.MAX_VALUE)
         glide(EditView.show(aim, head, duration))
         if (sounding) playFromHead() else if (trimPlaying) ClipPlayer.stop()
+    }
+
+    /** Save as copy: what is on screen becomes a new clip, and this one is shown as it was, ready for the next part. */
+    fun saveCopy() {
+        val n = now()
+        val same = n.startMs == c.startMs && n.endMs == c.endMs && n.skips == c.cleanSkips()
+        when (copying.tap(!same, android.os.SystemClock.elapsedRealtime())) {
+            CopyTap.IGNORE -> return
+            CopyTap.WHY -> return Director.toast(COPY_FIRST)
+            CopyTap.SAVE -> {}
+        }
+        if (trimPlaying) ClipPlayer.stop()
+        val asked = edit()
+        scope.launch {
+            // once tapped it is saved, also if the editor is closed meanwhile
+            withContext(NonCancellable) {
+                val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips) }.getOrNull()
+                copying.done(android.os.SystemClock.elapsedRealtime())
+                if (made == null) return@withContext Director.toast("Couldn't save the copy.")
+                // moved again while it was saved: that stays as it is
+                if (edit() == asked) {
+                    val saved = savedEdit(c); start = saved.start; end = saved.end; skips = saved.skips; noteChange(asked)
+                    chosen = Mode.Clip; back = null; hearing = null
+                    glide(EditView.fit(c.startMs, c.endMs))
+                }
+                Feedback.detent()
+                Director.toast("Saved as ${clipNo(made)} · ${hms(made.keptMs)}")
+            }
+        }
     }
 
     /** Whether the ends and cut-outs [s], [e], [k] leave a clip long enough to keep. */
@@ -637,7 +670,8 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                     onBack = { place(maxOf(0, head - 5000)) },
                                     onPlay = { when { sounding -> ClipPlayer.pause(); trimPlaying && hearing == null -> ClipPlayer.resume(); else -> playFromHead() } },
                                     onOn = { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) },
-                                    onStart = { endHere("start") }, onCut = { cutOut() }, onEnd = { endHere("end") })
+                                    onStart = { endHere("start") }, onCut = { cutOut() }, onEnd = { endHere("end") },
+                                    canCopy = changed, onCopy = { saveCopy() })
                                 1 -> {
                                     val which = (mode as? Mode.End)?.which ?: "start"
                                     val at = if (which == "start") start else end
@@ -796,7 +830,8 @@ private fun Chip(label: String, away: Boolean, onClick: () -> Unit) {
 /** The panel while nothing is chosen: back 5 s, Play, on 5 s, then the three keys in the order of the sound. */
 @Composable
 private fun ClipKeys(compact: Boolean, short: Boolean, playing: Boolean, canStart: Boolean, canCut: Boolean, canEnd: Boolean,
-                     onBack: () -> Unit, onPlay: () -> Unit, onOn: () -> Unit, onStart: () -> Unit, onCut: () -> Unit, onEnd: () -> Unit) {
+                     onBack: () -> Unit, onPlay: () -> Unit, onOn: () -> Unit, onStart: () -> Unit, onCut: () -> Unit, onEnd: () -> Unit,
+                     canCopy: Boolean, onCopy: () -> Unit) {
     val step = if (short) 48.dp else 56.dp
     Row(Modifier.padding(top = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
         RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", size = step, glyph = 34.dp) { onBack() }
@@ -812,6 +847,10 @@ private fun ClipKeys(compact: Boolean, short: Boolean, playing: Boolean, canStar
         BigKey("Cut out", Icons.Outlined.ContentCut, false, Tints.rec.bg, Tints.rec.ink, canCut, tall, onCut)
         BigKey("End here", Icons.Outlined.KeyboardTab, false, T.primaryContainer, T.onPrimaryContainer, canEnd, tall, onEnd)
     }
+    // tonal: Save stays the page's bright key. Off like the others until something is changed, and a tap says why
+    WideKey("Save as copy", Icons.Outlined.ContentCopy, T.secondaryContainer, T.onSecondaryContainer,
+        Modifier.fillMaxWidth().padding(top = if (short) 4.dp else 10.dp).alpha(if (canCopy) 1f else 0.45f)
+            .semantics { if (!canCopy) stateDescription = "Not possible here" }, least = 48.dp, onClick = onCopy)
 }
 
 /**
@@ -878,8 +917,8 @@ private fun Sides(fromSide: Boolean, compact: Boolean, onSide: (Boolean) -> Unit
 
 /** A wide key with an icon before its words. */
 @Composable
-private fun WideKey(label: String, icon: ImageVector, ground: Color, ink: Color, modifier: Modifier, onClick: () -> Unit) {
-    Row(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(ground).clickable(role = Role.Button, onClick = onClick)
+private fun WideKey(label: String, icon: ImageVector, ground: Color, ink: Color, modifier: Modifier, least: Dp = 56.dp, onClick: () -> Unit) {
+    Row(modifier.heightIn(min = least).clip(RoundedCornerShape(28.dp)).background(ground).clickable(role = Role.Button, onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         Icon(icon, null, tint = ink)
         Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), textAlign = TextAlign.Center)
@@ -894,6 +933,37 @@ internal const val CHUNK_RETRY_MS = 15_000L
 
 /** A chunk last tried at [lastTry] (null: never) may be read again at [now]. */
 internal fun chunkDue(lastTry: Long?, now: Long): Boolean = lastTry == null || now - lastTry >= CHUNK_RETRY_MS
+
+private const val COPY_FIRST = "Move the start or the end first, then save that part as a copy."
+
+/** "Clip 15", as the message after a copy names it. */
+private fun clipNo(c: Clip) = "Clip ${c.number}"
+
+internal enum class CopyTap { SAVE, WHY, IGNORE }
+
+/** What a tap on "Save as copy" does: the second of two quick taps makes no second copy and leaves the message up. */
+internal class CopyTaps {
+    private var busy = false
+    private var doneAt: Long? = null
+    fun tap(changed: Boolean, now: Long): CopyTap = when {
+        busy || doneAt?.let { now - it < QUICK_MS } == true -> CopyTap.IGNORE
+        !changed -> CopyTap.WHY
+        else -> { busy = true; CopyTap.SAVE }
+    }
+    fun done(now: Long) { busy = false; doneAt = now }
+    private companion object { const val QUICK_MS = 700L }
+}
+
+/** The ends and cut-outs [c] is saved with. */
+internal fun savedEdit(c: Clip) = Edit(c.startMs, c.endMs, c.cleanSkips())
+
+/** The clip was [was] until a moment ago and is [now]: one step for Undo (none if nothing changed). */
+internal fun noteStep(past: MutableList<Edit>, future: MutableList<Edit>, was: Edit, now: Edit) {
+    if (was == now) return
+    past += was
+    if (past.size > 100) past.removeAt(0)
+    future.clear()
+}
 
 /** The clip at one moment of editing, for Undo and Redo. */
 internal data class Edit(val start: Long, val end: Long, val skips: List<Skip>)

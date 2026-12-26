@@ -1043,9 +1043,7 @@ void ServicesPage::updateDay(Day *d, bool recording)
 		time = at.time.toString(seconds ? "HH:mm:ss" : "HH:mm");
 	}
 	const bool countsHead = at.date.isValid() && at.rest.isEmpty();
-	d->title->setFullText(countsHead	      ? sub
-			      : at.date.isValid() ? at.rest
-						  : QFileInfo(d->file).completeBaseName());
+	d->title->setFullText(countsHead ? sub : at.date.isValid() ? at.rest : QFileInfo(d->file).completeBaseName());
 	d->sub->setFullText(sub);
 	d->sub->setVisible(!countsHead);
 	d->time->set(time, d->tone);

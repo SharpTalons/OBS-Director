@@ -708,7 +708,7 @@ private fun Picture(m: PageModel, context: android.content.Context, modifier: Mo
                     }
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(Color(0x99000000))
+            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(T.overPicture)
                 .clickable(role = Role.Button) { PlayerUi.fullScreen.value = true }.semantics { contentDescription = "Full screen" }, contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Fullscreen, null, tint = Color.White, modifier = Modifier.size(28.dp))
             }
@@ -987,7 +987,7 @@ private fun FullScreenVideo(m: PageModel) {
         contentAlignment = Alignment.Center) {
         Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = true)) { VideoSurface(Modifier.fillMaxSize()) }
         AnimatedVisibility(controls, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().background(Color(0x66000000)).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            Box(Modifier.fillMaxSize().background(T.videoVeil).windowInsetsPadding(WindowInsets.safeDrawing)) {
                 Row(Modifier.align(Alignment.TopStart).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { PlayerUi.fullScreen.value = false }
                         .semantics { contentDescription = "Back to the player" }, contentAlignment = Alignment.Center) {

@@ -362,10 +362,10 @@ private fun Bubble(m: DeskMessage, showName: Boolean, onInfo: () -> Unit = {}) {
                     Spacer(Modifier.width(4.dp))
                     // like a messaging app: one grey tick on its way, two grey at the desk, two blue once someone has looked
                     val (icon, tint) = when (m.state) {
-                        "sending" -> Icons.Outlined.Done to TickGrey
+                        "sending" -> Icons.Outlined.Done to T.tickSent
                         "failed" -> Icons.Outlined.ErrorOutline to T.negative
-                        "seen" -> Icons.Outlined.DoneAll to TickBlue
-                        else -> Icons.Outlined.DoneAll to TickGrey
+                        "seen" -> Icons.Outlined.DoneAll to T.tickSeen
+                        else -> Icons.Outlined.DoneAll to T.tickSent
                     }
                     Icon(icon, null, tint = tint, modifier = Modifier.size(16.dp))
                 }
@@ -468,8 +468,6 @@ private fun ClipLine(r: Recording, c: Clip) {
 }
 
 /** The ticks' colours: a neutral grey, and a bright sky blue that stands out from it on the blue bubble. */
-private val TickGrey = androidx.compose.ui.graphics.Color(0xFF98A0AA)
-private val TickBlue = androidx.compose.ui.graphics.Color(0xFF3FD8FF)
 
 /** Message info, as a sheet: who has seen one of your messages and when, and when it reached the desk. */
 @Composable
@@ -480,7 +478,7 @@ private fun MessageInfo(m: DeskMessage, onDismiss: () -> Unit) {
         @Composable fun head(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: androidx.compose.ui.graphics.Color, text: String) {
             Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp))
-                Text(text, style = Type.support.copy(fontWeight = FontWeight.SemiBold, color = if (tint == TickBlue) T.primary else T.text2), modifier = Modifier.semantics { heading() })
+                Text(text, style = Type.support.copy(fontWeight = FontWeight.SemiBold, color = if (tint == T.tickSeen) T.primary else T.text2), modifier = Modifier.semantics { heading() })
             }
         }
         @Composable fun line(name: String, at: Long?) {
@@ -489,10 +487,10 @@ private fun MessageInfo(m: DeskMessage, onDismiss: () -> Unit) {
                 if (at != null && at > 0) Text(clockText(at), style = Type.small.copy(color = T.text2))
             }
         }
-        head(Icons.Outlined.DoneAll, TickBlue, "Seen by")
+        head(Icons.Outlined.DoneAll, T.tickSeen, "Seen by")
         if (m.seenBy.isEmpty()) Text(if (m.state == "seen") "The OBS desk" else "Nobody yet", style = Type.body.copy(color = T.text2))
         m.seenBy.forEach { line(if (it.desk) "OBS desk" else it.name, it.at) }
-        head(if (m.state == "sending") Icons.Outlined.Done else Icons.Outlined.DoneAll, TickGrey,
+        head(if (m.state == "sending") Icons.Outlined.Done else Icons.Outlined.DoneAll, T.tickSent,
             when (m.state) { "sending" -> "Sent, not at the desk yet"; "failed" -> "Not sent"; else -> "Delivered to the desk" })
         if (m.state != "sending" && m.state != "failed") line(pcName, m.at)
     }

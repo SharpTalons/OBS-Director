@@ -55,6 +55,8 @@ private fun queueLine(q: QueuePlace): String = when {
 internal data class VideoFacts(
     /** the clip is in an OBS recording the PC can cut it from (a PC with booth lists): else there is no card unless the phone has a video */
     val canExtract: Boolean,
+    /** the PC's word for why it failed, and whether asking again would give that same failure ([sameFailureAgain]) */
+    val noRetry: Boolean = false,
     /** the finished video's "warning" from the PC, its short words, and, before there is one, what of the clip wasn't recorded */
     val warning: String = "",
     val missing: String? = null,
@@ -205,6 +207,14 @@ private fun wholeSeconds(ms: Long) = clipLength((ms + 500) / 1000 * 1000)
 internal fun unrecordedWords(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " of this clip isn't in the video: it wasn't recorded." else null
 internal fun unrecordedShort(ms: Long): String? = if (ms > 0) wholeSeconds(ms) + " missing" else null
 
+/**
+ * Whether asking again for failed [job] would only fail the same way: nothing of the clip was captured, and [next], what a
+ * new try would be cut from (the booth list's clip, else this phone's own), is still the cut that job was asked for. A clip
+ * that isn't known can't be seen to have changed.
+ */
+internal fun sameFailureAgain(job: VideoJob?, next: Clip?): Boolean =
+    job?.errorCode == "nothing_captured" && (next == null || VideoQueue.sameCut(job, VideoQueue.cut(next)))
+
 internal fun videoCard(f: VideoFacts): VideoCard? {
     val card = videoState(f) ?: return null
     val done = f.job == "done"
@@ -245,9 +255,10 @@ private fun videoState(f: VideoFacts): VideoCard? {
             button = if (f.controller) "Extract again" else null, buttonName = if (f.controller) "Extract video again" else null,
             act = if (f.controller) VideoAct.EXTRACT_AGAIN else null, short = "Changed since asked")
         f.canExtract && failed -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
-            VideoCard(VideoStep.FAILED, VideoTone.RED, "The video didn't work", why.line,
-                button = if (f.controller) "Extract again" else "Ask again", buttonName = if (f.controller) "Extract video again" else "Ask the booth for the video",
-                act = if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = noFolders(f.detail).ifBlank { why.details.orEmpty() }.ifBlank { null })
+            VideoCard(VideoStep.FAILED, VideoTone.RED, if (f.errorCode == "nothing_captured") "This clip has no video" else "The video didn't work", why.line,
+                button = if (f.noRetry) null else if (f.controller) "Extract again" else "Ask again",
+                buttonName = if (f.noRetry) null else if (f.controller) "Extract video again" else "Ask the booth for the video",
+                act = if (f.noRetry) null else if (f.controller) VideoAct.EXTRACT_AGAIN else VideoAct.ASK, short = "Didn't work", details = noFolders(f.detail).ifBlank { why.details.orEmpty() }.ifBlank { null })
         }
         f.canExtract && running -> VideoCard(VideoStep.EXTRACTING, VideoTone.BLUE, "Extracting the video", "The PC is cutting it from the recording",
             button = whenReady, buttonName = whenReady?.let { whenReadyName }, act = whenReadyAct, note = later, quiet = chosen,

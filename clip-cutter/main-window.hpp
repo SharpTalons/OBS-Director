@@ -12,7 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 /*
  * OBS Director on the PC (it was called Clip Cutter), laid out as 27-rest-pc-app: a rail on the
- * left (Services, Waiting list, Made videos, Users, Settings, with counts, and what is being made
+ * left (Sessions, Video queue, Videos, Users, Settings, with counts, and what is being made
  * now at its foot; below 1000 px it folds to icons), the page (each in its own file: services-page,
  * waiting-page, made-page, users-page, settings-page), and a strip along the bottom with what OBS
  * and this app use of the PC. The clip editor opens in the window itself. Things the booth must

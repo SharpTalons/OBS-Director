@@ -265,6 +265,7 @@ function applyTextSize() {
 	const own = parseFloat(getComputedStyle(root).fontSize) / 16 || 1;
 	textFactor = Math.min(own * (TextSize.FACTORS[settings.textSize] || 1), Math.max(2, own));
 	if (textFactor !== own) root.style.fontSize = (textFactor / own) * 100 + '%';
+	root.classList.toggle('bigtext', textFactor >= 1.15);
 	/* the stylesheet keeps the page unseen until its text has its size */
 	root.classList.add('sized');
 }
@@ -335,7 +336,8 @@ function applyLook() {
 	const glass = settings.look === 'glass' || (settings.look !== 'material' && appleDevice());
 	document.documentElement.classList.toggle('glass', glass);
 	const theme = document.querySelector('meta[name="theme-color"]');
-	if (theme) theme.setAttribute('content', glass ? '#0a0e1c' : '#111318');
+	/* the browser's own bar takes the page's ground */
+	if (theme) theme.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--ground').trim());
 }
 applyLook();
 
@@ -712,6 +714,8 @@ const state = {
 	obsClosed: false,
 	/** the PIN box's own line when the PC didn't answer a PIN */
 	pinSaid: '',
+	/** a status from OBS has come on this connection */
+	heard: false,
 	/** the marker files this PC takes beside a recording */
 	clipFiles: ['edl', 'csv'],
 };
@@ -880,6 +884,7 @@ function onMessage(m) {
 		view.waitHidden = false;
 		pendingPin = '';
 		state.link = 'connected';
+		state.heard = false;
 		beginSession();
 		state.pc = m.pc || 'OBS PC';
 		audio.measured = false;
@@ -939,6 +944,7 @@ function onMessage(m) {
 function onStatus(m) {
 	const prev = state.status;
 	const rec = m.rec || {}, stream = m.stream || {}, pc = m.pc || {};
+	state.heard = true;
 	state.status = {
 		recActive: !!rec.active, recPaused: !!rec.paused, fileTimeMs: rec.fileTimeMs || 0, file: rec.file || '', nextName: rec.nextName || '',
 		container: rec.container || '', recBytes: rec.bytes || 0, diskFreeMb: rec.diskFreeMB ?? -1,
@@ -1193,6 +1199,8 @@ const audio = {
 	clippedAt: -Infinity,
 	recorder: null,
 	segment: null,
+	/** {file, ms}: the newest moment of the session whose sound was saved */
+	kept: null,
 
 	ensure() {
 		if (this.ctx) return this.ctx;
@@ -1335,7 +1343,10 @@ const audio = {
 		if (this.timeline.length > 200) this.timeline.splice(0, 100);
 		this.nextTime += n / 48000;
 		this.maybeSegment();
+		if (this.segment) this.kept = { file: this.segment.file, ms: sessMs };
 	},
+	/** Whether the sound is being saved now: it arrives, the browser plays it through, and a piece is open. */
+	keeping() { return !!(this.segment && this.ctx.state === 'running' && performance.now() - this.lastPacketAt < 3000); },
 	/** The recording's file time of what's coming out of the speakers now. */
 	fileMsNow() {
 		const now = this.ctx.currentTime;
@@ -1873,6 +1884,24 @@ const canClip = () => state.link === 'connected' && !!session && !state.obsClose
 const freshSaved = () => (state.link === 'connected' ? state.lastSaved : '');
 /** Why Start clip is grey, in the words of the thing to fix: the link to the PC, or OBS not answering yet. */
 const clipBlockedWhy = () => (state.link !== 'connected' ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS');
+/* What a clip started now would hold: the sound saved here, OBS's video, or nothing. Nothing of this is said before OBS's first status. */
+const obsRolling = () => !!(state.status && state.status.recActive && !state.status.recPaused);
+/** Connected, and OBS isn't recording (or is paused): a clip has no video. */
+const noVideo = () => state.heard && state.link === 'connected' && !state.obsClosed && !obsRolling();
+const obsPaused = () => !!(state.status && state.status.recActive && state.status.recPaused);
+const clipEmpty = () => canClip() && noVideo() && !audio.keeping();
+const canStartClip = () => canClip() && !clipEmpty();
+/** Whether turning Listen on would get the sound saved here (it is off, or the browser holds it back until a click). */
+const listenHelps = () => !!window.MediaRecorder && (!state.stream || !audio.ctx || audio.ctx.state !== 'running');
+const emptyWords = () => "OBS isn't recording and " + (!listenHelps() ? "this browser isn't saving sound" : state.listening ? 'this browser has paused the sound' : 'Listen is off') + ', so a clip would be empty.';
+const soundOnlyWords = () => (obsPaused() ? 'The recording is paused. A clip now is sound only until it goes on.' : "OBS isn't recording. A clip now is sound only, with no video.");
+const runningSoundOnly = () => nextClipName() + ' · sound only, ' + (obsPaused() ? 'the recording is paused' : "OBS isn't recording");
+/** Whether anything of the session from [from] on is kept: sound here, or OBS's video. */
+function keptSince(from) {
+	if (obsRolling() || audio.keeping()) return true;
+	const r = sessionEntry();
+	return !!r && ((!!audio.kept && audio.kept.file === r.file && audio.kept.ms > from + 500) || withOpen(r).obs.some((x) => x.toMs > from + 500));
+}
 let idleName = null; // {name, session}: the name OBS would have given, kept for this session's clips while OBS isn't recording
 function localName() {
 	const d = new Date();
@@ -1894,8 +1923,7 @@ function nextClip() {
 const nextClipName = () => 'Clip ' + (state.clipName || nextClip()).number;
 
 function startClip() {
-	const s = state.status;
-	if (!canClip() || state.clipStart !== null) return;
+	if (!canStartClip() || state.clipStart !== null) return;
 	if (state.noteFor) skipNote(); /* the clip before, still waiting for its note, is let go */
 	state.clipStart = Math.max(0, heardMs());
 	state.clipName = nextClip();
@@ -1940,19 +1968,20 @@ function skipNote() { state.noteFor = null; clearTimeout(noteTimer); }
 function endClipIfRunning(why) { if (state.clipStart !== null) endClip(why, true); }
 /** "Clip that": the last half minute (or as set) saved at once as a finished clip, for a moment already gone by. */
 function clipLast() {
-	if (!canClip() || state.clipStart !== null) return;
+	if (!canClipLast()) return;
 	/* a double tap would save the same moment twice */
 	if (performance.now() - (clipLast.at || -1e9) < 1000) return;
 	clipLast.at = performance.now();
 	const now = heardMs();
-	if (now < 2000) return;
 	if (state.noteFor) skipNote();
 	state.clipStart = Math.max(0, now - settings.clipLastSec * 1000);
 	state.clipName = nextClip();
 	endClip(' · the last ' + clipLength(now - state.clipStart));
 	render();
 }
-const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000;
+const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000 && (!state.heard || keptSince(Math.max(0, heardMs() - settings.clipLastSec * 1000)));
+/** Clip that's name: with the reason when it is off because there would be nothing to save. */
+const clipLastName = () => 'Clip that, last ' + lastSecWords() + (!canClipLast() && clipEmpty() ? '. ' + emptyWords() : ': save the last ' + settings.clipLastSec + ' seconds now');
 /* A clip left running by mistake: after the set minutes it buzzes and asks, and again each time after. */
 const reminder = { next: 0, showing: 0 };
 setInterval(() => {
@@ -2446,7 +2475,7 @@ async function clipStartIn(j) {
 function failMessage() {
 	const notes = [...failNotes.values()];
 	if (!notes.length) return null;
-	return notes.length === 1 ? { title: "Video didn't work: " + notes[0].name, text: notes[0].line }
+	return notes.length === 1 ? { title: (notes[0].job.errorCode === 'nothing_captured' ? 'This clip has no video: ' : "Video didn't work: ") + notes[0].name, text: notes[0].line }
 		: { title: notes.length + " videos didn't work", text: notes.map((n) => n.name).join(', ') };
 }
 /** The message on the page, and with [alert] a notification where the browser allows one. */
@@ -2485,9 +2514,9 @@ function failBox() {
 	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId), controller = state.canSendClipList;
 	const why = failure(j.error || '', j.errorCode || '', j.state === 'missing', on ? on.from : 0);
 	const details = j.detail || why.details;
-	return openBox(box({ id: 'fail-title', title: 'The video didn’t work', sub: jobName(j), closeName: 'Close', onClose: close,
+	return openBox(box({ id: 'fail-title', title: failTitle(j), sub: jobName(j), closeName: 'Close', onClose: close,
 		body: [h('p.box-line', why.line), details ? h('button.cp-btn.text', { type: 'button', 'aria-label': 'Details of what went wrong', onclick: () => { view.failBox = null; view.details = details; render(); } }, 'Details') : null],
-		main: on ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', run: () => {
+		main: on && !noRetry(j) ? { label: controller ? 'Extract again' : 'Ask again', icon: 'pc', key: 'fail-again', tonal: true, run: () => {
 			view.failBox = null;
 			askWhen({ file: j.file, clipId: j.clipId, fileClip: { id: on.id, startMs: on.from, endMs: on.to, skips: on.skips, note: on.title || '', tags: on.tags, number: on.n }, personal: false, name: on.title || 'Clip ' + on.n, number: 'Clip ' + on.n, lenMs: boothKept(on) });
 		} } : null }));
@@ -2884,7 +2913,7 @@ function videoWords(j, clipSig) {
 	if (j.state === 'done') return ['Video ready', 'good'];
 	if (j.state === 'cutting') return ['Cutting ' + Math.floor((j.progress || 0) * 100) + '%', 'note'];
 	if (j.state === 'checking') return ['Checking the video', 'note'];
-	if (j.state === 'failed') return ["Video didn't work", 'warn'];
+	if (j.state === 'failed') return [j.errorCode === 'nothing_captured' ? 'This clip has no video' : "Video didn't work", 'warn'];
 	if (j.state === 'missing') return ['Recording not found on the PC', 'warn'];
 	if (j.state === 'paused') return ['In the queue · paused', ''];
 	return [j.when === 'after' ? 'In the queue · after the service' : 'In the queue', ''];
@@ -2940,7 +2969,7 @@ function boothSection(file) {
 			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothJoin(file, [c.id, o.other.id]) }, 'Join with Clip ' + o.other.n));
 			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, o.other.id, 'hidden', 'Clip ' + o.other.n + ' put aside. Clip ' + c.n + ' stays.') }, 'Keep only this'));
 		}
-		if (c.state === 'official' && videoAskable(v)) {
+		if (c.state === 'official' && videoAskable(v) && !noRetry(v)) {
 			const again = v && v.state === 'done' && v.sig !== c.sig;
 			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
@@ -3204,7 +3233,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 function structureKey() {
 	const s = state.status || {};
 	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', view.vbox ? view.vbox.kind : '', !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
-		state.clipStart !== null, reminder.showing, state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
+		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
 
@@ -3372,14 +3401,18 @@ function renderHead() {
 	const dot = $('#link-dot'), line = $('#link-line');
 	const colour = { connected: 'var(--ok)', pending: 'var(--amber-ink)', lost: 'var(--amber-ink)', connecting: 'var(--muted)', refused: 'var(--rec)', naming: 'var(--muted)' }[state.link];
 	dot.style.background = colour;
-	line.textContent = {
-		connected: 'Connected to ' + state.pc,
+	const words = {
 		pending: (state.pc || location.hostname) + ' · waiting for Allow',
 		lost: (state.pc || 'OBS PC') + ' · reconnecting',
 		connecting: 'Connecting to ' + location.hostname + '…',
 		refused: 'Not connected',
 		naming: 'Not connected',
 	}[state.link];
+	const full = state.link === 'connected' ? 'Connected to ' + state.pc : words;
+	/* rewritten only when it changes, so a reader isn't told it again */
+	if (line.textContent !== full) line.replaceChildren(...(state.link === 'connected' ? [h('span.link-words', 'Connected to '), state.pc] : [full]));
+	fitLink();
+	if (!renderHead.watched && window.ResizeObserver) { renderHead.watched = true; new ResizeObserver(fitLink).observe(line.closest('.head-text')); }
 	$('#browser-name').textContent = 'This browser: ' + settings.deviceName;
 	/* the mark's dot is red only while OBS is recording and we can see it; grey otherwise, never a false REC */
 	document.body.dataset.rec = state.link === 'connected' && !state.obsClosed && state.status && state.status.recActive && !state.status.recPaused ? 'on' : 'off';
@@ -3392,6 +3425,17 @@ function renderHead() {
 	helpBtn.onclick = () => { view.help = true; render(); };
 }
 
+/** Where "Connected to BOOTH-PC" doesn't fit on its line, the name stands alone beside the green dot; the words are still read out. */
+function fitLink() {
+	const line = $('#link-line'), words = line.querySelector('.link-words');
+	if (!words) return;
+	words.classList.remove('sr');
+	line.style.whiteSpace = 'nowrap';
+	const long = line.scrollWidth > line.clientWidth;
+	line.style.whiteSpace = '';
+	words.classList.toggle('sr', long);
+}
+
 /* Alerts don't sit on top of the screens: they notify, and show up in the Desk chat. */
 /** "Video didn't work", until it is opened, closed or no longer true. Rebuilt only when its words change, so it is read out once. */
 function renderBanners() {
@@ -3400,7 +3444,7 @@ function renderBanners() {
 	host.dataset.sig = sig;
 	host.replaceChildren(...(m ? [h('div.fail-msg',
 		h('button.fail-open', { type: 'button', 'aria-label': m.title + '. ' + m.text + (failNotes.size === 1 ? ' Open the clip' : ' Open Recordings'), onclick: openFailures },
-			icon('alert', 22), h('span.grow', h('b', m.title), h('small', m.text))),
+			icon('alert', 22), h('span.grow', h('b', m.title), ' ', h('small', m.text))),
 		h('button.round.fail-x', { type: 'button', 'aria-label': 'Dismiss', onclick: () => { failNotes.clear(); showFailures(false); } }, icon('close', 20)))] : []));
 }
 
@@ -3417,7 +3461,7 @@ function box(o) {
 	const dlg = h('dialog.box' + (o.cls || ''), { 'aria-labelledby': id });
 	const shut = () => { if (!o.stay && o.onClose) o.onClose(); };
 	const k = (x, cls) => x && h('button' + cls, { type: 'button', 'aria-label': x.name, 'data-key': x.key, disabled: !!x.off, onclick: x.run }, x.icon ? icon(x.icon, 22) : null, x.label);
-	const keys = o.main || o.second || o.foot ? h('div.box-keys', k(o.main, o.main && o.main.danger ? '.btn.danger-fill.box-main' : '.btn.primary.box-main'), k(o.second, '.btn.text.box-second'), o.foot) : null;
+	const keys = o.main || o.second || o.foot ? h('div.box-keys', k(o.main, o.main && o.main.danger ? '.btn.danger-fill.box-main' : o.main && o.main.tonal ? '.btn.tonal.box-main' : '.btn.primary.box-main'), k(o.second, '.btn.text.box-second'), o.foot) : null;
 	dlg.append(h('div.box-head', h('div.box-titles', h('h2.box-title#' + id, o.title), o.sub ? h('div.box-sub', o.sub) : null), o.head,
 		o.stay || !o.onClose ? null : h('button.box-x', { type: 'button', 'aria-label': o.closeName || 'Close', 'data-key': 'box-x', onclick: shut }, icon('close', 22))),
 	h('div.box-body' + (keys ? '' : '.box-last'), o.body), keys || '');
@@ -4018,7 +4062,7 @@ function factsRow() {
 	];
 	return h('div.mo-facts', { role: 'group', 'aria-label': 'Stream and PC' }, cells.map(([label, group, value, look, words, pc]) => {
 		const v = h('span.mo-fact-v'), wd = h('span.mo-fact-w');
-		const el = h('button.mo-fact', { type: 'button', 'data-key': 'fact-' + label, onclick: () => openStream(group) }, h('span.mo-fact-l', label), v, wd);
+		const el = h('button.mo-fact', { type: 'button', 'data-key': 'fact-' + label, onclick: () => openStream(group) }, h('span.mo-fact-l', label), ' ', v, ' ', wd);
 		const paint = () => {
 			/* OBS closed: what only OBS knows isn't known */
 			const shut = pc && state.obsClosed && !lost(), q = pc && lost(), t = q || shut ? null : look(), w = q || shut ? null : words();
@@ -4060,12 +4104,12 @@ function latestClips() {
 		const name = shortName(c) + ' · ' + clockAt(x, c.startMs);
 		const info = () => { view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); };
 		return h('div.mo-tile' + (playing ? '.playing' : ''),
-			h('button.mo-tilepic', { type: 'button', 'data-key': 'tile-play:' + cssId(c.id), 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x) + ', ' + clipLength(keptMs(c)),
+			h('button.mo-tilepic', { type: 'button', 'data-key': 'tile-play:' + cssId(c.id), 'aria-label': (playing ? 'Stop ' : 'Play ') + clipName(c, x) + '. ' + (c.number ? c.number + ', ' : '') + clipLength(keptMs(c)),
 				onclick: () => (playing ? player.stop() : player.play(key, x.file, c.startMs, c.endMs, c.startMs, c.skips)) },
-			pic, c.number ? h('span.mo-tilenum', String(c.number)) : null, playing ? h('span.mo-tilestop', icon('stop', 26)) : null, h('span.mo-tilelen', clipLength(keptMs(c)))),
+			pic, c.number ? h('span.mo-tilenum', String(c.number)) : null, ' ', playing ? h('span.mo-tilestop', icon('stop', 26)) : null, h('span.mo-tilelen', clipLength(keptMs(c)))),
 			c.note ? h('button.mo-tiletext', { type: 'button', 'aria-label': 'Clip info, ' + clipName(c, x), onclick: info }, h('span.mo-tilenote', c.note))
 				: h('button.mo-tiletext.add', { type: 'button', 'data-key': 'add-note:' + cssId(c.id), 'aria-label': 'Add note to ' + shortName(c), onclick: () => openNote(key, 'monitor', 'add-note:' + cssId(c.id)) }, h('span.mo-tilenote', 'Add note')),
-			h('button.mo-tilemeta', { type: 'button', 'aria-label': 'Clip info, ' + clipName(c, x), onclick: info }, tag ? tagLabel(tag) : name));
+			h('button.mo-tilemeta', { type: 'button', 'aria-label': 'Clip info, ' + (tag ? tagLabel(tag) + ', ' + clipName(c, x) : name), onclick: info }, tag ? tagLabel(tag) : name));
 	};
 	return h('section.mo-latest', { 'aria-labelledby': 'mo-latest-t' },
 		h('div.mo-head', h('h2#mo-latest-t', 'Latest clips'), h('button.mo-textkey', { type: 'button', onclick: () => { view.name = 'recordings'; render(); } }, 'See all')),
@@ -4168,7 +4212,7 @@ const endTap = { at: 0, src: '' };
 /** Start clip or End, from [src] (the dock, Stage mode, Space). */
 function clipKeyPress(src) {
 	if (state.clipStart === null) {
-		if (!canClip() || (endTap.src === src && performance.now() - endTap.at < END_GUARD_MS)) return;
+		if (!canStartClip() || (endTap.src === src && performance.now() - endTap.at < END_GUARD_MS)) return;
 		startClip();
 		startTap.at = performance.now(); startTap.src = src;
 		if (src === 'stage') feedback.buzz([30]);
@@ -4188,18 +4232,22 @@ function dockLine() {
 	const r = sessionEntry(), running = state.clipStart !== null;
 	const lost = state.link === 'lost', connected = state.link === 'connected';
 	if (running && reminder.showing) return { text: () => 'Still clipping? ' + Math.floor(runningClipMs() / 60000) + ' min so far', act: ['Keep going', keepClipping], amber: true, role: 'alert' };
-	if (running) return { text: () => nextClipName() + ' started at ' + clockAt(r, state.clipStart), act: ['Cancel', cancelClip] };
+	if (running) return noVideo() ? { text: runningSoundOnly, act: ['Cancel', cancelClip], amber: true }
+		: { text: () => nextClipName() + ' started at ' + clockAt(r, state.clipStart), act: ['Cancel', cancelClip] };
 	if (cancelUndoable()) return { text: () => 'Clip cancelled', act: ['Undo', runUndo] };
 	if (state.noteFor) {
 		const rec = recordings.find((x) => x.file === state.noteFor.file), c = rec && rec.clips.find((x) => x.id === state.noteFor.id);
 		if (c) return { text: () => shortName(c) + ' saved · ' + clipLength(keptMs(c)), act: ['Add note', () => openNote(clipKey(rec, c), 'monitor', 'add-note')], note: true };
 		state.noteFor = null;
 	}
+	/* why the keys are off stands before the line about the last clip */
+	if (clipEmpty()) return { text: emptyWords, act: listenHelps() ? ['Listen', () => audio.start()] : null, amber: true };
 	if (freshSaved()) return { text: () => freshSaved() };
 	if (lost) return { text: () => 'No connection to ' + (state.pc || 'the PC') + '. Your clips are safe here.', amber: true };
 	if (!connected) return { text: () => 'Not connected. Clips start once this browser is connected.' };
 	if (state.obsClosed) return { text: () => 'OBS is closed. Clipping comes back when OBS opens.' };
 	if (!session) return { text: () => 'Waiting for OBS' };
+	if (noVideo()) return { text: soundOnlyWords, amber: true };
 	return { text: () => nextClipName() + ' starts at your ' + clickWord() + (settings.spaceForClip && hasKeyboard() ? ' · or press Space' : '') };
 }
 /** The clip dock: always there on Monitor, above the tabs, so nothing floats. One line, then Start clip and Clip that, or End across. */
@@ -4212,17 +4260,18 @@ function clipDock() {
 	let keys;
 	if (running) {
 		const end = h('button.mo-end', { type: 'button', 'data-key': 'clip', onclick: () => clipKeyPress('dock') }, icon('stop', 24), bind(h('span'), () => 'End ' + clipLength(runningClipMs())));
-		live.push([end, null, () => end.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long')]);
-		end.setAttribute('aria-label', 'End clip, ' + clipLength(runningClipMs()) + ' long');
+		const endName = () => end.setAttribute('aria-label', 'End ' + clipLength(runningClipMs()) + ', end the clip');
+		live.push([end, null, endName]);
+		endName();
 		keys = [end];
 	} else {
-		const ok = canClip();
+		const ok = canStartClip();
 		const start = h('button.mo-startclip', { type: 'button', 'data-key': 'clip', disabled: !ok, onclick: () => clipKeyPress('dock'),
-			'aria-label': ok ? 'Start clip' : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting') }, icon('cut', 24), h('span', 'Start clip'));
-		const last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', disabled: !canClipLast(), onclick: clipLast, 'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' },
-			icon('replay', 20), h('span.mo-ct', h('b', 'Clip that'), h('small', 'last ' + lastSecWords())));
+			'aria-label': ok ? 'Start clip' : clipEmpty() ? 'Start clip, ' + emptyWords() : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting') }, icon('cut', 24), h('span', 'Start clip'));
+		const last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', disabled: !canClipLast(), onclick: clipLast, 'aria-label': clipLastName() },
+			icon('replay', 20), h('span.mo-ct', h('b', 'Clip that'), ' ', h('small', 'last ' + lastSecWords())));
 		/* the session needs two seconds of sound first: it looks again each tick until it can act */
-		live.push([last, null, () => { const c = canClipLast(); if (last.disabled === c) last.disabled = !c; }]);
+		live.push([last, null, () => { const c = canClipLast(); if (last.disabled === c) { last.disabled = !c; last.setAttribute('aria-label', clipLastName()); } }]);
 		keys = [start, last];
 	}
 	return h('section.mo-dock', { 'aria-label': 'Clips' }, line, h('div.mo-dockkeys', keys));
@@ -5069,10 +5118,10 @@ function clipItemRow(x, q) {
 	const on = nowPlaying() === key, playing = on && !player.paused;
 	const tid = (hasVideo ? 'still:' : 'snd:') + key;
 	const thumb = lazy(h('button.sp-thumb' + (hasVideo ? '.video' : ''), { type: 'button', 'data-key': 'thumb:' + cssId(c.id), tabindex: selecting ? '-1' : undefined,
-		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c),
+		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c) + '. ' + (x.n || '') + ', ' + clipLength(keptMs(c)),
 		onclick: selecting ? pick : () => (playing ? player.stop() : on ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)) },
 	hasVideo ? null : h('div.sp-tbars.flat', { 'aria-hidden': 'true' }),
-	h('span.sp-tnum', { 'aria-hidden': 'true' }, String(x.n || '·')), h('span.sp-tlen', { 'aria-hidden': 'true' }, clipLength(keptMs(c))),
+	h('span.sp-tnum', { 'aria-hidden': 'true' }, String(x.n || '·')), ' ', h('span.sp-tlen', { 'aria-hidden': 'true' }, clipLength(keptMs(c))),
 	on ? h('span.sp-ton', { 'aria-hidden': 'true' }, icon(playing ? 'stop' : 'play', 22)) : null), tid, (el) => {
 		if (hasVideo) { const u = heroStill(file, x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); el.dataset.still = file + '@' + Math.round(x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); if (u) el.style.backgroundImage = 'url("' + u + '")'; return; }
 		const old = el.querySelector('.sp-tbars');
@@ -5082,20 +5131,23 @@ function clipItemRow(x, q) {
 	/* at most one button: Download, or Try again */
 	const btn = !selecting && s && (s.act === 'download' || (s.step === 'failed' && s.act === 'again')) ? (s.act === 'download'
 		? h('button.sp-rbtn.round-dl', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': s.full, title: s.full, onclick: s.fn }, icon('down', 22))
-		: h('button.sp-rbtn.bad', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
+		: h('button.sp-rbtn.tonal', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
 	const flash = spFlash && spFlash.id === c.id && Date.now() < spFlash.until;
 	const later = s && s.hasWish && (s.step === 'waiting' || s.step === 'extracting') ? s.note : null;
 	const state = !s ? null : s.step === 'extracting' ? queuePill(s.short, s.extracted, later) : s.step === 'waiting' ? queuePill(s.short, null, later)
-		: h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.short, s.short2 ? h('span.sp-missing', s.short2) : null);
-	const tags = settings.showTags !== false && (c.tags || []).length ? h('span.row-tags', c.tags.map((t) => h('span.row-tag', lit(tagLabel(t), q)))) : null;
+		: h('span.sp-state.tone-' + s.tone, icon(s.ic, 16), s.short, ' ', s.short2 ? h('span.sp-missing', s.short2) : null);
+	const tags = settings.showTags !== false && (c.tags || []).length ? h('span.row-tags', c.tags.map((t) => [h('span.row-tag', lit(tagLabel(t), q)), ' '])) : null;
 	const name = c.note || shortName(c);
+	const when = (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)) + ' · ' + x.by;
 	const open = h('button.sp-open', { type: 'button', 'data-key': 'open:' + cssId(c.id),
 		role: selecting ? 'checkbox' : undefined, 'aria-checked': selecting ? String(picked) : undefined,
-		'aria-label': (selecting ? '' : 'Clip info: ') + clipName(c, r) + (c.fav ? ', starred' : '') + (s ? '. ' + s.short + (s.short2 ? ', ' + s.short2 : '') + (later ? '. ' + later : '') : ''),
+		/* the words as they stand on the row, then what they don't say */
+		'aria-label': (selecting ? '' : 'Clip info: ') + name + ', ' + when + (s ? '. ' + s.short + (s.short2 ? ', ' + s.short2 : '') + (later ? '. ' + later : '') : '')
+			+ (tags ? '. ' + c.tags.map(tagLabel).join(' ') : '') + (name === clipName(c, r) ? '' : '. ' + clipName(c, r)) + (c.fav ? ', starred' : ''),
 		onclick: selecting ? pick : () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; render(); } },
-	h('b', c.fav ? h('span.rl-star', { 'aria-hidden': 'true' }, icon('starOn', 14)) : null, lit(name, q)),
-	h('small', (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)) + ' · ' + x.by),
-	state, tags);
+	h('b', c.fav ? h('span.rl-star', { 'aria-hidden': 'true' }, icon('starOn', 14)) : null, lit(name, q)), ' ',
+	h('small', when), ' ',
+	state, ' ', tags);
 	if (!selecting) holdToSelect(open, key);
 	return h('div.sp-row' + (flash ? '.flash' : '') + (on ? '.playing' : '') + (selecting ? '.selecting' : '') + (picked ? '.picked' : ''), { 'data-clip': cssId(c.id) },
 		selecting ? h('span.rl-check', { 'aria-hidden': 'true', onclick: pick }, picked ? icon('check', 18) : null) : null,
@@ -5250,8 +5302,9 @@ function openSession(file, clipId) {
 /** "Morning", "Afternoon", "Evening", "Night". */
 const partOfDay = (at) => { const hh = new Date(at).getHours(); return hh >= 5 && hh <= 11 ? 'Morning' : hh >= 12 && hh <= 16 ? 'Afternoon' : hh >= 17 && hh <= 21 ? 'Evening' : 'Night'; };
 /** A session's time in a pill of its date's colour; the date shows under it once the date's heading has scrolled away. */
-const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes())),
-	h('small', new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' })));
+const clockMinutes = (at) => pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
+/* (the date is the stylesheet's to show, so the header's name is the same stuck or not) */
+const timePill = (at) => h('span.rl-pill', { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
 /**
  * One session in its date's box, as one card: its header (time, part of the day, length and clips, an exception line, open: the OBS
  * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
@@ -5269,11 +5322,12 @@ function sessionSection(o, items, all, found = false, total = 0) {
 	const toggle = found ? () => openSession(file) : () => foldSession(file);
 	/* spoken: the part of the day with its date, so two mornings don't sound alike */
 	const spoken = part + ', ' + sessionDate(o.startedAt);
+	const olderList = state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list';
 	const head = h('div.rl-shead',
-		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + spoken + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', The PC has an older list' : '') + (open ? ', ' + name : '') },
-			timePill(o.startedAt),
-			h('span.rl-words', h('b.rl-title', part), h('small.rl-facts', facts), exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null,
-				behind ? h('small.rl-exc.amber', state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list') : null,
+		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + part + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
+			timePill(o.startedAt), ' ',
+			h('span.rl-words', h('b.rl-title', part), ' ', h('small.rl-facts', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
+				behind ? h('small.rl-exc.amber', olderList) : null, ' ',
 				/* open: the OBS file's own name, to match it with the file on the PC */
 				open ? h('small.rl-file', name) : null)),
 		h('button.round.rl-more', { type: 'button', 'data-key': 'sess-more:' + sid, 'aria-label': 'More about ' + spoken, 'aria-haspopup': 'dialog',
@@ -7405,7 +7459,7 @@ const Studio = {
 		music: { label: 'Music', h: 44 },
 	},
 	/* the categories along the bottom; each shows its own tools and add button */
-	cats: [['canvas', 'Canvas', 'aspect'], ['trim', 'Trim', 'cut'], ['picture', 'Picture and video', 'photo'], ['sound', 'Sound', 'music'], ['words', 'Words', 'text'], ['thumbnail', 'Thumbnail', 'cover'], ['export', 'Export', 'export']],
+	cats: [['picture', 'Picture', 'photo'], ['words', 'Words', 'text'], ['sound', 'Sound', 'music'], ['trim', 'Trim', 'cut'], ['canvas', 'Canvas', 'aspect']],
 	MIN_PHOTO_MS: 500,
 	DUCKED: 0.3,
 	size(shape, wa) { const s = this.shapes[shape][wa ? 'small' : 'full']; return { w: s[0], h: s[1], bitrate: s[2] }; },
@@ -7661,6 +7715,9 @@ const Cuts = {
 	},
 };
 
+/** The colours drawn into the exported picture that more than one thing uses. */
+const INK = { white: '#fff', black: '#000', dark: 'rgb(20,20,24)' };
+
 /**
  * Where Clip Studio's words go on a frame and how they wrap, as the app's core/WordsLayout.kt: the preview, the finished
  * video and the finger all use this. A title is a band near the top, a lower third a band (and a lighter one for its
@@ -7673,10 +7730,10 @@ const WordsLayout = {
 	/** [b] laid out on a [w]×[h] frame with the 2D context [g] (for measuring): { box, bands: [{ box, lines: [{ text, x, baseline, size, bold }], bg, ink, radius }] } or null */
 	layout(b, w, h, g) {
 		const u = Math.min(w, h) / 1080, s = Math.max(0.5, Math.min(2, Number.isFinite(b.scale) ? b.scale : 1));
-		const [bg, ink] = b.look === 'white' ? ['#ffffff', 'rgb(20,20,24)'] : b.look === 'plain' ? [null, '#ffffff'] : ['rgb(0,71,135)', '#ffffff'];
+		const [bg, ink] = b.look === 'white' ? [INK.white, INK.dark] : b.look === 'plain' ? [null, INK.white] : ['rgb(0,71,135)', INK.white];
 		const specs = (b.kind === 'lower' ? [
 			{ text: b.text, size: 46 * u, bold: true, pad: 18 * u, bg, ink, center: false },
-			{ text: b.line2 || '', size: 34 * u, bold: false, pad: 18 * u * 0.8, bg: b.look === 'plain' ? null : 'rgba(240,240,240,.92)', ink: b.look === 'plain' ? '#ffffff' : 'rgb(20,20,24)', center: false },
+			{ text: b.line2 || '', size: 34 * u, bold: false, pad: 18 * u * 0.8, bg: b.look === 'plain' ? null : 'rgba(240,240,240,.92)', ink: b.look === 'plain' ? INK.white : INK.dark, center: false },
 		] : b.kind === 'title' ? [{ text: b.text, size: 64 * u, bold: true, pad: 22 * u, bg, ink, center: true }]
 			: [{ text: b.text, size: 52 * u, bold: true, pad: 20 * u, bg, ink, center: true }]).filter((x) => String(x.text || '').trim());
 		if (!specs.length) return null;
@@ -7811,7 +7868,7 @@ const Projects = {
  */
 function clipStudio(r, c, o, saved, cat) {
 	const video = o.kind === 'video', key = video ? o.file + '|' + c.id : r.file + '|' + c.id;
-	const LAYERS = { WORDS: { label: 'Words layer', icon: 'text', h: 30 }, PHOTOS: { label: 'Photos layer', icon: 'photo', h: 52 }, VIDEO: { label: 'Video layer', icon: 'film', h: video ? 52 : 24 }, VIDEO_SOUND: { label: 'Clip sound layer', icon: 'peak', h: 44 }, MUSIC: { label: 'Music layer', icon: 'music', h: 36 } };
+	const LAYERS = { WORDS: { label: 'Words layer', icon: 'text', h: 30 }, PHOTOS: { label: 'Photos layer', icon: 'photo', h: 52 }, VIDEO: { label: 'Video layer', icon: 'film', h: 52 }, VIDEO_SOUND: { label: 'Clip sound layer', icon: 'peak', h: 44 }, MUSIC: { label: 'Music layer', icon: 'music', h: 36 } };
 	const d0 = new Date(r.startedAt || Date.now()), note = (c.note || '').trim();
 	const fresh = (parts) => ({
 		key, kind: o.kind, clipStart: c.startMs, clipEnd: c.endMs, clipSkips: cleanSkips(c).map((k) => k.slice()), parts,
@@ -7976,7 +8033,7 @@ function clipStudio(r, c, o, saved, cat) {
 	const overPhotos = (t) => E.p.photos.filter((p) => t >= p.fromMs && t < p.toMs).map((p) => Object.assign({}, p, { from: p.fromMs, to: p.toMs, img: imgOf(p.blob) }));
 	/** one frame at project time [t]; [cover]: the thumbnail chosen instead (the finished video's first moment) */
 	function drawFrame(g, W, H, t, cover, coverImg) {
-		g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+		g.fillStyle = INK.black; g.fillRect(0, 0, W, H);
 		if (cover && coverImg) { const iw = coverImg.width || coverImg.naturalWidth, ih = coverImg.height || coverImg.naturalHeight, k = Math.max(W / iw, H / ih); g.drawImage(coverImg, (W - iw * k) / 2, (H - ih * k) / 2, iw * k, ih * k); }
 		else if (video) {
 			const ph = overPhotos(t), shift = 0.25 * W * VS.beside(ph, t);
@@ -7998,10 +8055,10 @@ function clipStudio(r, c, o, saved, cat) {
 		const g = prev.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		drawFrame(g, W, H, S.t);
 		/* what is chosen, outlined; the centre line while words snap to it */
-		const sel = S.sel;
-		if (sel && sel.type === 'words') { const w = E.p.words.find((x) => x.id === sel.id); const L = w && S.t >= w.fromMs && S.t < w.toMs ? WordsLayout.layout(w, W, H, g) : null; if (L) { g.strokeStyle = '#fff'; g.lineWidth = 3; g.beginPath(); g.roundRect ? g.roundRect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8, 10) : g.rect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8); g.stroke(); } }
-		if (sel && sel.type === 'photo') { const p = overPhotos(S.t).find((x) => x.id === sel.id); if (p && p.look === 'corner' && p.img) { const b = VS.cornerRect(p, W, H, p.img.naturalWidth, p.img.naturalHeight, false); g.strokeStyle = '#fff'; g.lineWidth = 3; g.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12); } }
-		if (S.guide) { g.save(); g.strokeStyle = 'rgba(255,255,255,.8)'; g.setLineDash([4, 4]); g.lineWidth = 1; g.beginPath(); if (S.guide.x) { g.moveTo(W / 2, 0); g.lineTo(W / 2, H); } if (S.guide.y) { g.moveTo(0, H / 2); g.lineTo(W, H / 2); } g.stroke(); g.restore(); }
+		const sel = S.sel, mark = tokenColour('--on-picture');
+		if (sel && sel.type === 'words') { const w = E.p.words.find((x) => x.id === sel.id); const L = w && S.t >= w.fromMs && S.t < w.toMs ? WordsLayout.layout(w, W, H, g) : null; if (L) { g.strokeStyle = mark; g.lineWidth = 3; g.beginPath(); g.roundRect ? g.roundRect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8, 10) : g.rect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8); g.stroke(); } }
+		if (sel && sel.type === 'photo') { const p = overPhotos(S.t).find((x) => x.id === sel.id); if (p && p.look === 'corner' && p.img) { const b = VS.cornerRect(p, W, H, p.img.naturalWidth, p.img.naturalHeight, false); g.strokeStyle = mark; g.lineWidth = 3; g.strokeRect(b.x - 6, b.y - 6, b.w + 12, b.h + 12); } }
+		if (S.guide) { g.save(); g.strokeStyle = mark; g.globalAlpha = 0.8; g.setLineDash([4, 4]); g.lineWidth = 1; g.beginPath(); if (S.guide.x) { g.moveTo(W / 2, 0); g.lineTo(W / 2, H); } if (S.guide.y) { g.moveTo(0, H / 2); g.lineTo(W, H / 2); } g.stroke(); g.restore(); }
 		const empty = !video && !E.p.shots.length && !E.p.words.length;
 		emptyNote.hidden = !empty;
 		paintTime();
@@ -8011,13 +8068,16 @@ function clipStudio(r, c, o, saved, cat) {
 
 	/* ---------- the timeline: a gutter of layer icons, the lanes sliding under a fixed playhead in the middle */
 	const RULER = 26, GUT = 44, GAP = 6, HANDLE = 14, GRAB = 22;
-	const tlCanvas = h('canvas.cs-tl-canvas', { 'aria-hidden': 'true' });
+	const tlCanvas = h('canvas.cs-tl-canvas', { tabindex: '0', role: 'slider', 'aria-label': 'Timeline: where the playhead is', 'aria-valuemin': '0', 'data-key': 'cs-tl' });
 	const gutter = h('div.cs-gutter');
 	const addTiles = h('div.cs-adds');
-	const zoomKeys = h('div.cs-zoom', edIcon('zoomOut', 'Zoom the timeline out', () => zoomBy(1 / 1.6), { key: 'tl-zoom-out', size: 20 }), edIcon('zoomIn', 'Zoom the timeline in', () => zoomBy(1.6), { key: 'tl-zoom-in', size: 20 }));
 	const tlBox = h('div.cs-tl-box', tlCanvas, addTiles, h('div.cs-playhead', { 'aria-hidden': 'true' }));
-	const tl = h('div.cs-tl', { tabindex: '0', role: 'slider', 'aria-label': 'Timeline: where the playhead is', 'aria-valuemin': '0', 'data-key': 'cs-tl' }, gutter, tlBox, zoomKeys);
-	const laneTops = () => { const tops = {}; let y = RULER; for (const l of E.p.layers) { tops[l.id] = y; y += LAYERS[l.kind].h + GAP; } return { tops, height: y }; };
+	const tl = h('div.cs-tl', gutter, tlBox);
+	/* a project without a video has no video lane; a lane with nothing in it is low (its Add tile still gives a finger 44) */
+	const lanes = () => E.p.layers.filter((l) => video || l.kind !== 'VIDEO');
+	const empty = (kind) => (kind === 'WORDS' ? !E.p.words.length : kind === 'PHOTOS' ? !(video ? E.p.photos : E.p.shots).length : kind === 'MUSIC' && !E.p.music);
+	const laneH = (kind) => (empty(kind) ? 36 : LAYERS[kind].h);
+	const laneTops = () => { const tops = {}; let y = RULER; for (const l of lanes()) { tops[l.id] = y; y += laneH(l.kind) + (empty(l.kind) ? GAP + 2 : GAP); } return { tops, height: y }; };
 	const tlW = () => tlBox.clientWidth;
 	const fitPps = () => { if ((S.autoFit || !S.pps) && tlW()) { S.pps = Math.max(2, Math.min(200, (tlW() * 0.8) / Math.max(1, total() / 1000))); S.autoFit = true; } };
 	const xOf = (t) => tlW() / 2 - GUT / 2 + ((t - S.t) / 1000) * S.pps; // in the box's own px (the box is right of the gutter)
@@ -8056,16 +8116,9 @@ function clipStudio(r, c, o, saved, cat) {
 		const fine = barMeasure(true);
 		const wave = (y, hh, colour, value) => { g.fillStyle = colour; for (let x = Math.max(0, x0) + 2; x < Math.min(W, x1) - 2; x += fine.pitch) soundBar(g, x, y + hh / 2, Math.min(1, value(tOf(x))) * (hh - 8), fine); };
 		const peakAt = (arr, t) => { const a = Math.max(0, Math.floor(t / 10)), b = Math.min(arr.length, a + Math.max(1, Math.ceil(300 / S.pps))); let mx = 0; for (let i = a; i < b; i++) if (arr[i] > mx) mx = arr[i]; return Math.sqrt(mx); };
-		for (const l of E.p.layers) {
-			const y = tops[l.id], hh = LAYERS[l.kind].h;
-			if (l.kind === 'VIDEO' && !video) {
-				g.save(); g.setLineDash([5, 4]); g.strokeStyle = tokenColour('--line-strong'); rr(Math.max(1, x0), y + 0.5, Math.min(W - 1, x1) - Math.max(1, x0), hh - 1, 8); g.stroke(); g.restore();
-				g.fillStyle = tokenColour('--text-2'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'middle'; g.fillText('No video in this clip', Math.max(1, x0) + 12, y + hh / 2);
-			}
-		}
 		for (const b of blocks()) {
 			const l = layerOf(b.lane); if (!l) continue;
-			const y = tops[l.id], hh = LAYERS[b.lane].h, bx = xOf(b.from), bw = xOf(b.to) - bx;
+			const y = tops[l.id], hh = laneH(b.lane), bx = xOf(b.from), bw = xOf(b.to) - bx;
 			if (bx + bw < -20 || bx > W + 20) continue;
 			const on = isSel(b), inset = b.type === 'part' || b.type === 'shot' ? 1.5 : 0;
 			g.save(); rr(bx + inset, y, bw - 2 * inset, hh, 8); g.clip();
@@ -8091,8 +8144,8 @@ function clipStudio(r, c, o, saved, cat) {
 			g.restore();
 			if (on) {
 				/* chosen: a white outline and a handle at each end */
-				g.strokeStyle = '#fff'; g.lineWidth = 2; rr(bx + inset + 1, y + 1, bw - 2 * inset - 2, hh - 2, 8); g.stroke();
-				if (b.type !== 'music') for (const ex of [bx + inset, bx + bw - inset]) { g.fillStyle = '#fff'; rr(ex - HANDLE / 2, y, HANDLE, hh, 5); g.fill(); g.fillStyle = tokenColour('--ground'); g.fillRect(ex - 1, y + hh / 2 - 6, 2, 12); }
+				g.strokeStyle = tokenColour('--on-picture'); g.lineWidth = 2; rr(bx + inset + 1, y + 1, bw - 2 * inset - 2, hh - 2, 8); g.stroke();
+				if (b.type !== 'music') for (const ex of [bx + inset, bx + bw - inset]) { g.fillStyle = tokenColour('--on-picture'); rr(ex - HANDLE / 2, y, HANDLE, hh, 5); g.fill(); g.fillStyle = tokenColour('--ground'); g.fillRect(ex - 1, y + hh / 2 - 6, 2, 12); }
 			}
 		}
 		/* the stretch being cut out: hatched red from the mark to the playhead */
@@ -8103,29 +8156,29 @@ function clipStudio(r, c, o, saved, cat) {
 			for (let x = xa - hh; x < xb; x += 12) { g.beginPath(); g.moveTo(x, y + hh); g.lineTo(x + hh, y); g.stroke(); }
 			g.restore(); g.strokeStyle = tokenColour('--rec'); g.lineWidth = 2; g.strokeRect(xa, y, xb - xa, hh);
 			const lab = (Math.round((b2 - a) / 100) / 10).toFixed(1) + ' s'; g.font = '600 ' + 13 * textScale() + 'px ' + font; const lw = g.measureText(lab).width;
-			if (xb - xa > lw + 12) { g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(lab, (xa + xb) / 2 - lw / 2, y + hh / 2); }
+			if (xb - xa > lw + 12) { g.fillStyle = tokenColour('--on-picture'); g.textBaseline = 'middle'; g.fillText(lab, (xa + xb) / 2 - lw / 2, y + hh / 2); }
 		}
 		/* while an edge is dragged, its time in a bubble on the ruler */
 		if (S.g && S.g.bubble != null) timeBubble(g, W, xOf(S.g.bubble), 2, (Math.round(S.g.bubbleLen / 100) / 10).toFixed(1) + ' s');
 		/* the gutter's icons, and a dashed tile in each empty lane */
-		const gk = E.p.layers.map((l) => edIcon(LAYERS[l.kind].icon, LAYERS[l.kind].label, () => chooseLayer(l), { key: 'layer-' + l.kind, size: 20 }));
-		gk.forEach((b, n) => { b.style.top = tops[E.p.layers[n].id] + (LAYERS[E.p.layers[n].kind].h - 44) / 2 + 'px'; if (S.sel && S.sel.type === 'layer' && S.sel.id === E.p.layers[n].id) b.classList.add('on'); });
+		const rows = lanes(), gk = rows.map((l) => edIcon(LAYERS[l.kind].icon, LAYERS[l.kind].label, () => chooseLayer(l), { key: 'layer-' + l.kind, size: 20 }));
+		gk.forEach((b, n) => { b.style.top = tops[rows[n].id] + (laneH(rows[n].kind) - 44) / 2 + 'px'; if (S.sel && S.sel.type === 'layer' && S.sel.id === rows[n].id) b.classList.add('on'); });
 		if (gutter.childElementCount !== gk.length || gutter.dataset.sig !== JSON.stringify([tops, S.sel])) { gutter.replaceChildren(...gk); gutter.dataset.sig = JSON.stringify([tops, S.sel]); }
 		const tiles = [];
-		const tile = (kind, label, fn) => { const l = layerOf(kind); if (!l) return; const hh = LAYERS[kind].h, el = h('button.cs-add', { type: 'button', 'data-key': 'add-' + kind, onclick: fn, style: { top: tops[l.id] + 'px', height: hh + 'px', left: Math.max(0, x0) + 'px' } }, icon('plus', 16), label); tiles.push(el); };
+		const tile = (kind, label, fn) => { const l = layerOf(kind); if (!l) return; const hh = laneH(kind), el = h('button.cs-add', { type: 'button', 'data-key': 'add-' + kind, onclick: fn, style: { top: tops[l.id] + 'px', height: hh + 'px', left: Math.max(0, x0) + 'px' } }, icon('plus', 16), label); tiles.push(el); };
 		if (!E.p.words.length) tile('WORDS', 'Add words', () => { S.tab = 'words'; paint(); });
 		if (!(video ? E.p.photos.length : E.p.shots.length)) tile('PHOTOS', 'Add photos', () => addPhotosNow());
 		if (!E.p.music) tile('MUSIC', 'Add music', () => songPicker.click());
 		const sig = JSON.stringify(tiles.map((t) => [t.dataset.key, t.style.top, t.style.left]));
 		if (addTiles.dataset.sig !== sig) { addTiles.replaceChildren(...tiles); addTiles.dataset.sig = sig; }
-		tl.setAttribute('aria-valuemax', String(Math.round(L / 1000))); tl.setAttribute('aria-valuenow', String(Math.round(S.t / 1000))); tl.setAttribute('aria-valuetext', shortTime(S.t) + ' of ' + shortTime(L));
+		tlCanvas.setAttribute('aria-valuemax', String(Math.round(L / 1000))); tlCanvas.setAttribute('aria-valuenow', String(Math.round(S.t / 1000))); tlCanvas.setAttribute('aria-valuetext', shortTime(S.t) + ' of ' + shortTime(L));
 	}
 	const chooseLayer = (l) => { stopPlay(); S.sel = S.sel && S.sel.type === 'layer' && S.sel.id === l.id ? null : { type: 'layer', id: l.id }; S.slider = null; paint(); };
 
 	/** what is under [x], [y] of the timeline box: { b (block), edge: 'from'|'to'|null } or null */
 	function hitTl(x, y) {
 		const { tops } = laneTops();
-		const lane = E.p.layers.find((l) => y >= tops[l.id] && y < tops[l.id] + LAYERS[l.kind].h + GAP / 2);
+		const lane = lanes().find((l) => y >= tops[l.id] && y < tops[l.id] + laneH(l.kind) + GAP / 2);
 		if (!lane) return null;
 		const bs = blocks().filter((b) => b.lane === lane.kind || (lane.kind === 'VIDEO' && b.type === 'part' && video));
 		/* a chosen block's handles reach a finger's width round its ends */
@@ -8258,6 +8311,8 @@ function clipStudio(r, c, o, saved, cat) {
 		},
 	});
 	tl.addEventListener('wheel', (e) => {
+		/* lanes that don't all fit scroll with the wheel; Shift, or a sideways swipe, still moves along */
+		if (!e.ctrlKey && !e.metaKey && !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && tl.scrollHeight > tl.clientHeight + 1) return;
 		e.preventDefault();
 		if (e.ctrlKey || e.metaKey) { S.autoFit = false; S.pps = Math.max(2, Math.min(400, S.pps * Math.exp(-e.deltaY / 300))); paintTl(); }
 		else { stopPlay(); seek(S.t + ((e.deltaX || e.deltaY) / S.pps) * 1000); }
@@ -8436,11 +8491,11 @@ function clipStudio(r, c, o, saved, cat) {
 	const bringBack = () => { stopPlay(); const old = E.p.parts, now = firstParts(); edit((p) => Object.assign({}, p, { parts: now, words: p.words.map((w) => { const a = Cuts.carry(w.fromMs, old, now); return a == null ? w : Object.assign({}, w, { fromMs: a, toMs: a + (w.toMs - w.fromMs) }); }), photos: p.photos.map((x) => { const a = Cuts.carry(x.fromMs, old, now); return a == null ? x : Object.assign({}, x, { fromMs: a, toMs: a + (x.toMs - x.fromMs) }); }) })); toast('Everything cut is back.'); };
 
 	/* ---------- the chrome: top bar, transport, tools, tabs */
-	const dlg = h('dialog.studio.cs', { 'aria-label': 'Clip Studio' });
+	const dlg = h('dialog.studio.cs', { 'aria-label': 'Clip Studio', tabindex: '-1' });
 	const topHost = h('div.cs-top-host'), trHost = h('div.cs-tr-host'), toolsHost = h('div.cs-tools-host'), tabsHost = h('div.cs-tabs-host'), sheetHost = h('div.st-sheet-host'), viewer = h('div.st-viewer');
 	const fullBar = h('div.cs-fullbar');
 	const timeEl = h('div.cs-time');
-	const body = h('div.ex-col.cs-col', topHost, pictureBox, trHost, tl, toolsHost, tabsHost);
+	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, tl), toolsHost, tabsHost);
 	dlg.append(body, fullBar, viewer, sheetHost, picker, songPicker);
 	function paintTime() { timeEl.replaceChildren(h('b', shortTime(S.t)), h('span', ' / ' + clipLength(total()))); }
 	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }], ['Start again', () => { S.sheet = 'again'; paint(); }, true]];
@@ -8448,13 +8503,17 @@ function clipStudio(r, c, o, saved, cat) {
 		const small = 'Clip Studio · ' + (S.saving ? 'saving…' : 'saved');
 		const old = topHost.firstChild;
 		if (old && old.dataset.sig === small + S.exporting) return; // the ⋮ menu may be open
-		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: video ? 'Save' : 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = video ? 'save' : 'export'; paint(); }, menu: menu() });
+		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = { moment: Math.round(S.t) }; paint(); }, menu: menu() });
 		bar.dataset.sig = small + S.exporting;
+		/* drawn again when "saving…" turns to "saved": its key keeps the focus */
+		const held = old && old.contains(document.activeElement) && document.activeElement.dataset.key;
 		topHost.replaceChildren(bar);
+		if (held) bar.querySelector('[data-key="' + held + '"]')?.focus();
 	}
 	function paintTransport() {
 		const tr = edTransport({ left: timeEl, playing: S.playing, onplay: toggle, playName: S.playing ? 'Pause' : 'Play',
-			right: [edIcon('undo', 'Undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !E.back.length }), edIcon('redo', 'Redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !E.fwd.length }), edIcon('full', 'Full screen', () => { S.full = true; paint(); }, { key: 'full' })] });
+			right: [edIcon('undo', 'Undo', undo, { key: 'undo', title: 'Undo (Ctrl+Z)', off: !E.back.length }), edIcon('redo', 'Redo', redo, { key: 'redo', title: 'Redo (Ctrl+Shift+Z)', off: !E.fwd.length }),
+				edIcon('zoomOut', 'Zoom the timeline out', () => zoomBy(1 / 1.6), { key: 'tl-zoom-out', size: 20 }), edIcon('zoomIn', 'Zoom the timeline in', () => zoomBy(1.6), { key: 'tl-zoom-in', size: 20 }), edIcon('full', 'Full screen', () => { S.full = true; paint(); }, { key: 'full' })] });
 		trHost.replaceChildren(tr);
 		paintTime();
 	}
@@ -8523,29 +8582,24 @@ function clipStudio(r, c, o, saved, cat) {
 			const what = { WORDS: [edKey('Add words', 'plus', () => newWords('text'), { main: true, key: 'l-add' }), edKey('Delete all words', 'trash', () => { edit((q) => Object.assign({}, q, { words: [] })); S.sel = null; paint(); }, { negative: true, off: !p.words.length, key: 'l-delete' })],
 				PHOTOS: [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'l-add' }), edKey('Delete all photos', 'trash', () => { edit((q) => Object.assign({}, q, { shots: [], photos: [], cover: '' })); S.sel = null; paint(); }, { negative: true, off: !(p.shots.length || p.photos.length), key: 'l-delete' })],
 				MUSIC: [edKey(p.music ? 'Change music' : 'Add music', 'music', () => songPicker.click(), { main: !p.music, key: 'l-add' }), edKey('Delete music', 'trash', () => { edit((q) => Object.assign({}, q, { music: null })); S.sel = null; paint(); }, { negative: true, off: !p.music, key: 'l-delete' })],
-				VIDEO: [h('span.cs-note', video ? 'The video itself: choose a part on it to cut' : 'There’s no video in this clip')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
+				VIDEO: [h('span.cs-note', 'The video itself: choose a part on it to cut')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
 			row = [done(), ...what];
 		} else row = {
-			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey(), ...(video ? [] : [betweenKey(), zoomKey()])],
+			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey()],
 			trim: () => [edKey('Split', 'split', split, { key: 'split', name: 'Split at the line' }), edKey('Cut before', 'cutBefore', cutBefore, { key: 'cut-before', name: 'Cut before the line' }), edKey('Cut after', 'cutAfter', cutAfter, { key: 'cut-after', name: 'Cut after the line' }),
 				edKey('Cut out', 'cut', () => { stopPlay(); S.mark = S.t; S.sel = null; paint(); }, { main: true, key: 'cut-out', name: 'Cut out: marks the line, then move it to where the cut ends' }),
 				isCut() ? edKey('Bring back cuts', 'restore', bringBack, { key: 'bring-back' }) : null],
-			picture: () => [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'add-photos' }), edKey(S.fetching ? 'Taking pictures…' : 'From the recording', 'film', fromRecording, { busy: S.fetching, key: 'from-recording' }), ...(video ? [] : [fillKey(), betweenKey(), zoomKey()])],
+			picture: () => [edKey('Add photos', 'plus', addPhotosNow, { main: true, key: 'add-photos' }), edKey(S.fetching ? 'Taking pictures…' : 'From the recording', 'film', fromRecording, { busy: S.fetching, key: 'from-recording' }), ...(video ? [] : [betweenKey(), zoomKey()])],
 			sound: () => [edKey(p.music ? 'Music' : 'Add music', p.music ? 'music' : 'plus', () => { if (p.music) { S.sel = { type: 'music', id: 'music' }; paint(); } else songPicker.click(); }, { main: !p.music, busy: S.loadingMusic, key: 'add-music' }),
 				edKey('Clip sound', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'sound-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'edit-audio', name: 'Edit audio: the clip’s own ends and cut-outs' })],
 			words: () => [edKey('Title', 'text', () => newWords('title'), { main: true, key: 'add-title' }), edKey('Lower third', 'list', () => newWords('lower'), { key: 'add-lower' }), edKey('Text', 'edit', () => newWords('text'), { key: 'add-text' })],
-			thumbnail: () => [edKey('First picture', 'cover', () => edit((q) => Object.assign({}, q, { cover: '' })), { on: !p.cover, key: 'cover-first' }),
-				...(video ? p.photos : p.shots).map((x, k) => { const b = edKey('Photo ' + (k + 1), 'photo', () => edit((q) => Object.assign({}, q, { cover: x.id })), { on: p.cover === x.id, key: 'cover-' + x.id, name: 'Photo ' + (k + 1) + ' as the thumbnail' }); b.firstChild.replaceWith(h('span.cs-thumb', { style: { backgroundImage: 'url("' + urlOf(x.blob) + '")' } })); return b; }),
-				video ? edKey('Use this moment', 'film', () => edit((q) => Object.assign({}, q, { cover: 'at:' + Math.round(S.t) })), { on: /^at:/.test(p.cover), key: 'cover-moment', name: 'Use the moment at the line as the thumbnail' }) : null],
-			export: () => [edKey('Export', 'export', () => { stopPlay(); S.sheet = 'export'; paint(); }, { main: true, key: 'export' }), video ? edKey('Save', 'down', () => { stopPlay(); S.sheet = 'save'; paint(); }, { key: 'save' }) : null],
 		}[S.tab]();
 		toolsHost.replaceChildren(edTools(row, { label: 'Tools' }));
 	}
-	const TABS = [['canvas', 'Canvas', 'aspect'], ['trim', 'Trim', 'cut'], ['picture', 'Picture', 'photo'], ['sound', 'Sound', 'music'], ['words', 'Words', 'text'], ['thumbnail', 'Thumbnail', 'cover'], ['export', 'Export', 'export']];
-	function paintTabs() { const t = edTabs(TABS, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
+	function paintTabs() { const t = edTabs(Studio.cats, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
 
 	/* ---------- the sheets: typing words, choosing photos, export, and the ⋮ menu's questions */
-	const seg = (label, options, value, set) => h('div.st-seg', { role: 'radiogroup', 'aria-label': label }, options.map(([v, text]) => h('button' + (v === value ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(v === value), onclick: () => set(v) }, text)));
+	const seg = (label, options, value, set) => h('div.st-seg', { role: 'radiogroup', 'aria-label': label }, options.map(([v, text]) => h('button' + (v === value ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(v === value), 'data-key': label + '-' + v, onclick: () => set(v) }, text)));
 	const sheet = (title, kids, onClose = () => { S.sheet = null; paint(); }) => h('div.st-scrim', { onclick: (e) => { if (e.target === e.currentTarget) onClose(); } },
 		h('div.st-sheet', { role: 'dialog', 'aria-label': title }, h('div.st-sheet-head', h('h3', title), h('button.st-icon.ex-icon', { type: 'button', 'aria-label': 'Close', onclick: onClose }, icon('close', 20))), ...kids));
 	const lowerNames = () => { try { return JSON.parse(localStorage.getItem('od.lowerNames') || '[]'); } catch { return []; } };
@@ -8610,7 +8664,33 @@ function clipStudio(r, c, o, saved, cat) {
 		return sheet('Choose another clip', [h('p.small', 'This one is kept as it is, to carry on later.'),
 			...r.clips.filter((x) => x.id !== c.id).map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); openStudio(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
 	}
-	function exportSheet(save) {
+	/** the thumbnail's choices, one row: the first picture, each photo and, over a video, the moment the line was at */
+	function coverRow(moment) {
+		const p = E.p;
+		const pick = (label, ic, cover, key, on, name) => {
+			const k = edKey(label, ic, () => edit((q) => Object.assign({}, q, { cover })), { key, name, off: !!S.exporting });
+			k.classList.toggle('on', on);
+			k.setAttribute('role', 'radio'); k.setAttribute('aria-checked', String(on)); k.tabIndex = on ? 0 : -1;
+			return k;
+		};
+		const keys = [pick('First picture', 'cover', '', 'cover-first', !p.cover),
+			...(video ? p.photos : p.shots).map((x, i) => { const k = pick('Photo ' + (i + 1), 'photo', x.id, 'cover-' + x.id, p.cover === x.id, 'Photo ' + (i + 1) + ' as the thumbnail'); k.firstChild.replaceWith(h('span.cs-thumb', { style: { backgroundImage: 'url("' + urlOf(x.blob) + '")' } })); return k; }),
+			video ? pick('Use this moment', 'film', 'at:' + moment, 'cover-moment', /^at:/.test(p.cover), 'Use the moment at the line as the thumbnail') : null].filter(Boolean);
+		/* a cover that has gone leaves the row reachable by Tab */
+		if (!keys.some((k) => k.tabIndex === 0)) keys[0].tabIndex = 0;
+		const row = h('div.cs-covers', { role: 'radiogroup', 'aria-label': 'Thumbnail' }, keys);
+		row.addEventListener('keydown', (e) => {
+			const d = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[e.key];
+			if (!d) return;
+			e.preventDefault();
+			const next = keys[(keys.indexOf(e.target.closest('button')) + d + keys.length) % keys.length];
+			next.click();
+			const now = sheetHost.querySelector('[data-key="' + next.dataset.key + '"]');
+			if (now) now.focus();
+		});
+		return row;
+	}
+	function exportSheet(moment, failed) {
 		const ex = S.exporting, p = E.p;
 		const nameIn = h('input.st-input', { type: 'text', value: p.fileName, maxlength: 100, 'aria-label': 'File name', spellcheck: 'false' });
 		const clear = h('button.st-clear', { type: 'button', 'aria-label': 'Clear the name', onclick: () => { nameIn.value = ''; E.p = Object.assign({}, E.p, { fileName: '' }); nameIn.focus(); clear.hidden = true; keep(); } }, icon('close', 16));
@@ -8618,19 +8698,31 @@ function clipStudio(r, c, o, saved, cat) {
 		nameIn.addEventListener('input', () => { E.p = Object.assign({}, E.p, { fileName: nameIn.value }); clear.hidden = !nameIn.value; keep(); });
 		const px = (small) => { const z = frameSize(small); return Math.min(z.w, z.h) + 'p'; };
 		const mb = (small) => Studio.sizeLabel(((frameSize(small).bitrate + 128000) * total()) / 8000);
-		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + ' words' : null, video && p.photos.length ? p.photos.length + ' photos' : null, p.music ? 'music' : null].filter(Boolean).join(' · ');
+		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + (p.words.length === 1 ? ' word' : ' words') : null, video && p.photos.length ? p.photos.length + (p.photos.length === 1 ? ' photo' : ' photos') : null, p.music ? 'music' : null].filter(Boolean).join(' · ');
 		const kids = [h('div.st-field', h('small', 'File name'), h('div.st-name', nameIn, clear, h('span.st-ext', '.' + recorderType().ext))),
 			h('div.st-field', h('small', 'Size'), seg('Size', [[false, 'Full size · ' + px(false)], [true, 'WhatsApp · ' + px(true)]], p.small, (v) => { if (!ex) { E.p = Object.assign({}, E.p, { small: v }); keep(); paintSheet(); } }),
 				h('small.st-hint-line', 'About ' + mb(p.small) + (p.small ? ', a small file for chats' : ''))),
+			h('div.st-field', h('small', 'Thumbnail'), coverRow(moment)),
 			h('div.st-field', h('small', 'What’s in it'), h('div.cs-what', what))];
 		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')), h('button.btn.outline', { type: 'button', 'data-key': 'export-stop', onclick: () => ex.stop() }, 'Stop')));
-		else kids.push(h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo(save) }, icon(save ? 'down' : 'export', 18), save ? 'Save and download' : 'Export video'));
-		return sheet(save ? 'Save the video' : 'Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
+		else kids.push(failed ? h('p.st-fail', { role: 'alert' }, 'The export didn’t finish, so nothing was saved. Your edits are kept: you can try again.') : null, h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo() }, icon('export', 18), 'Export video'));
+		return sheet('Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
 	function paintSheet() {
-		const s = S.sheet;
-		sheetHost.replaceChildren(!s ? '' : s === 'export' ? exportSheet(false) : s === 'save' ? exportSheet(true) : s === 'whatsin' ? whatsInSheet() : s === 'again' ? againSheet() : s === 'clips' ? clipsSheet()
-			: s.word ? wordSheet(s) : s.add ? addSheet(s) : '');
+		const s = S.sheet, old = sheetHost.querySelector('.st-sheet'), key = old && old.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+		const top = old && old.scrollTop, row = old && old.querySelector('.cs-covers'), left = row && row.scrollLeft;
+		sheetHost.replaceChildren(!s ? '' : s === 'whatsin' ? whatsInSheet() : s === 'again' ? againSheet() : s === 'clips' ? clipsSheet()
+			: s.word ? wordSheet(s) : s.add ? addSheet(s) : exportSheet(s.moment, s.failed));
+		const now = sheetHost.querySelector('.st-sheet');
+		/* closed: the focus goes back to what opened it, or else to the tools, so the keys (Ctrl+Z) still work */
+		if (old && !now) (dlg.querySelector('[data-key="' + (old.getAttribute('aria-label') === 'Export' ? 'ex-action' : S.from) + '"]') || toolsHost.querySelector('button') || dlg).focus();
+		/* drawn again while open (a choice, the progress): it stays where it was, with the focus */
+		if (!old || !now) return;
+		now.scrollTop = top;
+		const covers = now.querySelector('.cs-covers');
+		if (covers && left != null) covers.scrollLeft = left;
+		const el = key && now.querySelector('[data-key="' + key + '"]');
+		if (el) el.focus();
 	}
 
 	/* ---------- export: the video plays through once while the browser records it, then downloads */
@@ -8652,7 +8744,7 @@ function clipStudio(r, c, o, saved, cat) {
 		const it = (video ? E.p.photos : E.p.shots).find((x) => x.id === cv);
 		return it ? imgOf(it.blob) : null;
 	}
-	async function makeVideo(save) {
+	async function makeVideo() {
 		if (!window.MediaRecorder || !window.HTMLCanvasElement.prototype.captureStream) return toast('This browser can’t make videos. Try Chrome, Edge or Safari 14.1 or later.');
 		stopPlay(); ac.resume();
 		const sz = frameSize(E.p.small), kind = recorderType(), cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
@@ -8665,11 +8757,12 @@ function clipStudio(r, c, o, saved, cat) {
 		let rec;
 		try { rec = new MediaRecorder(stream, Object.assign(kind.mime ? { mimeType: kind.mime } : {}, { videoBitsPerSecond: sz.bitrate, audioBitsPerSecond: 128000 })); } catch { return toast('This browser couldn’t start making the video.'); }
 		const chunks = [];
-		let stopped = false, timer = 0;
+		let stopped = false, failed = false, timer = 0;
 		rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
 		const finish = () => { clearInterval(timer); stopSources(); clock = null; if (vid) { vid.pause(); vidNode.disconnect(); vidNode.connect(soundGain); } S.exporting = null; };
 		rec.onstop = () => {
 			finish();
+			if (failed) { if (S.sheet) S.sheet.failed = true; return paint(); }
 			if (stopped) { paint(); return toast('Stopped. Nothing was saved.'); }
 			const type = (rec.mimeType || kind.mime || 'video/mp4').split(';')[0], blob = new Blob(chunks, { type });
 			const name = Studio.fileName(E.p.fileName) + '.' + (/webm/.test(type) ? 'webm' : 'mp4');
@@ -8679,20 +8772,26 @@ function clipStudio(r, c, o, saved, cat) {
 			S.made = { url: URL.createObjectURL(blob), blob, name, about: (E.p.shape ? Studio.shapes[E.p.shape].label : 'As filmed') + (E.p.small ? ' · WhatsApp' : '') + ' · ' + Studio.sizeLabel(blob.size) };
 			S.sheet = null; paint();
 		};
-		S.exporting = { pct: 0, stop: () => { stopped = true; try { rec.stop(); } catch { finish(); paint(); } } };
+		if (S.sheet) S.sheet.failed = false;
+		const ex = { pct: 0, stop: () => { stopped = true; try { rec.stop(); } catch { finish(); paint(); } } };
+		S.exporting = ex;
+		const fail = () => { if (S.exporting !== ex || stopped) return; failed = true; ex.stop(); };
 		const t0 = ac.currentTime + 0.08;
-		if (video) { S.pi = 0; vid.currentTime = E.p.parts[0].fromMs / 1000; await new Promise((ok) => { vid.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 1500); }); vid.play().catch(() => {}); } else scheduleSound(sg, 0, t0);
+		if (video) { S.pi = 0; vid.currentTime = E.p.parts[0].fromMs / 1000; await new Promise((ok) => { vid.addEventListener('seeked', ok, { once: true }); setTimeout(ok, 1500); }); vid.play().catch(fail); } else scheduleSound(sg, 0, t0);
 		scheduleMusic(dest, 0, t0);
 		clock = { at: t0, base: 0 };
 		rec.start(1000);
 		/* a timer, not frames: it keeps drawing while the window is behind another */
+		let last = -1, since = performance.now();
 		timer = setInterval(() => {
 			let t;
 			if (video) {
 				const parts = E.p.parts, p = parts[S.pi], ft = vid.currentTime * 1000;
-				if (ft >= p.toMs - 15 || vid.ended) { if (S.pi + 1 < parts.length) { S.pi++; vid.currentTime = parts[S.pi].fromMs / 1000; } else t = total(); }
+				if (ft >= p.toMs - 15 || vid.ended) { if (S.pi + 1 < parts.length) { S.pi++; vid.currentTime = parts[S.pi].fromMs / 1000; t = Cuts.startOf(parts, S.pi); } else t = total(); }
 				if (t == null) t = Math.min(total(), Cuts.startOf(parts, S.pi) + Math.max(0, ft - p.fromMs));
 			} else t = Math.min(total(), nowT());
+			/* 20 s on screen without moving at all: it won't finish. A slow one that moves is never cut off. */
+			if (t !== last || document.hidden) { last = t; since = performance.now(); } else if (t < total() && performance.now() - since > 20000) return fail();
 			drawFrame(g, sz.w, sz.h, t, t < 100, cover);
 			const pct = Math.floor((t / total()) * 100);
 			if (S.exporting && pct !== S.exporting.pct) { S.exporting.pct = pct; paintSheet(); }
@@ -8707,7 +8806,7 @@ function clipStudio(r, c, o, saved, cat) {
 			if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: m.name }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
 			download(m.name, m.blob); toast('Sharing isn’t available here, so the video was downloaded again.');
 		};
-		const back = () => { v.pause(); S.made = null; paint(); };
+		const back = () => { v.pause(); S.made = null; paint(); dlg.querySelector('.ex-action').focus(); };
 		return [edTop({ small: 'Clip Studio', title: 'Your video', closeName: 'Keep editing', onclose: back }), h('div.st-viewer-stage', v), h('div.st-saved', icon('check', 18), 'Downloaded as ' + m.name + ' · ' + m.about),
 			h('div.row.st-viewer-actions', h('button.btn.primary.big.grow', { type: 'button', 'data-key': 'made-share', onclick: share }, icon('share', 18), 'Share'), h('button.btn.tonal.big.grow', { type: 'button', 'data-key': 'made-back', onclick: back }, icon('edit', 18), 'Keep editing'))];
 	}
@@ -8726,7 +8825,12 @@ function clipStudio(r, c, o, saved, cat) {
 		body.hidden = false; viewer.hidden = true;
 		dlg.classList.toggle('full', S.full); fullBar.hidden = !S.full;
 		if (S.full) paintFull();
+		/* what had the focus as a sheet opens, before the keys are drawn again */
+		if (S.sheet && !sheetHost.querySelector('.st-sheet')) S.from = document.activeElement && document.activeElement.dataset.key;
+		const had = dlg.contains(document.activeElement);
 		paintTop(); paintTransport(); paintTools(); paintTabs(); paintSheet();
+		/* a key that had the focus may be gone now: it stays in Clip Studio, or Ctrl+Z and Space would go unheard */
+		if (had && !dlg.contains(document.activeElement)) dlg.focus();
 		requestAnimationFrame(() => { frame(); paintTl(); });
 	}
 
@@ -8759,6 +8863,10 @@ function clipStudio(r, c, o, saved, cat) {
 		if (S.exporting) return;
 		if (S.sheet) { S.sheet = null; paint(); } else if (S.full) { S.full = false; paint(); } else if (S.slider || S.mark != null || S.sel) { S.slider = null; S.mark = null; S.sel = null; paint(); } else close();
 	});
+	/* some browsers close it on a repeated Escape or Back whatever 'cancel' says: back up it comes (our own close() takes it away first) */
+	let held = null;
+	dlg.addEventListener('focusin', (e) => { held = e.target; });
+	dlg.addEventListener('close', () => { if (!dlg.isConnected) return; const at = held; dlg.showModal(); (at && at.isConnected ? at : dlg).focus(); });
 	/* Space plays; Ctrl+Z undoes; keys don't reach the page underneath (its Space makes a clip) */
 	dlg.addEventListener('keydown', (e) => {
 		const tg = e.target, typing = tg && /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName) && tg.type !== 'range' && tg.type !== 'checkbox';
@@ -8918,52 +9026,15 @@ const VS = {
 			g.globalAlpha = a;
 			if (p.look !== 'full') {
 				g.fillStyle = 'rgba(0,0,0,.43)'; VS.roundRect(g, b.x, b.y + 6 * u, b.w, b.h + 4 * u, r); g.fill();
-				if (p.look === 'corner') { g.fillStyle = '#fff'; VS.roundRect(g, b.x - 5 * u, b.y - 5 * u, b.w + 10 * u, b.h + 10 * u, r + 4 * u); g.fill(); }
+				if (p.look === 'corner') { g.fillStyle = INK.white; VS.roundRect(g, b.x - 5 * u, b.y - 5 * u, b.w + 10 * u, b.h + 10 * u, r + 4 * u); g.fill(); }
 			}
 			VS.roundRect(g, b.x, b.y, b.w, b.h, r); g.clip();
-			if (p.look === 'full') { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); }
+			if (p.look === 'full') { g.fillStyle = INK.black; g.fillRect(0, 0, w, h); }
 			const s = Math.max(b.w / p.img.naturalWidth, b.h / p.img.naturalHeight) * grow;
 			const dw = p.img.naturalWidth * s, dh = p.img.naturalHeight * s;
 			g.drawImage(p.img, b.x + b.w / 2 - dw / 2, b.y + b.h / 2 - dh / 2, dw, dh);
 			g.restore();
 		}
-	},
-	band(g, text, x, y, pad, bg, ink, u) {
-		const tw = g.measureText(text).width, asc = parseFloat(g.font) * 0.8, desc = parseFloat(g.font) * 0.25;
-		g.save();
-		if (bg) { g.fillStyle = bg; VS.roundRect(g, x - pad, y - asc - pad * 0.6, tw + pad * 2, asc + desc + pad * 1.2, 8 * u); g.fill(); }
-		else { g.shadowColor = 'rgba(0,0,0,.8)'; g.shadowBlur = 6 * u; g.shadowOffsetY = 2 * u; }
-		g.fillStyle = ink; g.fillText(text, x, y);
-		g.restore();
-	},
-	/** The words showing at t: titles near the top, lower thirds at the lower left, texts in the middle. */
-	drawWords(g, w, h, words) {
-		const u = Math.min(w, h) / 1080, blue = 'rgb(0,71,135)', font = (px, bold) => (bold ? '700 ' : '400 ') + Math.round(px) + 'px "Roboto Flex", system-ui, sans-serif';
-		g.textBaseline = 'alphabetic';
-		for (const b of words) {
-			const bg = b.look === 'white' ? '#fff' : b.look === 'plain' ? null : blue, ink = b.look === 'white' ? 'rgb(20,20,24)' : '#fff';
-			if (b.kind === 'lower') {
-				g.font = font(46 * u, true);
-				const x = 64 * u, y2 = h - 90 * u, y1 = b.line2 ? y2 - 70 * u : y2;
-				VS.band(g, b.text, x, y1, 18 * u, bg, ink, u);
-				if (b.line2) { g.font = font(34 * u, false); VS.band(g, b.line2, x, y2 + 8 * u, 14 * u, b.look === 'plain' ? null : 'rgba(240,240,240,.92)', b.look === 'plain' ? '#fff' : 'rgb(20,20,24)', u); }
-			} else if (b.kind === 'title') {
-				g.font = font(64 * u, true);
-				VS.band(g, b.text, (w - g.measureText(b.text).width) / 2, 150 * u, 22 * u, bg, ink, u);
-			} else {
-				g.font = font(52 * u, true);
-				VS.band(g, b.text, (w - g.measureText(b.text).width) / 2, h / 2 + 20 * u, 20 * u, bg, ink, u);
-			}
-		}
-	},
-	/** One frame: the video (moved left while a photo is beside the speaker), the photos, the words. */
-	drawFrame(g, w, h, video, P, t) {
-		g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
-		const shift = 0.25 * w * VS.beside(P.photos, t);
-		if (video && video.readyState >= 2) g.drawImage(video, -shift, 0, w, h);
-		const words = P.words.filter((b) => t >= b.from && t < b.to);
-		VS.drawPhotos(g, w, h, P.photos.filter((p) => t >= p.from && t < p.to), t, words.some((b) => b.kind === 'lower'));
-		VS.drawWords(g, w, h, words);
 	},
 	/* what was added, kept in this browser per job: words, and photos as their own blobs */
 	async load(job) {
@@ -9092,12 +9163,24 @@ function failure(error, code, missing, startMs) {
 		: missing || code === 'recording_missing' ? "The PC can't find this recording. Check it's in OBS's recordings folder."
 			: code === 'disk_full' ? 'The PC is out of space. Free some there, then try Extract again.'
 				: code === 'tools_missing' ? 'The PC app is missing a part it needs. Install OBS Director again.'
+					: code === 'nothing_captured' ? 'Nothing of this clip was recorded.'
 					: code === 'recording_unreadable' || code === 'piece_damaged' ? "The PC couldn't read part of the recording. Check it plays at " + at + ' on the PC.'
 						: code === 'wrong_length' ? 'The video came out the wrong length. ' + again
 							: code === 'no_sound' ? "The video came out with no sound. Check the recording's sound at " + at + ' on the PC.'
 								: code === 'save_failed' ? "The PC couldn't save the video. Check its videos folder, then try Extract again."
 									: plainWords(error) ? error : "The PC couldn't make this video. " + again;
 	return { line, details: ktTrim(error) && error !== line ? noFolders(error) : null };
+}
+const failTitle = (j) => (j.errorCode === 'nothing_captured' ? 'This clip has no video' : 'The video didn’t work');
+/**
+ * Nothing of the clip was recorded: the same ask fails the same way, so no key offers it, until the start or end that would be
+ * asked for now (the booth list's, else [own]) differs from what that job was asked with.
+ */
+function noRetry(j, own) {
+	if (!j || j.errorCode !== 'nothing_captured' || !videoFailed(j)) return false;
+	const on = (booth.lists[j.file] || []).find((b) => b.id === j.clipId);
+	const cut = on ? { startMs: on.from, endMs: on.to, skips: on.skips } : own;
+	return !cut || Queue.sameCut(j, Queue.cut(cut));
 }
 const queueLine = (q) => (q.space ? 'Waiting for space on the PC. It starts by itself once there is room.' : q.off ? "The PC app isn't running. It starts it once it is."
 	: q.paused ? 'Paused on the PC.' : q.after ? 'Starts when OBS stops recording and streaming.' : q.ahead === 0 ? 'The PC starts it as soon as it can.'
@@ -9135,8 +9218,9 @@ function videoStand(r, c, x) {
 		act: controller ? 'again' : null, button: controller ? 'Extract again' : null, full: 'Extract video again', fn: extract, short: 'Changed since asked' });
 	else if (failed) {
 		const why = failure(v.error || '', v.errorCode || '', v.state === 'missing', x.fileClip.startMs);
-		s = b({ step: 'failed', tone: 'bad', ic: 'alert', title: 'The video didn’t work', line: why.line, details: why.details, act: controller ? 'again' : 'ask',
-			button: controller ? 'Extract again' : 'Ask again', full: controller ? 'Extract video again' : 'Ask the booth for the video', fn: extract, short: 'Didn’t work' });
+		const again = !noRetry(v, x.fileClip);
+		s = b({ step: 'failed', tone: 'bad', ic: 'alert', title: failTitle(v), line: why.line, details: why.details, act: controller ? 'again' : 'ask',
+			button: !again ? null : controller ? 'Extract again' : 'Ask again', full: controller ? 'Extract video again' : 'Ask the booth for the video', fn: extract, short: 'Didn’t work' });
 	} else if (running) s = b({ step: 'extracting', tone: 'busy', ic: 'sync', title: 'Extracting the video', line: 'The PC is cutting it from the recording', ...(whenReady ? ready() : {}), note: later, quiet: !!later,
 		pct, extracted: v.progress || 0, extractedLabel: 'Extracting', short: 'Extracting ' + pct });
 	else if (pending) {
@@ -9162,7 +9246,7 @@ function videoStand(r, c, x) {
 function videoCard(s) {
 	if (!s) return null;
 	const wide = s.button && !s.quiet && (s.act === 'whenReady' || s.step === 'failed' || !!s.second);
-	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.step === 'failed' ? 'bad' : s.tone === 'warn' ? 'warn' : s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
+	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.tone === 'warn' ? 'warn' : s.step === 'failed' || s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
 	const key = (label, full, fn, k) => h('button.cp-btn.text', { type: 'button', 'data-key': k, 'aria-label': full, onclick: fn }, label);
 	const part = (v, label) => h('div.ci-part' + (v >= 1 ? '.full' : ''), h('div.ci-bar', h('i', { style: { width: Math.round(Math.min(1, v) * 100) + '%' } })), h('span', label));
 	return h('section.ci-video.tone-' + s.tone, { 'aria-label': 'Video' },
@@ -9414,7 +9498,7 @@ function clipPageRows(r, c, key, close) {
 	};
 	const canVideo = hasVideo && controller;
 	const still = hasVideo && x.fileClip ? heroStill(x.file, x.fileClip.startMs + Math.min(3000, lenMs / 3)) : null;
-	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': canVideo ? 'The video. Play it.' : 'The sound. Play it.',
+	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': (canVideo ? 'The video, ' : 'The sound, ') + clipLength(lenMs) + '. Play it.',
 		onclick: canVideo ? playVideo : playAudio, style: still ? { backgroundImage: 'url("' + still + '")' } : undefined },
 		hasVideo ? null : heroWave(r, c),
 		h('span.ci-pic-play', { 'aria-hidden': 'true' }, icon('play', 30)),
@@ -9833,7 +9917,7 @@ function stageView() {
 	const running = state.clipStart !== null;
 	const r = sessionEntry();
 	const lost = state.link !== 'connected', known = !!state.status;
-	const ok = canClip();
+	const ok = canStartClip();
 	/* the screen kept awake while Stage mode is up, whatever Keep the screen on says; Monitor gives it back */
 	if (!lost) wake.hold(true);
 	const top = lost ? bind(h('span.sg-status.lost'), () => 'No connection to ' + (state.pc || 'the PC') + ' · last seen ' + (s.recActive ? 'recording' : 'stopped'))
@@ -9843,21 +9927,26 @@ function stageView() {
 	const clips = r ? r.clips : [];
 	const newest = clips.slice().sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
 	const noteC = state.noteFor && r && r.clips.find((c) => c.id === state.noteFor.id);
+	/* a clip now would be sound only (nothing at all is said on the key) */
+	const soundOnly = () => noVideo() && !clipEmpty();
 	const lineText = () => (running && reminder.showing ? 'Still clipping? ' + Math.floor(runningClipMs() / 60000) + ' min so far'
-		: running ? nextClipName() + ' started ' + clockAt(r, state.clipStart)
+		: running ? (noVideo() ? runningSoundOnly() : nextClipName() + ' started ' + clockAt(r, state.clipStart))
 			: cancelUndoable() ? 'Clip cancelled'
 				: noteC ? clipLength(keptMs(noteC)) + ' saved · note it later in Recordings'
-					: freshSaved() || clipsText(clips.length).replace('No clips', '0 clips') + ' so far' + (newest ? ' · last one saved ' + clipLength(keptMs(newest)) : ''));
-	const why = lost ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : 'Waiting for OBS';
+					: clipEmpty() ? emptyWords()
+					: freshSaved() || (soundOnly() ? soundOnlyWords() : clipsText(clips.length).replace('No clips', '0 clips') + ' so far' + (newest ? ' · last one saved ' + clipLength(keptMs(newest)) : '')));
+	/* (a clip that would be empty says so on the line above the key, where there is room for the sentence) */
+	const why = lost ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : clipEmpty() ? emptyWords() : 'Waiting for OBS';
+	const amber = running ? reminder.showing || noVideo() : !cancelUndoable() && !noteC && (clipEmpty() || (!freshSaved() && soundOnly()));
 	const key = h('button.sg-key' + (running ? '.running' : ok ? '' : '.off'), { type: 'button', 'data-key': 'clip', disabled: !ok && !running, onclick: () => clipKeyPress('stage'),
 		'aria-label': running ? 'End clip' : ok ? 'Start clip, ' + nextClipName() : 'Start clip, ' + why },
 	running ? [bind(h('span.sg-len'), () => clipLength(runningClipMs())), h('span.sg-word', icon('stop', 24), 'End clip')]
-		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok ? null : h('span.sg-why', why)]);
+		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok || clipEmpty() ? null : h('span.sg-why', why)]);
 	/* under the key: Clip that while idle, Cancel clip while one runs, then Undo for as long as Monitor offers it */
 	const second = running ? h('button.sg-second', { type: 'button', 'data-key': 'stage-cancel', onclick: cancelClip }, 'Cancel clip')
 		: cancelUndoable() ? h('button.sg-second', { type: 'button', 'data-key': 'stage-undo', onclick: runUndo }, icon('undo', 20), 'Undo cancel')
-			: h('button.sg-second', { type: 'button', 'data-key': 'stage-last', onclick: clipLast, disabled: !canClipLast(), 'aria-label': 'Clip that: save the last ' + settings.clipLastSec + ' seconds now' }, icon('replay', 20), 'Clip that · last ' + lastSecWords());
-	if (!running && !cancelUndoable()) live.push([second, null, () => { const c = canClipLast(); if (second.disabled === c) second.disabled = !c; }]);
+			: h('button.sg-second', { type: 'button', 'data-key': 'stage-last', onclick: clipLast, disabled: !canClipLast(), 'aria-label': clipLastName() }, icon('replay', 20), 'Clip that · last ' + lastSecWords());
+	if (!running && !cancelUndoable()) live.push([second, null, () => { const c = canClipLast(); if (second.disabled === c) { second.disabled = !c; second.setAttribute('aria-label', clipLastName()); } }]);
 	return h('main.sg', h('h1.sr', 'Stage mode'),
 		h('div.sg-top', h('span.sg-where', { role: 'status' }, h('span.dot', { style: { background: dotInk } }), top),
 			h('button.sg-exit', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Exit stage mode')),
@@ -9866,7 +9955,7 @@ function stageView() {
 				known ? bind(h('div.sg-time' + (clockOn ? '' : '.muted')), () => tc(nowFileTimeMs())) : h('div.sg-time.muted', '–:–:–'),
 				/* the level only while listening: an empty meter would look like a silent mix */
 				state.listening && !lost ? meterBlock(true) : h('div.sg-hint', 'Level shows while you listen' + (hasKeyboard() ? ' · press L' : '')),
-				bind(h('div.sg-line' + (running && reminder.showing ? '.amber' : ''), { role: 'status' }), lineText),
+				bind(h('div.sg-line' + (amber ? '.amber' : ''), { role: 'status' }), lineText),
 				hasKeyboard() ? h('div.sg-keys-hint', 'Space starts and ends a clip. Esc leaves stage mode.') : null),
 			h('div.sg-act', key, second)));
 }

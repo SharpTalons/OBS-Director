@@ -532,7 +532,7 @@ private fun ClipTile(r: Recording, c: Clip, playing: Boolean, videoPath: String?
             }
             if (playing) Icon(Icons.Outlined.Stop, null, tint = T.onPrimary, modifier = Modifier.align(Alignment.Center).size(28.dp))
             Text(clipLength(c.keptMs), style = Type.label.copy(fontWeight = FontWeight.SemiBold, color = Color.White),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(horizontal = 6.dp, vertical = 2.dp))
+                modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(8.dp)).background(T.overPicture).padding(horizontal = 6.dp, vertical = 2.dp))
         }
         val tag = c.tags.firstOrNull()?.let { dev.sharptalons.obsdirector.core.Tag.of(it)?.label ?: it }
         // the words take only the height they need (one 48 dp target): a clip with a note opens Clip info; one without offers
@@ -772,8 +772,9 @@ fun ClipDock(modifier: Modifier = Modifier) {
     val running = clipStart != null
     val sessionId = Director.sessionId
     val session = recordings.firstOrNull { it.file == sessionId }
+    val noVideo by remember { Director.noVideoNow }.collectAsState(null)
     val line = dockLine(DockIn(running, stillMin, Director.nextClipName(), session?.let { clockAt(it, clipStart ?: 0) } ?: "",
-        undoable, note != null, saved, link == LinkState.CONNECTED, link == LinkState.LOST, Director.pc.value?.name ?: "the PC", obsClosed, sessionId != null))
+        undoable, note != null, saved, link == LinkState.CONNECTED, link == LinkState.LOST, Director.pc.value?.name ?: "the PC", obsClosed, sessionId != null, noVideo))
     Column(modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(T.surface)
         .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 10.dp).semantics { paneTitle = "Clips" }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {

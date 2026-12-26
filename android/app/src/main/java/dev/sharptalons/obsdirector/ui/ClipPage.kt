@@ -142,6 +142,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     var downloading by remember { mutableStateOf(false) }
     var shareAsk by remember { mutableStateOf(false) }
     val asks by Booth.requests.collectAsState()
+    val boothLists by Booth.lists.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
 
     // the clip's sound changed since its video was made
@@ -154,6 +155,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
         pv?.let { wanted["${it.file}|${c.id}"] }, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
         pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
+        sameFailureAgain(job, pv?.let { boothLists[it.file]?.firstOrNull { b -> b.id == c.id }?.asClip() ?: it.fileClip }),
         pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0, notRecorded = notRecordedNow(r, c),
         unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
@@ -218,7 +220,6 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     }
 
     val jobsNow by Booth.jobs.collectAsState()
-    val boothLists by Booth.lists.collectAsState()
     val pcOnce by Booth.once.collectAsState()
     if (extracting && pv != null) ExtractSheet(pv.file, pv.n, c, pv.fileClip.keptMs, status.recActive && status.file == pv.file, pv.controller,
         queued = queuedJob(jobsNow, boothLists, pv.file, pv.fileClip), canChange = pcOnce,
@@ -245,12 +246,12 @@ private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, onTap: () -> 
             val frame = rememberFrame(video.path, video.savedAt)
             if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else SoundBars(rememberClipPeaks(r, c), Modifier.fillMaxWidth().fillMaxHeight(0.5f).padding(horizontal = 28.dp))
-        Box(Modifier.size(64.dp).clip(CircleShape).background(Color(0xB30A0C10)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(64.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
         }
         Text(clipLength(if (video != null && video.lengthMs > 0) video.lengthMs else c.keptMs),
             style = Type.body.copy(color = Color.White, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
-            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xB3000000)).padding(horizontal = 8.dp, vertical = 2.dp))
+            modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(10.dp)).background(T.lengthOverPicture).padding(horizontal = 8.dp, vertical = 2.dp))
     }
 }
 

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -57,7 +58,6 @@ import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.LocalMovies
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Pause
@@ -73,7 +73,6 @@ import androidx.compose.material.icons.outlined.TextDecrease
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.TextIncrease
 import androidx.compose.material.icons.outlined.Title
-import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -119,6 +118,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -197,6 +198,8 @@ internal class StudioUi(startTab: StudioCat) {
     /** the words in the word sheet, and whether they are new */
     var editing by mutableStateOf<WordBlock?>(null)
     var exportOpen by mutableStateOf(false)
+    /** the Export sheet's "Where it goes": in place of the video on the phone, or a separate file */
+    var replace by mutableStateOf(true)
     internal var player: StudioPlayer? by mutableStateOf(null)
     /** the music's lowering for speech as the preview has it, for a save that makes the video */
     var duck: FloatArray = FloatArray(0)
@@ -214,9 +217,10 @@ internal class StudioUi(startTab: StudioCat) {
  */
 internal class StudioSide(
     val title: String,
-    val action: String,
+    /** whether Export can be pressed */
     val actionEnabled: Boolean = true,
-    val onAction: () -> Unit,
+    /** for a video: puts what was made here in place of the one on the phone; false when nothing has changed */
+    val replace: (() -> Boolean)? = null,
     val menu: @Composable () -> Unit,
     val banner: @Composable () -> Unit = {},
     val sources: Map<String, StudioSource>,
@@ -477,15 +481,20 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 EditorTop(small = "Clip Studio · " + if (ed.project.dirty) "not saved yet" else "saved", title = side.title,
-                    onClose = { running?.cancel(); ui.pause(); onClose() }, action = side.action, actionEnabled = side.actionEnabled && progress == null,
-                    onAction = { ui.pause(); side.onAction() }, menu = side.menu)
+                    onClose = { running?.cancel(); ui.pause(); onClose() }, action = "Export", actionEnabled = side.actionEnabled && progress == null,
+                    onAction = {
+                        ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project))
+                        ui.replace = true; ui.exportOpen = true
+                    }, menu = side.menu)
                 side.banner()
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    // the picture keeps at least 35% of the room; the timeline scrolls when its lanes don't fit
-                    val laneRoom = studioTimelineHeight(p)
-                    val timelineH = minOf(laneRoom, (maxHeight * 0.65f - 52.dp).coerceAtLeast(120.dp))
+                    // the picture keeps at least 45% of the room; the timeline scrolls when its lanes don't fit
+                    var transportH by remember { mutableStateOf(52.dp) }
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val timelineH = minOf(studioTimelineHeight(p), (maxHeight * 0.55f - transportH).coerceAtLeast(96.dp))
                     Column(Modifier.fillMaxSize()) {
                         StudioPicture(ed, ui, side, bitmaps, Modifier.weight(1f).fillMaxWidth())
+                        Box(Modifier.onSizeChanged { transportH = with(density) { it.height.toDp() } }) {
                         EditorTransport(left = { EditorTime(ui.t, total) }, playing = playing, enabled = player != null && !side.loading,
                             onPlay = { if (playing) ui.pause() else player?.play() },
                             right = {
@@ -493,6 +502,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                                 EditorIconButton(Icons.AutoMirrored.Outlined.Redo, "Redo", ed.canRedo) { ed.redo(); ui.choose(null); ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts))) }
                                 EditorIconButton(Icons.Outlined.Fullscreen, "Full screen") { ui.fullScreen = true }
                             })
+                        }
                         StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH),
                             onAddWords = { ui.tab = StudioCat.WORDS; addWords(ed, ui, "title") },
                             onAddPhotos = { ui.tab = StudioCat.PICTURE; side.onAddPhotos() },
@@ -503,9 +513,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 Column(Modifier.fillMaxWidth().background(T.surface)) {
                     val slider = ui.slider
                     if (slider != null) StudioSliderRow(ed, ui, slider, total)
-                    else StudioTools(ed, ui, side, bitmaps, loadingMusic, onSong = { pickSong.launch("audio/*") }, onExport = {
-                        ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project)); ui.exportOpen = true
-                    })
+                    else StudioTools(ed, ui, side, loadingMusic, onSong = { pickSong.launch("audio/*") })
                     Box(Modifier.fillMaxWidth().height(1.dp).background(T.border))
                     EditorTabs(StudioCat.entries.map { EditorTab(it.name, it.short, it.icon) }, ui.tab.name) { id ->
                         ui.tab = StudioCat.valueOf(id); ui.choose(null); ui.cutMark = null
@@ -514,6 +522,8 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             }
             if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total)
             made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: side.videoAspect ?: (9f / 16f), onShare = { ShareOut.open(context, m.file, "video/mp4", "Share this video") }, onEdit = { made = null }) }
+            // this window lies over the app's: its messages are said here
+            Messages(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 56.dp)) // below the top bar: its keys stay free
         }
     }
 
@@ -527,7 +537,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
         }, onDismiss = { ui.editing = null })
     }
-    if (ui.exportOpen) ExportSheet(ed, side, total, progress, onExport = { export() }, onStop = { running?.cancel(); running = null; progress = null },
+    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { running?.cancel(); running = null; progress = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
         onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName) }; ui.seek(0) },
@@ -562,14 +572,12 @@ internal fun addWords(ed: StudioEditor, ui: StudioUi, kind: String) {
 internal val StudioCat.short: String get() = if (this == StudioCat.PICTURE) "Picture" else label
 internal val StudioCat.icon: ImageVector get() = when (this) {
     StudioCat.CANVAS -> Icons.Outlined.AspectRatio; StudioCat.TRIM -> Icons.Outlined.ContentCut; StudioCat.PICTURE -> Icons.Outlined.Image
-    StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.Title; StudioCat.THUMBNAIL -> Icons.Outlined.Wallpaper
-    StudioCat.EXPORT -> Icons.Outlined.IosShare
+    StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.Title
 }
 
 /** The tool row: the chosen thing's tools after Done, or the open tab's with its main add key first. */
 @Composable
-private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, loadingMusic: Boolean,
-                        onSong: () -> Unit, onExport: () -> Unit) {
+private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadingMusic: Boolean, onSong: () -> Unit) {
     val p = ed.project
     val video = p.kind == StudioProject.VIDEO
     val total = Cuts.total(p.parts)
@@ -672,10 +680,6 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
                     if (video) ToolKey("As filmed", StudioIcons.shape(side.videoAspect ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
                     StudioExport.Shape.entries.forEach { sh -> ToolKey(sh.label, StudioIcons.shape(sh.ratio), on = p.shape == sh || (!video && p.shape == null && sh == StudioExport.Shape.TALL)) { ed.edit { copy(shape = sh) } } }
                     ToolKey(if (p.fill) "Fill" else "Fit", if (p.fill) Icons.Outlined.Crop else Icons.Outlined.FitScreen, on = p.fill) { ed.edit { copy(fill = !fill) } }
-                    if (!video) {
-                        StudioExport.Between.entries.forEach { b -> ToolKey(b.label, Icons.Outlined.Contrast, on = p.between == b) { ed.edit { copy(between = b) } } }
-                        ToolKey("Slow zoom", Icons.Outlined.ZoomIn, on = p.zoom) { ed.edit { copy(zoom = !zoom) } }
-                    }
                 }
                 StudioCat.TRIM -> {
                     val inside = p.parts.indices.any { i -> val s = Cuts.startOf(p.parts, i); ui.t > s && ui.t < s + p.parts[i].lengthMs }
@@ -691,7 +695,6 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
                     ToolKey("Add photos", Icons.Outlined.Add, main = true) { side.onAddPhotos() }
                     ToolKey("From recording", Icons.Outlined.LocalMovies, enabled = !side.fetching) { side.onFromRecording() }
                     if (!video) {
-                        ToolKey(if (p.fill) "Fill" else "Fit", if (p.fill) Icons.Outlined.Crop else Icons.Outlined.FitScreen, on = p.fill) { ed.edit { copy(fill = !fill) } }
                         ToolKey(p.between.label, Icons.Outlined.Contrast, on = p.between != StudioExport.Between.CUT) {
                             ed.edit { copy(between = StudioExport.Between.entries[(between.ordinal + 1) % StudioExport.Between.entries.size]) }
                         }
@@ -708,17 +711,6 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
                     ToolKey("Title", Icons.Outlined.TextFields, main = true) { addWords(ed, ui, "title") }
                     ToolKey("Lower third", Icons.AutoMirrored.Outlined.List) { addWords(ed, ui, "lower") }
                     ToolKey("Text", Icons.Outlined.Edit) { addWords(ed, ui, "text") }
-                }
-                StudioCat.THUMBNAIL -> {
-                    ToolKey("First picture", Icons.Outlined.Image, on = p.cover.isBlank()) { ed.edit { copy(cover = "") } }
-                    val pics = (p.shots.map { it.path } + p.photos.sortedBy { it.fromMs }.map { it.path }).distinct()
-                    pics.forEachIndexed { i, path -> PictureKey("Photo ${i + 1}", bitmaps[path], on = p.cover == path) { ed.edit { copy(cover = path) } } }
-                    if (video) UseThisMoment(ed, ui, side)
-                }
-                StudioCat.EXPORT -> {
-                    ToolKey("Export", Icons.Outlined.FileDownload, main = true, enabled = !side.loading) { onExport() }
-                    Text(if (video) "A separate file in OBS Director › Clip Studio. The video on the phone stays as it is." else "File name, size, and WhatsApp or full size",
-                        style = Type.meta, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 8.dp).widthIn(max = 240.dp))
                 }
             }
         }
@@ -814,36 +806,48 @@ private fun StudioSliderRow(ed: StudioEditor, ui: StudioUi, which: StudioSlider,
     }
 }
 
-/** The export sheet: the file name, full or WhatsApp size with its pixels and about how many MB, what's in it, Export; then progress with Stop. */
+/**
+ * The Export sheet. For a video, where it goes: in place of the one on the phone, or a separate file. Then the thumbnail, and for a
+ * new file its name and size. The bright key stays in sight under what scrolls; a separate file shows its progress there.
+ */
 @Composable
-private fun ExportSheet(ed: StudioEditor, side: StudioSide, total: Long, progress: Int?, onExport: () -> Unit, onStop: () -> Unit, onDismiss: () -> Unit) {
+private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, total: Long, progress: Int?,
+                        onExport: () -> Unit, onStop: () -> Unit, onDismiss: () -> Unit) {
     val p = ed.project
-    MockSheet(onDismiss) {
-        val bits = listOfNotNull(clipLength(total),
-            if (p.kind == StudioProject.VIDEO) "the video" else "${p.shots.size} photo" + (if (p.shots.size == 1) "" else "s"),
-            "${p.photos.size} photo".takeIf { p.photos.isNotEmpty() }?.let { it + if (p.photos.size == 1) "" else "s" },
-            dev.sharptalons.obsdirector.core.VideoEdit.additions(p.words, emptyList(), emptyList()).joinToString(", ").takeIf { it.isNotEmpty() },
-            p.music?.let { if (it.only) "music only" else "music under the clip" })
-        SheetTitle("Export", bits.joinToString(" · "))
-        Lab("File name")
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(T.sunken).border(2.dp, T.primary, RoundedCornerShape(12.dp))
-            .padding(start = 14.dp, end = if (p.fileName.isNotEmpty() && progress == null) 4.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            BasicTextField(p.fileName, { ed.setFileName(it.take(100)) }, Modifier.weight(1f).semantics { contentDescription = "File name" },
-                enabled = progress == null, singleLine = true, textStyle = Type.bodyLarge.copy(color = T.text), cursorBrush = SolidColor(T.primary))
-            Text(".mp4", style = Type.body.copy(color = T.muted))
-            if (p.fileName.isNotEmpty() && progress == null) Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { ed.setFileName("") }
-                .semantics { contentDescription = "Clear the file name" }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Close, null, tint = T.muted, modifier = Modifier.size(18.dp))
+    val video = p.kind == StudioProject.VIDEO
+    val replace = side.replace != null && ui.replace
+    val busy = progress != null
+    // replacing was asked for with nothing to replace it with
+    var unchanged by remember(p, replace) { mutableStateOf(false) }
+    MockSheet(onDismiss, scroll = false) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            val bits = listOfNotNull(clipLength(total),
+                if (video) "the video" else "${p.shots.size} photo" + (if (p.shots.size == 1) "" else "s"),
+                "${p.photos.size} photo".takeIf { p.photos.isNotEmpty() }?.let { it + if (p.photos.size == 1) "" else "s" },
+                dev.sharptalons.obsdirector.core.VideoEdit.additions(p.words, emptyList(), emptyList()).joinToString(", ").takeIf { it.isNotEmpty() },
+                p.music?.let { if (it.only) "music only" else "music under the clip" })
+            SheetTitle("Export", bits.joinToString(" · "))
+            if (side.replace != null) {
+                Lab("Where it goes")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OptCard("Replace the video on this phone", "The one the PC made is kept, so Start again still works", ui.replace) { if (!busy) ui.replace = true }
+                    OptCard("A separate file", "A new file in OBS Director › Clip Studio. The video on this phone stays as it is.", !ui.replace) { if (!busy) ui.replace = false }
+                }
             }
+            // the thumbnail, where there is one to choose: a video's moment, or a photo
+            val pics = (p.shots.map { it.path } + p.photos.sortedBy { it.fromMs }.map { it.path }).distinct()
+            if (video || pics.isNotEmpty() || p.cover.isNotBlank()) {
+                Lab("Thumbnail")
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ToolKey("First picture", Icons.Outlined.Image, on = p.cover.isBlank()) { ed.edit { copy(cover = "") } }
+                    pics.forEachIndexed { i, path -> PictureKey("Photo ${i + 1}", bitmaps[path], on = p.cover == path) { ed.edit { copy(cover = path) } } }
+                    if (video) UseThisMoment(ed, ui, side)
+                }
+            }
+            if (!replace) NewFile(ed, side, total, busy)
         }
-        Lab("Size")
-        val (fw, fh) = side.sizeOf(p, false); val (sw, sh) = side.sizeOf(p, true)
-        fun bytes(small: Boolean) = p.shape?.let { StudioExport.estimateBytes(total, it, small) } ?: ((if (small) 1_500_000L else 8_000_000L) + 128_000L) * total / 8000
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OptCard("Full size", "$fw × $fh · about ${StudioExport.sizeLabel(bytes(false))}", !p.small) { if (progress == null) ed.edit { copy(small = false) } }
-            OptCard("WhatsApp size", "$sw × $sh · about ${StudioExport.sizeLabel(bytes(true))}", p.small) { if (progress == null) ed.edit { copy(small = true) } }
-        }
-        if (progress != null) {
+        if (progress != null && !replace) {
             Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite; contentDescription = "Making the video, $progress percent" }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Making the video · $progress%", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
@@ -852,9 +856,40 @@ private fun ExportSheet(ed: StudioEditor, side: StudioSide, total: Long, progres
                 }
                 LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = T.primary, trackColor = T.raised)
             }
-        } else MainButton("Export", Icons.Outlined.FileDownload, height = 56.dp, enabled = !side.loading, onClick = onExport)
-        Text("Saved in OBS Director › Clip Studio. If that name is taken, it gets (2) after it.", style = Type.meta)
+        } else {
+            if (unchanged) Text("Nothing has changed yet.", style = Type.body.copy(color = Tints.amber.ink),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            MainButton(if (replace) "Replace video" else "Export", if (replace) Icons.Outlined.Check else Icons.Outlined.FileDownload, height = 56.dp,
+                enabled = !side.loading && !busy) {
+                if (!replace) onExport() else if (side.replace()) ui.exportOpen = false else unchanged = true
+            }
+        }
     }
+}
+
+/** A new file's name and size, and where it goes. */
+@Composable
+private fun NewFile(ed: StudioEditor, side: StudioSide, total: Long, busy: Boolean) {
+    val p = ed.project
+    Lab("File name")
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(12.dp)).background(T.sunken).border(2.dp, T.primary, RoundedCornerShape(12.dp))
+        .padding(start = 14.dp, end = if (p.fileName.isNotEmpty() && !busy) 4.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicTextField(p.fileName, { ed.setFileName(it.take(100)) }, Modifier.weight(1f).semantics { contentDescription = "File name" },
+            enabled = !busy, singleLine = true, textStyle = Type.bodyLarge.copy(color = T.text), cursorBrush = SolidColor(T.primary))
+        Text(".mp4", style = Type.body.copy(color = T.muted))
+        if (p.fileName.isNotEmpty() && !busy) Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { ed.setFileName("") }
+            .semantics { contentDescription = "Clear the file name" }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Close, null, tint = T.muted, modifier = Modifier.size(18.dp))
+        }
+    }
+    Lab("Size")
+    val (fw, fh) = side.sizeOf(p, false); val (sw, sh) = side.sizeOf(p, true)
+    fun bytes(small: Boolean) = p.shape?.let { StudioExport.estimateBytes(total, it, small) } ?: ((if (small) 1_500_000L else 8_000_000L) + 128_000L) * total / 8000
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OptCard("Full size", "$fw × $fh · about ${StudioExport.sizeLabel(bytes(false))}", !p.small) { if (!busy) ed.edit { copy(small = false) } }
+        OptCard("WhatsApp size", "$sw × $sh · about ${StudioExport.sizeLabel(bytes(true))}", p.small) { if (!busy) ed.edit { copy(small = true) } }
+    }
+    Text("Saved in OBS Director › Clip Studio. If that name is taken, it gets (2) after it.", style = Type.meta)
 }
 
 /** The picture alone on black, with play, the time and a line to scrub along; it turns with the phone, and Back leaves. */
@@ -994,7 +1029,37 @@ internal fun StudioBusy(text: String) {
     }
 }
 
+/** A lane of the timeline: where it starts under the ruler, and how much room it takes. */
+internal data class StudioLane(val kind: StudioLayerKind, val top: Dp, val height: Dp)
+
+internal fun studioLanes(p: StudioProject): List<StudioLane> {
+    val video = p.kind == StudioProject.VIDEO
+    val out = ArrayList<StudioLane>()
+    var top = 0.dp
+    var emptyBefore = false
+    // a sound project has no video to show a lane of
+    for (l in p.layers.ifEmpty { defaultLayers() }.filter { video || it.kind != StudioLayerKind.VIDEO }) {
+        // a lane with only its Add tile is all margin and tile: it needs no gap beside it
+        val empty = when (l.kind) {
+            StudioLayerKind.WORDS -> p.words.isEmpty()
+            StudioLayerKind.PHOTOS -> if (video) p.photos.isEmpty() else p.shots.isEmpty()
+            StudioLayerKind.MUSIC -> p.music == null
+            else -> false
+        }
+        // a filled lane thinner than its icon at the side keeps the gap, so the icons don't crowd
+        val thinBefore = !emptyBefore && out.isNotEmpty() && out.last().height < TimelineMetrics.GUTTER
+        if (out.isNotEmpty() && (!empty && !emptyBefore || thinBefore)) top += TimelineMetrics.GAP
+        val h = if (empty) TimelineMetrics.ADD_TOUCH else TimelineMetrics.laneHeight(l.kind)
+        out += StudioLane(l.kind, top, h)
+        top += h
+        emptyBefore = empty
+    }
+    return out
+}
+
+/** How far the lanes reach: an Add tile at the end brings its own margin, a filled lane gets a gap under it. */
+internal fun lanesEnd(lanes: List<StudioLane>): Dp =
+    lanes.lastOrNull()?.let { it.top + it.height + if (it.height == TimelineMetrics.ADD_TOUCH) 0.dp else TimelineMetrics.GAP } ?: 0.dp
+
 /** How tall the timeline wants to be for [p]'s lanes (it scrolls when it gets less). */
-internal fun studioTimelineHeight(p: StudioProject) = TimelineMetrics.RULER + (p.layers.ifEmpty { defaultLayers() }).fold(0.dp) { h, l ->
-    h + TimelineMetrics.laneHeight(l.kind, p.kind == StudioProject.VIDEO) + TimelineMetrics.GAP
-} + 8.dp
+internal fun studioTimelineHeight(p: StudioProject) = TimelineMetrics.RULER + lanesEnd(studioLanes(p))

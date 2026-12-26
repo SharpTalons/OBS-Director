@@ -13,6 +13,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include "main-window.hpp"
 #include "ui-kit.hpp"
 
+#include "booth-lists.hpp"
+
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -21,6 +23,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -77,6 +80,7 @@ public:
 	WaitRow(QWidget *parent, std::function<void(int)> moved) : QFrame(parent), moved(std::move(moved))
 	{
 		setObjectName("clipRow");
+		setProperty("accRow", false); /* true once it has a key for Enter */
 		setFocusPolicy(Qt::StrongFocus);
 		Kit::minSize(this, 0, 64);
 	}
@@ -128,7 +132,7 @@ QString aboutText(double ms)
 } // namespace
 
 WaitingPage::WaitingPage(CutterEngine *e, Clock *c, QWidget *parent)
-	: PageScroll(tr("Waiting list"), parent),
+	: PageScroll(tr("Video queue"), parent),
 	  engine(e),
 	  clock(c)
 {
@@ -149,7 +153,8 @@ WaitingPage::WaitingPage(CutterEngine *e, Clock *c, QWidget *parent)
 	h->addWidget(nowPicture);
 	auto *mid = new QVBoxLayout;
 	mid->setSpacing(3);
-	mid->addWidget(Kit::label(tr("Making now"), "onMaking", making));
+	nowOver = Kit::label(tr("Extracting"), "onMaking", making);
+	mid->addWidget(nowOver);
 	nowTitle = new ElideLabel(QString(), "b18", making);
 	mid->addWidget(nowTitle);
 	nowSub = Kit::label(QString(), "sub13", making);
@@ -196,9 +201,9 @@ WaitingPage::WaitingPage(CutterEngine *e, Clock *c, QWidget *parent)
 
 	QPushButton *toServices = nullptr;
 	nothing = empty(tr("Nothing waiting"),
-			tr("Videos asked for from a phone, or with Extract video on Services, wait here and are made "
+			tr("Videos asked for from a phone, or with Extract video on Sessions, wait here and are made "
 			   "one at a time, the first at the top."),
-			widget(), &toServices, tr("Go to Services"));
+			widget(), &toServices, tr("Go to Sessions"));
 	connect(toServices, &QPushButton::clicked, this, &WaitingPage::goToServices);
 	nothing->hide();
 	body()->addWidget(nothing);
@@ -213,6 +218,19 @@ void WaitingPage::moveTo(const QString &id, int to)
 	/* moved among the rows shown: the same move in the whole list */
 	engine->moveJob(id, int(order.indexOf(nextOrder[to]) - order.indexOf(id)));
 }
+
+namespace {
+/* the job's clip as the booth list has it now, empty when it isn't on it */
+QJsonObject listClip(const QJsonObject &j)
+{
+	const QJsonObject list = BoothFiles::readJson(BoothFiles::lists() + "/" + j.value("file").toString() + ".json");
+	for (const QJsonValue &c : list.value("clips").toArray())
+		if (c.toObject().value("id") == j.value("clipId") &&
+		    c.toObject().value("state").toString() == "official")
+			return c.toObject();
+	return {};
+}
+} // namespace
 
 void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 {
@@ -251,8 +269,10 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 					       shortLen(jobLength(now)));
 		const int pct = qRound(now.value("progress").toDouble() * 100);
 		nowBar->setValue(now.value("progress").toDouble());
-		nowLeft->setText(left.isEmpty() ? tr("Extracting %1%").arg(pct)
-						: tr("Extracting %1% · %2").arg(pct).arg(left));
+		/* a phone's copy is made, not extracted (the phone's words) */
+		const bool copy = now.value("kind").toString() == "phone";
+		nowOver->setText(copy ? tr("Making") : tr("Extracting"));
+		nowLeft->setText(left.isEmpty() ? tr("%1%").arg(pct) : tr("%1% · %2").arg(pct).arg(left));
 		const QString enc = now.value("encoder").toString(engine->usedEncoder());
 		nowWith->setText(enc.contains("nvenc") || enc.contains("qsv") || enc.contains("amf")
 					 ? tr("with the graphics card")
@@ -281,7 +301,11 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		sig << "|";
 		for (const QJsonObject &j : *list)
 			sig << j.value("id").toString() + j.value("state").toString() + j.value("when").toString() +
-					j.value("errorCode").toString() + (engine->settings.pausedAll ? "h" : "");
+					j.value("errorCode").toString() + (engine->settings.pausedAll ? "h" : "") +
+					(j.value("errorCode").toString() == "nothing_captured" &&
+							 !hopeless(j, listClip(j))
+						 ? "k"
+						 : "");
 	}
 	const QString signature2 = sig.join('/');
 	/* the guesses of when each one starts change in place */
@@ -293,6 +317,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			QLabel *l = etas.value(j.value("id").toString());
 			if (!l)
 				continue;
+			const auto say = qScopeGuard([l] { Kit::sayRow(l->parentWidget()); });
 			const QString words = queueWords(j, jobs, live, engine->settings.pausedAll);
 			if (j.value("state").toString() == "paused" || speed <= 0) {
 				l->setText(words);
@@ -394,7 +419,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			act = key(tr("Find recording…"), "amber", r);
 			connect(act, &QPushButton::clicked, this, [this, j] { findRecording(engine, this, j); });
 		} else if (st == "failed") {
-			say = Kit::pill(tr("The video didn't work"), "sayRed", r);
+			const bool none = j.value("errorCode").toString() == "nothing_captured";
+			say = Kit::pill(none ? tr("This clip has no video") : tr("The video didn't work"), "sayRed", r);
 			auto *why = Kit::label(failureWords(j), "sub", r);
 			why->setWordWrap(true);
 			words->addWidget(why);
@@ -404,8 +430,20 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 					[this, j] { Pages::showDetails(this, j); });
 				words->addWidget(details, 0, Qt::AlignLeft);
 			}
-			act = key(tr("Extract again"), "amber", r);
-			connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
+			if (!none) {
+				act = key(tr("Extract again"), "amber", r);
+				connect(act, &QPushButton::clicked, this, [this, id] { engine->retry(id); });
+			} else if (!hopeless(j, listClip(j))) {
+				/* of the start and end it has now; the old job leaves the list */
+				act = key(tr("Extract again"), "amber", r);
+				connect(act, &QPushButton::clicked, this, [this, j, id, live] {
+					const QString path =
+						j.value("sources").toArray().at(0).toObject().value("path").toString();
+					if (makeVideo(engine, this, j.value("file").toString(), path,
+						      j.value("clipId").toString(), !live))
+						engine->cancel(id);
+				});
+			}
 		} else if (st == "paused") {
 			say = Kit::pill(queueWords(j, jobs, live, engine->settings.pausedAll), "say", r);
 			act = key(tr("Resume"), "", r);
@@ -457,7 +495,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 						engine->cancel(id);
 				});
 			}));
-		r->setAccessibleName(clipTitle(j));
+		r->setProperty("accRow", act != nullptr);
+		Kit::sayRow(r);
 		rowsBox->addWidget(r);
 	};
 	if (!next.isEmpty()) {

@@ -60,6 +60,9 @@ import dev.sharptalons.obsdirector.core.VideoRequest
  * approvals. The list itself lives on the PC (core/Booth.kt).
  */
 
+/** A booth list clip as a clip, for what a video of it is cut from. */
+internal fun BoothClip.asClip() = Clip(id, fromMs, toMs, skips = skips)
+
 /** A video's state in a few words, with its tone; null for no video. */
 internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = when {
     j == null -> null
@@ -67,7 +70,7 @@ internal fun videoWords(j: VideoJob?, clipSig: String?): Pair<String, Tint>? = w
     j.state == "done" -> "Video ready" to Tints.ok
     j.state == "cutting" -> "Cutting ${(j.progress * 100).toInt()}%" to Tints.blue
     j.state == "checking" -> "Checking the video" to Tints.blue
-    j.state == "failed" -> "Video didn't work" to Tints.rec
+    j.state == "failed" -> (if (j.errorCode == "nothing_captured") "This clip has no video" else "Video didn't work") to Tints.rec
     j.state == "missing" -> "Recording not found on the PC" to Tints.rec
     j.state == "paused" -> "In the queue · paused" to Tints.neutral
     j.whenToMake == "after" -> "In the queue · after the service" to Tints.neutral
@@ -211,7 +214,8 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
             if (c.state == "official") {
                 val again = video?.done == true && video.sig != c.sig
                 val label = when { !controller -> "Ask for the video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract video" }
-                if (video == null || video.done || video.state == "failed" || video.state == "missing")
+                // no key where a new try would only fail the same way
+                if ((video == null || video.done || video.state == "failed" || video.state == "missing") && !sameFailureAgain(video, c.asClip()))
                     BoothButton(label, Icons.Outlined.Movie, strong = controller && c.state == "official" && (video == null || again)) { asking = true }
             }
             if (controller && c.state == "official" && !mine) BoothButton("Put aside") { Booth.setState(file, c.id, "hidden", "${c.name} put aside.") }

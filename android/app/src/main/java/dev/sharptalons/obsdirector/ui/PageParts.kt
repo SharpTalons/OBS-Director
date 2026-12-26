@@ -208,8 +208,8 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 /** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
                         job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
-                        cutNow: String? = null, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0) = VideoFacts(
-    canExtract = canExtract, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
+                        cutNow: String? = null, noRetry: Boolean = false, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0) = VideoFacts(
+    canExtract = canExtract, noRetry = noRetry, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
     soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
     job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, after = job?.whenToMake == "after", error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
@@ -255,7 +255,6 @@ internal fun PagePill(label: String, name: String = label, tone: VideoTone = Vid
     val (bg, ink) = when {
         !enabled -> T.raised to T.muted
         tone == VideoTone.AMBER -> T.warning to Tints.amber.bg
-        tone == VideoTone.RED -> T.errorContainer to T.onErrorContainer
         bright -> T.primary to T.onPrimary
         else -> T.secondaryContainer to T.onSecondaryContainer
     }

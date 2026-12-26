@@ -19,7 +19,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import dev.sharptalons.obsdirector.core.soundOnlyWords
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -65,16 +67,18 @@ class MonitorService : Service() {
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "obs-director:monitor").apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
 
         scope.launch {
-            combine(Director.link, Director.clipStart, Director.listening, Director.pc) { link, clip, listen, pc ->
+            combine(Director.link, Director.clipStart, Director.listening, Director.pc, Director.noVideoNow) { link, clip, listen, pc, noVideo ->
                 val text = when (link) {
-                    LinkState.CONNECTED -> (if (clip != null) "Clip running from ${Director.tc(clip)}" else if (listen) "Listening to the mix" else "Connected, not listening") +
-                        " · ${pc?.name ?: ""}"
+                    // Start clip is on this notification: a clip with no video is said here too, as on Monitor
+                    LinkState.CONNECTED -> if (noVideo != null && Director.sessionId != null) soundOnlyWords(noVideo, Director.nextClipName().takeIf { clip != null })
+                        else (if (clip != null) "Clip running from ${Director.tc(clip)}" else if (listen) "Listening to the mix" else "Connected, not listening") +
+                            " · ${pc?.name ?: ""}"
                     LinkState.LOST -> "Connection lost, reconnecting…"
                     LinkState.CONNECTING -> "Connecting…"
                     LinkState.DISCONNECTED -> "Disconnected"
                 }
                 Triple(text, clip != null, listen)
-            }.collect { (text, clipRunning, listen) ->
+            }.distinctUntilChanged().collect { (text, clipRunning, listen) ->
                 Notifier.post(this@MonitorService, Notifier.ID_MONITOR, build(text, clipRunning, listen))
             }
         }
@@ -99,6 +103,7 @@ class MonitorService : Service() {
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle("OBS Director")
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(Notifier.openApp(this))

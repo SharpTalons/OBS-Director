@@ -38,6 +38,7 @@ public:
 	Tile(QWidget *parent, const QString &video) : QFrame(parent), video(video)
 	{
 		setObjectName("tile");
+		setProperty("accRow", true);
 		setFocusPolicy(Qt::StrongFocus);
 		setCursor(Qt::PointingHandCursor);
 		QSizePolicy sp(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -99,7 +100,7 @@ private:
 };
 } // namespace
 
-MadePage::MadePage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Made videos"), parent), engine(e)
+MadePage::MadePage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Videos"), parent), engine(e)
 {
 	auto *find = addSearch(tr("Find a video"));
 	connect(find, &QLineEdit::textChanged, this, [this] { filter(); });
@@ -114,8 +115,8 @@ MadePage::MadePage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Made video
 	body()->addWidget(box);
 	QPushButton *toServices = nullptr;
 	nothing = empty(tr("No videos yet"),
-			tr("A clip's video shows here once it is made. Ask for one with Extract video on Services."),
-			widget(), &toServices, tr("Go to Services"));
+			tr("A clip's video shows here once it is made. Ask for one with Extract video on Sessions."),
+			widget(), &toServices, tr("Go to Sessions"));
 	connect(toServices, &QPushButton::clicked, this, &MadePage::goToServices);
 	QPushButton *clear = nullptr;
 	noMatch = empty(tr("Nothing found"), tr("No video's name or day matches what you typed."), widget(), &clear,
@@ -230,7 +231,6 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 					     }),
 					0, Qt::AlignTop);
 			tv->addLayout(line);
-			t->setAccessibleName(clipTitle(j) + ", " + shortLen(jobLength(j)));
 			t->setProperty("title", clipTitle(j).toLower());
 			t->setProperty("file", f);
 			flow->addWidget(t);

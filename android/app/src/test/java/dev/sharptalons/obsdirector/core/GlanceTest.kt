@@ -230,4 +230,54 @@ class GlanceTest {
         assertEquals(listOf("–", "–", "–", "18 GB"), f.map { it.value })
         assertTrue(f.take(3).all { it.look == Look.FINE && it.words == null })
     }
+
+    private val idle = "OBS isn't recording. A clip now is sound only, with no video."
+    private val paused = "The recording is paused. A clip now is sound only until it goes on."
+
+    @Test fun `a clip that would have no video is known only from OBS's own word`() {
+        assertEquals(NoVideo.NOT_RECORDING, noVideo(true, false, true, false, false))
+        assertEquals(NoVideo.PAUSED, noVideo(true, false, true, true, true))
+        assertNull(noVideo(true, false, true, true, false))
+        // before the first status, with OBS closed, or without a connection nothing is said
+        assertNull(noVideo(true, false, false, false, false))
+        assertNull(noVideo(true, true, true, false, false))
+        assertNull(noVideo(false, false, true, false, false))
+    }
+
+    private fun dockNo(why: NoVideo?, running: Boolean = false, still: Int = 0, saved: String? = null, note: Boolean = false, undo: Boolean = false,
+                       connected: Boolean = true, lost: Boolean = false, closed: Boolean = false, session: Boolean = true) =
+        dockLine(DockIn(running, still, "Clip 5", "11:25:58", undo, note, saved, connected, lost, "Booth", closed, session, why))
+
+    @Test fun `the dock says a clip now is sound only`() {
+        assertEquals(DockLine(idle, null, amber = true), dockNo(NoVideo.NOT_RECORDING))
+        assertEquals(DockLine(paused, null, amber = true), dockNo(NoVideo.PAUSED))
+        assertEquals(DockLine("Clip 5 · sound only, OBS isn't recording", DockAction.CANCEL, amber = true), dockNo(NoVideo.NOT_RECORDING, running = true))
+        assertEquals(DockLine("Clip 5 · sound only, the recording is paused", DockAction.CANCEL, amber = true), dockNo(NoVideo.PAUSED, running = true))
+        // recording again: back to when it started
+        assertEquals(DockLine("Clip 5 started at 11:25:58", DockAction.CANCEL), dockNo(null, running = true))
+    }
+
+    @Test fun `the other lines still come first`() {
+        val why = NoVideo.NOT_RECORDING
+        assertEquals("Still clipping? 12 min so far", dockNo(why, running = true, still = 12).text)
+        assertEquals("Clip cancelled", dockNo(why, undo = true).text)
+        assertEquals("Clip 4 saved", dockNo(why, note = true, saved = "Clip 4 saved").text)
+        assertEquals("Clip 4 saved", dockNo(why, saved = "Clip 4 saved").text)
+        assertEquals("No connection to Booth. Your clips are safe here.", dockNo(why, connected = false, lost = true).text)
+        assertEquals("Not connected. Clips start once this phone is connected.", dockNo(why, connected = false).text)
+        assertEquals("OBS is closed. Clipping comes back when OBS opens.", dockNo(why, closed = true).text)
+        assertEquals("Waiting for OBS", dockNo(why, session = false).text)
+    }
+
+    @Test fun `Stage mode says the same`() {
+        fun line(why: NoVideo?, running: Boolean = false, still: Int = 0, saved: String? = null) =
+            stageLine(running, still, "Clip 5 started 11:25:58", null, saved, 4, "0:42", why, "Clip 5")
+        assertEquals(idle, line(NoVideo.NOT_RECORDING))
+        assertEquals(paused, line(NoVideo.PAUSED))
+        assertEquals("Clip 5 · sound only, OBS isn't recording", line(NoVideo.NOT_RECORDING, running = true))
+        assertEquals("Clip 5 · sound only, the recording is paused", line(NoVideo.PAUSED, running = true))
+        assertEquals("Still clipping? 11 min so far", line(NoVideo.PAUSED, running = true, still = 11))
+        assertEquals("Clip cancelled. Nothing saved.", line(NoVideo.PAUSED, saved = "Clip cancelled. Nothing saved."))
+        assertEquals("Clip 5 started 11:25:58", line(null, running = true))
+    }
 }

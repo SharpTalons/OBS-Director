@@ -71,8 +71,12 @@ internal fun MockSheet(onDismiss: () -> Unit, scroll: Boolean = true, content: @
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = T.surface, shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = { Box(Modifier.padding(top = 14.dp, bottom = 6.dp).size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(T.control)) }) {
-        Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp).let { if (scroll) it.verticalScroll(rememberScrollState()) else it },
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+        // a sheet is a window of its own: messages are said over it
+        Box {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp).let { if (scroll) it.verticalScroll(rememberScrollState()) else it },
+                verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+            Messages(Modifier.align(Alignment.TopCenter))
+        }
     }
 }
 
@@ -121,7 +125,7 @@ internal fun MainButton(text: String, icon: ImageVector?, height: Dp = 64.dp, en
 /** .opt: a choice card with a radio ring; the chosen one has a 2 dp blue edge and a faint blue fill. */
 @Composable
 internal fun OptCard(label: String, sub: String, on: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if (on) Color(0x14A6C8FF) else T.surface2)
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(if (on) T.chosenCard else T.surface2)
         .then(if (on) Modifier.border(2.dp, T.primary, RoundedCornerShape(18.dp)) else Modifier)
         .clickable(role = Role.RadioButton, onClick = onClick).semantics { selected = on }.padding(14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

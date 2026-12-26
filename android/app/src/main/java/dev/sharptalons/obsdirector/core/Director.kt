@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
@@ -584,6 +585,8 @@ object Director {
     private fun onWelcomed(info: JsonObject) {
         welcomed = true
         approvalState.value = null
+        // what OBS was doing before a lost connection, or before it was closed, is not what it is doing now
+        statusSeenState.value = false
         // plugins before the controller was added don't say, and let every device control
         canControlState.value = info["canControl"]?.jsonPrimitive?.content != "false"
         // plugins before 0.17 don't say, and take the clip list from any device that may control
@@ -949,6 +952,12 @@ object Director {
 
     /** The live session's OBS stretches as they are now (the one still recording runs on), or null if [file] isn't it. */
     fun liveSpans(file: String): List<ObsSpan>? = capture?.takeIf { it.id == file }?.spansRunningOn()
+
+    /** Whether a clip now would be sound only, and why ([dev.sharptalons.obsdirector.core.noVideo]). */
+    val noVideoNow: kotlinx.coroutines.flow.Flow<NoVideo?>
+        get() = kotlinx.coroutines.flow.combine(linkState, obsClosedState, statusSeenState, statusState) { link, closed, seen, s ->
+            noVideo(link == LinkState.CONNECTED, closed, seen, s.recActive, s.recPaused)
+        }.distinctUntilChanged()
 
     /** How long the live session [file] is so far, or null if it isn't the live one. */
     fun liveLengthMs(file: String): Long? = capture?.takeIf { it.id == file }?.posMs

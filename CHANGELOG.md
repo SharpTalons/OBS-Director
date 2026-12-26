@@ -5,6 +5,27 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- **Clip Studio is simpler, on the phone and in the browser:** five tabs instead of seven, one Export button, and slimmer empty rows. The thumbnail is chosen when you export. On the phone, Export asks whether to replace the video on the phone or make a separate file.
+- **The PC app uses the same names as the phone:** Services is now Sessions, Waiting list is Video queue, Made videos is Videos, and Making now is Extracting.
+- **The clip bar and Stage mode say when a clip would be sound only,** on the phone and in the browser, because OBS isn't recording or the recording is paused.
+- **A clip of which nothing was recorded says "This clip has no video"** and no longer offers Extract again, unless you change its start or end. On the phone and in the browser, that button is no longer red on other failures.
+- Browser: with large text on a small phone, the clip keys share the width and take less height.
+
+### Fixed
+- Browser: exporting a video that was split, or had a part cut out, no longer stops early.
+- Browser: you can no longer make an empty clip, with no sound and no video. It says why and offers Listen.
+- Browser: "To this device" no longer turns green before anything is downloaded.
+- Browser: the PC's name is no longer cut off at the top of Monitor.
+- Browser: screen readers and voice control hear the words shown on buttons.
+- Browser: Clip Studio no longer disappears when you press Escape several times, and an export that can't finish now says so instead of waiting for ever.
+- Browser: Clip Studio's zoom keys no longer cover the timeline, and Ctrl+Z works straight after adding words.
+- Phone: replacing a video always keeps the full size and includes your latest music, sound and picture changes.
+- Phone: words and photos you only exported as a separate file are still there when you open the clip again.
+- Phone: messages in Clip Studio, such as a failed save, can now be seen.
+- PC app: screen readers now say which rows can be pressed, what they hold and how their video stands.
+- PC app: it no longer tells you to press a button "on the PC".
+
 ## [0.35.0] - 2026-12-25
 
 ### Added

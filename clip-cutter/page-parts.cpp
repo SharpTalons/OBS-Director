@@ -31,6 +31,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QPushButton>
 #include <QKeyEvent>
 #include <QResizeEvent>
@@ -81,7 +82,7 @@ QString clipName(const QJsonObject &o)
 		name += " · " + o.value("title").toString();
 	const QString kind = o.value("kind").toString();
 	if (kind == "phone")
-		name = QCoreApplication::translate("MainWindow", "Phone copy (%1p) · %2")
+		name = QCoreApplication::translate("MainWindow", "Copy for a phone, %1p · %2")
 			       .arg(o.value("height").toInt(720))
 			       .arg(name);
 	else if (kind == "piece")
@@ -99,7 +100,7 @@ QString clipTitle(const QJsonObject &o)
 			    : QCoreApplication::translate("MainWindow", "Clip");
 	const QString kind = o.value("kind").toString();
 	if (kind == "phone")
-		t = QCoreApplication::translate("MainWindow", "Phone copy · %1").arg(t);
+		t = QCoreApplication::translate("MainWindow", "Copy for a phone · %1").arg(t);
 	else if (kind == "piece")
 		t = QCoreApplication::translate("MainWindow", "Missing part · %1").arg(t);
 	return t;
@@ -127,7 +128,8 @@ QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool
 	};
 	const QString st = j.value("state").toString();
 	if (running(j))
-		return tr("Extracting %1%").arg(int(std::clamp(j.value("progress").toDouble(), 0.0, 1.0) * 100));
+		return (j.value("kind").toString() == "phone" ? tr("Making %1%") : tr("Extracting %1%"))
+			.arg(int(std::clamp(j.value("progress").toDouble(), 0.0, 1.0) * 100));
 	if (st == "paused" || held)
 		return tr("In the queue · paused");
 	if (j.value("errorCode").toString() == "disk_full")
@@ -159,12 +161,30 @@ QString queueWords(const QJsonObject &j, const QJsonArray &jobs, bool live, bool
 	return tr("In the queue · %1").arg(place.arg(n));
 }
 
+/* sentences written for phones say where a key is pressed; here that is this program */
+static QString pcWords(QString words)
+{
+	static const QRegularExpression there(QStringLiteral("(press Find recording…|look at Details) on the PC"));
+	return words.replace(there, QStringLiteral("\\1"));
+}
+
+bool hopeless(const QJsonObject &job, const QJsonObject &clip)
+{
+	if (job.value("errorCode").toString() != "nothing_captured")
+		return false;
+	/* the clip as the list has it, under the name it had when asked for */
+	QJsonObject asJob = clip;
+	asJob["title"] = job.value("title");
+	const QString sig = job.value("sig").toString();
+	return clip.isEmpty() || sig.isEmpty() || sig == BoothLists::signature(asJob);
+}
+
 QString failureWords(const QJsonObject &j)
 {
 	auto tr = [](const char *s) {
 		return QCoreApplication::translate("MainWindow", s);
 	};
-	const QString code = j.value("errorCode").toString(), error = j.value("error").toString().trimmed();
+	const QString code = j.value("errorCode").toString(), error = pcWords(j.value("error").toString().trimmed());
 	/* a PC that names what went wrong also wrote one plain sentence */
 	const bool plain = !error.isEmpty() && !error.contains('\n') && error.size() <= (code.isEmpty() ? 160 : 400);
 	if (!code.isEmpty() && plain)
@@ -193,7 +213,7 @@ QString missingWords(const QJsonObject &j)
 
 QString warningWords(const QJsonObject &j)
 {
-	return j.value("state").toString() == "done" ? j.value("warning").toString().trimmed() : QString();
+	return j.value("state").toString() == "done" ? pcWords(j.value("warning").toString().trimmed()) : QString();
 }
 
 QHash<QString, QJsonObject> latestJobs(const QJsonArray &jobs)
@@ -230,7 +250,7 @@ void openVideosFolder(CutterEngine *engine)
 	QDesktopServices::openUrl(QUrl::fromLocalFile(engine->settings.videosDir()));
 }
 
-void makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
+bool makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const QString &path, const QString &clipId,
 	       bool now)
 {
 	auto tr = [](const char *s) {
@@ -259,6 +279,7 @@ void makeVideo(CutterEngine *engine, QWidget *parent, const QString &file, const
 	else if (!err.isEmpty())
 		QMessageBox::warning(parent, tr("Couldn't add the video"), err);
 	engine->tick(); /* says changed: every page shows the new state */
+	return err.isEmpty();
 }
 
 void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &j)
@@ -280,7 +301,8 @@ void findRecording(CutterEngine *engine, QWidget *parent, const QJsonObject &j)
 
 void showDetails(QWidget *parent, const QJsonObject &j)
 {
-	QMessageBox box(QMessageBox::Information, clipTitle(j), j.value("error").toString(), QMessageBox::Ok, parent);
+	QMessageBox box(QMessageBox::Information, clipTitle(j), pcWords(j.value("error").toString()), QMessageBox::Ok,
+			parent);
 	box.setDetailedText(j.value("detail").toString());
 	box.exec();
 }
@@ -487,6 +509,7 @@ void Thumbs::deliver(const QString &key, const QImage &img)
 
 Picture::Picture(int n, const QString &len, QWidget *parent) : QWidget(parent), number(n), length(len)
 {
+	setProperty("said", len); /* drawn here, so a row's name has it from this */
 	setAttribute(Qt::WA_OpaquePaintEvent, false);
 }
 

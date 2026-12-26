@@ -49,7 +49,7 @@ public:
 signals:
 	void editClip(const QString &file, const QString &path, const QString &clipId);
 	void goToUsers();
-	/* a queued video's key: to the Waiting list */
+	/* a queued video's key: to the Video queue */
 	void goToWaiting(const QString &jobId);
 	/* a list came, went or changed in a way that changes a service's name */
 	void namesChanged();

@@ -262,20 +262,19 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	appTitle = Kit::label(tr("OBS Director"), "app", side);
 	app->addWidget(appTitle, 1);
 	sv->addLayout(app);
-	const QList<QPair<QString, QString>> items = {{"list", tr("Services")},
-						      {"clock", tr("Waiting list")},
-						      {"movie", tr("Made videos")},
+	const QList<QPair<QString, QString>> items = {{"list", tr("Sessions")},
+						      {"clock", tr("Video queue")},
+						      {"movie", tr("Videos")},
 						      {"person", tr("Users")},
 						      {"tune", tr("Settings")}};
 	for (int i = 0; i < items.size(); i++) {
 		nav[i] = new Kit::NavItem(items[i].first, items[i].second, side);
 		nav[i]->setFocusPolicy(Qt::TabFocus);
-		nav[i]->setAccessibleName(items[i].second);
 		connect(nav[i], &QAbstractButton::clicked, this, [this, i] { showPage(i); });
 		sv->addWidget(nav[i]);
 	}
 	sv->addStretch(1);
-	/* what is being made now; a click goes to the Waiting list */
+	/* what is being made now; a click goes to the Video queue */
 	foot = new QFrame(side);
 	foot->setObjectName("railFoot");
 	foot->setCursor(Qt::PointingHandCursor);
@@ -283,7 +282,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	auto *fv = new QVBoxLayout(foot);
 	fv->setContentsMargins(10, 8, 10, 4);
 	fv->setSpacing(3);
-	footOver = Kit::label(tr("Making now"), "muted", foot);
+	footOver = Kit::label(tr("Extracting"), "muted", foot);
 	footTitle = new Pages::ElideLabel(QString(), "b", foot);
 	Kit::style(footTitle, "font-size: 12px;");
 	footBar = new Kit::Progress(foot);
@@ -688,7 +687,7 @@ void MainWindow::refreshSide(const QJsonArray &jobs)
 	if (!now.isEmpty()) {
 		const int pct = qRound(now.value("progress").toDouble() * 100);
 		const QString left = clock.left(now);
-		footOver->setText(tr("Making now"));
+		footOver->setText(now.value("kind").toString() == "phone" ? tr("Making") : tr("Extracting"));
 		footTitle->setFullText(Pages::clipTitle(now));
 		footBar->setValue(now.value("progress").toDouble());
 		footBar->show();
@@ -727,7 +726,7 @@ void MainWindow::sayDaysAgain()
 		if (const QString file = l->property("dayFile").toString(); !file.isEmpty())
 			sayService(l, file, l->property("dayRest").toString());
 	if (editor)
-		editor->setCrumbs(editorFrom == Made ? tr("Made videos") : tr("Services"), serviceName(editorFile));
+		editor->setCrumbs(editorFrom == Made ? tr("Videos") : tr("Sessions"), serviceName(editorFile));
 }
 
 /* after a switch between light and dark: the style sheet already changed; what is drawn in colour
@@ -764,7 +763,7 @@ void MainWindow::editClip(const QString &file, const QString &path, const QStrin
 			editorScroll = scroll ? scroll->verticalScrollBar()->value() : 0;
 			editor = new ClipEditor(engine, file, path, v.toObject(), editorPage);
 			editor->setWindowFlags(Qt::Widget);
-			editor->setCrumbs(from == Made ? tr("Made videos") : tr("Services"), serviceName(file));
+			editor->setCrumbs(from == Made ? tr("Videos") : tr("Sessions"), serviceName(file));
 			editorPage->layout()->addWidget(editor);
 			connect(editor, &ClipEditor::closing, this, [this, file](const QString &id, bool video) {
 				QTimer::singleShot(0, this,
@@ -897,7 +896,7 @@ void MainWindow::showFailureNotice(const QJsonArray &jobs)
 	for (const QJsonObject &j : failed)
 		names << Pages::clipTitle(j);
 	const QJsonObject one = failed.first();
-	/* one: the clip, where the reason and Extract again stand; several: the Waiting list */
+	/* one: the clip, where the reason and Extract again stand; several: the Video queue */
 	auto look = [this, n, one] {
 		showFront();
 		const QString file = one.value("file").toString(), clip = one.value("clipId").toString();
@@ -915,8 +914,10 @@ void MainWindow::showFailureNotice(const QJsonArray &jobs)
 		}
 	};
 	Notice *note = Notice::show("failed", "failed",
-				    n == 1 ? tr("Video didn't work: %1").arg(names.first())
-					   : tr("%1 videos didn't work").arg(n),
+				    n > 1 ? tr("%1 videos didn't work").arg(n)
+				    : one.value("errorCode").toString() == "nothing_captured"
+					    ? tr("This clip has no video: %1").arg(names.first())
+					    : tr("Video didn't work: %1").arg(names.first()),
 				    n == 1 ? Pages::failureWords(one) : names.join(", "),
 				    {{tr("Show"), look, true}, {tr("Later"), nullptr, false}}, 0, look);
 	note->gone = [this] {

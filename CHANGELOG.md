@@ -20,6 +20,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - **A clip that runs from one OBS recording into the next is listed once,** in the one that holds most of it, not in both.
 - Phone and browser: the first moments of a new OBS recording are no longer saved under the name of the recording before. Sessions already saved that way are put right.
 - Phone: a waveform that isn't known is a flat line, no longer made-up bars.
+- Browser: Share on a clip's video, from its page or from the player, opens the box that asks the size. It did nothing.
 
 ## [0.37.0] - 2026-12-26
 

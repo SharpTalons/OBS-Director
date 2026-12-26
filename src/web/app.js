@@ -2677,10 +2677,16 @@ function unrecordedMs(j) {
 	const asked = [forObsFile(r, j.file).clips, ClipLists.of(j.file, recordings.map(withOpen))].map((l) => l.find((c) => c.id === j.clipId));
 	return asked.some((c) => c && Queue.sameCut(j, Queue.cut(c))) ? ms : 0;
 }
-const unrecordedWords = (ms) => (ms ? clipLength(Math.round(ms / 1000) * 1000) + " of this clip isn't in the video: it wasn't recorded." : null);
+/** The same in a sentence; other words when another recording holds some of it. */
+function unrecordedWords(j) {
+	const ms = unrecordedMs(j);
+	if (!ms) return null;
+	const r = recordings.map(withOpen).find((x) => x.clips.some((c) => c.id === j.clipId)), c = r.clips.find((x) => x.id === j.clipId);
+	return clipLength(Math.round(ms / 1000) * 1000) + " of this clip isn't in the video: it " + (ms !== notRecordedMs(c, obsSpans(r)) ? "isn't in this recording." : "wasn't recorded.");
+}
 /** What a finished video lacks, in a sentence: the PC's warning, else what was never recorded. Never both. */
 function lackSentence(j) {
-	return j && j.state === 'done' ? j.warning || unrecordedWords(unrecordedMs(j)) : null;
+	return j && j.state === 'done' ? j.warning || unrecordedWords(j) : null;
 }
 /** "0:45 missing": the short words for a finished video that lacks part of its clip; null when nothing is. */
 function missingWords(j) {
@@ -2706,7 +2712,11 @@ function notRecordedMs(c, spans) {
 	return missing < 1000 ? 0 : missing;
 }
 const spansOf = (r, file) => obsSpans(r).filter((x) => x.file === file);
-const notRecordedWords = (ms) => (ms ? clipLength(Math.round(ms / 1000) * 1000) + " of this clip wasn't recorded, so it won't be in the video." : null);
+/** What a video of clip [c] made from [file] will lack, before it is asked for; other words when another recording of entry [r] holds some of it. */
+function notRecordedWords(r, c, file) {
+	const ms = notRecordedMs(c, spansOf(r, file));
+	return ms ? clipLength(Math.round(ms / 1000) * 1000) + ' of this clip ' + (ms !== notRecordedMs(c, obsSpans(r)) ? "isn't in this recording" : "wasn't recorded") + ", so it won't be in the video." : null;
+}
 function putBoothList(d) {
 	if (!d || !d.file) return;
 	const v = d.video;
@@ -2934,7 +2944,7 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 	if (d && d.request) booth.requests = booth.requests.filter((q) => q.rid !== d.request.rid).concat([d.request]);
 	/* the card says it too, but asking from a row, a menu or the booth list shows no card */
 	const whole = recordings.map(withOpen).find((r) => r.clips.some((c) => c.id === clipId));
-	const gap = whole && notRecordedWords(notRecordedMs(whole.clips.find((c) => c.id === clipId), spansOf(whole, file)));
+	const gap = whole && notRecordedWords(whole, whole.clips.find((c) => c.id === clipId), file);
 	done(!d ? (leftOnPurpose(res) ? null : boothWords(res.error)) : d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
 		: askedWords(d.already) + (gap ? ' ' + gap : ''));
 }
@@ -6524,7 +6534,7 @@ function plBody(m) {
 			player.stop(); render();
 			return vid ? openVideoStudio(r, c, vid.j, vid.file) : openStudio(r, c);
 		})));
-		tools.push(m.kind === 'video' ? plTool('Share', 'share', () => askDownload(watching.j, shortName(c), keptMs(c)))
+		tools.push(m.kind === 'video' ? plTool('Share', 'share', () => askDownload(watching.file, c.id, shortName(c), '', keptMs(c)))
 			: plTool('Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing));
 	} else if (m.aac) tools.push(plTool('Share', 'share', () => shareAacFile(m.aac)));
 
@@ -9591,7 +9601,7 @@ function videoStand(r, c, x) {
 	const pending = !!(v && !failed && !running && v.state !== 'done');
 	const asked = !controller && booth.requests.some((q) => q.file === file && q.clip.id === c.id);
 	const pct = v ? Math.floor(Math.min(1, Math.max(0, v.progress || 0)) * 100) + '%' : '';
-	const gap = v && v.state === 'done' ? null : notRecordedWords(notRecordedMs(c, spansOf(withOpen(r), file)));
+	const gap = v && v.state === 'done' ? null : notRecordedWords(withOpen(r), c, file);
 	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? lackSentence(v) : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, note: null, again: false, details: null, quiet: false }, o);
 	const ready = () => ({ act: 'whenReady', button: whenReady, full: whenReadyFull, fn: download });
 	let s;
@@ -9665,7 +9675,7 @@ function clipMenu(x, file) {
 			video ? item('Play video', 'video', () => watchVideo(r, c, v, vi.vfile)) : null,
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
 			item('Edit audio', 'cut', () => openEditor(r, c)),
-			item('Send to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, file) : openStudio(r, c))),
+			item('Send to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, vi.vfile) : openStudio(r, c))),
 			acts,
 			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; if (video) { view.pgFocus = 'more:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'share'; } else share(); }),
 			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
@@ -9864,7 +9874,7 @@ function clipPageRows(r, c, key, close) {
 	if (view.sheetMode === 'share') {
 		const choice = (label, ic, sub, onclick) => h('button.ci-choice', { type: 'button', onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
 		return [h('p.small', 'Share or save ' + name + '. Then pick an app, or save it to this device.'),
-			h('div.ci-choices', choice('Video', 'video', 'The extracted video as it is', () => { view.sheetMode = 'clip'; askDownload(v, name, lenMs); }),
+			h('div.ci-choices', choice('Video', 'video', 'The extracted video as it is', () => { view.sheetMode = 'clip'; askDownload(x.vfile, c.id, name, '', lenMs); }),
 				choice('Audio only', 'music', 'The sound with your latest edits', () => { view.sheetMode = 'clip'; shareClip(r, c); })),
 			h('div.row.end', h('button.btn.text', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'))];
 	}

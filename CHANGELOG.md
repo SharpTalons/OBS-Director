@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-26
+
 ### Added
 - **Save as copy in Edit audio** (phone and browser): saves the part you chose as a new clip and leaves the original as it was, so you can make several short clips from one long one.
 - **Pull down on Recordings to refresh** (phone and browser; in the browser also Refresh in the ⋮ menu). The PC is asked again for its recordings, videos and booth lists. If it isn't connected, the app says so and shows what is on this device; the phone first tries the PC you used last.

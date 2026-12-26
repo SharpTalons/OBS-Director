@@ -554,6 +554,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 	}
 
 	/* an end: a thin line the height of the sound, with a small bar on it to hold */
+	bool behind = false; /* the playhead passes behind such a bar, which stays whole to hold */
 	const auto end = [&](double x, const QColor &c) {
 		p.setBrush(Qt::NoBrush);
 		p.setPen(QPen(c, 2));
@@ -561,6 +562,8 @@ void TimelineView::paintEvent(QPaintEvent *)
 		p.setPen(QPen(Kit::edPicture, 1.5));
 		p.setBrush(c);
 		p.drawRoundedRect(QRectF(x - 4, mid - 18, 8, 36), 4, 4);
+		if (std::abs(x - xOf(playhead)) < 6)
+			behind = true;
 	};
 	end(x0, Kit::blue);
 	end(x1, Kit::blue);
@@ -575,7 +578,12 @@ void TimelineView::paintEvent(QPaintEvent *)
 	const double px = xOf(playhead);
 	if (px >= r.left() - 1 && px <= r.right() + 1) {
 		p.setPen(QPen(Kit::text, 2));
-		p.drawLine(QPointF(px, kRuler - 4), QPointF(px, r.bottom()));
+		if (behind) {
+			p.drawLine(QPointF(px, kRuler - 4), QPointF(px, mid - 19));
+			p.drawLine(QPointF(px, mid + 19), QPointF(px, r.bottom()));
+		} else {
+			p.drawLine(QPointF(px, kRuler - 4), QPointF(px, r.bottom()));
+		}
 		p.setPen(Qt::NoPen);
 		p.setBrush(Kit::text);
 		p.drawEllipse(QPointF(px, kRuler - 4), 6, 6);

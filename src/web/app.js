@@ -6729,10 +6729,11 @@ function openEditor(r, c) {
  *   choose what is shown.
  * - Times: over the two ends and under the playhead, counted from the start of the OBS recording that holds the clip (or
  *   from the session's start where OBS wasn't recording), as Clip Cutter and the PC's files count.
- * - Ends: drag a handle; at a side of the screen the view scrolls on. It settles in the nearest pause, buzzes and plays 3 s
- *   there, and the view glides close to fine-tune: nudges, "Hear the start" or "Hear the end", Done. A tap on a handle does
+ * - Ends: a thin line on each, with a small grip. A finger or pen holds it until it is picked up (a short buzz), then drags
+ *   it; a mouse drags at once. At a side of the screen the view scrolls on. It settles in the nearest pause, buzzes and plays
+ *   3 s there, and the view glides close to fine-tune: nudges, "Hear the start" or "Hear the end", Done. A tap on a grip does
  *   the same without moving it. "Start here" and "End here" move an end to the playhead.
- * - Cut out: "Cut out" takes a part out at the playhead at once, a red block with two handles of its own; tap one later to
+ * - Cut out: "Cut out" takes a part out at the playhead at once, a red block with two such lines of its own; tap one later to
  *   move its sides, hear the join or put it back. Cut-outs that meet become one.
  * - Keys, with the sound focused: arrows 1 s (Shift 5 s), Space plays, Home to the start, End to 3 s before the end.
  *   Ctrl+Z undoes. Escape leaves fine-tuning, then closes.
@@ -7018,7 +7019,7 @@ function editorPage() {
 
 	/* the sound */
 	const wave = h('canvas.ex-canvas', { 'aria-hidden': 'true' }), headCanvas = h('canvas.ex-canvas', { 'aria-hidden': 'true' });
-	/* the handles and cut-outs as keyboards and screen readers meet them (they take no touches: the sound handles those) */
+	/* the ends and cut-outs as keyboards and screen readers meet them (they take no touches: the sound handles those) */
 	const nudgeEnd = (which, by) => { const b = edit(); if (moveEnd(which, (which === 'start' ? t.start : t.end) + by)) noteChange(b); else toast(NOTHING_LEFT); render(); };
 	const spot = (which) => h('div.ea-spot', { role: 'slider', tabindex: '0', 'data-key': 'ea-' + which, 'aria-label': 'The ' + which + ' of the clip', 'aria-valuemin': '0',
 		onkeydown: (e) => {
@@ -7099,7 +7100,7 @@ function editorPage() {
 
 	/* ---- drawing */
 	const labelH = () => Math.max(36, 14 * textScale() * 1.45 + 16);
-	const PILL = 22;
+	const REACH = 11; // how far beside its line a grip still counts as in sight, and as more than a cut-out beside it
 	const font = (px, weight) => weight + ' ' + px * textScale() + 'px ' + getComputedStyle(document.body).fontFamily;
 	const pill = (g, x, y, w, hh, fill) => { g.fillStyle = fill; roundRect(g, x, y, w, hh, hh / 2); };
 	const words = (g, W) => {
@@ -7107,7 +7108,7 @@ function editorPage() {
 		g.font = font(14, '600');
 		const ws = [['Start ', t.start, 'start'], ['End ', t.end, 'end']].map(([w, at, id]) => w + (m.k === 'end' && m.which === id ? hmsTenth(at + off) : hms(at + off)));
 		const sizes = ws.map((w) => g.measureText(w).width + 24), x = (ms) => (ms - t.from) / Math.max(1, t.to - t.from) * W;
-		const inSight = (ms) => x(ms) >= -PILL / 2 && x(ms) <= W + PILL / 2;
+		const inSight = (ms) => x(ms) >= -REACH && x(ms) <= W + REACH;
 		const [a, b] = EditView.labelPlaces(inSight(t.start) ? x(t.start) - 8 : null, sizes[0], inSight(t.end) ? x(t.end) - 8 : null, sizes[1], W - 16, 6);
 		return { ws, sizes, places: [a == null ? null : a + 8, b == null ? null : b + 8] };
 	};
@@ -7133,29 +7134,33 @@ function editorPage() {
 			soundBar(g, (i + 0.5) * W / n - bar.width / 2, mid, v == null ? 0 : Math.min(1, v / sc) * hh * 0.92, bar);
 		}
 		g.globalAlpha = 1;
-		const handle = (at, fill, grip, alpha) => {
-			if (at < -PILL || at > W + PILL) return;
-			g.globalAlpha = alpha; g.fillStyle = tokenColour(fill); roundRect(g, at - PILL / 2, top - 4, PILL, hh + 8, PILL / 2);
-			g.fillStyle = tokenColour(grip);
-			for (const gx of [-2.5, 2.5]) roundRect(g, at + gx - 0.75, mid - 10, 1.5, 20, 0.75);
+		/* an end: a thin line the height of the sound, exactly on its moment, with a grip to hold; bigger while picked up */
+		const held = t.g && t.g.lifted ? t.g.target : null;
+		const handle = (at, fill, alpha, up) => {
+			if (at < -REACH || at > W + REACH) return;
+			const lw = up ? 3 : 2, gw = up ? 12 : 8, gh = up ? 52 : 40;
+			g.globalAlpha = alpha; g.fillStyle = tokenColour(fill); g.fillRect(at - lw / 2, top, lw, hh);
+			/* a dark edge keeps the grip apart from the sound's bars */
+			g.fillStyle = tokenColour('--ground'); roundRect(g, at - gw / 2 - 1.5, mid - gh / 2 - 1.5, gw + 3, gh + 3, (gw + 3) / 2);
+			g.fillStyle = tokenColour(fill); roundRect(g, at - gw / 2, mid - gh / 2, gw, gh, gw / 2);
 			g.globalAlpha = 1;
 		};
 		g.textBaseline = 'middle';
 		for (const k of cuts) {
 			const a = x(k[0]), b = x(k[1]);
-			if (chosen && same(k, chosen)) { handle(a - PILL / 2, '--rec-ink', '--rec-tint', 1); handle(b + PILL / 2, '--rec-ink', '--rec-tint', 1); }
+			if (chosen && same(k, chosen)) { handle(a, '--rec-ink', 1, held === 'cutFrom'); handle(b, '--rec-ink', 1, held === 'cutTo'); }
 			else { g.fillStyle = tokenColour('--rec-ink'); g.fillRect(a - 1, top, 2, hh); g.fillRect(b - 1, top, 2, hh); }
 			g.font = font(14, '600');
 			const label = secs(k[1] - k[0]) + ' out', tw = g.measureText(label).width, pw = tw + 16, ph = 14 * textScale() * 1.45 + 6;
 			const at = EditView.labelMiddle(a, b, W, pw);
 			if (at != null) { pill(g, at - pw / 2, mid - ph / 2, pw, ph, tokenColour('--rec-tint')); g.fillStyle = tokenColour('--rec-ink'); g.fillText(label, at - tw / 2, mid + 0.5); }
 		}
-		for (const [at, which] of [[sx, 'start'], [ex, 'end']]) handle(at, '--blue', '--on-blue', m.k !== 'end' || m.which === which ? 1 : 0.55);
+		for (const [at, which] of [[sx, 'start'], [ex, 'end']]) handle(at, '--blue', held === which || m.k !== 'end' || m.which === which ? 1 : 0.55, held === which);
 		const l = words(g, W), bh = 14 * textScale() * 1.45 + 8;
 		g.font = font(14, '600');
 		l.places.forEach((left, i) => {
 			if (left == null) return;
-			const on = m.k === 'end' && m.which === (i ? 'end' : 'start'), y = (lh - bh) / 2 - 2;
+			const which = i ? 'end' : 'start', on = held === which || (m.k === 'end' && m.which === which), y = (lh - bh) / 2 - 2;
 			pill(g, left, y, l.sizes[i], bh, tokenColour(on ? '--blue' : '--blue-tint'));
 			g.fillStyle = tokenColour(on ? '--on-blue' : '--on-blue-tint');
 			g.fillText(l.ws[i], left + 12, y + bh / 2 + 0.5);
@@ -7168,8 +7173,15 @@ function editorPage() {
 		const { g, w: W, h: H } = p, px = (t.head - t.from) / Math.max(1, t.to - t.from) * W;
 		if (px < 0 || px > W) return;
 		const top = labelH(), bottom = H - labelH();
-		g.globalAlpha = 0.85; g.fillStyle = tokenColour('--ground'); g.fillRect(px - 2.25, top - 6, 4.5, bottom - top + 14);
-		g.globalAlpha = 1; g.fillStyle = tokenColour('--text'); g.fillRect(px - 1, top - 6, 2, bottom - top + 14);
+		/* it passes behind a grip, which stays whole to hold */
+		const cut = pick(), held = t.g && t.g.lifted ? t.g.target : null, mid = (top + bottom) / 2;
+		const near = [['start', t.start], ['end', t.end], ...(cut ? [['cutFrom', cut[0]], ['cutTo', cut[1]]] : [])]
+			.filter(([, ms]) => Math.abs((ms - t.from) / Math.max(1, t.to - t.from) * W - px) < 8);
+		const gap = near.length ? (near.some(([which]) => which === held) ? 27.5 : 21.5) : 0;
+		for (const [a, b] of gap ? [[top - 6, mid - gap], [mid + gap, bottom + 8]] : [[top - 6, bottom + 8]]) {
+			g.globalAlpha = 0.85; g.fillStyle = tokenColour('--ground'); g.fillRect(px - 2.25, a, 4.5, b - a);
+			g.globalAlpha = 1; g.fillStyle = tokenColour('--text'); g.fillRect(px - 1, a, 2, b - a);
+		}
 		g.font = font(14, '600'); g.textBaseline = 'middle';
 		const time = hms(t.head + off), tw = g.measureText(time).width, bw = tw + 20, bh = 14 * textScale() * 1.45 + 8;
 		const bx = Math.max(8, Math.min(Math.max(8, W - bw - 8), px - bw / 2));
@@ -7254,11 +7266,14 @@ function editorPage() {
 	const read = () => Wave.loadAll(r.file, () => (view.edit === t ? (t.from + t.to) / 2 : null), () => { if (view.edit === t && Wave.repaint) Wave.repaint(); });
 	read();
 
-	/* ---- a finger or the mouse on the sound: drag a handle or tap it; tap a cut-out; anywhere else a tap puts the playhead
-	 * there and a drag takes it along. Two fingers zoom around the fingers and move the view. The fingers and the gesture
-	 * live on the edit, and the moves come through Drag, so a rebuild of the page mid-drag carries on. */
+	/* ---- a finger or the mouse on the sound: hold an end and drag it (a mouse drags it at once), or tap it; tap a cut-out;
+	 * anywhere else a tap puts the playhead there and a drag takes it along. A finger that moves before an end is picked up is
+	 * dragging the playhead. Two fingers zoom around the fingers and move the view. The fingers and the gesture live on the
+	 * edit, and the moves come through Drag, so a rebuild of the page mid-drag carries on. */
+	const HOLD_MS = 400;
 	const momentAt = (px, width) => t.from + Math.max(0, Math.min(1, px / Math.max(1, width))) * (t.to - t.from);
 	const released = (g, ms) => {
+		if (g.target !== 'head' && sounding) stopTrim(); // a tap on an end stops what plays, as picking it up does
 		if (g.target === 'start' || g.target === 'end') {
 			const which = g.target;
 			if (g.moved) { moveEnd(which, snapped(half(which))); feedback.detent(); noteChange(g.before); }
@@ -7305,6 +7320,32 @@ function editorPage() {
 		};
 		t.scrolling = requestAnimationFrame(loop);
 	};
+	/* what is at [x0, y0] of the sound: an end or a chosen cut-out's edge (within 24 of its line, or on its label), else the playhead */
+	const targetAt = (x0, y0, W, H) => {
+		const lh = labelH(), x = (ms) => (ms - t.from) / Math.max(1, t.to - t.from) * W, near = (ms) => Math.abs(x0 - x(ms));
+		const cut = pick(), cuts = ownSkips();
+		if (y0 < lh) {
+			const g = wave.getContext('2d'); g.save();
+			const l = words(g, W); g.restore();
+			const i = l.places.findIndex((left, k) => left != null && x0 >= left && x0 <= left + l.sizes[k]);
+			return i < 0 ? 'head' : i ? 'end' : 'start';
+		}
+		if (y0 < lh - 8 || y0 > H - lh + 8) return 'head';
+		if (cut && Math.min(near(cut[0]), near(cut[1])) <= 24) return near(cut[0]) < near(cut[1]) || (near(cut[0]) === near(cut[1]) && x0 < x(cut[0])) ? 'cutFrom' : 'cutTo';
+		/* on a cut-out beside an end, only the grip itself takes the end */
+		const onBlock = cuts.some((k) => x0 > x(k[0]) && x0 < x(k[1])) && Math.min(near(t.start), near(t.end)) > REACH;
+		if (onBlock || Math.min(near(t.start), near(t.end)) > 24) return 'head';
+		return near(t.start) < near(t.end) || (near(t.start) === near(t.end) && x0 < x(t.start)) ? 'start' : 'end';
+	};
+	const heldAt = (target) => (target === 'start' ? t.start : target === 'end' ? t.end : target === 'head' ? null : pick()[target === 'cutFrom' ? 0 : 1]);
+	/* held still long enough: the end is picked up, and keeps its place under the finger from where the finger is now */
+	const pickUp = (g) => {
+		if (view.edit !== t || t.g !== g) return;
+		g.lifted = true; g.x0 = g.x; g.offset = heldAt(g.target) - momentAt(g.x, g.width);
+		feedback.detent();
+		if (player.key === 'trim' && !player.paused) stopTrim();
+		repaint();
+	};
 	sound.addEventListener('pointerdown', (e) => {
 		if (e.pointerType === 'mouse' && e.button !== 0) return;
 		if (t.og) return; // the strip is being dragged
@@ -7314,6 +7355,7 @@ function editorPage() {
 		cancelAnimationFrame(t.gliding); t.aim = [t.from, t.to];
 		const rect = sound.getBoundingClientRect(), W = rect.width;
 		const ids = Object.keys(t.pointers);
+		clearTimeout(t.g && t.g.hold);
 		if (ids.length === 2) {
 			/* a second finger: this is a zoom, so whatever the first one did goes back */
 			const g = t.g;
@@ -7325,25 +7367,12 @@ function editorPage() {
 		}
 		if (ids.length > 2) return;
 		const x0 = e.clientX - rect.left, y0 = e.clientY - rect.top;
-		const lh = labelH(), x = (ms) => (ms - t.from) / Math.max(1, t.to - t.from) * W, near = (ms) => Math.abs(x0 - x(ms));
-		const inSound = y0 >= lh - 8 && y0 <= rect.height - lh + 8;
-		const cut = pick(), cuts = ownSkips();
-		/* on a cut-out beside an end, only the handle itself takes the end */
-		const onBlock = inSound && cuts.some((k) => x0 > x(k[0]) && x0 < x(k[1])) && Math.min(near(t.start), near(t.end)) > PILL / 2;
-		let target = 'head';
-		if (y0 < lh) {
-			const g = wave.getContext('2d'); g.save();
-			const l = words(g, W); g.restore();
-			const i = l.places.findIndex((left, k) => left != null && x0 >= left && x0 <= left + l.sizes[k]);
-			if (i >= 0) target = i ? 'end' : 'start';
-		} else if (inSound) {
-			if (cut && Math.min(near(cut[0]), near(cut[1])) <= 24) target = near(cut[0]) < near(cut[1]) || (near(cut[0]) === near(cut[1]) && x0 < x(cut[0])) ? 'cutFrom' : 'cutTo';
-			else if (!onBlock && Math.min(near(t.start), near(t.end)) <= 24) target = near(t.start) < near(t.end) || (near(t.start) === near(t.end) && x0 < x(t.start)) ? 'start' : 'end';
-		}
-		const held = target === 'start' ? t.start : target === 'end' ? t.end : target === 'cutFrom' ? cut[0] : target === 'cutTo' ? cut[1] : null;
-		/* a handle keeps its place under the finger; the playhead goes to the finger */
-		t.g = { target, x0, left: rect.left, width: W, moved: false, offset: held == null ? 0 : held - momentAt(x0, W), before: edit(), head0: t.head, mode0: t.mode, part: cut && cut.slice(), slop: e.pointerType === 'mouse' ? 3 : 8, finger: null };
-		if (target !== 'head' && sounding) stopTrim();
+		const target = targetAt(x0, y0, W, rect.height), cut = pick(), held = heldAt(target);
+		const touched = e.pointerType !== 'mouse';
+		/* a handle keeps its place under the finger; the playhead goes to the finger. A finger has to hold an end first. */
+		const g = t.g = { target, x0, y0, x: x0, left: rect.left, top: rect.top, width: W, moved: false, touched, offset: held == null ? 0 : held - momentAt(x0, W), before: edit(), head0: t.head, mode0: t.mode, part: cut && cut.slice(), slop: touched ? 8 : 3, finger: null };
+		if (touched && target !== 'head') g.hold = setTimeout(() => pickUp(g), HOLD_MS);
+		else if (target !== 'head' && sounding) stopTrim();
 		repaint(); e.preventDefault();
 		sound.focus({ preventScroll: true });
 	});
@@ -7361,7 +7390,14 @@ function editorPage() {
 				jump(EditView.clamp(g.moment - ((a[0] + b[0]) / 2 - g.left) / g.width * wide, wide, length()));
 				return;
 			}
-			const x = Math.max(0, Math.min(g.width, e.clientX - g.left));
+			const x = g.x = Math.max(0, Math.min(g.width, e.clientX - g.left));
+			/* moved before the end was picked up: this is the playhead being dragged */
+			if (g.hold && !g.lifted && g.target !== 'head') {
+				if (Math.hypot(x - g.x0, e.clientY - g.top - g.y0) <= g.slop) return;
+				clearTimeout(g.hold);
+				g.target = 'head'; g.offset = 0; g.moved = true;
+				if (!t.holdSaid) { t.holdSaid = true; toast('Hold the bar, then drag it.'); }
+			}
 			if (Math.abs(x - g.x0) > g.slop) g.moved = true;
 			if (!g.moved) return;
 			g.finger = x;
@@ -7374,6 +7410,7 @@ function editorPage() {
 			if (view.edit !== t || !g) { t.pointers = null; return Drag.stop(); }
 			if (!(e.pointerId in t.pointers)) return;
 			delete t.pointers[e.pointerId];
+			clearTimeout(g.hold);
 			if (g.target === 'zoom') { g.over = true; if (!Object.keys(t.pointers).length) { t.g = null; Drag.stop(); render(); } return; }
 			t.g = null; t.pointers = null; Drag.stop();
 			/* a lost drag puts things back: nothing changed that Undo doesn't know of */
@@ -7382,6 +7419,14 @@ function editorPage() {
 			render();
 		},
 	});
+	/* a mouse is told it can drag an end */
+	sound.addEventListener('pointermove', (e) => {
+		if (e.pointerType !== 'mouse' || t.g) return;
+		const rect = sound.getBoundingClientRect();
+		sound.style.cursor = targetAt(e.clientX - rect.left, e.clientY - rect.top, rect.width, rect.height) === 'head' ? '' : 'ew-resize';
+	});
+	/* a long press is ours while a finger is on the sound, not the browser's menu */
+	sound.addEventListener('contextmenu', (e) => { if (t.g) e.preventDefault(); });
 	/* the wheel zooms about the pointer; with Shift (or a sideways swipe) it moves. A trackpad pinch arrives as Ctrl and the wheel. */
 	sound.addEventListener('wheel', (e) => {
 		e.preventDefault();

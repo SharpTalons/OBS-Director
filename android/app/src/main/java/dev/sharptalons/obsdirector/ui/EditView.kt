@@ -2,6 +2,10 @@ package dev.sharptalons.obsdirector.ui
 
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Skip
+import kotlin.math.abs
+
+/** What a finger on the sound has hold of. */
+internal enum class Grab { Start, End, CutFrom, CutTo, Head }
 
 /**
  * Edit audio's arithmetic, apart from the screen so it can be tested. A view is the stretch of the recording on screen, from its
@@ -120,6 +124,19 @@ internal object EditView {
             left = inside(right - gap - aWidth, aWidth)
         }
         return left to right
+    }
+
+    /**
+     * What is at [x] px of the sound, between its labels and the playhead's time: an edge of the chosen cut-out ([pick]) or an
+     * end of the clip when its line is within [grab], the nearer of two; else the playhead. On one of the cut-outs ([blocks])
+     * only the grip itself, [reach] wide either side, takes an end: the rest of the block is the cut-out's.
+     */
+    fun under(x: Float, start: Float, end: Float, pick: Pair<Float, Float>?, blocks: List<Pair<Float, Float>>, grab: Float, reach: Float): Grab {
+        fun nearer(a: Float, b: Float, first: Grab, second: Grab) = if (abs(x - a) < abs(x - b) || (abs(x - a) == abs(x - b) && x < a)) first else second
+        if (pick != null && minOf(abs(x - pick.first), abs(x - pick.second)) <= grab) return nearer(pick.first, pick.second, Grab.CutFrom, Grab.CutTo)
+        val off = minOf(abs(x - start), abs(x - end))
+        if (off > grab || (off > reach && blocks.any { x > it.first && x < it.second })) return Grab.Head
+        return nearer(start, end, Grab.Start, Grab.End)
     }
 
     /**

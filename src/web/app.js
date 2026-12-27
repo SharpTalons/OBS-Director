@@ -8807,6 +8807,7 @@ function readable(key, p) {
 	const list = (a) => Array.isArray(a) && a.every((x) => x && typeof x === 'object');
 	return typeof key === 'string' && key.includes('|') && !!p && typeof p === 'object' && list(p.parts) && list(p.words) && list(p.shots) && list(p.photos);
 }
+const CHANGED_ELSEWHERE = 'This project was changed in another tab';
 const studioNews = window.BroadcastChannel ? new BroadcastChannel('obsd-studio') : null;
 if (studioNews) studioNews.onmessage = (e) => {
 	const open = Studios.live.get(e.data), list = document.querySelector('dialog.cs-projects');
@@ -8845,9 +8846,10 @@ const Notes = {
 		try { localStorage.removeItem('obsdirector.' + this.PRE + key); } catch { /* blocked */ }
 	},
 	/* deleted for good, here or in another tab: no note brings these back */
-	isGone: (key) => store.get('studioGone', []).includes(key),
+	goneList: () => { const x = store.get('studioGone', []); return Array.isArray(x) ? x : []; },
+	isGone(key) { return this.goneList().includes(key); },
 	gone(key, yes) {
-		const list = store.get('studioGone', []), now = list.filter((k) => k !== key);
+		const list = this.goneList(), now = list.filter((k) => k !== key);
 		if (yes) now.push(key);
 		if (yes || now.length !== list.length) store.set('studioGone', now.slice(-500));
 	},
@@ -8913,26 +8915,39 @@ const Projects = {
 	 * write that didn't work does.
 	 */
 	async recover(key) {
+		if (this.letGo(key)) return;
 		const note = Notes.get(key);
 		if (!note) return Notes.drop(key);
-		if (this.gone.has(key) || (recordings.length && !recordings.some((r) => (r.clips || []).some((c) => c.id === keyClip(key))))) return Notes.drop(key);
+		if ((recordings.length && !recordings.some((r) => (r.clips || []).some((c) => c.id === keyClip(key))))) return Notes.drop(key);
 		/* a video project made from the older studio's records, not stored yet: their pictures are there */
 		const older = note.p.photos.some((x) => x.blob) ? (await this.records()).filter((x) => x.v !== 2 && Array.isArray(x.photos)) : [];
-		let next = null;
+		let next = null, theirs = false;
 		const ok = await this.write(key, (cur) => {
-			if (cur ? note.p.updatedAt < cur.updatedAt || !(cur.updatedAt === note.p.updatedAt || note.base.includes(cur.updatedAt)) : note.had || Notes.isGone(key)) return null;
+			/* written by someone who never saw this: that one stays, and it is said, as an open editor says it */
+			theirs = !!cur && cur.updatedAt !== note.p.updatedAt && !note.base.includes(cur.updatedAt);
+			if (cur ? theirs || note.p.updatedAt < cur.updatedAt : note.had) return null;
+			if (!cur && Notes.isGone(key)) return null;
 			next = Notes.whole(note, cur ? [cur, ...older] : older);
 			/* a name given elsewhere since stays, as in save */
 			if (cur && cur.name && note.name !== undefined && next.name === note.name) next.name = cur.name;
 			return next;
 		});
 		if (next && next.dirty) this.dirty.add(key);
+		if (ok && theirs) toast(CHANGED_ELSEWHERE);
 		if (ok) {
 			Notes.drop(key, note.stamp);
 			const held = this.unsaved.get(key);
 			if (next && held && held.updatedAt <= next.updatedAt) this.unsaved.delete(key);
 			if (next) this.tell(key);
 		} else if (next && !this.unsaved.has(key)) this.unsaved.set(key, next);
+	},
+	/** Whether [key] was deleted for good, here or in another tab: then what still waits to be written of it is let go. */
+	letGo(key) {
+		if (!this.gone.has(key) && !Notes.isGone(key)) return false;
+		this.unsaved.delete(key);
+		this.dirty.delete(key);
+		Notes.drop(key);
+		return true;
 	},
 	/** The versions (updatedAt) an editor opening [p] has: its own, and the stored one under a write that didn't work. */
 	async versions(key, p) {
@@ -8954,7 +8969,8 @@ const Projects = {
 			let put = null;
 			try {
 				const tx = db.transaction('studio', 'readwrite'), store = tx.objectStore('studio');
-				tx.oncomplete = () => { if (put) { this.sure.set(key, put.updatedAt); Notes.gone(key, false); } res(true); };
+				/* the write is in, and is answered for, whatever becomes of the bookkeeping */
+				tx.oncomplete = () => { try { if (put) { this.sure.set(key, put.updatedAt); Notes.gone(key, false); } } finally { res(true); } };
 				tx.onerror = tx.onabort = () => res(false);
 				const had = store.get(key);
 				had.onsuccess = () => {
@@ -9000,11 +9016,13 @@ const Projects = {
 	},
 	/** One change made to the project as it is stored now ([fn] as write's): nothing else of it is touched. */
 	async patch(key, fn) {
-		if (this.gone.has(key)) return true;
+		if (this.letGo(key)) return true;
 		if (this.noted(key)) await this.recover(key);
 		let next = null, note = null;
 		const ok = await this.write(key, (cur) => {
 			const held = this.unsaved.get(key);
+			/* deleted in another tab while the database was being asked */
+			if (!cur && this.letGo(key)) return (next = null);
 			next = fn(held && (!cur || held.updatedAt >= cur.updatedAt) ? held : cur);
 			if (next) note = Notes.put(Object.assign({}, next, { key }), { seen: cur ? [cur.updatedAt] : [], had: !!cur });
 			return next;
@@ -9064,6 +9082,7 @@ const Projects = {
 		const entries = new Map();
 		for (const [key, p] of kept) if (keyClip(key) === c.id && !(oldKey(key) && !p.name && neverChanged(p, r, c))) entries.set(key, { key, p, older: [] });
 		let away = false;
+		const old = [], count = new Map(), listed = new Set(entries.keys());
 		for (const x of all) {
 			if (x.v === 2 || !Array.isArray(x.words) || !Array.isArray(x.photos) || !(x.words.length || x.photos.length)) continue;
 			const j = booth.jobs.find((y) => y.id === x.job && y.clipId === c.id);
@@ -9071,9 +9090,16 @@ const Projects = {
 				if (state.link !== 'connected' && !booth.jobs.some((y) => y.id === x.job)) away = true;
 				continue;
 			}
-			/* a sound project never hides them or takes them with it: then their key is their own, and stays it once saved */
-			const base = j.file + '|' + c.id, own = base + '|' + x.job;
-			const key = kept.has(own) || (kept.has(base) && kept.get(base).kind !== 'video') ? own : base;
+			const base = j.file + '|' + c.id;
+			old.push({ x, base });
+			count.set(base, (count.get(base) || 0) + 1);
+		}
+		for (const { x, base } of old) {
+			/* their key is their own, and stays it once saved: beside a sound project, which never hides them or takes them
+			   with it, and each of several, unless a video project under the clip's old key has taken them in */
+			const own = base + '|' + x.job, there = kept.get(base);
+			const apart = (there && there.kind !== 'video') || (count.get(base) > 1 && !listed.has(base));
+			const key = kept.has(own) || apart ? own : base;
 			if (kept.has(key) && !entries.has(key)) continue;
 			const e = entries.get(key) || { key, older: [], p: null };
 			e.older.push(x);
@@ -9131,16 +9157,21 @@ const Projects = {
 
 /** Words still being typed, by project key: written with every key, which a page on its way out can still do. */
 const Drafts = {
+	/** what is stored, when it has the shape of the list; anything else counts as none */
+	all() { const x = store.get('studioDrafts', {}); return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; },
 	/** the draft; null: thrown away, whatever the project still says; undefined: nothing noted here */
-	get(key) { return store.get('studioDrafts', {})[key]; },
+	get(key) {
+		const d = this.all()[key];
+		return d === null || (d && d.word && typeof d.word === 'object') ? d : undefined;
+	},
 	set(key, draft) {
-		const all = store.get('studioDrafts', {});
+		const all = this.all();
 		all[key] = draft;
 		store.set('studioDrafts', all);
 	},
 	/** the project says it itself again */
 	clear(key) {
-		const all = store.get('studioDrafts', {});
+		const all = this.all();
 		if (!(key in all)) return;
 		delete all[key];
 		store.set('studioDrafts', all);
@@ -9269,7 +9300,7 @@ function clipStudio(r, c, o, saved, cat) {
 			S.name = p.name; S.had = true; S.born = null;
 			S.sel = null; S.mark = null; S.slider = null;
 			S.t = Math.min(S.t, total());
-			toast('This project was changed in another tab');
+			toast(CHANGED_ELSEWHERE);
 			if (E.p.music && E.p.music.blob) openSong(E.p.music.blob, true).then((ok) => { S.songBad = !ok; paint(); });
 			reDuck();
 		}
@@ -10355,7 +10386,11 @@ function clipStudio(r, c, o, saved, cat) {
 			if (stop || !dlg.isConnected) return;
 			S.exporting = null;
 			/* nobody there: tracking is off now and the middle is shown, which is what was said; anything else: no video */
-			if (!went) { if (S.sheet) S.sheet.failed = true; return paint(); }
+			if (!went) {
+				toast(E.p.track ? 'Export stopped. The video’s parts changed.' : 'Export stopped. Track subject was turned off.');
+				if (S.sheet) S.sheet.failed = true;
+				return paint();
+			}
 		}
 		const sz = frameSize(E.p.small), kind = recorderType(), cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
 		const cover = await coverPicture(sz.w, sz.h);

@@ -1683,6 +1683,80 @@ csCheck('the bottom bar fits 320 wide with large text, and is as it was elsewher
 	}
 });
 
+for (const junk of ['null', '{}', '"abc"', '[null]', '{"session-a|c1|zz":"abc"}']) {
+	csCheck('junk in localStorage (' + junk + ') stops nothing: a project saves and closes', sound, async (page) => {
+		await page.evaluate((junk) => { for (const k of ['studioGone', 'studioDrafts', 'studioNote:session-a|c1|zz']) localStorage.setItem('obsdirector.' + k, junk); }, junk);
+		await openList(page);
+		await newProject(page);
+		await addWords(page, 'Still saved');
+		await backToList(page);
+		assert.deepEqual((await all(page)).map((p) => p.words), [['Welcome', 'Still saved']]);
+		assert.deepEqual(await notes(page), []);
+		await openRow(page, 'Project 1');
+		assert.deepEqual(await wordsIn(page), ['Welcome', 'Still saved']);
+	});
+}
+
+csCheck('work waiting to be written isn’t written back once another tab has deleted the project', sound, async (page) => {
+	await withFirst(page);
+	await full(page);
+	await addWords(page, 'Waiting');
+	await until(() => page.evaluate(() => Projects.unsaved.size), (n) => n === 1, 'waiting to be written');
+	const key = await page.evaluate(() => [...Projects.unsaved.keys()][0]);
+	await backToList(page);
+	const two = await secondTab(page);
+	await two.evaluate((key) => Projects.delete(key), key);
+	await two.close();
+	await page.evaluate(() => { window.full = false; });
+	/* the list tries what is waiting again as it is read */
+	await page.evaluate(() => document.querySelector('dialog.cs-projects').refresh());
+	await until(() => page.evaluate(() => Projects.unsaved.size), (n) => !n, 'let go');
+	assert.deepEqual(await all(page), []);
+	assert.equal(await page.evaluate((key) => Notes.isGone(key), key), true, 'still known to be deleted');
+	await page.evaluate((key) => Projects.patch(key, (p) => p || { key, kind: 'sound', name: 'Back', updatedAt: Date.now(), parts: [], words: [], shots: [], photos: [] }), key);
+	assert.deepEqual(await all(page), [], 'nor by a later change');
+});
+
+for (const [age, at] of [['newer', 5000], ['older', 1500]]) {
+	csCheck('a note that gives way to a ' + age + ' version from another tab is said', sound, async (page) => {
+		await openList(page);
+		await page.evaluate(async (at) => {
+			await Projects.save({ key: 'session-a|c1|w', kind: 'sound', name: 'Theirs', updatedAt: at, parts: [], words: [], shots: [], photos: [] });
+			Notes.put({ key: 'session-a|c1|w', kind: 'sound', name: 'Mine', updatedAt: 3000, parts: [], words: [], shots: [], photos: [] }, { seen: [1000], had: true });
+		}, at);
+		assert.equal(await page.getByText('This project was changed in another tab').count(), 0);
+		assert.deepEqual((await all(page)).map((p) => p.name), ['Theirs']);
+		await page.getByText('This project was changed in another tab').first().waitFor();
+	});
+}
+
+const twoJobs = (pc) => { withVideo(pc); pc.jobs.push(Object.assign({}, pc.jobs[0], { id: 'j2', created: 2 })); };
+csCheck('two older records of one clip have a row each, and deleting one keeps the other', twoJobs, async (page) => {
+	await page.evaluate(async () => { for (const [job, text] of [['j', 'First job'], ['j2', 'Second job']]) await VS.keep(job, { words: [{ id: 'w', kind: 'text', text, from: 0, to: 4000 }], photos: [] }); });
+	await openList(page);
+	assert.equal(await rowsOf(page).count(), 2);
+	const opened = [];
+	for (const name of ['Project 1', 'Project 2']) {
+		await openRow(page, name);
+		opened.push(await page.evaluate(() => document.querySelector('dialog.studio').studio.p.key));
+		await backToList(page);
+	}
+	assert.deepEqual(opened.sort(), ['one.mkv|c1|j', 'one.mkv|c1|j2']);
+	await rowsOf(page).filter({ hasText: 'Project 1' }).locator('.pj-more').click();
+	await list(page).getByRole('menuitem', { name: 'Delete project' }).click();
+	await page.clock.runFor(61000);
+	await list(page).locator('.undo-snack').waitFor({ state: 'detached' });
+	await until(() => rowsOf(page).count(), (n) => n === 1, 'one left');
+	assert.equal(await page.evaluate(async () => (await Projects.records()).filter((x) => x.v !== 2).length), 1);
+});
+
+csCheck('two older records a video project under the old key has taken in stay on its one row', twoJobs, async (page) => {
+	await keepRecords(page, [['one.mkv|c1', releasedVideo({ words: [mine], dirty: true })]]);
+	await page.evaluate(async () => { for (const job of ['j', 'j2']) await VS.keep(job, { words: [{ id: 'w', kind: 'text', text: job, from: 0, to: 4000 }], photos: [] }); });
+	await openList(page);
+	assert.equal(await rowsOf(page).count(), 1);
+});
+
 /** As when another app comes to the front. */
 const hide = (page) => page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
 const takeAway = (page) => page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: window.pid })));
@@ -2199,6 +2273,53 @@ trackCheck('a new finding that changes the path moves the preview there smoothly
 	assert.ok(Math.abs(to - from) > 0.5, 'it moved: ' + from + ' to ' + to);
 	assert.ok(got.filter((v) => Math.abs(v - from) > 0.05 && Math.abs(v - to) > 0.05).length >= 3, 'by way of places between: ' + got.join(' '));
 });
+
+trackCheck('an export whose finding fails says the export stopped, not that the middle is shown', 'walk.webm', async (page) => {
+	await shape(page, '9:16');
+	await page.evaluate(() => loadTracking());
+	await page.evaluate(() => { SubjectTrack.find = () => new Promise((ok, no) => { window.breakIt = () => no(new Error('broken')); }); });
+	await trackKey(page).click();
+	await studio(page).getByRole('button', { name: 'Export', exact: true }).click();
+	await studio(page).getByRole('button', { name: 'Export video' }).click();
+	await until(() => page.evaluate(() => !!window.breakIt), Boolean, 'looking');
+	await page.evaluate(() => window.breakIt());
+	await page.getByText('Export stopped. Track subject was turned off.', { exact: true }).waitFor();
+	await studio(page).getByText('The export didn’t finish, so nothing was saved.').waitFor();
+	assert.equal(await page.getByText('The middle is shown.').count(), 0);
+});
+
+/** Workers that load (unless [silent]) and then never answer; what became of them and of the pictures taken. */
+const deafWorkers = (page, silent) => page.evaluate((silent) => {
+	window.deaf = { made: 0, ended: 0, taken: 0, handed: 0, closed: 0 };
+	window.Worker = class {
+		constructor() { deaf.made++; }
+		postMessage(m) { if (m.picture) deaf.handed++; else if (!silent) setTimeout(() => this.onmessage({ data: { ready: true } })); }
+		terminate() { deaf.ended++; }
+	};
+	const take = window.createImageBitmap, close = ImageBitmap.prototype.close;
+	window.createImageBitmap = (...a) => take(...a).then((b) => { deaf.taken++; return b; });
+	ImageBitmap.prototype.close = function () { deaf.closed++; return close.call(this); };
+}, silent);
+const finding = (page, how) => page.evaluate(async (how) => {
+	const abort = new AbortController();
+	if (how === 'stop') setTimeout(() => abort.abort(), 1500);
+	const source = { url: '/video/t', name: 'deaf-' + how, size: 1 };
+	const limits = how === 'stop' ? {} : { quietMs: 1500, loadMs: 1500 };
+	const end = SubjectTrack.find(source, Object.assign({ signal: abort.signal }, limits)).then((got) => 'done ' + got.done, (e) => e.message);
+	const said = await Promise.race([end, new Promise((ok) => setTimeout(() => ok('still waiting'), 8000))]);
+	await new Promise((ok) => setTimeout(ok, 300));
+	return Object.assign({ said }, deaf);
+}, how);
+for (const [what, silent, how] of [['while loading', true, 'load'], ['on a picture', false, 'picture'], ['and Stop is pressed', false, 'stop']]) {
+	trackCheck('a finder that never answers ' + what + ' ends, with its workers and pictures let go', 'walk.webm', async (page) => {
+		await page.evaluate(() => loadTracking());
+		await deafWorkers(page, silent);
+		const got = await finding(page, how);
+		assert.equal(got.said, how === 'stop' ? 'done false' : 'The person finder stopped answering.', JSON.stringify(got));
+		assert.equal(got.ended, got.made);
+		assert.equal(got.closed, got.taken - got.handed, 'every picture not handed over is closed: ' + JSON.stringify(got));
+	});
+}
 
 trackCheck('a video with nobody in it says so and turns it off', 'empty.webm', async (page) => {
 	await shape(page, '9:16');

@@ -55,6 +55,9 @@ const N = Object.freeze({
 	SMOOTH_PASSES: 2,
 	GLIDE_MS: 1000,      // the way over to where they come back takes at least this long
 	GLIDE_SPEED: 0.5,    // ... and longer, so that it is never quicker than this (picture widths or heights a second)
+	/* a finder that says nothing for this long, with the page in sight, has failed; the first loading takes longer */
+	QUIET_MS: 60000,
+	LOAD_MS: 120000,
 });
 
 /* ------------------------------------------------------------------ choosing the subject */
@@ -722,14 +725,21 @@ function once(video, name, start) {
 	});
 }
 
-function startWorker() {
+/* [heard]: called at every answer */
+function startWorker(heard) {
 	const worker = new Worker('track.js'), waiting = [];
+	let ended = false;
 	const fail = (why) => { for (const w of waiting.splice(0)) w.reject(new Error(why)); };
-	worker.onmessage = (e) => { const w = waiting.shift(); if (!w) return; e.data.error ? w.reject(new Error(e.data.error)) : w.resolve(e.data); };
+	worker.onmessage = (e) => { const w = waiting.shift(); if (!w) return; heard(); e.data.error ? w.reject(new Error(e.data.error)) : w.resolve(e.data); };
 	worker.onerror = () => fail('The person finder didn’t start.');
 	return {
-		ask: (message, transfer) => new Promise((resolve, reject) => { waiting.push({ resolve, reject }); worker.postMessage(message, transfer || []); }),
-		end: () => { worker.terminate(); fail('Stopped'); },
+		ask: (message, transfer) => new Promise((resolve, reject) => {
+			if (ended) { if (message.picture) message.picture.close(); return reject(new Error('Stopped')); }
+			waiting.push({ resolve, reject });
+			worker.postMessage(message, transfer || []);
+		}),
+		owes: () => waiting.length,
+		end: () => { ended = true; worker.terminate(); fail('Stopped'); },
 	};
 }
 
@@ -790,15 +800,32 @@ function play(video, from, look, busy, stopped, to = Infinity) {
  * played fast through it (stepped, where a browser can't). Kept on this device by name, size and length, so
  * a stretch is done once; stopped with [signal] (an AbortSignal) it answers with what it has (done: false) and
  * carries on from there next time. [need]: the stretches ([from, to] in ms) wanted, else the whole video.
+ * A finder that stops answering ([quietMs], while loading [loadMs], of the page being in sight) is a failure.
  * [onProgress](fraction of what is wanted, looks, covered). Returns { looks, covered (the stretches looked
  * through), width, height, durationMs, done, runs (of the detector, this time) }.
  */
-async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, need = null } = {}) {
+async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, need = null, quietMs = N.QUIET_MS, loadMs = N.LOAD_MS } = {}) {
 	const able = can();
 	if (!able.ok) throw new Error(able.why);
 	const video = document.createElement('video');
 	video.muted = true; video.playsInline = true; video.preload = 'auto';
 	const workers = [];
+	/* the pictures not yet with a finder; and why there are no finders any more (stopped, or one stopped answering) */
+	const waiting = [];
+	let dead = null, watch = 0, quiet = 0, limit = loadMs;
+	const drain = () => {
+		for (const x of waiting.splice(0)) {
+			x.picture.then((p) => p.close(), () => {});
+			x.go(Promise.reject(new Error(dead)));
+		}
+	};
+	const halt = (why) => {
+		if (dead) return;
+		dead = why;
+		for (const x of workers) x.end();
+		drain();
+	};
+	const onStop = () => halt('Stopped');
 	try {
 		await once(video, 'loadeddata', () => { video.src = url; video.load(); });
 		/* a browser's own recording says it has no length until it is sought to its end */
@@ -821,10 +848,24 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 		if (stopped()) return result();
 
 		/* two look at once where the device has the cores: each has its own copy of the finder */
-		for (let i = (navigator.hardwareConcurrency || 1) >= 4 ? 2 : 1; i > 0; i--) workers.push(startWorker());
+		for (let i = (navigator.hardwareConcurrency || 1) >= 4 ? 2 : 1; i > 0; i--) workers.push(startWorker(() => { quiet = 0; }));
+		if (signal) signal.addEventListener('abort', onStop);
+		/* counted only while the page is in sight: a hidden one is slowed down, not stuck */
+		let counted = Date.now();
+		watch = setInterval(() => {
+			const now = Date.now(), passed = Math.min(1000, now - counted);
+			counted = now;
+			if (!workers.some((x) => x.owes())) quiet = 0;
+			else if (!document.hidden) quiet += passed;
+			if (quiet >= limit) halt('The person finder stopped answering.');
+		}, 250);
 		const scale = Math.min(1, N.MAX_SIDE / Math.max(width, height));
 		const w = Math.round(width * scale), h = Math.round(height * scale), small = { resizeWidth: w, resizeHeight: h };
-		await Promise.all(workers.map((x) => x.ask({ load: FILES })));
+		try { await Promise.all(workers.map((x) => x.ask({ load: FILES }))); } catch (e) {
+			if (stopped()) return result();
+			throw dead ? new Error(dead) : e;
+		}
+		limit = quietMs;
 		const grey = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true }) : null;
 		/** the frame as 32 x 18 grey values */
 		const thumb = () => {
@@ -836,10 +877,11 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 		for (const [from, to] of missing(wanted, covered)) {
 			const state = looker(w, h);
 			let saved = Date.now(), tail = Promise.resolve(), failed = null, last = -1;
-			const idle = workers.slice(), waiting = [];
+			const idle = workers.slice();
 			/* pictures are taken ahead, so a finder never waits for one; what to run on a picture is decided only when a finder
 			   takes it, knowing all but the answer the other is still on */
 			const pump = () => {
+				if (dead) return drain();
 				while (idle.length && waiting.length && !failed) {
 					const next = waiting.shift(), worker = idle.shift();
 					const job = plan(state, next.t, next.thumb);
@@ -848,6 +890,7 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 			};
 			/* the frame showing now, at [t]: taken at once, looked at in turn */
 			const look = (t) => {
+				if (dead) return;
 				const one = { t, thumb: thumb(), picture: createImageBitmap(video, small) };
 				const answer = new Promise((go) => { one.go = go; });
 				waiting.push(one);
@@ -864,17 +907,17 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 				}).catch((e) => { failed = failed || e; });
 				pump();
 			};
-			const busy = () => waiting.length >= 3 * workers.length || !!failed;
+			const busy = () => waiting.length >= 3 * workers.length || !!failed || !!dead;
 			const next = () => (last < 0 ? from : (Math.floor(last / N.LOOK_MS) + 1) * N.LOOK_MS);
 			const seek = async (ms) => { if (video.currentTime !== ms / 1000) await once(video, 'seeked', () => { video.currentTime = ms / 1000; }); };
 			let through = false;
 			if (video.requestVideoFrameCallback) {
 				await seek(from);
-				through = await play(video, from, look, busy, () => stopped() || !!failed, to);
+				through = await play(video, from, look, busy, () => stopped() || !!failed || !!dead, to);
 				await tail;
 				through = through && !stopped();
 			}
-			for (let at = next(); !through && !failed && !stopped(); at += N.LOOK_MS) {
+			for (let at = next(); !through && !failed && !dead && !stopped(); at += N.LOOK_MS) {
 				if (at >= to) { through = true; break; }
 				await seek(at);
 				look(at);
@@ -882,8 +925,8 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 				if (busy()) await tail;
 			}
 			await tail;
-			if (failed) throw failed;
-			if (through) covered = joined(covered.concat([[from, to]]));
+			if (!stopped() && (dead || failed)) throw dead ? new Error(dead) : failed;
+			if (through && !stopped()) covered = joined(covered.concat([[from, to]]));
 			await keep();
 			if (stopped()) break;
 		}
@@ -891,7 +934,9 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 		if (out.done) onProgress(1, looks, covered);
 		return out;
 	} finally {
-		for (const x of workers) x.end();
+		clearInterval(watch);
+		if (signal) signal.removeEventListener('abort', onStop);
+		halt('Stopped');
 		video.removeAttribute('src');
 		video.load();
 	}

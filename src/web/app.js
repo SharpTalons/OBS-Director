@@ -1572,22 +1572,28 @@ const player = {
 	 * (Firefox's older copy mutes the element, so it isn't used.) */
 	listenTo(el) {
 		this.copy = null;
+		/* the page says there is none only once that is known: [heardEl] false */
+		const none = (why) => { if (why) applog.add('W', 'No spectrum for this file: ' + why); this.heardEl = false; render(); };
 		const tap = Spectrum.tap(audio.ctx);
-		if (!tap || !el.captureStream) return false;
+		if (!tap || !el.captureStream) return none();
 		try {
 			const stream = el.captureStream();
+			/* the copy's sound may come only later, and a file played again from its end comes as a new track */
 			const join = () => {
 				if (this.el !== el || !stream.getAudioTracks().some((t) => t.readyState === 'live')) return;
-				if (this.copy) this.copy.disconnect();
-				this.copy = audio.ctx.createMediaStreamSource(stream);
-				this.copy.connect(tap);
+				try {
+					if (this.copy) this.copy.disconnect();
+					this.copy = audio.ctx.createMediaStreamSource(stream);
+					this.copy.connect(tap);
+				} catch (e) { return none(e && e.message); }
+				if (this.heardEl !== true) { this.heardEl = true; render(); }
 			};
 			join();
-			/* a file played again from its end comes as a new track */
 			stream.addEventListener('addtrack', join);
-			return !!this.copy;
-		} catch (e) { applog.add('W', 'No spectrum for this file: ' + (e && e.message)); return false; }
+		} catch (e) { none(e && e.message); }
 	},
+	/** Whether the spectrum hears the <audio> playing: null while that isn't known. */
+	heardEl: null,
 	/** Schedules the decoded pieces from [ms] on, each kept part straight after the one before. */
 	startAt(ms) {
 		this.stopSources();
@@ -1641,7 +1647,7 @@ const player = {
 			this.outside = false; this.paused = false; audio.duck(true); render();
 		});
 		try { await el.play(); } catch { this.stop(); return toast('This browser couldn’t play the AAC file.'); }
-		if (this.el === el) this.heardEl = this.listenTo(el);
+		if (this.el === el) this.listenTo(el);
 		audio.duck(true);
 		render();
 	},
@@ -1702,6 +1708,7 @@ const player = {
 		this.outside = false;
 		keeper.pause();
 		if (this.copy) { this.copy.disconnect(); this.copy = null; }
+		this.heardEl = null;
 		if (this.el) { try { this.el.pause(); } catch { /* fine */ } URL.revokeObjectURL(this.url); this.el = null; this.url = null; }
 		this.stopSources();
 		this.got = null;
@@ -6180,29 +6187,53 @@ const Spectrum = {
 	across(f) { return Math.log(f / this.LO) / Math.log(this.HI / this.LO); },
 	at(x) { return this.LO * Math.pow(this.HI / this.LO, x); },
 	tilt(f) { return this.TILT * Math.log2(f / 1000); },
+	/** The curve's points: where each stands (in bins) and how high (dB, tilted). */
+	points: null,
+	curve(power, rate) {
+		const top = this.SIZE / 2, wide = rate / this.SIZE;
+		const { x, y } = this.points || (this.points = { x: new Float64Array(top + 1), y: new Float64Array(top + 1) });
+		const db = (p) => (p > 1e-30 ? 10 * Math.log10(p) : -300);
+		for (let k = 0; k <= top; k++) { x[k] = k; y[k] = db(power[k]) + this.tilt(Math.max(k, 1) * wide); }
+		/* A sine between two bins reads up to 1.4 dB low through the Hann window. The window's shape is known, so a peak and
+		   its larger neighbour say where the sine is and how strong. Only for a peak that stands clear, 12 dB over the bins two
+		   away: noise is left as it is, not raised. */
+		for (let k = 2; k <= top - 2; k++) {
+			const p = power[k];
+			if (p < 1e-10 || p <= power[k - 1] || p < power[k + 1] || power[k - 2] * 16 > p || power[k + 2] * 16 > p) continue;
+			const up = power[k + 1] >= power[k - 1], ratio = Math.sqrt(power[up ? k + 1 : k - 1] / p);
+			const d = Math.max(0, Math.min(0.5, (2 * ratio - 1) / (ratio + 1)));
+			if (d < 1e-6) continue;
+			x[k] = up ? k + d : k - d;
+			y[k] = db(p) + 20 * Math.log10((Math.PI * d * (1 - d * d)) / Math.sin(Math.PI * d)) + this.tilt(x[k] * wide);
+		}
+		return this.points;
+	},
 	/**
-	 * [power] as [out.length] columns in dB, tilted. A column as wide as a bin or wider takes the loudest bin in it; a
-	 * narrower one (the low end) lies on a smooth curve through the bins, one that never swings past them. A column above
-	 * half the sample rate is -Infinity: there is nothing there.
+	 * [power] as [out.length] columns in dB, tilted: each is the highest the curve comes inside it, the curve being smooth
+	 * through the points and never swinging past them. A column above half the sample rate is -Infinity: nothing is there.
 	 */
 	columns(power, rate, out) {
-		const wide = rate / this.SIZE, top = this.SIZE / 2, n = out.length;
-		const db = (i) => Math.max(-200, 10 * Math.log10(power[Math.max(0, Math.min(top, i))]));
-		const slope = (a, b) => (a * b > 0 ? (2 * a * b) / (a + b) : 0);
+		const wide = rate / this.SIZE, top = this.SIZE / 2, n = out.length, { x, y } = this.curve(power, rate);
+		const slope = (k) => {
+			if (k <= 0 || k >= top) return 0;
+			const a = (y[k] - y[k - 1]) / (x[k] - x[k - 1]), b = (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
+			return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+		};
+		const at = (t) => {
+			let k = Math.max(0, Math.min(top - 1, Math.floor(t)));
+			while (k > 0 && x[k] > t) k--;
+			while (k < top - 1 && x[k + 1] <= t) k++;
+			const h = x[k + 1] - x[k], s = Math.max(0, Math.min(1, (t - x[k]) / h)), s2 = s * s, s3 = s2 * s;
+			return (2 * s3 - 3 * s2 + 1) * y[k] + (s3 - 2 * s2 + s) * h * slope(k) + (3 * s2 - 2 * s3) * y[k + 1] + (s3 - s2) * h * slope(k + 1);
+		};
 		let f0 = this.LO;
 		for (let c = 0; c < n; c++) {
-			const f1 = this.at((c + 1) / n), mid = Math.sqrt(f0 * f1);
-			let v = -Infinity;
-			if (f0 > rate / 2) v = -Infinity;
-			else if (f1 - f0 >= wide) {
-				for (let i = Math.ceil(f0 / wide), end = Math.min(top, Math.ceil(f1 / wide) - 1); i <= end; i++) v = Math.max(v, db(i) + this.tilt(i * wide));
-			} else if (mid <= rate / 2) {
-				const i = Math.floor(mid / wide), t = mid / wide - i, a = db(i - 1), b = db(i), d = db(i + 1), e = db(i + 2);
-				const m0 = slope(b - a, d - b), m1 = slope(d - b, e - d), t2 = t * t, t3 = t2 * t;
-				v = (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * m0 + (3 * t2 - 2 * t3) * d + (t3 - t2) * m1 + this.tilt(mid);
-			}
-			out[c] = v;
+			const f1 = this.at((c + 1) / n), a = f0 / wide, b = Math.min(top, f1 / wide);
 			f0 = f1;
+			if (a >= top) { out[c] = -Infinity; continue; }
+			let v = Math.max(at(a), at(b));
+			for (let k = Math.max(0, Math.floor(a) - 1); k <= top && x[k] <= b; k++) if (x[k] >= a && y[k] > v) v = y[k];
+			out[c] = v;
 		}
 		return out;
 	},
@@ -6214,6 +6245,8 @@ const Spectrum = {
 
 	/* ----- the tap and the picture ----- */
 	ctx: null, input: null, sides: null, samples: null, power: null, levels: null, heard: null, canvas: null, last: 0, drawn: '', area: null,
+	/* the sound is analysed at most 30 times a second; [held]: the levels as at the last time, [heldAt], which they fall from */
+	held: null, heldAt: 0, due: 0,
 	/** The node the clip's sound is connected to, beside its way to the speakers; it leads nowhere. null: not possible here. */
 	tap(ctx) {
 		if (this.ctx === ctx) return this.input;
@@ -6236,7 +6269,7 @@ const Spectrum = {
 		return this.input;
 	},
 	element() {
-		if (!this.canvas) this.canvas = h('canvas.pl-spectrum', { role: 'img', 'aria-label': 'Spectrum of the sound, 20 Hz to 20 kHz' });
+		if (!this.canvas) this.canvas = h('canvas.pl-spectrum', { role: 'img', 'aria-label': 'Live spectrum of the sound' });
 		this.drawn = '';
 		return this.canvas;
 	},
@@ -6248,7 +6281,7 @@ const Spectrum = {
 		const size = [Math.round(w * dpr), Math.round(hgt * dpr), textScale(), document.documentElement.className].join();
 		const on = playing && this.input && this.ctx.state === 'running';
 		const resting = !on && (!this.levels || this.levels.every((v) => v <= this.FLOOR));
-		if (resting && size === this.drawn) { this.last = 0; return; }
+		if (resting && size === this.drawn) { this.last = this.due = 0; return; }
 		const now = performance.now(), seconds = this.last ? (now - this.last) / 1000 : 0;
 		this.last = now;
 		const g = c.getContext('2d'), area = (this.area = this.layout(g, w, hgt));
@@ -6258,14 +6291,31 @@ const Spectrum = {
 			this.levels = new Float32Array(count).fill(this.FLOOR);
 			if (old) for (let i = 0; i < count; i++) this.levels[i] = old[Math.floor((i * old.length) / count)];
 			this.heard = new Float32Array(count);
+			this.held = this.levels.slice();
+			this.heldAt = now;
+			this.due = 0;
 		}
-		if (on) {
+		const analyse = on && now >= this.due - 2;
+		if (analyse) {
+			this.due = Math.max(this.due, now - 2) + 1000 / 30;
 			if (!this.power) { this.power = new Float64Array(this.SIZE / 2 + 1); this.samples = new Float32Array(this.SIZE); }
 			this.power.fill(0);
 			for (const a of this.sides) { a.getFloatTimeDomainData(this.samples); this.addPower(this.samples, this.power, 0.5); }
 			this.columns(this.power, this.ctx.sampleRate, this.heard);
 		}
-		this.fall(this.levels, on ? this.heard : null, settings.spectrumFall, seconds);
+		/* drawn every frame all the same: between two analyses the levels go on falling by the clock, down to what was last heard */
+		if (analyse) {
+			this.levels.set(this.fall(this.held, this.heard, settings.spectrumFall, (now - this.heldAt) / 1000));
+			this.heldAt = now;
+		} else if (on) {
+			const drop = (settings.spectrumFall * (now - this.heldAt)) / 1000;
+			for (let i = 0; i < count; i++) this.levels[i] = Math.max(this.FLOOR, this.heard[i], this.held[i] - drop);
+		} else {
+			this.fall(this.levels, null, settings.spectrumFall, seconds);
+			this.held.set(this.levels);
+			this.heldAt = now;
+			this.due = 0;
+		}
 		if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hgt * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(hgt * dpr); }
 		this.draw(g, w, hgt, dpr);
 		this.drawn = size;
@@ -10161,6 +10211,20 @@ function heroWave(r, c) {
 
 /** What Share and Save make of clip [c]'s sound, in bytes: [clipWav]'s 16-bit stereo .wav of what the clip keeps. */
 const wavBytes = (c, rate) => 44 + Math.ceil((keptMs(c) / 1000) * rate) * 4;
+/**
+ * The rate saved sound is decoded at, which is what Share writes. Where the page has no audio yet, a bare one is asked and
+ * closed again, so that showing a size sets up none of the live sound's parts.
+ */
+let deviceRate = 0;
+function soundRate() {
+	if (audio.ctx) return audio.ctx.sampleRate;
+	if (!deviceRate) {
+		const bare = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+		deviceRate = bare.sampleRate;
+		Promise.resolve(bare.close()).catch(() => {});
+	}
+	return deviceRate;
+}
 /** Each clip's [wavBytes] as last found, by clip and times; 0: none of its sound is in this browser. */
 const soundSizes = new Map();
 /** Fills [el] with the clip's sound: its size and where it is. Looked up beside the page, two lines kept for it meanwhile. */
@@ -10169,14 +10233,15 @@ function soundPlace(el, r, c) {
 	const paint = (bytes) => el.replaceChildren(...(bytes ? [h('span', 'Sound · ' + mb(bytes) + ' when shared'), h('span', 'In this browser’s own storage')] : [h('span', 'Sound · not saved in this browser')]));
 	if (soundSizes.has(key)) paint(soundSizes.get(key));
 	idb.forFile(r.file).then((segs) => {
-		const ctx = audio.ensure();
-		if (!ctx) return;
 		const here = segs.some((x) => x.startMs < c.endMs && x.startMs + (x.durMs || 30000) > c.startMs);
-		const bytes = here ? wavBytes(c, ctx.sampleRate) : 0;
+		const bytes = here ? wavBytes(c, soundRate()) : 0;
 		/* (a rebuild while the first look was still under way leaves a new, empty element: it is painted too) */
 		if (soundSizes.get(key) === bytes && el.firstChild) return;
 		soundSizes.set(key, bytes);
 		paint(bytes);
+	}).catch((e) => {
+		applog.add('W', 'The sound’s size couldn’t be looked up: ' + (e && e.message));
+		if (!el.firstChild) el.replaceChildren(h('span', 'Sound · size not known'));
 	});
 	return el;
 }

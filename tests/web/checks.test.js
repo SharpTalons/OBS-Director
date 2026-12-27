@@ -439,6 +439,36 @@ check('the spectrum’s maths: level, place, tilt, fall and silence', {}, async 
 	assert.equal(got.silent, -90, 'silence is empty');
 });
 
+check('a full-scale sine reads 0 dB before tilt between two bins too, and noise is not raised', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, N = S.SIZE, tilt = S.TILT;
+		const power = (x) => S.addPower(x, new Float64Array(N / 2 + 1));
+		const out = { half: [] };
+		S.TILT = 0;
+		for (const rate of [44100, 48000, 96000]) for (const bin of [4, 17, 170, 1707]) {
+			const hz = ((bin + 0.5) * rate) / N, p = power(Float32Array.from({ length: N }, (_, i) => Math.sin((2 * Math.PI * hz * i) / rate + 0.3)));
+			for (const columns of [300, 716, 1472]) out.half.push({ rate, hz, raw: 10 * Math.log10(Math.max(...p)), read: Math.max(...S.columns(p, rate, new Float32Array(columns))) });
+		}
+		/* white noise, always the same. Now and then a bin of it stands 12 dB clear by chance and is moved, as on the phone:
+		   what must not happen is the noise as a whole reading louder */
+		let seed = 7, moved = 0, bins = 0, was = 0, is = 0;
+		for (let frame = 0; frame < 20; frame++) {
+			const p = power(Float32Array.from({ length: N }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1));
+			const { x, y } = S.curve(p, 48000);
+			for (let k = 2; k <= N / 2 - 2; k++) { bins++; was += p[k]; is += 10 ** (y[k] / 10); if (x[k] !== k) moved++; }
+		}
+		out.noise = 10 * Math.log10(is / was);
+		out.moved = moved / bins;
+		S.TILT = tilt;
+		return out;
+	});
+	for (const x of got.half) {
+		assert.ok(x.raw < -1.4, 'the bins alone read low: ' + x.raw);
+		assert.ok(Math.abs(x.read) <= 0.1, x.hz.toFixed(1) + ' Hz at ' + x.rate + ' read ' + x.read);
+	}
+	assert.ok(got.noise < 0.02 && got.moved < 0.01, 'noise raised by ' + got.noise + ' dB, ' + got.moved + ' of its bins moved');
+});
+
 const loudest = (page) => page.evaluate(() => Math.max(...(Spectrum.levels || [Spectrum.FLOOR])));
 async function playWelcome(page) {
 	await (await clipPage(page)).waitFor();
@@ -542,4 +572,89 @@ check('the Next card at a clip’s end lies inside the graph, clear of the pitch
 		return { top: n.top - b.top, right: n.right - b.left, foot: b.bottom - n.bottom, numbers: a.numbers, line: a.line };
 	});
 	assert.ok(got.top >= 0 && got.right <= got.numbers && got.foot >= got.line + 5, JSON.stringify(got));
+});
+
+/** A saved .m4a of an OBS recording (a WAV stands for it) playing in the full player, the <audio>'s copy made by [copy]. */
+const keepFile = (page) => page.evaluate(async () => {
+	const [seg] = await idb.forFile('session-a');
+	await idb.aacPut({ file: 'one.mkv', blob: seg.blob, at: Date.now() });
+});
+const playFile = (page) => page.evaluate(async () => { view.fullPlayer = true; await player.playAac('one.mkv'); render(); });
+const noSpectrum = (page) => page.getByText('No spectrum for this file in this browser');
+
+check('a file’s copy that gets its sound late is heard, and the notice never shows before or after', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a');
+	await keepFile(page);
+	/* a copy with no track yet */
+	await page.evaluate(() => { HTMLMediaElement.prototype.captureStream = function () { return (window.copyStream = new MediaStream()); }; });
+	await playFile(page);
+	await page.locator('canvas.pl-spectrum').waitFor();
+	assert.equal(await page.evaluate(() => player.heardEl), null);
+	assert.equal(await noSpectrum(page).count(), 0);
+	await page.evaluate(() => {
+		const track = audio.ctx.createMediaStreamDestination().stream.getAudioTracks()[0];
+		copyStream.addTrack(track);
+		copyStream.dispatchEvent(new MediaStreamTrackEvent('addtrack', { track }));
+	});
+	assert.equal(await page.evaluate(() => player.heardEl), true);
+	assert.equal(await noSpectrum(page).count(), 0);
+});
+
+check('no copy at all is said once that is known, and not carried to the next file as it starts', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a');
+	await keepFile(page);
+	await page.evaluate(() => { window.real = HTMLMediaElement.prototype.captureStream; delete HTMLMediaElement.prototype.captureStream; });
+	await playFile(page);
+	await noSpectrum(page).waitFor();
+	/* the next one is held while it starts */
+	await page.evaluate(() => {
+		HTMLMediaElement.prototype.captureStream = window.real;
+		const play = HTMLMediaElement.prototype.play;
+		window.gate = new Promise((res) => { window.go = res; });
+		HTMLMediaElement.prototype.play = function () { return window.gate.then(() => play.call(this)); };
+		window.started = player.playAac('one.mkv');
+	});
+	await until(() => page.evaluate(() => !!player.el), Boolean, 'the file is starting');
+	await page.evaluate(() => { view.fullPlayer = true; render(); });
+	assert.equal(await noSpectrum(page).count(), 0);
+	await page.evaluate(async () => { go(); await started; });
+	assert.equal(await noSpectrum(page).count(), 0);
+});
+
+check('a clip’s size is found without setting up the live sound, and is what Share makes', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a');
+	const got = await page.evaluate(async () => {
+		const r = recordings.find((x) => x.file === 'session-a'), c = r.clips[0], el = soundPlace(h('div'), r, c);
+		while (!el.firstChild) await new Promise((res) => requestAnimationFrame(res));
+		const made = !!audio.ctx, said = el.firstChild.textContent;
+		return { made, said, real: 'Sound · ' + mb((await clipWav(r, c)).blob.size) + ' when shared', bytes: [soundSizes.values().next().value, (await clipWav(r, c)).blob.size] };
+	});
+	assert.equal(got.made, false, 'no audio was set up');
+	assert.equal(got.said, got.real);
+	assert.equal(got.bytes[0], got.bytes[1]);
+});
+
+check('a size that can’t be looked up leaves a quiet line and no error', { recordings: short(), pc: video }, async (page) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).waitFor();
+	await page.evaluate(() => { idb.forFile = () => Promise.reject(new Error('closed')); });
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	await page.locator('.ci-files').getByText('Sound · size not known').waitFor();
+});
+
+check('the sound is analysed at most 30 times a second, and not at all with the player small', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a');
+	await playWelcome(page);
+	await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v > -20, 'the sine');
+	await page.evaluate(() => { window.looks = 0; const add = Spectrum.addPower; Spectrum.addPower = function (...a) { looks++; return add.apply(this, a); }; });
+	await page.clock.runFor(2000);
+	/* two sides each time */
+	const looks = await page.evaluate(() => looks / 2);
+	assert.ok(looks >= 40 && looks <= 61, looks + ' in 2 s');
+	await page.getByRole('button', { name: 'Mini player' }).click();
+	await page.clock.runFor(100);
+	await page.evaluate(() => { window.looks = 0; });
+	await page.clock.runFor(1000);
+	assert.equal(await page.evaluate(() => looks), 0);
 });

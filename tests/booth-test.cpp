@@ -202,6 +202,16 @@ static void testVideoAndClipFiles()
 		claim("one", {{"finished", 1000}, {"length", 2.0}});
 		claim("two", {{"finished", 1000}, {"length", 4.0}});
 		CHECK(BoothFiles::lostVideos() == QSet<QString>{"one"});
+		// the apps are told when a video was made: its Videos list goes by that day
+		claim("one", {{"finished", 1000}, {"updated", 2000}});
+		BoothLists look;
+		int told = 0;
+		for (const QJsonValue &v : look.jobs())
+			if (v.toObject().value("id").toString() == "one") {
+				CHECK(v.toObject().value("finished").toInteger() == 1000);
+				told++;
+			}
+		CHECK(told == 1);
 	}
 
 	// ---- what went wrong: plain words, also for jobs that failed before there were codes

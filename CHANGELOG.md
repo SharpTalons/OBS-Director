@@ -9,6 +9,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: a **Videos** page lists every video on the phone, newest saved first, and the PC's finished ones to Download. Open it from the **Videos** key on Recordings or Settings › Files.
 - Phone: **RTA | Waveform** on the player's picture, full screen too: the waveform glides under a fixed
   playhead; drag to move, pinch from 5 seconds to the whole clip.
+- Browser: a **Videos** page, opened from the top of Recordings: every finished video on the PC, under the day it was made.
+- Browser: an **RTA | Waveform** switch in the player and full screen. Drag the waveform to move, pinch or wheel to zoom.
+- OBS plugin: the list of videos now says when each one was made.
 
 ### Changed
 - Phone: waveforms are made ahead and kept, so they are there when a page opens. They are also made while you listen or browse.
@@ -17,6 +20,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
   colour, with a gap between. The full date stands above them, once.
 - Phone: **one floating Start clip button** on Monitor: tap to start or end; **hold 1 second** for Clip
   that. Its messages show beside it. Holding Stage mode's Start clip does the same.
+- Browser: one floating **Start clip** button. Hold it for 1 second to save the last 30 s (Clip that).
+- Browser: in Recordings, each recording and its clips has a ring of its own, under the date.
 
 ### Fixed
 - Phone: videos that vanished after the recordings list was rebuilt are back with their clips, or are listed in **Videos**.
@@ -25,6 +30,10 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: recordings’ waveforms are no longer flat where their sound is on the phone.
 - Phone: sessions from a rebuilt list are part of their recording again, where the times agree.
 - Phone: the full player no longer redraws its whole page on every frame while it is open.
+- Browser: waveforms are kept beside the saved sound, so they are there at once after a reload, with no tap.
+- Browser: a tap on play no longer waits behind the reading of waveforms.
+- Browser: a recording’s waveform also draws its saved AAC file; what isn’t known is a thin dim line.
+- Browser: sound saved while OBS recorded stays with its recording after the page is closed or reloaded.
 
 ## [0.42.0] - 2026-12-27
 

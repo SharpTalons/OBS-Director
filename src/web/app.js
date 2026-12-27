@@ -302,6 +302,8 @@ const settings = Object.assign({
 	installHintSeen: false,
 	/** how fast the spectrum in the player falls, in dB a second (Spectrum.FALLS) */
 	spectrumFall: 30,
+	/** what the player's box shows of a clip: "rta" or "wave" */
+	playerView: 'rta',
 	/** the spectrum's full screen: its controls are slid away to the side */
 	spectrumPanelHidden: false,
 	/** "Clip that": how far back the one-tap clip reaches, in seconds */
@@ -397,8 +399,17 @@ function mendSpans(spans) {
 	}
 	if (mended) store.set('recordings', recordings);
 }
-function saveRecordings() {
+/** The recordings as kept: with the stretch OBS is recording now, so no save drops it and its sound is never listed apart. */
+function keepRecordings() {
+	const r = sessionEntry();
+	if (!r) return store.set('recordings', recordings);
+	const saved = r.obs;
+	r.obs = withOpen(r).obs;
 	store.set('recordings', recordings);
+	r.obs = saved;
+}
+function saveRecordings() {
+	keepRecordings();
 	checkWishes();
 	scheduleClipLists();
 	render();
@@ -532,7 +543,7 @@ function trackObs(s) {
 	session.lastSeen = Date.now();
 	r.durationMs = Math.round(sessionNowMs());
 	/* the session's length, kept every few seconds, so a clip running when the page closes knows where it ended */
-	if (Date.now() - (trackObs.kept || 0) > 5000) { trackObs.kept = Date.now(); store.set('recordings', recordings); }
+	if (Date.now() - (trackObs.kept || 0) > 5000) { trackObs.kept = Date.now(); keepRecordings(); }
 	const t = heardMs();
 	const heardFile = state.stream && audio.ctx ? audio.fileMsNow() : null;
 	const fileMs = heardFile === null ? nowFileTimeMs() : heardFile;
@@ -569,14 +580,7 @@ function trackObs(s) {
 	}
 }
 /* the open stretch is kept with the entry every few seconds, so a closed page loses at most that */
-setInterval(() => {
-	const r = sessionEntry();
-	if (!r) return;
-	const saved = r.obs;
-	r.obs = withOpen(r).obs;
-	store.set('recordings', recordings);
-	r.obs = saved;
-}, 5000);
+setInterval(() => { if (sessionEntry()) keepRecordings(); }, 5000);
 const clipsText = (n) => (n === 0 ? 'No clips' : n === 1 ? '1 clip' : n + ' clips');
 
 /* ---------- the clip list of one OBS recording and its files, byte for byte as the phone's (core/Exporter.kt, core/ClipLists.kt) ---------- */
@@ -1163,6 +1167,7 @@ const idb = {
 		});
 	},
 	async put(seg) {
+		Wave.whole.delete(seg.file);
 		const db = await this.open();
 		if (!db) return;
 		await new Promise((res) => {
@@ -1182,6 +1187,7 @@ const idb = {
 	},
 	/** Deletes the saved audio of one recording, or of all of them. */
 	async remove(file) {
+		Wave.forget(file);
 		const db = await this.open();
 		if (!db) return;
 		const tx = db.transaction('audio', 'readwrite');
@@ -1202,6 +1208,7 @@ const idb = {
 		});
 	},
 	async aacPut(rec) {
+		Wave.forget('aac:' + rec.file);
 		const db = await this.open();
 		if (!db) return false;
 		return new Promise((res) => {
@@ -1212,6 +1219,7 @@ const idb = {
 		});
 	},
 	async aacDelete(file) {
+		Wave.forget('aac:' + file);
 		const db = await this.open();
 		if (!db) return;
 		db.transaction('aac', 'readwrite').objectStore('aac').delete(file);
@@ -1247,7 +1255,7 @@ const idb = {
 			if (!c) return;
 			/* older sound goes only from sessions with no clips: a session with clips keeps its whole
 			 * sound until it's deleted by hand */
-			if (c.value.at < cutoff && !neededByClip(c.value)) c.delete();
+			if (c.value.at < cutoff && !neededByClip(c.value)) { c.delete(); Wave.forget(c.value.file); }
 			c.continue();
 		};
 	},
@@ -1429,7 +1437,7 @@ const audio = {
 		if (this.timeline.length > 200) this.timeline.splice(0, 100);
 		this.nextTime += n / 48000;
 		this.maybeSegment();
-		if (this.segment) this.kept = { file: this.segment.file, ms: sessMs };
+		if (this.segment) { this.kept = { file: this.segment.file, ms: sessMs }; Wave.live(this.segment.file, sessMs, buf); this.segment.heard = true; }
 	},
 	/** Whether the sound is being saved now: it arrives, the browser plays it through, and a piece is open. */
 	keeping() { return !!(this.segment && this.ctx.state === 'running' && performance.now() - this.lastPacketAt < 3000); },
@@ -1470,7 +1478,8 @@ const audio = {
 			if (blob.size) idb.put({ id: seg.id, file: seg.file, startMs: seg.startMs, durMs, mime: blob.type, blob, at: Date.now() });
 		};
 		rec.ondataavailable = (e) => { if (e.data && e.data.size) { seg.chunks.push(e.data); if (rec.state === 'recording') keep(); } };
-		rec.onstop = keep;
+		/* read as it came in: no need to decode it again */
+		rec.onstop = () => { keep(); if (seg.heard && seg.durMs != null) Wave.done(seg.file, seg.startMs, seg.durMs); };
 		rec.start(1000);
 		seg.rec = rec;
 		this.segment = seg;
@@ -1484,6 +1493,91 @@ const audio = {
 	},
 };
 
+/**
+ * Pieces being decoded now, so none is decoded twice over: the reading behind ([behind]) takes whatever is going, and a
+ * play takes what that reading has begun. Two plays' own never share (each is asked for when it is wanted).
+ */
+const decoding = new Map();
+function decodePiece(ctx, seg, behind) {
+	const key = seg.id + ':' + seg.blob.size, had = decoding.get(key);
+	if (had && (behind || had.behind)) return had.going;
+	const one = { behind, going: seg.blob.arrayBuffer().then((bytes) => ctx.decodeAudioData(bytes)) };
+	decoding.set(key, one);
+	const gone = () => { if (decoding.get(key) === one) decoding.delete(key); };
+	one.going.then(gone, gone);
+	return one.going;
+}
+/**
+ * The sound of an .m4a (AAC, as the PC makes it) in pieces of about 30 s that decode by themselves (ADTS), so hours of it
+ * are never decoded at once: [{id, startMs, durMs, blob: {size, arrayBuffer}}]. Empty where the file isn't one of these.
+ */
+async function aacPieces(file) {
+	const rec = await idb.aacGet(file);
+	if (!rec) return [];
+	const blob = rec.blob, view = async (from, to) => new DataView(await blob.slice(from, to).arrayBuffer());
+	const tag = (d, at) => String.fromCharCode(d.getUint8(at), d.getUint8(at + 1), d.getUint8(at + 2), d.getUint8(at + 3));
+	let moov = null;
+	for (let at = 0; at + 8 <= blob.size && !moov;) {
+		const d = await view(at, at + 16);
+		const size = d.getUint32(0) === 1 ? Number(d.getBigUint64(8)) : d.getUint32(0) || blob.size - at;
+		if (tag(d, 4) === 'moov') moov = await view(at, at + size);
+		if (size < 8) break;
+		at += size;
+	}
+	if (!moov) return [];
+	/* the sound track's tables */
+	const found = {};
+	const walk = (from, to) => {
+		for (let at = from; at + 8 <= to;) {
+			const size = moov.getUint32(at), name = tag(moov, at + 4);
+			if (size < 8) return;
+			if (name === 'trak') { const one = Object.assign({}, found); walk(at + 8, at + size); if (!found.esds) Object.assign(found, one); } else if (name === 'mdia' || name === 'minf' || name === 'stbl') walk(at + 8, at + size);
+			else if (name === 'stsz' || name === 'stsc' || name === 'stco' || name === 'co64') { if (!found.esds || !found[name]) found[name] = at + 8; } else if (name === 'stsd') {
+				for (let i = at + 16; i + 4 < at + size; i++) if (tag(moov, i) === 'esds') {
+					/* the decoder's own settings: descriptor 5, its length in bytes that say "more" */
+					for (let j = i + 8; j < at + size - 2; j++) if (moov.getUint8(j) === 5) {
+						let k = j + 1;
+						while (moov.getUint8(k) & 0x80) k++;
+						if (moov.getUint8(k) >= 2) { found.esds = moov.getUint16(k + 1); return walk(at + size, to); }
+					}
+				}
+			}
+			at += size;
+		}
+	};
+	walk(8, moov.byteLength);
+	const chunks = found.co64 || found.stco;
+	if (!found.esds || !found.stsz || !found.stsc || !chunks) return [];
+	const type = found.esds >> 11, index = (found.esds >> 7) & 15, channels = (found.esds >> 3) & 15;
+	const rate = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350][index];
+	if (!rate) return [];
+	const one = moov.getUint32(found.stsz + 4), count = moov.getUint32(found.stsz + 8), frames = [];
+	for (let c = 0, run = 0, n = moov.getUint32(chunks + 4); c < n && frames.length < count; c++) {
+		while (run + 1 < moov.getUint32(found.stsc + 4) && moov.getUint32(found.stsc + 8 + 12 * (run + 1)) <= c + 1) run++;
+		let at = found.co64 ? Number(moov.getBigUint64(chunks + 8 + 8 * c)) : moov.getUint32(chunks + 8 + 4 * c);
+		for (let i = 0; i < moov.getUint32(found.stsc + 12 + 12 * run) && frames.length < count; i++) {
+			const size = one || moov.getUint32(found.stsz + 12 + 4 * frames.length);
+			frames.push([at, size]);
+			at += size;
+		}
+	}
+	const per = Math.round(30 * rate / 1024), ms = 1024000 / rate, out = [];
+	for (let i = 0; i < frames.length; i += per) {
+		const some = frames.slice(i, i + per), size = some.reduce((sum, f) => sum + f[1] + 7, 0);
+		out.push({ id: 'aac:' + file + ':' + i, startMs: Math.round(i * ms), durMs: Math.round(some.length * ms), blob: { size, async arrayBuffer() {
+			const from = some[0][0], last = some[some.length - 1], data = new Uint8Array(await blob.slice(from, last[0] + last[1]).arrayBuffer()), all = new Uint8Array(size);
+			let at = 0;
+			for (const [start, len] of some) {
+				const n = len + 7;
+				all.set([0xff, 0xf1, ((type - 1) << 6) | (index << 2) | (channels >> 2), ((channels & 3) << 6) | (n >> 11), (n >> 3) & 255, ((n & 7) << 5) | 31, 0xfc], at);
+				all.set(data.subarray(start - from, start - from + len), at + 7);
+				at += n;
+			}
+			return all.buffer;
+		} } });
+	}
+	return out;
+}
 /** Decoded saved audio for [fromMs, toMs] of a recording: {sampleRate, pieces:[{atMs, buffer, offsetS, durS}]} */
 async function savedAudio(file, fromMs, toMs) {
 	const ctx = audio.ensure();
@@ -1500,10 +1594,11 @@ async function savedAudio(file, fromMs, toMs) {
 	/* a few at once: one after another kept Play waiting */
 	for (let i = 0; i < segs.length; i += 4) {
 		const some = segs.slice(i, i + 4);
-		const sound = await Promise.all(some.map(async (s) => { try { return await ctx.decodeAudioData(await s.blob.arrayBuffer()); } catch { return null; /* a piece that can't be decoded is skipped */ } }));
+		const sound = await Promise.all(some.map(async (s) => { try { return await decodePiece(ctx, s); } catch { return null; /* a piece that can't be decoded is skipped */ } }));
 		some.forEach((s, k) => {
 			const buffer = sound[k];
 			if (!buffer) return;
+			Wave.take(file, s, buffer);
 			const a = Math.max(fromMs, s.startMs), b = Math.min(toMs, s.startMs + buffer.duration * 1000);
 			if (b > a) pieces.push({ atMs: a, buffer, offsetS: (a - s.startMs) / 1000, durS: (b - a) / 1000 });
 		});
@@ -1536,7 +1631,12 @@ const player = {
 		this.outside = true;
 	},
 	/** [skips]: parts cut out of the middle, jumped over; [startPaused]: ready at [atMs], not yet playing */
-	async play(key, file, fromMs, toMs, atMs = fromMs, skips = [], startPaused = false) {
+	/** Plays, before anything else: the reading of waveforms waits until the sound is out. */
+	async play(...args) {
+		const release = Wave.hold();
+		try { await this.load(...args); } finally { setTimeout(release, 250); }
+	},
+	async load(key, file, fromMs, toMs, atMs = fromMs, skips = [], startPaused = false) {
 		this.stop();
 		audio.unlock();
 		/* within the tap, before anything is waited for */
@@ -1631,6 +1731,10 @@ const player = {
 	},
 	/** An OBS recording's AAC file saved in this browser. Too long to decode at once, so it streams from an <audio>. */
 	async playAac(file) {
+		const release = Wave.hold();
+		try { await this.loadAac(file); } finally { setTimeout(release, 250); }
+	},
+	async loadAac(file) {
 		this.stop();
 		audio.unlock();
 		const turn = this.turn;
@@ -2105,10 +2209,11 @@ function nextClip() {
 /** The next clip as the screen names it: "Clip 7". The OBS file's name stays for exported files. */
 const nextClipName = () => 'Clip ' + (state.clipName || nextClip()).number;
 
-function startClip() {
+/** [at]: the session time it begins at, where that was settled before now (the finger going down). */
+function startClip(at = heardMs()) {
 	if (!canStartClip() || state.clipStart !== null) return;
 	if (state.noteFor) skipNote(); /* the clip before, still waiting for its note, is let go */
-	state.clipStart = Math.max(0, heardMs());
+	state.clipStart = Math.max(0, at);
 	state.clipName = nextClip();
 	/* noted, so the clip is saved even if the page is closed or the browser stops before it ends */
 	store.set('runningClip', { file: session.id, startMs: Math.round(state.clipStart), name: state.clipName.name, number: state.clipName.number });
@@ -2430,7 +2535,7 @@ async function writeClipList(file, clips) {
 	if (res.ok) {
 		let changed = false;
 		for (const r of recordings) if (obsFiles(withOpen(r)).includes(file) && r.savedOnPc !== state.pc) { r.savedOnPc = state.pc; changed = true; }
-		if (changed) store.set('recordings', recordings);
+		if (changed) keepRecordings();
 	}
 	return res;
 }
@@ -2878,7 +2983,7 @@ async function suggestChanged() {
 			booth.sent.set(key, sig); // refused (too short, say): not again until it changes
 			if (res.ok) {
 				putBoothList(res.data);
-				if (!own.suggested) { const real = recordings.find((x) => x.file === r.file); const rc = real && real.clips.find((x) => x.id === own.id); if (rc) { rc.suggested = true; store.set('recordings', recordings); } }
+				if (!own.suggested) { const real = recordings.find((x) => x.file === r.file); const rc = real && real.clips.find((x) => x.id === own.id); if (rc) { rc.suggested = true; keepRecordings(); } }
 				render();
 			}
 		}
@@ -3091,9 +3196,10 @@ const decideVideo = (rid, yes) => boothCall('video.decide', { rid, approve: yes 
 const setVideoApproval = (on) => boothCall('video.settings', { approval: on }, on ? 'Videos others ask for wait for you.' : 'Anyone connected can ask for videos now.',
 	(d) => { if (typeof d.approval === 'boolean') booth.approval = d.approval; });
 /** Download, or while the video is still on the queue "Download when ready": the box that asks the size. */
-function askDownload(file, clipId, name, number, lenMs) {
+/** [job]: that video, where a clip has more than one. */
+function askDownload(file, clipId, name, number, lenMs, job) {
 	view.queueOpen = false;
-	view.vbox = { file, clipId, name, number: number || '', lenMs: lenMs || 0, picked: null };
+	view.vbox = { file, clipId, name, number: number || '', lenMs: lenMs || 0, picked: null, job };
 	render();
 }
 /** the newest video of each clip of [file] */
@@ -3466,6 +3572,8 @@ function structureKey() {
 
 /** Rebuild the screen. Whatever is being typed (text, cursor, focus) carries over. */
 function render() {
+	/* not before the kept waveforms are in (see the start, at the end) */
+	if (!render.ready) return;
 	if (view.resumeListen && !view.edit && view.name === 'monitor' && state.link === 'connected') {
 		view.resumeListen = false;
 		audio.start();
@@ -3774,7 +3882,7 @@ const clipCard = (title, line) => h('div.box-clip', h('span.box-cliptile', { 'ar
  */
 function downloadBox(b) {
 	const close = () => { view.vbox = null; render(); };
-	const job = latestVideos(b.file)[b.clipId];
+	const job = b.job ? allJobs().find((j) => j.id === b.job) : latestVideos(b.file)[b.clipId];
 	if (!job) { view.vbox = null; return null; }
 	const ahead = job.state !== 'done', wish = wishFor(b.file, b.clipId);
 	const choices = Sizes.choices(job.video, b.lenMs);
@@ -3963,8 +4071,8 @@ function appView() {
 	/* the navigation is chrome: plain grey icons, the current page in the text colour; colour stays for status */
 	/* four places, as in the app; Stream and PC opens from the strip of figures on Monitor */
 	const nav = [['monitor', 'Monitor', 'head'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
-	const current = view.name === 'recording' ? 'recordings' : view.name === 'stream' ? (view.streamFrom === 'settings' ? 'settings' : 'monitor') : view.name;
-	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, settings: settingsPage }[view.name] || monitorPage;
+	const current = view.name === 'recording' || view.name === 'videos' ? 'recordings' : view.name === 'stream' ? (view.streamFrom === 'settings' ? 'settings' : 'monitor') : view.name;
+	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, videos: videosPage, settings: settingsPage }[view.name] || monitorPage;
 	/* the unread count as Desk opens, for its unread line; then it's read */
 	if (view.name === 'desk') { if (!desk.open) { desk.open = true; desk.unreadAt = state.deskUnread; desk.follow = true; } state.deskUnread = 0; state.deskAlert = 0; setTimeout(reportSeen, 0); } else desk.open = false;
 	return h('div.app',
@@ -3976,11 +4084,10 @@ function appView() {
 					state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
 			h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION)),
 		bottomDock(),
-		/* a phone: the clip dock pinned above the tabs on Monitor, the mini player above it */
-		view.name === 'monitor' && narrow() && !notConnectedNow() ? clipDock() : null,
 		/* the slim not-connected line stands above the page and never scrolls away */
 		h('div.main-col', ncLine(),
-			view.name === 'desk' ? h('main.main.chat-main#main-start', { tabindex: '-1' }, deskWithPlayer()) : h('main.main#main-start', { tabindex: '-1' }, h('div.page' + (view.name === 'monitor' ? '.monitor-page' : view.name === 'recordings' ? '.rl-page' : ''), page()))),
+			view.name === 'desk' ? h('main.main.chat-main#main-start', { tabindex: '-1' }, deskWithPlayer()) : h('main.main#main-start', { tabindex: '-1' }, h('div.page' + (view.name === 'monitor' ? '.monitor-page' : view.name === 'recordings' ? '.rl-page' : ''), page())),
+			view.name === 'monitor' && !notConnectedNow() ? clipFloat() : null),
 		overlays());
 }
 
@@ -4315,7 +4422,7 @@ function latestClips() {
 	};
 	return h('section.mo-latest', { 'aria-labelledby': 'mo-latest-t' },
 		h('div.mo-head', h('h2#mo-latest-t', 'Latest clips'), h('button.mo-textkey', { type: 'button', onclick: () => { view.name = 'recordings'; render(); } }, 'See all')),
-		all.length ? h('div.mo-tiles', all.map(tile)) : h('p.mo-empty', 'Clips you make show here. ' + (touchScreen() ? 'Tap' : 'Click') + ' Start clip at a good moment.'),
+		all.length ? h('div.mo-tiles', all.map(tile)) : h('p.mo-empty', 'Clips you make show here. ' + (touchScreen() ? 'Tap' : 'Click') + ' Start clip at a good moment, or hold it for 1 second to save the last ' + lastSecWords() + '.'),
 		playingAny && settings.duckPct ? h('div.mo-duck', { role: 'status' }, 'Live mix lowered ' + settings.duckPct + '%') : null);
 }
 
@@ -4411,11 +4518,11 @@ const END_GUARD_MS = 700;
 const startTap = { at: 0, src: '' };
 /* and the other way round: a Start from the place that just ended a clip, within 700 ms, is the same shaky double click */
 const endTap = { at: 0, src: '' };
-/** Start clip or End, from [src] (the dock, Stage mode, Space). */
-function clipKeyPress(src) {
+/** Start clip or End, from [src] (the button on Monitor, Stage mode, Space). */
+function clipKeyPress(src, at) {
 	if (state.clipStart === null) {
 		if (!canStartClip() || (endTap.src === src && performance.now() - endTap.at < END_GUARD_MS)) return;
-		startClip();
+		startClip(at);
 		startTap.at = performance.now(); startTap.src = src;
 		if (src === 'stage') feedback.buzz([30]);
 		return;
@@ -4429,7 +4536,7 @@ function clipKeyPress(src) {
 }
 const cancelUndoable = () => !!(undoing && undoing.kind === 'cancel');
 function runUndo() { const u = undoing; if (!u) return; clearTimeout(undoTimer); undoing = null; u.undo(); render(); }
-/** The dock's one line and its one action: every line Clipping had, first that fits. */
+/** The one line beside Start clip and its one action, the first that fits, or null when there is nothing to say. */
 function dockLine() {
 	const r = sessionEntry(), running = state.clipStart !== null;
 	const lost = state.link === 'lost', connected = state.link === 'connected';
@@ -4450,33 +4557,116 @@ function dockLine() {
 	if (state.obsClosed) return { text: () => 'OBS is closed. Clipping comes back when OBS opens.' };
 	if (!session) return { text: () => 'Waiting for OBS' };
 	if (noVideo()) return { text: soundOnlyWords, amber: true };
-	return { text: () => nextClipName() + ' starts at your ' + clickWord() + (settings.spaceForClip && hasKeyboard() ? ' · or press Space' : '') };
+	return null;
 }
-/** The clip dock: always there on Monitor, above the tabs, so nothing floats. One line, then Start clip and Clip that, or End across. */
-function clipDock() {
+/* ---------- the Start clip button: a tap starts a clip, held for a second it is Clip that ---------- */
+const CLIP_HOLD_MS = 1000;
+/** The press under way, kept outside the page so a rebuild in the middle of it changes nothing: {src, at, ...}. */
+let clipPress = null;
+let clipPressEnded = -1e9;
+function clipPressStart(src, e) {
+	if (clipPress || state.clipStart !== null || !(canStartClip() || canClipLast())) return;
+	const main = $('.main');
+	clipPress = { src, at: Math.max(0, heardMs()), since: performance.now(), ring: canClipLast(), id: e.pointerId, key: e.key, x: e.clientX, y: e.clientY, scroll: main ? main.scrollTop : 0, done: false };
+	clipPress.cut = () => clipPressEnd(false);
+	holds.add(clipPress.cut);
+	clipPress.timer = setTimeout(() => {
+		const p = clipPress;
+		if (!p || view.name !== (p.src === 'stage' ? 'stage' : 'monitor') || !canClipLast()) return;
+		p.done = true;
+		feedback.buzz([30]);
+		clipPressPaint();
+		clipLast();
+	}, CLIP_HOLD_MS);
+	clipPressPaint();
+}
+/** The press is over; [tap]: let go on the button, so it starts a clip unless the hold has done its work. */
+function clipPressEnd(tap) {
+	const p = clipPress;
+	if (!p) return;
+	clipPress = null;
+	clipPressEnded = performance.now();
+	clearTimeout(p.timer);
+	holds.delete(p.cut);
+	clipPressPaint();
+	if (tap && !p.done) clipKeyPress(p.src, p.at);
+}
+/** The outline that fills round the button while it is held, also on a button built in the middle of the hold. */
+function clipPressPaint(el = document.querySelector('[data-hold]')) {
+	if (!el) return;
+	const p = clipPress, on = !!(p && p.ring && !p.done);
+	el.classList.toggle('holding', on);
+	el.style.setProperty('--held', on ? -(performance.now() - p.since) + 'ms' : '0ms');
+}
+/** What makes [el] the Start clip or End button of [src]: the press, the keys, and a plain activation (a screen reader's). */
+function clipHold(el, src) {
+	const ring = h('span.hold-ring', { 'aria-hidden': 'true' });
+	ring.innerHTML = '<svg><rect width="100%" height="100%" pathLength="100"/></svg>';
+	el.append(ring);
+	el.dataset.hold = src;
+	el.addEventListener('pointerdown', (e) => { if (e.button === 0) clipPressStart(src, e); });
+	el.addEventListener('keydown', (e) => {
+		if (e.key !== 'Enter' && e.key !== ' ') return;
+		if (state.clipStart !== null) { if (e.repeat) e.preventDefault(); return; } /* End is a plain key, once */
+		e.preventDefault();
+		if (!e.repeat) clipPressStart(src, e);
+	});
+	/* the click a finger or key ends in has been dealt with */
+	el.addEventListener('click', () => { if (!clipPress && performance.now() - clipPressEnded > 500) clipKeyPress(src); });
+	el.addEventListener('contextmenu', (e) => e.preventDefault()); /* a long press is the point, not a menu */
+	clipPressPaint(el);
+	return el;
+}
+const onClipButton = (e) => {
+	const el = document.querySelector('[data-hold]');
+	if (!el) return false;
+	const r = el.getBoundingClientRect();
+	return e.clientX >= r.left - 8 && e.clientX <= r.right + 8 && e.clientY >= r.top - 8 && e.clientY <= r.bottom + 8;
+};
+addEventListener('pointermove', (e) => { if (clipPress && e.pointerId === clipPress.id && !onClipButton(e)) clipPressEnd(false); });
+addEventListener('pointerup', (e) => { if (clipPress && e.pointerId === clipPress.id) clipPressEnd(onClipButton(e)); });
+addEventListener('pointercancel', (e) => { if (clipPress && e.pointerId === clipPress.id) clipPressEnd(false); });
+addEventListener('keyup', (e) => { if (clipPress && e.key === clipPress.key) { e.preventDefault(); clipPressEnd(true); } });
+addEventListener('wheel', () => clipPressEnd(false), { passive: true });
+document.addEventListener('scroll', (e) => { if (clipPress && e.target.classList && e.target.classList.contains('main') && Math.abs(e.target.scrollTop - clipPress.scroll) > 2) clipPressEnd(false); }, true);
+const holdSub = () => 'Hold: last ' + lastSecWords();
+/**
+ * The floating Start clip button, bottom right of the page, with a small line beside it when there is something to say.
+ * Screen readers get Clip that as a key of its own.
+ */
+function clipFloat() {
 	const d = dockLine(), running = state.clipStart !== null;
-	const line = h('div.status-line.mo-dockline' + (d.amber ? '.amber' : '') + (d.note ? '.note-timing' : ''),
-		bind(h('span.grow', { role: d.role || 'status' }), d.text),
-		d.act ? h('button.mo-textkey', { type: 'button', 'data-key': d.note ? 'add-note' : 'dock-' + d.act[0].toLowerCase().replace(/ /g, '-'), onclick: d.act[1] }, d.act[0]) : null);
-	if (d.note) line.style.setProperty('--note-left', Math.max(0, 60000 - (Date.now() - (state.noteFor.at || Date.now()))) + 'ms');
-	let keys;
-	if (running) {
-		const end = h('button.mo-end', { type: 'button', 'data-key': 'clip', onclick: () => clipKeyPress('dock') }, icon('stop', 24), bind(h('span'), () => 'End ' + clipLength(runningClipMs())));
-		const endName = () => end.setAttribute('aria-label', 'End ' + clipLength(runningClipMs()) + ', end the clip');
-		live.push([end, null, endName]);
-		endName();
-		keys = [end];
-	} else {
-		const ok = canStartClip();
-		const start = h('button.mo-startclip', { type: 'button', 'data-key': 'clip', disabled: !ok, onclick: () => clipKeyPress('dock'),
-			'aria-label': ok ? 'Start clip' : clipEmpty() ? 'Start clip, ' + emptyWords() : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting') }, icon('cut', 24), h('span', 'Start clip'));
-		const last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', disabled: !canClipLast(), onclick: clipLast, 'aria-label': clipLastName() },
-			icon('replay', 20), h('span.mo-ct', h('b', 'Clip that'), ' ', h('small', 'last ' + lastSecWords())));
-		/* the session needs two seconds of sound first: it looks again each tick until it can act */
-		live.push([last, null, () => { const c = canClipLast(); if (last.disabled === c) { last.disabled = !c; last.setAttribute('aria-label', clipLastName()); } }]);
-		keys = [start, last];
+	let pill = null;
+	if (d) {
+		pill = h('div.status-line.mo-dockline' + (d.amber ? '.amber' : '') + (d.note ? '.note-timing' : ''),
+			bind(h('span.grow', { role: d.role || 'status' }), d.text),
+			d.act ? h('button.mo-textkey', { type: 'button', 'data-key': d.note ? 'add-note' : 'dock-' + d.act[0].toLowerCase().replace(/ /g, '-'), onclick: d.act[1] }, d.act[0]) : null);
+		if (d.note) pill.style.setProperty('--note-left', Math.max(0, 60000 - (Date.now() - (state.noteFor.at || Date.now()))) + 'ms');
 	}
-	return h('section.mo-dock', { 'aria-label': 'Clips' }, line, h('div.mo-dockkeys', keys));
+	let key, last = null;
+	if (running) {
+		key = h('button.mo-fab.running', { type: 'button', 'data-key': 'clip' }, icon('stop', 24), bind(h('span'), () => 'End ' + playTime(runningClipMs())));
+		const endName = () => key.setAttribute('aria-label', 'End ' + playTime(runningClipMs()) + ', end the clip');
+		live.push([key, null, endName]);
+		endName();
+		clipHold(key, 'dock');
+	} else {
+		const name = () => (canStartClip() ? 'Start clip' : clipEmpty() ? 'Start clip, ' + emptyWords() : 'Start clip, ' + clipBlockedWhy().replace(/^No/, 'no').replace(/^OBS is/, 'OBS is').replace(/^Waiting/, 'waiting'));
+		key = h('button.mo-fab', { type: 'button', 'data-key': 'clip' }, icon('cut', 24), h('span.mo-ct', h('b', 'Start clip'), ' ', h('small', holdSub())));
+		clipHold(key, 'dock');
+		last = h('button.mo-clipthat', { type: 'button', 'data-key': 'clip-last', onclick: clipLast }, 'Clip that, last ' + lastSecWords());
+		/* the session needs two seconds of sound first: it looks again each tick until it can act. Off only when neither can */
+		const look = () => {
+			const c = canClipLast(), s = canStartClip();
+			last.disabled = !c;
+			key.disabled = !s && !c;
+			key.setAttribute('aria-disabled', String(!s));
+			for (const [el, words] of [[key, name()], [last, clipLastName()]]) if (el.getAttribute('aria-label') !== words) el.setAttribute('aria-label', words);
+		};
+		look();
+		live.push([key, null, look]);
+	}
+	return h('div.mo-float-at', h('section.mo-float', { 'aria-label': 'Clips' }, pill, last, key));
 }
 
 /* ---------- Monitor while not connected: the last PC, Connect again, the four steps folded once a PC was used ---------- */
@@ -4514,14 +4704,13 @@ function notConnected() {
 
 function monitorPage() {
 	if (notConnectedNow()) return notConnected();
-	const wide = !narrow();
 	const sheet = view.sheet && !view.edit ? recordingSheet() : null;
-	/* from 900 px: the recording across the top with the strip; left the dock's keys and the latest clips, right the facts and switches */
+	/* from 900 px: the recording across the top with the strip; left the latest clips, right the facts and switches */
 	if (window.matchMedia('(min-width: 900px)').matches)
 		return [h('h1.sr', 'Monitor'), topLines(), h('div.mo-top', recBlock(), soundStrip()),
-			h('div.mo-grid', h('div.mo-col', clipDock(), latestClips()), h('div.mo-col', factsRow(), switchesCard())), sheet];
+			h('div.mo-grid', h('div.mo-col', latestClips()), h('div.mo-col', factsRow(), switchesCard())), sheet];
 	/* a phone: the facts right under the strip, so the stream's health and Listen both show without scrolling */
-	return [h('h1.sr', 'Monitor'), topLines(), recBlock(), soundStrip(), factsRow(), latestClips(), switchesCard(), wide ? clipDock() : null, sheet];
+	return [h('h1.sr', 'Monitor'), topLines(), recBlock(), soundStrip(), factsRow(), latestClips(), switchesCard(), sheet];
 }
 
 /* ---------- the desk chat, laid out like a messaging app ---------- */
@@ -5267,8 +5456,11 @@ function sessionItems(file, all) {
 /** How loud a session (in its OBS file's times) is from t0 to t1, from this browser's own copy of the mix; null where it has none. */
 function sessionLoud(file, all) {
 	const spans = all.flatMap((r) => obsSpans(r).filter((x) => x.file === file).map((x) => ({ rf: r.file, a: x.fileStartMs, b: x.fileStartMs + x.toMs - x.fromMs, from: x.fromMs })));
+	const aac = aacSizes[file] !== undefined ? 'aac:' + file : null;
 	const loud = (t0, t1) => {
 		let best = null;
+		const own = aac ? Wave.bar(aac, t0, t1) : null;
+		if (own != null) best = own / Wave.scale(aac);
 		for (const s of spans) {
 			const a = Math.max(t0, s.a), b = Math.min(t1, s.b);
 			if (b <= a) continue;
@@ -5277,7 +5469,7 @@ function sessionLoud(file, all) {
 		}
 		return best;
 	};
-	return { loud, files: [...new Set(spans.map((s) => s.rf))] };
+	return { loud, files: [...new Set(spans.map((s) => s.rf))].concat(aac ? [aac] : []) };
 }
 /** Reads a recording's sound for the list's pictures (once a picture of it is seen), and repaints the pictures as it comes. */
 function rlLoad(rf) {
@@ -5594,7 +5786,7 @@ function sessionSection(o, items, all, found = false, total = 0, day = o.started
 	const controller = state.canSendClipList;
 	const rows = items.length ? h('div.sp-rows', items.map((x) => clipItemRow(x, '')))
 		: h('div.sp-empty', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No clips yet'),
-			h('p', o.live ? 'Press Start clip on Monitor at the moment you want, and the clip shows here.' : 'No clips in this recording. Clips are made on Monitor while it records.'),
+			h('p', o.live ? 'Press Start clip on Monitor at the moment you want, or hold it for 1 second to save the last ' + lastSecWords() + '. The clip shows here.' : 'No clips in this recording. Clips are made on Monitor while it records.'),
 			o.live ? h('button.btn.tonal', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor') : null);
 	const body = h('div.rl-open' + (rl.anim === file ? '.rl-in' : ''),
 		h('div.rl-side', sessionSound(o, items, loud), clipListLine(file, items)),
@@ -5642,6 +5834,55 @@ function rlStuck() {
 	if (!main.rlStuckWatch) { main.rlStuckWatch = true; main.addEventListener('scroll', () => main.rlStuck(), { passive: true }); }
 	main.rlStuck = look;
 	look();
+}
+
+/* ---------- Videos: every finished video on the PC, under the day it was made ---------- */
+const finishedVideos = () => booth.jobs.filter((j) => j.state === 'done' && !j.kind)
+	.map((j) => ({ j, at: j.finished || j.updated || j.created || 0 })).sort((a, b) => b.at - a.at);
+function videosKey() {
+	const n = finishedVideos().length;
+	return h('button.q-line.vd-key', { type: 'button', 'data-key': 'videos', 'aria-label': 'Videos, ' + n, onclick: () => { view.name = 'videos'; render(); } },
+		icon('film', 24), h('span.grow', h('b', 'Videos')), h('span.vd-count', String(n)), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
+}
+/** One finished video: its picture, the clip's name, the recording, how long and how big, and what may be done with it here. */
+function videoRow({ j }) {
+	const mine = clipIn(j.file, j.clipId), controller = state.canSendClipList;
+	const [r, c] = mine || [];
+	const inFile = r && forObsFile(withOpen(r), j.file).clips.find((x) => x.id === j.clipId);
+	const from = j.from != null ? j.from : inFile ? inFile.startMs : 0;
+	const lenMs = j.length > 0 ? j.length * 1000 : j.to > j.from ? j.to - j.from : c ? keptMs(c) : 0;
+	const name = j.n ? boothName(j) : jobName(j);
+	const at = (obsRecordings(true).find((o) => o.file === j.file) || booth.times.find((o) => o.file === j.file) || {}).startedAt;
+	const moment = from + Math.min(3000, lenMs / 3), still = heroStill(j.file, moment);
+	const key = (label, ic, onclick) => h('button.vd-act', { type: 'button', 'data-key': 'vd-' + label.split(' ')[0] + ':' + cssId(j.id), 'aria-label': label + ', ' + name, onclick }, icon(ic, 20), h('span', label === 'Play video' ? 'Play' : label));
+	/* a video whose clip isn't in this browser plays all the same */
+	const play = () => {
+		if (c) return watchVideo(r, c, j, j.file);
+		const clip = { id: j.clipId, startMs: from, endMs: from + lenMs, number: j.n || 0, note: j.title || '', tags: [], createdAt: at || j.created };
+		return watchVideo({ file: j.file, startedAt: at || j.created, durationMs: from + lenMs, clips: [clip] }, clip, j, j.file, 0, false, true);
+	};
+	return h('li.vd-row',
+		h('span.vd-pic', { 'aria-hidden': 'true', 'data-still': j.file + '@' + Math.round(moment), style: still ? { backgroundImage: 'url("' + still + '")' } : undefined }, still ? null : icon('film', 24)),
+		h('span.vd-words', h('b', name), h('small', at ? sessionDate(at) : fileBase(j.file)),
+			h('small', [lenMs ? clipLength(lenMs) : null, j.video && j.video.bytes > 0 ? mb(j.video.bytes) : null].filter(Boolean).join(' · '))),
+		h('span.vd-acts',
+			controller ? key('Play video', 'play', play) : null,
+			controller ? key('Download', 'down', () => askDownload(j.file, j.clipId, name, '', lenMs, j.id)) : null,
+			c ? key('Show in Recordings', 'library', () => openSession(homeFile(withOpen(r), c) || j.file, c.id)) : null,
+			c ? key('Clip Studio', 'film', () => openProjects(r, c)) : null));
+}
+function videosPage() {
+	const all = finishedVideos(), days = [];
+	for (const v of all) {
+		const day = new Date(v.at).toDateString();
+		if (!days.length || days[days.length - 1].day !== day) days.push({ day, at: v.at, list: [] });
+		days[days.length - 1].list.push(v);
+	}
+	return [h('div.page-head', h('button.back-label', { type: 'button', 'data-key': 'vd-back', 'aria-label': 'Back to Recordings', onclick: () => goBack(() => { view.name = 'recordings'; }) }, icon('back', 22), h('span', { 'aria-hidden': 'true' }, 'Recordings'))),
+		h('h1.title', 'Videos'),
+		all.length ? days.map((d) => h('section.vd-day', h('h2', nearDay(d.at) || fullDate(d.at)), h('ul.vd-list', d.list.map(videoRow))))
+			: h('section.sp-empty.rl-none', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('film', 34)), h('b', 'No videos yet'),
+				h('p', state.link === 'connected' ? 'Videos the PC extracts from your clips show here.' : 'Connect to the PC to see its videos.'))];
 }
 
 function recordingsPage() {
@@ -5700,6 +5941,8 @@ function recordingsPage() {
 			(showTags ? top : view.tag ? [view.tag] : []).map((t) => chip(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
 			showTags && tagsInUse.length > top.length ? chip('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null]));
 
+	if (!view.selected) out.push(videosKey());
+
 	/* the PC's video queue, while anything is on it */
 	const queued = queueTop();
 	if (queued) out.push(queued);
@@ -5713,7 +5956,7 @@ function recordingsPage() {
 	const looseRow = ([r, c]) => clipItemRow({ r, c, fc: null, n: c.number, by: settings.deviceName || 'This browser', file: null }, q);
 	const days = boxDays();
 	const hues = dayHues(obs.map((o) => ({ startedAt: days.get(o.file) || o.startedAt })), allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
-	/* the cards in the list's order: each date's full date as its heading, its cards under it in one ring of that date's colour */
+	/* the cards in the list's order: each date's full date as its heading, its cards under it, each in a ring of that date's colour */
 	const cards = (entries) => {
 		const out = [];
 		let box = null;
@@ -5730,14 +5973,14 @@ function recordingsPage() {
 	const dayBox = (b, hue) => {
 		const near = nearDay(b.at);
 		const facts = [near, b.sessions ? (b.sessions === 1 ? '1 recording' : b.sessions + ' recordings') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
-		/* the date stands on the page, above the ring; the ring goes round its recordings only */
+		/* the date stands on the page, once, above the rings; each recording and its clips has its own */
 		return h('section.day-box.day-' + hue, { 'aria-label': fullDate(b.at) + ', ' + facts },
 			h('div.day-head', h('h2', fullDate(b.at)), h('p', facts)),
-			h('div.day-ring', h('div.day-cards', b.cards)));
+			h('div.day-cards', b.cards));
 	};
 	if (!obs.length && !allClips.length) {
 		out.push(h('section.sp-empty.rl-none', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No recordings yet'),
-			h('p', 'Recordings OBS makes while this browser is connected show up here, with the clips marked in them. They stay on the PC. Press Start clip on Monitor to mark one.'),
+			h('p', 'Recordings OBS makes while this browser is connected show up here, with the clips marked in them. They stay on the PC. Press Start clip on Monitor to mark one, or hold it for 1 second to save the last ' + lastSecWords() + '.'),
 			h('button.btn.primary', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor')));
 	} else if (filtering) {
 		/* the same cards, holding only the clips that match, the words lit */
@@ -6436,23 +6679,21 @@ const Spectrum = {
 const waves = { cache: new Map(), loading: new Set() };
 function waveFor(file, from, to) {
 	const key = file + ':' + from + ':' + to;
-	if (waves.cache.has(key)) return waves.cache.get(key);
+	const had = waves.cache.get(key);
+	if (had && (had.v === undefined || had.v === Wave.version)) return had;
+	/* kept figures: there at once, with nothing decoded */
+	if (Wave.has(file, from, to)) {
+		const got = { env: Wave.env(file, from, to), from, v: Wave.version };
+		if (waves.cache.size > 6) waves.cache.delete(waves.cache.keys().next().value);
+		waves.cache.set(key, got);
+		return got;
+	}
 	if (!waves.loading.has(key)) {
 		waves.loading.add(key);
-		savedAudio(file, from, to).then((got) => {
-			const n = Math.max(1, Math.ceil((to - from) / Trim.STEP)), env = new Float32Array(n);
-			if (got) for (const p of got.pieces) {
-				const ch = p.buffer.getChannelData(0), rate = p.buffer.sampleRate;
-				const first = Math.floor(p.offsetS * rate), count = Math.floor(p.durS * rate), per = rate * Trim.STEP / 1000;
-				for (let k = 0; k < count; k++) {
-					const bin = Math.floor((p.atMs - from) / Trim.STEP + k / per);
-					const v = Math.abs(ch[first + k] || 0);
-					if (bin >= 0 && bin < n && v > env[bin]) env[bin] = v;
-				}
-			}
+		Wave.loadRange(file, from, to).catch(() => false).then((got) => {
 			waves.loading.delete(key);
 			if (waves.cache.size > 6) waves.cache.delete(waves.cache.keys().next().value);
-			waves.cache.set(key, got ? { env, from } : { env: null, from });
+			waves.cache.set(key, got ? { env: Wave.env(file, from, to), from, v: Wave.version } : { env: null, from });
 			if (view.edit || view.fullPlayer || view.sheet) render();
 		});
 	}
@@ -6461,12 +6702,134 @@ function waveFor(file, from, to) {
 /** How loud [ms] is in [w] (0..1), or null where nothing is known. */
 const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.STEP)] : null);
 
+/* ---------- the loudness kept beside the sound ----------
+ * Wave's figures, a byte for every 10 ms, in a database of their own: the saved sound's is never changed for them, and a tab
+ * still open from before doesn't hold it up. Where nothing can be kept (private browsing, a full disk), they are read again.
+ * Records: {id, file, k, bytes} a 10 s chunk; {id, file, startMs, durMs} a piece of sound already read. */
+const waveStore = {
+	opening: null,
+	open() {
+		return this.opening || (this.opening = new Promise((resolve) => {
+			try {
+				const req = indexedDB.open('obsdirector-waves', 1);
+				req.onupgradeneeded = () => req.result.createObjectStore('wave', { keyPath: 'id' }).createIndex('file', 'file');
+				req.onsuccess = () => {
+					const db = req.result;
+					db.onversionchange = () => { db.close(); this.opening = null; };
+					resolve(db);
+				};
+				req.onerror = req.onblocked = () => resolve(null);
+			} catch { resolve(null); }
+		}));
+	},
+	/** Runs [work] on the store in one transaction; false when it couldn't be done. */
+	async run(mode, work) {
+		const db = await this.open();
+		if (!db) return false;
+		return new Promise((res) => {
+			try {
+				const tx = db.transaction('wave', mode);
+				tx.oncomplete = () => res(true);
+				tx.onerror = tx.onabort = () => res(false);
+				work(tx.objectStore('wave'));
+			} catch { res(false); }
+		});
+	},
+	async all() {
+		let out = [];
+		await this.run('readonly', (st) => { const q = st.getAll(); q.onsuccess = () => { out = q.result; }; });
+		return out;
+	},
+	/** Written over what is there with the louder of the two, so another tab's reading isn't lost. */
+	put(chunks, read) {
+		return this.run('readwrite', (st) => {
+			for (const c of chunks) {
+				const q = st.get(c.id);
+				q.onsuccess = () => {
+					const had = q.result && q.result.bytes;
+					if (had) for (let i = 0; i < c.bytes.length; i++) if (had[i] > c.bytes[i]) c.bytes[i] = had[i];
+					st.put(c);
+				};
+			}
+			for (const r of read) st.put(r);
+		});
+	},
+	remove(file) {
+		return this.run('readwrite', (st) => {
+			if (file === undefined) return st.clear();
+			const q = st.index('file').getAllKeys(file);
+			q.onsuccess = () => { for (const k of q.result) st.delete(k); };
+		});
+	},
+};
+
 /* The editor's waveform, read from the saved audio 10 s at a time, as the loudest sample (either
  * channel) in every 10 ms, so its peaks and pauses are the ones you hear. Kept per recording. */
 const Wave = {
 	BIN: 10, CHUNK: 10000,
 	version: 0, // goes up as more sound is read
-	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Map(), read: new Set(),
+	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Map(),
+	/** "file:startMs" of each piece read, with how long it was then: a piece that has grown since is read again */
+	read: new Map(),
+	/** still to be written: chunk keys and pieces read */
+	dirty: new Set(), reads: [], saveTimer: 0,
+	/** files a drawing wanted and didn't find, read first when idle; files with nothing left to read */
+	want: new Set(), whole: new Set(), sweeping: false,
+	/** Background reading: one piece at a time, whoever asks, and none while a play is getting its sound. */
+	lane: Promise.resolve(), held: 0, waiting: [],
+	/** pieces a play has decoded already, their figures not yet taken: "file:startMs" to the decoded sound */
+	ready: new Map(),
+	/** pieces that couldn't be decoded: "file:startMs" to when they are tried again */
+	failed: new Map(), sweptAt: 0,
+	/** Holds the reading back until the function returned is called. */
+	hold() {
+		this.held++;
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			if (!--this.held) this.waiting.splice(0).forEach((go) => go());
+		};
+	},
+	free() { return this.held ? new Promise((go) => this.waiting.push(go)).then(() => this.free()) : Promise.resolve(); },
+	/** Runs [work] when its turn comes. */
+	turn(work) {
+		const run = this.lane.then(() => this.free()).then(work);
+		this.lane = run.catch(() => {});
+		return run;
+	},
+	isRead(file, sg) { const key = file + ':' + sg.startMs; return this.read.get(key) >= (sg.durMs || 0) || this.failed.get(key) > Date.now(); },
+	/** One saved piece into the figures, unless that has been done. */
+	readPiece(file, sg, ctx) {
+		return this.turn(async () => {
+			if (this.isRead(file, sg)) return false;
+			const key = file + ':' + sg.startMs;
+			let buf = this.ready.get(key);
+			this.ready.delete(key);
+			try {
+				if (!buf) buf = await decodePiece(ctx, sg, true);
+				this.fill(file, sg.startMs, buf);
+				this.done(file, sg.startMs, sg.durMs || 0);
+			} catch { this.failed.set(key, Date.now() + 60000); }
+			await new Promise((res) => setTimeout(res, 0)); // let the page breathe between pieces
+			return true;
+		});
+	},
+	/** A piece decoded to be played: its figures are taken from that, after the sound is out. */
+	take(file, sg, buf) {
+		if (this.isRead(file, sg)) return;
+		this.ready.set(file + ':' + sg.startMs, buf);
+		this.readPiece(file, sg, this.decoder()).catch(() => {});
+	},
+	/** The pieces of [file] that touch [from]..[to] are read; false when none of that sound is saved here. */
+	async loadRange(file, from, to) {
+		await this.free();
+		const segs = (await idb.forFile(file)).filter((sg) => sg.startMs < to && sg.startMs + (sg.durMs || 30000) > from);
+		/* the piece still being written has its figures as it comes in */
+		const live = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity, ctx = this.decoder();
+		for (const sg of segs) if (sg.startMs < live && ctx) await this.readPiece(file, sg, ctx);
+		return segs.length > 0;
+	},
 	/**
 	 * Reads the whole of [file]'s saved sound quietly in the background, so the strip of the whole
 	 * recording and every zoom show real sound, not only where you've been. Each saved piece is
@@ -6479,7 +6842,7 @@ const Wave = {
 	loadAll(file, near, done) {
 		const going = this.running.get(file);
 		if (going) { going.near = near; going.done = done; return going.promise; }
-		const ctx = audio.ensure();
+		const ctx = this.decoder();
 		if (!ctx) return Promise.resolve();
 		const job = { near, done };
 		this.running.set(file, job);
@@ -6488,7 +6851,9 @@ const Wave = {
 	},
 	async readAll(file, ctx, job) {
 		try {
-			const todo = (await idb.forFile(file)).filter((sg) => !this.read.has(file + ':' + sg.startMs));
+			await this.free();
+			/* "aac:file": the recording's own sound, saved from the PC */
+			const todo = (file.startsWith('aac:') ? await aacPieces(file.slice(4)) : await idb.forFile(file)).filter((sg) => !this.isRead(file, sg));
 			let shown = performance.now();
 			while (todo.length) {
 				const mid = job.near();
@@ -6498,13 +6863,108 @@ const Wave = {
 				for (let i = 1; i < todo.length; i++) if (Math.abs(todo[i].startMs + 15000 - mid) < Math.abs(todo[at].startMs + 15000 - mid)) at = i;
 				const sg = todo.splice(at, 1)[0];
 				if (sg.startMs >= live) continue;
-				try { this.fill(file, sg.startMs, await ctx.decodeAudioData(await sg.blob.arrayBuffer())); } catch { /* a piece that can't be decoded is skipped */ }
-				this.read.add(file + ':' + sg.startMs);
+				await this.readPiece(file, sg, ctx);
 				if (performance.now() - shown > 250 && job.near() != null) { shown = performance.now(); job.done(); }
 				await new Promise((res) => setTimeout(res, 0)); // let the page breathe between pieces
 			}
 		} finally { this.running.delete(file); }
 		if (job.near() != null) job.done();
+	},
+	/** What the sound is decoded with: before a click, one that plays nothing and so may be made at any time. */
+	decoder() {
+		const C = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+		if (audio.ctx) return audio.ctx;
+		/* at the device's own rate: a play may take what is decoded here, and Share writes at that rate */
+		try { return this.offline || (this.offline = C ? new C(1, 1, soundRate()) : null); } catch { return null; }
+	},
+	/** A piece of [file] has its figures: kept, so it isn't read again. */
+	done(file, startMs, durMs) {
+		this.read.set(file + ':' + startMs, durMs);
+		this.reads.push({ id: file + '@' + startMs, file, startMs, durMs });
+		this.saveSoon();
+	},
+	saveSoon() { if (!this.saveTimer) this.saveTimer = setTimeout(() => this.save(), 1500); },
+	save() {
+		clearTimeout(this.saveTimer);
+		this.saveTimer = 0;
+		if (!this.dirty.size && !this.reads.length) return Promise.resolve();
+		const chunks = [...this.dirty].filter((key) => this.chunks.has(key)).map((key) => {
+			const at = key.lastIndexOf(':'), bytes = new Uint8Array(this.CHUNK / this.BIN), c = this.chunks.get(key);
+			/* the root, so that quiet sound keeps its shape in a byte */
+			for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(Math.sqrt(Math.min(1, c[i])) * 255);
+			return { id: key, file: key.slice(0, at), k: Number(key.slice(at + 1)), bytes };
+		});
+		const reads = this.reads;
+		this.dirty = new Set();
+		this.reads = [];
+		return waveStore.put(chunks, reads);
+	},
+	/** What was kept, before the first screen is drawn. */
+	async restore() {
+		for (const x of await waveStore.all()) {
+			if (!x.bytes) { this.read.set(x.file + ':' + x.startMs, x.durMs); continue; }
+			let c = this.chunks.get(x.id);
+			if (!c) this.chunks.set(x.id, (c = new Float32Array(this.CHUNK / this.BIN)));
+			for (let i = 0; i < c.length; i++) c[i] = Math.max(c[i], (x.bytes[i] / 255) ** 2);
+		}
+		this.scales.clear();
+		this.version++;
+	},
+	/** The figures of one recording, or of all, go with its sound. */
+	forget(file) {
+		const mine = (key) => file === undefined || key.startsWith(file + ':');
+		for (const m of [this.chunks, this.read, this.failed, this.ready]) for (const key of [...m.keys()]) if (mine(key)) m.delete(key);
+		for (const set of [this.tried, this.dirty]) for (const key of [...set]) if (mine(key)) set.delete(key);
+		this.reads = this.reads.filter((x) => file !== undefined && x.file !== file);
+		if (file === undefined) this.whole.clear(); else this.whole.delete(file);
+		this.scales.clear();
+		this.version++;
+		return waveStore.remove(file);
+	},
+	/** Whether every chunk of [from]..[to] is here. */
+	has(file, from, to) {
+		for (let k = Math.floor(Math.max(0, from) / this.CHUNK); k * this.CHUNK < to; k++) if (!this.chunks.has(file + ':' + k)) return false;
+		return to > from;
+	},
+	/** Sound being saved, as it comes in: [buf] begins at session time [ms]. */
+	live(file, ms, buf) {
+		/* arrival times jitter: one piece follows on from the last where it is close */
+		const at = this.liveAt && this.liveAt.file === file && Math.abs(this.liveAt.ms - ms) < 100 ? this.liveAt.ms : ms;
+		this.liveAt = { file, ms: at + buf.duration * 1000 };
+		const rate = buf.sampleRate, l = buf.getChannelData(0), r = buf.getChannelData(1), per = rate * this.BIN / 1000;
+		for (let i = 0; i < buf.length;) {
+			const t = at + (i / rate) * 1000, k = Math.floor(t / this.CHUNK), key = file + ':' + k, bin = Math.floor((t % this.CHUNK) / this.BIN);
+			let bins = this.chunks.get(key), v = 0;
+			if (!bins) { this.chunks.set(key, (bins = new Float32Array(this.CHUNK / this.BIN))); this.version++; }
+			for (const e = Math.min(buf.length, i + per); i < e; i++) v = Math.max(v, Math.abs(l[i]), Math.abs(r[i]));
+			if (v > bins[bin]) bins[bin] = v;
+			this.dirty.add(key);
+		}
+		if (performance.now() - (this.liveShown || 0) > 1000) { this.liveShown = performance.now(); this.scales.delete(file); this.version++; }
+		this.saveSoon();
+	},
+	/** Listening is having trouble: nothing is read meanwhile. */
+	strained: () => state.stream && audio.dropouts.some((t) => performance.now() - t < 10000),
+	/** Reads what has no figures yet, when idle: what the screen wanted first, then every recording, the newest first. */
+	async sweep() {
+		if (this.sweeping || document.hidden || this.strained()) return;
+		this.sweeping = true;
+		try {
+			const all = recordings.map((r) => r.file).concat(Object.keys(aacSizes).map((f) => 'aac:' + f)), kept = new Set(all);
+			/* a look at everything again now and then: what was missed is found */
+			if (Date.now() - this.sweptAt > 120000) { this.sweptAt = Date.now(); this.whole.clear(); }
+			for (const file of new Set([...this.want].reverse().concat(all))) {
+				/* what a screen is reading comes first */
+				if (this.strained() || document.hidden || this.running.size) break;
+				/* one a screen is reading is left to it */
+				if (!kept.has(file) || this.whole.has(file) || this.running.has(file)) continue;
+				const before = this.version;
+				await this.loadAll(file, () => (this.strained() || document.hidden ? null : 0), () => {});
+				const waits = [...this.failed.keys()].some((k) => k.startsWith(file + ':') && this.failed.get(k) > 0 && !this.read.has(k));
+				if (!this.strained() && !document.hidden && !waits) { this.whole.add(file); this.want.delete(file); }
+				if (this.version !== before && (view.name === 'recordings' || view.name === 'monitor') && !document.querySelector('dialog[open]')) render();
+			}
+		} catch { /* no sound to read here */ } finally { this.sweeping = false; }
 	},
 	/** Puts one decoded piece starting at [startMs] into [file]'s 10 ms bins (the loudest sample of each). */
 	fill(file, startMs, buf) {
@@ -6519,6 +6979,7 @@ const Wave = {
 				if (!bins) { bins = new Float32Array(this.CHUNK / this.BIN); this.chunks.set(key, bins); }
 				this.tried.add(key);
 			}
+			this.dirty.add(key);
 			let v = 0;
 			for (let i = Math.floor(b * per), e = Math.min(buf.length, Math.floor((b + 1) * per)); i < e; i++) {
 				const a = Math.abs(l[i]), c = Math.abs(rr[i]);
@@ -6530,13 +6991,14 @@ const Wave = {
 		}
 		this.scales.delete(file);
 		this.version++;
+		this.saveSoon();
 	},
 	/** The loudest moment and the average of [t0]..[t1], walked a 10 s chunk at a time. Null if none of it is read. */
 	read10(file, t0, t1) {
 		let top = 0, sum = 0, n = 0;
 		for (let t = Math.max(0, Math.floor(t0)); t < t1;) {
 			const k = Math.floor(t / this.CHUNK), c = this.chunks.get(file + ':' + k), stop = Math.min(t1, (k + 1) * this.CHUNK);
-			if (!c) { t += Math.ceil((stop - t) / this.BIN) * this.BIN; continue; }
+			if (!c) { this.want.add(file); t += Math.ceil((stop - t) / this.BIN) * this.BIN; continue; }
 			for (let i = Math.floor((t % this.CHUNK) / this.BIN); t < stop; t += this.BIN, i++) {
 				const v = c[Math.min(i, c.length - 1)];
 				if (v > top) top = v;
@@ -6877,16 +7339,20 @@ function plBody(m) {
 	const keys = plKeys(m, true);
 	const seek = plSeekBar(m, title);
 	const nextCard = keys.next ? plNextCard(m, keys.next) : null;
-	let pic, fs = null;
+	let pic, fs = null, wave = null;
 	if (v) {
 		const paused = h('span.pl-paused', { 'aria-hidden': 'true' }, icon('play', 30));
 		const fullBtn = h('button.pl-full', { type: 'button', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); plFull(pic, v); } }, plIcon('full', 24));
 		fs = plFullControls(m, title, () => plFullOff());
 		pic = h('div.pl-pic.video', { onclick: (e) => { if (fsOn()) fs.tap(e); else m.toggle(); } }, v, paused, fullBtn, nextCard, fs.el);
+	} else if (waveShown(m)) {
+		const open = h('button.pl-full.pl-spec-full', { type: 'button', 'data-key': 'pl-spec-full', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); rtaOn(); } }, plIcon('full', 24));
+		wave = plWave();
+		pic = h('div.pl-pic.sound', pl.rta ? null : wave.el, open, viewSwitch('pl-view'), nextCard);
 	} else {
 		/* in full screen the spectrum's canvas is there, and this box keeps its place */
 		const open = h('button.pl-full.pl-spec-full', { type: 'button', 'data-key': 'pl-spec-full', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); rtaOn(); } }, plIcon('full', 24));
-		pic = h('div.pl-pic.sound', pl.rta ? null : Spectrum.element(), m.aac && player.heardEl === false ? h('span.pl-nospectrum', 'No spectrum for this file in this browser') : null, open, nextCard);
+		pic = h('div.pl-pic.sound', pl.rta ? null : Spectrum.element(), m.aac && player.heardEl === false ? h('span.pl-nospectrum', 'No spectrum for this file in this browser') : null, open, m.c ? viewSwitch('pl-view') : null, nextCard);
 	}
 	pl.pic = v ? null : pic;
 
@@ -6902,7 +7368,7 @@ function plBody(m) {
 
 	/* the bottom row: the four, with their names and rules as on the clip page */
 	const tools = [];
-	if (r && c) {
+	if (r && c && !(watching && watching.foreign)) {
 		tools.push(plTool('Edit note', 'edit', () => openNote(m.key, 'player', 'pl-note-key')));
 		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; const seen = videoMoment(r, c); if (watching) watching.leave(true); openEditor(r, c, seen); })));
 		tools.push(plTool('Send to Clip Studio', 'film', () => plRemember(m, () => {
@@ -6925,7 +7391,9 @@ function plBody(m) {
 		pic.classList.toggle('paused', paused && !ended);
 		if (nextCard) nextCard.hidden = !ended;
 		if (pl.rta) pl.rta.paint(m);
-		if (!v) Spectrum.frame(!paused && !ended, pl.rta ? pl.rta.fit() : null);
+		if (wave && !pl.rta) wave.paint(m);
+		/* the analyser rests while the waveform is shown */
+		if (!v && !waveShown(m)) Spectrum.frame(!paused && !ended, pl.rta ? pl.rta.fit() : null);
 		/* where the box is low, the card starts beside the key, not under it */
 		if (!v && nextCard && ended) pic.classList.toggle('low', pic.clientHeight - nextCard.offsetHeight - parseFloat(getComputedStyle(nextCard).bottom) < 60);
 		const s = (ended ? 'end' : paused ? 'paused' : 'on') + m.kind;
@@ -6946,7 +7414,100 @@ function plBody(m) {
 				keys.el,
 				status,
 				tools.length ? h('div.pl-tools', { role: 'toolbar', 'aria-label': 'What to do with it' }, tools) : null))];
-	return { nodes, paint, scrubbing: seek.scrubbing };
+	return { nodes, paint, scrubbing: () => seek.scrubbing() || !!(wave && wave.scrubbing()) };
+}
+
+/* ---------- the clip's waveform, in the spectrum's place ----------
+ * About 30 s of the clip, scrolling under a playhead that stays in the middle; dragged sideways it moves the place, pinched or
+ * wheeled it shows from 5 s to the whole clip. Cut-outs are left out, as on the seek bar. */
+const WAVE_SPAN = 30000, WAVE_LEAST = 5000;
+const waveShown = (m) => !!(m && m.kind === 'sound' && m.r && m.c && settings.playerView === 'wave');
+function setPlayerView(v) {
+	if (settings.playerView === v) return;
+	settings.playerView = v;
+	saveSettings();
+	if (pl.rta) pl.rta.sig = '';
+	render();
+}
+const viewSwitch = (key) => h('div.pl-view', { role: 'group', 'aria-label': 'Show' }, [['rta', 'RTA'], ['wave', 'Waveform']].map(([v, label]) =>
+	h('button.pl-view-b', { type: 'button', 'data-key': key + '-' + v, 'aria-pressed': String((settings.playerView === 'wave') === (v === 'wave')), onclick: (e) => { e.stopPropagation(); setPlayerView(v); } }, label)));
+function plWave() {
+	const canvas = h('canvas', { 'aria-hidden': 'true' });
+	const el = h('div.pl-wave', { role: 'slider', tabindex: '0', 'data-key': 'pl-wave', 'aria-label': 'Waveform. Drag to move, pinch or use the wheel to zoom', 'aria-valuemin': '0' }, canvas);
+	let m = null, scrub = null, asked = '';
+	const spanOf = () => Math.max(Math.min(WAVE_LEAST, m.len()), Math.min(m.len(), pl.span || WAVE_SPAN));
+	const zoom = (ms) => { pl.span = ms; pl.span = spanOf(); paint(m); };
+	const paint = (now) => {
+		m = now;
+		if (!m || !m.c) return;
+		const len = m.len(), at = scrub !== null ? scrub : m.at(), span = spanOf(), file = m.r.file;
+		el.dataset.span = String(Math.round(span));
+		el.setAttribute('aria-valuemax', String(Math.round(len / 1000)));
+		el.setAttribute('aria-valuenow', String(Math.round(at / 1000)));
+		el.setAttribute('aria-valuetext', playTime(at) + ' of ' + playTime(len) + ', ' + Math.round(span / 1000) + ' seconds shown');
+		/* sound not read yet is read now, the piece being played first */
+		if (asked !== file + m.c.id) {
+			asked = file + m.c.id;
+			const c = m.c;
+			Promise.resolve(Wave.loadAll(file, () => (el.isConnected ? keptToTime(c, m.at()) : null), () => {})).catch(() => {});
+		}
+		const p = canvasPen(canvas);
+		if (!p) return;
+		/* in the box the sound stands under the switch */
+		const sw = el.parentNode && el.parentNode.classList.contains('pl-pic') ? el.parentNode.querySelector('.pl-view') : null, low = !!sw && sw.offsetTop > p.h / 3;
+		const top = sw && !low ? Math.min(p.h / 2, sw.offsetTop + sw.offsetHeight) : 0, foot = low ? sw.offsetTop : p.h;
+		const { g, w: W, h: H } = p, bar = barMeasure(), px = span / W, step = bar.pitch * px, mid = (foot + top) / 2, room = (foot - top) * 0.72, scale = Wave.scale(file);
+		const from = at - span / 2;
+		/* the bars stand on the clip's own times, so they slide without shimmering */
+		for (let k = Math.max(0, Math.floor(from / step)); k * step < Math.min(len, from + span); k++) {
+			const t0 = k * step, a = keptToTime(m.c, t0), v = Wave.bar(file, a, a + Math.max(Wave.BIN, step));
+			const x = (t0 - from) / px;
+			g.fillStyle = tokenColour(x + bar.width / 2 <= W / 2 ? '--blue-ink' : '--waveform');
+			soundBar(g, x, mid, v == null ? bar.width : Math.max(0.04, Math.min(1, v / scale)) * room, bar);
+		}
+		g.fillStyle = tokenColour('--text');
+		g.fillRect(W / 2 - 1.5, mid - room / 2 - 4, 3, room + 8);
+	};
+	const fingers = new Map();
+	let start = null;
+	el.addEventListener('pointerdown', (e) => {
+		if (e.button !== 0 || !m) return;
+		e.preventDefault(); e.stopPropagation();
+		try { el.setPointerCapture(e.pointerId); } catch { /* fine */ }
+		fingers.set(e.pointerId, e.clientX);
+		const xs = [...fingers.values()];
+		start = fingers.size > 1 ? { apart: Math.max(8, Math.abs(xs[0] - xs[1])), span: spanOf() } : { x: e.clientX, at: m.at(), moved: false };
+		if (fingers.size > 1) scrub = null;
+	});
+	el.addEventListener('pointermove', (e) => {
+		if (!fingers.has(e.pointerId)) return;
+		fingers.set(e.pointerId, e.clientX);
+		const xs = [...fingers.values()];
+		if (fingers.size > 1) return zoom(start.span * start.apart / Math.max(8, Math.abs(xs[0] - xs[1])));
+		if (start.x === undefined || (!start.moved && Math.abs(e.clientX - start.x) < 4)) return;
+		start.moved = true;
+		/* the sound moves with the finger */
+		scrub = Math.max(0, Math.min(m.len(), start.at - (e.clientX - start.x) / el.clientWidth * spanOf()));
+		paint(m);
+	});
+	const up = (e) => {
+		if (!fingers.delete(e.pointerId)) return;
+		const to = scrub;
+		scrub = null;
+		start = {};
+		if (e.type === 'pointerup' && to !== null && !fingers.size) m.seek(to);
+		paint(m);
+	};
+	el.addEventListener('pointerup', up);
+	el.addEventListener('pointercancel', up);
+	el.addEventListener('wheel', (e) => { if (!m) return; e.preventDefault(); zoom(spanOf() * Math.exp(Math.max(-300, Math.min(300, e.deltaY)) * 0.002)); }, { passive: false });
+	el.addEventListener('keydown', (e) => {
+		const step = e.key === 'ArrowLeft' ? -5000 : e.key === 'ArrowRight' ? 5000 : 0;
+		if (!m || (!step && !'+=-'.includes(e.key))) return;
+		e.preventDefault(); e.stopPropagation();
+		if (step) m.seek(m.at() + step); else zoom(spanOf() * (e.key === '-' ? 1.5 : 1 / 1.5));
+	});
+	return { el, paint, scrubbing: () => scrub !== null || fingers.size > 0 };
 }
 
 const plNextCard = (m, next) => h('button.pl-next', { type: 'button', 'data-key': 'pl-next-card', hidden: true, onclick: (e) => { e.stopPropagation(); plOpen(m.r, next, m.kind === 'video'); } },
@@ -6971,8 +7532,9 @@ function rtaOn() {
 	const safeBox = h('div.pl-rta-safe', { 'aria-hidden': 'true' });
 	const none = h('p.pl-rta-none', 'No spectrum for this file in this browser');
 	const body = h('div.pl-rta-body');
-	const el = h('div.pl-rta', { role: 'group', 'aria-label': 'Spectrum, full screen', tabindex: '-1' }, Spectrum.element(), safeBox, none, body);
+	const el = h('div.pl-rta', { role: 'group', 'aria-label': 'Spectrum, full screen', tabindex: '-1' }, waveShown(m) ? null : Spectrum.element(), safeBox, none, body);
 	const rta = pl.rta = { el, native: false, sig: '' };
+	const big = plWave();
 	let parts = null, seen = '', safe = null, panelFoot = 0, cover = null;
 	/* how much of the foot the controls take, gliding to where it is going */
 	let foot = null, from = 0, to = 0, since = 0;
@@ -6998,7 +7560,8 @@ function rtaOn() {
 		const up = panelFoot - toggle.offsetTop - panel.clientTop - toggle.offsetHeight;
 		show.style.bottom = up + 'px';
 		cover = [tall - up - 48, tall - up];
-		head.style.maxWidth = 'calc(100% - ' + Math.round(safe.left + safe.right + 72) + 'px)';
+		const views = body.querySelector('.pl-view');
+		head.style.maxWidth = 'calc(100% - ' + Math.round(safe.left + safe.right + 72 + (views && views.offsetTop < head.offsetTop + head.offsetHeight ? views.offsetWidth + 32 : 0)) + 'px)';
 		seek.paint();
 	};
 	/* The card lies above the panel and the pitches; with the panel away, above the key too */
@@ -7034,7 +7597,9 @@ function rtaOn() {
 		const card = keys.next ? plNextCard(m, keys.next) : null;
 		const f = document.activeElement, had = f && body.contains(f) ? f.dataset.key || f.getAttribute('aria-label') : null;
 		parts = { keys: keys.el, keysPaint: keys.paint, seek, pos, len, toggle, show, panel, head, card };
-		body.replaceChildren(head, card || '', panel, show);
+		const shown = waveShown(m);
+		el.setAttribute('aria-label', (shown ? 'Waveform' : 'Spectrum') + ', full screen');
+		body.replaceChildren(head, shown ? big.el : '', m.c ? viewSwitch('rta-view') : '', card || '', panel, show);
 		keys.paint();
 		pos.textContent = playTime(seek.now()); len.textContent = playTime(m.len());
 		place();
@@ -7048,9 +7613,9 @@ function rtaOn() {
 	rta.paint = (m) => {
 		if (m.kind !== 'sound') return rtaOff();
 		const [prev, next] = plNeighbours(m.r, m.c);
-		const sig = [m.key, m.c ? clipName(m.c, m.r) + keptMs(m.c) : '', prev && prev.id, next && next.id].join('|');
-		if (sig !== rta.sig && !(parts && parts.seek.scrubbing())) { rta.sig = sig; build(m); }
-		if (Spectrum.canvas.parentNode !== el) el.prepend(Spectrum.element());
+		const sig = [m.key, m.c ? clipName(m.c, m.r) + keptMs(m.c) : '', prev && prev.id, next && next.id, waveShown(m)].join('|');
+		if (sig !== rta.sig && !(parts && (parts.seek.scrubbing() || big.scrubbing()))) { rta.sig = sig; build(m); }
+		if (waveShown(m)) { if (Spectrum.canvas) Spectrum.canvas.remove(); big.paint(m); } else if (!Spectrum.canvas || Spectrum.canvas.parentNode !== el) el.prepend(Spectrum.element());
 		none.hidden = !(m.aac && player.heardEl === false);
 		const size = [el.clientWidth, el.clientHeight, textScale()].join();
 		if (size !== seen) { seen = size; place(); cardPlace(); }
@@ -7091,7 +7656,7 @@ function rtaOff(byBack) {
 	if (fsEl() === rta.el) plFullOff();
 	rta.el.remove();
 	if (d) for (const x of d.children) x.inert = false;
-	if (pl.pic && pl.pic.isConnected) pl.pic.prepend(Spectrum.element());
+	if (pl.pic && pl.pic.isConnected && settings.playerView !== 'wave') pl.pic.prepend(Spectrum.element());
 	if (!byBack && history.state && history.state.rta) { boxPops++; history.back(); }
 	const key = d && d.isConnected && d.querySelector('[data-key="pl-spec-full"]');
 	if (key) key.focus({ preventScroll: true });
@@ -7166,7 +7731,7 @@ function plSync() {
 	pl.hold = 0;
 	if (pl.rta && m.kind !== 'sound') rtaOff();
 	const [prev, next] = plNeighbours(m.r, m.c);
-	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, player.heardEl].join('|');
+	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, settings.playerView, player.heardEl].join('|');
 	if (!pl.dlg) {
 		const dlg = pl.dlg = h('dialog.pl-page.pl-in', { 'aria-labelledby': 'pl-title' });
 		dlg.addEventListener('animationend', () => dlg.classList.remove('pl-in'), { once: true });
@@ -7261,7 +7826,7 @@ function plKeydown(e) {
 function dragDown(dlg, onDown) {
 	let y0 = null, dy = 0, id = null;
 	dlg.addEventListener('pointerdown', (e) => {
-		if (e.button !== 0 || fsOn() || !e.target.closest('.pl-top, .pl-pic, .pl-pic-wrap') || e.target.closest('.pl-seek')) return;
+		if (e.button !== 0 || fsOn() || !e.target.closest('.pl-top, .pl-pic, .pl-pic-wrap') || e.target.closest('.pl-seek, .pl-wave, .pl-view')) return;
 		y0 = e.clientY; dy = 0; id = e.pointerId;
 	});
 	dlg.addEventListener('pointermove', (e) => {
@@ -7319,7 +7884,8 @@ function miniPlayer(key) {
  * [atKeptMs] starts it part way in, [paused] leaves it paused there (switching from a paused sound,
  * or coming back from an editor). The page stays while it's fetched.
  */
-async function watchVideo(r, c, j, file, atKeptMs, paused) {
+/** [foreign]: a video whose clip isn't in this browser; the player offers nothing that would change a clip. */
+async function watchVideo(r, c, j, file, atKeptMs, paused, foreign) {
 	pl.hold = Date.now();
 	const res = await command('video.fetch', { job: j.id, quality: 'full' });
 	if (!res.ok || !res.data || res.data.state !== 'ready') {
@@ -7328,7 +7894,7 @@ async function watchVideo(r, c, j, file, atKeptMs, paused) {
 			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
 	}
 	const v = h('video.pl-video', { src: '/video/' + encodeURIComponent(res.data.token), playsinline: true, preload: 'auto', autoplay: !paused });
-	const w = { r, c, j, file, key: clipKey(r, c), v };
+	const w = { r, c, j, file, key: clipKey(r, c), v, foreign };
 	w.leave = (quiet) => {
 		v.pause(); v.removeAttribute('src'); v.load(); v.remove();
 		if (watching === w) watching = null;
@@ -11007,6 +11573,8 @@ function soundBars(n, at, cls, into) {
 		g.fillStyle = getComputedStyle(el).color;
 		for (let k = 0; k < count; k++) {
 			const v = at(k, count);
+			/* a recording's stretch with nothing known: a thin dim line, never a bar */
+			if (v == null && cls === 'sp-bars') { g.globalAlpha = 0.45; g.fillRect(left + k * m.pitch, hh / 2 - 0.5, m.pitch, 1); g.globalAlpha = 1; continue; }
 			soundBar(g, left + k * m.pitch, hh / 2, hh * (v == null ? 0.04 : Math.max(0.06, Math.min(1, v))), m);
 		}
 	};
@@ -11608,7 +12176,7 @@ function settingsPages() {
 			{ kind: 'select', id: 'spectrumFall', label: 'Spectrum smoothing', sub: 'How fast the spectrum in the player falls back. Slow is smoother.', options: Spectrum.FALLS, words: 'rta analyser analyzer graph player fall' },
 		] },
 		{ id: 'clips', title: 'Clips', icon: 'cut', summary: 'Clip that saves ' + lastSecWords() + ' · ' + (s.remindMin ? 'asks after ' + s.remindMin + ' min' : 'never asks'), items: [
-			{ kind: 'group', id: 'clipLastSec', label: 'Clip that saves the last', sub: 'One tap, for a moment already gone by', options: [[15, '15 s'], [30, '30 s'], [60, '1 min']], words: 'clip that last seconds' },
+			{ kind: 'group', id: 'clipLastSec', label: 'Clip that saves the last', sub: 'Hold Start clip for 1 second', options: [[15, '15 s'], [30, '30 s'], [60, '1 min']], words: 'clip that last seconds' },
 			{ kind: 'group', id: 'remindMin', label: 'Ask “Still clipping?” after', options: [[0, 'Never'], [5, '5 min'], [10, '10 min'], [20, '20 min']], words: 'reminder running' },
 			{ kind: 'switch', id: 'spaceForClip', label: 'Space starts and ends a clip', words: 'keyboard key' },
 		] },
@@ -11784,7 +12352,7 @@ function askForget() {
 		body: (n ? clipsText(n) + ' and ' : '') + mb(deviceSpace.used) + ' of saved sound go, with your settings. This can’t be undone. OBS will ask someone at the PC to allow this browser again. The OBS recordings on the PC aren’t touched.',
 		run: () => {
 			try { Object.keys(localStorage).filter((k) => k.startsWith('obsdirector.')).forEach((k) => localStorage.removeItem(k)); } catch { /* fine */ }
-			try { indexedDB.deleteDatabase('obsdirector'); } catch { /* fine */ }
+			for (const name of ['obsdirector', 'obsdirector-waves']) try { indexedDB.deleteDatabase(name); } catch { /* fine */ }
 			location.reload();
 		} };
 	render();
@@ -11798,7 +12366,7 @@ function askForget() {
 const WALK = [
 	['You’re connected', () => 'This page comes from OBS Director on ' + (state.pc || 'the PC') + '. If it ever says Offline, check this device’s Wi-Fi and that OBS is open there.'],
 	['Listen to the mix', () => 'Switch on Listen to hear what OBS records, through this device, and see its level. The live mix is lowered while you play a clip.'],
-	['Clip the moments', () => 'Press Start clip when something worth keeping begins and End clip when it’s over. Missed the start? Clip that saves the last ' + clipLength(settings.clipLastSec * 1000) + '. Trim any clip later.'],
+	['Clip the moments', () => 'Press Start clip when something worth keeping begins and End clip when it’s over. Missed the start? Hold Start clip for 1 second to save the last ' + lastSecWords() + '. Trim any clip later.'],
 ];
 /** The real thing on Monitor, drawn small, with the name it has there. */
 function walkDrawing(i) {
@@ -11806,8 +12374,8 @@ function walkDrawing(i) {
 		h('span.walk-mark', h('i')), h('span.grow', h('b', state.pc || 'the PC'), h('small.ok', 'Connected')));
 	if (i === 1) return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the Listen switch' },
 		icon('head', 22), h('b.grow', 'Listen'), h('span.walk-switch', h('i')));
-	return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the Start clip and Clip that keys' },
-		h('span.walk-start', icon('cut', 20), 'Start clip'), h('span.walk-that', h('b', icon('replay', 16), 'Clip that'), h('small', 'last ' + settings.clipLastSec + ' s')));
+	return h('div.walk-draw', { role: 'img', 'aria-label': 'Drawing of the Start clip button' },
+		h('span.walk-start', icon('cut', 24), h('span.mo-ct', h('b', 'Start clip'), h('small', holdSub()))));
 }
 function walkthroughDialog() {
 	if (view.walk === undefined && !settings.walkthroughSeen && state.link === 'connected' && view.name === 'monitor' && !view.help && !view.sheet && !view.edit && !view.joined && !document.querySelector('dialog.studio')) view.walk = 0;
@@ -11837,7 +12405,7 @@ function helpDialog() {
 			['offline', 'It says Offline', 'The page reconnects by itself. Until then Monitor shows what it last saw, in grey. Check this device\u2019s Wi-Fi, and that OBS is open on ' + (state.pc || 'the PC') + '. Reload the page in Settings if it stays offline.'],
 		]],
 		['How do I\u2026', [
-			['clip', 'Make a clip', 'Press Start clip when something good happens and End clip when it\u2019s over' + (touch ? '' : ' (Space does both)') + '. Cancel throws it away, with Undo for a few seconds. Add a note after, or later in Recordings.'],
+			['clip', 'Make a clip', 'Press Start clip when something good happens and End clip when it\u2019s over' + (touch ? '' : ' (Space does both)') + '. Hold Start clip for 1 second to save the last ' + lastSecWords() + ' (Clip that). Cancel throws it away, with Undo for a few seconds. Add a note after, or later in Recordings.'],
 			['stop', 'Stop the recording', 'Hold the red Stop on Monitor for ' + hold + '. Only the device allowed to control the recording can stop it; the others show a lock.'],
 			['stage', 'Use Stage mode', 'Stage, at the top right' + (touch ? '' : ' (or press S)') + ', shows a big dim timer, the level and Clip, for use beside a stage. ' + (touch ? 'Exit stage mode' : 'Esc or Exit stage mode') + ' leaves it.'],
 			['first', 'Connect the first time', 'This page comes from the OBS Director plugin on the PC. The first time, someone at the PC clicks Allow in OBS.'],
@@ -11878,10 +12446,11 @@ function stageView() {
 	/* (a clip that would be empty says so on the line above the key, where there is room for the sentence) */
 	const why = lost ? 'No connection to ' + (state.pc || 'the PC') : state.obsClosed ? 'OBS is closed' : clipEmpty() ? emptyWords() : 'Waiting for OBS';
 	const amber = running ? reminder.showing || noVideo() : !cancelUndoable() && !noteC && (clipEmpty() || (!freshSaved() && soundOnly()));
-	const key = h('button.sg-key' + (running ? '.running' : ok ? '' : '.off'), { type: 'button', 'data-key': 'clip', disabled: !ok && !running, onclick: () => clipKeyPress('stage'),
+	const key = h('button.sg-key' + (running ? '.running' : ok ? '' : '.off'), { type: 'button', 'data-key': 'clip', disabled: !ok && !running && !canClipLast(),
 		'aria-label': running ? 'End clip' : ok ? 'Start clip, ' + nextClipName() : 'Start clip, ' + why },
 	running ? [bind(h('span.sg-len'), () => clipLength(runningClipMs())), h('span.sg-word', icon('stop', 24), 'End clip')]
-		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok || clipEmpty() ? null : h('span.sg-why', why)]);
+		: [icon('cut', 44), h('span.sg-word', 'Start clip'), ok ? h('span.sg-why', holdSub()) : clipEmpty() ? null : h('span.sg-why', why)]);
+	clipHold(key, 'stage');
 	/* under the key: Clip that while idle, Cancel clip while one runs, then Undo for as long as Monitor offers it */
 	const second = running ? h('button.sg-second', { type: 'button', 'data-key': 'stage-cancel', onclick: cancelClip }, 'Cancel clip')
 		: cancelUndoable() ? h('button.sg-second', { type: 'button', 'data-key': 'stage-undo', onclick: runUndo }, icon('undo', 20), 'Undo cancel')
@@ -11956,7 +12525,7 @@ for (const ev of ['click', 'keydown']) {
 function onLeave() {
 	endClipIfRunning(', ended when the page closed');
 	audio.endSegment();
-	store.set('recordings', recordings);
+	keepRecordings();
 }
 window.addEventListener('pagehide', onLeave);
 window.addEventListener('beforeunload', (e) => {
@@ -12015,5 +12584,13 @@ setInterval(() => { const d = new Date().toDateString(); if (d !== shownDay) { s
 Projects.start().then(() => { if (Projects.dirty.size) render(); });
 /* the first time, ask what to call this browser before connecting: OBS shows it on its Allow question */
 if (!settings.nameChosen) state.link = 'naming';
-render();
-if (settings.nameChosen) connect();
+/* the kept waveforms first, so nothing is drawn flat and then filled in; never more than a moment's wait */
+Promise.race([Wave.restore(), new Promise((res) => setTimeout(res, 2000))]).catch(() => {}).then(() => {
+	render.ready = true;
+	render();
+	if (settings.nameChosen) connect();
+	const idle = () => (window.requestIdleCallback || setTimeout)(() => Wave.sweep());
+	idle();
+	setInterval(idle, 3000);
+});
+addEventListener('pagehide', () => Wave.save());

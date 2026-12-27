@@ -1132,8 +1132,8 @@ static QJsonObject jobView(const QJsonObject &j, const QJsonObject &s)
 			o[k] = j.value(k);
 	o["when"] = "now";
 	o["state"] = s.value("state").toString("waiting");
-	for (const char *k : {"progress", "output", "error", "errorCode", "updated", "reason", "margin", "encoder",
-			      "length", "missing", "warning"})
+	for (const char *k : {"progress", "output", "error", "errorCode", "updated", "finished", "reason", "margin",
+			      "encoder", "length", "missing", "warning"})
 		if (s.contains(k) && !s.value(k).isNull())
 			o[k] = s.value(k);
 	/* the finished video's picture and size, else the recording's picture (a smaller copy's is

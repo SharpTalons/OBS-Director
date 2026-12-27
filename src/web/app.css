@@ -824,8 +824,8 @@ html.glass .tl-mark { background: var(--glass-ink); }
 .requests-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: var(--card-r); background: var(--secondary-tint); color: var(--on-secondary-tint); margin-bottom: 12px; }
 
 /* ---------- Clip Studio: a clip's sound made into a video with photos ---------- */
-dialog.studio { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--ground); color: var(--text); overflow: hidden; }
-dialog.studio::backdrop { background: var(--ground); }
+dialog.studio, dialog.cs-projects { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--ground); color: var(--text); overflow: hidden; }
+dialog.studio::backdrop, dialog.cs-projects::backdrop { background: var(--ground); }
 .st-viewer[hidden] { display: none; }
 .st-icon { flex: none; width: 48px; height: 48px; border: 0; border-radius: 24px; background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; }
 .st-icon:hover { background: var(--surface-2); }
@@ -872,7 +872,7 @@ dialog.studio::backdrop { background: var(--ground); }
 	.st-scrim { align-items: flex-end; padding: 0; }
 	.st-sheet { max-width: none; border-radius: 28px 28px 0 0; padding-bottom: calc(22px + env(safe-area-inset-bottom)); max-height: 88%; }
 }
-html.glass dialog.studio, html.glass dialog.studio::backdrop { background: var(--glass-ground, var(--ground)); }
+html.glass dialog.studio, html.glass dialog.studio::backdrop, html.glass dialog.cs-projects, html.glass dialog.cs-projects::backdrop { background: var(--glass-ground, var(--ground)); }
 html.glass .st-sheet { background: var(--glass-sheet); -webkit-backdrop-filter: blur(24px) saturate(180%); backdrop-filter: blur(24px) saturate(180%); border: 1px solid var(--glass-raised); }
 html.glass .st-card { background: var(--glass-fill); }
 @media (prefers-reduced-motion: reduce) { .st-progress .bar i { transition: none; } }
@@ -2221,3 +2221,35 @@ html:not(.sized) .shell { visibility: hidden; }
 }
 /* large text on a narrow phone: a card's facts and lines wrap instead of being cut */
 .rl-shead .rl-words > :is(b, small) { white-space: normal; overflow-wrap: anywhere; }
+
+/* ---------- Clip Studio: a clip's projects ---------- */
+.pj-col { display: flex; flex-direction: column; height: 100%; width: 100%; max-width: 720px; margin: 0 auto; }
+.pj-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 16px 8px; display: flex; flex-direction: column; }
+.pj-h { flex: none; margin: 12px 0 4px; font-size: 1.25rem; font-weight: 600; }
+/* the app's grouped rows: cards joined with 2 px between them, round at the group's ends */
+.pj-row { position: relative; flex: none; display: flex; align-items: center; gap: 4px; min-height: 72px; padding: 0 4px 0 12px; border-radius: 4px; background: var(--surface); }
+.pj-row + .pj-row { margin-top: 2px; }
+.pj-h + .pj-row { border-radius: 24px 24px 4px 4px; }
+.pj-row:last-child { border-radius: 4px 4px 24px 24px; }
+.pj-h + .pj-row:last-child { border-radius: 24px; }
+.pj-open { flex: 1; min-width: 0; min-height: 72px; display: flex; align-items: center; gap: 12px; padding: 10px 0; border: 0; border-radius: 12px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.pj-open:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -2px; }
+.sp-thumb.pj-thumb { width: 96px; height: 54px; border-radius: 10px; }
+.pj-thumb .sp-tbars { inset: 8px; }
+.pj-thumb[style*="background-image"] .sp-tbars { display: none; }
+.pj-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pj-words b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 1rem; font-weight: 600; }
+.pj-words small { color: var(--text-2); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.pj-words small.pj-amber { color: var(--amber-ink); }
+.pj-more { flex: none; width: 48px; height: 48px; }
+.pj-row .ex-menu { top: calc(100% - 14px); right: 0; }
+.pj-none { margin: auto 0; }
+.pj-foot { flex: none; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+.pj-foot .btn { width: 100%; }
+html.glass .pj-row { background: var(--glass-faint); }
+.pj-snack { flex: none; padding: 0 16px; }
+.pj-choice { min-height: 56px; cursor: pointer; }
+.st-card.pj-choice small { white-space: normal; font-size: 0.875rem; }
+/* over the editor: the clip's name gives way, whether it is saved doesn't */
+.cs .ex-small { display: flex; white-space: pre; }
+.cs-of { min-width: 0; overflow: hidden; text-overflow: ellipsis; }

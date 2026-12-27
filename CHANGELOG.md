@@ -21,6 +21,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ### Changed
 - Phone: a Clip Studio project comes back with the tab, playhead and timeline zoom you left, and the project's name is at the top.
+- Browser: **Clip Studio now lists a clip's projects,** on its sound or its video, with the one you worked on last first. Press **New project** to start another; rename or delete one from its ⋮ (with Undo). Projects you made before are in the list with their work, and each comes back with its playhead, tab and timeline zoom.
 - Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Browser: **Edit audio opens with the playhead where you were listening,** also when you were watching the clip's video, and at the clip's start once it has played to the end.
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
@@ -37,6 +38,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: words still being typed in Clip Studio's word box are kept when you leave: the box opens with them again.
 - Phone: photos and songs still coming into a Clip Studio project now arrive when you leave meanwhile, and a video being saved is finished.
 - Phone: Clip Studio projects of clips you still have are no longer cleared away when a recording changes.
+- Browser: work done on a clip's sound in Clip Studio no longer seems to vanish once the clip's video is there.
+- Browser: Clip Studio keeps a change made just before the page is reloaded, or a drag still under way when you switch to another app.
+- Browser: if Clip Studio can't save your work, it now says so, and the browser asks before you close or reload the page while it still isn't saved.
+- Browser: words still being typed in Clip Studio are kept, and so are photos or a song still loading when you close it.
+- Browser: Clip Studio in a second tab, a rename, or something added during an export can no longer overwrite your work or mark it as exported.
+- Browser: a song that can't be played in this browser stays in its Clip Studio project.
+- Browser: Edit audio's waveform no longer stays partly blank.
 - PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
 - PC app: the clip editor no longer moves under a held mouse or a turning wheel while it plays.
 - PC app: while the clip editor is stopped or paused, Undo, Redo and letting go of a handle no longer jump the view to the playhead.

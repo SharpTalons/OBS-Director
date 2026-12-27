@@ -5265,7 +5265,8 @@ function sessionLoud(file, all) {
 /** Reads a recording's sound for the list's pictures (once a picture of it is seen), and repaints the pictures as it comes. */
 function rlLoad(rf) {
 	const may = () => view.name === 'recordings' && !view.edit && !view.fullPlayer && !document.querySelector('dialog.studio');
-	if (rl.loading.has(rf) || rl.repainting || !may()) return;
+	/* asked for again while it is being read, the list takes the reading back */
+	if (rl.repainting || !may()) return;
 	rl.loading.add(rf);
 	/* only that recording's pictures; repainting must not start the reading again (that would loop) */
 	const repaint = () => {
@@ -6448,24 +6449,32 @@ const loudAt = (w, ms) => (w && w.env ? w.env[Math.floor((ms - w.from) / Trim.ST
 const Wave = {
 	BIN: 10, CHUNK: 10000,
 	version: 0, // goes up as more sound is read
-	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Set(), read: new Set(),
+	chunks: new Map(), tried: new Set(), scales: new Map(), running: new Map(), read: new Set(),
 	/**
 	 * Reads the whole of [file]'s saved sound quietly in the background, so the strip of the whole
 	 * recording and every zoom show real sound, not only where you've been. Each saved piece is
 	 * decoded once, the one nearest [near]() (the middle of what's on screen) first; it stops when
 	 * [near] gives null (the editor closed) and picks up where it left off next time. The piece
 	 * still being written is left until it's saved. [done] repaints, at most four times a second.
+	 * One reading of a file at a time: whoever asks while it runs takes it over, with their own [near] and [done] (a page
+	 * that has gone doesn't stop it for the one now open), and nothing is decoded twice.
 	 */
-	async loadAll(file, near, done) {
-		if (this.running.has(file)) return;
+	loadAll(file, near, done) {
+		const going = this.running.get(file);
+		if (going) { going.near = near; going.done = done; return going.promise; }
 		const ctx = audio.ensure();
-		if (!ctx) return;
-		this.running.add(file);
+		if (!ctx) return Promise.resolve();
+		const job = { near, done };
+		this.running.set(file, job);
+		job.promise = this.readAll(file, ctx, job);
+		return job.promise;
+	},
+	async readAll(file, ctx, job) {
 		try {
 			const todo = (await idb.forFile(file)).filter((sg) => !this.read.has(file + ':' + sg.startMs));
 			let shown = performance.now();
 			while (todo.length) {
-				const mid = near();
+				const mid = job.near();
 				if (mid == null) break;
 				const live = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity;
 				let at = 0;
@@ -6474,11 +6483,11 @@ const Wave = {
 				if (sg.startMs >= live) continue;
 				try { this.fill(file, sg.startMs, await ctx.decodeAudioData(await sg.blob.arrayBuffer())); } catch { /* a piece that can't be decoded is skipped */ }
 				this.read.add(file + ':' + sg.startMs);
-				if (performance.now() - shown > 250) { shown = performance.now(); done(); }
+				if (performance.now() - shown > 250 && job.near() != null) { shown = performance.now(); job.done(); }
 				await new Promise((res) => setTimeout(res, 0)); // let the page breathe between pieces
 			}
 		} finally { this.running.delete(file); }
-		done();
+		if (job.near() != null) job.done();
 	},
 	/** Puts one decoded piece starting at [startMs] into [file]'s 10 ms bins (the loudest sample of each). */
 	fill(file, startMs, buf) {
@@ -6813,7 +6822,7 @@ function plRemember(m, run) {
 	Promise.resolve().then(run).finally(() => { b.armed = true; });
 	pl.backTimer = setInterval(() => {
 		if (pl.back !== b) return clearInterval(pl.backTimer);
-		if (view.edit || document.querySelector('dialog.studio, dialog.vstudio')) { b.seen = true; return; }
+		if (view.edit || document.querySelector('dialog.studio, dialog.vstudio, dialog.cs-projects')) { b.seen = true; return; }
 		if (!b.armed) return;
 		pl.back = null; clearInterval(pl.backTimer);
 		/* something else started meanwhile: leave it be */
@@ -6880,11 +6889,10 @@ function plBody(m) {
 		tools.push(plTool('Edit note', 'edit', () => openNote(m.key, 'player', 'pl-note-key')));
 		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; const seen = videoMoment(r, c); if (watching) watching.leave(true); openEditor(r, c, seen); })));
 		tools.push(plTool('Send to Clip Studio', 'film', () => plRemember(m, () => {
-			const w = watching;
 			view.fullPlayer = false;
-			if (w) { w.leave(true); render(); return openVideoStudio(r, c, w.j, w.file); }
-			player.stop(); render();
-			return vid ? openVideoStudio(r, c, vid.j, vid.file) : openStudio(r, c);
+			if (watching) watching.leave(true); else player.stop();
+			render();
+			return openProjects(r, c);
 		})));
 		tools.push(m.kind === 'video' ? plTool('Share', 'share', () => askDownload(watching.file, c.id, shortName(c), '', keptMs(c)))
 			: plTool('Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing));
@@ -7443,7 +7451,11 @@ function backToClip() {
 	view.editStudio = null;
 	if (back) setTimeout(() => {
 		const r = recordings.find((x) => back.key.startsWith(x.file + ':')), c = r && r.clips.find((x) => clipKey(r, x) === back.key);
-		if (c) { if (back.job) openVideoStudio(r, c, back.job, back.file); else openStudio(r, c); }
+		if (!c) return;
+		/* the list, and over it the project that was left */
+		openProjects(r, c);
+		const o = { key: back.project, draft: back.draft, isNew: !!back.draft, name: back.draft && back.draft.name };
+		if (back.job) openVideoStudio(r, c, back.job, back.file, o); else openStudio(r, c, null, o);
 	}, 0);
 }
 /**
@@ -8761,47 +8773,278 @@ const WordsLayout = {
 	},
 };
 
+/* A project's key: "recording file|clip id" (a video's: the OBS file's) for the one a clip had before it could have
+   several, with "|id" after it for each new one. */
+const keyClip = (key) => { const a = key.split('|'); return a.length > 2 ? a[a.length - 2] : a[1]; };
+const oldKey = (key) => key.split('|').length === 2;
+/** The file name Clip Studio first suggests for clip [c]'s export. */
+function studioFileName(r, c) {
+	const d0 = new Date(r.startedAt || Date.now()), note = (c.note || '').trim();
+	return Studio.fileName((note || clipName(c, r)) + ' ' + d0.getDate() + ' ' + d0.toLocaleString('en-GB', { month: 'short' }));
+}
 /**
- * Clip Studio's projects, kept in this browser (the 'studio' store, as the app's StudioProjects): one record per clip,
- * { job: key, v: 2, p: project } with the photos and the song as blobs. key: "recording file|clip id" (a video's: the OBS
- * file's). Records of the older video studio ({ job: job id, words, photos }) are read when a video has no project yet.
+ * Whether project [p] of clip [c] is one the person never changed: opened and left, nothing in it beyond what a new one has.
+ * Such a one isn't listed (it isn't deleted either). Anything that can't be told counts as changed.
+ */
+function neverChanged(p, r, c) {
+	const video = p.kind === 'video', note = (c.note || '').trim(), words = p.words || [], parts = p.parts || [];
+	if (p.dirty || p.draft || (p.shots || []).length || (p.photos || []).length || p.music || p.cover || p.small) return false;
+	if (p.shape !== (video ? null : 'tall') || p.fill === false || p.zoom === false || p.between !== 'dissolve' || p.soundVolume !== 1) return false;
+	if (p.fileName !== studioFileName(r, c) || (p.layers || []).map((l) => l.kind).join() !== 'WORDS,PHOTOS,VIDEO,VIDEO_SOUND,MUSIC') return false;
+	if (video) return !words.length && (!parts.length || (parts.length === 1 && parts[0].fromMs === 0));
+	const span = (list) => JSON.stringify(list.map((x) => (Array.isArray(x) ? x : [x.fromMs, x.toMs])));
+	if (span(parts) !== span(keptParts(p.clipStart, p.clipEnd, p.clipSkips || []))) return false;
+	/* a sound project starts with the clip's note on the picture */
+	if (!note) return !words.length;
+	const w = words[0];
+	return words.length === 1 && w.kind === 'text' && w.text === note && !w.line2 && w.look === 'plain' && w.fromMs === 0 && w.toMs === Math.min(4000, Cuts.total(parts)) && w.x === -1 && w.y === 0.86 && w.scale === 1;
+}
+
+/** Whether a stored project has the shape of one. */
+function readable(key, p) {
+	const list = (a) => Array.isArray(a) && a.every((x) => x && typeof x === 'object');
+	return typeof key === 'string' && key.includes('|') && !!p && typeof p === 'object' && list(p.parts) && list(p.words) && list(p.shots) && list(p.photos);
+}
+const studioNews = window.BroadcastChannel ? new BroadcastChannel('obsd-studio') : null;
+if (studioNews) studioNews.onmessage = (e) => {
+	const open = Studios.live.get(e.data), list = document.querySelector('dialog.cs-projects');
+	if (open) open.look();
+	if (list) list.refresh();
+};
+/**
+ * Clip Studio's projects, kept in this browser (the 'studio' store, as the app's StudioProjects): one record per project,
+ * { job: key (keyClip), v: 2, p: project } with the photos and the song as blobs. A clip has any number. Records of the
+ * older video studio ({ job: job id, words, photos }) are a video's project too, while it has no other.
  */
 const Projects = {
 	dirty: new Set(),
+	/** projects whose last write didn't work, by key: still what is opened, until one does or the page closes */
+	unsaved: new Map(),
+	writes: new Map(),
 	async get(key) {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return null;
 		return new Promise((res) => { try { const q = db.transaction('studio').objectStore('studio').get(key); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch { res(null); } });
 	},
-	async load(key) { const x = await this.get(key); return x && x.v === 2 && x.p ? x.p : null; },
-	async save(p) {
+	/* A copy waiting to be written is looked for before the stored one is read and again after: one written in between is in
+	   one of the two. It counts while it is the newer: never over something stored since. */
+	async load(key) {
+		const before = this.unsaved.get(key), x = await this.get(key), now = this.unsaved.get(key);
+		const stored = x && x.v === 2 && x.p ? x.p : null, waiting = now || before;
+		return waiting && (!stored || waiting.updatedAt > stored.updatedAt || (now && waiting.updatedAt === stored.updatedAt)) ? waiting : stored;
+	},
+	/** The versions (updatedAt) an editor opening [p] has: its own, and the stored one under a write that didn't work. */
+	async versions(key, p) {
+		if (!p) return [];
+		const x = this.unsaved.has(key) ? await this.get(key) : null;
+		return [p.updatedAt, ...(x && x.p ? [x.p.updatedAt] : [])];
+	},
+	/**
+	 * The record of [key] read and written in one transaction: [fn] gets the project stored now (null: none that can be
+	 * read) and gives what to store, or null to leave it. true when that is done; a write that fails leaves what was there.
+	 */
+	async write(key, fn) {
+		/* with the database open already, the transaction starts at once */
+		const db = idb.db || (await idb.open());
+		if (!db || !db.objectStoreNames.contains('studio')) return false;
+		return new Promise((res) => {
+			try {
+				const tx = db.transaction('studio', 'readwrite'), store = tx.objectStore('studio');
+				tx.oncomplete = () => res(true);
+				tx.onerror = tx.onabort = () => res(false);
+				const had = store.get(key);
+				had.onsuccess = () => {
+					try {
+						const next = fn(had.result && had.result.v === 2 && had.result.p ? had.result.p : null);
+						if (next) store.put({ job: key, v: 2, at: Date.now(), p: next });
+						if (tx.commit) tx.commit();
+					} catch { try { tx.abort(); } catch { res(false); } }
+				};
+			} catch { res(false); }
+		});
+	},
+	/** Other tabs hear of a write. */
+	tell(key) { if (studioNews) studioNews.postMessage(key); },
+	/**
+	 * The editor's whole project. [seen]: the versions (updatedAt) of it this editor has read or written; a stored one that
+	 * is none of them was written elsewhere since, and stays: { theirs }. [had]: it was stored when last seen, so finding
+	 * none means it was deleted: { deleted }. [name]: the name as this editor got it; unchanged here, a new one stored
+	 * meanwhile is kept. Otherwise { ok }. Never rejects.
+	 */
+	async save(p, { seen, had, name } = {}) {
+		if (this.gone.has(p.key)) return { ok: true, deleted: true };
 		if (p.dirty) this.dirty.add(p.key); else this.dirty.delete(p.key);
-		const db = await idb.open();
-		if (!db || !db.objectStoreNames.contains('studio')) return;
-		await new Promise((res) => { try { const tx = db.transaction('studio', 'readwrite'); tx.objectStore('studio').put({ job: p.key, v: 2, at: Date.now(), p }); tx.oncomplete = tx.onerror = tx.onabort = () => res(); } catch { res(); } });
+		const n = (this.writes.get(p.key) || 0) + 1;
+		this.writes.set(p.key, n);
+		let theirs = null, deleted = false, out = p;
+		const ok = await this.write(p.key, (cur) => {
+			if (seen && cur && !seen.has(cur.updatedAt)) { theirs = cur; return null; }
+			if (had && !cur) { deleted = true; return null; }
+			out = cur && name !== undefined && p.name === name && cur.name ? Object.assign({}, p, { name: cur.name }) : p;
+			if (seen) seen.add(out.updatedAt);
+			return out;
+		});
+		if (theirs || deleted) return { ok: true, theirs, deleted };
+		/* only the newest write of a project has the say */
+		if (this.writes.get(p.key) === n) { if (ok) this.unsaved.delete(p.key); else this.unsaved.set(p.key, out); }
+		if (ok) this.tell(p.key);
+		return { ok };
+	},
+	/** One change made to the project as it is stored now ([fn] as write's): nothing else of it is touched. */
+	async patch(key, fn) {
+		if (this.gone.has(key)) return true;
+		let next = null;
+		const ok = await this.write(key, (cur) => {
+			const held = this.unsaved.get(key);
+			next = fn(held && (!cur || held.updatedAt >= cur.updatedAt) ? held : cur);
+			return next;
+		});
+		if (next) {
+			if (ok) { this.unsaved.delete(key); this.tell(key); } else this.unsaved.set(key, next);
+			if (next.dirty) this.dirty.add(key);
+		}
+		return ok;
+	},
+	/** What couldn't be written is tried again; never over a newer one. */
+	retry() {
+		for (const [key, p] of this.unsaved) this.patch(key, (cur) => (cur && cur.updatedAt > p.updatedAt ? null : p)).then((ok) => { if (ok) this.unsaved.delete(key); });
 	},
 	async all() {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return [];
-		return new Promise((res) => { try { const q = db.transaction('studio').objectStore('studio').getAll(); q.onsuccess = () => res(q.result || []); q.onerror = () => res([]); } catch { res([]); } });
+		const ask = (make) => new Promise((res) => { try { const q = make(db.transaction('studio').objectStore('studio')); q.onsuccess = () => res(q.result); q.onerror = (e) => { e.preventDefault(); res(undefined); }; } catch { res(undefined); } });
+		const got = await ask((store) => store.getAll());
+		if (got) return got;
+		/* one record that can't be read fails them all together: then one at a time, leaving that one where it is */
+		const out = [];
+		for (const key of (await ask((store) => store.getAllKeys())) || []) { const x = await ask((store) => store.get(key)); if (x) out.push(x); }
+		return out;
 	},
 	async delete(key) {
 		this.dirty.delete(key);
+		this.unsaved.delete(key);
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return;
 		await new Promise((res) => { try { const tx = db.transaction('studio', 'readwrite'); tx.objectStore('studio').delete(key); tx.oncomplete = tx.onerror = tx.onabort = () => res(); } catch { res(); } });
+		this.tell(key);
+	},
+	/** deleted, while Undo is still offered; and deleted for good, which nothing brings back */
+	hidden: new Set(),
+	gone: new Set(),
+	/**
+	 * Clip [c]'s projects, the one worked on last first: { list: [{ key, p, older: the older video studio's records it
+	 * has }], next: the number a new one's name takes }. One kept before projects had names gets one here, the oldest first.
+	 */
+	async forClip(r, c) {
+		/* as load does: the waiting ones before and after, or one written while the others are read is in neither */
+		const before = new Map(this.unsaved), all = await this.all(), kept = new Map();
+		for (const x of all) if (x.v === 2 && readable(x.job, x.p)) kept.set(x.job, x.p);
+		for (const [key, p] of before) if (!this.gone.has(key) && (!kept.has(key) || p.updatedAt > kept.get(key).updatedAt)) kept.set(key, p);
+		for (const [key, p] of this.unsaved) if (!kept.has(key) || p.updatedAt >= kept.get(key).updatedAt) kept.set(key, p);
+		const entries = new Map();
+		for (const [key, p] of kept) if (keyClip(key) === c.id && !(oldKey(key) && !p.name && neverChanged(p, r, c))) entries.set(key, { key, p, older: [] });
+		for (const x of all) {
+			if (x.v === 2 || !Array.isArray(x.words) || !Array.isArray(x.photos) || !(x.words.length || x.photos.length)) continue;
+			const j = booth.jobs.find((y) => y.id === x.job && y.clipId === c.id);
+			if (!j) continue;
+			const key = j.file + '|' + c.id;
+			if (kept.has(key) && !entries.has(key)) continue;
+			const e = entries.get(key) || { key, older: [], p: null };
+			e.older.push(x);
+			if (!kept.has(key) && (!e.p || x.at > e.p.updatedAt)) e.p = { kind: 'video', name: x.name, updatedAt: x.at || 0, parts: [], words: x.words || [], shots: [], photos: x.photos || [], cover: '' };
+			entries.set(key, e);
+		}
+		const list = [...entries.values()];
+		let top = 0;
+		for (const e of list) { const n = /^Project (\d+)$/.exec(e.p.name || ''); if (n) top = Math.max(top, +n[1]); }
+		for (const e of list.filter((x) => !x.p.name).sort((a, b) => (a.p.updatedAt || 0) - (b.p.updatedAt || 0))) await this.rename(e, 'Project ' + ++top, true);
+		list.sort((a, b) => (b.p.updatedAt || 0) - (a.p.updatedAt || 0));
+		return { list: list.filter((e) => !this.hidden.has(e.key)), next: top + 1 };
+	},
+	/** Gives [e] (of forClip) the name [name]; only the name (and when it was made, if it didn't say) is added to what is
+	 * stored now. [unnamed]: only if it still has none. false when it couldn't be written. */
+	async rename(e, name, unnamed = false) {
+		e.p.name = name;
+		/* only what the older video studio kept (no key of its own): the name goes on those records */
+		if (!e.p.key) {
+			const db = await idb.open();
+			if (!db) return false;
+			const tx = db.transaction('studio', 'readwrite'), store = tx.objectStore('studio');
+			for (const old of e.older) { const q = store.get(old.job); q.onsuccess = () => { if (q.result && !(unnamed && q.result.name)) store.put(Object.assign(q.result, { name })); }; }
+			return new Promise((res) => { tx.oncomplete = () => res(true); tx.onerror = tx.onabort = () => res(false); });
+		}
+		return this.patch(e.key, (p) => {
+			if (!p) return null;
+			if (unnamed && p.name) { e.p.name = p.name; return null; }
+			return Object.assign({}, p, { name, createdAt: p.createdAt || p.updatedAt || Date.now(), clip: p.clip || keyClip(e.key) });
+		});
+	},
+	/** It and what it was made from go. */
+	async drop(e) {
+		this.gone.add(e.key);
+		Drafts.clear(e.key);
+		for (const x of e.older) await this.delete(x.job);
+		await this.delete(e.key);
 	},
 	/** at start: which projects have changes not yet exported, and away with the projects of clips that no longer exist */
 	async start() {
-		const keys = new Set();
-		for (const r of recordings) for (const c of r.clips || []) { keys.add(r.file + '|' + c.id); for (const x of obsSpans(r)) keys.add(x.file + '|' + c.id); }
+		const clips = new Set();
+		for (const r of recordings) for (const c of r.clips || []) clips.add(c.id);
 		for (const x of await this.all()) {
-			if (x.v !== 2 || !x.p) continue;
-			if (recordings.length && !keys.has(x.job)) { await this.delete(x.job); continue; }
+			/* one that can't be read is left alone: it isn't known what it is */
+			if (x.v !== 2 || !readable(x.job, x.p)) continue;
+			if (recordings.length && !clips.has(keyClip(x.job))) { await this.delete(x.job); continue; }
 			if (x.p.dirty) this.dirty.add(x.job);
 		}
 	},
 };
+
+/** Words still being typed, by project key: written with every key, which a page on its way out can still do. */
+const Drafts = {
+	/** the draft; null: thrown away, whatever the project still says; undefined: nothing noted here */
+	get(key) { return store.get('studioDrafts', {})[key]; },
+	set(key, draft) {
+		const all = store.get('studioDrafts', {});
+		all[key] = draft;
+		store.set('studioDrafts', all);
+	},
+	/** the project says it itself again */
+	clear(key) {
+		const all = store.get('studioDrafts', {});
+		if (!(key in all)) return;
+		delete all[key];
+		store.set('studioDrafts', all);
+	},
+};
+/** The editor open on each project, and additions that come when a project's editor may have closed (a photo or a song
+ * still being read): into the editor that is open on it now, else into what is stored. */
+const Studios = {
+	live: new Map(), changed: new Map(),
+	/** [fn] (the project before, giving the project after) lands in [key]; [last]() is the project as its editor left it, for one not stored */
+	async land(key, fn, last) {
+		const open = this.live.get(key);
+		if (open) return open.apply(fn);
+		this.changed.set(key, (this.changed.get(key) || 0) + 1);
+		/* in one transaction with the newest stored: nothing written meanwhile is lost */
+		const ok = await Projects.patch(key, (stored) => {
+			const p = stored || last();
+			if (!p) return null;
+			const next = fn(p);
+			return !next || next === p ? null : Object.assign({}, next, { key, dirty: true, updatedAt: Date.now() });
+		});
+		if (!ok) toast(NOT_SAVED);
+		const list = document.querySelector('dialog.cs-projects');
+		if (list) list.refresh();
+	},
+	/** The stored project, read again if something landed in it while it was being read. */
+	async read(key) {
+		for (;;) {
+			const n = this.changed.get(key) || 0, p = await Projects.load(key);
+			if (n === (this.changed.get(key) || 0)) return p;
+		}
+	},
+};
+const NOT_SAVED = 'Your work couldn’t be saved. Free up some space, then change something to try again.';
 
 /**
  * Clip Studio: one editor for a clip's sound (photos and words over it, music under it) and for its extracted video
@@ -8812,16 +9055,17 @@ const Projects = {
  * rebuilt by render(); its gestures keep their state on S and come through Drag, so its own repaints never drop them.
  */
 function clipStudio(r, c, o, saved, cat) {
-	const video = o.kind === 'video', key = video ? o.file + '|' + c.id : r.file + '|' + c.id;
+	const video = o.kind === 'video', key = o.key;
 	const LAYERS = { WORDS: { label: 'Words layer', icon: 'text', h: 30 }, PHOTOS: { label: 'Photos layer', icon: 'photo', h: 52 }, VIDEO: { label: 'Video layer', icon: 'film', h: 52 }, VIDEO_SOUND: { label: 'Clip sound layer', icon: 'peak', h: 44 }, MUSIC: { label: 'Music layer', icon: 'music', h: 36 } };
-	const d0 = new Date(r.startedAt || Date.now()), note = (c.note || '').trim();
+	const note = (c.note || '').trim();
 	const fresh = (parts) => ({
 		key, kind: o.kind, clipStart: c.startMs, clipEnd: c.endMs, clipSkips: cleanSkips(c).map((k) => k.slice()), parts,
 		/* a sound project starts with the clip's note low on the picture for its first 4 s */
 		words: !video && note ? [{ id: newId(), kind: 'text', text: note, line2: '', look: 'plain', fromMs: 0, toMs: Math.min(4000, Cuts.total(parts)), x: -1, y: 0.86, scale: 1 }] : [],
 		shots: [], photos: [], music: null, shape: video ? null : 'tall', fill: true, zoom: true, between: 'dissolve', soundVolume: 1, cover: '',
 		layers: ['WORDS', 'PHOTOS', 'VIDEO', 'VIDEO_SOUND', 'MUSIC'].map((kind, i) => ({ id: i + 1, kind })),
-		fileName: Studio.fileName((note || clipName(c, r)) + ' ' + d0.getDate() + ' ' + d0.toLocaleString('en-GB', { month: 'short' })), small: false, playheadMs: 0, dirty: false, updatedAt: Date.now(),
+		fileName: studioFileName(r, c), small: false, playheadMs: 0, tab: 'picture', pps: 0, dirty: false,
+		name: o.name || 'Project 1', clip: c.id, createdAt: Date.now(), updatedAt: Date.now(),
 	});
 	const S = { t: 0, playing: false, tab: Studio.cats.some((x) => x[0] === cat) ? cat : 'picture', pptr: {}, sel: null, pps: 0, autoFit: true, slider: null, mark: null, sheet: null, exporting: null, made: null, full: false, saving: false, g: null, pg: null, ptr: {}, guide: null, vlen: 0, frames: [], fetching: false, loadingMusic: false };
 
@@ -8830,25 +9074,65 @@ function clipStudio(r, c, o, saved, cat) {
 	const same = (a, b) => JSON.stringify(Object.assign({}, a, { playheadMs: 0, fileName: '', dirty: false, updatedAt: 0 }), (k, v) => (v instanceof Blob ? v.size + v.type : v)) ===
 		JSON.stringify(Object.assign({}, b, { playheadMs: 0, fileName: '', dirty: false, updatedAt: 0 }), (k, v) => (v instanceof Blob ? v.size + v.type : v));
 	const stamp = (p) => Object.assign({}, p, { dirty: true, updatedAt: Date.now() });
+	/** what Undo, Redo and Start again never change */
+	const own = () => ({ fileName: E.p.fileName, name: E.p.name, createdAt: E.p.createdAt });
 	const push = (stack, p) => { stack.push(p); if (stack.length > 100) stack.shift(); };
 	/** one undoable step: [fn] gets the project and gives the next; inside a gesture it is part of the gesture */
 	const edit = (fn) => {
 		if (E.start) return drag(fn);
 		const next = fn(E.p);
 		if (!next || same(next, E.p)) return;
-		push(E.back, E.p); E.fwd = []; E.p = stamp(next); changed();
+		push(E.back, E.p); E.fwd = []; E.p = stamp(next); S.edited = true; changed();
 	};
 	const begin = () => { if (!E.start) E.start = E.p; };
-	const drag = (fn) => { begin(); const next = fn(E.p); if (next && !same(next, E.p)) { E.p = stamp(next); keep(); } };
+	const drag = (fn) => { begin(); const next = fn(E.p); if (next && !same(next, E.p)) { E.p = stamp(next); S.edited = true; keep(); } };
 	const commit = () => { const s0 = E.start; if (!s0) return; E.start = null; if (!same(s0, E.p)) { push(E.back, s0); E.fwd = []; } changed(); };
 	const cancel = () => { const s0 = E.start; if (!s0) return; E.start = null; E.p = s0; changed(); };
-	const undo = () => { commit(); const b = E.back.pop(); if (!b) return; push(E.fwd, E.p); E.p = stamp(Object.assign({}, b, { fileName: E.p.fileName })); S.sel = null; S.mark = null; S.slider = null; changed(); toast('Undone'); };
-	const redo = () => { commit(); const f = E.fwd.pop(); if (!f) return; push(E.back, E.p); E.p = stamp(Object.assign({}, f, { fileName: E.p.fileName })); S.sel = null; S.mark = null; S.slider = null; changed(); toast('Redone'); };
-	/* kept by itself, half a second after a change, when the tab is hidden and on the way out */
+	const undo = () => { commit(); const b = E.back.pop(); if (!b) return; push(E.fwd, E.p); E.p = stamp(Object.assign({}, b, own())); S.sel = null; S.mark = null; S.slider = null; changed(); toast('Undone'); };
+	const redo = () => { commit(); const f = E.fwd.pop(); if (!f) return; push(E.back, E.p); E.p = stamp(Object.assign({}, f, own())); S.sel = null; S.mark = null; S.slider = null; changed(); toast('Redone'); };
+	/* kept by itself: at once after a change, half a second behind a finger still moving, when the app is left and on the way
+	   out. A write that fails is said once, and tried again with the next change and on leaving. */
 	let keepTimer = 0;
-	const keepNow = () => { clearTimeout(keepTimer); keepTimer = 0; S.saving = false; return Projects.save(Object.assign({}, E.p, { playheadMs: Math.round(S.t) })).then(() => { if (dlg.isConnected) paintTop(); }); };
+	/* a new project is kept from its first change: opened and left, it isn't */
+	const bare = (p) => JSON.stringify(Object.assign({}, p, { playheadMs: 0, tab: '', pps: 0, dirty: false, updatedAt: 0, createdAt: 0 }), (k, v) => (v instanceof Blob ? v.size + v.type : v));
+	const unchanged = () => !!S.born && bare(E.p) === bare(S.born);
+	const keepNow = () => {
+		clearTimeout(keepTimer); keepTimer = 0;
+		if (!S.written && unchanged() && !S.draft) { S.saving = false; if (dlg.isConnected) paintTop(); return Promise.resolve(); }
+		S.written = true;
+		const sent = E.p.name;
+		return Projects.save(Object.assign({}, E.p, { playheadMs: Math.round(S.t), tab: S.tab, pps: S.autoFit ? 0 : S.pps }, S.draft ? { draft: S.draft } : {}), { seen: S.seen, had: S.had, name: S.name }).then(({ ok, theirs, deleted }) => {
+			if (ok && !theirs && !deleted) { S.had = true; S.name = sent; if (!S.draft) Drafts.clear(key); }
+			if (deleted) { if (!S.deleted) toast('This project was deleted in another tab'); S.deleted = true; return; }
+			if (theirs) return load(theirs);
+			if (!ok && !S.failed) toast(NOT_SAVED);
+			S.failed = !ok;
+			if (!keepTimer) S.saving = false;
+			if (dlg.isConnected) paintTop();
+		});
+	};
+	/* written by another tab since: that one stays and is shown here; what this editor had is one Undo away */
+	const load = (p) => {
+		S.saving = false;
+		if (!S.seen.has(p.updatedAt)) {
+			S.seen.add(p.updatedAt);
+			if (S.g) clearTimeout(S.g.hold);
+			if (S.g || S.pg) Drag.stop();
+			S.g = null; S.pg = null; S.ptr = {}; S.pptr = {}; E.start = null;
+			if (S.edited) { push(E.back, E.p); E.fwd = []; }
+			E.p = Object.assign(fresh(p.parts), p, { key });
+			delete E.p.draft;
+			S.name = p.name; S.had = true; S.born = null;
+			S.sel = null; S.mark = null; S.slider = null;
+			S.t = Math.min(S.t, total());
+			toast('This project was changed in another tab');
+			if (E.p.music && E.p.music.blob) openSong(E.p.music.blob, true).then((ok) => { S.songBad = !ok; paint(); });
+			reDuck();
+		}
+		if (dlg.isConnected) paint();
+	};
 	const keep = () => { S.saving = true; clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 400); };
-	const changed = () => { const L = total(); if (S.t > L) S.t = L; keep(); reDuck(); paint(); };
+	const changed = () => { const L = total(); if (S.t > L) S.t = L; reDuck(); keepNow(); paint(); };
 	const P = () => E.p;
 	const total = () => Math.max(1, Cuts.total(E.p.parts));
 	const layerOf = (kind) => E.p.layers.find((l) => l.kind === kind);
@@ -8868,9 +9152,11 @@ function clipStudio(r, c, o, saved, cat) {
 		const url = typeof fileOrUrl === 'string' ? fileOrUrl : URL.createObjectURL(fileOrUrl), im = await loadImage(url);
 		if (typeof fileOrUrl !== 'string') URL.revokeObjectURL(url);
 		if (!im) return null;
-		const k = Math.min(1, 1920 / Math.max(im.naturalWidth, im.naturalHeight)), cv = h('canvas', { width: Math.round(im.naturalWidth * k), height: Math.round(im.naturalHeight * k) });
-		cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
-		return new Promise((ok) => cv.toBlob((b) => ok(b), 'image/jpeg', 0.9));
+		try {
+			const k = Math.min(1, 1920 / Math.max(im.naturalWidth, im.naturalHeight)), cv = h('canvas', { width: Math.round(im.naturalWidth * k), height: Math.round(im.naturalHeight * k) });
+			cv.getContext('2d').drawImage(im, 0, 0, cv.width, cv.height);
+			return await new Promise((ok) => cv.toBlob((b) => ok(b), 'image/jpeg', 0.9));
+		} catch { return null; }
 	}
 
 	/* ---------- sound */
@@ -9091,7 +9377,7 @@ function clipStudio(r, c, o, saved, cat) {
 				g.fillStyle = tokenColour('--purple-tint'); g.fillRect(bx, y, bw, hh);
 				const mp = S.musicPeaks;
 				if (mp) wave(y, hh, tokenColour('--purple-ink'), (t) => peakAt(mp, m.startMs + t) * Math.min(1, Studio.musicGain(m, duck, t, L) / Math.max(0.05, m.volume)));
-				g.fillStyle = tokenColour('--purple-ink'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'top'; g.fillText(m.name, Math.max(bx, 0) + 8, y + 3);
+				g.fillStyle = tokenColour('--purple-ink'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'top'; g.fillText(m.name + (S.songBad ? ' · can’t be played here' : ''), Math.max(bx, 0) + 8, y + 3);
 			}
 			g.restore();
 			if (on) {
@@ -9237,20 +9523,19 @@ function clipStudio(r, c, o, saved, cat) {
 		up: (e) => {
 			const g1 = S.g;
 			if (!(e.pointerId in S.ptr)) return;
+			const last = S.ptr[e.pointerId];
 			delete S.ptr[e.pointerId];
 			if (!g1) return Drag.stop();
 			if (g1.type === 'pinch') { if (!Object.keys(S.ptr).length) { S.g = null; Drag.stop(); paintTl(); } return; }
 			if (e.pointerId !== g1.id) return;
 			S.g = null; S.ptr = {}; Drag.stop(); clearTimeout(g1.hold);
-			if (e.type === 'pointercancel') { cancel(); paint(); return; }
-			if (g1.type === 'edge' || g1.type === 'move') { commit(); return; }
+			/* a drag the system takes over keeps what was dragged, as if let go there (Undo takes it back) */
+			const gone = e.type === 'pointercancel';
+			if (g1.type === 'edge' || g1.type === 'move') { commit(); if (gone) paint(); return; }
 			if (g1.type === 'lift') {
-				/* a photo held and moved: in where it was let go */
-				const b = g1.hit.b, t = tOf(e.clientX - g1.left), bs = blocks().filter((q) => q.type === 'shot');
-				const to = Math.max(0, bs.findIndex((q) => t < q.to) < 0 ? bs.length - 1 : bs.findIndex((q) => t < q.to));
-				if (to !== b.i) edit((p) => { const sh = p.shots.slice(); const [x] = sh.splice(b.i, 1); sh.splice(to, 0, x); return Object.assign({}, p, { shots: sh }); });
-				S.sel = { type: 'shot', id: b.id }; paint(); return;
+				putDown(g1, gone ? last : e.clientX); return;
 			}
+			if (gone) { paint(); return; }
 			if (g1.type === 'pending') {
 				/* a tap: choose the block (again: let go), or let go on empty space */
 				const b = g1.hit && g1.hit.b;
@@ -9262,6 +9547,13 @@ function clipStudio(r, c, o, saved, cat) {
 			paintTl();
 		},
 	});
+	/** a photo held and moved: in where it was let go, at [x] on screen */
+	function putDown(g1, x) {
+		const b = g1.hit.b, t = tOf(x - g1.left), bs = blocks().filter((q) => q.type === 'shot');
+		const to = Math.max(0, bs.findIndex((q) => t < q.to) < 0 ? bs.length - 1 : bs.findIndex((q) => t < q.to));
+		if (to !== b.i) edit((p) => { const sh = p.shots.slice(); const [moved] = sh.splice(b.i, 1); sh.splice(to, 0, moved); return Object.assign({}, p, { shots: sh }); });
+		S.sel = { type: 'shot', id: b.id }; paint();
+	}
 	tl.addEventListener('wheel', (e) => {
 		/* lanes that don't all fit scroll with the wheel; Shift, or a sideways swipe, still moves along */
 		if (!e.ctrlKey && !e.metaKey && !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX) && tl.scrollHeight > tl.clientHeight + 1) return;
@@ -9342,8 +9634,9 @@ function clipStudio(r, c, o, saved, cat) {
 			if (!g1) return Drag.stop();
 			if (Object.keys(S.pptr).length) return; // a finger of a pinch is still down
 			S.pg = null; S.pptr = {}; S.guide = null; Drag.stop();
-			if (e.type === 'pointercancel') { cancel(); paint(); return; }
 			commit(); // whatever the drag or pinch changed is one step (nothing, if it changed nothing)
+			/* taken over by the system: what was dragged is kept, and it was no tap */
+			if (e.type === 'pointercancel') { paint(); return; }
 			if (g1.chosen && (g1.moved || g1.pinch)) return;
 			if (g1.pinch) { frame(); return; }
 			if (g1.target && !g1.moved && !g1.chosen && g1.target.type !== 'shot') { S.sel = { type: g1.target.type, id: g1.target.id }; S.tab = g1.target.type === 'words' ? 'words' : 'picture'; S.slider = null; stopPlay(); paint(); return; }
@@ -9358,26 +9651,37 @@ function clipStudio(r, c, o, saved, cat) {
 	picker.addEventListener('change', async () => { const files = Array.from(picker.files || []).filter((f) => /^image\//.test(f.type)); picker.value = ''; const fn = pickFor; pickFor = null; if (fn) fn(files); });
 	const choose = (multiple, then) => { picker.multiple = multiple; pickFor = then; picker.click(); };
 	async function blobsOf(files) { const out = []; for (const f of files) { const b = await asBlob(f); if (b) out.push(b); } if (out.length < files.length) toast('Some of those couldn’t be opened as pictures.'); return out; }
-	/** photos into a sound project, in order at [at] (each as long as the others) */
-	function addShots(blobs, at = E.p.shots.length) {
-		const room = 20 - E.p.shots.length;
-		if (room <= 0) return toast('That’s 20 photos already.');
-		const list = blobs.slice(0, room);
-		if (!list.length) return;
-		edit((p) => { const each = p.shots.length ? p.shots.reduce((a, s) => a + s.weight, 0) / p.shots.length : 1, sh = p.shots.slice(); sh.splice(at, 0, ...list.map((blob) => ({ id: newId(), blob, weight: each, fx: 0, fy: 0 }))); return Object.assign({}, p, { shots: sh }); });
-		S.tab = 'picture';
-	}
-	/** photos over a video at the playhead, one after another, [each] ms long */
+	/* What is read in (photos, a song) can come after Clip Studio has closed: it lands in the project all the same, once
+	   (Studios.land). Clip Studio's audio stays until the reading is over. */
+	const reads = new Set();
+	const reading = (job) => { reads.add(job); job.finally(() => reads.delete(job)); return job; };
+	const land = (fn) => Studios.land(key, fn, () => E.p);
+	/** [files] read as photos, then [change](blobs) to the project */
+	const addRead = (files, change) => reading(blobsOf(files).then((blobs) => (blobs.length ? land(change(blobs)) : null)));
+	/** photos into a sound project, in order at the end (each as long as the others) */
+	const shotsIn = (blobs) => (p) => {
+		const list = blobs.slice(0, Math.max(0, 20 - p.shots.length));
+		if (!list.length) { toast('That’s 20 photos already.'); return p; }
+		const each = p.shots.length ? p.shots.reduce((sum, x) => sum + x.weight, 0) / p.shots.length : 1;
+		return Object.assign({}, p, { shots: p.shots.concat(list.map((blob) => ({ id: newId(), blob, weight: each, fx: 0, fy: 0 }))) });
+	};
+	/** photos over a video from [from] on, one after another, [each] ms long; the ones made are in [made] */
+	const overIn = (blobs, each, from, made = []) => (p) => {
+		const end = Math.max(1, Cuts.total(p.parts));
+		let at = Math.max(0, Math.min(from, end - 1000));
+		made.length = 0;
+		for (const blob of blobs) { if (at >= end - 300) continue; made.push({ id: newId(), blob, look: 'corner', corner: 'tr', size: 'm', fromMs: Math.round(at), toMs: Math.round(Math.min(end, at + each)), zoom: true, fade: true }); at += each; }
+		if (made.length < blobs.length) toast((blobs.length - made.length) + ' didn’t fit before the end of the video.');
+		return made.length ? Object.assign({}, p, { photos: p.photos.concat(made) }) : p;
+	};
+	/** photos over a video at the playhead */
 	function addOver(blobs, each) {
-		let at = Math.max(0, Math.min(S.t, total() - 1000)), added = 0;
-		const list = [];
-		for (const blob of blobs) { if (at >= total() - 300) continue; list.push({ id: newId(), blob, look: 'corner', corner: 'tr', size: 'm', fromMs: Math.round(at), toMs: Math.round(Math.min(total(), at + each)), zoom: true, fade: true }); at += each; added++; }
-		if (added < blobs.length) toast((blobs.length - added) + ' didn’t fit before the end of the video.');
-		if (!list.length) return;
-		edit((p) => Object.assign({}, p, { photos: p.photos.concat(list) }));
-		S.sel = { type: 'photo', id: list[0].id }; S.tab = 'picture'; paint();
+		const made = [];
+		edit(overIn(blobs, each, S.t, made));
+		if (!made.length) return;
+		S.sel = { type: 'photo', id: made[0].id }; S.tab = 'picture'; paint();
 	}
-	const addPhotosNow = () => { stopPlay(); if (video) { S.sheet = { add: 'computer' }; paint(); } else choose(true, async (files) => addShots(await blobsOf(files))); };
+	const addPhotosNow = () => { stopPlay(); if (video) { S.sheet = { add: 'computer' }; paint(); } else choose(true, (files) => { S.tab = 'picture'; addRead(files, shotsIn); }); };
 	/** pictures from the recording, from the PC: through the clip (sound) or the whole recording (the add sheet) */
 	async function framesFromRecording(times) {
 		if (state.link !== 'connected') { toast('Connect to the PC to take pictures from the recording.'); return []; }
@@ -9401,9 +9705,12 @@ function clipStudio(r, c, o, saved, cat) {
 		for (let k = 0; k < n; k++) { const [i, ft] = Cuts.at(E.p.parts, (total() * (k + 0.5)) / n); const at = toObsFile(r, ft); if (at && E.p.parts[i]) wanted.push(at); }
 		if (!wanted.length) return toast('This clip isn’t in an OBS recording.');
 		S.fetching = true; paintTools();
-		const got = await framesFromRecording(wanted);
-		S.fetching = false;
-		if (got.length) addShots(got); else paint();
+		reading(framesFromRecording(wanted).then((got) => {
+			S.fetching = false;
+			if (!got.length) return paint();
+			S.tab = 'picture';
+			return land(shotsIn(got));
+		}));
 	}
 	const songPicker = h('input', { type: 'file', accept: 'audio/*', hidden: true });
 	songPicker.addEventListener('change', async () => {
@@ -9411,18 +9718,25 @@ function clipStudio(r, c, o, saved, cat) {
 		songPicker.value = '';
 		if (!f) return;
 		S.loadingMusic = true; paintTools();
-		const ok = await openSong(f);
-		S.loadingMusic = false;
-		if (ok) { edit((p) => Object.assign({}, p, { music: Object.assign({ only: false, volume: 0.3, duck: true, fade: true }, p.music || {}, { name: f.name, blob: f, lengthMs: Math.round(musicBuf.duration * 1000), startMs: 0 }) })); S.sel = { type: 'music', id: 'music' }; S.tab = 'sound'; }
-		paint();
+		reading(openSong(f).then((ok) => {
+			S.loadingMusic = false;
+			if (!ok) return paint();
+			const lengthMs = Math.round(musicBuf.duration * 1000);
+			S.sel = { type: 'music', id: 'music' }; S.tab = 'sound';
+			return land((p) => Object.assign({}, p, { music: Object.assign({ only: false, volume: 0.3, duck: true, fade: true }, p.music || {}, { name: f.name, blob: f, lengthMs, startMs: 0 }) }));
+		}));
 	});
-	async function openSong(blob) {
+	async function openSong(blob, kept = false) {
 		try {
 			musicBuf = await ac.decodeAudioData(await blob.arrayBuffer());
 			const c0 = musicBuf.getChannelData(0), c1 = musicBuf.numberOfChannels > 1 ? musicBuf.getChannelData(1) : c0;
 			S.musicPeaks = peaksOf(c0, c1, musicBuf.sampleRate); S.musicBlob = blob;
+			S.songBad = false;
 			return true;
-		} catch { toast('This browser couldn’t open that song. Try an MP3 or M4A file.'); return false; }
+		} catch {
+			toast(kept ? 'This browser can’t play the song in this project. It’s kept with it.' : 'This browser couldn’t open that song. Try an MP3 or M4A file.');
+			return false;
+		}
 	}
 	const newWords = (kind) => {
 		stopPlay();
@@ -9450,13 +9764,17 @@ function clipStudio(r, c, o, saved, cat) {
 	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, tl), toolsHost, tabsHost);
 	dlg.append(body, fullBar, viewer, sheetHost, picker, songPicker);
 	function paintTime() { timeEl.replaceChildren(h('b', shortTime(S.t)), h('span', ' / ' + clipLength(total()))); }
-	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }], ['Start again', () => { S.sheet = 'again'; paint(); }, true]];
+	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }],
+		['Rename project', () => nameProject(E.p.name, (name) => { E.p = Object.assign({}, E.p, { name, updatedAt: Date.now() }); keepNow(); paintTop(); })], ['Start again', () => { S.sheet = 'again'; paint(); }, true]];
 	function paintTop() {
-		const small = 'Clip Studio · ' + (S.saving ? 'saving…' : 'saved');
+		/* the project's name, under the clip's and whether it is saved */
+		const state = S.saving ? 'saving…' : S.failed ? 'not saved' : 'saved';
 		const old = topHost.firstChild;
-		if (old && old.dataset.sig === small + S.exporting) return; // the ⋮ menu may be open
-		const bar = edTop({ small, title: clipName(c, r), closeName: 'Close Clip Studio', onclose: close, action: 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = { moment: Math.round(S.t) }; paint(); }, menu: menu() });
-		bar.dataset.sig = small + S.exporting;
+		const sig = JSON.stringify([state, E.p.name, !!S.exporting]);
+		if (old && old.dataset.sig === sig) return; // the ⋮ menu may be open
+		const small = [h('span.cs-of', clipName(c, r)), h('span', ' · ' + state)];
+		const bar = edTop({ small, title: E.p.name, closeName: 'Close the project', onclose: close, action: 'Export', actionOff: !!S.exporting, onaction: () => { stopPlay(); S.sheet = { moment: Math.round(S.t) }; paint(); }, menu: menu() });
+		bar.dataset.sig = sig;
 		/* drawn again when "saving…" turns to "saved": its key keeps the focus */
 		const held = old && old.contains(document.activeElement) && document.activeElement.dataset.key;
 		topHost.replaceChildren(bar);
@@ -9513,12 +9831,12 @@ function clipStudio(r, c, o, saved, cat) {
 			ph.look === 'corner' ? edKey({ s: 'Small', m: 'Medium', l: 'Large' }[ph.size], 'aspect', () => edit((q) => mapItems(q, 'photo', ph.id, (x) => Object.assign({}, x, { size: { s: 'm', m: 'l', l: 's' }[x.size] }))), { key: 'p-size', name: 'Size: ' + ph.size + '. Tap for the next' }) : null,
 			edKey('Slow zoom', 'search', () => edit((q) => mapItems(q, 'photo', ph.id, (x) => Object.assign({}, x, { zoom: !x.zoom }))), { on: ph.zoom, key: 'p-zoom' }),
 			edKey('Fade', 'between', () => edit((q) => mapItems(q, 'photo', ph.id, (x) => Object.assign({}, x, { fade: !x.fade }))), { on: ph.fade, key: 'p-fade' }),
-			edKey('Change', 'upload', () => choose(false, async (files) => { const [b] = await blobsOf(files); if (b) edit((q) => mapItems(q, 'photo', ph.id, (x) => Object.assign({}, x, { blob: b }))); }), { key: 'p-change' }),
+			edKey('Change', 'upload', () => choose(false, (files) => addRead(files, ([b]) => (q) => mapItems(q, 'photo', ph.id, (x) => Object.assign({}, x, { blob: b })))), { key: 'p-change' }),
 			edKey('Copy', 'copy', () => { const L = ph.toMs - ph.fromMs, at = Math.min(Math.max(0, total() - L), ph.toMs), cp = Object.assign({}, ph, { id: newId(), fromMs: at, toMs: Math.min(total(), at + L) }); edit((q) => Object.assign({}, q, { photos: q.photos.concat([cp]) })); S.sel = { type: 'photo', id: cp.id }; paint(); }, { key: 'p-copy' }),
 			edKey('Delete', 'trash', () => { edit((q) => Object.assign({}, q, { photos: q.photos.filter((x) => x.id !== ph.id), cover: q.cover === ph.id ? '' : q.cover })); S.sel = null; toast('Photo deleted'); paint(); }, { negative: true, key: 'p-delete' })];
 		else if (shI >= 0) row = [done(), edKey('Earlier', 'back', () => edit((q) => { const sh = q.shots.slice(); [sh[shI - 1], sh[shI]] = [sh[shI], sh[shI - 1]]; return Object.assign({}, q, { shots: sh }); }), { key: 's-earlier', off: shI === 0 }),
 			edKey('Later', 'chev', () => edit((q) => { const sh = q.shots.slice(); [sh[shI + 1], sh[shI]] = [sh[shI], sh[shI + 1]]; return Object.assign({}, q, { shots: sh }); }), { key: 's-later', off: shI === p.shots.length - 1 }),
-			edKey('Change', 'upload', () => choose(false, async (files) => { const [b] = await blobsOf(files); if (b) edit((q) => Object.assign({}, q, { shots: q.shots.map((s, k) => (k === shI ? Object.assign({}, s, { blob: b, fx: 0, fy: 0 }) : s)) })); }), { key: 's-change' }),
+			edKey('Change', 'upload', () => choose(false, (files) => { const id = p.shots[shI].id; addRead(files, ([b]) => (q) => Object.assign({}, q, { shots: q.shots.map((s) => (s.id === id ? Object.assign({}, s, { blob: b, fx: 0, fy: 0 }) : s)) })); }), { key: 's-change' }),
 			fillKey(),
 			edKey('Delete', 'trash', () => { const id = p.shots[shI].id; edit((q) => Object.assign({}, q, { shots: q.shots.filter((s) => s.id !== id), cover: q.cover === id ? '' : q.cover })); S.sel = null; paint(); }, { negative: true, key: 's-delete' })];
 		else if (part) row = [done(), edKey('Split', 'split', split, { key: 'split', name: 'Split at the line' }), edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'part-volume', name: 'Clip sound volume' }),
@@ -9552,7 +9870,15 @@ function clipStudio(r, c, o, saved, cat) {
 
 	/* ---------- the sheets: typing words, choosing photos, export, and the ⋮ menu's questions */
 	const seg = (label, options, value, set) => h('div.st-seg', { role: 'radiogroup', 'aria-label': label }, options.map(([v, text]) => h('button' + (v === value ? '.on' : ''), { type: 'button', role: 'radio', 'aria-checked': String(v === value), 'data-key': label + '-' + v, onclick: () => set(v) }, text)));
-	const sheet = (title, kids, onClose = () => { S.sheet = null; paint(); }) => h('div.st-scrim', { onclick: (e) => { if (e.target === e.currentTarget) onClose(); } },
+	/** the words typed but not added go: the sheet was added from, or cancelled */
+	const dropDraft = () => {
+		if (!S.draft) return;
+		Drafts.set(key, null);
+		S.draft = null;
+		keepNow();
+	};
+	const closeSheet = () => { if (S.sheet && S.sheet.word) dropDraft(); S.sheet = null; paint(); };
+	const sheet = (title, kids, onClose = closeSheet) => h('div.st-scrim', { onclick: (e) => { if (e.target === e.currentTarget) onClose(); } },
 		h('div.st-sheet', { role: 'dialog', 'aria-label': title }, h('div.st-sheet-head', h('h3', title), h('button.st-icon.ex-icon', { type: 'button', 'aria-label': 'Close', onclick: onClose }, icon('close', 20))), ...kids));
 	const lowerNames = () => { try { return JSON.parse(localStorage.getItem('od.lowerNames') || '[]'); } catch { return []; } };
 	const keepName = (n) => { if (n) localStorage.setItem('od.lowerNames', JSON.stringify([n, ...lowerNames().filter((x) => x.toLowerCase() !== n.toLowerCase())].slice(0, 12))); };
@@ -9561,7 +9887,18 @@ function clipStudio(r, c, o, saved, cat) {
 		const text = h('textarea.st-input.cs-words-in', { rows: 2, maxlength: 120, 'aria-label': b.kind === 'lower' ? 'Name' : 'Words', placeholder: b.kind === 'lower' ? 'Name' : 'What the words say' }, b.text);
 		const line2 = h('input.st-input', { type: 'text', maxlength: 80, value: b.line2 || '', 'aria-label': 'Second line', placeholder: 'Second line (optional)' });
 		const lookHost = h('div.st-field');
-		const paintLook = () => lookHost.replaceChildren(h('small', 'Look'), seg('Look', [['blue', 'Church blue'], ['white', 'White'], ['plain', 'Plain text']], b.look, (v) => { b.look = v; paintLook(); }));
+		/* kept as typed: with every key where a page on its way out can still write, in the project half a second after the
+		   last one. No step for Undo: nothing is added yet. */
+		const typed = () => {
+			b.text = text.value;
+			if (b.kind === 'lower') b.line2 = line2.value;
+			S.draft = !o2.isNew || b.text.trim() || (b.line2 || '').trim() ? { word: Object.assign({}, b), isNew: !!o2.isNew } : null;
+			Drafts.set(key, S.draft);
+			E.p = Object.assign({}, E.p, { updatedAt: Date.now() });
+			if (S.draft && !S.written) return keepNow();
+			clearTimeout(keepTimer); keepTimer = setTimeout(keepNow, 500);
+		};
+		const paintLook = () => lookHost.replaceChildren(h('small', 'Look'), seg('Look', [['blue', 'Church blue'], ['white', 'White'], ['plain', 'Plain text']], b.look, (v) => { b.look = v; paintLook(); typed(); }));
 		paintLook();
 		const names = b.kind === 'lower' ? lowerNames() : [];
 		const ok = () => {
@@ -9569,13 +9906,19 @@ function clipStudio(r, c, o, saved, cat) {
 			if (!t) return toast('Type the words first.');
 			const nb = Object.assign({}, b, { text: t, line2: b.kind === 'lower' ? line2.value.trim() : '' });
 			if (b.kind === 'lower') keepName(t);
+			/* the words and the end of the draft are written together */
+			const had = S.draft, was = E.p;
+			if (had) { S.draft = null; Drafts.set(key, null); }
 			edit((q) => Object.assign({}, q, { words: q.words.some((x) => x.id === nb.id) ? q.words.map((x) => (x.id === nb.id ? nb : x)) : q.words.concat([nb]) }));
+			if (had && E.p === was) keepNow();
 			S.sel = { type: 'words', id: nb.id }; S.tab = 'words'; S.sheet = null; paint();
 		};
+		text.addEventListener('input', typed);
+		line2.addEventListener('input', typed);
 		setTimeout(() => (o2.look ? lookHost.querySelector('.on') : text).focus(), 0);
 		text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ok(); } });
 		return sheet(label, [h('div.st-field', h('small', b.kind === 'lower' ? 'Name' : 'Words'), text),
-			names.length ? h('div.vs-names', names.map((n) => h('button.btn.outline', { type: 'button', onclick: () => { text.value = n; } }, n))) : null,
+			names.length ? h('div.vs-names', names.map((n) => h('button.btn.outline', { type: 'button', onclick: () => { text.value = n; typed(); } }, n))) : null,
 			b.kind === 'lower' ? h('div.st-field', h('small', 'Second line'), line2) : null, lookHost,
 			h('button.btn.primary.big', { type: 'button', 'data-key': 'words-ok', onclick: ok }, icon('check', 18), o2.isNew ? 'Add' : 'Done')]);
 	}
@@ -9610,11 +9953,11 @@ function clipStudio(r, c, o, saved, cat) {
 	function againSheet() {
 		return sheet('Start again?', [h('p.small', video ? 'Everything you added and cut goes. The video goes back to how the PC extracted it.' : 'Everything you added and cut goes, back to the clip as it is.'),
 			h('div.row', h('button.btn.outline.grow', { type: 'button', onclick: () => { S.sheet = null; paint(); } }, 'Keep editing'),
-				h('button.btn.primary.grow', { type: 'button', 'data-key': 'again-go', onclick: () => { stopPlay(); edit(() => Object.assign(fresh(firstParts()), { fileName: E.p.fileName })); S.sel = null; S.sheet = null; S.t = 0; toast('Started again. Undo brings it all back.'); paint(); } }, 'Start again'))]);
+				h('button.btn.primary.grow', { type: 'button', 'data-key': 'again-go', onclick: () => { stopPlay(); edit(() => Object.assign(fresh(firstParts()), own())); S.sel = null; S.sheet = null; S.t = 0; toast('Started again. Undo brings it all back.'); paint(); } }, 'Start again'))]);
 	}
 	function clipsSheet() {
 		return sheet('Choose another clip', [h('p.small', 'This one is kept as it is, to carry on later.'),
-			...r.clips.filter((x) => x.id !== c.id).map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); openStudio(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
+			...r.clips.filter((x) => x.id !== c.id).map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); closeProjects(); openProjects(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
 	}
 	/** the thumbnail's choices, one row: the first picture, each photo and, over a video, the moment the line was at */
 	function coverRow(moment) {
@@ -9645,14 +9988,14 @@ function clipStudio(r, c, o, saved, cat) {
 	function exportSheet(moment, failed) {
 		const ex = S.exporting, p = E.p;
 		const nameIn = h('input.st-input', { type: 'text', value: p.fileName, maxlength: 100, 'aria-label': 'File name', spellcheck: 'false' });
-		const clear = h('button.st-clear', { type: 'button', 'aria-label': 'Clear the name', onclick: () => { nameIn.value = ''; E.p = Object.assign({}, E.p, { fileName: '' }); nameIn.focus(); clear.hidden = true; keep(); } }, icon('close', 16));
+		const clear = h('button.st-clear', { type: 'button', 'aria-label': 'Clear the name', onclick: () => { nameIn.value = ''; E.p = Object.assign({}, E.p, { fileName: '', updatedAt: Date.now() }); nameIn.focus(); clear.hidden = true; keepNow(); } }, icon('close', 16));
 		clear.hidden = !p.fileName;
-		nameIn.addEventListener('input', () => { E.p = Object.assign({}, E.p, { fileName: nameIn.value }); clear.hidden = !nameIn.value; keep(); });
+		nameIn.addEventListener('input', () => { E.p = Object.assign({}, E.p, { fileName: nameIn.value, updatedAt: Date.now() }); clear.hidden = !nameIn.value; keepNow(); });
 		const px = (small) => { const z = frameSize(small); return Math.min(z.w, z.h) + 'p'; };
 		const mb = (small) => Studio.sizeLabel(((frameSize(small).bitrate + 128000) * total()) / 8000);
-		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + (p.words.length === 1 ? ' word' : ' words') : null, video && p.photos.length ? p.photos.length + (p.photos.length === 1 ? ' photo' : ' photos') : null, p.music ? 'music' : null].filter(Boolean).join(' · ');
+		const what = [clipLength(total()), p.shape ? Studio.shapes[p.shape].label : 'As filmed', video ? 'the video' : p.shots.length + (p.shots.length === 1 ? ' photo' : ' photos'), p.words.length ? p.words.length + (p.words.length === 1 ? ' word' : ' words') : null, video && p.photos.length ? p.photos.length + (p.photos.length === 1 ? ' photo' : ' photos') : null, p.music ? (S.songBad ? 'no music (the song can’t be played here)' : 'music') : null].filter(Boolean).join(' · ');
 		const kids = [h('div.st-field', h('small', 'File name'), h('div.st-name', nameIn, clear, h('span.st-ext', '.' + recorderType().ext))),
-			h('div.st-field', h('small', 'Size'), seg('Size', [[false, 'Full size · ' + px(false)], [true, 'WhatsApp · ' + px(true)]], p.small, (v) => { if (!ex) { E.p = Object.assign({}, E.p, { small: v }); keep(); paintSheet(); } }),
+			h('div.st-field', h('small', 'Size'), seg('Size', [[false, 'Full size · ' + px(false)], [true, 'WhatsApp · ' + px(true)]], p.small, (v) => { if (!ex) { E.p = Object.assign({}, E.p, { small: v, updatedAt: Date.now() }); keepNow(); paintSheet(); } }),
 				h('small.st-hint-line', 'About ' + mb(p.small) + (p.small ? ', a small file for chats' : ''))),
 			h('div.st-field', h('small', 'Thumbnail'), coverRow(moment)),
 			h('div.st-field', h('small', 'What’s in it'), h('div.cs-what', what))];
@@ -9701,6 +10044,7 @@ function clipStudio(r, c, o, saved, cat) {
 		stopPlay(); ac.resume();
 		const sz = frameSize(E.p.small), kind = recorderType(), cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
 		const cover = await coverPicture(sz.w, sz.h);
+		const made = E.p;
 		S.t = 0; if (video) vidAt(0);
 		drawFrame(g, sz.w, sz.h, 0, true, cover);
 		const dest = ac.createMediaStreamDestination(), sg = ac.createGain(); sg.gain.value = E.p.music && E.p.music.only ? 0 : E.p.soundVolume; sg.connect(dest);
@@ -9719,7 +10063,8 @@ function clipStudio(r, c, o, saved, cat) {
 			const type = (rec.mimeType || kind.mime || 'video/mp4').split(';')[0], blob = new Blob(chunks, { type });
 			const name = Studio.fileName(E.p.fileName) + '.' + (/webm/.test(type) ? 'webm' : 'mp4');
 			download(name, blob);
-			E.p = Object.assign({}, E.p, { dirty: false }); keepNow();
+			/* something added or changed while it was made isn't in the video */
+			E.p = Object.assign({}, E.p, { dirty: !same(made, E.p) }); keepNow();
 			if (S.made) URL.revokeObjectURL(S.made.url);
 			S.made = { url: URL.createObjectURL(blob), blob, name, about: (E.p.shape ? Studio.shapes[E.p.shape].label : 'As filmed') + (E.p.small ? ' · WhatsApp' : '') + ' · ' + Studio.sizeLabel(blob.size) };
 			S.sheet = null; paint();
@@ -9789,8 +10134,11 @@ function clipStudio(r, c, o, saved, cat) {
 	/* ---------- between the screens */
 	/** Edit audio on the clip itself; its Save or Close comes back here, with the project kept */
 	async function editAudio() {
+		/* one not yet kept goes along as it is, to come back to */
+		const draft = !S.written && unchanged() ? Object.assign({}, E.p, { playheadMs: Math.round(S.t), tab: S.tab, pps: S.autoFit ? 0 : S.pps }) : null;
 		await close();
-		view.editStudio = video ? { key: clipKey(r, c), job: o.job, file: o.file } : { key: clipKey(r, c) };
+		closeProjects();
+		view.editStudio = Object.assign({ key: clipKey(r, c), project: key, draft }, video ? { job: o.job, file: o.file } : {});
 		openEditor(r, c);
 		view.editBack = null;
 	}
@@ -9798,8 +10146,11 @@ function clipStudio(r, c, o, saved, cat) {
 		if (S.exporting) return;
 		stopPlay(); commit();
 		await keepNow();
-		clearTimeout(keepTimer); ro.disconnect(); document.removeEventListener('visibilitychange', onHide);
-		ac.close().catch(() => {});
+		/* a new one with every change undone isn't kept either */
+		if (S.written && unchanged() && !S.draft) await Projects.delete(key);
+		clearTimeout(keepTimer); ro.disconnect(); document.removeEventListener('visibilitychange', onHide); window.removeEventListener('pagehide', leaving);
+		Promise.allSettled([...reads]).then(() => ac.close()).catch(() => {});
+		if (Studios.live.get(key) === editor) Studios.live.delete(key);
 		for (const m of media.values()) URL.revokeObjectURL(m.url);
 		if (S.made) URL.revokeObjectURL(S.made.url);
 		if (vid) { vid.pause(); vid.removeAttribute('src'); vid.load(); }
@@ -9807,14 +10158,26 @@ function clipStudio(r, c, o, saved, cat) {
 		if (dlg.open) dlg.close();
 		dlg.remove();
 		render();
+		const list = document.querySelector('dialog.cs-projects');
+		if (list) list.refresh(key);
 	}
-	const onHide = () => { if (document.hidden) { stopPlay(); keepNow(); } };
+	/** Another app comes to the front, or the page goes: what is under way counts, and is written now. */
+	function leaving() {
+		stopPlay();
+		if (S.g) { clearTimeout(S.g.hold); if (S.g.type === 'lift' && S.g.id in S.ptr) putDown(S.g, S.ptr[S.g.id]); }
+		if (S.g || S.pg) Drag.stop();
+		S.g = null; S.pg = null; S.ptr = {}; S.pptr = {}; S.guide = null;
+		commit();
+		keepNow(); paint();
+	}
+	const onHide = () => { if (document.hidden) leaving(); };
 	document.addEventListener('visibilitychange', onHide);
+	window.addEventListener('pagehide', leaving);
 	dlg.addEventListener('cancel', (e) => {
 		if (e.target !== dlg) return;
 		e.preventDefault();
 		if (S.exporting) return;
-		if (S.sheet) { S.sheet = null; paint(); } else if (S.full) { S.full = false; paint(); } else if (S.slider || S.mark != null || S.sel) { S.slider = null; S.mark = null; S.sel = null; paint(); } else close();
+		if (S.sheet) closeSheet(); else if (S.full) { S.full = false; paint(); } else if (S.slider || S.mark != null || S.sel) { S.slider = null; S.mark = null; S.sel = null; paint(); } else close();
 	});
 	/* some browsers close it on a repeated Escape or Back whatever 'cancel' says: back up it comes (our own close() takes it away first) */
 	let held = null;
@@ -9830,17 +10193,18 @@ function clipStudio(r, c, o, saved, cat) {
 	/* photos dragged in from the computer */
 	dlg.addEventListener('dragover', (e) => { if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) { e.preventDefault(); dlg.classList.add('dropping'); } });
 	dlg.addEventListener('dragleave', (e) => { if (e.target === dlg || !dlg.contains(e.relatedTarget)) dlg.classList.remove('dropping'); });
-	dlg.addEventListener('drop', async (e) => {
+	dlg.addEventListener('drop', (e) => {
 		e.preventDefault(); dlg.classList.remove('dropping');
-		const blobs = await blobsOf(Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type)));
-		if (video) addOver(blobs, 5000); else addShots(blobs);
+		const at = S.t;
+		if (!video) S.tab = 'picture';
+		addRead(Array.from((e.dataTransfer && e.dataTransfer.files) || []).filter((f) => /^image\//.test(f.type)), (blobs) => (video ? overIn(blobs, 5000, at) : shotsIn(blobs)));
 	});
 	const ro = new ResizeObserver(() => { if (dlg.isConnected) { frame(); paintTl(); } });
 	ro.observe(tlBox); ro.observe(pictureBox);
 
 	/* ---------- the project: carried on where it was left, the clip's sound changes carried over */
 	if (saved && saved.kind === o.kind) {
-		E.p = Object.assign(fresh(saved.parts && saved.parts.length ? saved.parts : video ? [] : Cuts.ofClip(c)), saved, { key });
+		E.p = Object.assign(fresh(saved.parts && saved.parts.length ? saved.parts : video ? [] : Cuts.ofClip(c)), saved, { key, createdAt: saved.createdAt || saved.updatedAt || Date.now() });
 		if (!video) {
 			const was = { startMs: saved.clipStart, endMs: saved.clipEnd, skips: saved.clipSkips || [] };
 			const now = Cuts.rebase(E.p.parts, was, c);
@@ -9850,8 +10214,19 @@ function clipStudio(r, c, o, saved, cat) {
 			if (!E.p.parts.length) E.p.parts = Cuts.ofClip(c);
 		}
 		S.t = Math.max(0, Math.min(Cuts.total(E.p.parts), saved.playheadMs || 0));
+		/* the tab left, unless one was asked for, and the timeline's zoom (the playhead is always in its middle) */
+		if (!Studio.cats.some((x) => x[0] === cat) && Studio.cats.some((x) => x[0] === E.p.tab)) S.tab = E.p.tab;
+		if (E.p.pps > 0) { S.pps = E.p.pps; S.autoFit = false; }
 	} else E.p = fresh(video ? [] : Cuts.ofClip(c));
-	if (E.p.music && E.p.music.blob) openSong(E.p.music.blob).then((ok) => { if (!ok) E.p = Object.assign({}, E.p, { music: null }); paint(); });
+	if (o.isNew) S.born = E.p;
+	S.seen = new Set(o.seen); S.had = o.seen.length > 0; S.name = saved ? saved.name : undefined;
+	/* words that were being typed: the sheet comes back with them */
+	const noted = Drafts.get(key);
+	S.draft = noted !== undefined ? noted : (saved && saved.draft) || null;
+	delete E.p.draft;
+	if (S.born) delete S.born.draft;
+	if (S.draft) { S.sheet = { word: Object.assign({}, S.draft.word), isNew: S.draft.isNew }; S.tab = 'words'; }
+	if (E.p.music && E.p.music.blob) openSong(E.p.music.blob, true).then((ok) => { S.songBad = !ok; paint(); });
 	reDuck();
 
 	/* the video: played from the PC; its first parts once its length is known; small pictures along its lane */
@@ -9866,6 +10241,7 @@ function clipStudio(r, c, o, saved, cat) {
 			const at = startInFile(withOpen(r), c, o.file); S.fileMs0 = Number.isFinite(at) ? Math.round(at) : 0;
 			if (!E.p.parts.length) {
 				E.p = Object.assign({}, E.p, { parts: firstParts() });
+				if (S.born && !S.born.parts.length) S.born = Object.assign({}, S.born, { parts: E.p.parts });
 				/* what the older video studio kept for this job comes back as it was (its times are the video's) */
 				if (o.legacy) E.p = Object.assign({}, E.p, { words: (o.legacy.words || []).map((w) => ({ id: String(w.id || newId()), kind: w.kind || 'text', text: w.text || '', line2: w.line2 || '', look: w.look || 'blue', fromMs: Math.round(w.from || 0), toMs: Math.round(Math.min(S.vlen, w.to || S.vlen)), x: -1, y: -1, scale: 1 })),
 					photos: (o.legacy.photos || []).filter((p) => p.blob).map((p) => ({ id: String(p.id || newId()), blob: p.blob, look: p.look || 'corner', corner: p.corner || 'tr', size: p.size || 'm', fromMs: Math.round(p.from || 0), toMs: Math.round(Math.min(S.vlen, p.to || S.vlen)), zoom: p.zoom !== false, fade: p.fade !== false })) });
@@ -9884,6 +10260,21 @@ function clipStudio(r, c, o, saved, cat) {
 		v2.addEventListener('loadedmetadata', next, { once: true });
 	}
 
+	/* what is read in after this editor, or another on this project, closed (Studios.land); and writes of another tab */
+	const editor = {
+		async look() {
+			const x = await Projects.get(key);
+			if (x && x.v === 2 && readable(key, x.p) && !S.seen.has(x.p.updatedAt) && !S.exporting && dlg.isConnected) load(x.p);
+		},
+		apply(fn) {
+			/* under a finger: to what the drag started from too, so it stays whatever becomes of the drag */
+			if (E.start) { E.start = fn(E.start); E.p = stamp(fn(E.p)); keep(); } else edit(fn);
+			const m = E.p.music;
+			if (m && m.blob && m.blob !== S.musicBlob) openSong(m.blob, true).then((ok) => { S.songBad = !ok; paint(); });
+			paint();
+		},
+	};
+	Studios.live.set(key, editor);
 	dlg.studio = { get p() { return E.p; }, S, paint, steps: () => [E.back.length, E.fwd.length] }; // what the checks read
 	document.body.append(dlg);
 	dlg.showModal();
@@ -9891,16 +10282,189 @@ function clipStudio(r, c, o, saved, cat) {
 	return dlg;
 }
 
+/* =============================================================== a clip's projects
+ * Every way into Clip Studio opens the clip's list of projects: each one a row, the one worked on last first, and New
+ * project at the foot. The editor opens over it, and closing the editor comes back to it. The rows and names are this
+ * browser's own; only opening or starting a video project needs the PC. */
+/** A length as it is read out: "1 minute 5 seconds". */
+function saidLength(ms) {
+	const s = Math.round(ms / 1000), m = Math.floor(s / 60), rest = s % 60;
+	return [m ? m + (m === 1 ? ' minute' : ' minutes') : null, rest || !m ? rest + (rest === 1 ? ' second' : ' seconds') : null].filter(Boolean).join(' ');
+}
+const closeProjects = () => { const d = document.querySelector('dialog.cs-projects'); if (d) d.shut(); };
+/** The dialog that names a project: the present name selected, at most 60 characters. */
+function nameProject(now, save, then = () => {}) {
+	const field = h('input.box-field', { type: 'text', value: now, maxlength: 60, 'aria-label': 'Project name', autocomplete: 'off' });
+	const shut = () => { dlg.close(); dlg.remove(); then(); };
+	const go = () => { const name = field.value.trim().slice(0, 60); if (!name) return; dlg.close(); dlg.remove(); save(name); then(); };
+	const dlg = box({ id: 'pj-name-title', title: 'Rename project', onClose: shut, body: [field], main: { label: 'Save', key: 'pj-name-save', run: go } });
+	const btn = dlg.querySelector('.box-main');
+	field.addEventListener('input', () => { btn.disabled = !field.value.trim(); });
+	field.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+	dlg.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); });
+	document.body.append(dlg);
+	dlg.showModal();
+	field.focus(); field.select();
+}
+/** Opens the list of clip [c]'s projects. */
+function openProjects(r, c) {
+	if (document.querySelector('dialog.cs-projects')) return;
+	const body = h('div.pj-body'), snack = h('div.pj-snack'), over = h('div.pj-over');
+	const add = h('button.btn.primary.big', { type: 'button', 'data-key': 'pj-new', onclick: () => startNew() }, icon('plus', 20), 'New project');
+	const dlg = h('dialog.cs-projects', { 'aria-label': 'Clip Studio projects' });
+	const top = edTop({ small: 'Clip Studio', title: clipName(c, r), closeName: 'Close Clip Studio', onclose: () => shut() });
+	dlg.append(h('div.pj-col', top, body, snack, h('div.pj-foot', add)), over);
+	let next = 1, urls = [], menu = null, turn = 0, sound = null;
+	const shutMenu = () => { if (!menu) return false; const m = menu; menu = null; m.pop.remove(); m.btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', m.away, true); m.btn.focus(); return true; };
+	const shutSheet = () => { if (!over.firstChild) return false; over.replaceChildren(); add.focus(); return true; };
+	const shut = () => {
+		shutMenu(); turn++;
+		for (const u of urls) URL.revokeObjectURL(u);
+		if (dlg.open) dlg.close();
+		dlg.remove();
+		render();
+	};
+	/** the clip's video as this browser can open it now, else null */
+	const clipsVideo = () => { const x = clipVideoInfo(r, c); return x && x.v && x.v.state === 'done' && x.controller && state.link === 'connected' ? x : null; };
+
+	/** opens [e]'s project in the editor, over this page */
+	function open(e) {
+		if (e.p.kind !== 'video') return openStudio(r, c, null, { key: e.key });
+		const file = e.key.split('|')[0], x = clipVideoInfo(r, c);
+		const job = latestVideos(file)[c.id] || (x && x.vfile === file ? x.v : null);
+		/* the video isn't there: said why, and the project stays */
+		if (!job) return toast(state.link !== 'connected' ? 'Couldn’t open the video. Try again.' : !state.canSendClipList ? 'Only the controller can get video from the PC.' : 'The PC doesn\'t have this video any more. Extract it again.');
+		return openVideoStudio(r, c, job, file, { key: e.key, name: e.p.name, older: e.older });
+	}
+	function start(kind) {
+		over.replaceChildren();
+		const id = newId(), name = 'Project ' + next, x = clipsVideo();
+		if (kind === 'video' && x) return openVideoStudio(r, c, x.v, x.vfile, { key: x.vfile + '|' + c.id + '|' + id, name, isNew: true });
+		return openStudio(r, c, null, { key: r.file + '|' + c.id + '|' + id, name, isNew: true });
+	}
+	/** a new one on the video or the sound: asked only when the clip has both */
+	async function startNew() {
+		const segs = await idb.forFile(r.file).catch(() => []);
+		const heard = keptMs(c) >= 1000 && segs.some((s) => s.startMs < c.endMs && s.startMs + (s.durMs || 30000) > c.startMs);
+		if (!clipsVideo()) return start('sound');
+		if (!heard) return start('video');
+		const row = (kind, ic, label, sub) => h('button.st-card.pj-choice', { type: 'button', onclick: () => start(kind) }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), sub ? h('small', sub) : null));
+		over.replaceChildren(h('div.st-scrim', { onclick: (ev) => { if (ev.target === ev.currentTarget) shutSheet(); } },
+			h('div.st-sheet', { role: 'dialog', 'aria-label': 'New project' }, h('div.st-sheet-head', h('h3', 'New project'), h('button.st-icon.ex-icon', { type: 'button', 'aria-label': 'Close', onclick: shutSheet }, icon('close', 20))),
+				row('video', 'video', 'With the video'), row('sound', 'music', 'With the sound', 'Photos, words and music over the sound'))));
+		over.querySelector('.pj-choice').focus();
+	}
+
+	/* ----- the rows ----- */
+	/** the thumbnail chosen or the first photo, else the clip's video picture, else the sound's bars */
+	function picture(p) {
+		const el = h('span.sp-thumb.pj-thumb', { 'aria-hidden': 'true' });
+		const photos = (p.kind === 'video' ? p.photos : p.shots) || [], it = photos.find((x) => x.id === p.cover) || photos[0];
+		if (it && it.blob) {
+			const url = URL.createObjectURL(it.blob);
+			urls.push(url);
+			el.classList.add('video');
+			el.style.backgroundImage = 'url("' + url + '")';
+			return el;
+		}
+		const x = clipVideoInfo(r, c);
+		if (x && x.v && x.v.state === 'done' && x.fileClip) {
+			const ms = x.fileClip.startMs + Math.min(3000, keptMs(x.fileClip) / 3), still = heroStill(x.file, ms);
+			el.dataset.still = x.file + '@' + Math.round(ms);
+			if (still) el.style.backgroundImage = 'url("' + still + '")';
+		}
+		const bars = h('span.sp-tbars.flat');
+		el.append(bars);
+		sound = sound || savedAudio(r.file, c.startMs, c.endMs).catch(() => null);
+		sound.then((got) => {
+			if (!got || !bars.isConnected) return;
+			const span = Math.max(1, c.endMs - c.startMs);
+			soundBars(22, (k, n) => {
+				const a = c.startMs + span * k / n, b = c.startMs + span * (k + 1) / n;
+				let top = 0;
+				for (const pc of got.pieces) {
+					const data = pc.buffer.getChannelData(0), rate = pc.buffer.sampleRate, x0 = Math.max(a, pc.atMs), x1 = Math.min(b, pc.atMs + pc.durS * 1000);
+					for (let i = Math.floor((pc.offsetS + (x0 - pc.atMs) / 1000) * rate), end = Math.min(data.length, Math.floor((pc.offsetS + (x1 - pc.atMs) / 1000) * rate)); i < end; i += 16) top = Math.max(top, Math.abs(data[i]));
+				}
+				return top;
+			}, 'sp-tbars', bars);
+		});
+		return el;
+	}
+	function rowOf(e) {
+		const p = e.p, video = p.kind === 'video', len = (p.parts && p.parts.length ? Cuts.total(p.parts) : 0) || keptMs(c);
+		const at = p.updatedAt || p.createdAt || Date.now(), near = nearDay(at), time = clockMinutes(at), day = dateSaid(at, { day: 'numeric', month: 'long', year: 'numeric' });
+		const label = [p.name, video ? 'video' : 'sound', saidLength(len), 'changed ' + (near ? near.toLowerCase() + ' at ' + time : 'on ' + day), p.dirty ? 'not exported yet' : null].filter(Boolean).join(', ');
+		const row = h('div.pj-row');
+		const more = h('button.round.sp-more.pj-more', { type: 'button', 'data-key': 'pj-more:' + e.key, 'aria-label': 'More about ' + p.name, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('moreV', 22));
+		more.addEventListener('click', () => {
+			if (menu && menu.btn === more) return shutMenu();
+			shutMenu();
+			const item = (text, fn, cls = '') => h('button.ex-menu-item' + cls, { type: 'button', role: 'menuitem', onclick: () => { shutMenu(); fn(); } }, text);
+			const pop = h('div.ex-menu', { role: 'menu', 'aria-label': 'More about ' + p.name },
+				item('Rename', () => nameProject(p.name, async (name) => { if (!(await Projects.rename(e, name))) toast(NOT_SAVED); refresh(e.key); }, () => refresh(e.key))),
+				item('Delete project', () => drop(e), '.negative'));
+			const away = (ev) => { if (!pop.contains(ev.target) && !more.contains(ev.target)) shutMenu(); };
+			menu = { pop, btn: more, away };
+			row.append(pop); more.setAttribute('aria-expanded', 'true');
+			document.addEventListener('pointerdown', away, true);
+			pop.querySelector('button').focus();
+		});
+		row.append(h('button.pj-open', { type: 'button', 'data-key': 'pj:' + e.key, 'aria-label': label, onclick: () => open(e) }, picture(p),
+			h('span.pj-words', h('b', p.name), h('small', (video ? 'Video' : 'Sound') + ' · ' + clipLength(len)), h('small', near ? near + ', ' + time : day),
+				p.dirty ? h('small.pj-amber', 'Not exported yet') : null)), more);
+		return row;
+	}
+	/** gone from the list at once, with Undo; it really goes after that */
+	function drop(e) {
+		const gone = () => { Projects.hidden.delete(e.key); refresh(); };
+		Projects.hidden.add(e.key);
+		offerUndo('Project deleted', gone, () => { Projects.drop(e).then(gone); }, 'project');
+		render();
+		refresh();
+	}
+	/** reads the projects again; [back]: the one whose row takes the focus */
+	async function refresh(back) {
+		Projects.retry();
+		const mine = ++turn, got = await Projects.forClip(r, c);
+		if (mine !== turn) return;
+		shutMenu();
+		next = got.next;
+		for (const u of urls) URL.revokeObjectURL(u);
+		urls = [];
+		const at = body.scrollTop;
+		body.replaceChildren(h('h2.pj-h', 'Projects'), ...(got.list.length ? got.list.map(rowOf)
+			: [h('div.sp-empty.pj-none', h('b', 'No projects yet'), h('p', 'Start one with this clip. It saves by itself as you work.'))]));
+		body.scrollTop = at;
+		dlg.dataset.read = String(mine);
+		snack.replaceChildren(undoing && undoing.kind === 'project' ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text), h('button', { type: 'button', 'data-key': 'pj-undo', onclick: runUndo }, 'Undo')) : '');
+		if (back) {
+			const row = Array.from(body.querySelectorAll('.pj-open')).find((x) => x.dataset.key === 'pj:' + back) || body.querySelector('.pj-open') || add;
+			if (!document.querySelector('dialog.studio, dialog.box[open]')) row.focus();
+		}
+	}
+	dlg.shut = shut;
+	dlg.refresh = refresh;
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!shutMenu() && !shutSheet()) shut(); });
+	/* some browsers close it on a repeated Escape or Back whatever 'cancel' says: back up it comes */
+	dlg.addEventListener('close', () => { if (dlg.isConnected) dlg.showModal(); });
+	/* keys don't reach the page underneath (its Space makes a clip) */
+	dlg.addEventListener('keydown', (e) => { if (e.key !== 'Escape') e.stopPropagation(); else if (menu) { e.preventDefault(); e.stopPropagation(); shutMenu(); } });
+	document.body.append(dlg);
+	dlg.showModal();
+	refresh();
+}
+
 /** Opens Clip Studio for a clip saved in this browser: its sound, with photos, words and music. */
-async function openStudio(r, c, cat) {
+async function openStudio(r, c, cat, { key = r.file + '|' + c.id, name, isNew, draft } = {}) {
 	if (document.querySelector('dialog.studio')) return;
 	const pad = 30000, dur = r.durationMs || 0, loadA = Math.max(0, c.startMs - pad), loadB = dur > 0 ? Math.min(dur, c.endMs + pad) : c.endMs + pad;
 	const got = await savedAudio(r.file, loadA, loadB);
 	if (!got || !got.pieces || !got.pieces.length) return toast('No audio saved in this browser for this clip. Listen in this browser while it is recorded to keep it.');
 	if (keptMs(c) < 1000) return toast('This clip is too short to make a video.');
 	player.stop();
-	const saved = await Projects.load(r.file + '|' + c.id);
-	clipStudio(r, c, { kind: 'sound', sound: got, loadA, loadB }, saved, cat);
+	const saved = draft || (await Studios.read(key)), seen = draft ? [] : await Projects.versions(key, saved);
+	clipStudio(r, c, { kind: 'sound', sound: got, loadA, loadB, key, name, isNew, seen }, saved, cat);
 }
 
 /* =============================================================== a session's own page */
@@ -10011,7 +10575,7 @@ const VS = {
 };
 
 /** Opens Clip Studio on clip c's extracted video (job j on the PC): its project if there is one, else what the older studio kept for the job. */
-async function openVideoStudio(r, c, j, file) {
+async function openVideoStudio(r, c, j, file, { key = file + '|' + c.id, name, isNew, draft, older = [] } = {}) {
 	if (document.querySelector('dialog.studio')) return;
 	toast('Opening the video from the PC…');
 	const res = await command('video.fetch', { job: j.id, quality: 'full' });
@@ -10020,8 +10584,8 @@ async function openVideoStudio(r, c, j, file) {
 			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
 	}
 	player.stop();
-	const saved = await Projects.load(file + '|' + c.id), legacy = saved ? null : await VS.load(j.id);
-	clipStudio(r, c, { kind: 'video', job: j, file, src: '/video/' + encodeURIComponent(res.data.token), legacy: legacy && !legacy.v ? legacy : null }, saved);
+	const saved = draft || (await Studios.read(key)), seen = draft ? [] : await Projects.versions(key, saved), legacy = saved || isNew || !oldKey(key) ? null : older.slice().sort((a, b) => b.at - a.at)[0] || (await VS.load(j.id));
+	clipStudio(r, c, { kind: 'video', job: j, file, src: '/video/' + encodeURIComponent(res.data.token), legacy: legacy && !legacy.v ? legacy : null, key, name: name || (legacy && legacy.name), isNew, seen }, saved);
 }
 
 /** A moment of the recording, counted along what a clip keeps (cut-outs left out): the opposite of keptToTime. */
@@ -10240,7 +10804,7 @@ function clipMenu(x, file) {
 			video ? item('Play video', 'video', () => watchVideo(r, c, v, vi.vfile)) : null,
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
 			item('Edit audio', 'cut', () => openEditor(r, c)),
-			item('Send to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, vi.vfile) : openStudio(r, c))),
+			item('Send to Clip Studio', 'film', () => openProjects(r, c)),
 			acts,
 			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; if (video) { view.pgFocus = 'more:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'share'; } else share(); }),
 			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
@@ -10530,7 +11094,7 @@ function clipPageRows(r, c, key, close) {
 		videoCard(videoStand(r, c, x)),
 		h('div.ci-rows',
 			/* changes in Clip Studio not made into a video yet */
-			Projects.dirty.has((canVideo ? x.vfile : r.file) + '|' + c.id) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => (canVideo ? openVideoStudio(r, c, x.v, x.vfile) : openStudio(r, c)) },
+			studioDirty(c) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => openProjects(r, c) },
 				h('span.ci-row-ic', { 'aria-hidden': 'true' }, icon('film', 22)), h('span.grow', h('b', 'Carry on in Clip Studio'), h('small', 'Where you left off'))) : null,
 			clipBoothRow(r, c),
 			/* Delete is there, on its own at the foot, still asking first */
@@ -10559,6 +11123,8 @@ function clipTop(r, c, close) {
 		/* the star: one tap, so the best clips are easy to find again */
 		h('button.round.ci-star' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': 'Star', onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24)));
 }
+/** Whether any of the clip's projects has changes not yet made into a video. */
+const studioDirty = (c) => [...Projects.dirty].some((key) => keyClip(key) === c.id && !Projects.hidden.has(key));
 /** Send to Clip Studio with unsaved work in its project: an 8 px amber dot, said and shown as "carry on where you left off". */
 function studioKey(btn, dirty) {
 	if (!dirty) return btn;
@@ -10577,7 +11143,7 @@ function clipKeys(r, c, key, close) {
 		/* the editor comes back here when it closes */
 		k('Edit audio', 'cut', () => { view.editBack = key; close(true); openEditor(r, c); }),
 		/* Clip Studio opens over this page, which waits under it */
-		studioKey(k('Send to Clip Studio', 'film', () => (video ? openVideoStudio(r, c, v, x.vfile) : openStudio(r, c))), Projects.dirty.has(r.file + '|' + c.id) || !!(x && Projects.dirty.has(x.vfile + '|' + c.id))),
+		studioKey(k('Send to Clip Studio', 'film', () => openProjects(r, c)), studioDirty(c)),
 		k(view.sharing ? 'Preparing…' : 'Share', 'share', view.sharing ? null : video ? () => { view.sheetMode = 'share'; render(); } : () => shareClip(r, c), !!view.sharing));
 }
 
@@ -11026,7 +11592,12 @@ function onLeave() {
 	store.set('recordings', recordings);
 }
 window.addEventListener('pagehide', onLeave);
-window.addEventListener('beforeunload', onLeave);
+window.addEventListener('beforeunload', (e) => {
+	/* Clip Studio work that couldn't be written is only in this page: the browser asks before it goes. Someone may stay,
+	   so nothing is ended here; going through with it is 'pagehide'. */
+	if (Projects.unsaved.size) { e.preventDefault(); e.returnValue = ''; return; }
+	onLeave();
+});
 
 /**
  * A clip was running when the page last closed without ending it (a crash, a closed tab on a phone

@@ -78,6 +78,8 @@ data class Settings(
     /** Tap sound volume, percent; 0 = off. */
     val touchSound: Int = 50,
     val deskPresence: Boolean = true,
+    /** the full screen spectrum's controls are put away to the side */
+    val spectrumControlsAway: Boolean = false,
 )
 
 private fun defaultDeviceName(): String {
@@ -140,6 +142,7 @@ object Prefs {
             haptics = sp.getInt("haptics", d.haptics),
             touchSound = sp.getInt("touchSound", d.touchSound),
             deskPresence = sp.getBoolean("deskPresence", d.deskPresence),
+            spectrumControlsAway = sp.getBoolean("spectrumControlsAway", d.spectrumControlsAway),
         )
     }
 
@@ -190,6 +193,7 @@ object Prefs {
             putInt("haptics", s.haptics)
             putInt("touchSound", s.touchSound)
             putBoolean("deskPresence", s.deskPresence)
+            putBoolean("spectrumControlsAway", s.spectrumControlsAway)
         }.apply()
     }
 }

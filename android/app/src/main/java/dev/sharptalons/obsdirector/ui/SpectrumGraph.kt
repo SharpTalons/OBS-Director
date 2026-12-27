@@ -6,13 +6,17 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -45,10 +49,25 @@ private val GridHz: IntArray = buildList {
 
 private val LabelHz = intArrayOf(20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000)
 
+/** The last graph drawn, kept while the page is up: going full screen and back carries on from it. */
+internal class GraphMemory { var levels: FloatArray? = null }
+
+/** What lies over the graph on the full screen, in pixels; read while drawing, so a change only draws again. */
+internal class GraphCover {
+    /** the frequencies' labels stand above this much of the foot */
+    var foot by mutableFloatStateOf(0f)
+    /** level numbers in this much of the foot aren't drawn */
+    var panel by mutableFloatStateOf(0f)
+    /** level numbers between these heights (from the top) aren't drawn */
+    var keyTop by mutableFloatStateOf(0f)
+    var keyBottom by mutableFloatStateOf(0f)
+}
+
 /** The columns being drawn: the analysis works on one array while the other is on screen. */
-private class Shown(n: Int) {
-    var front = FloatArray(n) { Spectrum.FLOOR_DB }
-    var back = FloatArray(n) { Spectrum.FLOOR_DB }
+private class Shown(n: Int, kept: FloatArray?) {
+    // (another size takes the nearest of the columns kept)
+    var front = FloatArray(n) { i -> kept?.let { it[(i.toLong() * it.size / n).toInt()] } ?: Spectrum.FLOOR_DB }
+    var back = front.copyOf()
     fun swap() { val t = front; front = back; back = t }
 }
 
@@ -59,26 +78,28 @@ private class Shown(n: Int) {
  * frequencies' strip is, how wide the numbers' one, and how high the box.
  */
 @Composable
-internal fun SpectrumGraph(modifier: Modifier = Modifier, over: @Composable BoxScope.(foot: Dp, strip: Dp, height: Dp) -> Unit = { _, _, _ -> }) {
+internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = remember { GraphMemory() }, insets: GraphInsets = GraphInsets(),
+                           cover: GraphCover = remember { GraphCover() }, over: @Composable BoxScope.(foot: Dp, strip: Dp, height: Dp) -> Unit = { _, _, _ -> }) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val w = constraints.maxWidth
         val h = constraints.maxHeight
         // ---- everything the drawing needs, made once for a size: nothing is made while it draws
         val measurer = rememberTextMeasurer()
-        val style = Type.tiny.copy(fontWeight = FontWeight.Medium, color = Level.session.ink.copy(alpha = 0.78f))
+        val style = Type.tiny.copy(fontWeight = FontWeight.Medium, color = SpectrumColours.numbers)
         val hzText = remember(style, density) { LabelHz.map { measurer.measure(if (it >= 1000) "${it / 1000}k" else "$it", style, maxLines = 1) } }
         val dbText = remember(style, density) { List(LEVEL_STEPS + 1) { measurer.measure(if (it == 0) "0" else "${-10 * it}", style, maxLines = 1) } }
-        val scale = remember(w, h, density, dbText) {
-            SpectrumPlace(w.toFloat(), h.toFloat(), density.density, dbText.first().size.height.toFloat(), dbText.maxOf { it.size.width }.toFloat())
+        val scale = remember(w, h, density, dbText, insets) {
+            SpectrumPlace(w.toFloat(), h.toFloat(), density.density, dbText.first().size.height.toFloat(), dbText.maxOf { it.size.width }.toFloat(), insets)
         }
         val hzStep = remember(scale, hzText) { scale.footStep(LabelHz, IntArray(hzText.size) { hzText[it].size.width }) }
 
         val columns = (scale.right / with(density) { 0.75.dp.toPx() }.coerceAtLeast(1f)).toInt().coerceIn(2, 1024)
-        val shown = remember(columns) { Shown(columns) }
+        val shown = remember(columns) { Shown(columns, memory.levels) }
         val frame = remember { mutableIntStateOf(0) }
         LaunchedEffect(columns) {
             val analyser = SpectrumAnalyser(columns)
+            shown.front.copyInto(analyser.levels)
             while (isActive) {
                 val now = withFrameNanos { it }
                 val sounding = ClipPlayer.playback.value.sounding
@@ -87,6 +108,7 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, over: @Composable BoxS
                     analyser.step(ClipPlayer.heard, now, sounding, speed).also { analyser.levels.copyInto(shown.back) }
                 }
                 shown.swap()
+                memory.levels = shown.front
                 frame.intValue++
                 if (!sounding && !alive) {
                     ClipPlayer.playback.first { it.sounding }
@@ -98,18 +120,18 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, over: @Composable BoxS
         val line = remember { Path() }
         val fill = remember { Path() }
         val stroke = remember(density) { Stroke(with(density) { 1.25.dp.toPx() }, cap = StrokeCap.Round, join = StrokeJoin.Round) }
-        val soft = remember(scale) { Brush.verticalGradient(listOf(T.primary.copy(alpha = 0.34f), T.primary.copy(alpha = 0.04f)), startY = scale.top, endY = scale.bottom) }
+        val soft = remember(scale) { Brush.verticalGradient(listOf(SpectrumColours.fillTop, SpectrumColours.fillFoot), startY = scale.top, endY = scale.bottom) }
 
         Canvas(Modifier.fillMaxSize().testTag("spectrum").clearAndSetSemantics { contentDescription = "Live spectrum of the sound" }) {
             val hair = 1.dp.toPx().coerceAtLeast(1f)
             for (hz in GridHz) {
                 val x = scale.x(hz.toDouble())
                 val strong = hz == 100 || hz == 1_000 || hz == 10_000
-                drawLine(if (strong) StrongLine else FaintLine, Offset(x, 0f), Offset(x, scale.bottom), hair)
+                drawLine(if (strong) SpectrumColours.gridStrong else SpectrumColours.grid, Offset(x, 0f), Offset(x, scale.bottom), hair)
             }
             for (i in 0..LEVEL_STEPS) {
                 val y = scale.y(-10f * i)
-                drawLine(FaintLine, Offset(0f, y), Offset(scale.right, y), hair)
+                drawLine(SpectrumColours.grid, Offset(0f, y), Offset(scale.right, y), hair)
             }
 
             frame.intValue // drawn again with each analysis
@@ -117,15 +139,19 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, over: @Composable BoxS
             // the graph ends where the numbers' strip starts
             clipRect(right = scale.right) {
                 drawPath(fill, soft)
-                drawPath(line, T.onPrimaryContainer, style = stroke)
+                drawPath(line, SpectrumColours.curve, style = stroke)
             }
 
-            val footY = size.height - scale.textH - 5.dp.toPx()
+            val footY = scale.footTop(cover.foot)
             for (i in LabelHz.indices step hzStep) {
                 val t = hzText[i]
-                drawText(t, topLeft = Offset(scale.footCentre(LabelHz[i], t.size.width) - t.size.width / 2f, footY))
+                val at = Offset(scale.footCentre(LabelHz[i], t.size.width) - t.size.width / 2f, footY)
+                // lifted off the foot it stands over the sound: on a little of the ground, so it still reads
+                if (cover.foot > 0f) drawRoundRect(SpectrumColours.ground, Offset(at.x - 3.dp.toPx(), at.y), Size(t.size.width + 6.dp.toPx(), t.size.height.toFloat()), CornerRadius(4.dp.toPx()))
+                drawText(t, topLeft = at)
             }
-            for (i in 0..LEVEL_STEPS step scale.dbStep) {
+            for (i in 0..LEVEL_STEPS) {
+                if (!scale.levelShown(i, cover.panel, cover.keyTop, cover.keyBottom)) continue
                 val t = dbText[i]
                 drawText(t, topLeft = Offset(scale.numbersEnd - t.size.width, scale.y(-10f * i) - t.size.height / 2f))
             }
@@ -133,9 +159,6 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, over: @Composable BoxS
         with(density) { over((h - scale.bottom).toDp(), (w - scale.right).toDp(), h.toDp()) }
     }
 }
-
-private val FaintLine = Color.White.copy(alpha = 0.07f)
-private val StrongLine = Color.White.copy(alpha = 0.16f)
 
 /**
  * The spectrum as a line and the fill under it, into [line] and [fill]: only where there is sound above the floor, and nothing

@@ -14,8 +14,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: **Spectrum smoothing** in Settings, Listening, from Very slow to Very fast.
 - Browser: **the player's spectrum opens in full screen,** with the keys and the waveform over its lower part, see-through, and a key that slides them away to the side and back.
 - Phone: a **Center playhead** key in Edit audio puts the playhead in the middle of the sound, at the same zoom.
-- Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide blue box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
+- Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
 - Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
+- Phone: **the player's spectrum can fill the screen:** Full screen at its top left turns it to landscape, with the player's keys and waveform in a see-through panel at the bottom that can be put away to the side.
 - Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
 
 ### Changed

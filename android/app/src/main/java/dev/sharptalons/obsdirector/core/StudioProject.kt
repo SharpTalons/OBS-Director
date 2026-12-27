@@ -172,6 +172,8 @@ object StudioProjects {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private var dir: File? = null
     private val latest = ConcurrentHashMap<String, StudioProject>()
+    /** held by every save and delete, and as a written project stops waiting, so [change] and [all] see none of them half done */
+    private val lock = Any()
     /** the projects whose last write failed: tried again with the next save */
     private val stuck = ConcurrentHashMap.newKeySet<String>()
     /** the last round of writing failed: it has been said */
@@ -231,17 +233,14 @@ object StudioProjects {
     /** goes up with every save and delete, for a list that is showing them */
     val changes: StateFlow<Int> get() = changesState
 
-    /** Every project kept, as it will be once written. */
-    fun all(): List<StudioProject> {
-        val kept = readAll().associateBy { it.key } + latest
-        return kept.values.toList()
-    }
+    /**
+     * Every project kept, as it will be once written. (Under the lock, so none stops waiting between the reading of the files
+     * and of what waits: it would be missing from both.)
+     */
+    fun all(): List<StudioProject> = synchronized(lock) { (readAll().associateBy { it.key } + latest).values.toList() }
 
     /** Whether there is a project under [key] (also one not written yet). */
     fun exists(key: String): Boolean = latest.containsKey(key) || dir?.let { read(fileOf(it, key)) != null || fileOf(it, key).exists() } == true
-
-    /** held by every save and delete, so a [change] reads and saves with none of them in between */
-    private val lock = Any()
 
     /**
      * Changes one thing of the project under [key], as it is now: never an older copy saved over a newer one. What it is
@@ -297,7 +296,7 @@ object StudioProjects {
         for (k in stuck.toSet() + key) {
             val p = latest[k]
             // no longer waiting once written, unless a newer one came in meanwhile
-            if (p == null || write(fileOf(folder, k), json.encodeToString(p))) { if (p != null) latest.remove(k, p); stuck -= k } else stuck += k
+            if (p == null || write(fileOf(folder, k), json.encodeToString(p))) { if (p != null) synchronized(lock) { latest.remove(k, p) }; stuck -= k } else stuck += k
         }
         if (stuck.isNotEmpty() && !failing) onSaveFailed()
         failing = stuck.isNotEmpty()
@@ -318,7 +317,7 @@ object StudioProjects {
     }
 
     /** Every photo, song and cover a project uses, by path. */
-    fun usedFiles(): Set<String> = used(readAll() + latest.values)
+    fun usedFiles(): Set<String> = synchronized(lock) { used(readAll() + latest.values) }
 
     private fun used(projects: Collection<StudioProject>): Set<String> {
         val used = HashSet<String>()

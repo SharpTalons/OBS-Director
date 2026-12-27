@@ -107,4 +107,15 @@ class StudioLossTest {
         StudioProjects.delete(key); StudioProjects.flush()
         assertTrue(studio.listFiles { f -> f.isFile }!!.isEmpty())
     }
+
+    /** What is being written just then is neither missing from the list nor listed as it was before, and its photos count as used. */
+    @Test fun aProjectBeingWrittenIsNeverMissing() = runBlocking {
+        repeat(1_500) { i ->
+            val p = asked.copy(key = "a.mkv|c|n${i % 40}", name = "v$i", photos = listOf(PhotoBlock("p", "/p$i.jpg", fromMs = 0, toMs = 1_000)))
+            StudioProjects.save(p)
+            if (i % 2 == 0) assertEquals("round $i", p.name, StudioProjects.all().find { it.key == p.key }?.name)
+            else assertTrue("round $i", "/p$i.jpg" in StudioProjects.usedFiles())
+        }
+        StudioProjects.flush()
+    }
 }

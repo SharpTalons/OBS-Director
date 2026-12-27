@@ -47,7 +47,9 @@ class LateFixesTest {
         val back = thread { PhoneVideos.bringBack(video, { true }) { slow } }
         assertTrue(copying.await(2, TimeUnit.SECONDS))
         val gone = thread { PhoneVideos.delete(video.key) }
-        Thread.sleep(50)
+        // the delete, a tap on the screen, doesn't wait for the copy
+        gone.join(1000)
+        assertFalse(gone.isAlive)
         carryOn.countDown()
         back.join(3000); gone.join(3000)
         assertFalse(video.key in PhoneVideos.videos.value)

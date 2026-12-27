@@ -27,7 +27,7 @@ object PeaksCache {
      */
     fun peaks(context: Context, file: File, lengthMs: Long, id: String = keyOf(file), go: () -> Boolean = { true }): FloatArray {
         if (!file.exists() || lengthMs <= 0) return FloatArray(0)
-        return cached(context, id + "|" + lengthMs) { work(file, lengthMs, go) }
+        return cached(context, id + "|" + lengthMs, lengthMs) { work(file, lengthMs, go) }
     }
 
     /** [peaks], read in the one place waveforms are read; [screen]: something shows it now. */
@@ -71,7 +71,11 @@ object PeaksCache {
     fun inMemory(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long): FloatArray? =
         synchronized(memory) { memory[keyOf(r, c, fromMs, toMs)] }
 
-    private fun cached(context: Context, key: String, work: () -> FloatArray): FloatArray {
+    /** Whether a waveform kept at [keptAt] is used: one that gave out before [lengthMs] is read again once a day, in case the reading had failed. */
+    internal fun usable(size: Int, lengthMs: Long, keptAt: Long, now: Long): Boolean =
+        size * Waveform.BIN_MS >= lengthMs - 2_000 || now - keptAt in 0 until 86_400_000L
+
+    private fun cached(context: Context, key: String, lengthMs: Long = 0, work: () -> FloatArray): FloatArray {
         synchronized(memory) { memory[key]?.let { return it } }
         // kept with the app's files (before 0.38: in the cache, which Android empties as it likes)
         if (!oldGone) { oldGone = true; File(context.cacheDir, "peaks").deleteRecursively() }
@@ -81,7 +85,7 @@ object PeaksCache {
             DataInputStream(kept.inputStream().buffered()).use { inp ->
                 if (inp.readUTF() != key) null else FloatArray(inp.readInt()) { inp.readFloat() }
             }
-        }.getOrNull()?.takeIf { p -> p.any { it > 0f } } // silence may only be sound that wasn't there then
+        }.getOrNull()?.takeIf { p -> p.any { it > 0f } && usable(p.size, lengthMs, kept.lastModified(), System.currentTimeMillis()) } // silence may only be sound that wasn't there then
         val out = read ?: work().also { p ->
             runCatching {
                 DataOutputStream(kept.outputStream().buffered()).use { o -> o.writeUTF(key); o.writeInt(p.size); p.forEach { o.writeFloat(it) } }

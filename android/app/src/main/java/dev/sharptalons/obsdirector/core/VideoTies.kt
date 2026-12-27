@@ -80,15 +80,17 @@ object VideoTies {
 /** The list as kept: the videos whose working file is here, and those whose file is gone (their saved copy may not be). */
 internal fun splitVideos(all: List<PhoneVideo>): Pair<List<PhoneVideo>, List<PhoneVideo>> = all.partition { File(it.path).exists() }
 
-/** Copies [v]'s saved copy back to its working file; false, with nothing left behind, when it can't be read whole. */
-internal fun copyBack(v: PhoneVideo, open: () -> InputStream?): Boolean {
+/**
+ * Copies [v]'s saved copy back to its working file; false, with nothing left behind, when it can't be read whole or [place],
+ * which is given the whole copy to put there, says no.
+ */
+internal fun copyBack(v: PhoneVideo, place: (File) -> Boolean = { SafeWrite.replace(it, File(v.path)); true }, open: () -> InputStream?): Boolean {
     val part = File(v.path + ".back")
     return runCatching {
         part.parentFile?.mkdirs()
         val got = open()?.use { from -> part.outputStream().use { from.copyTo(it) } } ?: 0L
         check(got > 0) { "nothing to read" }
         SafeWrite.sync(part)
-        SafeWrite.replace(part, File(v.path))
-        true
-    }.getOrElse { part.delete(); false }
+        place(part)
+    }.getOrDefault(false).also { if (!it) part.delete() }
 }

@@ -95,4 +95,12 @@ class PlayPathTest {
         t.tap(3_000); t.finding(3_001); t.found(3_010)
         assertEquals(null, t.sound(3_200))
     }
+
+    /** a waveform cut short by a failed read isn't kept for good */
+    @Test fun aShortWaveformIsReadAgainTheNextDay() {
+        val day = 86_400_000L
+        assertTrue(PeaksCache.usable(6_000, 60_000, 0, 9 * day))
+        assertTrue(PeaksCache.usable(1_000, 60_000, 0, day - 1))
+        org.junit.Assert.assertFalse(PeaksCache.usable(1_000, 60_000, 0, day))
+    }
 }

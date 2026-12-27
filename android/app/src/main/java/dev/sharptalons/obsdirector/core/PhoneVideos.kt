@@ -205,11 +205,24 @@ object PhoneVideos {
         if (vanished.isNotEmpty()) videosState.update { all -> all - vanished.map { it.key }.toSet() }
     }
 
-    @Synchronized
+    /** being copied back now, by path */
+    private val copying = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Copying takes a while, so nothing else waits for it: only putting the finished copy in its place is one step with the list. */
     internal fun bringBack(v: PhoneVideo, room: (Long) -> Boolean = ::roomFor, open: () -> java.io.InputStream? = { SavedFiles.open(app, v.savedUri) }) {
         // deleted meanwhile: it stays deleted
         if (v.savedUri.isEmpty() || lost[v.key] !== v || v.key in videosState.value || !room(v.bytes)) return
-        if (!copyBack(v, open)) return
+        if (!copying.add(v.path)) return
+        try { copyBack(v, { part -> placeBack(v.path, part) }, open) } finally { copying.remove(v.path) }
+    }
+
+    /** The whole copy [part] becomes the working file at [path]; false when the video was deleted, or came anew, meanwhile. */
+    @Synchronized
+    private fun placeBack(path: String, part: File): Boolean {
+        // looked up again: it may have been tied to its clip, or its saved copy moved, while it was copied
+        val v = lost.values.firstOrNull { it.path == path } ?: return false
+        if (v.key in videosState.value || File(path).exists()) return false
+        SafeWrite.replace(part, File(path))
         // what Clip Studio kept beside it went with it
         val back = v.copy(original = v.original.takeIf { it.isNotEmpty() && File(it).exists() }.orEmpty(),
             base = v.base.takeIf { it.isNotEmpty() && File(it).exists() }.orEmpty())
@@ -217,6 +230,7 @@ object PhoneVideos {
         videosState.update { it + (back.key to back) }
         save()
         AppLog.i("video", "A video was copied back from its saved copy.")
+        return true
     }
 
     private fun roomFor(bytes: Long): Boolean = PhoneStorage.read(app).let { dev.sharptalons.obsdirector.ui.enoughRoom(bytes, it.freeBytes, it.totalBytes) }

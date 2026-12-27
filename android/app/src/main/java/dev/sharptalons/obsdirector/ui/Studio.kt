@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -109,6 +110,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -144,6 +147,8 @@ import dev.sharptalons.obsdirector.core.StudioExport
 import dev.sharptalons.obsdirector.core.StudioLayerKind
 import dev.sharptalons.obsdirector.core.StudioProject
 import dev.sharptalons.obsdirector.core.StudioProjects
+import dev.sharptalons.obsdirector.core.SubjectPlan
+import dev.sharptalons.obsdirector.core.SubjectTrack
 import dev.sharptalons.obsdirector.core.VideoPart
 import dev.sharptalons.obsdirector.core.WordBlock
 import kotlinx.coroutines.Dispatchers
@@ -203,11 +208,23 @@ internal class StudioUi(startTab: StudioCat) {
     /** the Export sheet's "Where it goes": in place of the video on the phone, or a separate file */
     var replace by mutableStateOf(true)
     internal var player: StudioPlayer? by mutableStateOf(null)
+    /** Track subject's looking and paths, while the studio is open (video projects) */
+    var tracking: StudioTracking? = null
     /** the music's lowering for speech as the preview has it, for a save that makes the video */
     var duck: FloatArray = FloatArray(0)
     val playing: Boolean get() = player?.playing == true
 
     fun seek(ms: Long) { t = ms.coerceAtLeast(0); player?.seek(t) }
+
+    /** Whether the crop follows a person now: Track subject is on and the canvas cuts the picture. */
+    fun canvasTracked(p: StudioProject): Double? = if (p.track) SubjectPlan.canvas(p) else null
+
+    /** The paths the video of [p] is made with, by file. */
+    fun crops(p: StudioProject): Map<String, SubjectTrack.Path> {
+        val canvas = canvasTracked(p) ?: return emptyMap()
+        val tracking = tracking ?: return emptyMap()
+        return p.parts.map { it.path }.distinct().mapNotNull { path -> tracking.track(path, canvas, p.follows)?.let { path to it.path } }.toMap()
+    }
     fun pause() { player?.pause() }
     fun choose(p: Pick?) { chosen = p; slider = null }
 }
@@ -295,6 +312,13 @@ internal object StudioIcons {
         return line("shape$ratio") { moveTo(x + 2f, y); lineTo(x + w - 2f, y); quadTo(x + w, y, x + w, y + 2f); lineTo(x + w, y + h - 2f)
             quadTo(x + w, y + h, x + w - 2f, y + h); lineTo(x + 2f, y + h); quadTo(x, y + h, x, y + h - 2f); lineTo(x, y + 2f); quadTo(x, y, x + 2f, y); close() }
     }
+    /** a person in frame corners */
+    val track = line("track") {
+        moveTo(3f, 7f); lineTo(3f, 3f); lineTo(7f, 3f); moveTo(17f, 3f); lineTo(21f, 3f); lineTo(21f, 7f)
+        moveTo(21f, 17f); lineTo(21f, 21f); lineTo(17f, 21f); moveTo(7f, 21f); lineTo(3f, 21f); lineTo(3f, 17f)
+        moveTo(12f, 6.5f); curveTo(15.3f, 6.5f, 15.3f, 11.5f, 12f, 11.5f); curveTo(8.7f, 11.5f, 8.7f, 6.5f, 12f, 6.5f)
+        moveTo(7.5f, 18f); curveTo(8f, 13f, 16f, 13f, 16.5f, 18f)
+    }
     /** ]|[ : the line splits the part */
     val split = line("split") { moveTo(12f, 3f); lineTo(12f, 21f); moveTo(8f, 6f); lineTo(5f, 6f); lineTo(5f, 18f); lineTo(8f, 18f); moveTo(16f, 6f); lineTo(19f, 6f); lineTo(19f, 18f); lineTo(16f, 18f) }
     /** ×|: what is before the line goes */
@@ -341,6 +365,13 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         lifecycle.addObserver(watch)
         onDispose { lifecycle.removeObserver(watch); leaveStudio(ed, ui); StudioImports.closed(ed) }
     }
+
+    // Track subject: what the parts use is looked through, once, while editing goes on
+    val tracking = remember { StudioTracking(context.applicationContext, scope) }.also { ui.tracking = it }
+    val tracked = ui.canvasTracked(p)
+    fun trackingOff(why: String) { ed.trackOff(); Director.toast(why) }
+    LaunchedEffect(tracked != null, p.parts) { if (tracked != null) tracking.find(p.parts, ::trackingOff) else tracking.stop() }
+    val lost = if (tracked == null) emptyList() else SubjectPlan.lostSpans(p.parts) { tracking.track(it, tracked, p.follows) }
 
     // the preview: the parts played gaplessly, the song with them
     val player = remember { runCatching { StudioPlayer(context) }.onFailure { dev.sharptalons.obsdirector.core.AppLog.w("studio", "No preview player: ${it.message}") }.getOrNull() }
@@ -461,6 +492,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     var progress by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf<Transformer?>(null) }
     var made by remember { mutableStateOf<Made?>(null) }
+    var waiting by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     DisposableEffect(Unit) { onDispose { running?.cancel() } }
     fun export() {
         ui.pause()
@@ -471,6 +503,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         val (w, h) = side.sizeOf(proj, proj.small)
         val about = listOfNotNull(proj.shape?.label ?: if (video) "As filmed" else StudioExport.Shape.TALL.label, "$w × $h", if (proj.small) "WhatsApp size" else null)
         progress = 0
+        fun make() {
         running = side.startExport(proj, duck, out, { progress = it }) { err ->
             running = null
             if (err != null) { progress = null; Director.toast("Couldn't make the video ($err)."); return@startExport }
@@ -486,6 +519,10 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             }
         }
         if (running == null) progress = null
+        }
+        // with Track subject, the looking finishes first: never a video with the person cut off for want of it
+        if (ui.canvasTracked(proj) == null) make()
+        else waiting = scope.launch { if (tracking.ready(proj.parts, ::trackingOff) && progress != null) make() else progress = null }
     }
 
     // over everything, in a window of its own (in place for previews and tests)
@@ -524,7 +561,17 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                                 EditorIconButton(Icons.Outlined.Fullscreen, "Full screen") { ui.fullScreen = true }
                             })
                         }
-                        StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH),
+                        tracking.progress?.let { done ->
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Finding the person · $done%", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), modifier = Modifier.weight(1f))
+                                    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { tracking.stop(); ed.edit { copy(track = false) } }
+                                        .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text("Stop", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium)) }
+                                }
+                                LinearProgressIndicator({ done / 100f }, Modifier.fillMaxWidth().height(2.dp), color = T.primary, trackColor = T.raised)
+                            }
+                        }
+                        StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH), lost = lost,
                             onAddWords = { ui.tab = StudioCat.WORDS; addWords(ed, ui, "title") },
                             onAddPhotos = { ui.tab = StudioCat.PICTURE; side.onAddPhotos() },
                             onAddMusic = { ui.tab = StudioCat.SOUND; pickSong.launch("audio/*") })
@@ -560,7 +607,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ed.setDraft(null); ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
         }, onDismiss = { ed.setDraft(null); keepStudio(ed.project); ui.editing = null })
     }
-    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { running?.cancel(); running = null; progress = null },
+    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { waiting?.cancel(); tracking.stop(); running?.cancel(); running = null; progress = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
         onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName, name = name, createdAt = createdAt, clip = clip, source = source, sourceName = sourceName) }; ui.seek(0) },
@@ -624,7 +671,10 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
         }
         return
     }
-    ToolRow {
+    // Canvas has seven keys for a video, Track subject the last: they share the width, so all are in sight. With large text or on
+    // a narrow phone there isn't room for that, and the row scrolls
+    val roomForAll = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 360.dp && !bigText()
+    ToolRow(fit = chosen == null && video && ui.tab == StudioCat.CANVAS && roomForAll) {
         when (chosen) {
             is Pick.Words -> {
                 val w = p.words.firstOrNull { it.id == chosen.id }
@@ -703,6 +753,16 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                     if (video) ToolKey("As filmed", StudioIcons.shape(side.videoAspect ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
                     StudioExport.Shape.entries.forEach { sh -> ToolKey(sh.label, StudioIcons.shape(sh.ratio), on = p.shape == sh || (!video && p.shape == null && sh == StudioExport.Shape.TALL)) { ed.edit { copy(shape = sh) } } }
                     ToolKey(if (p.fill) "Fill" else "Fit", if (p.fill) Icons.Outlined.Crop else Icons.Outlined.FitScreen, on = p.fill) { ed.edit { copy(fill = !fill) } }
+                    if (video) ToolKey("Track subject", StudioIcons.track, on = p.track, state = if (p.track) "On" else "Off") {
+                        val canvas = SubjectPlan.canvas(p)
+                        val aspect = side.videoAspect ?: (16f / 9f)
+                        when {
+                            p.track -> { ui.tracking?.stop(); ed.edit { copy(track = false) } }
+                            canvas == null || !SubjectPlan.cuts((aspect * 1080).toInt(), 1080, canvas) -> Director.toast(NOTHING_TO_FOLLOW)
+                            ui.tracking?.finder?.available == false -> Director.toast(CANT_TRACK)
+                            else -> ed.edit { copy(track = true) }
+                        }
+                    }
                 }
                 StudioCat.TRIM -> {
                     val inside = p.parts.indices.any { i -> val s = Cuts.startOf(p.parts, i); ui.t > s && ui.t < s + p.parts[i].lengthMs }
@@ -743,7 +803,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
 /** A key with a picture instead of an icon (the photos to choose a thumbnail from). */
 @Composable
 private fun RowScope.PictureKey(label: String, bmp: ImageBitmap?, on: Boolean, onClick: () -> Unit) {
-    Column(Modifier.widthIn(min = 64.dp, max = 96.dp).height(56.dp).clip(RoundedCornerShape(16.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
+    Column(Modifier.widthIn(min = 64.dp, max = 96.dp).heightIn(min = 56.dp).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(if (on) T.secondaryContainer else Color.Transparent)
         .clickable(role = Role.RadioButton, onClick = onClick).semantics(mergeDescendants = true) { selected = on; contentDescription = "$label as the thumbnail" }.padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Box(Modifier.size(40.dp, 28.dp).clip(RoundedCornerShape(6.dp)).background(T.raised).then(if (on) Modifier.border(2.dp, T.primary, RoundedCornerShape(6.dp)) else Modifier)) {
@@ -870,6 +930,7 @@ private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
             }
             if (!replace) NewFile(ed, side, total, busy)
         }
+        ui.tracking?.progress?.takeIf { progress != null }?.let { Text("Finding the person · $it%", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum")) }
         if (progress != null && !replace) {
             Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite; contentDescription = "Making the video, $progress percent" }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -89,6 +89,10 @@ data class StudioProject(
     val sourceName: String = "",
     /** words in the word box, not confirmed yet: it opens with them again */
     val draft: WordBlock? = null,
+    /** Track subject: where the canvas cuts the picture, the crop follows a person */
+    val track: Boolean = false,
+    /** the people chosen by a tap instead of the one picked */
+    val follows: List<FollowTap> = emptyList(),
 ) {
     /** there is something of the person's in it: it belongs in the list. One never changed isn't listed (nor deleted). */
     val holdsWork: Boolean get() = dirty || updatedAt > 0 || shots.isNotEmpty() || photos.isNotEmpty() || music != null ||
@@ -140,7 +144,8 @@ internal fun named(projects: List<StudioProject>): List<StudioProject> {
 
 /** The video project [p] with the parts that use the file [from] using [to] instead; [p] itself when none does. */
 internal fun repointed(p: StudioProject, from: String, to: String): StudioProject =
-    if (p.parts.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it })
+    if (p.parts.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it },
+        follows = p.follows.map { if (it.path == from) it.copy(path = to) else it })
 
 /**
  * Which projects stay at the app's start: every one of a clip that still exists, whatever recording or OBS file its key
@@ -474,6 +479,9 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
         if (name == project.name) return
         project = project.copy(name = name, updatedAt = project.updatedAt.takeIf { it > 0 } ?: clock())
     }
+
+    /** Tracking that found nothing to do goes off again: not a step of the person's. */
+    fun trackOff() { if (project.track) project = project.copy(track = false) }
 
     /** The word box's unconfirmed words: kept with the project, but not a step and no change of it. */
     fun setDraft(draft: WordBlock?) { if (draft != project.draft) project = project.copy(draft = draft) }

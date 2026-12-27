@@ -3,6 +3,10 @@ package dev.sharptalons.obsdirector.ui
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -60,6 +64,16 @@ import dev.sharptalons.obsdirector.core.StudioExport
 import dev.sharptalons.obsdirector.core.StudioProject
 import dev.sharptalons.obsdirector.core.VideoEdit
 import dev.sharptalons.obsdirector.core.WordBlock
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.font.FontWeight
+import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.SubjectPlan
+import dev.sharptalons.obsdirector.core.VideoPart
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -184,7 +198,10 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     else if (!consumedByChild) when {
                         hitWord != null -> ui.choose(Pick.Words(hitWord.id))
                         photo != null -> ui.choose(Pick.Photo(photo.id))
-                        else -> if (ui.playing) ui.pause() else ui.player?.play()
+                        // Track subject: a tap on another person follows them from the start of that part on
+                        else -> if (!followTap(ed, ui, tNow, down.position.x / w.toDouble(), down.position.y / h.toDouble())) {
+                            if (ui.playing) ui.pause() else ui.player?.play()
+                        }
                     }
                 }
             }) {
@@ -199,6 +216,7 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                 }
             }
             if (!full) Marks(p, ui.chosen, showing, guides)
+            TrackingMarks(p, ui, t, full)
             if (!video && p.shots.isEmpty() && p.words.isEmpty() && !full) Column(Modifier.align(Alignment.Center).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.muted)
@@ -263,12 +281,22 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
     // the full screen has its own surface; the one under it lets go meanwhile
     if (ui.fullScreen && !full) return
     val va = side.videoAspect ?: (16f / 9f)
+    // Track subject: the picture is moved so that the frame is where the export will cut it
+    val canvas = ui.canvasTracked(p)
+    val (part, fileMs) = partAt(p, t)
+    val follow = if (canvas != null && part != null) ui.tracking?.track(part.path, canvas, p.follows) else null
     val (vw, vh) = when {
+        follow != null -> (fw / follow.path.cropW.toFloat()) to (fh / follow.path.cropH.toFloat())
         p.shape == null -> fw to fh
         p.fill -> maxOf(fw, fh * va).let { it to it / va }
         else -> minOf(fw, fh * va).let { it to it / va }
     }
     val shift = fw * 0.25f * VideoEdit.besideAmount(p.photos, t)
+    // while the looking still goes on, what it finds can change the path under the playhead: the picture goes there smoothly
+    val finding = ui.tracking?.progress != null
+    val ease: AnimationSpec<Float> = if (finding) tween(500) else snap()
+    val acrossBy by animateFloatAsState(if (follow == null) 0f else (0.5f - follow.path.x(fileMs).toFloat()) * vw, ease, label = "across")
+    val downBy by animateFloatAsState(if (follow == null) 0f else (0.5f - follow.path.y(fileMs).toFloat()) * vh, ease, label = "down")
     // this view's own surface while it exists; it goes to whichever player is there now, whichever of the two comes first
     var surface by remember { mutableStateOf<Surface?>(null) }
     val player = ui.player
@@ -289,7 +317,7 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
                     override fun surfaceDestroyed(h: SurfaceHolder) { ui.player?.clearSurface(h.surface); surface = null }
                 })
             }
-        }, modifier = Modifier.requiredSize(vw.dp, vh.dp).offset(x = (-shift).dp))
+        }, modifier = Modifier.requiredSize(vw.dp, vh.dp).offset(x = (-shift + acrossBy).dp, y = downBy.dp))
     }
 }
 
@@ -324,5 +352,60 @@ private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, gui
             }
             else -> {}
         }
+    }
+}
+
+/** The part showing at [t] of the project, and the time in its file. */
+private fun partAt(p: StudioProject, t: Long): Pair<VideoPart?, Long> {
+    val (i, at) = Cuts.at(p.parts, t)
+    return p.parts.getOrNull(i) to at
+}
+
+/** A tap at ([fx], [fy]) of the frame: when another person is under it, they are followed from that part's start. */
+private fun followTap(ed: StudioEditor, ui: StudioUi, t: Long, fx: Double, fy: Double): Boolean {
+    val p = ed.project
+    val canvas = ui.canvasTracked(p) ?: return false
+    val (part, fileMs) = partAt(p, t)
+    val tracking = ui.tracking ?: return false
+    if (part == null) return false
+    val known = tracking.known[part.path] ?: return false
+    val follow = tracking.track(part.path, canvas, p.follows) ?: return false
+    val tap = SubjectPlan.tapped(known, follow, part, fileMs, fx, fy) ?: return false
+    ed.edit { copy(follows = SubjectPlan.followed(follows, tap)) }
+    Director.toast("Following this person")
+    return true
+}
+
+/**
+ * What shows that Track subject is on, in the preview and its full screen only: a small label at the top left ("Tracking",
+ * amber "Not found here"), and four corner marks round the person followed.
+ */
+@Composable
+private fun BoxScope.TrackingMarks(p: StudioProject, ui: StudioUi, t: Long, full: Boolean) {
+    val canvas = ui.canvasTracked(p) ?: return
+    val (part, fileMs) = partAt(p, t)
+    val mark = SubjectPlan.mark(part?.let { ui.tracking?.track(it.path, canvas, p.follows) }, fileMs)
+    mark.box?.let { b ->
+        Canvas(Modifier.fillMaxSize()) {
+            val pad = 4.dp.toPx()
+            val l = (b.x * size.width).toFloat() - pad; val r = ((b.x + b.w) * size.width).toFloat() + pad
+            val top = (b.y * size.height).toFloat() - pad; val bottom = ((b.y + b.h) * size.height).toFloat() + pad
+            val x0 = l.coerceIn(1f, size.width - 1f); val x1 = r.coerceIn(1f, size.width - 1f)
+            val y0 = top.coerceIn(1f, size.height - 1f); val y1 = bottom.coerceIn(1f, size.height - 1f)
+            val arm = minOf(14.dp.toPx(), (x1 - x0) / 3, (y1 - y0) / 3)
+            val ink = Color.White.copy(alpha = 0.85f); val thin = 2.dp.toPx()
+            for ((x, dx) in listOf(x0 to arm, x1 to -arm)) for ((y, dy) in listOf(y0 to arm, y1 to -arm)) {
+                drawLine(ink, Offset(x, y), Offset(x + dx, y), thin)
+                drawLine(ink, Offset(x, y), Offset(x, y + dy), thin)
+            }
+        }
+    }
+    val ink = if (mark.lost) T.warning else Color.White
+    // said once when it changes, not all the time
+    Row(Modifier.align(Alignment.TopStart).padding(start = if (full) 60.dp else 8.dp, top = if (full) 16.dp else 8.dp).clip(RoundedCornerShape(12.dp))
+        .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 8.dp, vertical = 3.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Icon(StudioIcons.track, null, tint = ink, modifier = Modifier.size(14.dp))
+        Text(if (mark.lost) "Not found here" else "Tracking", style = Type.small.copy(color = ink, fontWeight = FontWeight.SemiBold))
     }
 }

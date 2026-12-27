@@ -411,7 +411,7 @@ object VideoEdit {
     fun render(context: Context, parts: List<VideoPart>, words: List<WordBlock>, small: Boolean, out: File,
                progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), shape: StudioExport.Shape? = null, fill: Boolean = true,
                music: StudioExport.Music? = null, duck: FloatArray = FloatArray(0), soundVolume: Float = 1f, cover: String = "",
-               done: (String?) -> Unit): Transformer {
+               crops: Map<String, SubjectTrack.Path> = emptyMap(), done: (String?) -> Unit): Transformer {
         val first = parts.firstOrNull { !it.still } ?: parts.first()
         val (w, h) = if (shape == null) sizeOf(first.path, small) else shape.size(small).let { it.w to it.h }
         val bitrate = shape?.size(small)?.bitrate ?: if (small) 1_500_000 else 8_000_000
@@ -423,6 +423,11 @@ object VideoEdit {
             val offset = at
             at += p.lengthMs
             val effects = ArrayList<Effect>()
+            // Track subject: each frame cut where the person is, before it is sized (the path the preview shows)
+            crops[p.path]?.takeIf { shape != null && fill }?.let { path ->
+                val clock = LocalClock()
+                effects += SubjectCrop(path) { us -> p.fromMs + clock.at(us) / 1000 }
+            }
             effects += Presentation.createForWidthAndHeight(w, h, layout)
             if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
             val overlays = ArrayList<TextureOverlay>()
@@ -469,8 +474,9 @@ object VideoEdit {
      * Makes the video of a project [p] of a clip's video: its parts, words, photos, music, shape (null: as filmed) and
      * thumbnail, as [render] does. [duck] is the song's lowering for speech ([StudioExport.duckCurve]) if wanted.
      */
-    fun renderProject(context: Context, p: StudioProject, duck: FloatArray, out: File, progress: (Int) -> Unit, done: (String?) -> Unit): Transformer =
-        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, done)
+    fun renderProject(context: Context, p: StudioProject, duck: FloatArray, out: File, progress: (Int) -> Unit, done: (String?) -> Unit,
+                      crops: Map<String, SubjectTrack.Path> = emptyMap()): Transformer =
+        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, crops, done)
 
     /** The video's frame size (upright), even numbers; 1280×720 or 1920×1080 when it can't be read. */
     fun sizeOf(path: String, small: Boolean): Pair<Int, Int> = runCatching {

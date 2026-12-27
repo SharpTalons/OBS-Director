@@ -142,6 +142,49 @@ class SubjectTrackTest {
         assertEquals(0.7, p.x(16_000), 0.02)
     }
 
+    /** The crop's largest step in 100 ms: [FAST] is more than it ever takes following someone who runs. */
+    private fun step(p: Path, ms: Long) = (0L..ms - 100 step 10).maxOf { abs(p.x(it + 100) - p.x(it)) }
+    private val FAST = 0.06
+
+    /** Gone, and back at [there]: in frame from the first look, and no quicker on the way than in following. */
+    private fun comesBack(from: Double, there: Double, gone: LongRange = 6000L..12_000L) {
+        val l = looks(20_000) { if (it in gone) emptyList() else listOf(person(if (it < gone.first) from else there)) }
+        val p = path(l, 20_000)
+        val back = l.first { it.t > gone.last }.t
+        holds(p, 20_000) { if (it < gone.first - 200) person(from) else if (it >= back) person(there) else null }
+        assertTrue("a step of ${step(p, 20_000)} from $from to $there", step(p, 20_000) <= FAST)
+        if (gone.last - gone.first > 4000) assertEquals("it stays where they were until it goes over", p.x(gone.first), p.x(gone.first + 500), 1e-9)
+    }
+
+    @Test fun aReturnAtTheOtherSideIsGlidedTo() = comesBack(0.2, 0.8)
+
+    @Test fun aReturnNearAnEdge() { comesBack(0.5, 0.06); comesBack(0.5, 0.94) }
+
+    @Test fun aReturnAfterALossBarelyLongEnough() = comesBack(0.12, 0.88, 6000L..7800L)
+
+    @Test fun lostAtTheVeryStartAndTheVeryEnd() {
+        val l = looks(20_000) { if (it in 5000..9000) listOf(person(0.75)) else emptyList() }
+        val p = path(l, 20_000)
+        holds(p, 20_000) { if (it in 5000..9000) person(0.75) else null }
+        for (t in 0L..20_000 step 16) assertEquals("at $t: there before they are, and after", 0.75, p.x(t), 0.02)
+        assertTrue(step(p, 20_000) <= FAST)
+    }
+
+    @Test fun backOnlyForAMoment() {
+        val l = looks(20_000) { if (it < 5000) listOf(person(0.25)) else if (it == 10_000L) listOf(person(0.75)) else if (it >= 15_000) listOf(person(0.25)) else emptyList() }
+        val p = path(l, 20_000)
+        holds(p, 20_000) { if (it < 4800) person(0.25) else if (it == 10_000L) person(0.75) else if (it >= 15_000) person(0.25) else null }
+        assertTrue("a step of ${step(p, 20_000)}", step(p, 20_000) <= FAST)
+    }
+
+    /** Still being looked through, the return isn't known: it stays; once it is, the way there is smooth. */
+    @Test fun whatIsNotKnownYetIsNotLookedAhead() {
+        val l = looks(20_000) { if (it in 6000..12_000) emptyList() else listOf(person(if (it < 6000) 0.2 else 0.8)) }
+        val soFar = path(l.filter { it.t <= 11_000 }, 11_000)
+        for (t in 6000L..11_000 step 100) assertEquals(soFar.x(6000), soFar.x(t), 1e-9)
+        assertTrue(step(soFar, 11_000) <= FAST)
+    }
+
     @Test fun shortLossGoesEvenlyBetween() {
         val l = looks(6000) { if (it in 2000..3000) emptyList() else listOf(person(0.2 + 0.5 * it / 6000)) }
         val p = path(l, 6000)

@@ -47,7 +47,8 @@ object SubjectTrack {
     const val STILL_DRIFT = 0.6        // of DEAD: more drift than this between halves is walking
     const val SMOOTH_R = 10            // samples each side in the smoothing
     const val SMOOTH_PASSES = 2
-    const val GLIDE_MS = 1000L         // the way back after a loss starts this long before
+    const val GLIDE_MS = 1000L         // the way over to where they come back takes at least this long
+    const val GLIDE_SPEED = 0.5        // ... and longer, so that it is never quicker than this (picture widths or heights a second)
 
     // --- who ---
 
@@ -297,14 +298,61 @@ object SubjectTrack {
         return Path(cw, ch, lost, parts)
     }
 
-    /** One direction of one shot's path. [size] is the crop's share of the picture that way. */
+    /**
+     * One direction of one shot's path. [size] is the crop's share of the picture that way. Where the person is lost, the crop
+     * stays where they were and then goes over to where they come back, so that it is there when they are: each stretch they
+     * are seen in is worked out on its own, and the way from one to the next is laid between.
+     */
     private fun axis(s: Shot, times: LongArray, size: Double, before: Double, across: Boolean): DoubleArray {
         val n = times.size
         if (size >= 1.0 - 1e-9) return DoubleArray(n) { 0.5 }
         val low = size / 2
         val high = 1 - size / 2
-        val seen = s.seen
-        if (seen.isEmpty()) return DoubleArray(n) { before.coerceIn(low, high) }
+        if (s.seen.isEmpty()) return DoubleArray(n) { before.coerceIn(low, high) }
+
+        // the stretches without a loss between their sightings
+        val runs = ArrayList<List<Pair<Long, Box>>>()
+        var from = 0
+        for (i in 1..s.seen.size) if (i == s.seen.size || s.seen[i].first - s.seen[i - 1].first > LOST_MS) {
+            runs += s.seen.subList(from, i)
+            from = i
+        }
+        val out = DoubleArray(n)
+        var end = -1 // the last sample laid
+        for ((k, run) in runs.withIndex()) {
+            val first = run.first().first
+            val last = run.last().first
+            // the samples of this run: from the one at or before the first sighting to the one at or after the last
+            var a = if (k == 0 && first - s.fromMs <= LOST_MS) 0 else ((first - s.fromMs) / STEP_MS).toInt().coerceIn(0, n - 1)
+            val b = if (k == runs.lastIndex && s.toMs - last <= LOST_MS) n - 1
+                else ceil((last - s.fromMs).toDouble() / STEP_MS).toInt().coerceIn(a, n - 1)
+            a = a.coerceAtLeast(end + 1).coerceAtMost(b)
+            val here = follow(run, times.copyOfRange(a, b + 1), size, across)
+            if (end < 0) out.fill(here[0], 0, a) else glide(out, times, end, a, here[0])
+            here.copyInto(out, a)
+            end = b
+        }
+        out.fill(out[end], end + 1, n)
+        return out
+    }
+
+    /** From the sample [from] to the sample [to], where the crop is at [value]: still, then over, easing in and out. */
+    private fun glide(out: DoubleArray, times: LongArray, from: Int, to: Int, value: Double) {
+        if (to <= from + 1) return
+        val was = out[from]
+        // (an eased way is 1.5 times as quick at its middle as on average)
+        val takes = max(GLIDE_MS.toDouble(), 1500.0 * abs(value - was) / GLIDE_SPEED).coerceAtMost((times[to] - times[from]).toDouble())
+        for (i in from + 1 until to) {
+            val u = ((times[i] - (times[to] - takes)) / takes).coerceIn(0.0, 1.0)
+            out[i] = was + (value - was) * u * u * (3 - 2 * u)
+        }
+    }
+
+    /** The path through [times] while the person is seen ([seen], with no loss in it). */
+    private fun follow(seen: List<Pair<Long, Box>>, times: LongArray, size: Double, across: Boolean): DoubleArray {
+        val n = times.size
+        val low = size / 2
+        val high = 1 - size / 2
 
         // where the middle may be with this box in the picture: head and shoulders inside, with room
         fun bounds(b: Box, out: DoubleArray) {
@@ -329,17 +377,9 @@ object SubjectTrack {
             val (ta, a) = seen[at]
             if (t <= ta || at + 1 >= seen.size) return a
             val (tb, b) = seen[at + 1]
-            if (tb - ta > LOST_MS) return a
             val f = (t - ta).toDouble() / (tb - ta)
             return Box(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.w + (b.w - a.w) * f, a.h + (b.h - a.h) * f, a.score)
         }
-        /* Whether anyone has to be in frame at [t]: not in the middle of a loss. */
-        fun held(t: Long): Boolean {
-            val (ta, _) = seen[at]
-            if (t <= ta || at + 1 >= seen.size) return t - ta <= LOST_MS && ta - t <= LOST_MS
-            return seen[at + 1].first - ta <= LOST_MS
-        }
-
         val hardLo = DoubleArray(n) { low }
         val hardHi = DoubleArray(n) { high }
         val softLo = DoubleArray(n)
@@ -350,19 +390,14 @@ object SubjectTrack {
         for (i in 0 until n) {
             val t = times[i]
             val b = boxAt(t)
-            val must = held(t)
-            var lo = low
-            var hi = high
-            if (must) {
-                bounds(b, two)
-                lo = two[0]
-                hi = two[1]
-                // this sample's limits also hold for the steps on each side of it
-                hardLo[i] = max(hardLo[i], lo)
-                hardHi[i] = min(hardHi[i], hi)
-                if (i > 0) { hardLo[i - 1] = max(hardLo[i - 1], lo); hardHi[i - 1] = min(hardHi[i - 1], hi) }
-                if (i + 1 < n) { hardLo[i + 1] = max(hardLo[i + 1], lo); hardHi[i + 1] = min(hardHi[i + 1], hi) }
-            }
+            bounds(b, two)
+            val lo = two[0]
+            val hi = two[1]
+            // this sample's limits also hold for the steps on each side of it
+            hardLo[i] = max(hardLo[i], lo)
+            hardHi[i] = min(hardHi[i], hi)
+            if (i > 0) { hardLo[i - 1] = max(hardLo[i - 1], lo); hardHi[i - 1] = min(hardHi[i - 1], hi) }
+            if (i + 1 < n) { hardLo[i + 1] = max(hardLo[i + 1], lo); hardHi[i + 1] = min(hardHi[i + 1], hi) }
             // a sighting between two samples limits both
             while (k < seen.size && seen[k].first <= t) {
                 if (i > 0 && seen[k].first > times[i - 1]) {
@@ -372,9 +407,8 @@ object SubjectTrack {
                 k++
             }
             aim[i] = (if (across) b.cx else b.cy).coerceIn(low, high).coerceIn(lo, hi)
-            val free = !must && k < seen.size && seen[k].first - t <= GLIDE_MS
-            softLo[i] = if (free) low else max(lo, aim[i] - DEAD * size)
-            softHi[i] = if (free) high else min(hi, aim[i] + DEAD * size)
+            softLo[i] = max(lo, aim[i] - DEAD * size)
+            softHi[i] = min(hi, aim[i] + DEAD * size)
         }
         for (i in 0 until n) {
             if (hardLo[i] > hardHi[i]) {

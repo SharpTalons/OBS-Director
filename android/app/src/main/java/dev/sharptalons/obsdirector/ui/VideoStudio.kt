@@ -89,6 +89,7 @@ import dev.sharptalons.obsdirector.core.Skip
 import dev.sharptalons.obsdirector.core.StudioEditor
 import dev.sharptalons.obsdirector.core.StudioProject
 import dev.sharptalons.obsdirector.core.StudioProjects
+import dev.sharptalons.obsdirector.core.SubjectFinder
 import dev.sharptalons.obsdirector.core.VideoEdit
 import dev.sharptalons.obsdirector.core.VideoPart
 import dev.sharptalons.obsdirector.core.WordBlock
@@ -116,7 +117,9 @@ internal fun replacementOf(proj: StudioProject, fixed: List<VideoPart>): StudioP
 
 /** Everything of [p] that goes into the picture and sound of a video, as one mark: kept with the phone's video that was made. */
 internal fun madeOf(p: StudioProject): String = MessageDigest.getInstance("SHA-1")
-    .digest(listOf(p.parts, p.words, p.photos, p.music, p.soundVolume, p.shape, p.fill, p.cover).toString().toByteArray())
+    // (tracking is added only when on, so marks kept before it was there still match)
+    .digest((listOf(p.parts, p.words, p.photos, p.music, p.soundVolume, p.shape, p.fill, p.cover) + if (p.track) listOf("track", p.follows) else emptyList())
+        .toString().toByteArray())
     .joinToString("") { "%02x".format(it) }
 
 /**
@@ -278,12 +281,21 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                 v.original.ifEmpty {
                     val f = PhoneVideos.workFile("original-" + File(v.path).name)
                     withContext(Dispatchers.IO) { copyWhole(File(v.path), f) }
+                    SubjectFinder.copyKept(context, v.path, f.path)
                     f.path
                 }
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; AppLog.w("studio", "Couldn't keep the plain video: ${e.message}"); fail(null); return@launch }
             val fixed = proj.parts.map { if (it.path == v.path) it.copy(path = orig) else it }
+            // with Track subject, the looking finishes first
+            val tracking = ui.tracking
+            if (ui.canvasTracked(proj) != null && tracking != null && !tracking.ready(proj.parts) { ed.trackOff(); Director.toast(it) }) {
+                // (nothing to say when Stop was pressed)
+                if (progress != null) fail(null)
+                return@launch
+            }
+            val crops = ui.crops(proj).let { c -> c[v.path]?.let { c + (orig to it) } ?: c }
             val out = PhoneVideos.workFile("saving-" + File(v.path).name).apply { delete() }
-            running = runCatching { VideoEdit.renderProject(context, replacementOf(proj, fixed), ui.duck, out, progress = { progress = it }) { err ->
+            running = runCatching { VideoEdit.renderProject(context, replacementOf(proj, fixed), ui.duck, out, progress = { progress = it }, crops = crops, done = { err ->
                 running = null
                 if (err != null) { fail(err); return@renderProject }
                 // from here the video is put in place and noted as one piece, also if the studio is left
@@ -306,7 +318,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                     if (unchanged && here[0]) onClose()
                     }
                 }
-            } }.getOrElse { AppLog.w("studio", "Couldn't start saving the video: ${it.message}"); fail(null); null }
+            }) }.getOrElse { AppLog.w("studio", "Couldn't start saving the video: ${it.message}"); fail(null); null }
         }
     }
 
@@ -325,8 +337,8 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
             progress?.let { pr ->
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Saving the video · $pr%", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { running?.cancel(); running = null; progress = null }
+                        Text(ui.tracking?.progress?.let { "Finding the person · $it%" } ?: "Saving the video · $pr%", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { ui.tracking?.stop(); running?.cancel(); running = null; progress = null }
                             .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text("Stop", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium)) }
                     }
                     LinearProgressIndicator(progress = { pr / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp), color = T.primary, trackColor = T.raised)
@@ -345,7 +357,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         onSwap = { pk -> (pk as? Pick.Photo)?.let { swapping = it.id; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
         onPhotoLook = { photoSheet = it },
         onEditAudio = { ClipEditing.open(r, c) },
-        startExport = { proj, duck, out, prog, done -> VideoEdit.renderProject(context, proj, duck, out, prog, done) },
+        startExport = { proj, duck, out, prog, done -> VideoEdit.renderProject(context, proj, duck, out, prog, done, ui.crops(proj)) },
         sizeOf = { proj, small -> proj.shape?.size(small)?.let { it.w to it.h } ?: if (small) st.small else st.full },
         suggestedName = { proj ->
             val day = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(r.startedAt))

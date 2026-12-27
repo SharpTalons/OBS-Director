@@ -20,7 +20,11 @@ import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import dev.sharptalons.obsdirector.core.SubjectTrack.Box
 import dev.sharptalons.obsdirector.core.SubjectTrack.Look
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,7 +38,8 @@ import kotlin.math.roundToInt
 /**
  * Finds the people in a video, on the phone: MediaPipe's object detector with the EfficientDet-Lite0
  * model that comes in the app. Nothing is sent anywhere (the manifest takes away the way the library
- * would report its own use). About five looks a second, kept on disk so a file is done once.
+ * would report its own use). About five looks a second, kept on disk so a stretch of a file is done once.
+ * [SubjectLooker] says what of each picture the detector sees.
  */
 object SubjectFinder {
     private const val MODEL = "efficientdet_lite0_int8.tflite"
@@ -48,71 +53,164 @@ object SubjectFinder {
 
     private val one = Mutex()
 
+    /** What is known of a file: the looks made, and the stretches (ms) they cover. */
+    data class Found(val looks: List<Look>, val covered: List<LongRange>)
+
+    /** What is kept of [source] already, without looking. */
+    suspend fun kept(context: Context, source: String): Found = withContext(Dispatchers.IO) {
+        runCatching { open(context, source).let { (extractor, kept) -> extractor.release(); kept.found() } }.getOrDefault(Found(emptyList(), emptyList()))
+    }
+
+    /** What was looked through of the file at [from] counts for its copy at [to]. */
+    suspend fun copyKept(context: Context, from: String, to: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            val (a, old) = open(context, from); a.release()
+            val (b, new) = open(context, to); b.release()
+            if (new.found().looks.isEmpty()) { old.found().looks.forEach(new::add); old.covered.forEach { new.cover(it.first, it.last) } }
+        }
+        Unit
+    }
+
+    private fun uriOf(source: String): Uri = if (source.startsWith("/")) Uri.fromFile(File(source)) else Uri.parse(source)
+
+    private fun open(context: Context, source: String): Pair<MediaExtractor, Kept> {
+        val uri = uriOf(source)
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(context, uri, null)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: error("No picture in this video")
+            extractor.selectTrack(track)
+            val format = extractor.getTrackFormat(track)
+            val lengthMs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
+            val bytes = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
+            val kept = Kept(File(context.filesDir, "subjects/${key(source, bytes, lengthMs)}.looks"))
+            kept.read()
+            return extractor to kept
+        } catch (e: Exception) {
+            extractor.release()
+            throw e
+        }
+    }
+
     /**
-     * Everyone seen in [source] (a file path or content address). Picks up where an earlier run stopped;
-     * cancel the caller to stop. [progress] gets 0..1. Throws if the video or the detector can't be opened.
+     * Everyone seen in the stretches [need] (ms) of [source] (a file path or content address). Only what isn't kept yet is
+     * looked at; cancel the caller to stop, and the next call picks up where it stopped. [progress] gets 0..1 of what was left
+     * to do, [partial] what is known every so often. Throws if the video or the detector can't be opened.
      */
-    suspend fun find(context: Context, source: String, progress: (Float) -> Unit = {}): List<Look> = one.withLock {
+    suspend fun find(context: Context, source: String, need: List<LongRange>, progress: (Float) -> Unit = {},
+                     partial: (Found) -> Unit = {}): Found = one.withLock {
         withContext(Dispatchers.Default) {
-            val uri = if (source.startsWith("/")) Uri.fromFile(File(source)) else Uri.parse(source)
-            val extractor = MediaExtractor()
+            val (extractor, kept) = open(context, source)
             try {
-                extractor.setDataSource(context, uri, null)
-                val track = (0 until extractor.trackCount).firstOrNull {
-                    extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-                } ?: error("No picture in this video")
-                extractor.selectTrack(track)
-                val format = extractor.getTrackFormat(track)
-                val lengthMs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
-                val bytes = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
-                val kept = Kept(File(context.filesDir, "subjects/${key(source, bytes, lengthMs)}.looks"))
-                val looks = kept.read()
-                if (!kept.done) {
+                val todo = missing(need, kept.covered)
+                if (todo.isNotEmpty()) {
                     check(available) { "Subject tracking can't run on this phone" }
+                    val all = todo.sumOf { it.last - it.first }.coerceAtLeast(1)
+                    var doneMs = 0L
+                    val format = extractor.getTrackFormat((0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
                     detector(context).use { d ->
-                        decode(extractor, format, looks.lastOrNull()?.t) { t, picture ->
-                            coroutineContext.ensureActive()
-                            val look = Look(t, people(d, picture))
-                            kept.add(look)
-                            looks += look
-                            if (lengthMs > 0) progress((t.toFloat() / lengthMs).coerceIn(0f, 1f))
+                        for (stretch in todo) {
+                            var bitmap: Bitmap? = null
+                            var looker: SubjectLooker? = null
+                            var told = stretch.first
+                            // the decoder works on the next pictures while the detector looks at this one
+                            val pictures = Channel<Pair<Long, Bitmap>>(2)
+                            val decoding = launch(Dispatchers.IO) {
+                                runCatching {
+                                    decode(extractor, format, stretch) { t, small -> pictures.trySendBlocking(t to small.copy(Bitmap.Config.ARGB_8888, false)).getOrThrow() }
+                                }.fold({ pictures.close() }, { pictures.close(it) })
+                            }
+                            try { for ((t, picture) in pictures) {
+                                coroutineContext.ensureActive()
+                                bitmap = picture
+                                val l = looker ?: SubjectLooker(picture.width, picture.height) { part -> look(d, bitmap!!, part) }.also { looker = it }
+                                kept.add(l.look(t, thumb(picture)))
+                                progress(((doneMs + t - stretch.first).toFloat() / all).coerceIn(0f, 1f))
+                                if (t - told >= TELL_MS) { kept.cover(stretch.first, t); told = t; partial(kept.found()) }
+                                picture.recycle()
+                            } } finally {
+                                // stopped or failed: the decoder is let go before the file is
+                                pictures.cancel()
+                                withContext(NonCancellable) { decoding.join() }
+                            }
+                            kept.cover(stretch.first, stretch.last)
+                            doneMs += stretch.last - stretch.first
+                            partial(kept.found())
                         }
                     }
-                    kept.finish()
                 }
                 progress(1f)
-                looks
+                kept.found()
             } finally {
                 extractor.release()
             }
         }
     }
 
+    private const val TELL_MS = 3000L
+
+    /** The stretches of [need] not in [covered]; slivers shorter than a look are nothing. */
+    internal fun missing(need: List<LongRange>, covered: List<LongRange>): List<LongRange> {
+        val out = ArrayList<LongRange>()
+        for (n in joined(need)) {
+            var at = n.first
+            for (c in covered) {
+                if (c.last <= at || c.first >= n.last) continue
+                if (c.first - at >= EVERY_MS) out += at..c.first
+                at = maxOf(at, c.last)
+            }
+            if (n.last - at >= EVERY_MS) out += at..n.last
+        }
+        return out
+    }
+
+    /** [ranges] in order, those that touch or nearly do made one. */
+    internal fun joined(ranges: List<LongRange>): List<LongRange> {
+        val out = ArrayList<LongRange>()
+        for (r in ranges.sortedBy { it.first }) {
+            val last = out.lastOrNull()
+            if (last != null && r.first <= last.last + EVERY_MS) out[out.lastIndex] = last.first..maxOf(last.last, r.last) else out += r
+        }
+        return out
+    }
+
+    /** The picture as 32 x 18 grey values. */
+    private fun thumb(picture: Bitmap): IntArray = IntArray(32 * 18) { i ->
+        val p = picture.getPixel((i % 32 * 2 + 1) * picture.width / 64, (i / 32 * 2 + 1) * picture.height / 36)
+        ((p shr 16 and 255) * 3 + (p shr 8 and 255) * 6 + (p and 255)) / 10
+    }
+
     internal fun key(source: String, bytes: Long, lengthMs: Long): String =
         MessageDigest.getInstance("SHA-1").digest("v1|$source|$bytes|$lengthMs".toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-    /** A file's looks on disk, a line each, added to as they are made. */
+    /**
+     * A file's looks on disk, a line each, added to as they are made: "t;x,y,w,h,score;…", and "c from to" for a stretch
+     * that is wholly looked at.
+     */
     internal class Kept(private val file: File) {
-        var done = false
+        private val looks = java.util.TreeMap<Long, Look>()
+        var covered: List<LongRange> = emptyList()
             private set
 
-        fun read(): MutableList<Look> {
-            val out = ArrayList<Look>()
-            if (!file.exists()) return out
+        fun read() {
+            looks.clear(); covered = emptyList()
+            if (!file.exists()) return
             val text = file.readText()
             // a line cut short by the app closing is dropped
             val whole = text.substring(0, text.lastIndexOf('\n') + 1)
-            var good = 0
-            for (line in whole.split('\n').dropLast(1)) {
-                if (line == "done") { done = true; break }
-                val look = parse(line) ?: break
-                out += look
-                good += line.length + 1
+            val stretches = ArrayList<LongRange>()
+            for (line in whole.split('\n')) {
+                if (line.startsWith("c ")) line.split(' ').let { p -> runCatching { stretches += p[1].toLong()..p[2].toLong() } }
+                else parse(line)?.let { looks[it.t] = it }
             }
-            if (!done && good != text.length) file.writeText(text.substring(0, good))
-            return out
+            covered = joined(stretches)
+            if (whole.length != text.length) file.writeText(whole)
         }
+
+        fun found() = Found(ArrayList(looks.values), covered)
 
         private fun parse(line: String): Look? = runCatching {
             val parts = line.split(';')
@@ -122,15 +220,19 @@ object SubjectFinder {
             })
         }.getOrNull()
 
-        fun add(l: Look) {
+        private fun write(line: String) {
             file.parentFile?.mkdirs()
-            file.appendText(l.t.toString() + l.boxes.joinToString("") { ";${it.x},${it.y},${it.w},${it.h},${it.score}" } + "\n")
+            file.appendText(line + "\n")
         }
 
-        fun finish() {
-            file.parentFile?.mkdirs()
-            file.appendText("done\n")
-            done = true
+        fun add(l: Look) {
+            looks[l.t] = l
+            write(l.t.toString() + l.boxes.joinToString("") { ";${it.x},${it.y},${it.w},${it.h},${it.score}" })
+        }
+
+        fun cover(from: Long, to: Long) {
+            covered = joined(covered + listOf(from..to))
+            write("c $from $to")
         }
     }
 
@@ -147,79 +249,36 @@ object SubjectFinder {
             .build(),
     )
 
-    /** The people in one part of [picture], in pixels of the whole. */
-    private fun look(d: ObjectDetector, picture: Bitmap, left: Int, top: Int, w: Int, h: Int): List<Box> {
-        val part = if (w == picture.width && h == picture.height) picture else Bitmap.createBitmap(picture, left, top, w, h)
-        val image = BitmapImageBuilder(part).build()
+    /** The people in one part of [picture] (left, top, width, height), in pixels of the part. */
+    private fun look(d: ObjectDetector, picture: Bitmap, part: IntArray): List<Box> {
+        val whole = part[0] == 0 && part[1] == 0 && part[2] == picture.width && part[3] == picture.height
+        val cut = if (whole) picture else Bitmap.createBitmap(picture, part[0], part[1], part[2], part[3])
+        val image = BitmapImageBuilder(cut).build()
         return try {
             d.detect(image).detections().map {
                 val b = it.boundingBox()
-                Box(left + b.left.toDouble(), top + b.top.toDouble(), b.width().toDouble(), b.height().toDouble(),
-                    it.categories().first().score().toDouble())
+                Box(b.left.toDouble(), b.top.toDouble(), b.width().toDouble(), b.height().toDouble(), it.categories().first().score().toDouble())
             }
         } finally {
             image.close()
         }
     }
 
-    private fun people(d: ObjectDetector, picture: Bitmap): List<Box> {
-        val w = picture.width
-        val h = picture.height
-        val found = ArrayList(look(d, picture, 0, 0, w, h))
-        // someone filling much of the frame needs no closer look; a small figure far off does
-        if (found.none { it.h >= 0.5 * h && it.score >= 0.5 }) {
-            for (t in tiles(w, h)) found += look(d, picture, t[0], t[1], t[2], t[3]).filter { !cutByTile(it, t, w, h) }
-        }
-        return merge(found).map { b ->
-            val x = (b.x / w).coerceIn(0.0, 1.0)
-            val y = (b.y / h).coerceIn(0.0, 1.0)
-            Box(x, y, (b.w / w).coerceIn(0.0, 1.0 - x), (b.h / h).coerceIn(0.0, 1.0 - y), b.score)
-        }
-    }
-
-    /** Two squares (left, top, width, height) at the ends of a long picture: a small person is twice as big in them. */
-    internal fun tiles(w: Int, h: Int): List<IntArray> {
-        val side = min(w, h)
-        if (max(w, h) < side * 1.3) return emptyList()
-        return if (w > h) listOf(intArrayOf(0, 0, side, side), intArrayOf(w - side, 0, side, side))
-        else listOf(intArrayOf(0, 0, side, side), intArrayOf(0, h - side, side, side))
-    }
-
-    /** A box ending at a tile's inner edge is part of someone; the other looks have them whole. */
-    internal fun cutByTile(b: Box, tile: IntArray, w: Int, h: Int): Boolean {
-        val (left, top, tw, th) = tile
-        return (left > 0 && b.x <= left + 2) || (left + tw < w && b.x + b.w >= left + tw - 2) ||
-            (top > 0 && b.y <= top + 2) || (top + th < h && b.y + b.h >= top + th - 2)
-    }
-
-    /** One box a person, the surest first. */
-    internal fun merge(found: List<Box>): List<Box> {
-        val out = ArrayList<Box>()
-        for (b in found.sortedByDescending { it.score }) {
-            val same = out.any { a ->
-                val iw = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
-                val ih = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
-                if (iw <= 0 || ih <= 0) false else {
-                    val both = iw * ih
-                    both / (a.w * a.h + b.w * b.h - both) > 0.5 ||
-                        (both / min(a.w * a.h, b.w * b.h) > 0.8 && max(a.h, b.h) < 1.3 * min(a.h, b.h))
-                }
-            }
-            if (!same) out += b
-        }
-        return out
-    }
-
     // --- the frames ---
 
     /**
      * Plays the video through the phone's decoder as fast as it goes and hands over a small picture
-     * every [EVERY_MS], from just after [after]. Much quicker than asking for single frames, each of
-     * which decodes again from the last key frame.
+     * every [EVERY_MS] of [stretch]. Much quicker than asking for single frames, each of which decodes
+     * again from the last key frame. Frames no other frame is made from, and that no look is due at,
+     * aren't decoded at all.
      */
-    private inline fun decode(extractor: MediaExtractor, format: MediaFormat, after: Long?, give: (Long, Bitmap) -> Unit) {
-        var due = if (after == null) 0L else (after / EVERY_MS + 1) * EVERY_MS
-        if (after != null) extractor.seekTo(due * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+    private inline fun decode(extractor: MediaExtractor, format: MediaFormat, stretch: LongRange, give: (Long, Bitmap) -> Unit) {
+        var due = (stretch.first + EVERY_MS - 1) / EVERY_MS * EVERY_MS
+        extractor.seekTo(due * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val avc = format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
+        val head = java.nio.ByteBuffer.allocate(64)
+        // not playing it: the decoder may go as fast as it can
+        format.setInteger(MediaFormat.KEY_PRIORITY, 1)
         val turn = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
         format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
         val codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
@@ -233,6 +292,11 @@ object SubjectFinder {
             var quiet = 0
             while (true) {
                 if (!fed) {
+                    if (avc && extractor.sampleTime >= 0 && extractor.sampleTime / 1000 < due) {
+                        head.clear()
+                        val n = runCatching { extractor.readSampleData(head, 0) }.getOrDefault(-1)
+                        if (n > 0 && unused(head.array(), n)) { extractor.advance(); continue }
+                    }
                     val i = codec.dequeueInputBuffer(10_000)
                     if (i >= 0) {
                         val n = extractor.readSampleData(codec.getInputBuffer(i)!!, 0)
@@ -277,13 +341,31 @@ object SubjectFinder {
                     give(t, it)
                     due = (t / EVERY_MS + 1) * EVERY_MS
                 }
-                if (end) break
+                if (end || t >= stretch.last) break
             }
         } finally {
             runCatching { codec.stop() }
             codec.release()
             picture?.recycle()
         }
+    }
+
+    /**
+     * Whether the H.264 sample starting with [data] is a picture no other is made from (its NAL says so), which can be
+     * left out without harm. A sample that can't be told is kept.
+     */
+    internal fun unused(data: ByteArray, size: Int): Boolean {
+        var i = 0
+        while (i + 3 < size) {
+            if (data[i] == 0.toByte() && data[i + 1] == 0.toByte() && data[i + 2] == 1.toByte()) {
+                val nal = data[i + 3].toInt()
+                val type = nal and 31
+                // a slice of a picture: its "used by others" bits say
+                if (type in 1..5) return nal and 0x60 == 0
+                i += 4
+            } else i++
+        }
+        return false
     }
 
     /** The decoder's YUV picture, shrunk to [sw]x[sh] and turned upright, as ARGB. */
@@ -340,4 +422,3 @@ class SubjectCrop(private val path: SubjectTrack.Path, private val sourceMs: (Lo
 }
 
 private operator fun DoubleArray.component4() = this[3]
-private operator fun IntArray.component4() = this[3]

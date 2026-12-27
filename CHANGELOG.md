@@ -6,6 +6,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ## [Unreleased]
 
 ### Added
+- Phone: **Track subject** on a video's Canvas tab keeps a person in frame when a new shape cuts the picture; tap someone else to follow them instead. It all happens on the phone.
 - Phone: **Clip Studio opens on the clip's list of projects,** on its video or its sound, the one worked on last first. Tap one to carry on, or **New project** to start another. Projects can be renamed and deleted (with Undo).
 - Phone: **Clip info** shows how big the clip's sound is, and its video if it has one, and where each file is: its folder and name on the phone, the app's own storage, or the PC. Hold the text to copy it. For a clip saved to the phone before this version, the folder shows once it is saved again.
 - PC app: a clip with a finished video shows **the video's size and where the file is**, and each tile on Videos shows its folder.

@@ -225,6 +225,13 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
 - **A project saves by itself** and comes back with its tab, playhead and timeline zoom; a new one left without a change isn't kept; a save that fails is said once and tried again. Words still in the word box are kept (the box opens with them again; Cancel throws them away), and photos, songs or a video still being copied when it is left arrive all the same. In the editor the project's name stands under the clip's, ⋮ has **Rename project**, and Close or Back returns to the list.
 - **A video replaced from one project** leaves the clip's other projects on the plain video.
 
+### Track subject
+
+- A key on a video project's Canvas tab, after Fill/Fit (a person in frame corners), lit while on; the seven keys share the width. Where the whole picture shows, pressing it says there is nothing to follow.
+- First the parts used are looked through: "Finding the person · 42%" with **Stop** on a slim line over the timeline; editing goes on and the crop follows as far as it knows. Kept per file.
+- While on, in the preview and full screen only: a "Tracking" label at the top left on a see-through dark ground and four thin light corners round the person; amber "Not found here", no corners, where nobody is found, and a thin amber line along the top of those stretches of the video lane.
+- A tap on another person follows them from the start of that part ("Following this person"). Export and replacing the phone's video wait for the looking, and cut with the path the preview shows.
+
 ## Saved files (the Android app)
 
 - **One folder:** OBS Director at the top of the phone's storage, with Videos, Clips, Sessions, Clip lists, Clip Studio and Logs, each made when first needed. It needs all files access (the storage permission on Android 10). Without it, Download › OBS Director with the same subfolders, sound and video too; never Movies or Music. A folder chosen in Settings › Files and storage wins over both, and **Use the main folder instead** goes back.

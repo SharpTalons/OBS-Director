@@ -94,8 +94,9 @@ internal class StudioTracking(private val context: Context, private val scope: C
                     if (SubjectFinder.missing(ranges, kept.covered).isNotEmpty()) {
                         if (!finder.available) { failed = true; off(CANT_TRACK); return@launch }
                         progress = (before * 100 / all).toInt()
-                        take(finder.find(context, path, ranges, { done -> scope.launch { if (mine == run && progress != null) progress = ((before + share * done) * 100 / all).toInt().coerceIn(0, 100) } },
-                            { f -> scope.launch { take(f) } }))
+                        // handed over as children of this job: it isn't done until they have landed, so [ready] sees them
+                        take(finder.find(context, path, ranges, { done -> this@launch.launch { if (mine == run && progress != null) progress = ((before + share * done) * 100 / all).toInt().coerceIn(0, 100) } },
+                            { f -> this@launch.launch { take(f) } }))
                     }
                     before += share
                 }

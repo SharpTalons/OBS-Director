@@ -51,10 +51,12 @@ internal fun SayMessages(host: SnackbarHostState, window: Any?, onOpen: ((String
             if (MessageWindows.shown != t) { MessageWindows.shown = t; host.showSnackbar(t) }
             return@LaunchedEffect
         }
-        val answer = if (open == null) host.showSnackbar(t) else host.showSnackbar(t, actionLabel = "Open", duration = SnackbarDuration.Long)
+        val action = Director.toastAction
+        val label = action?.first ?: if (open != null) "Open" else null
+        val answer = if (label == null) host.showSnackbar(t) else host.showSnackbar(t, actionLabel = label, duration = SnackbarDuration.Long)
         Director.clearToast()
         MessageWindows.shown = null
-        if (open != null && answer == SnackbarResult.ActionPerformed) onOpen?.invoke(open)
+        if (answer == SnackbarResult.ActionPerformed) { if (action != null) action.second() else if (open != null) onOpen?.invoke(open) }
     }
 }
 

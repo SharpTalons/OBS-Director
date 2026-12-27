@@ -263,25 +263,27 @@ object AppLog {
         return out
     }
 
-    /** Saves the log straight into its own folder on the phone (OBS Director › Logs). */
+    /** Saves the log straight into its own folder on the phone (OBS Director › Logs); the message can send it on. */
     suspend fun saveToPhone(c: Context) {
+        var file: File? = null
         val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { val f = export(c); SavedFiles.save(c, f, SavedFiles.LOGS, f.name, "text/plain")?.let { SavedFiles.wordsFor(c, it.toString(), SavedFiles.LOGS) } }.getOrNull()
+            runCatching {
+                val f = export(c).also { file = it }
+                SavedFiles.save(c, f, SavedFiles.LOGS, f.name, "text/plain")?.let { SavedFiles.wordsFor(c, it.toString(), SavedFiles.LOGS) }
+            }.onFailure { e("log", "Couldn't save the log", it) }.getOrNull()
         }
-        Director.toast(if (saved != null) "Log saved to $saved" else "Couldn't save the log.")
-    }
-
-    /**
-     * Opens Android's share sheet with the log, to send by email or chat, or **Save to phone**
-     * (OBS Director › Logs). The file is written in the background first.
-     */
-    suspend fun share(c: Context) {
-        try {
-            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { export(c) }
-            ShareOut.open(c, file, "text/plain", "Share or save the log", subject = "OBS Director log")
-        } catch (t: Throwable) {
-            e("log", "Couldn't share the log", t)
-            Director.toast("Couldn't make the log file.")
+        val send: Pair<String, () -> Unit>? = file?.takeIf { it.isFile }?.let { f ->
+            "Send" to { ShareOut.open(c, f, "text/plain", "Send the log", subject = "OBS Director log") }
+        }
+        if (saved != null) Director.toast("Log saved to $saved", action = send)
+        // not saved: it must still be had, so it is handed over to be sent
+        else if (send != null) { Director.toast("Couldn't save the log. Send it instead.", action = send); send.second() }
+        else {
+            // not even a file (no room left): the report itself, as text
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { report().takeLast(200_000) }.getOrDefault("") }
+            val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text)
+            runCatching { c.startActivity(android.content.Intent.createChooser(share, "Send the log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { Director.toast("Couldn't save the log.") }
         }
     }
 

@@ -507,6 +507,65 @@ check('Spectrum smoothing is found by the search, and kept', {}, async (page) =>
 	assert.equal(await page.evaluate(() => settings.spectrumFall), 8);
 });
 
+const logSettings = async (page) => {
+	await tab(page, 'Settings');
+	await page.getByRole('searchbox').fill('troubleshooting');
+	await page.clock.runFor(500);
+	await page.getByRole('button', { name: /Save the log/ }).waitFor();
+	assert.equal(await page.getByRole('button', { name: /Share the log/ }).count(), 0, 'one log button');
+};
+/** A browser that can share files: what it is asked to share is kept. */
+const canShare = (page) => page.evaluate(() => {
+	window.shared = [];
+	navigator.canShare = () => true;
+	navigator.share = async (d) => { window.shared.push(d.files[0].name); };
+});
+
+check('Save the log is the one log button; its message sends it', {}, async (page) => {
+	await logSettings(page);
+	await canShare(page);
+	const download = page.waitForEvent('download');
+	await page.getByRole('button', { name: /Save the log/ }).click();
+	assert.match((await download).suggestedFilename(), /^OBS Director log .*\.txt$/);
+	await page.locator('#toast').getByText(/Saved to Downloads as OBS Director log/).waitFor();
+	await page.locator('#toast').getByRole('button', { name: 'Send' }).click();
+	await until(() => page.evaluate(() => window.shared.length), (n) => n === 1, 'sent');
+});
+
+check('Where an installed page cannot download, Save the log hands the file over', {}, async (page) => {
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, 'userAgent', { get: () => 'iPhone' });
+		Object.defineProperty(navigator, 'standalone', { get: () => true });
+	});
+	await logSettings(page);
+	await canShare(page);
+	await page.getByRole('button', { name: /Save the log/ }).click();
+	await until(() => page.evaluate(() => window.shared), (s) => s.length === 1 && s[0].startsWith('OBS Director log '), 'handed over');
+});
+
+for (const [how, share] of [['can’t share files', () => { navigator.canShare = () => false; }],
+	['fails to share', () => { navigator.canShare = () => true; navigator.share = async () => { throw new Error('no'); }; }]]) {
+	check('An installed iPhone page that ' + how + ' shows the log with Copy', {}, async (page) => {
+		await page.evaluate(() => {
+			Object.defineProperty(navigator, 'userAgent', { get: () => 'iPhone' });
+			Object.defineProperty(navigator, 'standalone', { get: () => true });
+			window.copied = [];
+			Object.defineProperty(navigator, 'clipboard', { get: () => ({ writeText: async (t) => { window.copied.push(t); } }) });
+		});
+		await logSettings(page);
+		await page.evaluate(share);
+		let downloads = 0;
+		page.on('download', () => downloads++);
+		await page.getByRole('button', { name: /Save the log/ }).click();
+		const box = page.getByRole('dialog', { name: 'The log' });
+		assert.match(await box.getByRole('textbox').inputValue(), /Written /);
+		await box.getByRole('button', { name: 'Copy' }).click();
+		await until(() => page.evaluate(() => window.copied), (c) => c.length === 1 && c[0].includes('Written '), 'copied');
+		assert.equal(downloads, 0);
+		assert.equal(await page.getByText(/Saved to Downloads/).count(), 0);
+	});
+}
+
 /** The player's picture: the boxes on the page, and where the spectrum's graph and numbers are. */
 const playerShape = (page) => page.evaluate(() => {
 	const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };

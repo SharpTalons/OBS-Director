@@ -388,7 +388,9 @@ internal data class ListClip(val r: Recording, val c: Clip, val file: String?, v
 }
 
 /** A session of the list: an OBS recording [obs] with its clips, or a session the phone kept with only its sound ([kept]). */
-internal data class ListSession(val id: String, val at: Long, val title: String, val obs: ObsRecording?, val kept: Recording?, val clips: List<ListClip>) {
+internal data class ListSession(val id: String, val at: Long, val title: String, val obs: ObsRecording?, val kept: Recording?, val clips: List<ListClip>,
+                                /** nothing says when it was made: [at] is the earliest thing known about it */
+                                val dateGuessed: Boolean = false) {
     val live: Boolean get() = obs?.live == true
     val lengthMs: Long get() = obs?.durationMs ?: kept?.let { k -> k.durationMs.takeIf { it > 0 } ?: (k.segments.maxOfOrNull { it.endMs } ?: 0L) } ?: 0L
 }
@@ -450,7 +452,7 @@ internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: 
                 val on = booth[o.file]?.get(c.id)
                 ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
             }
-        ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its)
+        ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its, all.any { it.file == o.file && it.startGuessed })
     } + all.filter { isKeptSession(it) }.map { r ->
         // a kept session's clips, numbered as they were made, in its own time
         val its = r.clips.sortedBy { it.startMs }.mapIndexed { i, c -> ListClip(r, c, null, c, c.number.takeIf { it > 0 } ?: (i + 1), me) }
@@ -626,7 +628,9 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val s = list.first().second
             val at = s?.at ?: list.maxOf { it.first.c.createdAt }
             val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
-            val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
+            // a session's in its own order; loose ones newest first, as the whole list has them
+            val xs = (if (s == null) list.sortedByDescending { (x, _) -> x.c.createdAt } else list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt })
+                .map { it.first }
             Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"), s?.let { days[it.id] } ?: at)
         }.sortedByDescending { it.at }
         return boxes(cards, date).apply { add(Line.Count(shown.size, all.size)) }

@@ -264,7 +264,9 @@ object Rescue {
                     /** known to be a clip of this phone, so it may come back even without any sound */
                     val own: Boolean = false,
                     /** the PC's own word; what the phone's other files say stays marked as guessed, for the PC to correct */
-                    val strong: Boolean = false)
+                    val strong: Boolean = false,
+                    /** when this was written down; 0: not known */
+                    val at: Long = 0)
 
     private fun read(f: File) = runCatching { json.parseToJsonElement(f.readText()) }.getOrNull()
     private fun JsonObject.str(k: String) = runCatching { this[k]?.jsonPrimitive?.content }.getOrNull()
@@ -280,9 +282,9 @@ object Rescue {
 
     private fun studio(dir: File): List<Hint> = File(dir, "studio").listFiles().orEmpty()
         .filter { it.name.endsWith(".json") || it.name.endsWith(".json.tmp") }
-        .mapNotNull { f -> (read(f) as? JsonObject) }
-        .sortedByDescending { it.long("updatedAt") ?: 0 }
-        .mapNotNull { o ->
+        .mapNotNull { f -> (read(f) as? JsonObject)?.let { it to (it.long("updatedAt") ?: f.lastModified()) } }
+        .sortedByDescending { it.second }
+        .mapNotNull { (o, written) ->
             val bits = o.str("key")?.split('|') ?: return@mapNotNull null
             val id = bits.getOrNull(1)?.takeIf { it.isNotBlank() && !it.startsWith("booth-") } ?: return@mapNotNull null
             val from = o.long("clipStart") ?: 0
@@ -290,7 +292,7 @@ object Rescue {
             if (to <= from) return@mapNotNull null
             val skips = runCatching { o["clipSkips"]!!.jsonArray.map { val s = it.jsonObject; Skip(s.long("fromMs")!!, s.long("toMs")!!) } }.getOrDefault(emptyList())
             // a project of a video is in the OBS recording's times
-            Hint(bits[0], id, obs = o.str("kind") == StudioProject.VIDEO, fromMs = from, toMs = to, skips = skips)
+            Hint(bits[0], id, obs = o.str("kind") == StudioProject.VIDEO, fromMs = from, toMs = to, skips = skips, at = written)
         }
 
     private fun sent(dir: File): List<Hint> {
@@ -298,16 +300,17 @@ object Rescue {
         return all.entries.flatMap { (file, v) ->
             val o = v as? JsonObject ?: return@flatMap emptyList()
             val sigs = o["sigs"] as? JsonObject
+            val at = o.long("at")?.takeIf { it > 1_000_000_000_000 } ?: File(dir, "sent-lists.json").lastModified()
             val ids = (o["ids"] as? JsonArray)?.mapNotNull { runCatching { it.jsonPrimitive.content }.getOrNull() }.orEmpty()
             (ids + sigs?.keys.orEmpty()).distinct().map { id ->
                 // "start,end,cut,cut,|number|note|tags" ([ClipLists.signature])
                 val parts = runCatching { sigs?.get(id)?.jsonPrimitive?.content?.split('|') }.getOrNull()
-                if (parts == null || parts.size < 4) return@map Hint(file, id, obs = true)
+                if (parts == null || parts.size < 4) return@map Hint(file, id, obs = true, at = at)
                 val times = parts[0].split(',').filter { it.isNotEmpty() }
                 Hint(file, id, obs = true, fromMs = times.getOrNull(0)?.toLongOrNull() ?: 0, toMs = times.getOrNull(1)?.toLongOrNull() ?: 0,
                     skips = times.drop(2).mapNotNull { s -> val (a, b) = s.substringBefore('-') to s.substringAfter('-'); Skip(a.toLongOrNull() ?: return@mapNotNull null, b.toLongOrNull() ?: return@mapNotNull null) },
                     note = parts.subList(2, parts.size - 1).joinToString("|"), tags = parts.last().split(',').filter { it.isNotEmpty() },
-                    number = parts[1].toIntOrNull()?.takeIf { it > 0 }, name = file.substringBeforeLast('.'), own = true)
+                    number = parts[1].toIntOrNull()?.takeIf { it > 0 }, name = file.substringBeforeLast('.'), own = true, at = at)
             }
         }
     }
@@ -322,7 +325,7 @@ object Rescue {
             val to = o.long("toMs") ?: 0
             Hint(file, id, obs = true, fromMs = from, toMs = to, skips = o.skips(),
                 note = named?.let { it.groupValues[2] }, number = named?.groupValues?.get(1)?.toInt(),
-                name = file.substringBeforeLast('.'), own = store == "videos.json" && to > from)
+                name = file.substringBeforeLast('.'), own = store == "videos.json" && to > from, at = File(dir, store).lastModified())
         }.orEmpty()
     }
 
@@ -340,14 +343,60 @@ object Rescue {
         regex.find(name)?.let { m -> runCatching { SimpleDateFormat(pattern, Locale.US).parse(m.value)?.time }.getOrNull() }
 
     private fun sessionDate(id: String) = if (id.startsWith("session-")) dateIn(id, "yyyyMMdd-HHmmss", Regex("\\d{8}-\\d{6}")) else null
-    private fun obsDate(file: String) = dateIn(file, "yyyy-MM-dd HH-mm-ss", Regex("\\d{4}-\\d{2}-\\d{2} \\d{2}-\\d{2}-\\d{2}"))
+
+    private val DAY = Regex("(?<!\\d)(20\\d{2})([-_]?)(\\d{2})\\2(\\d{2})(?!\\d)")
+    private val TIME = Regex("(?<!\\d)(\\d{1,2})([-._])(\\d{2})\\2(\\d{2})(?!\\d)(?:[ _-]?([AaPp])[Mm](?![A-Za-z]))?")
+
+    /**
+     * When a recording named [name] began, by the date and the time in it, wherever they stand and whatever is between
+     * them; null unless both are there and can be.
+     */
+    fun nameDate(name: String): Long? {
+        fun at(y: Int, month: Int, day: Int, h: Int, m: Int, s: Int): Long? = runCatching {
+            java.util.Calendar.getInstance().run { isLenient = false; clear(); set(y, month - 1, day, h, m, s); timeInMillis }
+        }.getOrNull()
+        // noon, which every day has
+        val date = DAY.findAll(name).firstOrNull { d -> at(d.groupValues[1].toInt(), d.groupValues[3].toInt(), d.groupValues[4].toInt(), 12, 0, 0) != null }
+            ?: return null
+        val (y, _, month, day) = date.destructured
+        // (the date blanked out, so its digits aren't read as a time; everything stays where it was)
+        val rest = name.replaceRange(date.range, " ".repeat(date.value.length))
+        val times = TIME.findAll(rest).mapNotNull { t ->
+            val (hours, _, minutes, seconds, half) = t.destructured
+            var h = hours.toInt()
+            if (half.isEmpty()) { if (hours.length < 2) return@mapNotNull null }
+            else if (h !in 1..12) return@mapNotNull null
+            else h = h % 12 + if (half.equals("p", ignoreCase = true)) 12 else 0
+            at(y.toInt(), month.toInt(), day.toInt(), h, minutes.toInt(), seconds.toInt())?.let { t.range to it }
+        }.toList()
+        fun beside(from: Int, to: Int) = from <= to && name.substring(from, to).all { it.isWhitespace() || it in "_.,-T" }
+        fun next(t: IntRange) = beside(date.range.last + 1, t.first) || beside(t.last + 1, date.range.first)
+        // a title may hold a time too: the one bracketed as the date is, else the one right by it, else the last
+        val bracket = bracketOf(name, date.range.first)
+        val alike = times.filter { bracket != null && bracketOf(name, it.first.first) == bracket }
+        val of = alike.ifEmpty { times }
+        return (of.firstOrNull { next(it.first) && it.first.first > date.range.first } ?: of.firstOrNull { next(it.first) } ?: of.lastOrNull())?.second
+    }
+
+    /** The kind of bracket [at] stands in; null outside any. */
+    private fun bracketOf(name: String, at: Int): Char? {
+        var closed = 0
+        for (i in at - 1 downTo 0) when (name[i]) {
+            ')', ']', '}' -> closed++
+            '(', '[', '{' -> if (closed == 0) return name[i] else closed--
+        }
+        return null
+    }
+
+    /** When OBS recording [file] began: the PC's own word ([starts]) over its name; null when neither says. */
+    private fun startOf(file: String, starts: Map<String, Long>) = starts[file]?.takeIf { it > 0 } ?: nameDate(file)
 
     /**
      * [base] with everything that can be got back added to it. [envelopeOf] reads a sound file's loudness (one value per
      * 100 ms) to find where a clip sits in its session; [pc] is what the PC's lists say ([pcHints]), once connected.
      */
     fun run(dir: File, base: List<Recording>, gone: Deleted, envelopeOf: (File) -> FloatArray? = { null },
-            pc: List<Hint> = emptyList()): List<Recording> {
+            pc: List<Hint> = emptyList(), starts: Map<String, Long> = emptyMap()): List<Recording> {
         val sessions = File(dir, "sessions")
         val exists = { name: String -> File(sessions, name).isFile }
         var out = base
@@ -358,11 +407,132 @@ object Rescue {
         out = merge(out, pieces(dir, out, gone), gone, exists)
         val log = RescueLog.read(dir)
         val used = HashSet<LogClip>()
-        out = own(dir, out, gone, envelopeOf, log, used)
+        out = own(dir, out, gone, envelopeOf, log, used, starts)
         out = running(dir, out, gone)
-        out = apply(dir, out, pc + hints(dir), gone)
+        out = apply(dir, out, pc + hints(dir), gone, starts)
         out = logged(dir, out, gone, log, used)
-        return noted(out, log.notes)
+        return settle(dir, noted(out, log.notes), starts)
+    }
+
+    // ------------------------------------------------------------- putting right what was written
+
+    /**
+     * [list] with what an earlier rescue got wrong about when things were put right: the entries' starts, the recordings'
+     * clips that belong in a session that is there, and the clips whose place was only estimated. Nothing is made twice or
+     * taken away, and done again it changes nothing. [starts] and [lengths] are what the PC says of its recordings.
+     */
+    fun heal(dir: File, list: List<Recording>, gone: Deleted, starts: Map<String, Long>, lengths: Map<String, Long> = emptyMap(),
+             pc: List<Hint> = emptyList()): List<Recording> =
+        settle(dir, apply(dir, settle(dir, list, starts, lengths), pc + hints(dir), gone, starts), starts, lengths)
+
+    /** The dates, then the moves. */
+    private fun settle(dir: File, list: List<Recording>, starts: Map<String, Long>, lengths: Map<String, Long> = emptyMap()): List<Recording> =
+        moved(dir, dated(dir, list, starts), lengths)
+
+    private fun dated(dir: File, list: List<Recording>, starts: Map<String, Long>): List<Recording> {
+        val written by lazy { hints(dir).filter { it.at > 0 }.groupBy { it.file } }
+        return list.map { r ->
+            // a session's name says when it began
+            if (!r.rebuilt || r.live || r.session) return@map r
+            val known = startOf(r.file, starts)
+            val start = known ?: earliest(dir, r, written[r.file].orEmpty())
+            val clips = r.clips.map { c ->
+                // made by a rescue: its time of making is when it happened
+                if (c.rebuilt && "id" !in c.guessed && (c.guessed.isNotEmpty() || c.createdAt == r.startedAt)) c.copy(createdAt = start + c.startMs) else c
+            }
+            val next = r.copy(startedAt = start, startGuessed = known == null, clips = clips)
+            if (next == r) r else next
+        }
+    }
+
+    /** The earliest thing known about an entry whose start nothing says: never later than what it has. */
+    private fun earliest(dir: File, r: Recording, hints: List<Hint>): Long {
+        val sounds = r.clips.filter { it.ownFile.isNotEmpty() }.flatMap { c ->
+            val f = File(dir, "clipaudio/${c.ownFile}")
+            listOfNotNull(ownName(c.ownFile)?.let { it.at - maxOf(0, c.ownToMs - c.ownFromMs) }, f.lastModified().takeIf { it > 0 })
+        }
+        // a sound file of one of its clips that the list has lost track of
+        val others = File(dir, "clipaudio").listFiles().orEmpty().mapNotNull { f -> ownName(f.name)?.takeIf { n -> r.clips.any { it.id == n.clip } }?.at }
+        return (sounds + others + hints.map { it.at } + r.startedAt).filter { it > 0 }.minOrNull() ?: r.startedAt
+    }
+
+    /** A recording's own entry holds clips a session has the time of: they go into it, as they are, and the empty entry goes. */
+    private fun moved(dir: File, list: List<Recording>, lengths: Map<String, Long>): List<Recording> {
+        val sessions = File(dir, "sessions")
+        var out = list
+        for (from in list) {
+            if (!from.rebuilt || from.live || from.session || from.startGuessed || from.audioFile != null) continue
+            val file = from.file
+            var left = from.clips
+            for (c in from.clips) {
+                data class Place(val s: Recording, val at: Long, val exact: Boolean, val covered: Boolean)
+                val places = out.filter { it.session && !it.live }.mapNotNull { s ->
+                    val exact = s.fromObsFile(file, c.startMs)
+                    val at = exact ?: (from.startedAt + c.startMs - s.startedAt)
+                    val length = maxOf(s.durationMs, s.segments.maxOfOrNull { it.endMs } ?: 0)
+                    if (at < 0 || at >= length) return@mapNotNull null
+                    // OBS records one file at a time
+                    if (exact == null && s.obs.any { it.file != file && it.fromMs < at + c.lengthMs && it.toMs > at }) return@mapNotNull null
+                    Place(s, at, exact != null, ClipCopy.covered(s.audioSegments(), at, at + c.lengthMs) { File(sessions, it).isFile })
+                }
+                // by the clocks alone only where the session's sound holds it
+                val p = places.filter { it.exact || it.covered }.maxByOrNull { (if (it.exact) 2 else 0) + if (it.covered) 1 else 0 } ?: continue
+                val d = p.at - c.startMs
+                val own = c.ownFile.isNotEmpty()
+                // times the person set: they keep the sound they were set by
+                val mine = c.ownOnly || "times" !in c.guessed && !c.timed && !asSourceLeft(c)
+                val clip = shifted(c, d).copy(
+                    // where its own copy lies is only as good as the two clocks, until its sound is matched
+                    unplaced = own && !mine && (c.unplaced || !p.exact),
+                    ownOnly = own && mine && (c.unplaced || c.ownOnly || !p.exact),
+                    timed = c.timed || own && !mine && "times" !in c.guessed)
+                // the next recording known to have begun: this one had ended by then
+                val next = list.filter { !it.session && !it.startGuessed && it.file != file && it.startedAt > from.startedAt }.minOfOrNull { it.startedAt }
+                out = out.map { r ->
+                    if (r.file != p.s.file) r else r.copy(clips = (r.clips + clip).sortedBy { it.startMs },
+                        obs = spanned(r, file, clip, from, lengths[file] ?: 0, next?.let { it - r.startedAt }))
+                }
+                left = left - c
+            }
+            if (left.size == from.clips.size) continue
+            out = if (left.isEmpty() && from.segments.isEmpty()) out.filter { it.file != file } else out.map { if (it.file == file) it.copy(clips = left) else it }
+        }
+        return if (out == list) list else out.sortedByDescending { it.startedAt }
+    }
+
+    /**
+     * Whether [c]'s estimated place may be bettered: it is still guessed or a source's, not the person's. The version
+     * before took "times" off the guesses both when the person changed them and when the PC gave them: only the second
+     * also took the name (which the person can't set) and left the clip exactly where the estimate had put it.
+     */
+    fun movable(c: Clip) = c.unplaced && ("times" in c.guessed || c.timed || asSourceLeft(c))
+
+    private fun asSourceLeft(c: Clip) = "name" !in c.guessed && c.ownFile.isNotEmpty() && c.startMs - c.ownFromMs == SPARE &&
+        kotlin.math.abs(c.ownToMs - c.ownFromMs - c.lengthMs - 2 * SPARE) <= 3_000
+
+    /** [c] moved [d] ms along its entry's time, its cut-outs and sound files with it. */
+    fun shifted(c: Clip, d: Long): Clip {
+        fun at(ms: Long) = maxOf(0, ms + d)
+        return c.copy(startMs = at(c.startMs), endMs = at(c.endMs), skips = c.skips.map { Skip(at(it.fromMs), at(it.toMs)) },
+            ownFromMs = if (c.ownFile.isEmpty()) 0 else at(c.ownFromMs), ownToMs = if (c.ownFile.isEmpty()) 0 else at(c.ownToMs),
+            repairedFromMs = if (c.repairedFile.isEmpty()) 0 else at(c.repairedFromMs), repairedToMs = if (c.repairedFile.isEmpty()) 0 else at(c.repairedToMs))
+    }
+
+    /**
+     * Session [s]'s OBS stretches, with one of recording [file] round clip [c] if it has none there. Where the PC hasn't
+     * said how long it was ([length] 0), it runs on to the next recording ([next], in session time) or the session's end,
+     * so the session's sound stays within reach.
+     */
+    private fun spanned(s: Recording, file: String, c: Clip, from: Recording, length: Long, next: Long?): List<ObsSpan> {
+        if (s.fromObsFile(file, from.clips.firstOrNull { it.id == c.id }?.startMs ?: -1) != null) return s.obs
+        if (s.obs.any { it.fromMs < c.endMs && it.toMs > c.startMs }) return s.obs
+        // the session time of the recording's first moment
+        val zero = from.startedAt - s.startedAt
+        val a = maxOf(0, zero, s.obs.filter { it.toMs <= c.startMs }.maxOfOrNull { it.toMs } ?: 0)
+        val long = maxOf(s.durationMs, c.endMs)
+        val ends = if (length > 0) zero + maxOf(length, from.durationMs) else maxOf(zero + from.durationMs, next ?: long)
+        val b = minOf(long, maxOf(c.endMs, ends), s.obs.filter { it.fromMs >= c.endMs }.minOfOrNull { it.fromMs } ?: long)
+        return (s.obs + ObsSpan(file, a, b, maxOf(0, a - zero))).sortedBy { it.fromMs }
     }
 
     private fun logId(c: LogClip) = "%08x".format("${c.session}@${c.startMs}".hashCode())
@@ -437,7 +607,7 @@ object Rescue {
 
     /** Clips' own copies: given back to their clip, or a clip made for them. */
     private fun own(dir: File, list: List<Recording>, gone: Deleted, envelopeOf: (File) -> FloatArray?, log: RescueLog,
-                    used: HashSet<LogClip>): List<Recording> {
+                    used: HashSet<LogClip>, starts: Map<String, Long>): List<Recording> {
         val folder = File(dir, "clipaudio")
         val had = list.flatMap { r -> r.clips.map { it.ownFile } }.toSet()
         val renamed = list.flatMap { r -> r.clips.map { it.was } }.toSet()
@@ -461,7 +631,8 @@ object Rescue {
                 continue
             }
             val old = out.firstOrNull { it.file == name.entry }
-            val started = old?.startedAt ?: sessionDate(name.entry) ?: obsDate(name.entry) ?: (name.at - length)
+            val dated = old?.startedAt ?: sessionDate(name.entry) ?: startOf(name.entry, starts)
+            val started = dated ?: (name.at - length)
             val envelope = old?.envelope?.takeIf { it.isNotEmpty() } ?: loudnessOf(dir, name.entry)
             // the log's clip that ended as this file was cut, if its length fits: at most 10 s more on either side
             val hit = log.clips.filter { c ->
@@ -484,7 +655,7 @@ object Rescue {
             if (hit != null) used += hit else if (!placed) guesses += name
             AppLog.i("rescue", "Clip $id made again from its sound, ${if (hit != null) "placed by the log" else if (placed) "found in the session by its loudness" else "its place in the session estimated"}.")
             out = if (old == null) out + Recording(name.entry, started, durationMs = from + length, clips = listOf(made),
-                session = name.entry.startsWith("session-"), envelope = envelope, rebuilt = true)
+                session = name.entry.startsWith("session-"), envelope = envelope, rebuilt = true, startGuessed = dated == null)
             else out.map { r -> if (r.file != old.file) r else r.copy(clips = (r.clips + made).sortedBy { it.startMs },
                 durationMs = if (r.rebuilt) maxOf(r.durationMs, from + length) else r.durationMs) }
         }
@@ -510,7 +681,7 @@ object Rescue {
     }
 
     /** Fills from [hints] what is still guessed, and brings back this phone's own clips of which no sound file is left. */
-    fun apply(dir: File, list: List<Recording>, hints: List<Hint>, gone: Deleted): List<Recording> {
+    fun apply(dir: File, list: List<Recording>, hints: List<Hint>, gone: Deleted, starts: Map<String, Long> = emptyMap()): List<Recording> {
         val sessions = File(dir, "sessions")
         var out = list
         fun covered(r: Recording, from: Long, to: Long) = ClipCopy.covered(r.audioSegments(), from, to) { File(sessions, it).isFile }
@@ -521,7 +692,7 @@ object Rescue {
         fun placeIn(r: Recording, h: Hint): Pair<Long, Long>? {
             val exact = if (r.session) r.fromObsFile(h.file, h.fromMs) else h.fromMs.takeIf { r.file == h.file }
             if (exact != null) return exact to 5000L
-            return obsDate(h.file)?.takeIf { r.session }?.let { it + h.fromMs - r.startedAt to 15_000L }
+            return startOf(h.file, starts)?.takeIf { r.session }?.let { it + h.fromMs - r.startedAt to 15_000L }
         }
         data class Near(val r: Recording, val c: Clip, val at: Long, val off: Long)
         // the clips known only from the log that [fits] says [h] may be
@@ -563,10 +734,16 @@ object Rescue {
                 } else {
                     if (!h.own || !timed) return
                     r = out.firstOrNull { it.session && !it.live && it.fromObsFile(h.file, h.fromMs) != null }
-                        ?: obsDate(h.file)?.let { begun -> out.firstOrNull { it.session && !it.live && begun + h.fromMs - it.startedAt in 0..it.durationMs } }
+                        ?: startOf(h.file, starts)?.let { begun -> out.firstOrNull {
+                            val at = begun + h.fromMs - it.startedAt
+                            it.session && !it.live && at >= 0 && covered(it, at, at + h.toMs - h.fromMs)
+                        } }
                         ?: out.firstOrNull { it.file == h.file }
                     if (r == null) {
-                        r = Recording(h.file, obsDate(h.file) ?: System.currentTimeMillis(), durationMs = h.toMs, rebuilt = true)
+                        val begun = startOf(h.file, starts)
+                        val seen = begun ?: (hints.filter { it.file == h.file && it.at > 0 }.map { it.at } +
+                            listOf("sessions", "clipaudio").flatMap { File(dir, it).listFiles().orEmpty().map { f -> f.lastModified() } }).minOrNull() ?: 0
+                        r = Recording(h.file, seen, durationMs = h.toMs, rebuilt = true, startGuessed = begun == null)
                         out = out + r!!
                     }
                     if (r!!.live) return
@@ -576,14 +753,18 @@ object Rescue {
                 if (h.obs) {
                     // times in the entry: exact from its OBS stretches, else by the clock
                     val at = if (!entry.session) h.fromMs else entry.fromObsFile(h.file, h.fromMs)
-                        ?: maxOf(0, (obsDate(h.file) ?: entry.startedAt) + h.fromMs - entry.startedAt)
-                    made = made.copy(startMs = at, endMs = at + h.toMs - h.fromMs)
+                        ?: maxOf(0, (startOf(h.file, starts) ?: entry.startedAt) + h.fromMs - entry.startedAt)
+                    made = made.copy(startMs = at, endMs = at + h.toMs - h.fromMs, createdAt = entry.startedAt + at)
                 }
                 c = made
             }
             var next: Clip = c ?: return
-            if (next.guessed.isEmpty()) return
+            if (next.guessed.isEmpty() && !next.unplaced) return
             val entry = r ?: return
+            // where the source's time for it is in this entry: by the recording's stretches, else by when the recording began
+            val exact: Long? = if (!h.obs || h.toMs <= h.fromMs) null else if (!entry.session) h.fromMs.takeIf { entry.file == h.file }
+                else entry.fromObsFile(h.file, h.fromMs) ?: startOf(h.file, starts)?.let { it + h.fromMs - entry.startedAt }
+                    ?.takeIf { it >= 0 && covered(entry, it, it + h.toMs - h.fromMs) }
             val marks = next.guessed.toMutableSet()
             var heard = false
             fun open(field: String) = field in marks && (h.strong || "${next.id} $field" !in settled)
@@ -604,13 +785,17 @@ object Rescue {
                 val own = next.ownToMs - next.ownFromMs
                 val lead = minOf(SPARE, maxOf(0, own - length))
                 // the PC's time through the recording's stretches, where the clip has a place in the session
-                val mapped = if (h.strong && entry.session && !next.unplaced) entry.fromObsFile(h.file, h.fromMs) else null
+                val mapped = if (h.strong && entry.session && !next.fromOwn) entry.fromObsFile(h.file, h.fromMs) else null
                 val logged = next.was.isNotEmpty() || "id" in marks
                 // a project's times with the same length are the same trim, and finer than the PC's as mapped here
                 val asIs = h.strong && "exact" in marks && kotlin.math.abs(length - next.lengthMs) <= 500
+                // an estimated place gives way to the source's time, also where the clip has a sound file of its own
+                val timed = exact?.takeIf { next.unplaced || !entry.session }
                 val start = if (asIs) next.startMs else if (!h.obs) h.fromMs
-                    else mapped ?: joined[h.clip]?.second?.takeIf { logged } ?: if (next.ownFile.isNotEmpty()) next.ownFromMs + lead else next.startMs
+                    else mapped ?: timed ?: joined[h.clip]?.second?.takeIf { logged } ?: if (next.ownFile.isNotEmpty()) next.ownFromMs + lead else next.startMs
                 val shift = start - h.fromMs
+                if (!asIs && timed != null && next.ownFile.isNotEmpty())
+                    next = next.copy(ownFromMs = maxOf(0, start - lead), ownToMs = maxOf(0, start - lead) + own, timed = true)
                 if (!asIs) next = next.copy(startMs = start, endMs = start + length,
                     skips = h.skips.map { Skip(it.fromMs + shift, it.toMs + shift) })
                 if (!h.obs) {
@@ -618,7 +803,7 @@ object Rescue {
                     next = next.copy(unplaced = !covered(entry, start, start + length),
                         ownFromMs = if (next.ownFile.isEmpty()) 0 else from, ownToMs = if (next.ownFile.isEmpty()) 0 else from + own)
                     marks += "exact"
-                } else if (!next.unplaced && next.ownFile.isNotEmpty() && entry.session && entry.obs.none { it.file == h.file }) {
+                } else if (!next.fromOwn && next.ownFile.isNotEmpty() && entry.session && entry.obs.none { it.file == h.file }) {
                     // the clip is found in the session, and this says where it is in the recording: that places the recording
                     val from = maxOf(0, shift)
                     val to = maxOf(entry.durationMs, next.endMs)
@@ -626,8 +811,14 @@ object Rescue {
                 }
                 took("times")
                 if (h.strong) marks -= "exact"
+            } else if (movable(next) && exact != null && (h.strong || !next.timed && "${next.id} place" !in settled) &&
+                kotlin.math.abs(h.toMs - h.fromMs - next.lengthMs) <= 500) {
+                // the same trim, only estimated: it and its sound move to where the source has it
+                next = shifted(next, exact - next.startMs).copy(timed = true)
+                settled += "${next.id} place"
             }
             if (heard) marks -= "sound"
+            next = next.copy(createdAt = if (next.rebuilt && next.startMs != c.startMs && "id" !in next.guessed) entry.startedAt + next.startMs else next.createdAt)
             next = next.copy(guessed = if (marks.all { it == "favourite" }) emptyList() else MARKS.filter { it in marks })
             put(entry.file, next)
             span?.let { s -> out = out.map { if (it.file == entry.file) it.copy(obs = it.obs + s) else it } }
@@ -645,7 +836,7 @@ object Rescue {
             if (left.count { (_, theirs) -> theirs.any { it.c.id == n.c.id } } == 1) join(h, n)
         }
         others.forEach(::one)
-        return out.sortedByDescending { it.startedAt }
+        return if (out == list) list else out.sortedByDescending { it.startedAt }
     }
 
     /** Every file in the folders the app clears up that [list] has no use for: a rescue leaves these be from then on. */

@@ -3434,17 +3434,18 @@ function placeToast() {
 }
 /** The editor's message, gone at once. */
 function clearMessage() { if (view.edit) view.edit.msg = ''; const el = $('#toast'); if (el) el.hidden = true; }
-function toast(text) {
+function toast(text, action) {
 	/* Edit audio lies over the page: what is said is shown (and read out) there */
 	if (view.edit) { view.edit.msg = text; view.edit.msgUntil = Date.now() + 4000; if (view.edit.paint) view.edit.paint(); return; }
 	const el = toastEl;
 	if (!el) return;
 	placeToast();
 	el.textContent = text;
+	if (action) el.append(h('button.toast-action', { type: 'button', onclick: () => { el.hidden = true; action.run(); } }, action.label));
 	el.hidden = false;
 	toast.at = Date.now();
 	clearTimeout(toastTimer);
-	toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(3500, String(text).length * 60));
+	toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(action ? 10000 : 3500, String(text).length * 60));
 }
 
 /* =============================================================== views */
@@ -3458,7 +3459,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -4737,24 +4738,38 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.p
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (view.name === 'monitor') render(); });
 
-/** The log, for sending for diagnosis/** The log, for sending for diagnosis: the share sheet where there is one, otherwise a download. */
-/** the log as a file in Downloads, to keep or send later */
-function saveLog() {
+/* an installed page on an iPhone or iPad can't save a download: the file is handed over through the share sheet there */
+const noDownloads = () => isIOS() && standaloneApp();
+/** The log, for diagnosis: a file in Downloads, to keep or send later; the message can send it. */
+async function saveLog() {
 	applog.flush();
 	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
-	download(name, new Blob([applog.text()], { type: 'text/plain' }));
-	toast('Saved to Downloads as ' + name + '.');
-}
-async function shareLog() {
-	applog.flush();
-	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
-	const blob = new Blob([applog.text()], { type: 'text/plain' });
+	const text = applog.text();
+	const blob = new Blob([text], { type: 'text/plain' });
 	const file = new File([blob], name, { type: 'text/plain' });
-	if (navigator.canShare && navigator.canShare({ files: [file] })) {
-		try { await navigator.share({ files: [file], title: 'OBS Director log' }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+	const canSend = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+	const share = () => navigator.share({ files: [file], title: 'OBS Director log' });
+	if (noDownloads()) {
+		/* never a download here: the share sheet, or the text to copy where that can't be had */
+		const show = () => { view.logText = text; render(); };
+		if (!canSend) return show();
+		try { await share(); } catch (e) { if (!e || e.name !== 'AbortError') show(); }
+		return;
 	}
+	const send = async () => {
+		try { await share(); } catch (e) { if (!e || e.name !== 'AbortError') toast('Couldn’t send the log.'); }
+	};
 	download(name, blob);
-	toast('The log was downloaded. Send that file.');
+	toast('Saved to Downloads as ' + name + '.', canSend ? { label: 'Send', run: send } : null);
+}
+
+/** The log as text to copy, where it can be neither saved nor shared. */
+function logBox() {
+	const text = view.logText;
+	const close = () => { view.logText = null; render(); };
+	return openBox(box({ cls: '.logbox', id: 'log-title', title: 'The log', sub: 'Copy it and paste it into a message.', closeName: 'Close', onClose: close,
+		body: [h('textarea.log-text', { readOnly: true, rows: 12, 'aria-label': 'The log’s text', 'data-key': 'log-text', text })],
+		main: { label: 'Copy', key: 'log-copy', run: async () => { try { await navigator.clipboard.writeText(text); toast('Copied.'); close(); } catch { toast('This browser didn’t allow copying. Select the text and copy it.'); } } } }));
 }
 
 const toBase64 = (blob) => new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1] || ''); f.onerror = () => res(''); f.readAsDataURL(blob); });
@@ -11296,7 +11311,7 @@ function overlays() {
 	const key = nowPlaying();
 	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
 	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null,
-		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.listFor ? clipListBox() : null, view.details ? detailsBox() : null,
+		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.logText ? logBox() : null, view.listFor ? clipListBox() : null, view.details ? detailsBox() : null,
 		view.vbox ? downloadBox(view.vbox) : null, view.pcBox ? pcBox() : null, connectBox(), walkthroughDialog()];
 }
 
@@ -11643,8 +11658,7 @@ function settingsPages() {
 			{ kind: 'action', id: 'walk', label: 'The three steps: connect, listen, clip', value: 'Show', run: () => { view.walk = 0; render(); }, words: 'guide help' },
 			{ kind: 'info', id: 'privacy', label: 'Privacy', value: 'Settings, clips and saved audio stay in this browser. It talks only to the OBS PC.' },
 			{ kind: 'info', id: 'log', label: 'Page log', value: applog.items.length + (applog.items.length === 1 ? ' line · ' : ' lines · ') + applog.kb() + ' KB', words: 'troubleshooting' },
-			{ kind: 'action', id: 'logSave', label: 'Save the log', value: 'To this device’s Downloads', run: () => saveLog(), words: 'troubleshooting' },
-			{ kind: 'action', id: 'logShare', label: 'Share the log', value: 'Send it', run: () => shareLog(), words: 'troubleshooting' },
+			{ kind: 'action', id: 'logSave', label: 'Save the log', value: noDownloads() ? 'Then choose where it goes' : 'To this device’s Downloads', run: () => saveLog(), words: 'troubleshooting' },
 			{ kind: 'danger', id: 'logClear', label: 'Clear the log', value: 'Clear', run: () => { applog.clear(); toast('Log cleared'); render(); }, words: 'troubleshooting' },
 		] },
 	];

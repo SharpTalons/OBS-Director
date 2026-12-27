@@ -229,6 +229,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     val rescue by ClipStore.rescue.collectAsState()
     val rescuing by RescueRun.running.collectAsState()
     val rescueWords = rescueWords(rescue, rescuing, all)
+    val drawing by dev.sharptalons.obsdirector.core.Waveforms.progress.collectAsState()
+    var later by rememberSaveable { mutableStateOf(false) }
+    val offer = rememberRestoreOffer(all, rescue.needed || rescue.listBad).takeIf { !rescuing && !(later && all.isNotEmpty()) }
     val soundHere = remember(rescue, all) { listOf(ClipStore.sessionsDir, ClipKeeper.dir).any { !it.list().isNullOrEmpty() } }
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
@@ -368,7 +371,13 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         Director.removeObs(file)
         offer("Removed from the list") { Director.restoreObs(file); if (asked) SyncManager.want(file, true) }
     }
-    fun playSound(x: ListClip) { val k = clipKey(x.r, x.c); if (playingKey == k) ClipPlayer.stop() else playClip(x.r, x.c, k) }
+    // one with no sound here opens its Clip info, where it is got from the PC
+    fun playSound(x: ListClip) {
+        val k = clipKey(x.r, x.c)
+        if (playingKey == k) ClipPlayer.stop()
+        // (looked at off this thread: it reads the phone)
+        else scope.launch { if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { noSound(x.r, x.c) }) info = x.id else playClip(x.r, x.c, k) }
+    }
     fun share(x: ListClip) {
         if (x.videoKey?.let { phoneVideos[it] } != null) shareFor = x.id
         else Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) }
@@ -486,6 +495,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     Column(Modifier.heightIn(min = with(LocalDensity.current) { 1.toDp() }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         top?.invoke()
                         rescueWords?.let { RescueLine(it, rescuing) }
+                        drawing?.let { Text(drawingWords(it), style = Type.small.copy(color = T.text2), modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) }
+                        offer?.let { FoundClipsCard(it, if (all.isEmpty()) null else ({ later = true })) }
                         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
                         // videos others asked for: one slim line, opening today's card
                         if (requests.isNotEmpty() && controller) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
@@ -506,7 +517,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     else if (rescue.needed || rescue.listBad) EmptyNote("Your recordings list couldn't be read",
                         if (soundHere) "The sound files are still on this phone." else "No sound files were found on this phone.",
                         "Try again") { RescueRun.retry() }
-                    else EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
+                    else if (offer == null) EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
                         "Tap Start clip on Monitor to mark one.", "Go to Monitor", onMonitor)
                 }
                 lines.forEachIndexed { at, line ->
@@ -557,7 +568,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
                                     val behind = s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sentLists) && !line.open && rememberListState(s.obs.file).kind == ListKind.CHANGED
-                                    SessionHead(s.at, line.hue, stuck || dateKey(s.at) != line.boxKey, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos), exception, s.obs?.baseName, line.open,
+                                    SessionHead(s.at, line.hue, stuck || dateKey(s.at) != line.boxKey, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos) + if (s.dateGuessed) " · date is a guess" else "", exception, s.obs?.baseName, line.open,
                                         mark = if (behind) "The PC has an older list" else null,
                                         onToggle = { toggleSession(s, line.open) },
                                         onMore = { if (s.obs != null) sheetObs = s.obs.file else keptMenu = s.id })
@@ -892,6 +903,8 @@ private fun SelectTop(n: Int, onClose: () -> Unit, onAll: () -> Unit) {
  * Tags for the chosen clips: every tag once, ticked when all of them have it, with a dash when some do. A tap puts it on all of
  * them (or, when all have it, takes it off all); "+ New tag" adds one to all.
  */
+internal fun drawingWords(p: dev.sharptalons.obsdirector.core.Waveforms.Progress) = "Drawing waveforms again: ${p.done} of ${p.total}"
+
 /** A quiet card for an empty list: what goes here, how it gets there, and the button that does it. */
 /** The one line about a rescue: while it runs, and after it until it is dismissed; null when there is nothing to say. */
 internal fun rescueWords(rescue: RescueState, running: Boolean, all: List<Recording>): String? {

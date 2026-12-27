@@ -174,17 +174,22 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             val playback by ClipPlayer.playback.collectAsState()
             val paused = playback.playing && playback.key == key && playback.paused
             val audioLabel = if (loading == key) "Loading…" else if (playing && !paused) "Playing…" else "Play audio"
+            // no sound at all here (the app's data was cleared): it is got from the PC, not played
+            val syncs by SyncManager.syncs.collectAsState()
+            val silent by produceState(false, r, c, syncs) { value = withContext(Dispatchers.IO) { noSound(r, c) } }
             val playAudio = { if (paused) { PlayerUi.page.value = true; ClipPlayer.resume() } else onPlay() }
             // the picture: tapping it plays the video when there is one, else the sound
-            ClipPicture(r, c, onPhone) { if (onPhone != null) onPlayVideo(onPhone) else playAudio() }
+            ClipPicture(r, c, onPhone, silent && onPhone == null) { if (onPhone != null) onPlayVideo(onPhone) else playAudio() }
             // the players: Play video bright and Play audio tonal, or Play audio alone and bright
             val players: @Composable (Modifier) -> Unit = { m ->
                 if (onPhone != null) {
                     PlayPill("Play video", Icons.Outlined.PlayArrow, main = true, modifier = m) { onPlayVideo(onPhone) }
-                    PlayPill(audioLabel, Icons.Outlined.Headphones, working = loading == key, modifier = m, onClick = playAudio)
-                } else PlayPill(audioLabel, Icons.Outlined.PlayArrow, main = true, working = loading == key, modifier = m, onClick = playAudio)
+                    if (!silent) PlayPill(audioLabel, Icons.Outlined.Headphones, working = loading == key, modifier = m, onClick = playAudio)
+                } else if (!silent) PlayPill(audioLabel, Icons.Outlined.PlayArrow, main = true, working = loading == key, modifier = m, onClick = playAudio)
             }
-            if (big) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.fillMaxWidth()) }
+            if (silent) SoundFromPc(r, c)
+            if (silent && onPhone == null) Unit
+            else if (big) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.fillMaxWidth()) }
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.weight(1f)) }
             // its name, times and tags; a tag or + Tag opens Edit note
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -214,7 +219,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             }
             // plain rows: the sound's repair, the booth list, Delete clip
             Column {
-                SyncRepairRow(r, c)
+                if (!silent) SyncRepairRow(r, c)
                 ClipBoothRow(r, c)
                 ActionRow("Delete clip", Icons.Outlined.DeleteOutline, danger = true, chevron = false, line = false, onClick = onDelete)
             }
@@ -240,15 +245,16 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
 
 /** The clip's picture, 16:9 with 24 dp corners: its video's frame, or its real sound on deep blue; a play button and its length. */
 @Composable
-private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, onTap: () -> Unit) {
+private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, silent: Boolean, onTap: () -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(24.dp)).background(if (video != null) Color.Black else SoundGround)
-        .clickable(role = Role.Button, onClickLabel = if (video != null) "Play video" else "Play audio", onClick = onTap)
-        .semantics { contentDescription = if (video != null) "The video. Play it." else "The clip's sound. Play it." }, contentAlignment = Alignment.Center) {
+        // with no sound here there is nothing to play: no Play on it
+        .then(if (silent) Modifier else Modifier.clickable(role = Role.Button, onClickLabel = if (video != null) "Play video" else "Play audio", onClick = onTap))
+        .semantics { contentDescription = if (video != null) "The video. Play it." else if (silent) "No sound on this phone" else "The clip's sound. Play it." }, contentAlignment = Alignment.Center) {
         if (video != null) {
             val frame = rememberFrame(video.path, video.savedAt)
             if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else SoundBars(rememberClipPeaks(r, c), Modifier.fillMaxWidth().fillMaxHeight(0.5f).padding(horizontal = 28.dp))
-        Box(Modifier.size(64.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {
+        if (!silent) Box(Modifier.size(64.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
         }
         Text(clipLength(if (video != null && video.lengthMs > 0) video.lengthMs else c.keptMs),

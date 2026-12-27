@@ -659,7 +659,9 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
     // a cut out waiting for its end: one line saying so, Cancel and Cut to here
     val mark = ui.cutMark
     if (mark != null) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // (no taller than what it holds: the keys fill the row's height)
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 4.dp).height(androidx.compose.foundation.layout.IntrinsicSize.Max),
+            verticalAlignment = Alignment.CenterVertically) {
             Text("Move the line to where the cut ends", style = Type.body.copy(color = T.text2), maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f).padding(start = 8.dp, end = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
             Row { ToolKey("Cancel", Icons.Outlined.Close) { ui.cutMark = null } }

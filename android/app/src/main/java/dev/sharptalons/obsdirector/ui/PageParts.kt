@@ -127,7 +127,9 @@ internal fun StarToggle(on: Boolean, onChange: (Boolean) -> Unit) {
 internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Unit, onStudio: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier,
                          unfinished: Boolean = false) {
     BoxWithConstraints(modifier.fillMaxWidth().background(T.surface)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp),
+        Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp)
+            // as tall as the tallest key, no more: the keys fill the row's height
+            .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
             // by their tops, so the icons stay on one line when one label takes two
             verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceEvenly) {
             val keys = listOf(Triple("Edit note", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),

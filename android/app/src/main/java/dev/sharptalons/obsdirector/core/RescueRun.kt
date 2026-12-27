@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -14,8 +15,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
-import kotlin.math.abs
-import kotlin.math.sqrt
 
 /**
  * Runs [Rescue] off the main thread: once at start when [ClipStore] says one is needed, and again with the PC's lists
@@ -31,6 +30,40 @@ object RescueRun {
     fun start(context: Context) {
         folder = context.filesDir
         if (ClipStore.rescue.value.needed) run()
+        else if (ClipStore.rescue.value.healed < HEAL) scope.launch { lock.withLock { runCatching { healOnce(context.filesDir) }.onFailure { AppLog.e("rescue", "Putting the dates right failed.", it) } } }
+        // and again whenever the PC says when its recordings began
+        scope.launch {
+            SyncManager.times.drop(1).collect {
+                if (ClipStore.rescue.value.needed || !ClipStore.loadedOk) return@collect
+                lock.withLock { runCatching { heal(context.filesDir) }.onFailure { e -> AppLog.e("rescue", "Putting the dates right failed.", e) } }
+            }
+        }
+    }
+
+    /** the version of what [Rescue.heal] puts right */
+    private const val HEAL = 1
+
+    private fun starts() = SyncManager.times.value.associate { it.file to it.startedAt }
+
+    /** Once, for what an earlier version's rescue wrote. */
+    internal fun healOnce(dir: File) {
+        if (heal(dir)) ClipStore.healed(HEAL)
+    }
+
+    /** Worked out without holding the list up; again if it changed meanwhile. False when it kept changing. */
+    private fun heal(dir: File, pc: List<Rescue.Hint> = emptyList()): Boolean {
+        repeat(5) {
+            val was = ClipStore.recordings.value
+            if (was.none { r -> r.rebuilt || r.clips.any { it.rebuilt || it.unplaced } }) return true
+            val lengths = SyncManager.times.value.associate { it.file to it.lengthMs }
+            if (ClipStore.swap(was, Rescue.heal(dir, was, ClipStore.deleted, starts(), lengths, pc))) return true
+        }
+        return false
+    }
+
+    /** After a restore: what it brought is put right like what a rescue wrote. */
+    internal fun putRight(dir: File) {
+        runCatching { heal(dir) }.onFailure { AppLog.e("rescue", "Putting the dates right failed.", it) }
     }
 
     /** Try again on Recordings. */
@@ -59,13 +92,19 @@ object RescueRun {
     }
 
     /** From what is on the phone. Worked out whole, then written once: killed part-way, it is simply done again. */
-    internal fun local(dir: File, envelopeOf: (File) -> FloatArray?, busy: String? = null): Boolean {
+    internal fun local(dir: File, envelopeOf: (File) -> FloatArray?, busy: String? = null,
+                       saved: List<RestoreFile.Contents> = RestoreFile.newest()): Boolean {
+        // the restore files are the best source there is: taken first, so what follows only fills what they lack
+        saved.forEach { ClipStore.restore(it.recordings, it.deleted, bringBack = false); RestoreFile.restoreStudio(it, bringBack = false) }
+        // then what was there already is put right: adding never changes it
+        val healed = heal(dir)
         val before = ClipStore.recordings.value
         val values = LoudnessFiles(File(dir, "loudness"))
-        val found = Rescue.run(dir, before, ClipStore.deleted, envelopeOf)
+        val found = Rescue.run(dir, before, ClipStore.deleted, envelopeOf, starts = starts())
             .filter { it.file != busy }
             .map { r -> if (r.envelope.isNotEmpty()) r else r.copy(envelope = values.readOne(r.file)?.asList().orEmpty()) }
         if (!ClipStore.rescued(found)) return false
+        if (healed) ClipStore.healed(HEAL)
         val now = ClipStore.recordings.value
         AppLog.i("rescue", "Rescue done: ${now.size} recordings and ${now.sumOf { it.clips.size }} clips (${before.size} and ${before.sumOf { it.clips.size }} before).")
         return true
@@ -73,7 +112,9 @@ object RescueRun {
 
     /** With the PC's [lists] (by recording file); [device] is this phone's name there. */
     internal fun withPc(dir: File, lists: Map<String, List<BoothClip>>, device: String): Boolean {
-        val found = Rescue.apply(dir, ClipStore.recordings.value, Rescue.pcHints(lists, device), ClipStore.deleted)
+        val hints = Rescue.pcHints(lists, device)
+        heal(dir, hints)
+        val found = Rescue.apply(dir, ClipStore.recordings.value, hints, ClipStore.deleted, starts())
         if (!ClipStore.rescued(found, done = false)) return false
         AppLog.i("rescue", "Looked through the PC's lists of ${lists.size} recordings.")
         ClipStore.askedPc()
@@ -111,23 +152,6 @@ object RescueRun {
 
     private const val MOST_FILES = 300
 
-    /** A sound file's loudness, one value per 100 ms as the session's is kept; decoded half a minute at a time. */
-    private fun loudness(file: File): FloatArray? = runCatching {
-        run {
-            val length = Rescue.lengthOf(file) ?: return@run null
-            val step = PcmCodec.RATE / 10 * 2
-            val out = ArrayList<Float>()
-            var at = 0L
-            while (at < length) {
-                val pcm = PcmCodec.decode(file, at.toDouble(), minOf(length, at + 30_000).toDouble()) ?: return@run null
-                for (w in 0 until pcm.size / step) {
-                    var peak = 0
-                    for (i in w * step until (w + 1) * step) peak = maxOf(peak, abs(pcm[i].toInt()))
-                    out += sqrt(peak / 32768f)
-                }
-                at += 30_000
-            }
-            out.toFloatArray()
-        }
-    }.getOrNull()
+    /** A sound file's loudness, one value per 100 ms as the session's is kept. */
+    private fun loudness(file: File): FloatArray? = Rescue.lengthOf(file)?.let { PcmCodec.loudness(file, it) }
 }

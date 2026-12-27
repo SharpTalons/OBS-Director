@@ -1926,7 +1926,9 @@ button.se-row:hover { background: var(--sunken); }
 }
 html.glass .mo-switches, html.glass .mo-fact, html.glass .hl-row, html.glass .hl-chart, html.glass .mo-fold, html.glass .mo-dock { background: var(--glass-panel); }
 /* a message never covers the clip dock's keys, and a tap goes through it */
+.log-text { width: 100%; resize: none; box-sizing: border-box; font: .75rem ui-monospace, monospace; background: var(--surface-2); color: inherit; border: 0; border-radius: 12px; padding: 12px; }
 .toast { pointer-events: none; }
+.toast-action { pointer-events: auto; min-height: 48px; margin: -12px -8px -12px 8px; padding: 0 12px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
 @media (max-width: 760px) { body[data-view="monitor"] .toast { bottom: calc(240px + env(safe-area-inset-bottom)); } }
 /* Recordings on a computer: the bar for chosen clips sits over the list's centre, not the window's (the rail is beside it) */
 @media (min-width: 761px) {

@@ -31,6 +31,8 @@ data class RescueState(
     val done: Boolean = false,
     /** the list files as they were have been put aside for this rescue */
     val aside: Boolean = false,
+    /** how far what an earlier rescue wrote has been put right ([Rescue.heal]) */
+    val healed: Int = 0,
 )
 
 /** Recordings and their clips, kept as one JSON file on this device. */
@@ -275,6 +277,34 @@ object ClipStore {
         return list.map { r -> r.copy(clips = r.clips.map { if (gone(it)) it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0) else it }) }
     }
 
+    /**
+     * Takes on what [next] changes of [was] (the list, or a part of it), worked out without holding the list up. Only if
+     * every entry it changes is still as it was then; false when one isn't, and nothing is done. Saved only for a change.
+     */
+    @Synchronized
+    internal fun swap(was: List<Recording>, next: List<Recording>): Boolean {
+        val before = was.associateBy { it.file }
+        val after = next.associateBy { it.file }
+        val touched = (before.keys + after.keys).filter { before[it] != after[it] }.toSet()
+        if (touched.isEmpty()) return true
+        val now = state.value
+        val current = now.associateBy { it.file }
+        if (touched.any { current[it] != before[it] }) return false
+        save((now.filter { it.file !in touched } + touched.mapNotNull { after[it] }).sortedByDescending { it.startedAt })
+        return true
+    }
+
+    /**
+     * What an earlier rescue wrote has been put right. The first time, a phone with clips still guessed asks the PC once
+     * more, which may know them now.
+     */
+    @Synchronized
+    internal fun healed(version: Int) {
+        if (rescueState.value.healed >= version) return
+        val guessed = state.value.any { r -> r.clips.any { it.unplaced || "times" in it.guessed } }
+        setRescue { it.copy(healed = version, askPc = it.askPc || guessed) }
+    }
+
     /** The PC's lists have been looked at (or it has none). */
     @Synchronized
     internal fun askedPc() = setRescue { it.copy(askPc = false) }
@@ -324,23 +354,62 @@ object ClipStore {
     fun importClips(incoming: List<Recording>): Int {
         var list = state.value
         var added = 0
+        // every id a clip has gone by: it is the same clip in whatever entry it stands
+        val known = list.flatMapTo(HashSet()) { r -> r.clips.flatMap(::names) }
         for (inc in incoming) {
             back(inc.file, inc.clips.flatMap(::names))
             val have = list.firstOrNull { it.file == inc.file }
+            val fresh = inc.clips.filter { c -> names(c).none { it in known } }
+            known += fresh.flatMap(::names)
             if (have == null) {
-                list = list + mended(inc.copy(live = false))
-                added += inc.clips.size
+                if (emptied(inc, fresh)) continue
+                list = list + mended(inc.copy(live = false, clips = fresh))
+                added += fresh.size
             } else {
-                val ids = have.clips.flatMap(::names).toSet()
-                val fresh = inc.clips.filter { c -> names(c).none { it in ids } }
                 if (fresh.isNotEmpty()) {
                     added += fresh.size
                     list = list.map { if (it.file == inc.file) it.copy(clips = (it.clips + fresh).sortedBy { c -> c.startMs }) else it }
                 }
             }
         }
-        if (added > 0) save(list.map { mended(it) }.sortedByDescending { it.startedAt })
+        // a session without clips counts too
+        if (added > 0 || list.size > state.value.size) save(mendedSound(list.map { mended(it) }).sortedByDescending { it.startedAt })
         return added
+    }
+
+    /** An entry an earlier rescue pieced together whose clips are all here already, in their sessions: it stays gone. */
+    private fun emptied(r: Recording, fresh: List<Clip>) = r.rebuilt && !r.session && r.clips.isNotEmpty() && fresh.isEmpty()
+
+    /**
+     * Takes in what a restore file holds: only what this phone lacks, never over anything. What was deleted, here or as
+     * [gone] (the file's own note), stays away unless [bringBack].
+     */
+    @Synchronized
+    internal fun restore(incoming: List<Recording>, gone: Deleted, bringBack: Boolean): RestoreFile.Restored {
+        val before = state.value
+        val here = before.flatMapTo(HashSet()) { r -> r.clips.flatMap(::names) }
+        // the file's note of what was deleted is kept, for what isn't here
+        if (!bringBack) note { d -> Deleted(d.clips + (gone.clips - here), d.entries + (gone.entries - before.map { it.file }.toSet())) }
+        // sound mended from the OBS copy went with the app's data: such a clip is as one never mended
+        val there = File(folder, "repaired").list().orEmpty().toSet()
+        val files = before.mapTo(HashSet()) { it.file }
+        val theirs = incoming.filterNot { r -> r.file !in files && emptied(r, r.clips.filter { c -> names(c).none { it in here } }) }.map { r -> r.copy(clips = r.clips.map {
+            if (it.repairedFile.isEmpty() || it.repairedFile in there) it
+            else it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0, audioSource = "live", sourceChosen = false)
+        }) }
+        val next = mendedSound(Rescue.merge(before, theirs, if (bringBack) Deleted() else deleted, { true },
+            { File(folder, "clipaudio/$it").isFile })).map { mended(it) }
+        val got = RestoreFile.Restored(next.size - before.size, next.sumOf { it.clips.size } - before.sumOf { it.clips.size })
+        if (next == before) return got
+        if (bringBack) {
+            val came = next.flatMap { r -> r.clips.flatMap(::names) }.toSet() - here
+            val entries = next.map { it.file }.toSet() - before.map { it.file }.toSet()
+            note { d -> Deleted(d.clips - came, d.entries - entries) }
+        }
+        save(loudness.read(next))
+        if (rescueState.value.needed) setRescue { it.copy(gotRecordings = it.gotRecordings + got.recordings, gotClips = it.gotClips + got.clips) }
+        else if (rescueState.value.listBad) setRescue { it.copy(listBad = false) }
+        return got
     }
 
     @Synchronized
@@ -365,9 +434,13 @@ object ClipStore {
     }
 
     /** What the person changes is no longer a guess: a later source won't write over it. */
-    private fun changed(old: Clip, new: Clip): Clip {
+    private fun changed(old: Clip, edit: Clip): Clip {
+        val retimed = old.startMs != edit.startMs || old.endMs != edit.endMs || old.skips != edit.skips
+        // their times end any estimate; an estimated clip was set by its own copy, which it goes on playing
+        val new = if (!retimed) edit else edit.copy(unplaced = false, timed = false,
+            ownOnly = edit.ownOnly || (old.unplaced || edit.unplaced) && edit.ownFile.isNotEmpty())
         if (new.guessed.isEmpty()) return new
-        val set = listOfNotNull("times".takeIf { old.startMs != new.startMs || old.endMs != new.endMs || old.skips != new.skips },
+        val set = listOfNotNull("times".takeIf { retimed },
             "note".takeIf { old.note != new.note }, "tags".takeIf { old.tags != new.tags }, "number".takeIf { old.number != new.number },
             "name".takeIf { old.name != new.name }, "favourite".takeIf { old.favourite != new.favourite })
         return if (set.isEmpty()) new else new.copy(guessed = new.guessed - set.toSet() - "sound")
@@ -419,7 +492,7 @@ object ClipStore {
         File(folder, "repaired").listFiles()?.forEach { it.delete() }
         (ListCopies.all(folder) + File(folder, "rescue").listFiles().orEmpty()).forEach { it.delete() }
         loadedOk = true
-        setRescue { RescueState(done = true) }
+        setRescue { RescueState(done = true, healed = it.healed) }
         save(live.map { it.copy(clips = emptyList()) })
         return done.size
     }

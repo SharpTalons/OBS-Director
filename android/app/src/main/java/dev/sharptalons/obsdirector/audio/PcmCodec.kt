@@ -52,8 +52,26 @@ object PcmCodec {
         return if (read) FloatArray(top.size) { top[it] / 32768f } else null
     }
 
+    /**
+     * The loudness of [file]'s first [lengthMs], one value per 100 ms as a session's is kept, in one pass that never holds
+     * the sound whole. [go] is asked all the way: false gives it up. Null if it can't be read, or was given up.
+     */
+    fun loudness(file: File, lengthMs: Long, go: () -> Boolean = { true }): FloatArray? {
+        val step = RATE / 10
+        val frames = (lengthMs * RATE / 1000).toInt()
+        val top = IntArray(frames / step)
+        val read = read(file, 0.0, lengthMs.toDouble(), frames, go) { first, pcm, n ->
+            for (k in 0 until n) {
+                val w = (first + k).let { if (it < 0) -1 else it / step }
+                if (w in top.indices) top[w] = maxOf(top[w], abs(pcm[k * 2].toInt()), abs(pcm[k * 2 + 1].toInt()))
+            }
+        }
+        return if (read) FloatArray(top.size) { kotlin.math.sqrt(top[it] / 32768f) } else null
+    }
+
     /** Decodes [fromMs]..[toMs] of [file], giving [sink] each run of stereo frames with the output frame its first one is. */
-    private fun read(file: File, fromMs: Double, toMs: Double, frames: Int, sink: (first: Int, pcm: ShortArray, n: Int) -> Unit): Boolean {
+    private fun read(file: File, fromMs: Double, toMs: Double, frames: Int, go: () -> Boolean = { true },
+                     sink: (first: Int, pcm: ShortArray, n: Int) -> Unit): Boolean {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -79,6 +97,7 @@ object PcmCodec {
             // where the next output frame (at 48 kHz) lands in [out]; set from the first buffer's time
             var place = Double.NaN
             while (true) {
+                if (!go()) return false
                 if (!inputDone) {
                     val i = c.dequeueInputBuffer(10_000)
                     if (i >= 0) {

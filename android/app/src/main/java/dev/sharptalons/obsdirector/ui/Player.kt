@@ -318,7 +318,7 @@ private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
     val key = clipKey(r, c)
     val ticket = ClipPlayer.reserve(key)
     playerScope.launch {
-        val pieces = withContext(Dispatchers.IO) { Director.clipAudio(r, c, c.startMs, c.endMs) }
+        val pieces = withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) { Director.clipAudio(r, c, c.startMs, c.endMs) }
         if (!ClipPlayer.isCurrent(ticket)) return@launch
         when {
             pieces.isEmpty() -> { ClipPlayer.cancel(ticket); Director.toast("No audio saved for this part.") }
@@ -581,27 +581,31 @@ private fun rememberLoud(r: Recording?, c: Clip?, aac: String?, fromMs: Long, to
     val all by ClipStore.recordings.collectAsState()
     // (a length not known yet is taken from the recording)
     val end = if (aac != null && toMs > 86_400_000L) ClipLists.length(all, aac) else toMs
-    val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope)) {
+    // the kept outline draws the first frame; what is read later is measured the same way, so nothing jumps
+    val kept = rememberOutline(if (r != null && c != null) dev.sharptalons.obsdirector.core.Outlines.clipKey(c.id) else aac?.let(dev.sharptalons.obsdirector.core.Outlines::obsKey))
+    fun outline() = kept?.let { soundView(it.peaks, it.fromMs, it.toMs) }
+    val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope), kept) {
         when {
-            r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+            r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.let { soundView(it, fromMs, end) }
+                ?: outline()
                 ?: clipRough(r, fromMs, end)?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
-            aac != null -> fileRough(all, aac, end)?.let { Loud(it, 0, 100) }
+            aac != null -> fileRough(all, aac, end)?.let { Loud(it, 0, 100) } ?: outline()
             else -> null
         }
     }
     val real by androidx.compose.runtime.produceState<Loud?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, end) {
         value = null
-        value = withContext(Dispatchers.Default) {
-            runCatching {
+        value = try {
                 when {
-                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+                    // an outline already made from this very sound needs no reading again
+                    r != null && c != null && kept?.sound == true && kept.fromMs == fromMs && kept.toMs == end -> null
+                    r != null && c != null -> soundView(PeaksCache.readClip(context, r, c, fromMs, end), fromMs, end)
                         ?: roughPeaks(RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope), fromMs, end)
                             ?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
-                    aac != null && rough == null -> PeaksCache.peaks(context, Director.aacFile(aac), end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, 0, 10) }
+                    aac != null && rough == null -> soundView(PeaksCache.read(context, Director.aacFile(aac), end), 0, end)
                     else -> null
                 }
-            }.getOrNull()
-        }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
     return real ?: rough
 }

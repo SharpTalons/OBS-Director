@@ -219,6 +219,48 @@ object SavedFiles {
         names.map { it.lowercase() }.toSet()
     }.getOrDefault(emptySet())
 
+    /** The saved file at [address], to read. */
+    fun open(context: Context, address: String): java.io.InputStream? = current(address).let { now ->
+        PlainFiles.fileOf(now)?.inputStream() ?: context.contentResolver.openInputStream(Uri.parse(now))
+    }
+
+    /**
+     * The videos in OBS Director › Videos, in every place this app can read with what it is already allowed: the folder at
+     * the top of the storage, its own files in Download, the folder the person chose.
+     */
+    fun videosThere(context: Context): List<PhoneVideos.Unlisted> = places(context).flatMap { place ->
+        runCatching {
+            when (place) {
+                Place.MAIN -> File(mainFolder(), VIDEOS).listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".mp4", true) && it.length() > 0 }
+                    .map { PhoneVideos.Unlisted(PlainFiles.addressOf(it), it.name, it.length(), it.lastModified()) }
+                Place.DOWNLOAD -> rows(context, MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ?", arrayOf("Download/$MAIN/$VIDEOS/"),
+                    MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED,
+                    { id -> android.content.ContentUris.withAppendedId(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), id.toLong()) }, 1000)
+                Place.CHOSEN -> {
+                    val tree = Uri.parse(Prefs.settings.value.filesTree)
+                    val top = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                    val dir = child(context, tree, top, MAIN)?.let { child(context, tree, it, VIDEOS) } ?: return@runCatching emptyList()
+                    rows(context, DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(dir)), null, null,
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_SIZE,
+                        DocumentsContract.Document.COLUMN_LAST_MODIFIED, { id -> DocumentsContract.buildDocumentUriUsingTree(tree, id) }, 1)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }.distinctBy { it.name to it.bytes }
+
+    private fun rows(context: Context, from: Uri, where: String?, args: Array<String>?, id: String, name: String, size: String, date: String,
+                     uri: (String) -> Uri, toMs: Long): List<PhoneVideos.Unlisted> {
+        val out = ArrayList<PhoneVideos.Unlisted>()
+        context.contentResolver.query(from, arrayOf(id, name, size, date), where, args, null)?.use { c ->
+            while (c.moveToNext()) {
+                val n = c.getString(1) ?: continue
+                if (n.endsWith(".mp4", true) && c.getLong(2) > 0) out += PhoneVideos.Unlisted(uri(c.getString(0)).toString(), n, c.getLong(2), c.getLong(3) * toMs)
+            }
+        }
+        return out
+    }
+
     fun scan(context: Context, paths: List<String>) {
         if (paths.isNotEmpty()) runCatching { MediaScannerConnection.scanFile(context.applicationContext, paths.toTypedArray(), null, null) }
     }

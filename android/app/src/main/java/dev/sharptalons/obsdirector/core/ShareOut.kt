@@ -41,6 +41,13 @@ object ShareOut {
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }
 
+    /** Shares a video saved where only its content: address reaches it (OBS Director › Videos in Download or a chosen folder). */
+    fun openSaved(context: Context, address: Uri, title: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, address)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     /**
      * Which OBS Director subfolder a shared file goes in: a session's own sound (shared from the app's "aac" folder) to
      * Sessions, other sound to Clips, clip lists to Clip lists, videos to Videos, logs to Logs.

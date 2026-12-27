@@ -94,8 +94,9 @@ fun AppShell() {
     var streamFocus by rememberSaveable { mutableStateOf<String?>(null) }
     /** Recordings with that session (or "file|clip") open: the one way in from Monitor. A fresh mark makes each ask new. */
     fun openSession(file: String) { openFile = file + "#" + System.nanoTime(); screen = "recording" }
-    /** Recordings showing only clips that have a video on this phone. */
-    fun openHasVideo() { RecordingsAsk.hasVideo = true; screen = "recordings" }
+    // Videos: where it was opened from (Back goes there)
+    var videosFrom by rememberSaveable { mutableStateOf("recordings") }
+    fun openVideos(from: String) { videosFrom = from; screen = "videos" }
     LaunchedEffect(MainIntents.startScreen) {
         // a link gets a fresh mark each time, so the same session asked for twice is gone to twice
         MainIntents.startScreen?.let { MainIntents.startOpen?.let { f -> openFile = f + "#" + System.nanoTime(); MainIntents.startOpen = null }; screen = it; MainIntents.startScreen = null }
@@ -150,7 +151,7 @@ fun AppShell() {
     // header's menu and the notification. Before Android 12, Back would close the screen, so there
     // it sends the app to the background instead, as Android 12 does by itself.
     androidx.activity.compose.BackHandler(enabled = screen != "monitor") {
-        screen = if (screen == "stream") streamFrom else "monitor"
+        screen = when (screen) { "stream" -> streamFrom; "videos" -> videosFrom; else -> "monitor" }
     }
     val activity = androidx.activity.compose.LocalActivity.current as? dev.sharptalons.obsdirector.MainActivity
     val listeningNow by Director.listening.collectAsState()
@@ -174,7 +175,7 @@ fun AppShell() {
     val wide = with(androidx.compose.ui.platform.LocalDensity.current) { androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp
     // the dot on Recordings: OBS is recording now (sessions are always live while connected)
     val obsRecording = Director.status.collectAsState().value.recActive && link == LinkState.CONNECTED
-    val tab = when (screen) { "recordings", "recording" -> "recordings"; "config" -> "config"; "desk" -> "desk"; "stream" -> if (streamFrom == "desk") "desk" else "monitor"; else -> "monitor" }
+    val tab = when (screen) { "recordings", "recording" -> "recordings"; "videos" -> if (videosFrom == "config") "config" else "recordings"; "config" -> "config"; "desk" -> "desk"; "stream" -> if (streamFrom == "desk") "desk" else "monitor"; else -> "monitor" }
     val unread by Director.deskUnreadCount.collectAsState()
     val unreadAlert by Director.deskUnreadAlert.collectAsState()
     val deskBadge = if (unread > 0) (if (unread > 99) "99+" else "$unread") else null
@@ -221,10 +222,12 @@ fun AppShell() {
             if (screen == "monitor" && monitorClip.value != null) MonitorClipInfo(content) { openSession(it) }
             else when (screen) {
                 // one screen for recordings and their clips; "recording" opens one of them
-                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null, onMonitor = { screen = "monitor" })
+                "recording", "recordings" -> RecordingsScreen(content, top, focus = if (screen == "recording") openFile else null, onMonitor = { screen = "monitor" },
+                    onVideos = { openVideos("recordings") })
+                "videos" -> VideosPage(content, onBack = { screen = videosFrom }, onShow = ::openSession)
                 "desk" -> DeskScreen(content, onOpenStream = { streamFrom = "desk"; streamFocus = it; screen = "stream" })
                 // Settings keeps a scroll place for each of its pages
-                "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openHasVideo() else screen = it })
+                "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openVideos("config") else screen = it })
                 else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
                     when {

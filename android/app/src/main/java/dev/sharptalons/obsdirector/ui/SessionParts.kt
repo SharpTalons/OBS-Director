@@ -126,6 +126,7 @@ import dev.sharptalons.obsdirector.core.ClipLists
 import dev.sharptalons.obsdirector.audio.ClipPlaylist
 import androidx.media3.common.C
 import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.core.Outlines
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipRepair
@@ -206,7 +207,7 @@ internal fun playAacAt(file: String, atMs: Long) {
     val live = status.recActive && status.file == file && Director.link.value == LinkState.CONNECTED
     // the disk is looked at off the main thread; then it plays
     soundScope.launch {
-        val found = withContext(Dispatchers.IO) {
+        val found = withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) {
             val f = Director.aacFile(file)
             val known = ClipLists.length(recs, file)
             if (f.exists()) {
@@ -261,13 +262,21 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
     val soundKey = sources.map { (f, es) -> Triple(f, System.identityHashCode(es.first), es.second) } to System.identityHashCode(s.kept?.envelope)
     // what was drawn last for this very sound: coming back to the list draws it at once
     val key = listOf(s.id, s.lengthMs, soundKey, here)
+    // the kept outline is there in the first frame; loudness is drawn as its square root, as the phone keeps it
+    val kept = rememberOutline(if (o == null) Outlines.keptKey(s.id) else if (o.live) null else Outlines.obsKey(o.file))
+    val first = remember(kept) {
+        // (below zero: unknown, drawn as such)
+        kept?.peaks?.takeIf { p -> p.isNotEmpty() }?.let { p -> if (kept.sound) p else FloatArray(p.size) { if (p[it] < 0f) p[it] else kotlin.math.sqrt(p[it]) } }
+    }
+    // the kept outline is the whole story: every source there is, put together
+    if (kept != null) return first
     return produceState(synchronized(sessionPeaks) { sessionPeaks[key] }, s.id, s.lengthMs, soundKey, here, tick) {
         value = withContext(Dispatchers.Default) {
             if (o == null) s.kept?.envelope?.toFloatArray()?.takeIf { e -> e.any { it > 0f } }
             else {
                 val sessions = sources.map { (f, es) -> (Director.liveEnvelope(f) ?: es.first) to es.second }
                 fileEnvelope(o.durationMs, sessions)
-                    ?: if (here) runCatching { PeaksCache.peaks(context, Director.aacFile(o.file), o.durationMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } } else null
+
             }
         }
         value?.let { synchronized(sessionPeaks) { sessionPeaks[key] = it } }

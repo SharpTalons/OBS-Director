@@ -4,11 +4,8 @@ import android.content.Context
 import android.os.PowerManager
 import android.os.Process
 import dev.sharptalons.obsdirector.audio.ClipAudio
-import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.PcmCodec
-import dev.sharptalons.obsdirector.ui.ClipEditing
-import dev.sharptalons.obsdirector.ui.ClipStudioing
-import dev.sharptalons.obsdirector.ui.VideoNow
+import dev.sharptalons.obsdirector.audio.Reader
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -20,7 +17,7 @@ import java.io.File
 
 /**
  * Makes a session's loudness again from its saved sound, where its file is gone, so its waveform is drawn. In the
- * background at the lowest priority, a piece at a time and only while the phone does nothing else here; what is done is
+ * background at the lowest priority, a piece at a time, held back while monitoring, exporting or saving battery; what is done is
  * kept, so it carries on where it was. A session that is done has its estimated clips matched to their exact place.
  */
 object Waveforms {
@@ -105,6 +102,11 @@ object Waveforms {
 
     // ------------------------------------------------------------- on the phone
 
+    /** A sound that couldn't be read once is not silence for good: the marks of "nothing to draw" go at each start. */
+    internal fun forgetNothing(dir: File) {
+        File(dir, "loudness-making").listFiles { f -> f.name.endsWith(".none") }.orEmpty().forEach { it.delete() }
+    }
+
     private val thread = java.util.concurrent.Executors.newSingleThreadExecutor { run ->
         Thread { Process.setThreadPriority(Process.THREAD_PRIORITY_LOWEST); run.run() }.apply { name = "waveforms" }
     }
@@ -116,6 +118,7 @@ object Waveforms {
         val app = context.applicationContext
         val power = app.getSystemService(PowerManager::class.java)
         scope.launch {
+            forgetNothing(app.filesDir)
             while (true) {
                 delay(5_000)
                 runCatching { pass(app.filesDir) { quiet(power) } }.onFailure { AppLog.e("waveforms", "Drawing a waveform again failed.", it) }
@@ -124,16 +127,16 @@ object Waveforms {
         }
     }
 
-    /** Nothing is monitoring, recording, playing, exporting or syncing, and the phone isn't saving battery. */
+    /** Not monitoring live or exporting, and the phone isn't saving battery. Listening to clips and browsing don't stop it. */
     private fun quiet(power: PowerManager?): Boolean =
-        !Director.listening.value && Director.sessionId == null && !(Director.link.value == LinkState.CONNECTED && Director.status.value.recActive) &&
-            !ClipPlayer.playback.value.playing && !VideoNow.playing.value && ClipStudioing.open.value == null && ClipEditing.open.value == null &&
-            Director.aacJobs.value.isEmpty() && SyncManager.syncs.value.values.none { it.state == Sync.FETCHING && SyncManager.paused.value == null || it.state == Sync.VERIFYING } &&
-            PhoneVideos.coming.value.isEmpty() && Busy.now.value.isEmpty() && !RescueRun.running.value && power?.isPowerSaveMode != true
+        !Director.listening.value && PhoneVideos.coming.value.isEmpty() && Busy.now.value.isEmpty() && !RescueRun.running.value &&
+            power?.isPowerSaveMode != true
 
     private fun pass(dir: File, go: () -> Boolean) {
         if (!ClipStore.loadedOk) return
-        fun loud(f: File) = Rescue.lengthOf(f)?.let { PcmCodec.loudness(f, it, go) }
+        fun loud(f: File) = Rescue.lengthOf(f)?.let { ms ->
+            kotlinx.coroutines.runBlocking { Reader.waves.read("loud:${f.path}|${f.length()}", screen = false) { on -> PcmCodec.loudness(f, ms) { on() && go() } } }
+        }
         for (r in wanted(ClipStore.recordings.value, dir)) {
             if (!go()) return
             val all = ClipStore.recordings.value.filter(::hasSound)

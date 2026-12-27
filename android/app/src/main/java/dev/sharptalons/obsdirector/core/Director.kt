@@ -1008,7 +1008,7 @@ object Director {
      * live session, the piece being written is finished first if it holds any of it, so a clip
      * can be played or shared moments after it is made.
      */
-    suspend fun sessionAudio(r: Recording, fromMs: Long, toMs: Long): List<Pair<File, Long>> = withContext(Dispatchers.IO) {
+    suspend fun sessionAudio(r: Recording, fromMs: Long, toMs: Long): List<Pair<File, Long>> = withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) {
         val cap = capture?.takeIf { it.id == r.file }
         if (cap != null) {
             cap.flush(toMs)
@@ -1070,10 +1070,9 @@ object Director {
     fun playClip(r: Recording, c: Clip, key: String, fromMs: Long, toMs: Long, atMs: Long = fromMs) {
         val player = dev.sharptalons.obsdirector.audio.ClipPlayer
         val ticket = player.reserve(key)
-        scope.launch {
-            val pieces = clipAudio(r, c, fromMs, toMs)
-            withContext(Dispatchers.Main) {
-                if (!player.isCurrent(ticket)) return@withContext
+        // never behind a waveform: the files are found on the play path's own threads
+        dev.sharptalons.obsdirector.audio.PlayPath.start({ player.timing.finding(player.now()); clipAudio(r, c, fromMs, toMs).also { player.timing.found(player.now()) } }) { pieces ->
+                if (!player.isCurrent(ticket)) return@start
                 when {
                     pieces.isEmpty() -> {
                         player.cancel(ticket)
@@ -1082,7 +1081,6 @@ object Director {
                     }
                     !player.play(key, pieces, fromMs, toMs, atMs, ticket, c.cleanSkips().map { it.fromMs to it.toMs }) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
                 }
-            }
         }
     }
 

@@ -21,8 +21,11 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
         Director.init(this)
-        dev.sharptalons.obsdirector.core.PhoneVideos.init(this)
+        // every kept waveform is read into memory off this thread, and missing ones are made
+        dev.sharptalons.obsdirector.core.Outlines.start(this)
+        // the projects first: a video tied to its clip again takes them with it
         dev.sharptalons.obsdirector.core.StudioProjects.init(this)
+        dev.sharptalons.obsdirector.core.PhoneVideos.init(this)
         pruneStudioProjects()
         // what was looked through of videos long unused
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
@@ -46,7 +49,7 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.RestoreFile.init(this)
         // puts the list back together if it was lost, off this thread
         dev.sharptalons.obsdirector.core.RescueRun.start(this)
-        // waveforms whose loudness was lost are drawn again, while the phone does nothing else
+        // waveforms whose loudness was lost are drawn again, in the background
         dev.sharptalons.obsdirector.core.Waveforms.start(this)
         ClipStore.startNote?.let { Director.toast(it) }
         // clips made before this version, or whose copy was never finished, get their own sound now
@@ -63,7 +66,10 @@ class DirectorApp : Application() {
         if (!ClipStore.loadedOk) return
         // (nothing waits for an Undo at start: what was deleted and not yet gone is still a project, with its photos)
         val (photos, ofVideos) = dev.sharptalons.obsdirector.core.PhoneVideos.photoFiles()
-        dev.sharptalons.obsdirector.core.StudioProjects.prune(emptySet(), keep = dev.sharptalons.obsdirector.core.studioKeeps(ClipStore.recordings.value),
+        val kept = dev.sharptalons.obsdirector.core.studioKeeps(ClipStore.recordings.value)
+        // a video on this phone whose clip isn't found yet keeps its projects
+        val videoClips = dev.sharptalons.obsdirector.core.PhoneVideos.clipIds()
+        dev.sharptalons.obsdirector.core.StudioProjects.prune(emptySet(), keep = { key -> kept(key) || key.split('|').getOrNull(1) in videoClips },
             loose = photos, alsoUsed = ofVideos,
             gone = { key -> key.split('|').getOrNull(1) in ClipStore.deleted.clips },
             protected = ClipStore.keep)

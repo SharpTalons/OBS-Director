@@ -196,6 +196,8 @@ class StudioPlayer(context: Context) {
 
     /** Starts (from 0 again if it had ended); stops anything else the app is playing. */
     fun play() {
+        // waveform reads step aside for the moment it takes the sound to start
+        dev.sharptalons.obsdirector.audio.Reader.waves.hold(700)
         mainThread()
         val p = main ?: return
         if (!ready && lengthMs <= 0) return

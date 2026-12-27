@@ -362,7 +362,7 @@ internal fun bucketPeaks(values: FloatArray, bars: Int): FloatArray {
     if (bars <= 0 || values.isEmpty()) return FloatArray(0)
     return FloatArray(bars) { k ->
         val a = (k.toLong() * values.size / bars).toInt(); val b = maxOf(a + 1, ((k + 1).toLong() * values.size / bars).toInt())
-        var p = 0f; for (i in a until minOf(b, values.size)) p = maxOf(p, values[i]); p
+        var p = values[minOf(a, values.size - 1)]; for (i in a + 1 until minOf(b, values.size)) p = maxOf(p, values[i]); p
     }
 }
 
@@ -384,7 +384,7 @@ internal data class ListClip(val r: Recording, val c: Clip, val file: String?, v
     /** "entry|clip id", the way the app names one clip everywhere */
     val id: String get() = "${r.file}|${c.id}"
     /** "obs file|clip id", the key of its video on this phone ([videoFile] may be the other recording of a clip that ran across two) */
-    val videoKey: String? get() = file?.let { "${videoFile ?: it}|${c.id}" }
+    val videoKey: String? get() = (videoFile ?: file)?.let { "$it|${c.id}" }
 }
 
 /** A session of the list: an OBS recording [obs] with its clips, or a session the phone kept with only its sound ([kept]). */
@@ -427,7 +427,9 @@ internal fun videoFile(r: Recording, c: Clip, onPhone: Set<String>, jobs: List<V
     val home = r.homeFile(c)
     fun has(f: String) = "$f|${c.id}" in onPhone || jobs.any { it.file == f && it.clipId == c.id && it.kind.isEmpty() && it.state != "cancelled" }
     if (home != null && has(home)) return home
-    return r.obsFiles().firstOrNull { it != home && has(it) } ?: home
+    return r.obsFiles().firstOrNull { it != home && has(it) } ?: home?.takeIf(::has)
+        // a video proves a stretch of OBS recording the entry has lost: it is still the clip's
+        ?: onPhone.firstOrNull { it.endsWith("|${c.id}") }?.substringBeforeLast('|') ?: home
 }
 
 /** A clip as the booth list knows it: its number and who made it ("" when not known). */
@@ -455,11 +457,11 @@ internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: 
         ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its, all.any { it.file == o.file && it.startGuessed })
     } + all.filter { isKeptSession(it) }.map { r ->
         // a kept session's clips, numbered as they were made, in its own time
-        val its = r.clips.sortedBy { it.startMs }.mapIndexed { i, c -> ListClip(r, c, null, c, c.number.takeIf { it > 0 } ?: (i + 1), me) }
+        val its = r.clips.sortedBy { it.startMs }.mapIndexed { i, c -> ListClip(r, c, null, c, c.number.takeIf { it > 0 } ?: (i + 1), me, videoFile(r, c, videos)) }
         its.forEach { inObs += it.id }
         ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its)
     }
-    val loose = all.flatMap { r -> r.clips.filter { "${r.file}|${it.id}" !in inObs }.map { c -> ListClip(r, c, null, null, c.number, me) } }
+    val loose = all.flatMap { r -> r.clips.filter { "${r.file}|${it.id}" !in inObs }.map { c -> ListClip(r, c, null, null, c.number, me, videoFile(r, c, videos)) } }
     return sessions to loose
 }
 

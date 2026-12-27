@@ -407,7 +407,8 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val peaksBy = remember { mutableStateMapOf<String, FloatArray>() }
     LaunchedEffect(side.sources) {
         for ((path, s) in side.sources) if (path !in peaksBy) {
-            peaksBy[path] = withContext(Dispatchers.Default) { runCatching { PeaksCache.peaks(context, s.file, s.lengthMs) }.getOrDefault(FloatArray(0)) }
+            peaksBy[path] = try { PeaksCache.read(context, s.file, s.lengthMs) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { FloatArray(0) }
         }
     }
     val projectPeaks = remember(p.parts, peaksBy.toMap(), side.sources) {
@@ -427,7 +428,8 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     LaunchedEffect(music?.uri) {
         val m = music ?: run { musicPeaks = FloatArray(0); return@LaunchedEffect }
         val f = File(StudioExport.uriOf(m.uri).path ?: "")
-        musicPeaks = withContext(Dispatchers.Default) { runCatching { PeaksCache.peaks(context, f, minOf(m.lengthMs, 15 * 60_000L)) }.getOrDefault(FloatArray(0)) }
+        musicPeaks = try { PeaksCache.read(context, f, minOf(m.lengthMs, 15 * 60_000L)) }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { FloatArray(0) }
     }
     val pNow by rememberUpdatedState(p)
     val duckNow by rememberUpdatedState(duck)

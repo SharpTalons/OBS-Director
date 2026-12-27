@@ -22,11 +22,11 @@ object PcmCodec {
      * [fromMs]..[toMs] of [file]'s own time as interleaved stereo at 48 kHz, exactly that long:
      * what the file doesn't have (before its start, after its end) is silence. Null if it can't be read.
      */
-    fun decode(file: File, fromMs: Double, toMs: Double): ShortArray? {
+    fun decode(file: File, fromMs: Double, toMs: Double, go: () -> Boolean = { true }): ShortArray? {
         val frames = ((toMs - fromMs) * RATE / 1000).toInt().coerceAtLeast(0)
         val out = ShortArray(frames * 2)
         if (frames == 0) return out
-        return if (read(file, fromMs, toMs, frames) { first, pcm, n ->
+        return if (read(file, fromMs, toMs, frames, go) { first, pcm, n ->
                 for (k in 0 until n) {
                     val at = first + k
                     if (at in 0 until frames) { out[at * 2] = pcm[k * 2]; out[at * 2 + 1] = pcm[k * 2 + 1] }
@@ -38,12 +38,12 @@ object PcmCodec {
      * The loudest sample in every [Waveform.BIN_MS] of [fromMs]..[toMs] of [file], as [Waveform.peaks] of [decode] would
      * give it, but in one pass that never holds the sound whole. Null if it can't be read.
      */
-    fun peaks(file: File, fromMs: Double, toMs: Double): FloatArray? {
+    fun peaks(file: File, fromMs: Double, toMs: Double, go: () -> Boolean = { true }): FloatArray? {
         val frames = ((toMs - fromMs) * RATE / 1000).toInt().coerceAtLeast(0)
         val step = (RATE * Waveform.BIN_MS / 1000).toInt()
         val top = IntArray((frames + step - 1) / step)
         if (frames == 0) return FloatArray(0)
-        val read = read(file, fromMs, toMs, frames) { first, pcm, n ->
+        val read = read(file, fromMs, toMs, frames, go) { first, pcm, n ->
             for (k in 0 until n) {
                 val at = first + k
                 if (at in 0 until frames) top[at / step] = maxOf(top[at / step], abs(pcm[k * 2].toInt()), abs(pcm[k * 2 + 1].toInt()))
@@ -148,6 +148,8 @@ object PcmCodec {
                 if (eos || place >= frames) break
             }
             return true
+        } catch (e: ReadStopped) {
+            throw e
         } catch (_: Exception) {
             return false
         } finally {

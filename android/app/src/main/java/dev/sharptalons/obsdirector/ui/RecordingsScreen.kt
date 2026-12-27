@@ -208,9 +208,6 @@ internal object RecordingsMemory {
     var asked: String? = null
 }
 
-/** What another page asks Recordings to show when it opens (Files › Videos: only clips with a video on this phone). */
-object RecordingsAsk { @Volatile var hasVideo = false }
-
 /**
  * Recordings (0.30, picture 17): ONE list. A search pill (with its mic and ⋮) and a row of chips above, then by day, newest
  * first, each session: its header (which sticks under the search while its rows scroll), its real sound, and when open its Play,
@@ -222,7 +219,7 @@ object RecordingsAsk { @Volatile var hasVideo = false }
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: String? = null, onMonitor: () -> Unit = {},
-                     clock: () -> Long = System::currentTimeMillis) {
+                     clock: () -> Long = System::currentTimeMillis, onVideos: () -> Unit = {}) {
     // what day it is, looked at again each minute: the cards' titles and tiles change together at midnight
     val today by produceState(clock(), clock) { while (true) { delay(60_000); val t = clock(); if (dateKey(t) != dateKey(value)) value = t } }
     val all by ClipStore.recordings.collectAsState()
@@ -288,8 +285,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var query by rememberSaveable { mutableStateOf("") }
     var starred by rememberSaveable { mutableStateOf(false) }
     var hasVideo by rememberSaveable { mutableStateOf(false) }
-    // Files › Videos asks for the "Has a video" chip on the way in
-    if (RecordingsAsk.hasVideo) { RecordingsAsk.hasVideo = false; hasVideo = true }
     var hasNote by rememberSaveable { mutableStateOf(false) }
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
     var searchSays by remember { mutableStateOf("") }
@@ -376,7 +371,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val k = clipKey(x.r, x.c)
         if (playingKey == k) ClipPlayer.stop()
         // (looked at off this thread: it reads the phone)
-        else scope.launch { if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { noSound(x.r, x.c) }) info = x.id else playClip(x.r, x.c, k) }
+        else scope.launch { if (kotlinx.coroutines.withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) { noSound(x.r, x.c) }) info = x.id else playClip(x.r, x.c, k) }
     }
     fun share(x: ListClip) {
         if (x.videoKey?.let { phoneVideos[it] } != null) shareFor = x.id
@@ -422,7 +417,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val file = parts[0]; val clip = parts.getOrNull(1)?.ifBlank { null }; val ask = parts.getOrNull(2)
         val s = sessions.firstOrNull { it.id == file } ?: sessions.firstOrNull { s -> s.clips.any { it.r.file == file && (clip == null || it.c.id == clip) } }
             ?: all.firstOrNull { it.file == file }?.obsFiles()?.firstNotNullOfOrNull { o -> sessions.firstOrNull { it.id == o } }
-        if (s == null) return@LaunchedEffect
+        if (s == null) {
+            loose.firstOrNull { it.r.file == file && it.c.id == clip }?.let { clearFilter(); selecting = false; info = it.id }
+            return@LaunchedEffect
+        }
         clearFilter(); info = null; selecting = false
         setOpen(s.id, true)
         val it = clip?.let { c -> s.clips.firstOrNull { x -> x.c.id == c } }
@@ -475,13 +473,17 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     trailing = { RecordingsMenu(settings, canSelect = clipsAll.isNotEmpty()) { selecting = true } })
             }
             // the chips, under the search: All clears them; Starred, Has a video, Has a note, then the tags in use
-            if (clipsAll.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            val videoN = videoCount()
+            if (clipsAll.isNotEmpty() || videoN > 0) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                VideosKey(videoN, onVideos)
+                if (clipsAll.isNotEmpty()) {
                 FilterChipM("All", !starred && !hasVideo && !hasNote && tag == null) { starred = false; hasVideo = false; hasNote = false; tag = null }
                 FilterChipM("Starred", starred) { starred = !starred }
                 FilterChipM("Has a video", hasVideo) { hasVideo = !hasVideo }
                 FilterChipM("Has a note", hasNote) { hasNote = !hasNote }
                 if (settings.showTags) tagsInUse.forEach { t -> FilterChipM(tagLabel(t), tag == t) { tag = if (tag == t) null else t } }
+                }
             }
             val pull = rememberPullToRefreshState()
             PullToRefreshBox(refreshing, ::refresh, Modifier.weight(1f).fillMaxWidth(), state = pull, enabled = !selecting,
@@ -937,6 +939,18 @@ private fun EmptyNote(title: String, body: String, button: String, onClick: () -
 }
 
 /** Recordings' ⋮ menu, at the end of the search bar: whether tags show, whether each OBS recording's sound comes to this phone by itself, and Select clips. */
+/** The way to Videos, first beside the filters, with how many this phone holds. */
+@Composable
+private fun VideosKey(n: Int, onClick: () -> Unit) {
+    Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Open", onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.heightIn(min = 32.dp).clip(RoundedCornerShape(8.dp)).background(T.primary).padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Outlined.Movie, null, tint = T.onPrimary, modifier = Modifier.size(18.dp))
+            Text("Videos $n", style = Type.label.copy(color = T.onPrimary, fontWeight = FontWeight.Bold))
+        }
+    }
+}
+
 @Composable
 private fun RecordingsMenu(settings: dev.sharptalons.obsdirector.core.Settings, canSelect: Boolean, onSelect: () -> Unit) {
     var open by remember { mutableStateOf(false) }

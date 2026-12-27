@@ -67,6 +67,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.audio.PeaksCache
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import dev.sharptalons.obsdirector.core.Outline
+import dev.sharptalons.obsdirector.core.Outlines
 import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Booth
@@ -159,22 +163,35 @@ private fun BigKey(label: String, icon: ImageVector, enabled: Boolean, onClick: 
     }
 }
 
+/** The kept outline of [key], in the same frame; a missing one is asked for, to be made first. */
+@Composable
+internal fun rememberOutline(key: String?): Outline? {
+    val version by Outlines.version.collectAsState()
+    val kept = remember(key, version) { key?.let { Outlines[it] } }
+    if (kept == null && key != null) LaunchedEffect(key) { Outlines.want(key) }
+    return kept
+}
+
 /**
- * A clip's real sound, one value 0..1 per step, for its picture: at once the loudness the phone kept while recording, then
- * the peaks read from its audio when they can be. Null when neither is known (then a flat line is drawn, never made-up bars).
+ * A clip's real sound, one value 0..1 per step, for its picture: the kept outline, in the first frame; before there is one,
+ * the loudness the phone kept while recording, or the peaks read from its audio. Null when nothing is known (then a flat line
+ * is drawn, never made-up bars).
  */
 @Composable
 internal fun rememberClipPeaks(r: Recording, c: Clip): FloatArray? {
     val context = LocalContext.current
-    val rough = remember(r.file, c.id, c.startMs, c.endMs, c.repairedFile, System.identityHashCode(r.envelope)) {
-        PeaksCache.inMemory(r, c, c.startMs, c.endMs)?.takeIf { p -> p.any { it > 0f } } ?: clipRough(r, c.startMs, c.endMs)
+    val kept = rememberOutline(Outlines.clipKey(c.id))
+    val rough = remember(r.file, c.id, c.startMs, c.endMs, c.repairedFile, System.identityHashCode(r.envelope), kept) {
+        PeaksCache.inMemory(r, c, c.startMs, c.endMs)?.takeIf { p -> p.any { it > 0f } }
+            ?: if (kept != null) kept.peaks.takeIf { p -> p.any { it > 0f } } else clipRough(r, c.startMs, c.endMs)
     }
+    if (kept != null) return rough
     val peaks by produceState<FloatArray?>(null, r.file, c.id, c.startMs, c.endMs, c.repairedFile) {
         value = null
-        value = withContext(Dispatchers.Default) {
-            runCatching { PeaksCache.forClip(context, r, c, c.startMs, c.endMs) }.getOrNull()?.takeIf { p -> p.any { it > 0f } }
-                ?: roughPeaks(RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope), c.startMs, c.endMs)
-        }
+        // the same read as the worker's, so it is done once, ahead of what isn't on screen; dropped when the row goes
+        if (rough == null) value = try {
+            PeaksCache.readClip(context, r, c, c.startMs, c.endMs).takeIf { p -> p.any { it > 0f } }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
     return peaks ?: rough
 }
@@ -208,7 +225,9 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
         onDrawBehind {
             for (k in 0 until n) {
                 val on = lit.isEmpty() || lit.any { (k + 0.5f) / n in it }
-                soundBar(left + k * m.pitch, mid, (b[k] / top).coerceIn(0.06f, 1f) * size.height, m.width, if (on) color else color.copy(alpha = 0.5f))
+                // where nothing is known: a thin dim line, not the dots of quiet sound
+                if (b[k] < 0f) drawLine(color.copy(alpha = 0.3f), Offset(left + k * m.pitch - (m.pitch - m.width), mid), Offset(left + (k + 1) * m.pitch, mid), strokeWidth = 1.dp.toPx())
+                else soundBar(left + k * m.pitch, mid, (b[k] / top).coerceIn(0.06f, 1f) * size.height, m.width, if (on) color else color.copy(alpha = 0.5f))
             }
         }
     })

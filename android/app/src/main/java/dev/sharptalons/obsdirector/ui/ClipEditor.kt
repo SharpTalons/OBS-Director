@@ -231,11 +231,13 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val live = Director.liveLengthMs(r.file) != null
     LaunchedEffect(r.file, live) { while (live) { delay(1000); liveTick++ } }
     // read off the main thread: a live session's loudness is copied, a repaired clip's read from its file, and all of it sorted
-    val opened = remember { Loudness(r.envelope, Waveform.scale(r.envelope)) }
+    // with no loudness kept, the outline shows the clip at once, before its sound is read
+    val outlined = remember { if (r.envelope.isEmpty()) outlineEnvelope(r, c) else null }
+    val opened = remember { outlined?.let { Loudness(it.first, it.second) } ?: Loudness(r.envelope, Waveform.scale(r.envelope)) }
     val loudness by produceState(opened, r.envelope, c.audioSource, c.repairedFile, c.repairedFromMs, liveTick) {
         value = withContext(Dispatchers.Default) {
             val e = RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope)
-            Loudness(e, Waveform.scale(e))
+            if (e.isEmpty() && outlined != null) opened else Loudness(e, Waveform.scale(e))
         }
     }
     val envelope = loudness.envelope
@@ -311,7 +313,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 val a = k * Waveform.CHUNK_MS
                 if (savedUntil != null && a + Waveform.CHUNK_MS > savedUntil) { missing = true; continue }
                 if (!chunkDue(tried[k], System.currentTimeMillis())) { missing = true; continue }
-                val got = withContext(Dispatchers.IO) { Waveform.chunk(Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a) }
+                val got = dev.sharptalons.obsdirector.audio.Reader.waves.read("chunk:${r.file}|${c.id}|${c.repairedFile}|$a") { go ->
+                    Waveform.chunk(Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a, go)
+                }
                 tried[k] = System.currentTimeMillis()
                 if (got != null) chunks[k] = got else missing = true
             }
@@ -962,6 +966,22 @@ private fun WideKey(label: String, icon: ImageVector, ground: Color, ink: Color,
         Icon(icon, null, tint = ink)
         Text(label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = ink), textAlign = TextAlign.Center)
     }
+}
+
+/** The clip's kept outline as loudness every 100 ms of the entry, silent outside the clip, and what counts as loud in it. */
+private fun outlineEnvelope(r: Recording, c: Clip): Pair<List<Float>, Float>? {
+    val kept = dev.sharptalons.obsdirector.core.Outlines[dev.sharptalons.obsdirector.core.Outlines.clipKey(c.id)] ?: return null
+    val peaks = kept.peaks
+    if (peaks.none { it > 0f } || kept.toMs <= kept.fromMs) return null
+    val values = object : AbstractList<Float>() {
+        override val size = (maxOf(r.durationMs, kept.toMs) / Trim.ENVELOPE_MS).toInt()
+        override fun get(index: Int): Float {
+            val t = index * Trim.ENVELOPE_MS
+            return if (t < kept.fromMs || t >= kept.toMs) 0f
+                else kotlin.math.sqrt(maxOf(0f, peaks[((t - kept.fromMs) * peaks.size / (kept.toMs - kept.fromMs)).toInt()]))
+        }
+    }
+    return values to Waveform.scale(peaks.map { kotlin.math.sqrt(it) })
 }
 
 /** The sound's loudness every 100 ms, and what counts as loud in it. */

@@ -11,7 +11,8 @@ internal data class LogClip(val session: String, val startMs: Long, val lengthMs
  * What the app's log on the phone says about clips. A clip's start is in session time, as the list keeps it. Its length
  * is by the wall clock, which only holds while the session ran on without a break.
  */
-internal class RescueLog(val clips: List<LogClip>, /** clip number to the note last saved on a clip of that number */ val notes: Map<Int, String>) {
+internal class RescueLog(val clips: List<LogClip>, /** clip number to the note last saved on a clip of that number */ val notes: Map<Int, String>,
+                         /** each session's minute marks: its time, and whether OBS was recording */ val alive: Map<String, List<Pair<Long, Boolean>>> = emptyMap()) {
     companion object {
         private val LINE = Regex("^(\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d{3}) \\w (\\w+): (.*)$")
         private val STARTED = Regex("^Clip started at (\\d+) s of (session-[\\d-]+)\\.$")
@@ -20,6 +21,7 @@ internal class RescueLog(val clips: List<LogClip>, /** clip number to the note l
         private val ALL_DELETED = Regex("^\\d+ recordings? deleted$")
         private val AGED = Regex("^Deleting (.+?): no clips")
         private val NOTED = Regex("^Clip (\\d+) – (.+) saved$")
+        private val ALIVE = Regex("session (session-[\\d-]+) \\((\\d+) s\\), recording (true|false)")
 
         private class Open(val session: String, val at: Long) { var broken: Long? = null }
 
@@ -29,6 +31,7 @@ internal class RescueLog(val clips: List<LogClip>, /** clip number to the note l
             val open = HashMap<Long, Open>()
             val clips = ArrayList<LogClip>()
             val notes = HashMap<Int, String>()
+            val alive = HashMap<String, ArrayList<Pair<Long, Boolean>>>()
             val ends = HashMap<String, Long>()
             val aged = HashSet<String>()
             var emptied = 0L
@@ -41,6 +44,9 @@ internal class RescueLog(val clips: List<LogClip>, /** clip number to the note l
                             val (stamp, tag, text) = LINE.matchEntire(line)?.destructured ?: continue
                             val at = runCatching { time.parse(stamp)!!.time }.getOrNull() ?: continue
                             when (tag) {
+                                "alive" -> ALIVE.find(text)?.let { m ->
+                                    alive.getOrPut(m.groupValues[1]) { ArrayList() } += m.groupValues[2].toLong() * 1000 to (m.groupValues[3] == "true")
+                                }
                                 "clip" -> STARTED.matchEntire(text)?.let { open[it.groupValues[1].toLong()] = Open(it.groupValues[2], at) }
                                     ?: ENDED.matchEntire(text)?.let { m ->
                                         val began = m.groupValues[2].toLong()
@@ -67,7 +73,7 @@ internal class RescueLog(val clips: List<LogClip>, /** clip number to the note l
             return RescueLog(clips.filter { it.begunAt > emptied && it.session !in aged }.map { c ->
                 val end = ends[c.session]
                 if (end != null && c.lengthMs != null && c.startMs + c.lengthMs > end + 3000) c.copy(lengthMs = null) else c
-            }, notes)
+            }, notes, alive)
         }
     }
 }

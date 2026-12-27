@@ -244,6 +244,25 @@ class RestoreFileTest {
         assertEquals(listOf(RestoreFile.MAIN), RestoreFile.found(listOf(shelf)).map { it.name })
     }
 
+    @Test fun a_main_file_that_cannot_be_read_is_put_aside_not_lost() {
+        val odd = ByteArray(500) { it.toByte() }
+        File(folder, RestoreFile.MAIN).writeBytes(odd)
+        keep(many(2)); keep(many(3), now = noon + 60_000)
+        assertEquals(3, clipsIn(RestoreFile.MAIN))
+        assertTrue(odd.contentEquals(File(folder, RestoreFile.UNREADABLE).readBytes()))
+    }
+
+    @Test fun another_folders_main_file_with_clips_the_app_lacks_is_not_written_over() {
+        val first = File(folder, "first").apply { mkdirs() }
+        val full = object : Shelf by FileShelf(first) { override fun write(name: String, bytes: ByteArray) = false }
+        FileShelf(first).write(RestoreFile.MAIN, RestoreFile.pack(RestoreFile.Contents(many(1)), noon))
+        val second = File(folder, "second").apply { mkdirs() }
+        FileShelf(second).write(RestoreFile.MAIN, RestoreFile.pack(RestoreFile.Contents(many(5)), noon - 60_000))
+        RestoreFile.keep(listOf(full, FileShelf(second)), RestoreFile.Contents(many(2)), noon + 60_000)
+        assertEquals(5, File(second, RestoreFile.MAIN).inputStream().use(RestoreFile::unpack)!!.recordings.sumOf { it.clips.size })
+        assertTrue(second.list()!!.any { "new list" in it })
+    }
+
     @Test fun what_the_person_deleted_may_go() {
         keep(many(40))
         val kept = listOf(rec("session-a", *Array(5) { clip("c$it") }))

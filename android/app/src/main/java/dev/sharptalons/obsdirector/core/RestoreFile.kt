@@ -76,6 +76,7 @@ object RestoreFile {
     private const val NAME = "OBS Director restore file"
     const val MAIN = "$NAME.zip"
     const val PREVIOUS = "$NAME (previous).zip"
+    const val UNREADABLE = "$NAME (unreadable).zip"
     private const val DAYS = 7
     private val DATED = Regex("$NAME \\d{4}-\\d{2}-\\d{2}\\.zip")
     /** a second file: what there is while the main one is left as it is */
@@ -315,14 +316,16 @@ object RestoreFile {
         fun holds(f: Found) = holds(f.info, recs, c.deleted)
         val main = there.firstOrNull { it.name == MAIN } ?: there.firstOrNull { !ASIDE.matches(it.name) }
         val held = main != null && holds(main)
-        val target = if (!held) MAIN else generateSequence(1) { it + 1 }.map(::second).first { n -> there.none { it.name == n && holds(it) } }
+        fun target(held: Boolean) = if (!held) MAIN else generateSequence(1) { it + 1 }.map(::second).first { n -> there.none { it.name == n && holds(it) } }
         if (recs.isEmpty() && c.projects.isEmpty()) {
             if (there.isEmpty()) return Outcome.Nothing
             // nothing made since: no second file for that
-            if (held && there.none { it.name == target }) return Outcome.Same(main!!.meta.savedAt, true)
+            if (held && there.none { it.name == target(true) }) return Outcome.Same(main!!.meta.savedAt, true)
         }
         for (shelf in shelves) {
-            val done = runCatching { keepOn(shelf, target, c, recs, now, held) }.onFailure { AppLog.w("restorefile", "Couldn't write it: ${it.message}") }.getOrNull()
+            // another folder's main file may be an older one that holds clips too
+            val held = held || infoAt(shelf, MAIN)?.let { holds(it, recs, c.deleted) } == true
+            val done = runCatching { keepOn(shelf, target(held), c, recs, now, held) }.onFailure { AppLog.w("restorefile", "Couldn't write it: ${it.message}") }.getOrNull()
             if (done != null) {
                 runCatching { tidy(shelf, recs, c.deleted, held) }.onFailure { AppLog.w("restorefile", "Couldn't tidy: ${it.message}") }
                 remember()
@@ -339,6 +342,10 @@ object RestoreFile {
         val was = infoAt(shelf, target)
         if (was?.hash == info.hash) return Outcome.Same(was.meta.savedAt, held)
         val next = pack(c, now)
+        if (was == null && target in shelf.names()) {
+            // there, but it can't be read: put aside once, as it is, before anything is written over it
+            if (UNREADABLE !in shelf.names()) shelf.read(target)?.let { if (!shelf.write(UNREADABLE, it)) return null }
+        }
         if (was != null) {
             val previous = infoAt(shelf, before(target))
             // the version before stays while it holds what would be lost, and after Delete all until there are clips again

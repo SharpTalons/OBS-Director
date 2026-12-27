@@ -23,9 +23,6 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser and PC app: **pressing Play in the editor brings the playhead into view at once,** if it had been scrolled out of sight.
 - Browser and PC app: **while the editor plays, the playhead stays in sight.** Scroll away to look, and the view goes back to it once you let go.
 
-### Changed
-- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
-
 ### Fixed
 - PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
 - PC app: the clip editor no longer moves under a held mouse or a turning wheel while it plays.
@@ -34,6 +31,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ## [0.40.0] - 2026-12-27
 
 ### Changed
+- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Phone: **the app no longer closes itself when you switch to another app** or open recent apps. It stays open and connected, on the page you left, like any other app. A clip's video waits paused, where it was. Swiping the app away still closes it, unless it is listening, clipping, playing or saving.
 
 ### Fixed

@@ -658,3 +658,88 @@ check('the sound is analysed at most 30 times a second, and not at all with the 
 	await page.clock.runFor(1000);
 	assert.equal(await page.evaluate(() => looks), 0);
 });
+
+/* ---------------- where Edit audio's playhead starts ---------------- */
+
+const two = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.25, 'Welcome'], ['c2', 0.3, 0.45, 'Sermon']])];
+const editorNow = (page) => page.evaluate(() => ({ head: view.edit.head, from: view.edit.from, to: view.edit.to, start: view.edit.start, end: view.edit.end }));
+/** The three ways into Edit audio; each leaves the clip playing as it was. */
+const ways = {
+	'the full player': async (page) => { await page.locator('.pl-tool', { hasText: 'Edit audio' }).click(); },
+	'Clip info, with the mini player': async (page) => {
+		await page.getByRole('button', { name: 'Mini player' }).click();
+		/* its Clip info page is what the player was opened from */
+		await page.locator('dialog.ci-page').getByRole('button', { name: 'Edit audio' }).click();
+	},
+	'a row’s menu': async (page) => {
+		await page.getByRole('button', { name: 'Mini player' }).click();
+		if (await page.locator('dialog.ci-page').count()) await page.locator('dialog.ci-page').getByRole('button', { name: 'Back' }).click();
+		await page.locator('[data-key="more:c1"]').click();
+		await page.locator('dialog.sp-menu').getByRole('button', { name: 'Edit audio' }).click();
+	},
+};
+async function playingAt(page, seconds, paused) {
+	await keepSound(page, 'session-a', { seconds: 60 });
+	await playWelcome(page);
+	await page.evaluate(([ms, paused]) => { player.seek(ms); if (paused) player.pause(); }, [seconds * 1000, paused]);
+}
+
+for (const [way, open] of Object.entries(ways)) for (const paused of [false, true]) {
+	check('Edit audio from ' + way + ' starts where the sound was, ' + (paused ? 'paused' : 'playing'), { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+		await playingAt(page, 6, paused);
+		await open(page);
+		await page.getByRole('button', { name: 'Save as copy' }).waitFor();
+		const got = await editorNow(page);
+		assert.ok(paused ? Math.abs(got.head - 6000) <= 100 : got.head >= 6000 && got.head < 12000, 'head ' + got.head);
+		/* the view is still the whole clip */
+		assert.ok(got.from <= got.start && got.to >= got.end);
+	});
+}
+
+check('Edit audio after the clip has played to its end starts at its start', { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await playingAt(page, 6, false);
+	await page.evaluate(() => player.finish());
+	await ways['the full player'](page);
+	await page.getByRole('button', { name: 'Save as copy' }).waitFor();
+	assert.equal((await editorNow(page)).head, 0);
+});
+
+check('Edit audio of another clip than the one playing starts at its start', { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await playingAt(page, 6, false);
+	await page.getByRole('button', { name: 'Mini player' }).click();
+	if (await page.locator('dialog.ci-page').count()) await page.locator('dialog.ci-page').getByRole('button', { name: 'Back' }).click();
+	await page.locator('[data-key="more:c2"]').click();
+	await page.locator('dialog.sp-menu').getByRole('button', { name: 'Edit audio' }).click();
+	await page.getByRole('button', { name: 'Save as copy' }).waitFor();
+	const got = await editorNow(page);
+	assert.equal(got.head, got.start);
+});
+
+/* the clip is 0:00 to 0:15 now; the video was made from 0:02 to 0:12 with 0:05 to 0:07 cut out and 1 s extra at each end,
+   so 6 s into it is 9 s into the recording */
+const videoCases = [
+	['by the parts it was made with, though the clip has changed since', { from: 2000, to: 12000, skips: [[5000, 7000]], margin: 1 }, 6, 9000],
+	['taken as the clip stands when the PC doesn’t say its parts', {}, 6, 6000],
+	['at the start once it has played to the end', { from: 2000, to: 12000, margin: 1 }, 'end', 0],
+];
+for (const [name, parts, at, want] of videoCases) {
+	check('Edit audio from the video starts at the same moment of the sound, ' + name, { recordings: two(), pc: (pc) => {
+		pc.jobs = [Object.assign({ id: 'j', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', created: 1 }, parts)];
+		pc.on['video.fetch'] = () => ({ state: 'ready', token: 't' });
+	} }, async (page) => {
+		await connected(page);
+		await tab(page, 'Recordings');
+		await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Play video' }).click();
+		await page.locator('.pl-pic.video').waitFor();
+		/* the stand-in sends no picture: where the video stands is set here */
+		await page.evaluate((at) => {
+			const v = watching.v;
+			Object.defineProperty(v, 'currentTime', { configurable: true, get: () => (at === 'end' ? 12 : at), set: () => {} });
+			if (at === 'end') Object.defineProperty(v, 'ended', { configurable: true, get: () => true });
+		}, at);
+		await ways['the full player'](page);
+		await page.getByRole('button', { name: 'Save as copy' }).waitFor();
+		assert.equal((await editorNow(page)).head, want);
+	});
+}

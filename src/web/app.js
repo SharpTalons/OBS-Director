@@ -6845,7 +6845,7 @@ function plBody(m) {
 	const tools = [];
 	if (r && c) {
 		tools.push(plTool('Edit note', 'edit', () => openNote(m.key, 'player', 'pl-note-key')));
-		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; if (watching) watching.leave(true); openEditor(r, c); })));
+		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; const seen = videoMoment(r, c); if (watching) watching.leave(true); openEditor(r, c, seen); })));
 		tools.push(plTool('Send to Clip Studio', 'film', () => plRemember(m, () => {
 			const w = watching;
 			view.fullPlayer = false;
@@ -7251,16 +7251,35 @@ function backToClip() {
 		if (c) { if (back.job) openVideoStudio(r, c, back.job, back.file); else openStudio(r, c); }
 	}, 0);
 }
-/** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. */
-function openEditor(r, c) {
-	/* this clip playing already: the editor takes it over from the same moment */
-	const mine = player.key === clipKey(r, c), at = mine ? player.posMs() : 0, playing = mine && !player.paused;
+/**
+ * The moment of clip [c] that its video is showing, in the entry's own time; null when its video isn't the one open. The video
+ * begins a little before its clip (the job's margin) and leaves out the cut-outs it was made with: the job's own parts, also
+ * when the clip has been changed since. A job that doesn't say is taken as the clip as it stands. Played to the end: the start.
+ */
+function videoMoment(r, c) {
+	const w = watching;
+	if (!w || w.key !== clipKey(r, c)) return null;
+	const v = w.v, j = w.j, ms = v.currentTime * 1000;
+	if (v.ended || (v.paused && ms >= v.duration * 1000 - 50)) return c.startMs;
+	if (!Number.isFinite(j.from) || !Number.isFinite(j.to)) return keptToTime(c, ms);
+	/* in the recording the video was cut from, then back to the entry's time */
+	const extra = (j.margin || 0) * 1000, at = keptToTime({ startMs: Math.max(0, j.from - extra), endMs: j.to + extra, skips: j.skips }, ms);
+	const full = withOpen(r), span = obsSpans(full).find((x) => x.file === w.file && at >= x.fileStartMs && at < x.fileStartMs + x.toMs - x.fromMs);
+	if (span) return span.fromMs + at - span.fileStartMs;
+	const start = startInFile(full, c, w.file);
+	return Number.isFinite(start) ? c.startMs + at - start : keptToTime(c, ms);
+}
+/** Opens a clip in the full-screen editor. Whatever was playing stops, and so does listening. [seen]: [videoMoment], asked
+ * before the video was closed. */
+function openEditor(r, c, seen = videoMoment(r, c)) {
+	/* this clip playing already: the editor takes it over from the same moment; played to the end, from its start */
+	const mine = player.key === clipKey(r, c), at = mine ? (player.ended ? c.startMs : player.posMs()) : seen === null ? c.startMs : seen, playing = mine && !player.paused;
 	if (player.key && player.key !== 'trim') player.stop();
 	/* the editor plays the clip, so listening stops; back on Monitor it comes on again */
 	if (state.listening) { audio.stop(); view.resumeListen = true; }
 	const fit = EditView.fit(c.startMs, c.endMs);
 	view.edit = { key: clipKey(r, c), start: c.startMs, end: c.endMs, skips: cleanSkips(c), mode: { k: 'clip' }, past: [], future: [], from: fit[0], to: fit[1], aim: fit, back: null,
-		head: mine ? Math.round(Math.max(c.startMs, Math.min(c.endMs, at))) : c.startMs, playNow: playing, hearing: null, ask: false };
+		head: Math.round(Math.max(c.startMs, Math.min(c.endMs, at))), playNow: playing, hearing: null, ask: false };
 	render();
 }
 

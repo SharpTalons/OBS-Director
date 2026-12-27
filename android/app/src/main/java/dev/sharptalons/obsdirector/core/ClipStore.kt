@@ -354,15 +354,18 @@ object ClipStore {
     fun importClips(incoming: List<Recording>): Int {
         var list = state.value
         var added = 0
+        // every id a clip has gone by: it is the same clip in whatever entry it stands
+        val known = list.flatMapTo(HashSet()) { r -> r.clips.flatMap(::names) }
         for (inc in incoming) {
             back(inc.file, inc.clips.flatMap(::names))
             val have = list.firstOrNull { it.file == inc.file }
+            val fresh = inc.clips.filter { c -> names(c).none { it in known } }
+            known += fresh.flatMap(::names)
             if (have == null) {
-                list = list + mended(inc.copy(live = false))
-                added += inc.clips.size
+                if (emptied(inc, fresh)) continue
+                list = list + mended(inc.copy(live = false, clips = fresh))
+                added += fresh.size
             } else {
-                val ids = have.clips.flatMap(::names).toSet()
-                val fresh = inc.clips.filter { c -> names(c).none { it in ids } }
                 if (fresh.isNotEmpty()) {
                     added += fresh.size
                     list = list.map { if (it.file == inc.file) it.copy(clips = (it.clips + fresh).sortedBy { c -> c.startMs }) else it }
@@ -373,6 +376,9 @@ object ClipStore {
         if (added > 0 || list.size > state.value.size) save(mendedSound(list.map { mended(it) }).sortedByDescending { it.startedAt })
         return added
     }
+
+    /** An entry an earlier rescue pieced together whose clips are all here already, in their sessions: it stays gone. */
+    private fun emptied(r: Recording, fresh: List<Clip>) = r.rebuilt && !r.session && r.clips.isNotEmpty() && fresh.isEmpty()
 
     /**
      * Takes in what a restore file holds: only what this phone lacks, never over anything. What was deleted, here or as
@@ -386,7 +392,8 @@ object ClipStore {
         if (!bringBack) note { d -> Deleted(d.clips + (gone.clips - here), d.entries + (gone.entries - before.map { it.file }.toSet())) }
         // sound mended from the OBS copy went with the app's data: such a clip is as one never mended
         val there = File(folder, "repaired").list().orEmpty().toSet()
-        val theirs = incoming.map { r -> r.copy(clips = r.clips.map {
+        val files = before.mapTo(HashSet()) { it.file }
+        val theirs = incoming.filterNot { r -> r.file !in files && emptied(r, r.clips.filter { c -> names(c).none { it in here } }) }.map { r -> r.copy(clips = r.clips.map {
             if (it.repairedFile.isEmpty() || it.repairedFile in there) it
             else it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0, audioSource = "live", sourceChosen = false)
         }) }

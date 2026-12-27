@@ -272,11 +272,19 @@ object AppLog {
                 SavedFiles.save(c, f, SavedFiles.LOGS, f.name, "text/plain")?.let { SavedFiles.wordsFor(c, it.toString(), SavedFiles.LOGS) }
             }.onFailure { e("log", "Couldn't save the log", it) }.getOrNull()
         }
-        // made but not saved: it can still be sent
         val send: Pair<String, () -> Unit>? = file?.takeIf { it.isFile }?.let { f ->
             "Send" to { ShareOut.open(c, f, "text/plain", "Send the log", subject = "OBS Director log") }
         }
-        Director.toast(if (saved != null) "Log saved to $saved" else "Couldn't save the log.", action = send)
+        if (saved != null) Director.toast("Log saved to $saved", action = send)
+        // not saved: it must still be had, so it is handed over to be sent
+        else if (send != null) { Director.toast("Couldn't save the log. Send it instead.", action = send); send.second() }
+        else {
+            // not even a file (no room left): the report itself, as text
+            val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { report().takeLast(200_000) }.getOrDefault("") }
+            val share = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain").putExtra(android.content.Intent.EXTRA_TEXT, text)
+            runCatching { c.startActivity(android.content.Intent.createChooser(share, "Send the log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { Director.toast("Couldn't save the log.") }
+        }
     }
 
     /** Deletes the saved log and crash files (the next events start a fresh log). */

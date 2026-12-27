@@ -40,6 +40,9 @@ object SavedFiles {
     /** Held by every save, replace and delete, and by [FolderMove] for each file it moves. */
     val lock = Any()
 
+    /** The restore files' own: writing them never makes a save of a clip or video wait. */
+    private val backupLock = Any()
+
     /** files moved into the main folder this run of the app: old path -> new file */
     private val moved = ConcurrentHashMap<String, File>()
     /** the paths behind the Download addresses handed out this run of the app */
@@ -295,10 +298,11 @@ object SavedFiles {
     }
 
     /** A new file is written whole under another name, and only then takes the old one's. */
-    private fun beside(name: String) = name.removeSuffix(".zip") + " (new).zip"
+    private fun beside(name: String) = name.removeSuffix(".zip") + " (writing).zip"
 
     /** this app's own files in Download › OBS Director › [sub] */
     private fun downloadShelf(context: Context, sub: String) = object : Shelf {
+        override val id = "download/$sub"
         val resolver = context.contentResolver
         val all = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         fun uris(name: String): List<Uri> = ArrayList<Uri>().also { out ->
@@ -306,8 +310,9 @@ object SavedFiles {
                 arrayOf("Download/$MAIN/$sub/", name), null)?.use { c -> while (c.moveToNext()) out += android.content.ContentUris.withAppendedId(all, c.getLong(0)) }
         }
         override fun names() = downloadNames(context, sub)
-        override fun read(name: String) = uris(name).firstOrNull()?.let { u -> resolver.openInputStream(u)?.use { it.readBytes() } }
-        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(lock) {
+        override fun stamp(name: String) = uris(name).firstOrNull()?.let { stampOf(context, it, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_MODIFIED) }
+        override fun read(name: String) = uris(name).firstOrNull()?.let { u -> resolver.openInputStream(u)?.use { it.readAtMost(RestoreFile.MOST_BYTES.toInt()) } }
+        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(backupLock) {
             uris(beside(name)).forEach { resolver.delete(it, null, null) }
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, beside(name))
@@ -329,14 +334,20 @@ object SavedFiles {
         override fun delete(name: String) { uris(name).forEach { resolver.delete(it, null, null) } }
     }
 
+    private fun stampOf(context: Context, uri: Uri, size: String, date: String): String? = runCatching {
+        context.contentResolver.query(uri, arrayOf(size, date), null, null, null)?.use { c -> if (c.moveToFirst()) "${c.getLong(0)}:${c.getLong(1)}" else null }
+    }.getOrNull()
+
     private fun treeShelf(context: Context, tree: Uri, sub: String) = object : Shelf {
+        override val id = "$tree/$sub"
         val resolver = context.contentResolver
         fun top() = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         fun dir() = child(context, tree, top(), MAIN)?.let { child(context, tree, it, sub) }
         fun file(name: String) = dir()?.let { child(context, tree, it, name) }
         override fun names() = treeNames(context, tree, sub)
-        override fun read(name: String) = file(name)?.let { u -> resolver.openInputStream(u)?.use { it.readBytes() } }
-        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(lock) {
+        override fun stamp(name: String) = file(name)?.let { stampOf(context, it, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED) }
+        override fun read(name: String) = file(name)?.let { u -> resolver.openInputStream(u)?.use { it.readAtMost(RestoreFile.MOST_BYTES.toInt()) } }
+        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(backupLock) {
             val folder = DocumentsContract.Document.MIME_TYPE_DIR
             val app = child(context, tree, top(), MAIN) ?: DocumentsContract.createDocument(resolver, top(), folder, MAIN) ?: return false
             val dir = child(context, tree, app, sub) ?: DocumentsContract.createDocument(resolver, app, folder, sub) ?: return false

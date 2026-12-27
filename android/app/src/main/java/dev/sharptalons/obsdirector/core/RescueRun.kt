@@ -61,6 +61,11 @@ object RescueRun {
         return false
     }
 
+    /** After a restore: what it brought is put right like what a rescue wrote. */
+    internal fun putRight(dir: File) {
+        runCatching { heal(dir) }.onFailure { AppLog.e("rescue", "Putting the dates right failed.", it) }
+    }
+
     /** Try again on Recordings. */
     fun retry() {
         ClipStore.rescueAgain()
@@ -88,9 +93,9 @@ object RescueRun {
 
     /** From what is on the phone. Worked out whole, then written once: killed part-way, it is simply done again. */
     internal fun local(dir: File, envelopeOf: (File) -> FloatArray?, busy: String? = null,
-                       saved: RestoreFile.Contents? = RestoreFile.newest()): Boolean {
-        // the restore file is the best source there is: taken first, so what follows only fills what it lacks
-        saved?.let { ClipStore.restore(it.recordings, it.deleted, bringBack = false); RestoreFile.restoreStudio(it, bringBack = false) }
+                       saved: List<RestoreFile.Contents> = RestoreFile.newest()): Boolean {
+        // the restore files are the best source there is: taken first, so what follows only fills what they lack
+        saved.forEach { ClipStore.restore(it.recordings, it.deleted, bringBack = false); RestoreFile.restoreStudio(it, bringBack = false) }
         // then what was there already is put right: adding never changes it
         val healed = heal(dir)
         val before = ClipStore.recordings.value

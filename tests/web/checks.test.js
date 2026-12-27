@@ -543,6 +543,29 @@ check('Where an installed page cannot download, Save the log hands the file over
 	await until(() => page.evaluate(() => window.shared), (s) => s.length === 1 && s[0].startsWith('OBS Director log '), 'handed over');
 });
 
+for (const [how, share] of [['can’t share files', () => { navigator.canShare = () => false; }],
+	['fails to share', () => { navigator.canShare = () => true; navigator.share = async () => { throw new Error('no'); }; }]]) {
+	check('An installed iPhone page that ' + how + ' shows the log with Copy', {}, async (page) => {
+		await page.evaluate(() => {
+			Object.defineProperty(navigator, 'userAgent', { get: () => 'iPhone' });
+			Object.defineProperty(navigator, 'standalone', { get: () => true });
+			window.copied = [];
+			Object.defineProperty(navigator, 'clipboard', { get: () => ({ writeText: async (t) => { window.copied.push(t); } }) });
+		});
+		await logSettings(page);
+		await page.evaluate(share);
+		let downloads = 0;
+		page.on('download', () => downloads++);
+		await page.getByRole('button', { name: /Save the log/ }).click();
+		const box = page.getByRole('dialog', { name: 'The log' });
+		assert.match(await box.getByRole('textbox').inputValue(), /Written /);
+		await box.getByRole('button', { name: 'Copy' }).click();
+		await until(() => page.evaluate(() => window.copied), (c) => c.length === 1 && c[0].includes('Written '), 'copied');
+		assert.equal(downloads, 0);
+		assert.equal(await page.getByText(/Saved to Downloads/).count(), 0);
+	});
+}
+
 /** The player's picture: the boxes on the page, and where the spectrum's graph and numbers are. */
 const playerShape = (page) => page.evaluate(() => {
 	const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };

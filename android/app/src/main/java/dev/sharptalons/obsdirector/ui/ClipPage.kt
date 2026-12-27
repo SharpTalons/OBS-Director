@@ -176,7 +176,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             val audioLabel = if (loading == key) "Loading…" else if (playing && !paused) "Playing…" else "Play audio"
             // no sound at all here (the app's data was cleared): it is got from the PC, not played
             val syncs by SyncManager.syncs.collectAsState()
-            val silent = remember(r, c, syncs) { noSound(r, c) }
+            val silent by produceState(false, r, c, syncs) { value = withContext(Dispatchers.IO) { noSound(r, c) } }
             val playAudio = { if (paused) { PlayerUi.page.value = true; ClipPlayer.resume() } else onPlay() }
             // the picture: tapping it plays the video when there is one, else the sound
             ClipPicture(r, c, onPhone, silent && onPhone == null) { if (onPhone != null) onPlayVideo(onPhone) else playAudio() }

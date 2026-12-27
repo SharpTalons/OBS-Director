@@ -94,27 +94,55 @@ object ClipKeeper {
         }
     }
 
-    /** Where clip [c], with no sound of its own, can be cut from a synced OBS copy. */
-    private fun obsSound(r: Recording, c: Clip) = RestoreFile.obsSound(r, c) { file ->
-        SyncManager.of(file).takeIf { it.state == Sync.SYNCED }?.localPath?.takeIf { it.isNotEmpty() && File(it).isFile }
-    }
+    /** The synced copy of OBS recording [file] on this phone, if it is there. */
+    fun obsCopy(file: String): String? = SyncManager.of(file).takeIf { it.state == Sync.SYNCED }?.localPath?.takeIf { it.isNotEmpty() && File(it).isFile }
 
-    /** A clip whose sound is gone takes its own copy from the OBS recording's sound; null when it couldn't. */
+    /** Whether all that can come of clip [c]'s sound has come from the PC. */
+    private fun obsReady(r: Recording, c: Clip) =
+        RestoreFile.sound(RestoreFile.obsFiles(r, c), { SyncManager.of(it).state }, { obsCopy(it) != null }, cutFailed = false) == RestoreFile.Sound.ADD
+
+    /**
+     * A clip whose sound is gone takes its own copy from the OBS recordings' sound: from all that hold it, or from the one
+     * holding most where they can't be joined. Its name; null when it couldn't.
+     */
     private suspend fun keepFromObs(r: Recording, c: Clip): String? {
-        val obs = obsSound(r, c) ?: return null
+        if (!obsReady(r, c)) return null
+        val parts = RestoreFile.obsSound(r, c, ::obsCopy)
+        if (parts.isEmpty()) return null
         val name = "${r.file}-${c.id}-${System.currentTimeMillis()}.m4a"
         val out = File(dir, name)
-        val ok = withContext(Dispatchers.IO) { ClipAudio.cut(listOf(File(obs.path) to obs.startsAt), obs.fromMs, obs.toMs, out, spareMs = 0) }
+        suspend fun cut(of: List<RestoreFile.ObsPart>) = withContext(Dispatchers.IO) {
+            ClipAudio.cut(of.map { File(it.path) to it.startsAt }, of.first().fromMs, of.last().toMs, out, spareMs = 0, limits = of.map { it.fromMs..it.toMs })
+        }
+        var used = parts
+        var ok = cut(used)
+        if (!ok && parts.size > 1) {
+            used = listOf(parts.maxBy { minOf(c.endMs, it.toMs) - maxOf(c.startMs, it.fromMs) })
+            ok = cut(used)
+        }
         if (!ok) { out.delete(); AppLog.w("clipaudio", "Couldn't cut clip ${c.id} of ${r.file} from the OBS copy."); return null }
         SafeWrite.sync(out)
-        ClipStore.update(r.file) { rec -> rec.copy(clips = rec.clips.map { if (it.id == c.id) it.copy(ownFile = name, ownFromMs = obs.fromMs, ownToMs = obs.toMs) else it }) }
+        ClipStore.update(r.file) { rec ->
+            rec.copy(clips = rec.clips.map { if (it.id == c.id) it.copy(ownFile = name, ownFromMs = used.first().fromMs, ownToMs = used.last().toMs) else it })
+        }
         return name
+    }
+
+    /** Takes clip [clipId]'s sound from the PC's copies now; false when that didn't work. */
+    suspend fun addFromObs(recording: String, clipId: String): Boolean = withContext(Dispatchers.IO) {
+        lock.withLock {
+            runCatching {
+                val r = ClipStore.recordings.value.firstOrNull { it.file == recording }
+                val c = r?.clips?.firstOrNull { it.id == clipId }
+                r != null && c != null && (fileOf(c) != null || keepFromObs(r, c) != null)
+            }.onFailure { AppLog.e("clipaudio", "Couldn't take a clip's sound from the OBS copy", it) }.getOrDefault(false)
+        }
     }
 
     /** Sound has come from the PC: the clips that had none and are in it take theirs. */
     fun fromObsCopies() {
         if (!::dir.isInitialized) return
-        for (r in ClipStore.recordings.value) for (c in r.clips) if (fileOf(c) == null && obsSound(r, c) != null) schedule(r.file, c.id)
+        for (r in ClipStore.recordings.value) for (c in r.clips) if (fileOf(c) == null && obsReady(r, c)) schedule(r.file, c.id)
     }
 
     /** Deletes own copies that no clip uses any more (a clip or recording deleted, or recut). */

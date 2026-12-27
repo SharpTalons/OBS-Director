@@ -372,7 +372,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         offer("Removed from the list") { Director.restoreObs(file); if (asked) SyncManager.want(file, true) }
     }
     // one with no sound here opens its Clip info, where it is got from the PC
-    fun playSound(x: ListClip) { val k = clipKey(x.r, x.c); if (playingKey == k) ClipPlayer.stop() else if (noSound(x.r, x.c)) info = x.id else playClip(x.r, x.c, k) }
+    fun playSound(x: ListClip) {
+        val k = clipKey(x.r, x.c)
+        if (playingKey == k) ClipPlayer.stop()
+        // (looked at off this thread: it reads the phone)
+        else scope.launch { if (kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { noSound(x.r, x.c) }) info = x.id else playClip(x.r, x.c, k) }
+    }
     fun share(x: ListClip) {
         if (x.videoKey?.let { phoneVideos[it] } != null) shareFor = x.id
         else Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) }

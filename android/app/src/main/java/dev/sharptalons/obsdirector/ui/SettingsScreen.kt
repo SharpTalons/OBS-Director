@@ -326,7 +326,8 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     if (confirmClear) ConfirmDelete(
         title = "Delete all recordings and clips?",
         body = "Removes every recording, clip, note and saved audio from this phone. The recordings on the PC aren't touched. " +
-            "A recording OBS is making now keeps going, without its clips.",
+            "A recording OBS is making now keeps going, without its clips. " +
+            "Copies of your clips and notes stay in ${dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.BACKUP)} for at least 7 days.",
         onConfirm = { val n = dev.sharptalons.obsdirector.core.ClipStore.clearAll(); Director.toast(if (n == 1) "1 recording deleted" else "$n recordings deleted") },
         onDone = { confirmClear = false },
     )

@@ -56,8 +56,8 @@ object Backup {
                     while (e != null) {
                         when {
                             e.isDirectory -> {}
-                            e.name == LIST -> recs = json.decodeFromString<List<Recording>>(String(zip.readBytes(), Charsets.UTF_8))
-                            e.name.startsWith(AUDIO) -> ClipKeeper.importFile(File(e.name).name, zip)
+                            e.name == LIST -> recs = json.decodeFromString<List<Recording>>(String(zip.readAtMost(RestoreFile.MOST_PART), Charsets.UTF_8))
+                            e.name.startsWith(AUDIO) -> ClipKeeper.importFile(File(e.name).name, zip.readAtMost(RestoreFile.MOST_PART).inputStream())
                         }
                         e = zip.nextEntry
                     }

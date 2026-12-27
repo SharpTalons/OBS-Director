@@ -90,6 +90,8 @@ object RepairManager {
             val sources = ClipRepair.sources(now, syncs)
             // 2. each clip: the OBS sound if it qualifies, the live sound if it no longer does
             for (c in now.clips) {
+                // where it is in the session is a guess: nothing is put together from it
+                if (c.unplaced) continue
                 val inside = now.obs.any { sp -> sp.fromMs < c.endMs && sp.toMs > c.startMs && syncs[sp.file]?.state == Sync.SYNCED && syncs[sp.file]?.trackMatchesLive == true }
                 val want = if (c.sourceChosen) c.audioSource == "obs" else ClipRepair.qualifies(c, now, sources, every)
                 if (!c.sourceChosen && inside && failedNow.any { it.fromMs < c.endMs && it.toMs > c.startMs } && ClipRepair.choppy(c, now)) failedLineUp++
@@ -110,8 +112,7 @@ object RepairManager {
             }
         }
         // repaired sound no clip uses any more (a clip deleted, or trimmed and made again)
-        val used = held.toSet() + ClipStore.recordings.value.flatMap { r -> r.clips.map { it.repairedFile } }
-        dir.listFiles()?.forEach { if (it.name.removeSuffix(".env") !in used) it.delete() }
+        if (ClipStore.loadedOk) Sweeps.repaired(dir, ClipStore.recordings.value, ClipStore.deleted, ClipStore.keep, held.toSet())
         if (repaired > 0) Director.toast(if (repaired == 1) "1 choppy clip replaced with the clean OBS sound." else "$repaired choppy clips replaced with the clean OBS sound.")
         else if (failedLineUp > 0) Director.toast("Couldn't line up the OBS copy with ${if (failedLineUp == 1) "a choppy clip" else "$failedLineUp choppy clips"}, so ${if (failedLineUp == 1) "it keeps" else "they keep"} the live sound.")
     }
@@ -207,6 +208,7 @@ object RepairManager {
         // on the first two seconds, so the clip's sound lands exactly where it was
         startDelayMs = measureDelay(head, tmp)
         if (!tmp.renameTo(File(dir, name))) { tmp.delete(); return null }
+        SafeWrite.sync(File(dir, name))
         AppLog.i("repair", "Clip ${c.id} has the clean OBS sound now (${(toMs - fromMs) / 1000} s put together).")
         // its loudness, one value per 100 ms like the session's, for the trimmer's waveform
         runCatching { File(dir, "$name.env").writeText(loudness.joinToString(",") { "%.3f".format(java.util.Locale.US, it) }) }

@@ -35,6 +35,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser and PC app: **while the editor plays, the playhead stays in sight.** Scroll away to look, and the view goes back to it once you let go.
 
 ### Fixed
+- Phone: the recordings list can no longer come up empty after the phone restarts, and nothing is cleared away while it can't be read; earlier copies of it are kept.
+- Phone: **lost recordings and clips are put back** from those copies, the sound still on the phone and, once connected, the PC's lists. Clips found from sound alone have no note, and their place in the recording may be approximate.
 - Phone: **work no longer goes missing from Clip Studio** once the clip's video has arrived, or after you chose a booth clip: every project you had is in the list.
 - Phone: words, photos, music and cuts on a video stay when the video is fetched again, also in another size.
 - Phone: if Clip Studio can't save your work it now says so, and tries again.

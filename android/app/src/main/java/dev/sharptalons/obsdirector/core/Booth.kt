@@ -306,6 +306,7 @@ object Booth {
             if (ok && !controller) recs to s.suggestAuto else null
         }.debounce(2000).collect { pair ->
             val (recs, auto) = pair ?: return@collect
+            if (Director.listsHeld()) return@collect
             for (r in recs) for (f in r.obsFiles()) {
                 val inFile = r.forObsFile(f).clips
                 for (fc in inFile) {
@@ -499,7 +500,7 @@ object Booth {
         parseVideo(d["video"])?.let { v ->
             if (picturesState.value[file] != v) {
                 picturesState.update { all -> (all - file + (file to v)).entries.toList().takeLast(200).associate { it.key to it.value } }
-                pictureStore()?.let { f -> runCatching { f.writeText(Json.encodeToString(picturesState.value)) } }
+                pictureStore()?.let { f -> SafeWrite.later(f.path) { SafeWrite.text(f, Json.encodeToString(picturesState.value)) } }
             }
         }
         val clips = (d["clips"] as? JsonArray)?.mapNotNull { parseClip(it) } ?: return

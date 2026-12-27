@@ -175,6 +175,8 @@ class MainActivity : ComponentActivity() {
         if (videoWasOn) Director.setVideo(false)
         // only while something is going on (it looks for itself)
         if (!closing && !isChangingConfigurations && !isFinishing) dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
+        // gone to the background, where Android may end the app: what is still waiting is written first
+        dev.sharptalons.obsdirector.core.SafeWrite.flush(1_500)
         super.onStop()
     }
 

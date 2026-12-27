@@ -286,8 +286,9 @@ object StudioProjects {
             target.parentFile?.mkdirs()
             // a temporary file that is the only copy takes its place before it is written over
             if (!target.exists() && decode(tmp) != null) replace(tmp, target)
-            tmp.writeText(text)
+            java.io.FileOutputStream(tmp).use { it.write(text.toByteArray(Charsets.UTF_8)); it.fd.sync() }
             replace(tmp, target)
+            SafeWrite.sync(target)
         }.onFailure {
             // never the only good copy
             if (target.exists()) tmp.delete()
@@ -344,22 +345,32 @@ object StudioProjects {
      * with keys from recordings that failed to load or are still loading.
      */
     fun prune(existingKeys: Set<String>, keep: (String) -> Boolean = { false }, olderThanMs: Long = 10 * 60_000L,
-              loose: List<File> = emptyList(), alsoUsed: Set<String> = emptySet()) {
+              loose: List<File> = emptyList(), alsoUsed: Set<String> = emptySet(),
+              gone: (String) -> Boolean = { false }, protected: Set<String> = emptySet()) {
         val folder = dir ?: return
         scope.launch {
             val left = ArrayList<StudioProject>()
             // a project that can't be read may use any of the files: then none of them goes
             var unread = false
-            files(folder).forEach { f ->
+            val all = files(folder)
+            val explained = ArrayList<Pair<File, String>>()
+            val unexplained = ArrayList<Pair<File, String>>()
+            all.forEach { f ->
                 // (a temporary file alone and not whole is only what a write that died left)
                 val p = read(f) ?: run { if (f.exists()) unread = true; return@forEach }
-                if (p.key in existingKeys || keep(p.key) || latest.containsKey(p.key)) left += p
-                else { tmpOf(f).delete(); f.delete(); dirtyState.update { it - p.key } }
+                if (p.key in existingKeys || keep(p.key) || latest.containsKey(p.key) || "studio/${f.name}" in protected) left += p
+                else (if (gone(p.key)) explained else unexplained) += f to p.key
             }
+            val drop = explained + if (Sweeps.allowed("studio", all.size, unexplained.size)) unexplained else emptyList()
+            if (drop.size < explained.size + unexplained.size) return@launch
+            drop.forEach { (f, key) -> tmpOf(f).delete(); f.delete(); dirtyState.update { it - key } }
             if (unread) return@launch
             val used = used(left + latest.values) + alsoUsed
             val old = System.currentTimeMillis() - olderThanMs
-            (mediaDir(folder).listFiles().orEmpty().toList() + loose).forEach { f -> if (f.path !in used && f.lastModified() < old) f.delete() }
+            val media = mediaDir(folder).listFiles().orEmpty().toList() + loose
+            val unused = media.filter { it.path !in used && it.lastModified() < old }
+            // projects of deleted clips have just taken their photos out of use: those are the person's own deletions
+            if (explained.isNotEmpty() || Sweeps.allowed("studio/media", media.size, unused.size)) unused.forEach { it.delete() }
         }
     }
 

@@ -128,6 +128,8 @@ import dev.sharptalons.obsdirector.core.ObsRecording
 import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.RescueRun
+import dev.sharptalons.obsdirector.core.RescueState
 import dev.sharptalons.obsdirector.core.ShareOut
 import dev.sharptalons.obsdirector.core.SyncManager
 import dev.sharptalons.obsdirector.core.ownSound
@@ -224,6 +226,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     // what day it is, looked at again each minute: the cards' titles and tiles change together at midnight
     val today by produceState(clock(), clock) { while (true) { delay(60_000); val t = clock(); if (dateKey(t) != dateKey(value)) value = t } }
     val all by ClipStore.recordings.collectAsState()
+    val rescue by ClipStore.rescue.collectAsState()
+    val rescuing by RescueRun.running.collectAsState()
+    val rescueWords = rescueWords(rescue, rescuing, all)
+    val soundHere = remember(rescue, all) { listOf(ClipStore.sessionsDir, ClipKeeper.dir).any { !it.list().isNullOrEmpty() } }
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
     val jobs by Director.aacJobs.collectAsState()
@@ -479,6 +485,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     // not slid in above the screen; a list scrolled further down keeps its place
                     Column(Modifier.heightIn(min = with(LocalDensity.current) { 1.toDp() }), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         top?.invoke()
+                        rescueWords?.let { RescueLine(it, rescuing) }
                         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
                         // videos others asked for: one slim line, opening today's card
                         if (requests.isNotEmpty() && controller) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
@@ -494,7 +501,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     }
                 }
                 if (sessions.isEmpty() && loose.isEmpty()) item("empty") {
-                    EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
+                    // never "no recordings" for a list that couldn't be read
+                    if (rescuing) Unit
+                    else if (rescue.needed || rescue.listBad) EmptyNote("Your recordings list couldn't be read",
+                        if (soundHere) "The sound files are still on this phone." else "No sound files were found on this phone.",
+                        "Try again") { RescueRun.retry() }
+                    else EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
                         "Tap Start clip on Monitor to mark one.", "Go to Monitor", onMonitor)
                 }
                 lines.forEachIndexed { at, line ->
@@ -881,6 +893,27 @@ private fun SelectTop(n: Int, onClose: () -> Unit, onAll: () -> Unit) {
  * them (or, when all have it, takes it off all); "+ New tag" adds one to all.
  */
 /** A quiet card for an empty list: what goes here, how it gets there, and the button that does it. */
+/** The one line about a rescue: while it runs, and after it until it is dismissed; null when there is nothing to say. */
+internal fun rescueWords(rescue: RescueState, running: Boolean, all: List<Recording>): String? {
+    if (running) return "Getting your recordings back…"
+    if (rescue.needed || rescue.gotRecordings + rescue.gotClips == 0) return null
+    fun some(n: Int, one: String) = if (n == 1) "1 $one" else "$n ${one}s"
+    val only = all.sumOf { r -> r.clips.count { "sound" in it.guessed } }
+    return "Got back ${some(rescue.gotRecordings, "recording")} and ${some(rescue.gotClips, "clip")}." +
+        when (only) { 0 -> ""; 1 -> " 1 clip has only its sound."; else -> " $only clips have only their sound." }
+}
+
+@Composable
+private fun RescueLine(words: String, running: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(18.dp)).background(T.surface).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (running) CircularProgressIndicator(Modifier.size(18.dp), color = T.primary, strokeWidth = 2.dp)
+        Text(words, style = Type.body.copy(color = T.text), modifier = Modifier.weight(1f).padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        if (!running) Text("OK", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+            modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { ClipStore.dismissRescue() }.padding(horizontal = 14.dp, vertical = 13.dp))
+    }
+}
+
 @Composable
 private fun EmptyNote(title: String, body: String, button: String, onClick: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(18.dp)).background(T.surface).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

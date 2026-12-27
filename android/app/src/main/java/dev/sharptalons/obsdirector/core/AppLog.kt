@@ -54,6 +54,12 @@ object AppLog {
 
     private fun stamp(ms: Long): String = stampFormat.get()!!.format(Date(ms))
 
+    /**
+     * While true the oldest log file isn't thrown away: a rescue reads them all. True from the start until the list is
+     * known to be whole.
+     */
+    @Volatile var holdOldLogs = true
+
     fun i(tag: String, msg: String) = log('I', tag, msg, null)
     fun w(tag: String, msg: String, t: Throwable? = null) = log('W', tag, msg, t)
     fun e(tag: String, msg: String, t: Throwable? = null) = log('E', tag, msg, t)
@@ -79,6 +85,8 @@ object AppLog {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { crash(thread, error) }
+            // a change to the clips still on its way to storage gets there first
+            runCatching { SafeWrite.flush(1_000) }
             previous?.uncaughtException(thread, error)
         }
         i("app", "Started. OBS Director ${Updates.CURRENT_VERSION} on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
@@ -100,7 +108,8 @@ object AppLog {
         val d = dir ?: return
         try {
             val f = File(d, "log.txt")
-            if (f.length() > MAX_FILE) rotate(d)
+            // (but never without end)
+            if (f.length() > if (holdOldLogs) 16 * MAX_FILE else MAX_FILE) rotate(d)
             FileWriter(f, true).use { it.write(text); it.write("\n") }
         } catch (_: Throwable) { /* logging must never break the app */ }
     }
@@ -219,6 +228,7 @@ object AppLog {
                     for (e in all) append("${stamp(e.timestamp)}  ${exitReasonName(e.reason)}  note: ${e.description ?: "none"}  status ${e.status}  importance ${e.importance}  memory ${e.rss / 1024} MB\n")
                 }.onFailure { append("(couldn't read: ${it.message})\n") }
             }
+            if (c != null) append("\n== Recordings ==\n").append(runCatching { recordingsPart(c.filesDir) }.getOrElse { "(couldn't read)\n" })
             if (d != null) {
                 val crashes = d.listFiles { f -> f.name.startsWith("crash-") }?.sortedBy { it.name } ?: emptyList()
                 append("\n== Crashes (${crashes.size}) ==\n")
@@ -227,6 +237,20 @@ object AppLog {
                 val files = (KEEP_FILES downTo 1).map { File(d, "log.$it.txt") } + File(d, "log.txt")
                 for (f in files) if (f.exists()) append(runCatching { f.readText() }.getOrDefault("")).append('\n')
             }
+        }
+    }
+
+    /** Sizes, times and counts only, of the list, its copies and the sound: no name of a clip and no note. */
+    internal fun recordingsPart(files: File): String = buildString {
+        val lists = files.listFiles { f -> f.isFile && f.name.startsWith("recordings.") }.orEmpty().sortedBy { it.name } +
+            File(files, "rescue").listFiles { f -> f.name.startsWith("recordings.") }.orEmpty()
+        if (lists.none { it.name == "recordings.json" }) append("recordings.json: not there\n")
+        for (f in lists) append("${if (f.parentFile == files) "" else "rescue/"}${f.name}: ${f.length()} bytes, ${stamp(f.lastModified())}\n")
+        val recs = ClipStore.recordings.value
+        append("List trusted: ${if (ClipStore.loadedOk) "yes" else "no"}. Entries: ${recs.size}. Clips: ${recs.sumOf { it.clips.size }}.\n")
+        for (name in listOf("sessions", "clipaudio", "repaired", "aac", "studio", "loudness")) {
+            val all = File(files, name).walkTopDown().filter { it.isFile }.toList()
+            append("$name: ${all.size} files, ${all.sumOf { it.length() }} bytes\n")
         }
     }
 

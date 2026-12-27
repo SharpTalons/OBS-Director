@@ -121,8 +121,11 @@ object PhoneVideos {
     fun init(context: Context) {
         app = context.applicationContext
         val read = runCatching { json.decodeFromString<List<PhoneVideo>>(store().readText()) }
-        listRead = read.isSuccess || !store().exists()
+        // a missing list with photos still here isn't "no videos": nothing says what uses them
+        listRead = read.isSuccess || !store().exists() && dir().list().isNullOrEmpty()
+        if (store().exists() && !read.isSuccess) SafeWrite.setAside(store())
         videosState.value = read.getOrDefault(emptyList()).filter { File(it.path).exists() }.associateBy { it.key }
+        if (wantedStore().exists() && runCatching { json.decodeFromString<List<Wanted>>(wantedStore().readText()) }.isFailure) SafeWrite.setAside(wantedStore())
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
@@ -229,7 +232,9 @@ object PhoneVideos {
     private fun wantedStore() = File(app.filesDir, "videos-wanted.json")
     @Synchronized
     private fun saveWanted() {
-        runCatching { wantedStore().writeText(json.encodeToString(wantedState.value.values.toList())) }
+        val store = wantedStore()
+        val text = json.encodeToString(wantedState.value.values.toList())
+        SafeWrite.later(store.path) { SafeWrite.text(store, text) }
     }
 
     /** The video's height as people say it ("1080p", "720p", "480p"), read from the file; [fallback] when it can't be read. */
@@ -250,11 +255,7 @@ object PhoneVideos {
 
     /** written beside the list and renamed over it, so it is never left half written */
     @Synchronized
-    private fun save(): Boolean = runCatching {
-        val beside = File(app.filesDir, "videos.json.new")
-        beside.writeText(json.encodeToString(videosState.value.values.toList()))
-        check(beside.renameTo(store())) { "rename" }
-    }.isSuccess
+    private fun save(): Boolean = SafeWrite.text(store(), json.encodeToString(videosState.value.values.toList()))
 
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
      *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */

@@ -129,6 +129,9 @@ object Director {
     /** the plugin knows users and rights (0.23 on): listeners' lists, video to the phone */
     val users: StateFlow<Boolean> get() = usersState
 
+    /** While a rescue is under way, or the PC's lists are still to be looked at: this phone's list isn't sent. */
+    internal fun listsHeld() = ClipStore.rescue.value.let { it.needed || it.askPc }
+
     /** When each recording's clip list last went to the PC, and with how many clips. */
     @kotlinx.serialization.Serializable
     data class SentList(val at: Long, val clips: Int, val ids: List<String> = emptyList(),
@@ -138,6 +141,8 @@ object Director {
     val sentLists: StateFlow<Map<String, SentList>> get() = sentState
 
     private fun loadSent() {
+        val kept = File(app.filesDir, "sent-lists.json")
+        if (kept.exists() && runCatching { savedJson.decodeFromString<Map<String, SentList>>(kept.readText()) }.isFailure) SafeWrite.setAside(kept)
         sentState.value = runCatching {
             savedJson.decodeFromString<Map<String, SentList>>(File(app.filesDir, "sent-lists.json").readText())
         }.getOrDefault(emptyMap())
@@ -147,7 +152,9 @@ object Director {
         val m = (sentState.value + (file to SentList(System.currentTimeMillis(), clips.size, clips.map { it.id }, ClipLists.signatures(clips)))).entries
             .sortedByDescending { it.value.at }.take(200).associate { it.key to it.value }
         sentState.value = m
-        runCatching { File(app.filesDir, "sent-lists.json").writeText(kotlinx.serialization.json.Json.encodeToString(m)) }
+        val to = File(app.filesDir, "sent-lists.json")
+        val text = kotlinx.serialization.json.Json.encodeToString(m)
+        SafeWrite.later(to.path) { SafeWrite.text(to, text) }
     }
 
     private val listenState = MutableStateFlow(true)
@@ -280,11 +287,21 @@ object Director {
 
     private val runningFile get() = File(app.filesDir, "running-clip.json")
 
-    /** Notes the running clip on disk, so it is saved even if the app is killed before it ends. */
+    /** the running clip as last noted on disk */
+    private var runningNoted: RunningClip? = null
+
+    /**
+     * Notes the running clip on disk, so it is saved even if the app is killed before it ends. Written off this thread,
+     * in turn with the clips list: the note of a clip that has ended goes only after the list with that clip is written.
+     */
     private fun keepRunning(c: RunningClip?) {
-        runCatching {
-            if (c == null) runningFile.delete()
-            else runningFile.writeText(kotlinx.serialization.json.Json.encodeToString(RunningClip.serializer(), c))
+        runningNoted = c
+        val f = runningFile
+        // the save that has the ended clip
+        val list = ClipStore.ticket
+        SafeWrite.urgent {
+            if (c != null) SafeWrite.text(f, kotlinx.serialization.json.Json.encodeToString(RunningClip.serializer(), c))
+            else if (ClipStore.isWritten(list)) f.delete()
         }
     }
 
@@ -293,18 +310,21 @@ object Director {
      * where the saved sound of its session ends (the sound is written as it comes in, so little
      * or nothing is lost).
      */
-    private fun recoverClip() {
+    internal fun recoverClip() {
         val f = runningFile
-        if (!f.exists()) return
+        // a clip running now is noted in the same file: it isn't a left-over one
+        if (!f.exists() || runningClip.value != null) return
         val c = runCatching { runningClipFrom(f.readText()) }.getOrNull()
-        f.delete()
-        c ?: return
-        val r = ClipStore.recordings.value.firstOrNull { it.file == c.session } ?: return
-        if (r.clips.any { it.startMs == c.startMs }) return
+        if (c == null) { SafeWrite.setAside(f); f.delete(); return }
+        val r = ClipStore.recordings.value.firstOrNull { it.file == c.session }
+        // its recording may yet come back with a rescue
+        if (r == null) { if (ClipStore.loadedOk) f.delete(); return }
+        if (r.clips.any { it.startMs == c.startMs || it.rebuilt && kotlin.math.abs(it.startMs - c.startMs) <= 15_000 }) { keepRunning(null); return }
         val end = maxOf(c.startMs + 1000, r.durationMs)
         val clip = Clip(ClipStore.newId(), c.startMs, end, name = c.name, number = c.number, recovered = true,
             pc = Prefs.settings.value.lastPcName)
         ClipStore.addClip(r.file, clip)
+        keepRunning(null)
         lastSaved.value = "${clip.shortName()} saved after the app closed, ${len(end - c.startMs)} long"
         toast("${clip.shortName()} was running when the app closed. It's saved in Recordings.")
     }
@@ -315,6 +335,7 @@ object Director {
         engine?.repair?.flush()
         endClipIfRunning("closed")
         saveSession()
+        SafeWrite.flush(2_000)
     }
 
     /**
@@ -355,7 +376,7 @@ object Director {
      */
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     private suspend fun clipListLoop() {
-        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings, canSendClipListState) { recs, link, s, can ->
+        kotlinx.coroutines.flow.combine(ClipStore.recordings, linkState, Prefs.settings, canSendClipListState, ClipStore.rescue) { recs, link, s, can, _ ->
             if (link == LinkState.CONNECTED && can && s.sidecar) recs else null
         }
             .debounce(1500)
@@ -385,6 +406,8 @@ object Director {
 
     /** One recording's list to the PC. It counts as sent only once the PC has answered that it has it. */
     private suspend fun sendList(file: String, byHand: Boolean) {
+        // a list still being put back together would take clips and notes off the PC's
+        if (listsHeld()) { if (byHand) toast("Your recordings are still being checked. Try again in a moment."); return }
         // nothing to say about a recording that never had a list
         if (ClipLists.of(ClipStore.recordings.value, file).isEmpty() && file !in sentState.value) return
         if (connection == null) return
@@ -489,7 +512,7 @@ object Director {
      * That is the booth's doing: this phone's own list is as up to date as it was.
      */
     fun writeOfficial(file: String, list: List<BoothClip>) {
-        fun now() = canSendClipListState.value && Prefs.settings.value.sidecar && linkState.value == LinkState.CONNECTED
+        fun now() = !listsHeld() && canSendClipListState.value && Prefs.settings.value.sidecar && linkState.value == LinkState.CONNECTED
         if (!now() || connection == null) return
         // too large once: not tried again while this phone's list of it is the same
         tooLarge[file]?.let { if (it == ClipLists.signatures(ClipLists.of(ClipStore.recordings.value, file))) return else tooLarge.remove(file) }
@@ -613,6 +636,7 @@ object Director {
         }
         linkState.value = LinkState.CONNECTED
         Booth.onWelcome(info) // after CONNECTED: it asks the PC for its lists and jobs at once
+        RescueRun.onConnected()
         AppLog.i("link", "Connected to ${pcState.value?.name ?: "the PC"}, plugin $pluginVersion${if (wasLost) " (back after the connection was lost)" else ""}.")
         retries.value = 0
         MonitorService.start(app)
@@ -992,6 +1016,8 @@ object Director {
      * drawing the waveform. With [savedUntilMs], for the live session, how far its saved audio goes.
      */
     fun savedClipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
+        // where it is in the session is a guess: only its own copy is surely its sound
+        if (c.unplaced) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
         if (c.obsCovers(fromMs, toMs)) {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)
@@ -1018,6 +1044,7 @@ object Director {
      * covers that stretch, the live copy otherwise (always there as the fallback).
      */
     suspend fun clipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
+        if (c.unplaced) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
         if (c.obsCovers(fromMs, toMs)) {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)
@@ -1151,7 +1178,7 @@ object Director {
 
     fun cancelClip() {
         val start = runningClip.value ?: return
-        val kept = runCatching { runningClipFrom(runningFile.readText()) }.getOrNull()
+        val kept = runningNoted
         cancelled = Cancelled(start, runningName, kept)
         runningClip.value = null
         keepRunning(null)
@@ -1185,12 +1212,12 @@ object Director {
         val file = cap.id
         val end = maxOf(start + 1000, heardSessionMs())
         runningClip.value = null
-        keepRunning(null)
         val (name, number) = runningName ?: nextClip()
         runningName = null
         val clip = Clip(ClipStore.newId(), start, end, name = name, number = number, pc = pcState.value?.name ?: Prefs.settings.value.lastPcName)
         saveSession()
         ClipStore.addClip(file, clip)
+        keepRunning(null)
         // close the audio piece being written, so the new clip can be played straight away
         scope.launch(Dispatchers.IO) { cap.flush(end); saveSession() }
         vibrate(FeedbackTokens.CLIP_SAVED)

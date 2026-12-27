@@ -31,7 +31,7 @@ internal class FailedNews(private val scope: CoroutineScope) {
     }
 
     private fun save() {
-        runCatching { store().writeText(Json.encodeToString(failed.known.orEmpty())) }
+        runCatching { SafeWrite.text(store(), Json.encodeToString(failed.known.orEmpty())) }
     }
 
     private fun takeAway(tags: Set<String>) = tags.forEach { tag ->

@@ -3,14 +3,40 @@ package dev.sharptalons.obsdirector.core
 import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.UUID
 
+/** What the person deleted: nothing of it is brought back by a rescue. */
+@Serializable
+data class Deleted(val clips: Set<String> = emptySet(), val entries: Set<String> = emptySet())
+
+/** Where getting the recordings back stands, kept on disk until it is done. */
+@Serializable
+data class RescueState(
+    /** the list can't be trusted: nothing is cleared away for want of a clip in it */
+    val needed: Boolean = false,
+    /** the PC's lists are still to be looked at */
+    val askPc: Boolean = false,
+    /** recordings.json couldn't be read */
+    val listBad: Boolean = false,
+    /** how much has come back, for the message; 0 once it is dismissed */
+    val gotRecordings: Int = 0,
+    val gotClips: Int = 0,
+    /** files a rescue couldn't account for: never cleared away */
+    val keep: Set<String> = emptySet(),
+    /** a rescue has finished on this phone */
+    val done: Boolean = false,
+    /** the list files as they were have been put aside for this rescue */
+    val aside: Boolean = false,
+)
+
 /** Recordings and their clips, kept as one JSON file on this device. */
 object ClipStore {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private lateinit var folder: File
     private lateinit var file: File
     lateinit var sessionsDir: File
         private set
@@ -19,34 +45,110 @@ object ClipStore {
     private val state = MutableStateFlow<List<Recording>>(emptyList())
     val recordings: StateFlow<List<Recording>> get() = state
 
-    fun init(context: Context) {
-        file = File(context.filesDir, "recordings.json")
-        sessionsDir = File(context.filesDir, "sessions").apply { mkdirs() }
-        loudness = LoudnessFiles(File(context.filesDir, "loudness"))
-        loadedOk = true
-        val read = if (!file.exists()) emptyList() else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }.getOrElse {
-            // the list couldn't be read: keep the unreadable file aside rather than let the next save replace it
-            loadedOk = false
-            AppLog.e("store", "The saved clips list couldn't be read, so it was set aside as recordings.broken.json.", it)
-            runCatching { file.copyTo(File(context.filesDir, "recordings.broken.json"), overwrite = true) }
-            emptyList()
+    private val rescueState = MutableStateFlow(RescueState())
+    val rescue: StateFlow<RescueState> get() = rescueState
+    val keep: Set<String> get() = rescueState.value.keep
+    @Volatile var deleted = Deleted()
+        private set
+
+    /** Whether the newest list is on storage. */
+    @Volatile var lastWriteOk = true
+        private set
+
+    /** every save asked for has the next number; [written] is the newest one known to be on storage */
+    private val asked = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var written = 0L
+    /** the number of the newest save asked for */
+    internal val ticket: Long get() = asked.get()
+
+    /** Whether the save numbered [n], or a newer one, is on storage. */
+    internal fun isWritten(n: Long = ticket) = written >= n
+
+    /** what deleted.json says now */
+    private var deletedWritten = Deleted()
+
+    /** A line for the person about how the list was read at this start; null when there is nothing to say. */
+    var startNote: String? = null
+        private set
+
+    fun init(context: Context) = init(context.filesDir)
+
+    @Synchronized
+    internal fun init(dir: File) {
+        SafeWrite.flush()
+        folder = dir
+        file = File(dir, "recordings.json")
+        sessionsDir = File(dir, "sessions").apply { mkdirs() }
+        loudness = LoudnessFiles(File(dir, "loudness"))
+        startNote = null
+        lastWriteOk = true
+        deleted = kept("deleted.json") { json.decodeFromString<Deleted>(it) } ?: Deleted()
+        deletedWritten = deleted
+        val stateFile = File(dir, "rescue-state.json")
+        var st = kept("rescue-state.json") { json.decodeFromString<RescueState>(it) }
+            // there, but unreadable: a rescue was under way
+            ?: RescueState(needed = stateFile.exists(), askPc = stateFile.exists())
+
+        val main = if (!file.exists()) null else runCatching { json.decodeFromString<List<Recording>>(file.readText()) }
+        val evidence = listOf("sessions", "clipaudio", "loudness").any { !File(dir, it).list().isNullOrEmpty() } || ListCopies.all(dir).isNotEmpty()
+        val problem = if (main == null) evidence else main.isFailure
+        val copy = if (problem) ListCopies.newestGood(dir)?.let { Rescue.merge(emptyList(), it, deleted) } else null
+        val read = main?.getOrNull() ?: copy ?: emptyList()
+        val orphans = Rescue.orphans(dir, read, deleted, st.keep)
+        // an older version set the list aside and nothing has put it back since
+        val broken = !st.done && File(dir, "recordings.broken.json").exists()
+        val needed = problem || orphans || broken || st.needed
+        if (needed) {
+            // what there is now is kept, once, before anything writes over it
+            if (problem) setAsideBroken()
+            if (!st.aside) listOf("recordings.json", "recordings.json.tmp", "recordings.broken.json").forEach { SafeWrite.setAside(File(dir, it)) }
+            st = st.copy(needed = true, askPc = true, aside = true, listBad = st.listBad || problem,
+                gotRecordings = st.gotRecordings + if (copy != null) copy.size else 0,
+                gotClips = st.gotClips + (copy?.sumOf { it.clips.size } ?: 0))
+            SafeWrite.text(stateFile, json.encodeToString(st))
         }
+        if (problem) {
+            AppLog.e("store", "The saved clips list couldn't be read" + (main?.exceptionOrNull()?.let { ": ${it.javaClass.simpleName}" } ?: ": it is missing") +
+                (if (copy != null) ". An earlier copy was used." else "."))
+            if (copy != null) startNote = "Your recordings list couldn't be read, so an earlier copy was used."
+        }
+        rescueState.value = st
+        loadedOk = !needed
+
         // values still in the list: written before 0.38, taken over into their own files now
         val inList = read.any { it.envelope.isNotEmpty() }
         val loaded = loudness.read(read).map { mended(it) }
+        // the list as it was, before this start changes anything, into the copies
+        if (loadedOk && main?.isSuccess == true) SafeWrite.after { ListCopies.rotate(dir, read) }
         // a session still marked live: the app was closed or killed while it ran
         interrupted = loaded.firstOrNull { it.live && it.session }?.file
         state.value = loaded.map { if (it.live && it.session) recoverAudio(it) else it.copy(live = false) }
-        if (interrupted != null || inList || loaded.indices.any { loaded[it].obs != read[it].obs }) save(state.value)
-        else if (loadedOk) loudness.sweep(state.value)
+        if (interrupted != null || inList || copy != null || loaded.indices.any { loaded[it].obs != read[it].obs }) save(state.value)
+        else if (loadedOk) sweepLoudness()
+    }
+
+    /** One of the small files of this store; an unreadable one is kept aside and counts as not there. */
+    private fun <T> kept(name: String, decode: (String) -> T): T? {
+        val f = File(folder, name)
+        if (!f.exists()) return null
+        return runCatching { decode(f.readText()) }.onFailure { SafeWrite.setAside(f) }.getOrNull()
+    }
+
+    /** The unreadable list, under a name that is never written over. */
+    private fun setAsideBroken() {
+        if (!file.exists()) return
+        val broken = File(folder, "recordings.broken.json")
+        if (broken.exists()) SafeWrite.setAside(file)
+        else runCatching { file.copyTo(broken); SafeWrite.sync(broken) }
     }
 
     private fun mended(r: Recording) = if (r.session) mendSpans(r.obs).let { if (it === r.obs) r else r.copy(obs = it) } else r
 
     /**
-     * The saved list was read (or there was none yet): [recordings] says what clips there are. False when it couldn't be read, or
-     * before [init]: then an empty list means nothing, and nothing may be deleted for want of a clip in it.
+     * The list can be trusted: it was read (or there was none yet), and no rescue is under way. False before [init]. While
+     * it is false nothing may be deleted for want of a clip in it.
      */
+    @Volatile
     var loadedOk = false
         private set
 
@@ -66,8 +168,11 @@ object ClipStore {
         sessionsDir.listFiles { f -> f.name.startsWith(r.file + "-") && f.name.endsWith(".aac") && f.name !in known }
             ?.sortedBy { it.name }
             ?.forEach { f ->
-                val frames = runCatching { dev.sharptalons.obsdirector.audio.Adts.repair(f) }.getOrDefault(0L)
-                if (frames <= 0) { f.delete(); return@forEach }
+                // cut back to its last whole frame, but only read while the list isn't trusted, and never cut to nothing
+                val counted = dev.sharptalons.obsdirector.audio.Adts.count(f)
+                val frames = if (!loadedOk || counted == 0L) counted else runCatching { dev.sharptalons.obsdirector.audio.Adts.repair(f) }.getOrDefault(0L)
+                // nothing playable in it: left where it is
+                if (frames <= 0) return@forEach
                 val ms = dev.sharptalons.obsdirector.audio.Adts.durationMs(frames, dev.sharptalons.obsdirector.audio.AudioEngine.RATE)
                 found += AudioSeg(f.name, at, at + ms)
                 at += ms
@@ -75,20 +180,114 @@ object ClipStore {
         return r.copy(live = false, segments = r.segments + found, durationMs = maxOf(r.durationMs, at))
     }
 
-    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
-    @Synchronized
+    /** Takes [list] on at once; it is written on the list's thread, the newest of several quick saves being the one. */
     private fun save(list: List<Recording>) {
         state.value = list
+        asked.incrementAndGet()
+        SafeWrite.now(file.path) { writeNow() }
+    }
+
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private fun writeNow() {
+        // the number first: the list read after it holds at least that save
+        val n = asked.get()
+        val list = state.value
+        // what was deleted is on storage before a list without it, whatever order the two were asked for in
+        if (!writeDeleted()) { lastWriteOk = false; return }
         // the loudness first: the JSON leaves it out only once its file has it
         val kept = loudness.write(list)
-        runCatching {
-            val tmp = File(file.parentFile, "recordings.json.tmp")
-            // straight to the file, not through one big string first: the list carries every
-            // session's waveform, and building it whole each save made a sudden peak in memory
-            tmp.outputStream().buffered().use { json.encodeToStream(kept, it) }
-            // gone entries' files only once the list without them is in place
-            if (tmp.renameTo(file) && loadedOk) loudness.sweep(list)
+        // straight to the file, not through one big string first: the list carries every
+        // session's waveform, and building it whole each save made a sudden peak in memory
+        lastWriteOk = SafeWrite.write(file) { json.encodeToStream(kept, it) }
+        if (lastWriteOk) {
+            written = n
+            sweepLoudness()
         }
+    }
+
+    /** Gone entries' loudness goes, on the other thread, and only once the list without them is in place. */
+    private fun sweepLoudness() {
+        val of = loudness
+        SafeWrite.later("loudness:${file.path}") { synchronized(of) { if (loadedOk && lastWriteOk) of.sweep(state.value, deleted.entries, keep) } }
+    }
+
+    /** Only from the list's thread. */
+    private fun writeDeleted(): Boolean {
+        val now = deleted
+        if (now == deletedWritten) return true
+        return SafeWrite.text(File(folder, "deleted.json"), json.encodeToString(now)).also { if (it) deletedWritten = now }
+    }
+
+    private fun writeJson(name: String, text: () -> String) {
+        val to = File(folder, name)
+        SafeWrite.later(to.path) { SafeWrite.text(to, text()) }
+    }
+
+    private fun note(change: (Deleted) -> Deleted) {
+        val next = change(deleted)
+        if (next == deleted) return
+        deleted = next
+        SafeWrite.now(File(folder, "deleted.json").path) { writeDeleted() }
+    }
+
+    /** A clip's id, and the one it had before the PC said which clip it is: both mean it. */
+    private fun names(c: Clip) = listOfNotNull(c.id, c.was.ifEmpty { null })
+
+    private fun back(entry: String, clips: Collection<String>) = note { Deleted(it.clips - clips.toSet(), it.entries - entry) }
+
+    private fun setRescue(change: (RescueState) -> RescueState) {
+        rescueState.value = change(rescueState.value)
+        writeJson("rescue-state.json") { json.encodeToString(rescueState.value) }
+    }
+
+    /**
+     * Takes in what a rescue found, adding only. [done] true ends the rescue, once the list is on storage: from then the
+     * list is trusted again. Returns false when it couldn't be written.
+     */
+    internal fun rescued(found: List<Recording>, done: Boolean = true, waitMs: Long = 30_000): Boolean {
+        synchronized(this) {
+            val before = state.value
+            val next = mendedSound(Rescue.merge(before, found, deleted, { File(sessionsDir, it).isFile }, { File(folder, "clipaudio/$it").isFile }))
+            // ending a rescue, the list is written even if nothing was added: "done" rests on that very write
+            if (next != before || done) save(next)
+            if (next != before) {
+                setRescue { st -> st.copy(gotRecordings = st.gotRecordings + (next.size - before.size).coerceAtLeast(0),
+                    gotClips = st.gotClips + next.sumOf { it.clips.size } - before.sumOf { it.clips.size }) }
+            }
+        }
+        val mine = ticket
+        SafeWrite.flush(waitMs)
+        if (!isWritten(mine)) return false
+        if (done) synchronized(this) {
+            val rest = Rescue.unaccounted(folder, state.value)
+            setRescue { it.copy(needed = false, done = true, aside = false, keep = it.keep + rest) }
+            loadedOk = true
+        }
+        SafeWrite.flush()
+        return true
+    }
+
+    /** No clip points at sound mended from the OBS copy that isn't there: it plays its live sound, and is mended again. */
+    private fun mendedSound(list: List<Recording>): List<Recording> {
+        val there = File(folder, "repaired").list().orEmpty().toSet()
+        fun gone(c: Clip) = c.repairedFile.isNotEmpty() && c.repairedFile !in there
+        if (list.none { r -> r.clips.any(::gone) }) return list
+        return list.map { r -> r.copy(clips = r.clips.map { if (gone(it)) it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0) else it }) }
+    }
+
+    /** The PC's lists have been looked at (or it has none). */
+    @Synchronized
+    internal fun askedPc() = setRescue { it.copy(askPc = false) }
+
+    /** The message about what came back has been read. */
+    @Synchronized
+    fun dismissRescue() = setRescue { it.copy(gotRecordings = 0, gotClips = 0, listBad = false) }
+
+    /** Look again: Try again on Recordings. */
+    @Synchronized
+    internal fun rescueAgain() {
+        loadedOk = false
+        setRescue { it.copy(needed = true, askPc = true) }
     }
 
     fun newId(): String = UUID.randomUUID().toString().take(8)
@@ -97,6 +296,7 @@ object ClipStore {
     @Synchronized
     fun startSession(id: String): Recording {
         val rec = Recording(file = id, startedAt = System.currentTimeMillis(), live = true, session = true)
+        back(id, emptyList())
         save(listOf(rec) + state.value.map { it.copy(live = false) })
         return rec
     }
@@ -111,6 +311,7 @@ object ClipStore {
             return state.value.first { it.file == fileName }
         }
         val rec = Recording(file = fileName, startedAt = System.currentTimeMillis(), live = live)
+        back(fileName, emptyList())
         save(listOf(rec) + list.map { if (live) it.copy(live = false) else it })
         return rec
     }
@@ -124,13 +325,14 @@ object ClipStore {
         var list = state.value
         var added = 0
         for (inc in incoming) {
+            back(inc.file, inc.clips.flatMap(::names))
             val have = list.firstOrNull { it.file == inc.file }
             if (have == null) {
                 list = list + mended(inc.copy(live = false))
                 added += inc.clips.size
             } else {
-                val ids = have.clips.map { it.id }.toSet()
-                val fresh = inc.clips.filter { it.id !in ids }
+                val ids = have.clips.flatMap(::names).toSet()
+                val fresh = inc.clips.filter { c -> names(c).none { it in ids } }
                 if (fresh.isNotEmpty()) {
                     added += fresh.size
                     list = list.map { if (it.file == inc.file) it.copy(clips = (it.clips + fresh).sortedBy { c -> c.startMs }) else it }
@@ -147,19 +349,34 @@ object ClipStore {
     }
 
     /** Adds [clip]; false when that recording isn't here any more. */
+    @Synchronized
     fun addClip(fileName: String, clip: Clip): Boolean {
         var added = false
+        // an Undo brings back what had been noted as deleted
+        note { Deleted(it.clips - names(clip).toSet(), it.entries) }
         update(fileName) { r -> added = true; r.copy(clips = (r.clips + clip).sortedBy { it.startMs }) }
         if (added) ClipKeeper.schedule(fileName, clip.id)
         return added
     }
 
     fun updateClip(fileName: String, clip: Clip) {
-        update(fileName) { r -> r.copy(clips = r.clips.map { if (it.id == clip.id) clip else it }.sortedBy { it.startMs }) }
+        update(fileName) { r -> r.copy(clips = r.clips.map { if (it.id == clip.id) changed(it, clip) else it }.sortedBy { it.startMs }) }
         ClipKeeper.schedule(fileName, clip.id)
     }
 
+    /** What the person changes is no longer a guess: a later source won't write over it. */
+    private fun changed(old: Clip, new: Clip): Clip {
+        if (new.guessed.isEmpty()) return new
+        val set = listOfNotNull("times".takeIf { old.startMs != new.startMs || old.endMs != new.endMs || old.skips != new.skips },
+            "note".takeIf { old.note != new.note }, "tags".takeIf { old.tags != new.tags }, "number".takeIf { old.number != new.number },
+            "name".takeIf { old.name != new.name }, "favourite".takeIf { old.favourite != new.favourite })
+        return if (set.isEmpty()) new else new.copy(guessed = new.guessed - set.toSet() - "sound")
+    }
+
+    @Synchronized
     fun removeClip(fileName: String, clipId: String) {
+        val clip = state.value.firstOrNull { it.file == fileName }?.clips?.firstOrNull { it.id == clipId }
+        note { Deleted(it.clips + (clip?.let(::names) ?: listOf(clipId)), it.entries) }
         update(fileName) { r -> r.copy(clips = r.clips.filterNot { it.id == clipId }) }
         ClipKeeper.sweep()
     }
@@ -168,22 +385,42 @@ object ClipStore {
     @Synchronized
     fun removeRecording(fileName: String) {
         val list = state.value
-        list.firstOrNull { it.file == fileName }?.let { deleteAudio(it) }
+        val r = list.firstOrNull { it.file == fileName } ?: return
+        note { d -> Deleted(d.clips + r.clips.flatMap(::names), d.entries + fileName) }
         save(list.filterNot { it.file == fileName })
+        // a list the person has since emptied isn't one that couldn't be read
+        if (rescueState.value.listBad) setRescue { it.copy(listBad = false) }
+        // after the note that they were deleted is on storage
+        SafeWrite.urgent { SafeWrite.after { deleteAudio(r) } }
         ClipKeeper.sweep()
     }
 
     /**
-     * Deletes every recording kept on this phone. The one OBS is recording now stays (its audio is
-     * still being saved) but loses its clips. Returns how many recordings were deleted.
+     * Deletes every recording kept on this phone, and everything a rescue could bring them back from. The one OBS is
+     * recording now stays (its audio is still being saved) but loses its clips. Returns how many recordings were deleted.
      */
     @Synchronized
     fun clearAll(): Int {
+        SafeWrite.flush()
         val list = state.value
         val (live, done) = list.partition { it.live }
+        val names = live.map { it.file }.toSet()
+        val own = File(folder, "clipaudio").listFiles().orEmpty()
+        val copies = ListCopies.all(folder).flatMap { f -> runCatching { ListCopies.salvage(f.readText()) }.getOrDefault(emptyList()) }
+        val clips = (list + copies).flatMap { r -> r.clips.flatMap(::names) } + own.mapNotNull { Rescue.ownName(it.name)?.clip } +
+            Rescue.hints(folder).map { it.clip }
+        val entries = done.map { it.file } + copies.map { it.file } + own.mapNotNull { Rescue.ownName(it.name)?.entry } +
+            sessionsDir.list().orEmpty().map { Rescue.piece(it).first }
+        note { d -> Deleted(d.clips + clips, d.entries + entries.filter { it !in names }) }
+        SafeWrite.flush()
+        sessionsDir.listFiles().orEmpty().filter { Rescue.piece(it.name).first !in names }.forEach { it.delete() }
         done.forEach { deleteAudio(it) }
+        own.forEach { it.delete() }
+        File(folder, "repaired").listFiles()?.forEach { it.delete() }
+        (ListCopies.all(folder) + File(folder, "rescue").listFiles().orEmpty()).forEach { it.delete() }
+        loadedOk = true
+        setRescue { RescueState(done = true) }
         save(live.map { it.copy(clips = emptyList()) })
-        ClipKeeper.sweep()
         return done.size
     }
 
@@ -199,13 +436,18 @@ object ClipStore {
      * with it. A session with clips is kept, with its full session sound, until it's deleted by hand.
      */
     fun pruneOldAudio(days: Int) {
-        if (days <= 0) return
+        if (days <= 0 || !loadedOk) return
         val cutoff = System.currentTimeMillis() - days * 86_400_000L
         val list = state.value
-        // a session with no clips and no OBS recording is only its sound: on the auto-delete day it goes whole
-        val quiet = list.filter { !it.live && it.session && it.clips.isEmpty() && it.obs.isEmpty() && it.startedAt < cutoff }
+        // a session with no clips and no OBS recording is only its sound: on the auto-delete day it goes whole.
+        // One a rescue pieced together is not: nobody knows what was in it
+        val quiet = list.filter { !it.live && it.session && !it.rebuilt && it.clips.isEmpty() && it.obs.isEmpty() && it.startedAt < cutoff }
         if (quiet.isEmpty()) return
-        quiet.forEach { AppLog.i("store", "Deleting ${it.file}: no clips, no OBS recording, older than $days days."); deleteAudio(it) }
+        val doomed = quiet.sumOf { r -> r.audioSegments().count { File(sessionsDir, it.name).exists() } }
+        if (!Sweeps.allowed("sessions", sessionsDir.list()?.size ?: 0, doomed)) return
+        quiet.forEach { AppLog.i("store", "Deleting ${it.file}: no clips, no OBS recording, older than $days days.") }
+        note { d -> Deleted(d.clips, d.entries + quiet.map { it.file }) }
         save(list.filterNot { q -> quiet.any { it.file == q.file } })
+        SafeWrite.urgent { SafeWrite.after { quiet.forEach { deleteAudio(it) } } }
     }
 }

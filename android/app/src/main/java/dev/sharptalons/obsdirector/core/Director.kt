@@ -527,7 +527,12 @@ object Director {
     /** where the message's Open key goes, when it has one (a Recordings link) */
     @Volatile var toastOpen: String? = null
         private set
-    fun toast(msg: String, open: String? = null) { AppLog.i("toast", msg); toastOpen = open; toastState.value = msg }
+    /** the message's own key and what it does, when it has one */
+    @Volatile var toastAction: Pair<String, () -> Unit>? = null
+        private set
+    fun toast(msg: String, open: String? = null, action: Pair<String, () -> Unit>? = null) {
+        AppLog.i("toast", msg); toastOpen = open; toastAction = action; toastState.value = msg
+    }
     fun clearToast() { toastState.value = null }
 
     // =============================================================== connect

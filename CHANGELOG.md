@@ -5,7 +5,17 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: **a restore file, saved by itself** in OBS Director › Backup after changes: your recordings, clips, notes, times and Clip Studio projects, not the sound. The version before and one a day for a week are kept beside it.
+- Phone: **Restore my clips** in Settings lists the files found; tap one to get back what is missing. An empty or unreadable Recordings page offers it too.
+- Phone: a restored clip with no sound on the phone offers to **get its sound from the PC**.
+
+### Changed
+- Phone: Troubleshooting has one log button, **Save the log**; its message has **Send**.
+- Browser: Troubleshooting has one log button, **Save the log**; its message has **Send** where the browser can share.
+
 ### Fixed
+- Phone: **Clip info** no longer shows only its bottom bar, stretched over the whole page.
 - Phone: recordings got back from a lost list have their right dates and order, their clips are with their session again and play, and lost waveforms are drawn again while the phone is idle.
 
 ## [0.41.0] - 2026-12-27

@@ -369,8 +369,40 @@ object ClipStore {
                 }
             }
         }
-        if (added > 0) save(list.map { mended(it) }.sortedByDescending { it.startedAt })
+        // a session without clips counts too
+        if (added > 0 || list.size > state.value.size) save(mendedSound(list.map { mended(it) }).sortedByDescending { it.startedAt })
         return added
+    }
+
+    /**
+     * Takes in what a restore file holds: only what this phone lacks, never over anything. What was deleted, here or as
+     * [gone] (the file's own note), stays away unless [bringBack].
+     */
+    @Synchronized
+    internal fun restore(incoming: List<Recording>, gone: Deleted, bringBack: Boolean): RestoreFile.Restored {
+        val before = state.value
+        val here = before.flatMapTo(HashSet()) { r -> r.clips.flatMap(::names) }
+        // the file's note of what was deleted is kept, for what isn't here
+        if (!bringBack) note { d -> Deleted(d.clips + (gone.clips - here), d.entries + (gone.entries - before.map { it.file }.toSet())) }
+        // sound mended from the OBS copy went with the app's data: such a clip is as one never mended
+        val there = File(folder, "repaired").list().orEmpty().toSet()
+        val theirs = incoming.map { r -> r.copy(clips = r.clips.map {
+            if (it.repairedFile.isEmpty() || it.repairedFile in there) it
+            else it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0, audioSource = "live", sourceChosen = false)
+        }) }
+        val next = mendedSound(Rescue.merge(before, theirs, if (bringBack) Deleted() else deleted, { true },
+            { File(folder, "clipaudio/$it").isFile })).map { mended(it) }
+        val got = RestoreFile.Restored(next.size - before.size, next.sumOf { it.clips.size } - before.sumOf { it.clips.size })
+        if (next == before) return got
+        if (bringBack) {
+            val came = next.flatMap { r -> r.clips.flatMap(::names) }.toSet() - here
+            val entries = next.map { it.file }.toSet() - before.map { it.file }.toSet()
+            note { d -> Deleted(d.clips - came, d.entries - entries) }
+        }
+        save(loudness.read(next))
+        if (rescueState.value.needed) setRescue { it.copy(gotRecordings = it.gotRecordings + got.recordings, gotClips = it.gotClips + got.clips) }
+        else if (rescueState.value.listBad) setRescue { it.copy(listBad = false) }
+        return got
     }
 
     @Synchronized

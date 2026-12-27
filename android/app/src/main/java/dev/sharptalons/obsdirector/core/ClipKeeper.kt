@@ -61,6 +61,7 @@ object ClipKeeper {
         // already holds this clip's stretch
         if (fileOf(c) != null && c.ownFromMs <= from && c.ownToMs >= to) return
         val pieces = Director.sessionAudio(r, from, to)
+        if (pieces.isEmpty() && fileOf(c) == null) keepFromObs(r, c)?.let { return }
         if (pieces.isEmpty()) {
             // nothing to cut from: keep what is there, the clip plays from its own copy. Said once
             // per clip: the session audio won't come back, and this is tried again at every start
@@ -91,6 +92,29 @@ object ClipKeeper {
             SafeWrite.flush()
             if (ClipStore.isWritten(list)) File(dir, old).delete()
         }
+    }
+
+    /** Where clip [c], with no sound of its own, can be cut from a synced OBS copy. */
+    private fun obsSound(r: Recording, c: Clip) = RestoreFile.obsSound(r, c) { file ->
+        SyncManager.of(file).takeIf { it.state == Sync.SYNCED }?.localPath?.takeIf { it.isNotEmpty() && File(it).isFile }
+    }
+
+    /** A clip whose sound is gone takes its own copy from the OBS recording's sound; null when it couldn't. */
+    private suspend fun keepFromObs(r: Recording, c: Clip): String? {
+        val obs = obsSound(r, c) ?: return null
+        val name = "${r.file}-${c.id}-${System.currentTimeMillis()}.m4a"
+        val out = File(dir, name)
+        val ok = withContext(Dispatchers.IO) { ClipAudio.cut(listOf(File(obs.path) to obs.startsAt), obs.fromMs, obs.toMs, out, spareMs = 0) }
+        if (!ok) { out.delete(); AppLog.w("clipaudio", "Couldn't cut clip ${c.id} of ${r.file} from the OBS copy."); return null }
+        SafeWrite.sync(out)
+        ClipStore.update(r.file) { rec -> rec.copy(clips = rec.clips.map { if (it.id == c.id) it.copy(ownFile = name, ownFromMs = obs.fromMs, ownToMs = obs.toMs) else it }) }
+        return name
+    }
+
+    /** Sound has come from the PC: the clips that had none and are in it take theirs. */
+    fun fromObsCopies() {
+        if (!::dir.isInitialized) return
+        for (r in ClipStore.recordings.value) for (c in r.clips) if (fileOf(c) == null && obsSound(r, c) != null) schedule(r.file, c.id)
     }
 
     /** Deletes own copies that no clip uses any more (a clip or recording deleted, or recut). */

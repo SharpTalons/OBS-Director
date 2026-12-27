@@ -143,6 +143,8 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     var renaming by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var help by rememberSaveable { mutableStateOf(false) }
+    var restore by rememberSaveable { mutableStateOf(false) }
+    val restoreFile by dev.sharptalons.obsdirector.core.RestoreFile.status.collectAsState()
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
     val playThrough = when {
         s.outputPref == "auto" -> "Automatic · $output"
@@ -154,12 +156,6 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
         if (uri != null) scope.launch {
             val n = dev.sharptalons.obsdirector.core.Backup.write(context, uri)
             Director.toast(if (n < 0) "Couldn't save the backup." else if (n == 1) "Backed up 1 clip." else "Backed up $n clips.")
-        }
-    }
-    val restoreFrom = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            val n = dev.sharptalons.obsdirector.core.Backup.restore(context, uri)
-            Director.toast(when { n < 0 -> "That file couldn't be restored."; n == 0 -> "Nothing new: this phone has those clips already."; n == 1 -> "Restored 1 clip."; else -> "Restored $n clips." })
         }
     }
     // the permissions, read again each time Settings comes back to the front, so every row says the new state
@@ -253,7 +249,10 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Action("backup", "Back up clips and notes", "Save a file", run = {
                 backupTo.launch("OBS Director clips " + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".zip")
             }),
-            Item.Action("restore", "Restore from a backup", "Choose a file", run = { restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) }),
+            Item.Action("restore", "Restore my clips", "From the restore file or a backup", run = { restore = true }, words = "restore from a backup file choose"),
+            // written by the app itself after changes: nothing to press
+            Item.Info("restoreFile", "Restore file · " + if (restoreFile.savedAt == 0L) "not saved yet" else "saved " + dev.sharptalons.obsdirector.core.RestoreFile.timeWords(restoreFile.savedAt),
+                restoreFile.problem ?: dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.BACKUP), "backup automatic"),
             Item.Action("clearAll", "Delete all recordings and clips", if (recordings.isEmpty()) "None stored" else "${recordings.size} stored", red = true, chevron = false,
                 run = { if (recordings.isNotEmpty()) confirmClear = true }),
         )),
@@ -316,9 +315,6 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.LOGS), run = {
                 dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
             }, words = "troubleshooting"),
-            Item.Action("logShare", "Share the log", if ("log" in busy) "Preparing…" else "${dev.sharptalons.obsdirector.core.AppLog.sizeKb()} KB", run = {
-                dev.sharptalons.obsdirector.core.Busy.launch(scope, "log") { dev.sharptalons.obsdirector.core.AppLog.share(context) }
-            }, words = "troubleshooting"),
             Item.Action("logClear", "Clear the log", "Clear", red = true, chevron = false, run = { dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.") }, words = "troubleshooting"),
         )),
     )
@@ -326,6 +322,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
         Prefs.update { it.copy(deviceName = name, nameChosen = true) }; renaming = false
     }
     if (help) HelpDialog { help = false }
+    if (restore) RestoreSheet { restore = false }
     if (confirmClear) ConfirmDelete(
         title = "Delete all recordings and clips?",
         body = "Removes every recording, clip, note and saved audio from this phone. The recordings on the PC aren't touched. " +

@@ -3434,17 +3434,18 @@ function placeToast() {
 }
 /** The editor's message, gone at once. */
 function clearMessage() { if (view.edit) view.edit.msg = ''; const el = $('#toast'); if (el) el.hidden = true; }
-function toast(text) {
+function toast(text, action) {
 	/* Edit audio lies over the page: what is said is shown (and read out) there */
 	if (view.edit) { view.edit.msg = text; view.edit.msgUntil = Date.now() + 4000; if (view.edit.paint) view.edit.paint(); return; }
 	const el = toastEl;
 	if (!el) return;
 	placeToast();
 	el.textContent = text;
+	if (action) el.append(h('button.toast-action', { type: 'button', onclick: () => { el.hidden = true; action.run(); } }, action.label));
 	el.hidden = false;
 	toast.at = Date.now();
 	clearTimeout(toastTimer);
-	toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(3500, String(text).length * 60));
+	toastTimer = setTimeout(() => { el.hidden = true; }, Math.max(action ? 10000 : 3500, String(text).length * 60));
 }
 
 /* =============================================================== views */
@@ -4737,24 +4738,21 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.p
 let installEvent = null;
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvent = e; if (view.name === 'monitor') render(); });
 
-/** The log, for sending for diagnosis/** The log, for sending for diagnosis: the share sheet where there is one, otherwise a download. */
-/** the log as a file in Downloads, to keep or send later */
-function saveLog() {
-	applog.flush();
-	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
-	download(name, new Blob([applog.text()], { type: 'text/plain' }));
-	toast('Saved to Downloads as ' + name + '.');
-}
-async function shareLog() {
+/* an installed page on an iPhone or iPad can't save a download: the file is handed over through the share sheet there */
+const noDownloads = () => isIOS() && standaloneApp();
+/** The log, for diagnosis: a file in Downloads, to keep or send later; the message can send it. */
+async function saveLog() {
 	applog.flush();
 	const name = 'OBS Director log ' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.txt';
 	const blob = new Blob([applog.text()], { type: 'text/plain' });
 	const file = new File([blob], name, { type: 'text/plain' });
-	if (navigator.canShare && navigator.canShare({ files: [file] })) {
-		try { await navigator.share({ files: [file], title: 'OBS Director log' }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
-	}
+	const canSend = !!(navigator.canShare && navigator.canShare({ files: [file] }));
+	const send = async () => {
+		try { await navigator.share({ files: [file], title: 'OBS Director log' }); } catch (e) { if (!e || e.name !== 'AbortError') toast('Couldn’t send the log.'); }
+	};
+	if (noDownloads() && canSend) return send();
 	download(name, blob);
-	toast('The log was downloaded. Send that file.');
+	toast('Saved to Downloads as ' + name + '.', canSend ? { label: 'Send', run: send } : null);
 }
 
 const toBase64 = (blob) => new Promise((res) => { const f = new FileReader(); f.onload = () => res(String(f.result).split(',')[1] || ''); f.onerror = () => res(''); f.readAsDataURL(blob); });
@@ -11643,8 +11641,7 @@ function settingsPages() {
 			{ kind: 'action', id: 'walk', label: 'The three steps: connect, listen, clip', value: 'Show', run: () => { view.walk = 0; render(); }, words: 'guide help' },
 			{ kind: 'info', id: 'privacy', label: 'Privacy', value: 'Settings, clips and saved audio stay in this browser. It talks only to the OBS PC.' },
 			{ kind: 'info', id: 'log', label: 'Page log', value: applog.items.length + (applog.items.length === 1 ? ' line · ' : ' lines · ') + applog.kb() + ' KB', words: 'troubleshooting' },
-			{ kind: 'action', id: 'logSave', label: 'Save the log', value: 'To this device’s Downloads', run: () => saveLog(), words: 'troubleshooting' },
-			{ kind: 'action', id: 'logShare', label: 'Share the log', value: 'Send it', run: () => shareLog(), words: 'troubleshooting' },
+			{ kind: 'action', id: 'logSave', label: 'Save the log', value: noDownloads() ? 'Then choose where it goes' : 'To this device’s Downloads', run: () => saveLog(), words: 'troubleshooting' },
 			{ kind: 'danger', id: 'logClear', label: 'Clear the log', value: 'Clear', run: () => { applog.clear(); toast('Log cleared'); render(); }, words: 'troubleshooting' },
 		] },
 	];

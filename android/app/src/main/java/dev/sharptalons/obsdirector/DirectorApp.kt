@@ -42,6 +42,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
+        // the restore file, kept in OBS Director › Backup from here on (before a rescue, which reads it)
+        dev.sharptalons.obsdirector.core.RestoreFile.init(this)
         // puts the list back together if it was lost, off this thread
         dev.sharptalons.obsdirector.core.RescueRun.start(this)
         // waveforms whose loudness was lost are drawn again, while the phone does nothing else

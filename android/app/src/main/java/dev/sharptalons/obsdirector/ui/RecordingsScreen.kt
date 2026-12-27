@@ -230,6 +230,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     val rescuing by RescueRun.running.collectAsState()
     val rescueWords = rescueWords(rescue, rescuing, all)
     val drawing by dev.sharptalons.obsdirector.core.Waveforms.progress.collectAsState()
+    var later by rememberSaveable { mutableStateOf(false) }
+    val offer = rememberRestoreOffer(all, rescue.needed || rescue.listBad).takeIf { !rescuing && !(later && all.isNotEmpty()) }
     val soundHere = remember(rescue, all) { listOf(ClipStore.sessionsDir, ClipKeeper.dir).any { !it.list().isNullOrEmpty() } }
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
@@ -369,7 +371,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         Director.removeObs(file)
         offer("Removed from the list") { Director.restoreObs(file); if (asked) SyncManager.want(file, true) }
     }
-    fun playSound(x: ListClip) { val k = clipKey(x.r, x.c); if (playingKey == k) ClipPlayer.stop() else playClip(x.r, x.c, k) }
+    // one with no sound here opens its Clip info, where it is got from the PC
+    fun playSound(x: ListClip) { val k = clipKey(x.r, x.c); if (playingKey == k) ClipPlayer.stop() else if (noSound(x.r, x.c)) info = x.id else playClip(x.r, x.c, k) }
     fun share(x: ListClip) {
         if (x.videoKey?.let { phoneVideos[it] } != null) shareFor = x.id
         else Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) }
@@ -488,6 +491,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                         top?.invoke()
                         rescueWords?.let { RescueLine(it, rescuing) }
                         drawing?.let { Text(drawingWords(it), style = Type.small.copy(color = T.text2), modifier = Modifier.padding(start = 16.dp, top = 4.dp, bottom = 4.dp)) }
+                        offer?.let { FoundClipsCard(it, if (all.isEmpty()) null else ({ later = true })) }
                         if (searchSays.isNotEmpty()) Text(searchSays, style = Type.small, modifier = Modifier.padding(start = 16.dp).semantics { liveRegion = LiveRegionMode.Polite })
                         // videos others asked for: one slim line, opening today's card
                         if (requests.isNotEmpty() && controller) Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
@@ -508,7 +512,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                     else if (rescue.needed || rescue.listBad) EmptyNote("Your recordings list couldn't be read",
                         if (soundHere) "The sound files are still on this phone." else "No sound files were found on this phone.",
                         "Try again") { RescueRun.retry() }
-                    else EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
+                    else if (offer == null) EmptyNote("No recordings yet", "Recordings OBS makes while this phone is connected show up here, with the clips marked in them. " +
                         "Tap Start clip on Monitor to mark one.", "Go to Monitor", onMonitor)
                 }
                 lines.forEachIndexed { at, line ->

@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Files the person saves from the app all go in one folder called OBS Director, in subfolders:
- * Videos, Clips, Sessions, Clip lists, Clip Studio and Logs, each made when first needed. The app's
+ * Videos, Clips, Sessions, Clip lists, Clip Studio, Logs and Backup (the restore file, written by the app itself), each made when first needed. The app's
  * own working files (sound being recorded, videos being downloaded) stay in its private storage and
  * never show here.
  *
@@ -35,6 +35,7 @@ object SavedFiles {
     const val LISTS = "Clip lists"
     const val STUDIO = "Clip Studio"
     const val LOGS = "Logs"
+    const val BACKUP = "Backup"
 
     /** Held by every save, replace and delete, and by [FolderMove] for each file it moves. */
     val lock = Any()
@@ -282,6 +283,75 @@ object SavedFiles {
             throw e
         }
         return doc
+    }
+
+    /** The [sub] folder in every place this app can use now, the one files go to first. */
+    fun shelves(context: Context, sub: String): List<Shelf> = places(context).map { place ->
+        when (place) {
+            Place.MAIN -> FileShelf(File(mainFolder(), sub))
+            Place.DOWNLOAD -> downloadShelf(context, sub)
+            Place.CHOSEN -> treeShelf(context, Uri.parse(Prefs.settings.value.filesTree), sub)
+        }
+    }
+
+    /** A new file is written whole under another name, and only then takes the old one's. */
+    private fun beside(name: String) = name.removeSuffix(".zip") + " (new).zip"
+
+    /** this app's own files in Download › OBS Director › [sub] */
+    private fun downloadShelf(context: Context, sub: String) = object : Shelf {
+        val resolver = context.contentResolver
+        val all = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        fun uris(name: String): List<Uri> = ArrayList<Uri>().also { out ->
+            resolver.query(all, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                arrayOf("Download/$MAIN/$sub/", name), null)?.use { c -> while (c.moveToNext()) out += android.content.ContentUris.withAppendedId(all, c.getLong(0)) }
+        }
+        override fun names() = downloadNames(context, sub)
+        override fun read(name: String) = uris(name).firstOrNull()?.let { u -> resolver.openInputStream(u)?.use { it.readBytes() } }
+        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(lock) {
+            uris(beside(name)).forEach { resolver.delete(it, null, null) }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, beside(name))
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$MAIN/$sub")
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(all, values) ?: return false
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no stream")
+                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+            delete(name)
+            resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }, null, null) > 0
+        }
+        override fun delete(name: String) { uris(name).forEach { resolver.delete(it, null, null) } }
+    }
+
+    private fun treeShelf(context: Context, tree: Uri, sub: String) = object : Shelf {
+        val resolver = context.contentResolver
+        fun top() = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        fun dir() = child(context, tree, top(), MAIN)?.let { child(context, tree, it, sub) }
+        fun file(name: String) = dir()?.let { child(context, tree, it, name) }
+        override fun names() = treeNames(context, tree, sub)
+        override fun read(name: String) = file(name)?.let { u -> resolver.openInputStream(u)?.use { it.readBytes() } }
+        override fun write(name: String, bytes: ByteArray): Boolean = synchronized(lock) {
+            val folder = DocumentsContract.Document.MIME_TYPE_DIR
+            val app = child(context, tree, top(), MAIN) ?: DocumentsContract.createDocument(resolver, top(), folder, MAIN) ?: return false
+            val dir = child(context, tree, app, sub) ?: DocumentsContract.createDocument(resolver, app, folder, sub) ?: return false
+            child(context, tree, dir, beside(name))?.let { DocumentsContract.deleteDocument(resolver, it) }
+            val doc = DocumentsContract.createDocument(resolver, dir, "application/zip", beside(name)) ?: return false
+            try {
+                resolver.openOutputStream(doc)?.use { it.write(bytes) } ?: error("no stream")
+            } catch (e: Exception) {
+                runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+                throw e
+            }
+            delete(name)
+            DocumentsContract.renameDocument(resolver, doc, name) != null
+        }
+        override fun delete(name: String) { file(name)?.let { DocumentsContract.deleteDocument(resolver, it) } }
     }
 
     /** The document called [name] inside [parent], if there is one. */

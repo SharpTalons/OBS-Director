@@ -68,6 +68,7 @@ object RepairManager {
         val every = Prefs.settings.value.repairEveryClip
         var repaired = 0
         var failedLineUp = 0
+        ClipKeeper.fromObsCopies()
         for (rec in ClipStore.recordings.value) {
             if (!rec.session || rec.clips.isEmpty()) continue
             // the stretches whose line-up failed in this pass: a failure is told once, when it
@@ -78,6 +79,8 @@ object RepairManager {
                 val s = syncs[sp.file] ?: continue
                 if (s.state != Sync.SYNCED || !s.trackMatchesLive || sp.alignMs != null || sp.alignFailed) continue
                 if (rec.clips.none { it.startMs < sp.toMs && it.endMs > sp.fromMs }) continue
+                // no live sound here to line it up with (gone with the app's data): not a failure
+                if (ClipStore.audioFor(rec, sp.fromMs, sp.toMs).isEmpty()) continue
                 val res = runCatching { lineUp(rec, sp, File(s.localPath)) }.getOrNull()
                 if (res == null) failedNow += sp
                 ClipStore.update(rec.file) { r ->

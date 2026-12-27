@@ -87,8 +87,11 @@ object RescueRun {
     }
 
     /** From what is on the phone. Worked out whole, then written once: killed part-way, it is simply done again. */
-    internal fun local(dir: File, envelopeOf: (File) -> FloatArray?, busy: String? = null): Boolean {
-        // what was there already is put right first: adding never changes it
+    internal fun local(dir: File, envelopeOf: (File) -> FloatArray?, busy: String? = null,
+                       saved: RestoreFile.Contents? = RestoreFile.newest()): Boolean {
+        // the restore file is the best source there is: taken first, so what follows only fills what it lacks
+        saved?.let { ClipStore.restore(it.recordings, it.deleted, bringBack = false); RestoreFile.restoreStudio(it, bringBack = false) }
+        // then what was there already is put right: adding never changes it
         val healed = heal(dir)
         val before = ClipStore.recordings.value
         val values = LoudnessFiles(File(dir, "loudness"))

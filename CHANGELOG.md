@@ -7,10 +7,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ### Added
 - Phone: a **Videos** page lists every video on the phone, newest saved first, and the PC's finished ones to Download. Open it from the **Videos** key on Recordings or Settings › Files.
+- Phone: **RTA | Waveform** on the player's picture, full screen too: the waveform glides under a fixed
+  playhead; drag to move, pinch from 5 seconds to the whole clip.
 
 ### Changed
 - Phone: waveforms are made ahead and kept, so they are there when a page opens. They are also made while you listen or browse.
 - Phone: where a recording’s sound isn’t on the phone, its waveform shows a thin dim line, not silence.
+- Phone: on **Recordings**, each recording now has its own ring round it and its clips, in the day's
+  colour, with a gap between. The full date stands above them, once.
+- Phone: **one floating Start clip button** on Monitor: tap to start or end; **hold 1 second** for Clip
+  that. Its messages show beside it. Holding Stage mode's Start clip does the same.
 
 ### Fixed
 - Phone: videos that vanished after the recordings list was rebuilt are back with their clips, or are listed in **Videos**.
@@ -18,6 +24,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: playing no longer waits while waveforms are being worked out.
 - Phone: recordings’ waveforms are no longer flat where their sound is on the phone.
 - Phone: sessions from a rebuilt list are part of their recording again, where the times agree.
+- Phone: the full player no longer redraws its whole page on every frame while it is open.
 
 ## [0.42.0] - 2026-12-27
 

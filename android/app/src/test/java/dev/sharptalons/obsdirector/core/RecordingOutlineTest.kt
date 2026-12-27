@@ -48,6 +48,18 @@ class RecordingOutlineTest {
         assertTrue(store.known(0, 20)); assertTrue(store.unknown(20, 30)); assertTrue(store.known(30, 32)); assertTrue(store.unknown(32, 60))
     }
 
+    /** a clip that is drawn in the list is never missing in its recording's waveform */
+    @Test fun aDrawnClipFillsItsPlaceInTheRecording() {
+        val unknown = FloatArray(60) { if (it < 10) 0.2f else -1f }
+        val clip = dev.sharptalons.obsdirector.ui.Loud(FloatArray(1000) { 0.5f }, 30 * min, 2 * min)
+        val short = dev.sharptalons.obsdirector.ui.Loud(FloatArray(1000) { 0.6f }, 50 * min + 10_000, 20_000)
+        val none = dev.sharptalons.obsdirector.ui.Loud(FloatArray(10) { -1f }, 40 * min, 2 * min)
+        val p = dev.sharptalons.obsdirector.ui.withClips(unknown, length, listOf(clip, short, none))
+        assertEquals(listOf(30, 31, 50), (10 until 60).filter { p[it] >= 0f })
+        assertEquals(0.2f, p[0]); assertEquals(0.5f, p[30]); assertEquals(0.6f, p[50])
+        assertTrue(unknown[30] < 0f)
+    }
+
     @Test fun theLoudnessOfTheFirstPartDoesNotHideTheRestsSound() {
         val store = OutlineStore(File(dir, "waveforms"))
         pass(store, session(envelope = List(10 * 600) { 0.7f } + List(50 * 600) { 0f }), put("aac/r.m4a"))

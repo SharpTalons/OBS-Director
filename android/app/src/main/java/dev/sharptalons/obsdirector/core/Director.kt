@@ -1103,13 +1103,14 @@ object Director {
      * own copy of the mix), so starting and stopping the recording never touches them, and
      * starting or ending a clip never touches the recording: nothing is written into it.
      */
-    fun startClip() {
+    /** [fromMs]: where in the session the clip begins, when the finger went down before this call; else now. */
+    fun startClip(fromMs: Long? = null) {
         val s = statusState.value
         if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null || obsClosedState.value) return
         // a note still waiting from the clip before is let go
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)
-        runningClip.value = heardSessionMs().coerceAtLeast(0)
+        runningClip.value = (fromMs ?: heardSessionMs()).coerceAtLeast(0)
         AppLog.i("clip", "Clip started at ${runningClip.value!! / 1000} s of ${capture?.id}.")
         val (name, number) = nextClip()
         runningName = name to number

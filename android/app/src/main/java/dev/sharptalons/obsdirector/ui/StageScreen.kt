@@ -35,6 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,17 +88,20 @@ fun StageScreen(onExit: () -> Unit) {
         // about 250 dp tall, less when the screen is short; never below 96
         val big = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
         val keyH: Dp = (maxHeight * (if (big) 0.26f else 0.34f)).coerceIn(96.dp, 250.dp)
+        // why a hold of the key saved nothing, for a few seconds in the line's place
+        var why by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(why) { if (why != null) { kotlinx.coroutines.delay(4000); why = null } }
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             StageTop(onExit)
             if (side) Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) { StageInfo() }
+                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterVertically)) { StageInfo(why) }
                 Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    StageKey(Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp), compact = true)
+                    StageKey(Modifier.fillMaxWidth().weight(1f).heightIn(min = 96.dp), compact = true) { why = it }
                     StageSecond()
                 }
             } else {
-                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) { StageInfo() }
-                StageKey(Modifier.fillMaxWidth().heightIn(min = keyH), compact = keyH < 160.dp)
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically)) { StageInfo(why) }
+                StageKey(Modifier.fillMaxWidth().heightIn(min = keyH), compact = keyH < 160.dp) { why = it }
                 StageSecond()
             }
         }
@@ -131,7 +137,7 @@ private fun StageTop(onExit: () -> Unit) {
 
 /** The time, the two level bars (or why there are none) and the one line. */
 @Composable
-private fun ColumnScope.StageInfo() {
+private fun ColumnScope.StageInfo(why: String?) {
     val status by Director.status.collectAsState()
     val link by Director.link.collectAsState()
     val listening by Director.listening.collectAsState()
@@ -139,7 +145,7 @@ private fun ColumnScope.StageInfo() {
     StageTime(status.recActive && !lost, status.fileTimeMs, muted = lost)
     if (listening && !lost) StageMeter()
     else Text("Level shows while you listen", style = Type.bodyLarge.copy(color = Stage.hint), textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-    StageLine()
+    StageLine(why)
 }
 
 @Composable
@@ -150,7 +156,7 @@ private fun StageMeter() {
 
 /** "4 clips so far · last one saved 0:42", "Clip 5 started 11:25:58", "Still clipping? 12 min so far", "0:42 saved · note it later in Recordings". */
 @Composable
-private fun StageLine() {
+private fun StageLine(why: String?) {
     val recordings by ClipStore.recordings.collectAsState()
     val clipStart by Director.clipStart.collectAsState()
     val stillMin by Director.stillClipping.collectAsState()
@@ -162,16 +168,16 @@ private fun StageLine() {
     // only with a session to clip from, as the Start clip key above it
     val noVideo = remember { Director.noVideoNow }.collectAsState(null).value.takeIf { Director.sessionId != null }
     val name = Director.nextClipName()
-    val text = stageLine(running, stillMin, "$name started " + (session?.let { clockAt(it, clipStart ?: 0) } ?: ""),
+    val text = why ?: stageLine(running, stillMin, "$name started " + (session?.let { clockAt(it, clipStart ?: 0) } ?: ""),
         note?.second?.let { clipLength(it.keptMs) }, saved, clips.size, clips.maxByOrNull { it.createdAt }?.let { clipLength(it.keptMs) }, noVideo, name)
     val amber = running && stillMin > 0 || noVideo != null && text == soundOnlyWords(noVideo, name.takeIf { running })
     Text(text, style = Type.body.copy(fontSize = 20.sp, lineHeight = 27.sp, color = if (amber) Tints.amber.ink else Stage.hint), textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
 }
 
-/** Start clip, about 250 dp tall; while a clip runs the same key, brighter, shows its own time and End clip. Grey and saying why when it can't. */
+/** Start clip, about 250 dp tall (held a second: Clip that); while a clip runs the same key, brighter, shows its own time and End clip. Grey and saying why when it can't. */
 @Composable
-private fun StageKey(modifier: Modifier, compact: Boolean) {
+private fun StageKey(modifier: Modifier, compact: Boolean, say: (String) -> Unit) {
     val clipStart by Director.clipStart.collectAsState()
     val link by Director.link.collectAsState()
     val obsClosed by Director.obsClosed.collectAsState()
@@ -181,8 +187,8 @@ private fun StageKey(modifier: Modifier, compact: Boolean) {
     val why = when { lost -> "No connection to ${Director.pc.value?.name ?: "the PC"}"; obsClosed -> "OBS is closed"; else -> "Waiting for OBS" }
     Column(
         modifier.clip(RoundedCornerShape(40.dp)).background(when { running -> T.primaryContainer; enabled -> Stage.clip; else -> Stage.surface })
-            .clickable(enabled = enabled || running, role = Role.Button) { if (running) StartTap.end() else StartTap.start() }
-            .semantics { contentDescription = if (running) "End clip" else if (enabled) "Start clip, ${Director.nextClipName()}" else "Start clip, $why" },
+            .clipPress(enabled, running, if (running) "End clip" else if (enabled) "Start clip, ${Director.nextClipName()}" else "Start clip, $why",
+                40.dp, Stage.clipInk, { nothingToSave(if (enabled) null else dev.sharptalons.obsdirector.core.DockLine(why, null), enabled) }, say),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
     ) {
         if (running) {

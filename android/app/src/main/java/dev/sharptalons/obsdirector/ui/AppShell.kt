@@ -60,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +73,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
@@ -215,6 +217,14 @@ fun AppShell() {
             androidx.compose.material3.VerticalDivider(color = T.rule)
         }
         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+            // Monitor's clip button floats over the page's bottom right, under the mini player; it goes away with the tabs
+            // while the keyboard is up, and while a clip's Clip info shows. The page gets its height as room at the foot.
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            val typing = WindowInsets.isImeVisible
+            val clipKey = screen == "monitor" && !typing && monitorClip.value == null
+            var floatPx by remember { mutableIntStateOf(0) }
+            val floatRoom = if (clipKey) with(androidx.compose.ui.platform.LocalDensity.current) { floatPx.toDp() } else 0.dp
+            val scroll = rememberScrollState()
             // the content keeps a phone's reading width
             // a phone's reading width; Recordings may use more on a tablet
             val content = Modifier.fillMaxHeight().widthIn(max = if (wide && (screen == "recordings" || screen == "recording")) 840.dp else if (wide && screen == "config") 1040.dp else 640.dp).fillMaxWidth()
@@ -228,18 +238,21 @@ fun AppShell() {
                 "desk" -> DeskScreen(content, onOpenStream = { streamFrom = "desk"; streamFocus = it; screen = "stream" })
                 // Settings keeps a scroll place for each of its pages
                 "config" -> SettingsScreen(content, onConnect = { connectOpen = true }, onGo = { if (it == "videos") openVideos("config") else screen = it })
-                else -> Column(content.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                else -> Column(content.verticalScroll(if (screen == "monitor") scroll else rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     top?.invoke()
                     when {
                         screen == "stream" -> StreamScreen(streamFocus) { screen = streamFrom }
                         else -> MonitorScreen(onOpenRecording = { if (it.isEmpty()) screen = "recordings" else openSession(it) },
                             onOpenStream = { streamFrom = "monitor"; streamFocus = it; screen = "stream" }, onConnect = { connectOpen = true })
                     }
-                    Spacer(Modifier.height(24.dp))
+                    Spacer(Modifier.height(if (screen == "monitor") maxOf(24.dp, floatRoom) else 24.dp))
                 }
             }
 
-            MessageHost(snackbar, Modifier.align(Alignment.BottomCenter))
+            if (clipKey) Box(Modifier.align(Alignment.BottomCenter).widthIn(max = 640.dp).fillMaxWidth()) {
+                ClipFloat(Modifier.onSizeChanged { floatPx = it.height }, scrolled = { scroll.value })
+            }
+            MessageHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = floatRoom))
         }
         }
 
@@ -247,11 +260,6 @@ fun AppShell() {
         Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.widthIn(max = 640.dp)) { Column { MiniPlayer(); VideoHost() } }
         }
-        // Monitor's clip dock, pinned above the tabs in every state, under the mini player
-        // (it goes away with the tabs while the keyboard is up, and while a clip's Clip info shows)
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-        val typing = WindowInsets.isImeVisible
-        if (screen == "monitor" && !typing && monitorClip.value == null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { ClipDock(Modifier.widthIn(max = 640.dp)) }
         // the clip editor, a page of its own over everything, opened from a clip's sheet or the player
         ClipEditorHost()
         ClipStudioHost()

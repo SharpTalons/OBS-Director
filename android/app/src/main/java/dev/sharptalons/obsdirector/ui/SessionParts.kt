@@ -72,8 +72,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.runtime.collectAsState
@@ -264,9 +262,13 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
     val key = listOf(s.id, s.lengthMs, soundKey, here)
     // the kept outline is there in the first frame; loudness is drawn as its square root, as the phone keeps it
     val kept = rememberOutline(if (o == null) Outlines.keptKey(s.id) else if (o.live) null else Outlines.obsKey(o.file))
-    val first = remember(kept) {
-        // (below zero: unknown, drawn as such)
-        kept?.peaks?.takeIf { p -> p.isNotEmpty() }?.let { p -> if (kept.sound) p else FloatArray(p.size) { if (p[it] < 0f) p[it] else kotlin.math.sqrt(p[it]) } }
+    val outlines by Outlines.version.collectAsState()
+    val first = remember(kept, s.clips, outlines) {
+        // (below zero: unknown, drawn as such) a clip that is drawn is drawn in its recording too
+        kept?.peaks?.takeIf { p -> p.isNotEmpty() }?.let { p -> withClips(p, s.lengthMs, s.clips.mapNotNull { x ->
+            val at = x.inFile?.takeIf { !x.c.unplaced } ?: return@mapNotNull null
+            Outlines[Outlines.clipKey(x.c.id)]?.let { Loud(it.peaks, at.startMs, at.endMs - at.startMs) }
+        }) }?.let { p -> if (kept.sound) p else FloatArray(p.size) { if (p[it] < 0f) p[it] else kotlin.math.sqrt(p[it]) } }
     }
     // the kept outline is the whole story: every source there is, put together
     if (kept != null) return first
@@ -276,7 +278,6 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
             else {
                 val sessions = sources.map { (f, es) -> (Director.liveEnvelope(f) ?: es.first) to es.second }
                 fileEnvelope(o.durationMs, sessions)
-
             }
         }
         value?.let { synchronized(sessionPeaks) { sessionPeaks[key] = it } }
@@ -287,28 +288,23 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
 internal fun keptUntilWords(startedAt: Long, days: Int): String =
     if (days > 0) "Sound kept until " + SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(startedAt + days * 86_400_000L)) else "Sound kept until you delete it"
 
-/** A date box's corners, and a card's inside it. */
+/** A ring's corners, and the card's inside it. */
 private val BOX_CORNER = 28.dp
 private val CARD_CORNER = 20.dp
-/** where two cards of a box meet */
-private val JOINT_CORNER = 4.dp
-/** how far the cards sit inside their date box */
+/** how far the card sits inside its ring */
 private val BOX_INSET = 8.dp
+/** the clear space between two rings under one date */
+internal val RING_GAP = 14.dp
 
-/** Where the card being drawn lies in its date box: first, last. The cards of a box read as one, so only its ends are round. */
-private val LocalBoxPlace = compositionLocalOf { true to true }
-
-@Composable
-private fun cardTop(): Shape = (if (LocalBoxPlace.current.first) CARD_CORNER else JOINT_CORNER).let { RoundedCornerShape(topStart = it, topEnd = it) }
+private fun cardTop(): Shape = RoundedCornerShape(topStart = CARD_CORNER, topEnd = CARD_CORNER)
 
 /** The bottom corners, on the part that ends a card ([ends]). */
-@Composable
 internal fun Modifier.cardEnd(ends: Boolean): Modifier =
-    if (ends) clip((if (LocalBoxPlace.current.second) CARD_CORNER else JOINT_CORNER).let { RoundedCornerShape(bottomStart = it, bottomEnd = it) }) else this
+    if (ends) clip(RoundedCornerShape(bottomStart = CARD_CORNER, bottomEnd = CARD_CORNER)) else this
 
 /**
- * A date's heading, on the page's ground above its box: the date in full and, quietly under it, "Today · 2 recordings · 1 clip".
- * Clear space above parts it from the date before ([first]: less, under the search); it keeps close to its own ring.
+ * A date's heading, on the page's ground above its rings: the date in full and, quietly under it, "Today · 2 recordings · 1 clip".
+ * Clear space above parts it from the date before ([first]: less, under the search); it keeps close to its own rings.
  */
 @Composable
 internal fun DayHeading(date: String, facts: String, first: Boolean) {
@@ -320,23 +316,30 @@ internal fun DayHeading(date: String, facts: String, first: Boolean) {
 }
 
 /**
- * A part of a date box between its top and its foot: the day's colour, the card inside it ([first], [last] of the box),
- * and its share of the box's ring. [opens]: the box's round top ends in this part.
+ * A part of a ringed card between the ring's top and foot: the day's colour, the card's part inside it, and its share of the
+ * ring. [opens]: the ring's round top ends in this part.
  */
 @Composable
-internal fun BoxPart(hue: DayHue, first: Boolean, last: Boolean, opens: Boolean = false, content: @Composable () -> Unit) {
+internal fun BoxPart(hue: DayHue, opens: Boolean = false, content: @Composable () -> Unit) {
     val tone = DayTones.of(hue)
-    Box(Modifier.fillMaxWidth().background(tone.box).boxRing(tone.bright, opens).padding(horizontal = BOX_INSET)) {
-        CompositionLocalProvider(LocalBoxPlace provides (first to last)) { content() }
+    Box(Modifier.fillMaxWidth().background(tone.box).boxRing(tone.bright, opens).padding(horizontal = BOX_INSET)) { content() }
+}
+
+/** A card's header with the ring's top over it, in one piece: stuck under the search while the clips scroll, the ring stays whole. */
+@Composable
+internal fun RingHead(hue: DayHue, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier) {
+        RingTop(hue)
+        BoxPart(hue, opens = true, content)
     }
 }
 
 /**
- * A date box's top: where its ring begins, as far above the first card as the ring is beside it. The round corners are taller
- * than this part, so the first card's part draws the rest of them ([BoxPart]'s opens).
+ * A ring's top: as far above the card as the ring is beside it. The round corners are taller than this part, so the header's
+ * part draws the rest of them ([BoxPart]'s opens).
  */
 @Composable
-internal fun DayTop(hue: DayHue) {
+private fun RingTop(hue: DayHue) {
     val tone = DayTones.of(hue)
     Spacer(Modifier.fillMaxWidth().height(BOX_INSET).drawBehind {
         drawRect(tone.box)
@@ -345,11 +348,11 @@ internal fun DayTop(hue: DayHue) {
 }
 
 /**
- * A date box's foot: its round bottom corners with the ring round them, as far under the last card as the ring is beside it.
- * The corners are taller than this foot, so they are drawn up into the last card's part, in the room beside that card.
+ * A ring's foot: its round bottom corners, as far under the card as the ring is beside it. The corners are taller than this
+ * foot, so they are drawn up into the card's last part, in the room beside the card.
  */
 @Composable
-internal fun DayFoot(hue: DayHue) {
+internal fun RingFoot(hue: DayHue) {
     val tone = DayTones.of(hue)
     Spacer(Modifier.fillMaxWidth().height(BOX_INSET).drawBehind {
         drawRect(tone.box)
@@ -374,13 +377,13 @@ internal fun DayFoot(hue: DayHue) {
 
 private val RING = 2.dp
 
-/** The box's ring between [from] and [to] (the middle of the line), its corners those of the box. */
+/** The ring between [from] and [to] (the middle of the line), its corners those of the box. */
 private fun DrawScope.ringStroke(color: Color, from: Float, to: Float) {
     val w = RING.toPx()
     drawRoundRect(color, Offset(w / 2, from), Size(size.width - w, to - from), CornerRadius(BOX_CORNER.toPx() - w / 2), style = Stroke(w))
 }
 
-/** The round top of a box that begins at [at]: the page ground outside its corners, and the ring over them. */
+/** The round top of a ring that begins at [at]: the page ground outside its corners, and the ring over them. */
 private fun DrawScope.roundTop(color: Color, at: Float) {
     val r = CornerRadius(BOX_CORNER.toPx())
     val reach = BOX_CORNER.roundToPx().toFloat()
@@ -396,8 +399,8 @@ private fun DrawScope.roundTop(color: Color, at: Float) {
 }
 
 /**
- * The ring round a date box, 2 dp in its day's bright colour: the box is drawn in parts, each its share of it ([DayTop] begins
- * it, [DayFoot] ends it; [opens]: the part right under the top). Over whatever the part holds, a swiped or flashing row too.
+ * The ring round one card, 2 dp in its day's bright colour: the card is drawn in parts, each its share of it ([RingTop] begins
+ * it, [RingFoot] ends it; [opens]: the part right under the top). Over whatever the part holds, a swiped or flashing row too.
  */
 private fun Modifier.boxRing(color: Color, opens: Boolean): Modifier = drawWithContent {
     drawContent()
@@ -514,12 +517,6 @@ internal val CARD_INSET = 10.dp
 @Composable
 internal fun CardPart(sides: Dp = CARD_INSET, ends: Boolean = false, content: @Composable () -> Unit) {
     Box(Modifier.fillMaxWidth().cardEnd(ends).background(T.surface).padding(horizontal = sides)) { content() }
-}
-
-/** The gap under a card, to the next one of its box: the box's colour, the line between them. The last card has none. */
-@Composable
-internal fun CardFoot() {
-    Spacer(Modifier.height(if (LocalBoxPlace.current.second) 0.dp else 2.dp))
 }
 
 /** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */

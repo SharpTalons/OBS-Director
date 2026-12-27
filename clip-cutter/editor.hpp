@@ -21,8 +21,8 @@ the Free Software Foundation; either version 2 of the License, or
  *
  * Laid out as the phone's Edit audio, for mouse and keys: the top bar (close, the way back, the
  * clip's name, ‹ Clip 2 of 4 ›, Save and extract video with its menu), the picture with the times
- * and lists on its right; then in the phone's order the clip's length (with Reset, undo, redo and
- * Whole recording), the overview of the read sound, the timeline, the transport, and Start here,
+ * and lists on its right; then in the phone's order the clip's length (with Reset, undo, redo,
+ * Center playhead and Whole recording), the overview of the read sound, the timeline, the transport, and Start here,
  * Cut out, End here with the one status line.
  */
 
@@ -115,6 +115,18 @@ public:
 	void showWhole(); /* the clip with some room either side */
 	/* that is what is shown */
 	bool atClip() const;
+	/* "Center playhead": the same zoom with the playhead exactly in the middle, past an end of what
+	 * may be shown if need be (up to half a view) */
+	void centre();
+	/* a press that plays: [ms] in view at once, 15% from the left; in view already, nothing moves */
+	void reveal(qint64 ms);
+	/* a mouse holds the view or a handle, or the wheel turned a moment ago: playing doesn't move it */
+	bool busy() const
+	{
+		return drag != Drag::None || held || (wheeled.isValid() && wheeled.elapsed() < kWheelRest);
+	}
+	void setHeld(bool on) { held = on; } /* the overview has the view in hand */
+	static constexpr int kWheelRest = 600;
 	/* shows [factor] times as much, keeping [anchor] where it is on the screen */
 	void zoomAbout(double factor, qint64 anchor);
 	void setView(qint64 a, qint64 b);
@@ -167,6 +179,10 @@ private:
 	int chosen = -1;
 	qint64 limitA = 0, limitB = 1000, viewA = 0, viewB = 1000;
 	QPair<qint64, qint64> clipView() const;
+	/* [past]: a view already beyond an end of the limits may stay that far, and no further */
+	void place(qint64 a, qint64 b, bool past);
+	bool held = false;
+	QElapsedTimer wheeled;
 	enum class Drag { None, Start, End, CutFrom, CutTo, Playhead, Maybe, Pan } drag = Drag::None;
 	double pressX = 0;
 	qint64 pressViewA = 0;
@@ -189,7 +205,11 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
-	void mouseReleaseEvent(QMouseEvent *) override { grab = -1; }
+	void mouseReleaseEvent(QMouseEvent *) override
+	{
+		grab = -1;
+		timeline->setHeld(false);
+	}
 	/* the ring shows when the keyboard brought the focus, not after a click */
 	void focusInEvent(QFocusEvent *e) override
 	{
@@ -263,7 +283,8 @@ private:
 	void nextPiece();
 	void showFrame(qint64 ms);
 	void grabNext();
-	void seek(qint64 ms, bool picture = true);
+	/* [show]: the view is moved to the playhead if it can't be seen */
+	void seek(qint64 ms, bool picture = true, bool show = true);
 	void step(int frames);
 	void nudge(bool start, int frames);
 	void apply(const ClipEdit &e, bool record = true);
@@ -281,6 +302,7 @@ private:
 	void zoomBy(double factor);
 	void sayView();
 	void toggleWhole();
+	void centrePlayhead();
 	void sayKeys();
 	void typed(QLineEdit *which);
 	/* Save, Discard or Cancel (stay) when there are changes; Discard when there are none */

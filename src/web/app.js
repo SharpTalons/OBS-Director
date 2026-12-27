@@ -7219,9 +7219,10 @@ function openEditor(r, c) {
  * the clip's length with Reset, Undo and Redo; the sound with "Whole clip" / "Whole recording" over it; the whole recording
  * in a thin strip with the zoom keys; and one panel whose height never changes.
  *
- * - The view stays still and the playhead moves over it. It opens on the whole clip, both ends showing. Playing turns the
- *   page when the playhead nears the right side. Pinch, the wheel (Shift and the wheel moves), the strip and the zoom keys
- *   choose what is shown.
+ * - The view stays still and the playhead moves over it. It opens on the whole clip, both ends showing. Pinch, the wheel
+ *   (Shift and the wheel moves), the strip and the zoom keys choose what is shown.
+ * - Playing keeps the playhead in sight: a press that plays brings it into view at once, the page turns as it nears the
+ *   right side, and a view scrolled away comes back once it is let go. "Center playhead" puts it in the middle.
  * - Times: over the two ends and under the playhead, counted from the start of the OBS recording that holds the clip (or
  *   from the session's start where OBS wasn't recording), as Clip Cutter and the PC's files count.
  * - Ends: a thin line on each, with a small grip. A finger or pen holds it until it is picked up (a short buzz), then drags
@@ -7256,12 +7257,14 @@ const EditView = {
 	/** the clip with a small margin each side: where the editor opens, and "Whole clip" */
 	fit(start, end) { const s = Math.max(this.MIN_SPAN, Math.floor((end - start) / (1 - 2 * this.MARGIN))); return this.of(Math.floor((start + end) / 2) - Math.floor(s / 2), s); },
 	whole(dur) { return this.fit(0, dur); },
-	/** kept by the recording: no more than the margin past either end of it */
-	clamp(from, span, dur) {
+	/** kept by the recording: no more than the margin past either end of it. A view that is further past an end already
+	 * ([cur], after "Center playhead") may stay that far, up to half a view, but goes no further (zooming, the same share of it). */
+	clamp(from, span, dur, cur) {
 		if (dur <= 0) return this.of(Math.max(from, 0), Math.max(span, this.MIN_SPAN));
 		const w = this.whole(dur), s = Math.round(Math.max(this.MIN_SPAN, Math.min(w[1] - w[0], span)));
-		const margin = Math.floor(s * this.MARGIN), last = dur + margin - s;
-		return this.of(Math.round(last < -margin ? dur / 2 - s / 2 : Math.max(-margin, Math.min(last, from))), s);
+		const margin = Math.floor(s * this.MARGIN), past = (by) => Math.max(margin, Math.min(Math.round(by * s / Math.max(1, cur[1] - cur[0])), Math.floor(s / 2)));
+		const left = cur ? past(-cur[0]) : margin, last = dur + (cur ? past(cur[1] - dur) : margin) - s;
+		return this.of(Math.round(last < -left ? dur / 2 - s / 2 : Math.max(-left, Math.min(last, from))), s);
 	},
 	around(middle, span, dur) { return this.clamp(middle - span / 2, span, dur); },
 	/** [factor] times as wide with [anchor] staying where it is on screen; out of sight, it is brought to the middle */
@@ -7269,20 +7272,29 @@ const EditView = {
 		const s = Math.floor((v[1] - v[0]) * factor);
 		if (anchor < v[0] || anchor > v[1]) return this.around(anchor, s, dur);
 		const at = (anchor - v[0]) / Math.max(1, v[1] - v[0]);
-		const c = this.clamp(v[0], s, dur), wide = c[1] - c[0];
-		return this.clamp(anchor - Math.floor(at * wide), wide, dur);
+		const c = this.clamp(v[0], s, dur, v), wide = c[1] - c[0];
+		return this.clamp(anchor - Math.floor(at * wide), wide, dur, v);
 	},
 	fine(edge, dur) { return this.around(edge, this.FINE_SPAN, dur); },
 	cut(k, dur) { return this.around((k[0] + k[1]) / 2, 2 * (k[1] - k[0]), dur); },
 	show(v, ms, dur) { return ms >= v[0] && ms <= v[1] ? v : this.around(ms, v[1] - v[0], dur); },
-	/** a page on as the playhead nears the right side or leaves; null to stay. A view scrolled away to look is left alone. */
-	follow(v, was, head, dur) {
-		if (was < v[0] || was > v[1]) return null;
+	/** a press that plays: null when [head] is in view, else the view with it 15% from the left */
+	reveal(v, head, dur) {
+		if (head >= v[0] && head <= v[1]) return null;
+		const s = v[1] - v[0];
+		return this.clamp(head - Math.floor(s * 15 / 100), s, dur);
+	},
+	/** while playing: a page on as the playhead nears the right side, or back to it when it is out of sight; null to stay */
+	follow(v, head, dur) {
 		const s = v[1] - v[0];
 		if (head >= v[0] && head <= v[0] + s * 85 / 100) return null;
 		const to = this.clamp(head - Math.floor(s * 15 / 100), s, dur);
+		/* still in sight, never a page backwards (near the end, or past it after "Center playhead") */
+		if (head >= v[0] && head <= v[1] && to[0] <= v[0]) return null;
 		return to[0] === v[0] && to[1] === v[1] ? null : to;
 	},
+	/** "Center playhead": the same zoom with [head] exactly in the middle, past an end of the recording if need be */
+	centre(v, head) { const s = v[1] - v[0]; return this.of(Math.round(head - s / 2), s); },
 	/** how far the view scrolls in [dt] ms with a dragging finger at [x]: up to the view's width in a second and a half */
 	edgeShift(x, width, zone, span, dt) {
 		const deep = x < zone ? -(zone - x) / zone : x > width - zone ? (x - (width - zone)) / zone : 0;
@@ -7413,8 +7425,17 @@ function editorPage() {
 	const fineTune = (which) => open({ k: 'end', which }, EditView.fine(which === 'start' ? t.start : t.end, length()));
 	const openCut = (k, fromSide = true) => { feedback.detent(); open({ k: 'cut', part: k.slice(), fromSide }, EditView.cut(k, length())); };
 
+	/* a press that plays brings the playhead's place into view at once, before the sound is ready */
+	const reveal = (ms) => {
+		t.head = Math.round(ms);
+		const to = EditView.reveal(t.aim, t.head, length());
+		if (to) glide(to);
+		repaint();
+	};
+	const resume = () => { reveal(player.ended ? player.fromMs : player.posMs()); player.resume(); };
 	const play = (from, to, at) => {
 		t.stopAt = null;
+		reveal(at);
 		return player.play('trim', r.file, from, to, at, ownSkips());
 	};
 	/** the first or the last 3 s of what the clip keeps, as it will sound (cut-outs left out) */
@@ -7439,7 +7460,7 @@ function editorPage() {
 		t.hearing = null;
 		play(from, inside ? t.end : far, t.head).then(() => { if (player.key === 'trim' && inside) t.stopAt = t.end; });
 	};
-	const playPause = () => { if (sounding) player.pause(); else if (trimPlaying && !t.hearing) player.resume(); else playFromHead(); };
+	const playPause = () => { if (sounding) player.pause(); else if (trimPlaying && !t.hearing) resume(); else playFromHead(); };
 	/** the playhead to [ms], brought into view; playing, it plays on from there */
 	const place = (ms) => {
 		const d = length();
@@ -7549,6 +7570,12 @@ function editorPage() {
 		glide(atClip ? EditView.whole(length()) : fit);
 		render();
 	} }, h('span'));
+	/* beside it, always: the playhead to the middle of what is shown, same zoom. The clip and what is chosen stay. */
+	const centre = h('button.ea-chip.ea-centre', { type: 'button', 'data-key': 'ea-centre', title: 'Move the view so the playhead is in the middle', onclick: () => {
+		if (sounding) t.head = Math.round(player.posMs());
+		glide(EditView.centre(t.aim, t.head));
+		render();
+	} }, h('span', 'Center playhead'));
 	const msg = h('div.ea-msg', { role: 'status', hidden: true });
 	const said = h('div.sr', { role: 'status' }, t.announced || '');
 
@@ -7797,7 +7824,7 @@ function editorPage() {
 		cutSpots.forEach((el, i) => { if (cuts[i]) el.style.left = x((cuts[i][0] + cuts[i][1]) / 2) - 24 + 'px'; });
 		const showing = !!t.msg && Date.now() < t.msgUntil;
 		msg.hidden = !showing; if (showing && msg.textContent !== t.msg) msg.textContent = t.msg;
-		chip.style.visibility = showing ? 'hidden' : '';
+		chip.style.visibility = centre.style.visibility = showing ? 'hidden' : '';
 	};
 	const paint = () => { labels(); draw(); drawHead(); drawOver(); };
 	const repaint = () => { if (view.edit === t && t.paint) t.paint(); };
@@ -7856,7 +7883,7 @@ function editorPage() {
 			if (view.edit !== t || !g || g.target === 'zoom' || g.finger == null || !(g.finger < SIDE || g.finger > g.width - SIDE)) { t.scrolling = 0; return; }
 			const by = EditView.edgeShift(g.finger, g.width, SIDE, t.to - t.from, now - last);
 			last = now;
-			if (by) { jump(EditView.clamp(t.from + by, t.to - t.from, length())); dragged(g, momentAt(g.finger, g.width) + g.offset); repaint(); }
+			if (by) { jump(EditView.clamp(t.from + by, t.to - t.from, length(), t.aim)); dragged(g, momentAt(g.finger, g.width) + g.offset); repaint(); }
 			t.scrolling = requestAnimationFrame(loop);
 		};
 		t.scrolling = requestAnimationFrame(loop);
@@ -7928,7 +7955,7 @@ function editorPage() {
 				if (ids.length < 2 || g.over) return;
 				const [a, b] = ids.map((k) => t.pointers[k]);
 				const wide = Math.max(EditView.MIN_SPAN, g.span * g.gap / Math.max(1, Math.hypot(a[0] - b[0], a[1] - b[1])));
-				jump(EditView.clamp(g.moment - ((a[0] + b[0]) / 2 - g.left) / g.width * wide, wide, length()));
+				jump(EditView.clamp(g.moment - ((a[0] + b[0]) / 2 - g.left) / g.width * wide, wide, length(), t.aim));
 				return;
 			}
 			const x = g.x = Math.max(0, Math.min(g.width, e.clientX - g.left));
@@ -7971,9 +7998,10 @@ function editorPage() {
 	/* the wheel zooms about the pointer; with Shift (or a sideways swipe) it moves. A trackpad pinch arrives as Ctrl and the wheel. */
 	sound.addEventListener('wheel', (e) => {
 		e.preventDefault();
+		t.wheeledAt = performance.now();
 		const rect = sound.getBoundingClientRect(), span = t.aim[1] - t.aim[0], unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? rect.width : 1;
 		const dx = e.deltaX * unit, dy = e.deltaY * unit;
-		if (!e.ctrlKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy))) jump(EditView.clamp(t.aim[0] + (Math.abs(dx) > Math.abs(dy) ? dx : dy) / Math.max(1, rect.width) * span, span, length()));
+		if (!e.ctrlKey && (e.shiftKey || Math.abs(dx) > Math.abs(dy))) jump(EditView.clamp(t.aim[0] + (Math.abs(dx) > Math.abs(dy) ? dx : dy) / Math.max(1, rect.width) * span, span, length(), t.aim));
 		else jump(EditView.zoom(t.aim, Math.exp(dy * (e.ctrlKey ? 0.01 : 0.002)), momentAt(e.clientX - rect.left, rect.width), length()));
 	}, { passive: false });
 
@@ -7982,10 +8010,11 @@ function editorPage() {
 	const overMove = (e) => {
 		const og = t.og, ms = overAt(e.clientX);
 		let v;
-		if (og.mode === 'left') { const a = Math.max(0, Math.min(Math.max(0, og.v[1] - EditView.MIN_SPAN), ms)); v = [a, og.v[1]]; }
-		else if (og.mode === 'right') { const b = Math.max(og.v[0] + EditView.MIN_SPAN, Math.min(Math.max(og.total, og.v[0] + EditView.MIN_SPAN), ms)); v = [og.v[0], b]; }
+		/* a side that is past an end of the recording is drawn at that end, and keeps its distance from it */
+		if (og.mode === 'left') { const past = Math.min(0, og.v[0]), a = Math.max(past, Math.min(Math.max(0, og.v[1] - EditView.MIN_SPAN), ms + past)); v = [a, og.v[1]]; }
+		else if (og.mode === 'right') { const least = og.v[0] + EditView.MIN_SPAN, past = Math.max(0, og.v[1] - og.total), b = Math.max(least, Math.min(Math.max(og.total + past, least), ms + past)); v = [og.v[0], b]; }
 		else v = [ms - og.grabbed, ms - og.grabbed + og.v[1] - og.v[0]];
-		jump(EditView.clamp(v[0], v[1] - v[0], length()));
+		jump(EditView.clamp(v[0], v[1] - v[0], length(), t.aim));
 	};
 	over.addEventListener('pointerdown', (e) => {
 		if ((e.pointerType === 'mouse' && e.button !== 0) || t.g || t.og) return;
@@ -8006,8 +8035,9 @@ function editorPage() {
 	});
 	over.addEventListener('wheel', (e) => {
 		e.preventDefault();
+		t.wheeledAt = performance.now();
 		const span = t.aim[1] - t.aim[0], d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-		if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) jump(EditView.clamp(t.aim[0] + Math.sign(d) * span / 10, span, length()));
+		if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) jump(EditView.clamp(t.aim[0] + Math.sign(d) * span / 10, span, length(), t.aim));
 		else jump(EditView.zoom(t.aim, Math.exp(d * 0.002), t.head, length()));
 	}, { passive: false });
 	over.addEventListener('keydown', (e) => {
@@ -8015,7 +8045,7 @@ function editorPage() {
 		if (!d) return;
 		e.preventDefault();
 		const span = t.aim[1] - t.aim[0];
-		jump(EditView.clamp(t.aim[0] + d * span / 4, span, length())); render();
+		jump(EditView.clamp(t.aim[0] + d * span / 4, span, length(), t.aim)); render();
 	});
 
 	dlg.addEventListener('keydown', (e) => {
@@ -8029,10 +8059,11 @@ function editorPage() {
 		if (d) { e.preventDefault(); place(t.head + d * (e.shiftKey ? 5 : 1)); }
 		else if (e.key === 'Home') { e.preventDefault(); place(t.start); }
 		else if (e.key === 'End') { e.preventDefault(); place(beforeEnd(3000)); }
-		else if (e.key === ' ') { e.preventDefault(); if (sounding) player.pause(); else if (trimPlaying) player.resume(); else playFromHead(); }
+		else if (e.key === ' ') { e.preventDefault(); if (sounding) player.pause(); else if (trimPlaying) resume(); else playFromHead(); }
 	});
 
-	/* the playhead follows the sound while it plays, and the view turns its page (never under a finger) */
+	/* the playhead follows the sound while it plays and stays in sight (never moving under a finger, a held handle or a turning wheel) */
+	const WHEEL_REST_MS = 600;
 	let lastRead = Date.now(), msgShown = false;
 	whileShown(dlg, () => {
 		if (r.live && Date.now() - lastRead > 15000) { lastRead = Date.now(); read(); }
@@ -8043,9 +8074,9 @@ function editorPage() {
 		if (player.key !== 'trim' && t.stopAt != null) { t.head = t.stopAt; t.stopAt = null; render(); return; }
 		if (player.key !== 'trim' || player.paused || (t.g && t.g.target === 'head')) return;
 		const was = t.head, now = Math.round(player.posMs());
-		if (now === was) return;
 		t.head = now;
-		if (!player.paused && !touch() && !t.og) { const to = EditView.follow(t.aim, was, now, length()); if (to) glide(to); }
+		if (!touch() && !t.g && !t.og && performance.now() - (t.wheeledAt || -1e9) >= WHEEL_REST_MS) { const to = EditView.follow(t.aim, now, length()); if (to) glide(to); }
+		if (now === was) return;
 		labels(); drawHead(); drawOver();
 	});
 
@@ -8053,7 +8084,7 @@ function editorPage() {
 	const keys = h('div.ex-keys', { 'aria-hidden': 'true' }, h('kbd', 'Space'), ' play · ', h('kbd', '←'), ' ', h('kbd', '→'), ' 1 s · ', h('kbd', 'Shift'), ' 5 s · ',
 		h('kbd', 'Home'), ' start · ', h('kbd', 'End'), ' 3 s before the end · ', h('kbd', 'Ctrl'), '+', h('kbd', 'Z'), ' undo · wheel zooms · ', h('kbd', 'Shift'), ' and wheel moves');
 	dlg.append(h('div.ex-col', top,
-		h('div.ea-body', lenLine, h('div.ea-stage', h('div.ea-chiprow', chip), sound, msg), strip, panel, keys, said)));
+		h('div.ea-body', lenLine, h('div.ea-stage', h('div.ea-chiprow', centre, chip), sound, msg), strip, panel, keys, said)));
 
 	let ask = null;
 	if (t.ask) {

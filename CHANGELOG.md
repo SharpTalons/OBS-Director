@@ -14,15 +14,20 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: a **Center playhead** key in Edit audio puts the playhead in the middle of the sound, at the same zoom.
 - Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide blue box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
 - Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
+- Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
 
 ### Changed
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
 - PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
 - Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.
 - Phone: in Edit audio, **the playhead comes into view as soon as you press Play** (or hear an end or a cut-out), and stays in sight while the sound plays, also after you scroll away. While nothing plays, the view stays where you put it.
+- Browser and PC app: **pressing Play in the editor brings the playhead into view at once,** if it had been scrolled out of sight.
+- Browser and PC app: **while the editor plays, the playhead stays in sight.** Scroll away to look, and the view goes back to it once you let go.
 
 ### Fixed
 - PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
+- PC app: the clip editor no longer moves under a held mouse or a turning wheel while it plays.
+- PC app: while the clip editor is stopped or paused, Undo, Redo and letting go of a handle no longer jump the view to the playhead.
 
 ## [0.40.0] - 2026-12-27
 

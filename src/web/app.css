@@ -1335,8 +1335,8 @@ html.glass .rl-asks { background: var(--glass-faint); }
 .ea-was { font-size: .875rem; color: var(--text-2); }
 .ea-reset { min-height: 48px; padding: 0 12px; font-weight: 600; }
 .ea-stage { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; min-height: calc(48px + 6rem + 130px); }
-.ea-chiprow { min-height: 48px; display: flex; justify-content: flex-end; align-items: center; padding-right: 8px; }
-.ea-chip { min-height: 48px; border: 0; background: transparent; padding: 0; font-size: .875rem; font-weight: 500; }
+.ea-chiprow { min-height: 48px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; padding: 0 8px; }
+.ea-chip { min-width: 48px; max-width: 100%; min-height: 48px; border: 0; background: transparent; padding: 0; font-size: .875rem; font-weight: 500; }
 .ea-chip span { display: block; border: 1px solid var(--line-strong); border-radius: 999px; padding: 6px 14px; }
 .ea-chip:hover span { background: var(--surface-2); }
 .ea-msg { position: absolute; top: 4px; left: 8px; right: 8px; margin: 0 auto; width: fit-content; max-width: calc(100% - 16px); z-index: 3; padding: 12px 16px; border-radius: 8px; background: var(--inverse-surface); color: var(--on-inverse-surface); font-size: .875rem; box-shadow: 0 4px 12px var(--shadow-toast); }
@@ -1401,8 +1401,7 @@ html.glass .ea-msg { background: var(--glass-panel); color: var(--glass-ink); bo
 /* a short screen: everything that can give room does */
 @media (max-height: 720px) and (orientation: portrait), (min-width: 900px) and (max-height: 720px) and (min-height: 501px) {
 	.ea-top { min-height: 48px; }
-	.ea-stage { min-height: calc(44px + 4.5rem + 84px); }
-	.ea-chiprow, .ea-chip { min-height: 44px; }
+	.ea-stage { min-height: calc(48px + 4.5rem + 84px); }
 	.ex-sound.ea-sound { min-height: calc(4.5rem + 84px); }
 	.ea-face { gap: 6px; padding-top: 6px; padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
 	.ea-big { min-height: 64px; }

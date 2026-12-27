@@ -214,6 +214,103 @@ check('Save as copy makes a new clip and leaves the first as it was', { recordin
 	assert.equal(new Set(ids).size, 3, 'an id of its own');
 });
 
+check('the editor’s view sums: a press that plays, following, and centring past an end', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const E = EditView, D = 600000, out = {};
+		const v = [100000, 200000];
+		out.inView = [E.reveal(v, 100000, D), E.reveal(v, 199000, D)];
+		out.left = E.reveal(v, 50000, D);
+		out.right = E.reveal(v, 400000, D);
+		out.nearStart = E.reveal(v, 1000, D);
+		out.nearEnd = E.reveal(v, 599000, D);
+		out.whole = E.reveal(E.whole(D), 0, D);
+		out.turn = [E.follow(v, 184000, D), E.follow(v, 186000, D), E.follow(v, 20000, D)];
+		/* centred on each end, then scrolled, zoomed and played from there */
+		const end = E.centre(v, D), start = E.centre(v, 0);
+		out.centred = [start, end];
+		out.still = [E.clamp(end[0], 100000, D, end), E.clamp(start[0], 100000, D, start)];
+		out.noFurther = [E.clamp(end[0] + 9000, 100000, D, end), E.clamp(start[0] - 9000, 100000, D, start)];
+		out.back = E.clamp(end[0] - 20000, 100000, D, end);
+		out.zoomIn = E.zoom(end, 0.5, D, D);
+		out.zoomOut = E.zoom(end, 2, D, D);
+		out.wholeCentred = E.centre(E.whole(D), D);
+		out.aheadPastEnd = E.follow(E.centre(v, 560000), 596000, D);
+		return out;
+	});
+	assert.deepEqual(got.inView, [null, null]);
+	assert.deepEqual(got.left, [35000, 135000]);
+	assert.deepEqual(got.right, [385000, 485000]);
+	assert.deepEqual(got.nearStart, [-9000, 91000]);
+	assert.deepEqual(got.nearEnd, [509000, 609000]);
+	assert.equal(got.whole, null);
+	assert.deepEqual(got.turn, [null, [171000, 271000], [5000, 105000]]);
+	assert.deepEqual(got.centred, [[-50000, 50000], [550000, 650000]]);
+	assert.deepEqual(got.still, [[550000, 650000], [-50000, 50000]]);
+	assert.deepEqual(got.noFurther, [[550000, 650000], [-50000, 50000]]);
+	assert.deepEqual(got.back, [530000, 630000]);
+	assert.deepEqual(got.zoomIn, [575000, 625000]);
+	assert.deepEqual(got.zoomOut, [500000, 700000], 'the end stays in the middle');
+	assert.ok(Math.abs((got.wholeCentred[0] + got.wholeCentred[1]) / 2 - 600000) <= 1);
+	assert.equal(got.aheadPastEnd, null, 'no page backwards near the end');
+});
+
+/** Silence in place of saved sound, so the editor plays here. */
+const withSound = (page) => page.evaluate(() => {
+	savedAudio = async (file, from, to) => {
+		const rate = 8000, ctx = new OfflineAudioContext(1, 1, rate);
+		return { pieces: [{ buffer: ctx.createBuffer(1, Math.ceil((to - from) / 1000 * rate), rate), atMs: from, offsetS: 0, durS: (to - from) / 1000 }] };
+	};
+});
+/** where the playhead is across the view: 0 the left side, 1 the right */
+const headAt = (page) => page.evaluate(() => { const t = view.edit; return (t.head - t.aim[0]) / (t.aim[1] - t.aim[0]); });
+const aim = (page) => page.evaluate(() => view.edit.aim.join());
+
+check('Edit audio brings the playhead into view when it plays, and Center playhead puts it in the middle', { recordings: service(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	const editor = await openEditor(page, 'Sermon');
+	await withSound(page);
+	const strip = editor.locator('[data-key=ex-over]'), play = editor.locator('[data-key=ex-play]');
+	const away = async () => {
+		await strip.focus();
+		for (let i = 0; i < 12; i++) await strip.press('ArrowRight');
+		assert.ok(await headAt(page) < 0, 'scrolled away from the playhead');
+	};
+	await away();
+	/* (the zoom keys zoom about the playhead, as before; the wheel zooms about the pointer) */
+	await editor.locator('[data-key=ex-sound]').hover();
+	await page.mouse.wheel(0, 50);
+	await page.mouse.wheel(0, -50);
+	await page.clock.runFor(1000);
+	assert.ok(await headAt(page) < 0, 'not playing: scrolling and zooming leave it away');
+	await play.click();
+	assert.ok(Math.abs(await headAt(page) - 0.15) < 0.01, 'in view on the press, 15% from the left');
+	await editor.getByRole('button', { name: 'Pause' }).waitFor();
+	/* scrolled away while playing: it comes back */
+	await strip.focus();
+	for (let i = 0; i < 12; i++) await strip.press('ArrowRight');
+	await until(() => headAt(page), (at) => at >= 0 && at <= 0.85, 'back to the playhead');
+	/* a held mouse is not fought; let go, and the view goes back */
+	const box = await strip.boundingBox();
+	await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 4 });
+	await page.clock.runFor(1000);
+	assert.ok(await headAt(page) < 0, 'held: it stays where it is held');
+	await page.mouse.up();
+	await until(() => headAt(page), (at) => at >= 0 && at <= 0.85, 'back once let go');
+	await play.click();
+	await away();
+	const held = await aim(page);
+	await page.clock.runFor(1500);
+	assert.equal(await aim(page), held, 'paused: it stays where it was put');
+	const before = await page.evaluate(() => JSON.stringify([view.edit.start, view.edit.end, view.edit.skips, view.edit.mode, view.edit.past]));
+	await editor.getByRole('button', { name: 'Center playhead' }).click();
+	assert.ok(Math.abs(await headAt(page) - 0.5) < 0.001, 'in the middle');
+	assert.equal(await page.evaluate(() => JSON.stringify([view.edit.start, view.edit.end, view.edit.skips, view.edit.mode, view.edit.past])), before);
+	await away();
+	await play.click();
+	assert.ok(Math.abs(await headAt(page) - 0.15) < 0.01, 'resuming brings it into view too');
+});
+
 check('Extract video asks the PC at once, and the clip says it is in the queue', { recordings: service() }, async (page, pc) => {
 	await connected(page);
 	await tab(page, 'Recordings');

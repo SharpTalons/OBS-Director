@@ -434,8 +434,9 @@ void Thumbs::ask(const QString &video, qint64 atMs, QObject *who, std::function<
 		return;
 	const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/thumbs";
 	QDir().mkpath(dir);
+	/* BMP, which Qt always reads itself: JPEG needs a plugin the installed app doesn't have */
 	const QString file =
-		dir + "/" + QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex() + ".jpg";
+		dir + "/" + QCryptographicHash::hash(key.toUtf8(), QCryptographicHash::Md5).toHex() + ".bmp";
 	if (QFileInfo::exists(file)) {
 		load(key, file);
 		return;
@@ -471,7 +472,7 @@ void Thumbs::pump()
 	});
 	endWithApp(p);
 	p->start(ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", QString::number(job.at / 1000.0, 'f', 3), "-i",
-			  job.video, "-frames:v", "1", "-vf", "scale=320:-2", "-q:v", "5", "-y", job.file});
+			  job.video, "-frames:v", "1", "-vf", "scale=320:-2", "-c:v", "bmp", "-y", job.file});
 }
 
 void Thumbs::load(const QString &key, const QString &file)

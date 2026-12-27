@@ -21,6 +21,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.
 - Phone: in Edit audio, **the playhead comes into view as soon as you press Play** (or hear an end or a cut-out), and stays in sight while the sound plays, also after you scroll away. While nothing plays, the view stays where you put it.
 
+### Fixed
+- PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
+
 ## [0.40.0] - 2026-12-27
 
 ### Changed

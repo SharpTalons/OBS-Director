@@ -298,6 +298,8 @@ const settings = Object.assign({
 	duckPct: 80,
 	keepScreenOn: true,
 	installHintSeen: false,
+	/** how fast the spectrum in the player falls, in dB a second (Spectrum.FALLS) */
+	spectrumFall: 30,
 	/** "Clip that": how far back the one-tap clip reaches, in seconds */
 	clipLastSec: 30,
 	/** a running clip asks "Still clipping?" after this many minutes, and again each time after (0 = never) */
@@ -314,6 +316,7 @@ const settings = Object.assign({
 }, store.get('settings', {}));
 /* three steps, as Settings offers them: 80%, 90% or silent */
 settings.duckPct = [80, 90, 100].reduce((best, v) => (Math.abs(v - (Number(settings.duckPct) || 80)) < Math.abs(best - (Number(settings.duckPct) || 80)) ? v : best), 80);
+if (![8, 16, 30, 60, 120].includes(settings.spectrumFall)) settings.spectrumFall = 30;
 /* always on, as in the app: the session audio is saved, and the controlling device can end the stream */
 settings.saveAudio = true;
 settings.allowStreamStop = true;
@@ -1554,6 +1557,37 @@ const player = {
 		this.timer = setInterval(() => { if (!this.paused && (!audio.ctx || audio.ctx.currentTime >= this.endAt)) this.finish(); }, 250);
 		render();
 	},
+	/** The clip's own way to the speakers: the saved sound joins the output here, and the spectrum listens here. */
+	bus: null,
+	wire() {
+		if (this.bus) return this.bus;
+		this.bus = audio.ctx.createGain();
+		this.bus.connect(audio.gain);
+		const tap = Spectrum.tap(audio.ctx);
+		if (tap) this.bus.connect(tap);
+		return this.bus;
+	},
+	/** An <audio>'s sound is heard by the spectrum only through a copy of it (captureStream), which leaves the element playing
+	 * as it did. Safari has no such copy, and taking the element into Web Audio could silence it: there is no spectrum then.
+	 * (Firefox's older copy mutes the element, so it isn't used.) */
+	listenTo(el) {
+		this.copy = null;
+		const tap = Spectrum.tap(audio.ctx);
+		if (!tap || !el.captureStream) return false;
+		try {
+			const stream = el.captureStream();
+			const join = () => {
+				if (this.el !== el || !stream.getAudioTracks().some((t) => t.readyState === 'live')) return;
+				if (this.copy) this.copy.disconnect();
+				this.copy = audio.ctx.createMediaStreamSource(stream);
+				this.copy.connect(tap);
+			};
+			join();
+			/* a file played again from its end comes as a new track */
+			stream.addEventListener('addtrack', join);
+			return !!this.copy;
+		} catch (e) { applog.add('W', 'No spectrum for this file: ' + (e && e.message)); return false; }
+	},
 	/** Schedules the decoded pieces from [ms] on, each kept part straight after the one before. */
 	startAt(ms) {
 		this.stopSources();
@@ -1570,7 +1604,7 @@ const player = {
 				if (y <= x) continue;
 				const src = ctx.createBufferSource();
 				src.buffer = p.buffer;
-				src.connect(audio.gain);
+				src.connect(this.wire());
 				src.start(when + (x - from) / 1000, p.offsetS + (x - p.atMs) / 1000, (y - x) / 1000);
 				this.sources.push(src);
 			}
@@ -1607,6 +1641,7 @@ const player = {
 			this.outside = false; this.paused = false; audio.duck(true); render();
 		});
 		try { await el.play(); } catch { this.stop(); return toast('This browser couldn’t play the AAC file.'); }
+		if (this.el === el) this.heardEl = this.listenTo(el);
 		audio.duck(true);
 		render();
 	},
@@ -1666,6 +1701,7 @@ const player = {
 		this.ended = false;
 		this.outside = false;
 		keeper.pause();
+		if (this.copy) { this.copy.disconnect(); this.copy = null; }
 		if (this.el) { try { this.el.pause(); } catch { /* fine */ } URL.revokeObjectURL(this.url); this.el = null; this.url = null; }
 		this.stopSources();
 		this.got = null;
@@ -5007,7 +5043,9 @@ function nearDay(at, now = Date.now()) {
 	return d === n.toDateString() ? 'Yesterday' : null;
 }
 const otherYear = (at, now) => new Date(at).getFullYear() !== new Date(now).getFullYear();
-/** A session named with its date, where no tile stands beside it: "Sunday 13 Dec, 10:00" (and the year when it isn't this one). */
+/** A date's own heading on Recordings, in full, in the device's language and order: "Sunday, 27 December 2026". */
+const fullDate = (at) => dateSaid(at, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+/** A session named with its date, where no heading stands above it: "Sunday 13 Dec, 10:00" (and the year when it isn't this one). */
 const sessionDate = (at, now = Date.now()) => dayDate(at, now) + ', ' + pad2(new Date(at).getHours()) + ':' + pad2(new Date(at).getMinutes());
 /** "Sunday 13 Dec", and the year when it isn't this one. */
 function dayDate(at, now = Date.now()) {
@@ -5047,12 +5085,10 @@ function sessionDays(all) {
 }
 /** [sessionDays] of all this browser and the PC know: a recording taken off the list still joins its neighbours. */
 const boxDays = () => sessionDays(obsRecordings(true).concat(booth.times));
-const monthName = (at) => dateSaid(at, { month: 'long', year: 'numeric' });
 /** The day's own colour: Sunday blue, Saturday teal, Monday to Friday violet; rose is only a neighbour's way out (boxHues). */
 const dayHue = (at) => ['sun', 'week', 'week', 'week', 'week', 'week', 'sat'][new Date(at).getDay()];
 /**
- * The order of the list: the date boxes, the one with the newest thing first, a heading before the first of each month. In a
- * box, newest first: each session ({ at, o, day }) as its card, and clips no OBS recording holds ({ at, x }) next to each other
+ * The order of the list: the date boxes, the one with the newest thing first. In a box, newest first: each session ({ at, o, day }) as its card, and clips no OBS recording holds ({ at, x }) next to each other
  * on the same day sharing one card ({ at, loose: [...] }). [day], a moment of the box's day: [sessionDays], else [at]'s own.
  */
 function listPlan(entries) {
@@ -5067,10 +5103,7 @@ function listPlan(entries) {
 		loose.loose.push(e);
 	}
 	const out = [];
-	let month = '';
 	for (const { day, items } of boxes.values()) {
-		const m = monthName(day);
-		if (m !== month) { out.push({ month: m }); month = m; }
 		for (const p of items) out.push(Object.assign({}, p, { day }));
 	}
 	return out;
@@ -5567,7 +5600,7 @@ function dayHues(obs, looseAts = []) {
 	const hues = boxHues([...days.values()]);
 	return new Map([...days.keys()].map((d, i) => [d, hues[i]]));
 }
-/** A date box's heading stays where it is; a session header stuck with that heading scrolled away shows the date too. */
+/** A date's heading scrolls with its box; a session header stuck with that heading scrolled away shows the date too. */
 function rlStuck() {
 	const main = $('.main');
 	if (!main) return;
@@ -5652,29 +5685,27 @@ function recordingsPage() {
 	const looseRow = ([r, c]) => clipItemRow({ r, c, fc: null, n: c.number, by: settings.deviceName || 'This browser', file: null }, q);
 	const days = boxDays();
 	const hues = dayHues(obs.map((o) => ({ startedAt: days.get(o.file) || o.startedAt })), allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
-	/* the cards in the list's order: a month heading before each month's first; the cards of one date in a box of that date's colour */
+	/* the cards in the list's order: each date's full date as its heading, its cards under it in one ring of that date's colour */
 	const cards = (entries) => {
 		const out = [];
 		let box = null;
 		for (const p of listPlan(entries.sort((a, b) => b.at - a.at).map((e) => (e.o ? Object.assign({}, e, { day: days.get(e.o.file) }) : e)))) {
-			if (p.month) { out.push(h('h2.rl-month', p.month)); box = null; continue; }
 			const day = new Date(p.day).toDateString();
-			if (!box || box.day !== day) { box = { day, at: p.day, sessions: 0, clips: 0, cards: [], el: h('div.day-box') }; out.push(box); }
+			if (!box || box.day !== day) { box = { day, at: p.day, sessions: 0, clips: 0, cards: [] }; out.push(box); }
 			const items = p.loose ? p.loose : p.items || sessionItems(p.o.file, all);
 			if (p.o) box.sessions++;
 			box.clips += items.length;
 			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, items, all, !!p.items, p.total, p.day));
 		}
-		return out.map((b) => (b.cards ? dayBox(b, hues.get(b.day)) : b));
+		return out.map((b) => dayBox(b, hues.get(b.day)));
 	};
 	const dayBox = (b, hue) => {
-		const d = new Date(b.at), now = Date.now(), near = nearDay(b.at, now);
-		const name = (near || dateSaid(d, { weekday: 'long' })) + (otherYear(b.at, now) ? ' · ' + d.getFullYear() : '');
-		const facts = [b.sessions ? (b.sessions === 1 ? '1 recording' : b.sessions + ' recordings') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
-		return h('section.day-box.day-' + hue, { 'aria-label': (near ? near + ', ' : '') + dayDate(b.at, now) + ', ' + facts },
-			h('div.day-head', h('span.rl-tile' + (near === 'Today' ? '.today' : ''), { 'aria-hidden': 'true' }, h('b', String(d.getDate())), h('small', dateSaid(d, { month: 'short' }).toUpperCase())),
-				h('span.rl-words', h('h3', name), h('small', facts))),
-			h('div.day-cards', b.cards));
+		const near = nearDay(b.at);
+		const facts = [near, b.sessions ? (b.sessions === 1 ? '1 recording' : b.sessions + ' recordings') : null, b.clips === 0 ? 'no clips' : clipsText(b.clips)].filter(Boolean).join(' · ');
+		/* the date stands on the page, above the ring; the ring goes round its recordings only */
+		return h('section.day-box.day-' + hue, { 'aria-label': fullDate(b.at) + ', ' + facts },
+			h('div.day-head', h('h2', fullDate(b.at)), h('p', facts)),
+			h('div.day-ring', h('div.day-cards', b.cards)));
 	};
 	if (!obs.length && !allClips.length) {
 		out.push(h('section.sp-empty.rl-none', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No recordings yet'),
@@ -6107,6 +6138,200 @@ function whileShown(el, step) {
 	const loop = () => { if (!el.isConnected) return; step(); requestAnimationFrame(loop); };
 	requestAnimationFrame(loop);
 }
+
+/* ---------- the spectrum in the player ----------
+ * A real-time analyser of the clip playing, and of nothing else: the live mix never goes through its tap. The phone app
+ * draws the same figures, so the two look alike. Our own FFT of 8192 samples (the browser's smoothing is not used), a Hann
+ * window, scaled so a full-scale sine reads 0 dB; both sides as the average of their power; tilted 4.5 dB an octave about
+ * 1 kHz; 10 Hz to 30 kHz, logarithmic, 90 dB from 0 down. It rises at once and falls at a steady number of dB a second.
+ */
+const Spectrum = {
+	SIZE: 8192, LO: 10, HI: 30000, FLOOR: -90, TILT: 4.5,
+	/** dB a second, Very slow to Very fast. The five figures are ours. */
+	FALLS: [[8, 'Very slow'], [16, 'Slow'], [30, 'Medium'], [60, 'Fast'], [120, 'Very fast']],
+
+	/* ----- the maths, with nothing of the page in it ----- */
+	tables: null,
+	setUp() {
+		if (this.tables) return this.tables;
+		const n = this.SIZE, hann = new Float64Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2), rev = new Uint16Array(n);
+		let sum = 0;
+		for (let i = 0; i < n; i++) { hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n); sum += hann[i]; }
+		for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = -Math.sin((2 * Math.PI * i) / n); }
+		for (let i = 1; i < n; i++) rev[i] = (rev[i >> 1] >> 1) | (i & 1 ? n / 2 : 0);
+		return (this.tables = { hann, sum, cos, sin, rev, re: new Float64Array(n), im: new Float64Array(n) });
+	},
+	/** Adds [share] of the power in each bin of [samples] to [power] (SIZE / 2 + 1 of them): a full-scale sine on a bin is 1. */
+	addPower(samples, power, share = 1) {
+		const { hann, sum, cos, sin, rev, re, im } = this.setUp(), n = this.SIZE;
+		for (let i = 0; i < n; i++) { re[rev[i]] = samples[i] * hann[i]; im[i] = 0; }
+		for (let len = 2; len <= n; len *= 2) {
+			const half = len / 2, step = n / len;
+			for (let i = 0; i < n; i += len) for (let j = 0; j < half; j++) {
+				const a = i + j, b = a + half, c = cos[j * step], s = sin[j * step], x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
+				re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
+			}
+		}
+		const k = share * (2 / sum) * (2 / sum);
+		for (let i = 0; i <= n / 2; i++) power[i] += (re[i] * re[i] + im[i] * im[i]) * k;
+		return power;
+	},
+	/** Where [f] Hz stands across the picture, 0 at 10 Hz to 1 at 30 kHz. */
+	across(f) { return Math.log(f / this.LO) / Math.log(this.HI / this.LO); },
+	at(x) { return this.LO * Math.pow(this.HI / this.LO, x); },
+	tilt(f) { return this.TILT * Math.log2(f / 1000); },
+	/**
+	 * [power] as [out.length] columns in dB, tilted. A column as wide as a bin or wider takes the loudest bin in it; a
+	 * narrower one (the low end) lies on a smooth curve through the bins, one that never swings past them. A column above
+	 * half the sample rate is -Infinity: there is nothing there.
+	 */
+	columns(power, rate, out) {
+		const wide = rate / this.SIZE, top = this.SIZE / 2, n = out.length;
+		const db = (i) => Math.max(-200, 10 * Math.log10(power[Math.max(0, Math.min(top, i))]));
+		const slope = (a, b) => (a * b > 0 ? (2 * a * b) / (a + b) : 0);
+		let f0 = this.LO;
+		for (let c = 0; c < n; c++) {
+			const f1 = this.at((c + 1) / n), mid = Math.sqrt(f0 * f1);
+			let v = -Infinity;
+			if (f0 > rate / 2) v = -Infinity;
+			else if (f1 - f0 >= wide) {
+				for (let i = Math.ceil(f0 / wide), end = Math.min(top, Math.ceil(f1 / wide) - 1); i <= end; i++) v = Math.max(v, db(i) + this.tilt(i * wide));
+			} else if (mid <= rate / 2) {
+				const i = Math.floor(mid / wide), t = mid / wide - i, a = db(i - 1), b = db(i), d = db(i + 1), e = db(i + 2);
+				const m0 = slope(b - a, d - b), m1 = slope(d - b, e - d), t2 = t * t, t3 = t2 * t;
+				v = (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * m0 + (3 * t2 - 2 * t3) * d + (t3 - t2) * m1 + this.tilt(mid);
+			}
+			out[c] = v;
+			f0 = f1;
+		}
+		return out;
+	},
+	/** [levels] after [seconds] with [now] heard (null: nothing): up at once, down [perSecond] dB a second, never under the floor. */
+	fall(levels, now, perSecond, seconds) {
+		for (let i = 0; i < levels.length; i++) levels[i] = Math.max(this.FLOOR, now ? now[i] : this.FLOOR, levels[i] - perSecond * seconds);
+		return levels;
+	},
+
+	/* ----- the tap and the picture ----- */
+	ctx: null, input: null, sides: null, samples: null, power: null, levels: null, heard: null, canvas: null, last: 0, drawn: '', area: null,
+	/** The node the clip's sound is connected to, beside its way to the speakers; it leads nowhere. null: not possible here. */
+	tap(ctx) {
+		if (this.ctx === ctx) return this.input;
+		this.ctx = ctx;
+		try {
+			/* one sound of two sides, so a mono clip is heard on both */
+			const input = ctx.createGain();
+			input.channelCount = 2; input.channelCountMode = 'explicit'; input.channelInterpretation = 'speakers';
+			const split = ctx.createChannelSplitter(2);
+			input.connect(split);
+			this.sides = [0, 1].map((side) => {
+				const a = ctx.createAnalyser();
+				a.fftSize = this.SIZE; a.smoothingTimeConstant = 0;
+				if (!a.getFloatTimeDomainData) throw new Error('no samples');
+				split.connect(a, side);
+				return a;
+			});
+			this.input = input;
+		} catch (e) { this.input = null; applog.add('W', 'No spectrum: ' + (e && e.message)); }
+		return this.input;
+	},
+	element() {
+		if (!this.canvas) this.canvas = h('canvas.pl-spectrum', { role: 'img', 'aria-label': 'Spectrum of the sound, 20 Hz to 20 kHz' });
+		this.drawn = '';
+		return this.canvas;
+	},
+	/** Each frame the player is on screen: listens while [playing], lets the picture fall otherwise, and rests once it's down. */
+	frame(playing) {
+		const c = this.canvas;
+		if (!c || !c.isConnected || !c.clientWidth || !c.clientHeight) return;
+		const dpr = window.devicePixelRatio || 1, w = c.clientWidth, hgt = c.clientHeight;
+		const size = [Math.round(w * dpr), Math.round(hgt * dpr), textScale(), document.documentElement.className].join();
+		const on = playing && this.input && this.ctx.state === 'running';
+		const resting = !on && (!this.levels || this.levels.every((v) => v <= this.FLOOR));
+		if (resting && size === this.drawn) { this.last = 0; return; }
+		const now = performance.now(), seconds = this.last ? (now - this.last) / 1000 : 0;
+		this.last = now;
+		const g = c.getContext('2d'), area = (this.area = this.layout(g, w, hgt));
+		const count = Math.max(2, Math.round(area.right * dpr));
+		if (!this.levels || this.levels.length !== count) {
+			const old = this.levels;
+			this.levels = new Float32Array(count).fill(this.FLOOR);
+			if (old) for (let i = 0; i < count; i++) this.levels[i] = old[Math.floor((i * old.length) / count)];
+			this.heard = new Float32Array(count);
+		}
+		if (on) {
+			if (!this.power) { this.power = new Float64Array(this.SIZE / 2 + 1); this.samples = new Float32Array(this.SIZE); }
+			this.power.fill(0);
+			for (const a of this.sides) { a.getFloatTimeDomainData(this.samples); this.addPower(this.samples, this.power, 0.5); }
+			this.columns(this.power, this.ctx.sampleRate, this.heard);
+		}
+		this.fall(this.levels, on ? this.heard : null, settings.spectrumFall, seconds);
+		if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hgt * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(hgt * dpr); }
+		this.draw(g, w, hgt, dpr);
+		this.drawn = size;
+	},
+	/**
+	 * Where things go in a box [w] by [hgt]: the graph ends at [right], and past it the levels have a strip of their own, so
+	 * nothing is ever drawn over a number.
+	 */
+	layout(g, w, hgt) {
+		const size = 11 * textScale(), line = size * 1.2;
+		g.font = '500 ' + size + 'px ' + getComputedStyle(document.body).fontFamily;
+		const wide = g.measureText('-90').width, side = 10, top = 8 + line / 2, bottom = Math.max(top + 1, hgt - line - 9), per = (bottom - top) / 9;
+		/* every level's number, or every second one where they would touch */
+		const every = per >= line ? 1 : per * 2 >= line ? 2 : 3;
+		return { font: g.font, size, line, side, wide, every, top, bottom, numbers: w - side - wide, right: Math.max(1, w - side - wide - 5) };
+	},
+	draw(g, w, hgt, dpr) {
+		g.setTransform(dpr, 0, 0, dpr, 0, 0);
+		g.clearRect(0, 0, w, hgt);
+		const { font, size, line: lineHigh, side, every, top, bottom, right } = this.area, tall = bottom - top;
+		const bright = tokenColour('--on-blue-tint'), ink = tokenColour('--lv-session-ink');
+		const x = (f) => this.across(f) * right, y = (db) => top + (-db / -this.FLOOR) * tall, snap = (v) => (Math.floor(v * dpr) + 0.5) / dpr;
+		const rule = (x0, y0, x1, y1, alpha) => { g.globalAlpha = alpha; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+		g.strokeStyle = '#ffffff';
+		g.lineWidth = 1;
+		for (let decade = 10; decade < this.HI; decade *= 10) for (let k = 1; k <= 9 && k * decade <= this.HI; k++) {
+			const f = k * decade, at = snap(x(f));
+			rule(at, 0, at, bottom, f === 100 || f === 1000 || f === 10000 ? 0.16 : 0.07);
+		}
+		for (let db = 0; db >= this.FLOOR; db -= 10) rule(0, snap(y(db)), right, snap(y(db)), 0.07);
+
+		/* the sound: only what stands above the floor, so silence is an empty grid */
+		const levels = this.levels, per = right / levels.length, runs = [];
+		let run = null;
+		for (let i = 0; i < levels.length; i++) {
+			if (levels[i] <= this.FLOOR) { run = null; continue; }
+			if (!run) runs.push((run = []));
+			run.push([(i + 0.5) * per, y(levels[i])]);
+		}
+		if (runs.length) {
+			g.save();
+			g.beginPath(); g.rect(0, top - 1, right, tall + 1); g.clip();
+			const fade = g.createLinearGradient(0, top, 0, bottom);
+			fade.addColorStop(0, 'rgba(166, 200, 255, .34)'); fade.addColorStop(1, 'rgba(166, 200, 255, .04)');
+			for (const r of runs) {
+				const path = () => { g.beginPath(); g.moveTo(r[0][0], r[0][1]); for (const [px, py] of r) g.lineTo(px, py); };
+				path(); g.lineTo(r[r.length - 1][0], bottom); g.lineTo(r[0][0], bottom); g.closePath();
+				g.globalAlpha = 1; g.fillStyle = fade; g.fill();
+				path(); g.strokeStyle = bright; g.lineWidth = 1.25; g.lineJoin = g.lineCap = 'round'; g.stroke();
+			}
+			g.restore();
+		}
+
+		g.font = font;
+		g.fillStyle = ink;
+		g.globalAlpha = 0.78;
+		g.textAlign = 'right'; g.textBaseline = 'middle';
+		for (let i = 0; i <= 9; i += every) g.fillText(String(-10 * i), w - side, y(-10 * i));
+		/* the pitches along the foot, inside the box's round corners */
+		g.textAlign = 'center'; g.textBaseline = 'top';
+		let marks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].map((f) => { const text = f < 1000 ? String(f) : f / 1000 + 'k', half = g.measureText(text).width / 2; return { text, half, at: Math.max(half + 10, Math.min(right - half, x(f))) }; });
+		while (marks.some((m, i) => i && m.at - m.half < marks[i - 1].at + marks[i - 1].half + 4)) marks = marks.filter((_, i) => i % 2 === 0);
+		for (const m of marks) g.fillText(m.text, m.at, hgt - lineHigh - 5 + (lineHigh - size) / 2);
+		g.globalAlpha = 1;
+	},
+};
 
 /* ---------- the sound's picture ----------
  * Loudness per 100 ms of the saved audio between two times, for the player's and the editor's
@@ -6554,7 +6779,7 @@ function plBody(m) {
 		const fullBtn = h('button.pl-full', { type: 'button', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); plFull(pic, v); } }, plIcon('full', 24));
 		fs = plFullControls(m, title, () => plFullOff());
 		pic = h('div.pl-pic.video', { onclick: (e) => { if (fsOn()) fs.tap(e); else m.toggle(); } }, v, paused, fullBtn, nextCard, fs.el);
-	} else pic = h('div.pl-pic.sound', plArt(c), nextCard);
+	} else pic = h('div.pl-pic.sound', Spectrum.element(), m.aac && player.heardEl === false ? h('span.pl-nospectrum', 'No spectrum for this file in this browser') : null, nextCard);
 
 	const tag = c && (c.tags || [])[0];
 	const sub = m.aac ? 'OBS sound · saved in this browser' : !r ? '' : m.kind === 'video'
@@ -6590,6 +6815,7 @@ function plBody(m) {
 		pos.textContent = playTime(now); pos.classList.toggle('scrubbing', seek.scrubbing());
 		length.textContent = playTime(m.len());
 		pic.classList.toggle('paused', paused && !ended);
+		if (!v) Spectrum.frame(!paused && !ended);
 		if (nextCard) nextCard.hidden = !ended;
 		const s = (ended ? 'end' : paused ? 'paused' : 'on') + m.kind;
 		if (s !== st) {
@@ -6602,7 +6828,7 @@ function plBody(m) {
 	};
 	const nodes = [top,
 		h('div.pl-main',
-			h('div.pl-pic-wrap', pic),
+			h('div.pl-pic-wrap' + (v ? '' : '.sound'), pic),
 			h('div.pl-side',
 				heading,
 				h('div.pl-sound', seek.el, h('div.pl-times', pos, length)),
@@ -6678,7 +6904,7 @@ function plSync() {
 	}
 	pl.hold = 0;
 	const [prev, next] = plNeighbours(m.r, m.c);
-	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct].join('|');
+	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, player.heardEl].join('|');
 	if (!pl.dlg) {
 		const dlg = pl.dlg = h('dialog.pl-page.pl-in', { 'aria-labelledby': 'pl-title' });
 		dlg.addEventListener('animationend', () => dlg.classList.remove('pl-in'), { once: true });
@@ -6765,7 +6991,7 @@ function plKeydown(e) {
 function dragDown(dlg, onDown) {
 	let y0 = null, dy = 0, id = null;
 	dlg.addEventListener('pointerdown', (e) => {
-		if (e.button !== 0 || fsOn() || !e.target.closest('.pl-top, .pl-pic') || e.target.closest('.pl-seek')) return;
+		if (e.button !== 0 || fsOn() || !e.target.closest('.pl-top, .pl-pic, .pl-pic-wrap') || e.target.closest('.pl-seek')) return;
 		y0 = e.clientY; dy = 0; id = e.pointerId;
 	});
 	dlg.addEventListener('pointermove', (e) => {
@@ -9902,6 +10128,39 @@ function heroWave(r, c) {
 	return soundBars(n, (k, of) => { const v = w && w.env ? loudAt(w, c.startMs + span * (k + 0.5) / of) : null; return v == null ? null : Math.max(0.08, v * 1.6); }, 'ci-wave');
 }
 
+/** What Share and Save make of clip [c]'s sound, in bytes: [clipWav]'s 16-bit stereo .wav of what the clip keeps. */
+const wavBytes = (c, rate) => 44 + Math.ceil((keptMs(c) / 1000) * rate) * 4;
+/** Each clip's [wavBytes] as last found, by clip and times; 0: none of its sound is in this browser. */
+const soundSizes = new Map();
+/** Fills [el] with the clip's sound: its size and where it is. Looked up beside the page, two lines kept for it meanwhile. */
+function soundPlace(el, r, c) {
+	const key = r.file + ':' + c.id + ':' + c.startMs + ':' + c.endMs + ':' + JSON.stringify(c.skips || []);
+	const paint = (bytes) => el.replaceChildren(...(bytes ? [h('span', 'Sound · ' + mb(bytes) + ' when shared'), h('span', 'In this browser’s own storage')] : [h('span', 'Sound · not saved in this browser')]));
+	if (soundSizes.has(key)) paint(soundSizes.get(key));
+	idb.forFile(r.file).then((segs) => {
+		const ctx = audio.ensure();
+		if (!ctx) return;
+		const here = segs.some((x) => x.startMs < c.endMs && x.startMs + (x.durMs || 30000) > c.startMs);
+		const bytes = here ? wavBytes(c, ctx.sampleRate) : 0;
+		/* (a rebuild while the first look was still under way leaves a new, empty element: it is painted too) */
+		if (soundSizes.get(key) === bytes && el.firstChild) return;
+		soundSizes.set(key, bytes);
+		paint(bytes);
+	});
+	return el;
+}
+/**
+ * The clip's video on the PC: its size as the PC measured it (left out while it hasn't), its folder and file name. Only the
+ * controller, who can bring the video here, is shown the folder: it isn't for every screen.
+ */
+function videoPlace(x) {
+	const v = x && x.v;
+	if (!v || v.state !== 'done') return null;
+	const bytes = v.video && v.video.bytes, path = v.output || '', cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+	const name = path.slice(cut + 1), folder = x.controller && cut > 0 ? path.slice(0, cut) : '';
+	return h('div.ci-file', h('span', bytes > 0 ? 'Video · ' + mb(bytes) : 'Video'), folder ? h('span', folder) : h('span', 'On the PC'), name ? h('span', name) : null);
+}
+
 /**
  * Clip info, as the phone's: the picture (the video's frame, or the clip's real sound), Play video and
  * Play audio, the name and its tags, the video card (the only place that speaks of the video), then
@@ -9957,6 +10216,7 @@ function clipPageRows(r, c, key, close) {
 		/* the tags, then + Tag while there are few: both open Edit note */
 		h('div.ci-tags', tags.map((t) => h('button.ci-tag', { type: 'button', 'aria-label': tagLabel(t) + '. Edit the note and tags', onclick: edit }, tagLabel(t))),
 			tags.length < 3 ? h('button.ci-tag.add', { type: 'button', 'aria-label': 'Add a tag', onclick: edit }, '+ Tag') : null),
+		h('div.ci-files', soundPlace(h('div.ci-file.sound'), r, c), videoPlace(x)),
 		videoCard(videoStand(r, c, x)),
 		h('div.ci-rows',
 			/* changes in Clip Studio not made into a video yet */
@@ -10101,6 +10361,7 @@ function settingsPages() {
 		{ id: 'listening', title: 'Listening', icon: 'head', summary: (s.autoListen ? 'Starts when connected' : 'Starts when you switch it on') + ' · ' + (s.duckPct === 100 ? 'mix silent' : 'mix lowered ' + s.duckPct + '%') + ' while a clip plays', items: [
 			{ kind: 'switch', id: 'autoListen', label: 'Start listening when connected', words: 'sound mix' },
 			{ kind: 'group', id: 'duckPct', label: 'When you play a clip, lower the mix', options: [[80, duck[80]], [90, duck[90]], [100, duck[100]]], words: 'sound duck volume' },
+			{ kind: 'select', id: 'spectrumFall', label: 'Spectrum smoothing', sub: 'How fast the spectrum in the player falls back. Slow is smoother.', options: Spectrum.FALLS, words: 'rta analyser analyzer graph player fall' },
 		] },
 		{ id: 'clips', title: 'Clips', icon: 'cut', summary: 'Clip that saves ' + lastSecWords() + ' · ' + (s.remindMin ? 'asks after ' + s.remindMin + ' min' : 'never asks'), items: [
 			{ kind: 'group', id: 'clipLastSec', label: 'Clip that saves the last', sub: 'One tap, for a moment already gone by', options: [[15, '15 s'], [30, '30 s'], [60, '1 min']], words: 'clip that last seconds' },

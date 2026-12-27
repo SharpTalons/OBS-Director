@@ -969,6 +969,10 @@ dialog.ci-page { padding: 0; width: 100%; height: 100%; max-width: 100%; max-hei
 .ci-title { margin: 0; font-size: 1.625rem; line-height: 2rem; font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .ci-meta { margin-top: 4px; color: var(--text-2); font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
 .ci-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: -4px; }
+/* where the clip's files are and how big: quiet, wrapped whole, and there to be copied */
+.ci-files { display: flex; flex-direction: column; gap: 8px; color: var(--muted); font-size: 0.8125rem; line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.ci-file { display: flex; flex-direction: column; }
+.ci-file.sound { min-height: 2.9em; }
 .ci-tag { min-height: 40px; padding: 0 14px; border: 0; border-radius: 12px; background: var(--lv-clip); color: var(--lv-clip-ink); font: inherit; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
 .ci-tag.add { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
 /* the video card: title, one line, at most one button, the bar */
@@ -1088,15 +1092,18 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-selhead .line-action[hidden] { display: none; }
 .rl-asks { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; padding: 0 16px; border: 0; border-radius: 24px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .rl-asks b { color: var(--blue-ink); font-weight: 600; }
-/* a box for each date, in the date's colour, one ring round it: the day is the session, its OBS recordings are its parts, a card
-   each, joined with 2 px between them. A card's header sticks under the search while its rows scroll, square once stuck (the
-   card's own corners round it at its top, so nothing shows through them) */
-.day-box { position: relative; margin-top: 12px; padding: 0 8px 8px; border-radius: 28px; background: color-mix(in srgb, var(--day) 22%, var(--ground)); }
+/* each date: its full date on the page's ground, and under it one ring round its recordings only, in the date's colour: the
+   day is the session, its OBS recordings are its parts, a card each, joined with 2 px between them, the same space between
+   ring and cards on every side. A card's header sticks under the search while its rows scroll, square once stuck (the card's
+   own corners round it at its top, so nothing shows through them) */
+.day-box { margin-top: 28px; }
+.rl-head + .day-box { margin-top: 12px; }
+.day-head { padding: 0 6px 8px; overflow-wrap: break-word; }
+.day-head h2 { margin: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.3; }
+.day-head p { margin: 2px 0 0; color: var(--text-2); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.day-ring { position: relative; padding: 8px; border-radius: 28px; background: color-mix(in srgb, var(--day) 22%, var(--ground)); }
 /* the ring, in the date's bright colour; over everything in the box, stuck headers too */
-.day-box::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 2px solid var(--day-line); border-radius: inherit; pointer-events: none; }
-.day-head { display: flex; align-items: center; gap: 14px; padding: 14px 8px 12px; }
-.day-head h3 { margin: 0; font-size: 1.375rem; font-weight: 600; line-height: 1.25; }
-.day-head small { color: var(--day-ink-soft); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.day-ring::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 2px solid var(--day-line); border-radius: inherit; pointer-events: none; }
 /* the cards read as one: round at the group's corners only (side by side on a wide window too, so a row's cards are one height) */
 .day-cards { display: flex; flex-wrap: wrap; gap: 2px; border-radius: 20px; overflow: clip; }
 .day-cards > .rl-card { flex: 1 1 420px; }
@@ -1111,23 +1118,15 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-pill small::after { content: attr(data-date); }
 .rl-card:not(.open) > .rl-strip { margin-top: 2px; }
 .rl-card.loose h4 { margin: 0; font-size: 1.0625rem; font-weight: 500; }
-.rl-head + .rl-month { margin-top: 5px; }
-.rl-month { margin: 22px 0 -2px; font-size: 0.9375rem; font-weight: 600; color: var(--text-2); }
 .rl-shead > .rl-name { gap: 12px; flex-direction: row; align-items: center; justify-content: flex-start; }
 .rl-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .rl-name .rl-title { font-size: 1.0625rem; font-weight: 500; font-variant-numeric: tabular-nums; }
 .rl-name .rl-file { color: var(--muted); font-size: 0.8125rem; }
-/* the date tile: the day big, the short month under it; today's filled with the day's bright tone */
-.rl-tile { flex: none; min-width: 52px; min-height: 56px; box-sizing: border-box; padding: 4px; border-radius: 16px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--day); color: var(--day-ink); }
-.rl-tile b { font-size: 1.375rem; font-weight: 700; line-height: 1.1; }
-.rl-tile small { font-size: max(10px, 0.6875rem); font-weight: 600; letter-spacing: .04em; line-height: 1.2; }
-.day-head .rl-tile small { color: inherit; }
-.rl-tile.today { background: var(--day-bright); color: var(--day-on-bright); }
 .rl-card.open > .rl-open { padding-top: 6px; }
 .rl-card .sp-rows > .sp-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .rl-card :is(.sp-tnum, .sp-num) { background: var(--day-bright); color: var(--day-on-bright); }
 /* the day's colours, as the phone app's: Sunday blue, Saturday teal, Monday to Friday violet (states keep green, amber and red).
-   The tile and the open header's tint are the day's tone; today's tile, the rail and the clip numbers its bright one. Glass too. */
+   The time pill and the box's tint are the day's tone; the ring, the rail and the clip numbers its bright one. Glass too. */
 :root { --day-sun: #3f75c0; --day-sun-bright: #a6c8ff; --day-sun-on: #00315f; --day-sat: #327e90; --day-sat-bright: #7fd6e8; --day-sat-on: #00363f;
 	--day-week: #7c66bf; --day-week-bright: #cdb8ff; --day-week-on: #2a1860; --day-other: #ad5a8a; --day-other-bright: #ffb0d2; --day-other-on: #4a0e30; --day-ink: #ffffff; }
 .day-sun { --day: var(--day-sun); --day-bright: var(--day-sun-bright); --day-on-bright: var(--day-sun-on); }
@@ -1501,7 +1500,14 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .pl-pic-wrap { flex: 1 1 0; min-height: 120px; display: flex; padding: 4px 16px 0; }
 .pl-pic { position: relative; flex: 1; min-width: 0; display: grid; place-items: center; overflow: hidden; border-radius: 28px; touch-action: none; user-select: none; -webkit-user-select: none; }
-.pl-pic.sound { background: color-mix(in srgb, var(--blue-tint) 30%, var(--ground)); }
+/* the sound's box is 16:9, the largest that fits the picture's place, in its middle; the place is as big as ever, so nothing
+   under it moves, and a swipe down works over all of it */
+.pl-pic-wrap.sound { container-type: size; touch-action: none; user-select: none; -webkit-user-select: none; }
+.pl-pic.sound { flex: none; width: 100%; max-height: 100%; aspect-ratio: 16 / 9; margin: auto; background: var(--lv-session); }
+@supports (width: 1cqw) { .pl-pic.sound { width: min(100cqw, 100cqh * 16 / 9); } }
+/* the clip's spectrum fills the whole box */
+.pl-spectrum { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pl-nospectrum { position: relative; max-width: 80%; text-align: center; color: var(--on-blue-tint); font-size: .9375rem; }
 .pl-pic.video { background: var(--media-ground); cursor: pointer; }
 .pl-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: var(--media-ground); }
 .pl-art { width: 100%; height: 100%; display: grid; place-items: center; }
@@ -1513,6 +1519,12 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-full { position: absolute; right: 8px; bottom: 8px; width: 48px; height: 48px; border: 0; border-radius: 24px; display: grid; place-items: center; background: var(--media-key-soft); color: var(--media-ink); cursor: pointer; }
 .pl-next { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 16px 8px 8px; border: 0; border-radius: 24px; background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; box-shadow: 0 6px 20px var(--shadow-float); }
 .pl-next[hidden] { display: none; }
+/* on the sound's box, which is low: no taller than its picture, and inside the graph, so the pitches under it and the levels
+   beside it stay readable (on a box too low for that, it goes to the foot) */
+.pl-pic.sound .pl-next { left: 8px; right: calc(1.1rem + 18px); bottom: clamp(4px, 100% - 7rem, 0.825rem + 10px); min-height: 56px; padding-top: 4px; padding-bottom: 4px; }
+.pl-pic.sound .pl-next-text small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* very low (large text, a phone on its side): the words alone, no small picture */
+@container (max-height: 140px) { .pl-pic.sound .pl-next { gap: 8px; padding-left: 12px; padding-right: 8px; } .pl-pic.sound .pl-next-art { display: none; } }
 .pl-next-art { width: 48px; height: 48px; flex: none; border-radius: 50%; overflow: hidden; }
 .pl-next-art .pl-art svg { height: 100%; max-width: none; }
 .pl-next-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -2104,7 +2116,7 @@ button.cl-head { cursor: pointer; }
 .cl-note { margin: 0; padding: 4px 16px; color: var(--text-2); font-size: 0.8125rem; }
 .cl-note.warn { color: var(--amber-ink); }
 :is(.q-line, .q-clip, .q-dl, .cl-open, .cl-head, .cl-share, .cl-file .round):focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -2px; }
-html.glass .day-box { background: color-mix(in srgb, var(--day) 26%, transparent); }
+html.glass .day-ring { background: color-mix(in srgb, var(--day) 26%, transparent); }
 html.glass .cl-big { background: var(--glass-faint); }
 .vbox .box-main { padding: 0 12px; font-size: 1rem; }
 /* rows pass under a stuck header: on glass it has to be solid */

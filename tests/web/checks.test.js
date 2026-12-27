@@ -57,8 +57,8 @@ function check(name, { recordings = [], first = false, pc: setup = () => {} }, b
 
 const tab = (page, name) => page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: new RegExp('^' + name) }).click();
 const connected = (page) => page.getByText('Connected to BOOTH-PC', { exact: true }).waitFor();
-/** The date boxes on Recordings, newest first: "26 Dec, 2 recordings · 1 clip". */
-const boxes = (page) => page.locator('section.day-box').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label').replace(/^.*?(\d+ Dec)/, '$1')));
+/** The dates on Recordings, newest first, each as its heading and the line under it: "26 Dec, 2 recordings · 1 clip". */
+const boxes = (page) => page.locator('section.day-box').evaluateAll((all) => all.map((b) => b.querySelector('h2').textContent.replace(/^\D*(\d+ Dec).*$/, '$1') + ', ' + b.querySelector('.day-head p').textContent));
 const rows = (page) => page.getByRole('button', { name: /^Clip info: / });
 const kept = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('obsdirector.recordings')));
 /** Waits until [read] gives something [ok] takes, and returns it. */
@@ -121,7 +121,7 @@ check('a recording 10 minutes after the last one, past midnight, is the same ses
 });
 
 check('a recording 11 minutes after the last one, past midnight, is its own session', { recordings: [night(6), evening(145)] }, async (page) => {
-	await showsBoxes(page, ['27 Dec, 1 recording · 1 clip', '26 Dec, 1 recording · 1 clip']);
+	await showsBoxes(page, ['27 Dec, Yesterday · 1 recording · 1 clip', '26 Dec, 1 recording · 1 clip']);
 });
 
 /* an hour's pause: 21:30 to 23:55, with 1 h 25 min in the file */
@@ -237,4 +237,212 @@ check('a clip marked while OBS records is saved, in that recording', { pc: (pc) 
 	await tab(page, 'Recordings');
 	await until(() => rows(page).count(), (n) => n === 1, 'the clip on Recordings');
 	await page.getByRole('button', { name: /live/ }).first().waitFor();
+});
+
+/* ---------------- dates and rings ---------------- */
+
+check('each date is headed in full above its ring, and the ring goes round its recordings only', {
+	recordings: [session('b', dec(27, 10, 0), 30, [['two.mkv', 0, 30]], [['c2', 5, 6, 'Closing']]), session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', 5, 6, 'Welcome']])],
+}, async (page) => {
+	await tab(page, 'Recordings');
+	await page.getByRole('heading', { level: 2, name: 'Sunday, 27 December 2026' }).waitFor();
+	await page.getByRole('heading', { level: 2, name: 'Saturday, 26 December 2026' }).waitFor();
+	assert.equal(await page.getByRole('heading', { name: 'December 2026', exact: true }).count(), 0, 'no month heading');
+	const shape = await page.locator('section.day-box').evaluateAll((all) => all.map((b) => {
+		const head = b.querySelector('.day-head'), ring = b.querySelector('.day-ring'), o = ring.getBoundingClientRect(), i = ring.firstElementChild.getBoundingClientRect();
+		return { inRing: ring.contains(head), above: head.getBoundingClientRect().bottom <= o.top, gaps: [i.left - o.left, i.top - o.top, o.right - i.right, o.bottom - i.bottom].map(Math.round), inside: [...ring.children].map((x) => x.className) };
+	}));
+	for (const one of shape) assert.deepEqual(one, { inRing: false, above: true, gaps: [8, 8, 8, 8], inside: ['day-cards'] });
+});
+
+/* ---------------- a clip's files ---------------- */
+
+/** Keeps [wav] (made in the page) as the saved sound of session [file] from its start. */
+const keepSound = (page, file, { rate = 48000, seconds = 30, channels = 1, hz = 1000, right = 1, at = 0 } = {}) => page.evaluate(async (o) => {
+	const n = o.rate * o.seconds, size = n * o.channels * 2, v = new DataView(new ArrayBuffer(44 + size));
+	const str = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
+	str(0, 'RIFF'); v.setUint32(4, 36 + size, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, o.channels, true);
+	v.setUint32(24, o.rate, true); v.setUint32(28, o.rate * o.channels * 2, true); v.setUint16(32, o.channels * 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, size, true);
+	for (let i = 0; i < n; i++) for (let c = 0; c < o.channels; c++) v.setInt16(44 + (i * o.channels + c) * 2, Math.round(Math.sin((2 * Math.PI * o.hz * i) / o.rate) * 32767 * (c ? o.right : 1)), true);
+	await idb.put({ id: o.file + ':' + o.at, file: o.file, startMs: o.at, durMs: o.seconds * 1000, mime: 'audio/wav', blob: new Blob([v.buffer], { type: 'audio/wav' }), at: Date.now() });
+}, { file, rate, seconds, channels, hz, right, at });
+const short = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.25, 'Welcome']])];
+const video = (pc) => { pc.jobs = [{ id: 'j', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', created: 1, output: 'C:\\Videos\\Service\\Welcome.mp4', video: { w: 1920, h: 1080, bytes: 398458880 } }]; };
+async function clipPage(page) {
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	return page.locator('.ci-files');
+}
+
+check('the clip page says how big the sound and the video are, and where', { recordings: short(), pc: video }, async (page) => {
+	await connected(page);
+	await keepSound(page, 'session-a');
+	const files = await clipPage(page);
+	await files.getByText('Video · 380 MB').waitFor();
+	await files.getByText('C:\\Videos\\Service', { exact: true }).waitFor();
+	await files.getByText('Welcome.mp4', { exact: true }).waitFor();
+	await files.getByText('In this browser’s own storage').waitFor();
+	/* the size said is the size of the file Share makes */
+	const real = await page.evaluate(async () => { const r = recordings.find((x) => x.file === 'session-a'), c = r.clips[0]; return { made: (await clipWav(r, c)).blob.size, said: wavBytes(c, audio.ctx.sampleRate), text: mb(wavBytes(c, audio.ctx.sampleRate)) }; });
+	assert.equal(real.said, real.made);
+	await files.getByText('Sound · ' + real.text + ' when shared').waitFor();
+});
+
+check('a clip with no sound here says so, and only the controller is shown the PC’s folder', { recordings: short(), pc: (pc) => { video(pc); pc.welcome = { canSendClipList: false, canControl: false }; } }, async (page) => {
+	await connected(page);
+	const files = await clipPage(page);
+	await files.getByText('Sound · not saved in this browser').waitFor();
+	await files.getByText('On the PC', { exact: true }).waitFor();
+	assert.doesNotMatch(await files.innerText(), /Service|C:/);
+});
+
+/* ---------------- the spectrum ---------------- */
+
+check('the spectrum’s maths: level, place, tilt, fall and silence', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, N = S.SIZE, columns = 716;
+		const sine = (hz, rate, amp = 1) => Float32Array.from({ length: N }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate));
+		const power = (x) => S.addPower(x, new Float64Array(N / 2 + 1));
+		const out = {};
+		for (const rate of [44100, 48000]) {
+			out[rate] = [100, 1000, 10000].map((want) => {
+				const bin = Math.round((want * N) / rate), hz = (bin * rate) / N, p = power(sine(hz, rate)), cols = S.columns(p, rate, new Float32Array(columns));
+				let top = 0;
+				for (let i = 1; i < columns; i++) if (cols[i] > cols[top]) top = i;
+				/* between bins the Hann window reads a little low, never more than 1.43 dB */
+				const off = power(sine(hz + rate / N / 2, rate));
+				return { db: 10 * Math.log10(Math.max(...p)), shown: cols[top] - S.tilt(hz), away: Math.abs((top + 0.5) - S.across(hz) * columns), off: 10 * Math.log10(Math.max(...off)) };
+			});
+			out['above' + rate] = S.columns(power(sine(1000, rate)), rate, new Float32Array(columns)).every((v, i) => S.at(i / columns) <= rate / 2 || v === -Infinity);
+		}
+		out.tilt = [S.tilt(500), S.tilt(1000), S.tilt(2000), S.tilt(4000)];
+		out.fall = S.FALLS.map(([rate]) => [60, 120].map((fps) => {
+			const l = Float32Array.of(0);
+			for (let i = 0; i < fps / 2; i++) S.fall(l, null, rate, 1 / fps);
+			return [rate, l[0]];
+		}));
+		const rise = S.fall(Float32Array.of(-80), Float32Array.of(-3), 8, 1 / 60)[0];
+		const silent = S.columns(power(new Float32Array(N)), 48000, new Float32Array(columns));
+		out.rise = rise;
+		out.silent = Math.max(...S.fall(new Float32Array(columns).fill(S.FLOOR), silent, 30, 1));
+		return out;
+	});
+	for (const rate of [44100, 48000]) {
+		for (const x of got[rate]) {
+			assert.ok(Math.abs(x.db) < 0.01, rate + ' level ' + x.db);
+			assert.ok(Math.abs(x.shown) < 0.1, rate + ' shown ' + x.shown);
+			assert.ok(x.away <= 1, rate + ' place, columns away ' + x.away);
+			assert.ok(x.off < 0 && x.off > -1.43, rate + ' between bins ' + x.off);
+		}
+		assert.ok(got['above' + rate], 'nothing above half of ' + rate);
+	}
+	assert.deepEqual(got.tilt.map((v) => Math.round(v * 100) / 100), [-4.5, 0, 4.5, 9]);
+	for (const both of got.fall) for (const [rate, db] of both) assert.ok(Math.abs(db - Math.max(-90, -rate / 2)) < 0.001, rate + ' dB a second: ' + db);
+	assert.equal(got.rise, -3, 'rises at once');
+	assert.equal(got.silent, -90, 'silence is empty');
+});
+
+const loudest = (page) => page.evaluate(() => Math.max(...(Spectrum.levels || [Spectrum.FLOOR])));
+async function playWelcome(page) {
+	await (await clipPage(page)).waitFor();
+	await page.getByRole('button', { name: 'Play audio' }).click();
+	await page.locator('canvas.pl-spectrum').waitFor();
+}
+
+for (const [name, sound, db] of [['a mono clip reads full scale', {}, 0], ['one side of two reads 3 dB down', { channels: 2, right: 0 }, -3]]) {
+	check('the spectrum hears the clip playing: ' + name, { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+		await keepSound(page, 'session-a', sound);
+		await playWelcome(page);
+		/* the page's clock stands for the frames */
+		const heard = await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v >= db - 1.5, 'the sine');
+		assert.ok(heard <= db + 0.1 && heard >= db - 1.5, 'read ' + heard);
+		await page.evaluate(() => player.pause());
+		await until(async () => { await page.clock.runFor(1000); return loudest(page); }, (v) => v === -90, 'fallen to the floor');
+		/* the live mix is not in it */
+		await page.evaluate(() => { const o = audio.ctx.createOscillator(); o.connect(audio.liveGain); o.start(); player.resume(); player.stopSources(); });
+		await page.clock.runFor(1000);
+		assert.equal(await loudest(page), -90);
+	});
+}
+
+check('Spectrum smoothing is found by the search, and kept', {}, async (page) => {
+	await tab(page, 'Settings');
+	await page.getByRole('searchbox').fill('spectrum');
+	await page.clock.runFor(500);
+	await page.getByRole('combobox', { name: 'Spectrum smoothing' }).selectOption('Very slow');
+	await until(() => page.evaluate(() => settings.spectrumFall), (v) => v === 8, 'kept');
+	await page.reload();
+	await page.getByRole('navigation', { name: 'Main' }).waitFor();
+	assert.equal(await page.evaluate(() => settings.spectrumFall), 8);
+});
+
+/** The player's picture: the boxes on the page, and where the spectrum's graph and numbers are. */
+const playerShape = (page) => page.evaluate(() => {
+	const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+	const wrap = getComputedStyle(document.querySelector('.pl-pic-wrap')), pad = (side) => parseFloat(wrap['padding' + side]), outer = box('.pl-pic-wrap');
+	/* the place inside its margins */
+	const room = { x: outer.x + pad('Left'), y: outer.y + pad('Top'), w: outer.w - pad('Left') - pad('Right'), h: outer.h - pad('Top') - pad('Bottom') };
+	return { pic: box('.pl-pic'), place: outer, room, under: ['.pl-side .pl-heading', '.pl-side .pl-seek', '.pl-side .pl-keys'].map(box), ground: getComputedStyle(document.querySelector('.pl-pic')).backgroundColor, area: Spectrum.area, levels: Spectrum.levels.length, dpr: devicePixelRatio };
+});
+
+for (const [width, height] of [[360, 740], [412, 900], [412, 600], [1280, 800], [844, 390]]) {
+	check('the spectrum’s box is 16:9 in the middle of its place, its numbers beside the graph, at ' + width + ' × ' + height, { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+		await page.setViewportSize({ width, height });
+		await keepSound(page, 'session-a');
+		await playWelcome(page);
+		await page.clock.runFor(1000);
+		const got = await playerShape(page), { pic, place, room, area } = got;
+		assert.ok(Math.abs(pic.w / pic.h - 16 / 9) < 0.02, 'shape ' + pic.w + ' × ' + pic.h);
+		assert.ok(Math.abs((pic.x - room.x) - (room.x + room.w - pic.x - pic.w)) <= 1 && Math.abs((pic.y - room.y) - (room.y + room.h - pic.y - pic.h)) <= 1, 'in the middle: ' + JSON.stringify([pic, room]));
+		assert.ok(pic.w <= room.w + 0.5 && pic.h <= room.h + 0.5, 'inside its place');
+		/* as large as fits: the whole width between the margins, or the whole height */
+		assert.ok(pic.w >= room.w - 1 || pic.h >= room.h - 1, 'as large as fits: ' + JSON.stringify([pic, room]));
+		assert.equal(got.ground, 'rgb(0, 49, 95)');
+		assert.ok(area.right + 4 <= area.numbers, 'the graph ends before the numbers');
+		assert.equal(got.levels, Math.round(area.right * got.dpr));
+		assert.ok((area.bottom - area.top) / 9 * area.every >= area.line, 'the numbers don’t touch');
+		/* nothing that sounds reaches the strip between the graph and the numbers */
+		const over = await page.evaluate(() => {
+			const c = Spectrum.canvas, a = Spectrum.area, k = c.width / c.clientWidth;
+			return c.getContext('2d').getImageData(Math.ceil(a.right * k) + 1, 0, Math.floor((a.numbers - a.right) * k) - 2, c.height).data.filter((v, i) => i % 4 === 3 && v).length;
+		});
+		assert.equal(over, 0, 'pixels between the graph and the numbers');
+		/* a swipe down over the place, beside or above the box, makes the player small */
+		await page.mouse.move(place.x + 6, place.y + 4);
+		await page.mouse.down();
+		await page.mouse.move(place.x + 6, place.y + 400, { steps: 8 });
+		await page.mouse.up();
+		await page.clock.runFor(1000);
+		await page.locator('canvas.pl-spectrum').waitFor({ state: 'detached' });
+	});
+}
+
+check('switching to the video and back moves nothing under the picture', { recordings: short(), pc: (pc) => { video(pc); pc.on['video.fetch'] = () => ({ state: 'ready', token: 't' }); } }, async (page) => {
+	await connected(page);
+	await keepSound(page, 'session-a');
+	await playWelcome(page);
+	await page.clock.runFor(1000);
+	const sound = await playerShape(page);
+	await page.getByRole('button', { name: 'Video', exact: true }).click();
+	await page.locator('.pl-pic.video').waitFor();
+	await page.clock.runFor(500);
+	const then = await page.evaluate(() => ['.pl-side .pl-heading', '.pl-side .pl-seek', '.pl-side .pl-keys'].map((q) => Math.round(document.querySelector(q).getBoundingClientRect().y)));
+	assert.deepEqual(then, sound.under.map((b) => Math.round(b.y)));
+	await page.getByRole('button', { name: 'Sound', exact: true }).click();
+	await page.locator('canvas.pl-spectrum').waitFor();
+	await page.clock.runFor(500);
+	assert.deepEqual((await playerShape(page)).pic, sound.pic);
+});
+
+check('the Next card at a clip’s end lies inside the graph, clear of the pitches and the levels', { recordings: [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.1, 'Welcome'], ['c2', 0.2, 0.3, 'Sermon']])], pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await page.setViewportSize({ width: 360, height: 740 });
+	await keepSound(page, 'session-a');
+	await playWelcome(page);
+	await page.evaluate(() => player.finish());
+	await page.clock.runFor(1000);
+	const got = await page.evaluate(() => {
+		const b = document.querySelector('.pl-pic').getBoundingClientRect(), n = document.querySelector('.pl-pic .pl-next').getBoundingClientRect(), a = Spectrum.area;
+		return { top: n.top - b.top, right: n.right - b.left, foot: b.bottom - n.bottom, numbers: a.numbers, line: a.line };
+	});
+	assert.ok(got.top >= 0 && got.right <= got.numbers && got.foot >= got.line + 5, JSON.stringify(got));
 });

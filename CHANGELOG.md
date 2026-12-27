@@ -15,6 +15,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide blue box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
 - Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
 - Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
+
+### Changed
+- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Browser: **Edit audio opens with the playhead where you were listening,** also when you were watching the clip's video, and at the clip's start once it has played to the end.
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
 - PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
@@ -31,7 +34,6 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ## [0.40.0] - 2026-12-27
 
 ### Changed
-- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Phone: **the app no longer closes itself when you switch to another app** or open recent apps. It stays open and connected, on the page you left, like any other app. A clip's video waits paused, where it was. Swiping the app away still closes it, unless it is listening, clipping, playing or saving.
 
 ### Fixed

@@ -57,7 +57,7 @@ object ClipKeeper {
         val from = (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0)
         val to = c.endMs + ClipAudio.SPARE_MS
         // a rebuilt clip's own copy is what there is of it: kept while it holds the clip, never cut again from the session
-        if (fileOf(c) != null && (c.unplaced || c.rebuilt && c.startMs >= c.ownFromMs && c.endMs <= c.ownToMs)) return
+        if (fileOf(c) != null && (c.fromOwn || c.rebuilt && c.startMs >= c.ownFromMs && c.endMs <= c.ownToMs)) return
         // already holds this clip's stretch
         if (fileOf(c) != null && c.ownFromMs <= from && c.ownToMs >= to) return
         val pieces = Director.sessionAudio(r, from, to)

@@ -47,7 +47,14 @@ data class Clip(
     val unplaced: Boolean = false,
     /** the id a rescue had given it, until the PC said which clip it is */
     val was: String = "",
+    /** its times are a PC's, a sent list's or a video's: only where its own copy lies is still a guess */
+    val timed: Boolean = false,
+    /** the person set its times by its own copy of the sound: it goes on playing that copy, and is never moved for them */
+    val ownOnly: Boolean = false,
 ) {
+    /** its sound is its own copy */
+    val fromOwn: Boolean get() = unplaced || ownOnly
+
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =
         audioSource == "obs" && repairedFile.isNotEmpty() && fromMs >= repairedFromMs && toMs <= repairedToMs
@@ -182,6 +189,8 @@ data class Recording(
     val sessionGaps: List<Gap> = emptyList(),
     /** made by a rescue from what was left: never cleared away by age */
     val rebuilt: Boolean = false,
+    /** nothing says when it was made: [startedAt] is the earliest thing known about it */
+    val startGuessed: Boolean = false,
 ) {
     /** The OBS recordings this entry covers, in its own timeline. */
     fun obsSpans(): List<ObsSpan> = if (session) obs else listOf(ObsSpan(file, 0, Long.MAX_VALUE / 4, 0))

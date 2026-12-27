@@ -1017,7 +1017,7 @@ object Director {
      */
     fun savedClipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
         // where it is in the session is a guess: only its own copy is surely its sound
-        if (c.unplaced) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
+        if (c.fromOwn) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
         if (c.obsCovers(fromMs, toMs)) {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)
@@ -1044,7 +1044,7 @@ object Director {
      * covers that stretch, the live copy otherwise (always there as the fallback).
      */
     suspend fun clipAudio(r: Recording, c: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
-        if (c.unplaced) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
+        if (c.fromOwn) ClipKeeper.fileOf(c)?.let { return listOf(it to c.ownFromMs) }
         if (c.obsCovers(fromMs, toMs)) {
             val f = File(dev.sharptalons.obsdirector.core.RepairManager.dir, c.repairedFile)
             if (f.exists()) return listOf(f to c.repairedFromMs)

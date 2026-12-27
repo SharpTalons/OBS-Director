@@ -91,7 +91,7 @@ object RepairManager {
             // 2. each clip: the OBS sound if it qualifies, the live sound if it no longer does
             for (c in now.clips) {
                 // where it is in the session is a guess: nothing is put together from it
-                if (c.unplaced) continue
+                if (c.fromOwn) continue
                 val inside = now.obs.any { sp -> sp.fromMs < c.endMs && sp.toMs > c.startMs && syncs[sp.file]?.state == Sync.SYNCED && syncs[sp.file]?.trackMatchesLive == true }
                 val want = if (c.sourceChosen) c.audioSource == "obs" else ClipRepair.qualifies(c, now, sources, every)
                 if (!c.sourceChosen && inside && failedNow.any { it.fromMs < c.endMs && it.toMs > c.startMs } && ClipRepair.choppy(c, now)) failedLineUp++

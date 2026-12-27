@@ -52,7 +52,7 @@ object PeaksCache {
     }
 
     private fun keyOf(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long) =
-        "clip:${r.file}|${c.id}|$fromMs-$toMs|${c.repairedFile}|${c.ownFile}"
+        "clip:${r.file}|${c.id}|$fromMs-$toMs|${c.repairedFile}|${c.ownFile}" + if (c.fromOwn) "|${c.ownFromMs}" else ""
 
     /** [forClip]'s answer if it is in memory already, to draw in this same frame. */
     fun inMemory(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long): FloatArray? =
@@ -68,7 +68,7 @@ object PeaksCache {
             DataInputStream(kept.inputStream().buffered()).use { inp ->
                 if (inp.readUTF() != key) null else FloatArray(inp.readInt()) { inp.readFloat() }
             }
-        }.getOrNull()
+        }.getOrNull()?.takeIf { p -> p.any { it > 0f } } // silence may only be sound that wasn't there then
         val out = read ?: work().also { p ->
             runCatching {
                 DataOutputStream(kept.outputStream().buffered()).use { o -> o.writeUTF(key); o.writeInt(p.size); p.forEach { o.writeFloat(it) } }

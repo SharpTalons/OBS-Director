@@ -5,6 +5,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Fixed
+- Phone: recordings got back from a lost list have their right dates and order, their clips are with their session again and play, and lost waveforms are drawn again while the phone is idle.
+
 ## [0.41.0] - 2026-12-27
 
 ### Added

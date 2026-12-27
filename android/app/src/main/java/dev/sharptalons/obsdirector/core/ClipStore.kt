@@ -31,6 +31,8 @@ data class RescueState(
     val done: Boolean = false,
     /** the list files as they were have been put aside for this rescue */
     val aside: Boolean = false,
+    /** how far what an earlier rescue wrote has been put right ([Rescue.heal]) */
+    val healed: Int = 0,
 )
 
 /** Recordings and their clips, kept as one JSON file on this device. */
@@ -275,6 +277,34 @@ object ClipStore {
         return list.map { r -> r.copy(clips = r.clips.map { if (gone(it)) it.copy(repairedFile = "", repairedFromMs = 0, repairedToMs = 0, repairedAt = 0) else it }) }
     }
 
+    /**
+     * Takes on what [next] changes of [was] (the list, or a part of it), worked out without holding the list up. Only if
+     * every entry it changes is still as it was then; false when one isn't, and nothing is done. Saved only for a change.
+     */
+    @Synchronized
+    internal fun swap(was: List<Recording>, next: List<Recording>): Boolean {
+        val before = was.associateBy { it.file }
+        val after = next.associateBy { it.file }
+        val touched = (before.keys + after.keys).filter { before[it] != after[it] }.toSet()
+        if (touched.isEmpty()) return true
+        val now = state.value
+        val current = now.associateBy { it.file }
+        if (touched.any { current[it] != before[it] }) return false
+        save((now.filter { it.file !in touched } + touched.mapNotNull { after[it] }).sortedByDescending { it.startedAt })
+        return true
+    }
+
+    /**
+     * What an earlier rescue wrote has been put right. The first time, a phone with clips still guessed asks the PC once
+     * more, which may know them now.
+     */
+    @Synchronized
+    internal fun healed(version: Int) {
+        if (rescueState.value.healed >= version) return
+        val guessed = state.value.any { r -> r.clips.any { it.unplaced || "times" in it.guessed } }
+        setRescue { it.copy(healed = version, askPc = it.askPc || guessed) }
+    }
+
     /** The PC's lists have been looked at (or it has none). */
     @Synchronized
     internal fun askedPc() = setRescue { it.copy(askPc = false) }
@@ -365,9 +395,13 @@ object ClipStore {
     }
 
     /** What the person changes is no longer a guess: a later source won't write over it. */
-    private fun changed(old: Clip, new: Clip): Clip {
+    private fun changed(old: Clip, edit: Clip): Clip {
+        val retimed = old.startMs != edit.startMs || old.endMs != edit.endMs || old.skips != edit.skips
+        // their times end any estimate; an estimated clip was set by its own copy, which it goes on playing
+        val new = if (!retimed) edit else edit.copy(unplaced = false, timed = false,
+            ownOnly = edit.ownOnly || (old.unplaced || edit.unplaced) && edit.ownFile.isNotEmpty())
         if (new.guessed.isEmpty()) return new
-        val set = listOfNotNull("times".takeIf { old.startMs != new.startMs || old.endMs != new.endMs || old.skips != new.skips },
+        val set = listOfNotNull("times".takeIf { retimed },
             "note".takeIf { old.note != new.note }, "tags".takeIf { old.tags != new.tags }, "number".takeIf { old.number != new.number },
             "name".takeIf { old.name != new.name }, "favourite".takeIf { old.favourite != new.favourite })
         return if (set.isEmpty()) new else new.copy(guessed = new.guessed - set.toSet() - "sound")
@@ -419,7 +453,7 @@ object ClipStore {
         File(folder, "repaired").listFiles()?.forEach { it.delete() }
         (ListCopies.all(folder) + File(folder, "rescue").listFiles().orEmpty()).forEach { it.delete() }
         loadedOk = true
-        setRescue { RescueState(done = true) }
+        setRescue { RescueState(done = true, healed = it.healed) }
         save(live.map { it.copy(clips = emptyList()) })
         return done.size
     }

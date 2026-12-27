@@ -44,6 +44,8 @@ class DirectorApp : Application() {
         UpdateController.init(this)
         // puts the list back together if it was lost, off this thread
         dev.sharptalons.obsdirector.core.RescueRun.start(this)
+        // waveforms whose loudness was lost are drawn again, while the phone does nothing else
+        dev.sharptalons.obsdirector.core.Waveforms.start(this)
         ClipStore.startNote?.let { Director.toast(it) }
         // clips made before this version, or whose copy was never finished, get their own sound now
         dev.sharptalons.obsdirector.core.ClipKeeper.catchUp()

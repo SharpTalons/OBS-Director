@@ -196,6 +196,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     c.tags.forEach { t -> TagChip(tagLabel(t), on = true) { note() } }
                     if (c.tags.size < 3) TagChip("+ Tag", on = false) { note() }
                 }
+                ClipFileLines(r, c, onPhone, job)
             }
             // the video card: one next step at a time
             card?.let { k ->

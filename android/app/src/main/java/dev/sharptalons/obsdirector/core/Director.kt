@@ -1002,6 +1002,14 @@ object Director {
         return listOfNotNull(ClipKeeper.fileOf(c)?.let { it to c.ownFromMs })
     }
 
+    /** The saved pieces of [r] that hold any of [fromMs]..[toMs], each with its file; like [savedClipAudio], it finishes nothing. */
+    fun sessionPieces(r: Recording, fromMs: Long, toMs: Long): List<Pair<File, AudioSeg>> {
+        val segments = capture?.takeIf { it.id == r.file }?.segments() ?: r.audioSegments()
+        return ClipStore.audioFor(r, fromMs, toMs, segments).mapNotNull { (file, startMs) ->
+            segments.firstOrNull { it.startMs == startMs && it.name == file.name }?.let { file to it }
+        }
+    }
+
     /** How far the live session [file]'s audio is saved, or null if it isn't the live one. */
     fun savedUntilMs(file: String): Long? = capture?.takeIf { it.id == file }?.savedUntilMs()
 

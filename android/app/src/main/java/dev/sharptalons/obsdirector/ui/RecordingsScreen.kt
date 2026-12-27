@@ -499,17 +499,15 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 }
                 lines.forEachIndexed { at, line ->
                     when (line) {
-                        is Line.Month -> item(line.key) { MonthHeading(line.label) }
-                        is Line.DayHead -> item(line.key) {
-                            DayHeading(line.at, dateKey(line.at) == dateKey(today), sessionWords(line.at, time = false, now = today), dayFacts(line.sessions, line.clips), line.hue)
-                        }
+                        is Line.DayHead -> item(line.key) { DayHeading(fullDate(line.at), dayLine(line.at, line.sessions, line.clips, now = today), first = at == 0) }
+                        is Line.DayTop -> item(line.key) { DayTop(line.hue) }
                         is Line.DayFoot -> item(line.key) { DayFoot(line.hue) }
-                        is Line.Loose -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), false, null) } }
+                        is Line.Loose -> item(line.key) { BoxPart(line.hue, line.boxTop, line.boxEnd, line.opens) { CardHead(null, line.hue, "No recording", looseFacts(line.clips.size), false, null) } }
                         // a search's card: tapping a session's header clears the filter and opens it
                         is Line.Match -> item(line.key) {
                             val s = line.s
                             val facts = if (s == null) looseFacts(line.shown, line.of) else matchFacts(s.lengthMs, s.live, line.shown, line.of, line.videos)
-                            BoxPart(line.hue, line.boxTop, line.boxEnd) {
+                            BoxPart(line.hue, line.boxTop, line.boxEnd, line.opens) {
                                 CardHead(s?.at, line.hue, if (s == null) "No recording" else facts, facts.takeIf { s == null },
                                     s != null && dateKey(s.at) != line.boxKey,
                                     if (s != null) ({ clearFilter(); setOpen(s.id, true); goTo = s.id to null }) else null)
@@ -539,10 +537,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val stuck by remember(line.key) {
                                 derivedStateOf {
                                     val seen = listState.layoutInfo.visibleItemsInfo
-                                    seen.firstOrNull { it.key == line.key }?.offset == 0 && seen.none { it.key == "day-" + line.boxKey && it.offset >= 0 }
+                                    seen.firstOrNull { it.key == line.key }?.let { it.offset <= 0 } == true && seen.none { it.key == "day-" + line.boxKey && it.offset >= 0 }
                                 }
                             }
-                            BoxPart(line.hue, line.boxTop, line.boxEnd) {
+                            // at the top or past it, the box runs straight up under the search: no round top there
+                            BoxPart(line.hue, line.boxTop, line.boxEnd, line.opens && !stuck) {
                                 Box(Modifier.testTag("head-${s.id}").onSizeChanged { headPx = maxOf(headPx, it.height) }) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
                                     val behind = s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sentLists) && !line.open && rememberListState(s.obs.file).kind == ListKind.CHANGED

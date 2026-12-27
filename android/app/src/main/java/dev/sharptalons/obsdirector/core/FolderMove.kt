@@ -44,15 +44,16 @@ object FolderMove {
     private fun run(app: Context) {
         val old = listOf(Environment.DIRECTORY_MOVIES, Environment.DIRECTORY_MUSIC, Environment.DIRECTORY_DOWNLOADS)
             .map { File(Environment.getExternalStoragePublicDirectory(it), SavedFiles.MAIN) }
-        // which file each video's saved copy stands for, while they are all still where they were
+        SavedClips.init(app)
+        // which file each video's and clip's saved copy stands for, while they are all still where they were
         val savedAt = synchronized(SavedFiles.lock) {
-            PhoneVideos.videos.value.values.map { it.savedUri }.filter { it.isNotEmpty() }.distinct()
+            (PhoneVideos.videos.value.values.map { it.savedUri } + SavedClips.saved.value.values.map { it.address }).filter { it.isNotEmpty() }.distinct()
                 .mapNotNull { address -> SavedFiles.pathOf(app, address)?.let { File(it).canonicalPath to address } }
                 .groupBy({ it.first }, { it.second })
         }
         val result = FolderMover(
             main = SavedFiles.mainFolder(), old = old, journal = File(app.filesDir, "folder-move"), savedAt = savedAt,
-            store = { from, to -> PhoneVideos.moved(from, PlainFiles.addressOf(to)) },
+            store = { from, to -> PlainFiles.addressOf(to).let { at -> PhoneVideos.moved(from, at) && SavedClips.moved(app, from, at) } },
             lock = SavedFiles.lock, log = { AppLog.w("files", it) },
             goOn = { wanted(app) },
             onMoved = { from, to -> SavedFiles.movedTo(from.path, to) },

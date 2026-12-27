@@ -279,7 +279,6 @@ internal fun keptUntilWords(startedAt: Long, days: Int): String =
     if (days > 0) "Sound kept until " + SimpleDateFormat("EEEE d MMMM", Locale.getDefault()).format(Date(startedAt + days * 86_400_000L)) else "Sound kept until you delete it"
 
 /** A date box's corners, and a card's inside it. */
-private val BOX_TOP = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 private val BOX_CORNER = 28.dp
 private val CARD_CORNER = 20.dp
 /** where two cards of a box meet */
@@ -298,71 +297,70 @@ private fun cardTop(): Shape = (if (LocalBoxPlace.current.first) CARD_CORNER els
 internal fun Modifier.cardEnd(ends: Boolean): Modifier =
     if (ends) clip((if (LocalBoxPlace.current.second) CARD_CORNER else JOINT_CORNER).let { RoundedCornerShape(bottomStart = it, bottomEnd = it) }) else this
 
-/** A month's heading over its date boxes: "December 2026". */
+/**
+ * A date's heading, on the page's ground above its box: the date in full and, quietly under it, "Today · 2 recordings · 1 clip".
+ * Clear space above parts it from the date before ([first]: less, under the search); it keeps close to its own ring.
+ */
 @Composable
-internal fun MonthHeading(label: String) {
-    Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium, color = T.text2),
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 10.dp).semantics { heading() })
+internal fun DayHeading(date: String, facts: String, first: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(start = BOX_INSET + CARD_INSET, end = BOX_INSET, top = if (first) 10.dp else 28.dp, bottom = 8.dp)
+        .semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+        Text(date, style = Type.title.copy(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold))
+        Text(facts, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
+    }
 }
 
 /**
- * A part of a date box between its heading and its foot: the day's colour, the card inside it ([first], [last] of the box),
- * and its share of the box's ring.
+ * A part of a date box between its top and its foot: the day's colour, the card inside it ([first], [last] of the box),
+ * and its share of the box's ring. [opens]: the box's round top ends in this part.
  */
 @Composable
-internal fun BoxPart(hue: DayHue, first: Boolean, last: Boolean, content: @Composable () -> Unit) {
+internal fun BoxPart(hue: DayHue, first: Boolean, last: Boolean, opens: Boolean = false, content: @Composable () -> Unit) {
     val tone = DayTones.of(hue)
-    Box(Modifier.fillMaxWidth().background(tone.box).boxRing(tone.bright).padding(horizontal = BOX_INSET)) {
+    Box(Modifier.fillMaxWidth().background(tone.box).boxRing(tone.bright, opens).padding(horizontal = BOX_INSET)) {
         CompositionLocalProvider(LocalBoxPlace provides (first to last)) { content() }
     }
 }
 
 /**
- * A date box's heading: the date tile (today's filled bright), the day's name big ("Today", "Sunday") and "2 recordings · 5 clips"
- * in the day's colour.
+ * A date box's top: where its ring begins, as far above the first card as the ring is beside it. The round corners are taller
+ * than this part, so the first card's part draws the rest of them ([BoxPart]'s opens).
  */
 @Composable
-internal fun DayHeading(at: Long, today: Boolean, name: String, facts: String, hue: DayHue) {
+internal fun DayTop(hue: DayHue) {
     val tone = DayTones.of(hue)
-    Row(Modifier.fillMaxWidth().clip(BOX_TOP).background(tone.box).boxRing(tone.bright, top = true).padding(start = BOX_INSET + CARD_INSET, end = 12.dp, top = 14.dp, bottom = 12.dp)
-        .semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        DateTile(at, tone, today)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(name, style = Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold))
-            Text(facts, style = Type.body.copy(color = tone.bright, fontFeatureSettings = "tnum"))
-        }
-    }
+    Spacer(Modifier.fillMaxWidth().height(BOX_INSET).drawBehind {
+        drawRect(tone.box)
+        clipRect { roundTop(tone.bright, 0f) }
+    })
 }
 
 /**
- * A date box's foot: its round bottom corners with the ring round them, then the gap to the next box. The corners are taller
- * than this foot, so they are drawn up into the last card's part, in the room beside that card.
+ * A date box's foot: its round bottom corners with the ring round them, as far under the last card as the ring is beside it.
+ * The corners are taller than this foot, so they are drawn up into the last card's part, in the room beside that card.
  */
 @Composable
 internal fun DayFoot(hue: DayHue) {
     val tone = DayTones.of(hue)
-    Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth().height(20.dp).drawBehind {
-            drawRect(tone.box)
-            val r = CornerRadius(BOX_CORNER.toPx())
-            // whole pixels, so the two rings meet with no dim row between them
-            val reach = BOX_CORNER.roundToPx().toFloat()
-            val side = BOX_INSET.toPx()
-            // above this foot, the part before has drawn its ring straight: the box's colour goes back over it
-            val over = reach - size.height
-            if (over > 0) for (x in floatArrayOf(0f, size.width - side)) drawRect(tone.box, Offset(x, -over), Size(side, over))
-            // the page ground outside the round corners
-            clipRect(top = size.height - reach, bottom = size.height) {
-                drawPath(Path().apply {
-                    fillType = PathFillType.EvenOdd
-                    addRect(Rect(0f, size.height - reach, size.width, size.height))
-                    addRoundRect(RoundRect(0f, size.height - reach * 2, size.width, size.height, bottomLeftCornerRadius = r, bottomRightCornerRadius = r))
-                }, T.ground)
-                ringStroke(tone.bright, size.height - reach * 2, size.height - RING.toPx() / 2)
-            }
-        })
-        Spacer(Modifier.height(18.dp))
-    }
+    Spacer(Modifier.fillMaxWidth().height(BOX_INSET).drawBehind {
+        drawRect(tone.box)
+        val r = CornerRadius(BOX_CORNER.toPx())
+        // whole pixels, so the two rings meet with no dim row between them
+        val reach = BOX_CORNER.roundToPx().toFloat()
+        val side = BOX_INSET.toPx()
+        // above this foot, the part before has drawn its ring straight: the box's colour goes back over it
+        val over = reach - size.height
+        if (over > 0) for (x in floatArrayOf(0f, size.width - side)) drawRect(tone.box, Offset(x, -over), Size(side, over))
+        // the page ground outside the round corners
+        clipRect(top = size.height - reach, bottom = size.height) {
+            drawPath(Path().apply {
+                fillType = PathFillType.EvenOdd
+                addRect(Rect(0f, size.height - reach, size.width, size.height))
+                addRoundRect(RoundRect(0f, size.height - reach * 2, size.width, size.height, bottomLeftCornerRadius = r, bottomRightCornerRadius = r))
+            }, T.ground)
+            ringStroke(tone.bright, size.height - reach * 2, size.height - RING.toPx() / 2)
+        }
+    })
 }
 
 private val RING = 2.dp
@@ -373,34 +371,31 @@ private fun DrawScope.ringStroke(color: Color, from: Float, to: Float) {
     drawRoundRect(color, Offset(w / 2, from), Size(size.width - w, to - from), CornerRadius(BOX_CORNER.toPx() - w / 2), style = Stroke(w))
 }
 
+/** The round top of a box that begins at [at]: the page ground outside its corners, and the ring over them. */
+private fun DrawScope.roundTop(color: Color, at: Float) {
+    val r = CornerRadius(BOX_CORNER.toPx())
+    val reach = BOX_CORNER.roundToPx().toFloat()
+    // only as deep as the corners are: the round shape goes on below, where nothing is painted
+    clipRect(top = at, bottom = at + reach) {
+        drawPath(Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(Rect(0f, at, size.width, at + reach))
+            addRoundRect(RoundRect(0f, at, size.width, at + reach * 2, topLeftCornerRadius = r, topRightCornerRadius = r))
+        }, T.ground)
+    }
+    ringStroke(color, at + RING.toPx() / 2, maxOf(size.height, at + reach) + reach * 2)
+}
+
 /**
- * The ring round a date box, 2 dp in its day's bright colour: the box is drawn in parts, each its share of it; [top] where it
- * begins ([DayFoot] ends it). Over whatever the part holds, a swiped or flashing row too.
+ * The ring round a date box, 2 dp in its day's bright colour: the box is drawn in parts, each its share of it ([DayTop] begins
+ * it, [DayFoot] ends it; [opens]: the part right under the top). Over whatever the part holds, a swiped or flashing row too.
  */
-private fun Modifier.boxRing(color: Color, top: Boolean = false): Modifier = drawWithContent {
+private fun Modifier.boxRing(color: Color, opens: Boolean): Modifier = drawWithContent {
     drawContent()
     val r = BOX_CORNER.toPx()
-    clipRect { ringStroke(color, if (top) RING.toPx() / 2 else -r * 2, size.height + r * 2) }
+    clipRect { if (opens) roundTop(color, -BOX_INSET.roundToPx().toFloat()) else ringStroke(color, -r * 2, size.height + r * 2) }
 }
 
-
-/**
- * A card's date tile: the day number big and the short month under it, in the day's colour (today's filled with the bright
- * tone). 48 wide, about 52 high; it grows with large text rather than cutting. Said with the heading, so it's silent itself.
- */
-@Composable
-internal fun DateTile(at: Long, tone: DayTone, today: Boolean) {
-    val (day, month) = tileWords(at)
-    val bg = if (today) tone.bright else tone.container
-    val ink = if (today) tone.onBright else tone.ink
-    Column(Modifier.widthIn(min = 52.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp)).background(bg).clearAndSetSemantics { }
-        .padding(horizontal = 4.dp, vertical = 4.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(day, style = Type.body.copy(fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold,
-            color = ink, fontFeatureSettings = "tnum"))
-        Text(month,
-            style = Type.body.copy(fontSize = atLeast(11f), lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, color = ink, letterSpacing = 0.5.sp))
-    }
-}
 
 /**
  * The date under a pill's time: "25 Dec".

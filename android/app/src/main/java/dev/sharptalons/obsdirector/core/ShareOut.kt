@@ -16,8 +16,11 @@ import java.io.File
  */
 object ShareOut {
     const val EXTRA_NAME = "dev.sharptalons.obsdirector.NAME"
+    /** the clip whose sound is shared and how it was cut ([SavedClips]), so Save to phone can note where it went */
+    const val EXTRA_CLIP = "dev.sharptalons.obsdirector.CLIP"
+    const val EXTRA_CUT = "dev.sharptalons.obsdirector.CUT"
 
-    fun open(context: Context, file: File, mime: String, title: String, subject: String? = null) {
+    fun open(context: Context, file: File, mime: String, title: String, subject: String? = null, clip: String? = null, cut: String = "") {
         /* a file outside the folders in share_paths.xml can't be shared: say so, never crash */
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.share", file)
@@ -31,6 +34,7 @@ object ShareOut {
         if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject)
         val save = Intent(context, dev.sharptalons.obsdirector.SaveToPhoneActivity::class.java).setAction(Intent.ACTION_SEND)
             .setType(mime).putExtra(Intent.EXTRA_STREAM, uri).putExtra(EXTRA_NAME, file.name)
+        if (clip != null) save.putExtra(EXTRA_CLIP, clip).putExtra(EXTRA_CUT, cut)
         val chooser = Intent.createChooser(send, title)
             .putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(LabeledIntent(save, context.packageName, "Save to phone storage", R.mipmap.ic_launcher)))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -50,7 +54,7 @@ object ShareOut {
     }
 
     /** Copies [uri] (one of this app's own shared files) into OBS Director on the phone. Where it went, in words; null if it couldn't. */
-    fun saveToPhone(context: Context, uri: Uri, name: String, mime: String): String? {
+    fun saveToPhone(context: Context, uri: Uri, name: String, mime: String, clip: String? = null, cut: String = ""): String? {
         val tmp = File(context.cacheDir, "save-" + System.nanoTime())
         return try {
             val copied = runCatching {
@@ -58,7 +62,9 @@ object ShareOut {
             }.getOrDefault(false)
             if (!copied) return null
             val sub = subFor(mime, name, uri.pathSegments.firstOrNull().orEmpty())
-            SavedFiles.save(context, tmp, sub, name, mime)?.let { SavedFiles.wordsFor(context, it.toString(), sub) }
+            synchronized(SavedFiles.lock) {
+                SavedFiles.save(context, tmp, sub, name, mime)?.also { if (clip != null) SavedClips.remember(context, clip, it.toString(), cut) }
+            }?.let { SavedFiles.wordsFor(context, it.toString(), sub) }
         } finally {
             tmp.delete()
         }

@@ -19,10 +19,12 @@ class SaveToPhoneActivity : Activity() {
         val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         val name = intent.getStringExtra(ShareOut.EXTRA_NAME)
         val mime = intent.type ?: "application/octet-stream"
+        val clip = intent.getStringExtra(ShareOut.EXTRA_CLIP)
+        val cut = intent.getStringExtra(ShareOut.EXTRA_CUT).orEmpty()
         if (uri == null || name == null || uri.authority != "$packageName.share") { finish(); return }
         val app = applicationContext
         Thread {
-            val saved = ShareOut.saveToPhone(app, uri, name, mime)
+            val saved = ShareOut.saveToPhone(app, uri, name, mime, clip, cut)
             if (saved == null) AppLog.w("share", "Couldn't save $name to the phone.")
             runOnUiThread {
                 Toast.makeText(app, if (saved != null) "Saved to $saved" else "Couldn't save it to the phone", Toast.LENGTH_LONG).show()

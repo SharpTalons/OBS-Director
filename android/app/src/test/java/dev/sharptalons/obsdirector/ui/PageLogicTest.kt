@@ -229,17 +229,17 @@ class PageLogicTest {
         val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true)
         val keys = lines.map { it.key }
         assertEquals(keys.size, keys.toSet().size)
-        // one heading for the month, then today's box: the loose clip made after the service in its own card, then the service's
+        // today's heading, its box's top, then in it the loose clip made after the service in its own card, then the service's
         val loose = "loose-" + dateKey(t0 + 3_700_000) + "|session-2026-12-20-1130|l1"
         val day = dateKey(t0)
-        assertEquals(listOf("month-" + monthKey(t0), "day-$day", loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(6))
+        assertEquals(listOf("day-$day", "daytop-$day", loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(6))
         assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(6, 8))
-        // the date's box closes, and the week before has a box of its own
-        assertEquals(listOf("foot-$fileA", "end-$fileA", "dayfoot-$day", "day-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
+        // the date's box closes, and the week before has a heading and a box of its own
+        assertEquals(listOf("foot-$fileA", "end-$fileA", "dayfoot-$day", "day-" + dateKey(t0 - 7 * this.day), "daytop-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
             keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
         val boxes = lines.filterIsInstance<Line.DayHead>()
         assertEquals("1 recording · 4 clips", dayFacts(boxes[0].sessions, boxes[0].clips))
-        assertEquals("one heading for the one month", 1, lines.count { it is Line.Month })
+        assertEquals("a heading for each date", 3, boxes.size)
         // the kept session without clips: its sound and what to do, no clip list line
         val k = keys.indexOf("head-${kept.file}")
         assertEquals(listOf("sound-${kept.file}", "none-${kept.file}", "foot-${kept.file}", "end-${kept.file}"), keys.subList(k + 1, k + 5))
@@ -263,7 +263,7 @@ class PageLogicTest {
         val year = 365L * day
         val old = recB.copy(file = "old", startedAt = t0 - year * 7, obs = listOf(ObsSpan("old.mkv", 0, 1000, 0)))
         val (sessions, rest) = listSessions(listOf(recA, old), obs + ObsRecording("old.mkv", t0 - year * 7, 1000, false), emptyMap(), "Me")
-        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true, month = { "December" }, date = { "20 Dec" }).map { it.key }
+        val keys = listLines(sessions, rest, { true }, ListFilter(), { false }, true, date = { "20 Dec" }).map { it.key }
         assertEquals(keys.size, keys.toSet().size)
     }
 
@@ -285,12 +285,12 @@ class PageLogicTest {
     @Test fun aSearchGivesTheSameCardsHoldingOnlyWhatMatches() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
         val lines = listLines(sessions, rest, { false }, ListFilter(query = "grace"), { false }, true)
-        // newest first: the loose clip's card, then each session's card with its matching clips, under the month
+        // newest first: the loose clip's card, then each session's card with its matching clips, under its date
         assertEquals(listOf(null, fileA, fileB), lines.filterIsInstance<Line.Match>().map { it.s?.id })
         assertEquals(listOf(t0 + 3_700_000, t0, t0 - 7 * day), lines.filterIsInstance<Line.Match>().map { it.at })
         assertEquals(listOf("l1", "a2", "b1"), lines.filterIsInstance<Line.Row>().map { it.x.c.id })
         assertTrue("each card's one match is its last", lines.filterIsInstance<Line.Row>().all { it.last })
-        assertEquals(3, lines.count { it is Line.Foot }); assertTrue(lines.first() is Line.Month)
+        assertEquals(3, lines.count { it is Line.Foot }); assertTrue(lines.first() is Line.DayHead)
         assertEquals("the loose clip and the morning share today's box", listOf(1 to 2, 1 to 1), lines.filterIsInstance<Line.DayHead>().map { it.sessions to it.clips })
         val count = lines.last() as Line.Count
         assertEquals(3, count.shown); assertEquals(5, count.total)
@@ -410,7 +410,7 @@ class PageLogicTest {
         for (filter in listOf(ListFilter(), ListFilter(query = "beta"))) {
             val lines = listLines(sessions, rest, { true }, filter, { false }, true)
             assertEquals(listOf("day-2026-12-26"), lines.filterIsInstance<Line.DayHead>().map { it.key })
-            assertTrue(lines.filter { it !is Line.Month && it !is Line.Count }.all { it.boxKey == "2026-12-26" })
+            assertTrue(lines.filter { it !is Line.Count }.all { it.boxKey == "2026-12-26" })
         }
         assertEquals("2 recordings · 2 clips", listLines(sessions, rest, { true }, ListFilter(), { false }, true)
             .filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
@@ -420,14 +420,37 @@ class PageLogicTest {
         assertEquals("day-2026-12-26", listLines(later, loose, { true }, ListFilter(), { false }, true, recorded = recorded).filterIsInstance<Line.DayHead>().single().key)
     }
 
-    @Test fun aHeadingForEachMonth() {
-        val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)))
+    /** Each date is named over its own box, in full, with no month heading between. */
+    @Test fun eachDateHasItsOwnHeading() {
+        val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)), clips = emptyList())
         val (sessions, rest) = listSessions(listOf(recA, nov), obs.take(1) + ObsRecording("nov.mkv", t0 - 40 * day, 1000, false), emptyMap(), "Me")
-        val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true, month = { monthWords(it, java.util.Locale.UK) })
-        val heads = lines.mapIndexedNotNull { i, l -> (l as? Line.Month)?.let { i to it.label } }
-        assertEquals(listOf("December 2025", "November 2025"), heads.map { it.second })
-        assertTrue(lines[heads[1].first + 1] is Line.DayHead)
-        assertTrue(lines[heads[1].first + 2].let { it is Line.Head && it.s.id == "nov.mkv" })
+        val lines = listLines(sessions, rest, { false }, ListFilter(), { false }, true)
+        assertEquals(listOf("day-" + dateKey(t0), "daytop-" + dateKey(t0), "head-$fileA", "strip-$fileA", "foot-$fileA", "end-$fileA", "dayfoot-" + dateKey(t0),
+            "day-" + dateKey(t0 - 40 * day), "daytop-" + dateKey(t0 - 40 * day), "head-nov.mkv", "strip-nov.mkv", "foot-nov.mkv", "end-nov.mkv",
+            "dayfoot-" + dateKey(t0 - 40 * day)), lines.map { it.key })
+    }
+
+    /** The ring begins on the box's own top and its round corners end in the first part of the first card, only there. */
+    @Test fun theRingOpensOnTheFirstCardsFirstPart() {
+        val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
+        for (filter in listOf(ListFilter(), ListFilter(query = "grace"))) {
+            val lines = listLines(sessions, rest, { true }, filter, { false }, true)
+            val after = lines.indices.filter { lines[it] is Line.DayTop }.map { lines[it + 1] }
+            assertEquals(after, lines.filter { it.opens })
+            assertTrue(after.all { it is Line.Head || it is Line.Loose || it is Line.Match })
+            assertEquals(lines.count { it is Line.DayHead }, lines.count { it is Line.DayFoot })
+        }
+    }
+
+    @Test fun aDateIsWrittenInFullWithWhatItHoldsUnderIt() {
+        fun at(d: Int, h: Int) = java.util.Calendar.getInstance().apply { clear(); set(2026, 11, d, h, 0, 0) }.timeInMillis
+        assertEquals(java.text.DateFormat.getDateInstance(java.text.DateFormat.FULL, java.util.Locale.US).format(java.util.Date(at(27, 10))), fullDate(at(27, 10), java.util.Locale.US))
+        assertEquals("Sunday, December 27, 2026", fullDate(at(27, 10), java.util.Locale.US))
+        assertEquals("dimanche 27 décembre 2026", fullDate(at(27, 10), java.util.Locale.FRANCE))
+        assertEquals("Today · 2 recordings · 1 clip", dayLine(at(27, 9), 2, 1, now = at(27, 22)))
+        assertEquals("Yesterday · 1 recording · no clips", dayLine(at(26, 9), 1, 0, now = at(27, 1)))
+        assertEquals("1 recording · 3 clips", dayLine(at(20, 9), 1, 3, now = at(27, 1)))
+        assertEquals("Today · 2 clips", dayLine(at(27, 9), 0, 2, now = at(27, 22)))
     }
 
     @Test fun aSessionSaysItsDayInWords() {

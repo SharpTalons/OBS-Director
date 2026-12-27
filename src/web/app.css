@@ -102,6 +102,7 @@
 	--media-dim: rgba(0, 0, 0, .45); --media-shade-top: rgba(0, 0, 0, .55); --media-shade-foot: rgba(0, 0, 0, .7);
 	--sound-lit: rgba(255, 255, 255, .12); --playhead: #fff; --on-playhead: #00315f;
 	--star: #f5c26b;
+	--pl-rta-unlit: #999ba3; /* the unplayed sound in the spectrum's full screen: read by the canvas, so it lives here */
 }
 
 * { box-sizing: border-box; }
@@ -1502,11 +1503,13 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 /* the sound's box is 16:9, the largest that fits the picture's place, in its middle; the place is as big as ever, so nothing
    under it moves, and a swipe down works over all of it */
 .pl-pic-wrap.sound { container-type: size; touch-action: none; user-select: none; -webkit-user-select: none; }
-.pl-pic.sound { flex: none; width: 100%; max-height: 100%; aspect-ratio: 16 / 9; margin: auto; background: var(--lv-session); }
+.pl-pic.sound { flex: none; width: 100%; max-height: 100%; aspect-ratio: 16 / 9; margin: auto; background: var(--ground); }
+/* the ground is the page's own: a hairline says where the box is, over the graph and taking no room from it */
+.pl-pic.sound::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--line-strong); border-radius: inherit; pointer-events: none; }
 @supports (width: 1cqw) { .pl-pic.sound { width: min(100cqw, 100cqh * 16 / 9); } }
 /* the clip's spectrum fills the whole box */
 .pl-spectrum { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.pl-nospectrum { position: relative; max-width: 80%; text-align: center; color: var(--on-blue-tint); font-size: .9375rem; }
+.pl-nospectrum { position: relative; max-width: 80%; text-align: center; color: var(--text-2); font-size: .9375rem; }
 .pl-pic.video { background: var(--media-ground); cursor: pointer; }
 .pl-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; background: var(--media-ground); }
 .pl-art { width: 100%; height: 100%; display: grid; place-items: center; }
@@ -1516,6 +1519,8 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-paused { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; display: none; place-items: center; background: var(--media-key); color: var(--media-ink); pointer-events: none; }
 .pl-pic.paused .pl-paused { display: grid; }
 .pl-full { position: absolute; right: 8px; bottom: 8px; width: 48px; height: 48px; border: 0; border-radius: 24px; display: grid; place-items: center; background: var(--media-key-soft); color: var(--media-ink); cursor: pointer; }
+/* the spectrum's: at the top left, as its numbers run down the right and along the foot */
+.pl-spec-full { left: 8px; right: auto; top: 8px; bottom: auto; }
 .pl-next { position: absolute; left: 12px; right: 12px; bottom: 12px; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 16px 8px 8px; border: 0; border-radius: 24px; background: var(--surface-2); color: var(--text); font: inherit; text-align: left; cursor: pointer; box-shadow: 0 6px 20px var(--shadow-float); }
 .pl-next[hidden] { display: none; }
 /* on the sound's box, which is low: no taller than its picture, and inside the graph, so the pitches under it and the levels
@@ -1523,6 +1528,7 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-pic.sound .pl-next { left: 8px; right: calc(1.1rem + 18px); bottom: clamp(4px, 100% - 7rem, 0.825rem + 10px); min-height: 56px; padding-top: 4px; padding-bottom: 4px; }
 .pl-pic.sound .pl-next-text small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* very low (large text, a phone on its side): the words alone, no small picture */
+.pl-pic.sound.low .pl-next { left: 64px; }
 @container (max-height: 140px) { .pl-pic.sound .pl-next { gap: 8px; padding-left: 12px; padding-right: 8px; } .pl-pic.sound .pl-next-art { display: none; } }
 .pl-next-art { width: 48px; height: 48px; flex: none; border-radius: 50%; overflow: hidden; }
 .pl-next-art .pl-art svg { height: 100%; max-width: none; }
@@ -1596,6 +1602,47 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-fs-foot .pl-seek { flex: 1; height: 56px; }
 .pl-fs-time { flex: none; font-size: 1rem; font-variant-numeric: tabular-nums; }
 /* the mini player: one for both, 72 high, the progress along its foot */
+/* The spectrum in full screen: over the whole page, its controls over the graph on grounds you can see through */
+.pl-rta { --pl-rta-see: rgba(40, 42, 47, .4); --pl-rta-edge: rgba(0, 0, 0, .9); position: fixed; inset: 0; z-index: 10; overflow: hidden; background: var(--ground); color: var(--media-ink); user-select: none; -webkit-user-select: none; touch-action: none; }
+.pl-rta:focus { outline: none; }
+.pl-rta-safe { position: absolute; visibility: hidden; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.pl-rta-none { position: absolute; left: 10%; right: 10%; top: 40%; margin: 0; text-align: center; color: var(--text-2); font-size: .9375rem; }
+.pl-rta-none[hidden] { display: none; }
+.pl-rta-head { position: absolute; top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left)); display: flex; align-items: center; border: 1px solid var(--line-strong); border-radius: 25px; background: var(--pl-rta-see); }
+.pl-rta-title { min-width: 0; padding: 0 16px 0 4px; font-size: .9375rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-rta-key { width: 48px; height: 48px; flex: none; padding: 0; border: 0; border-radius: 24px; display: grid; place-items: center; background: transparent; color: var(--media-ink); cursor: pointer; }
+.pl-rta-key:hover { background: var(--track-lit); }
+.pl-rta-panel { position: absolute; left: max(12px, env(safe-area-inset-left)); right: max(12px, env(safe-area-inset-right)); bottom: max(12px, env(safe-area-inset-bottom)); display: grid; grid-template-columns: auto auto minmax(120px, 1fr) auto auto; align-items: center; column-gap: 8px; padding: 15px 11px; border: 1px solid var(--line-strong); border-radius: 24px; background: var(--pl-rta-see); }
+/* gone from the keyboard only once it has slid out; back at once as it slides in */
+.pl-rta-panel.slides { transition: transform .25s cubic-bezier(.2, 0, 0, 1); }
+.pl-rta-panel.slides.away { transition: transform .25s cubic-bezier(.2, 0, 0, 1), visibility 0s .25s; }
+.pl-rta-panel.away { transform: translateX(calc(100% + 100px)); visibility: hidden; }
+.pl-rta-show { position: absolute; right: max(12px, env(safe-area-inset-right)); border: 1px solid var(--line-strong); background: var(--pl-rta-see); }
+.pl-rta-show[hidden] { display: none; }
+.pl-rta-show:hover { background: var(--media-key-soft); }
+.pl-rta .pl-keys { gap: 4px; padding: 0; }
+.pl-rta .pl-key, .pl-rta .pl-key.pl-five { width: 48px; height: 48px; background: transparent; border: 0; color: var(--media-ink); }
+.pl-rta .pl-key:hover:not(:disabled) { background: var(--track-lit); }
+.pl-rta .pl-play { width: 64px; height: 48px; border-radius: 20px; }
+.pl-rta .pl-seek { height: 48px; min-width: 0; }
+/* the grounds are thin, so what stands on them carries its own dark edge: words, icons and the sound's bars */
+.pl-rta-title, .pl-rta-time { text-shadow: 0 0 2px var(--pl-rta-edge), 0 0 3px var(--pl-rta-edge), 0 1px 4px var(--pl-rta-edge); }
+.pl-rta .pl-rta-key > span, .pl-rta .pl-key > span { filter: drop-shadow(0 0 1px var(--pl-rta-edge)) drop-shadow(0 0 2px var(--pl-rta-edge)); }
+.pl-rta .pl-seek-canvas { filter: drop-shadow(0 0 1px var(--pl-rta-edge)); }
+.pl-rta-time { font-size: .9375rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pl-rta-panel.two { grid-template-columns: auto minmax(120px, 1fr) auto; row-gap: 8px; padding: 7px; }
+.pl-rta-panel.two .pl-keys { grid-column: 1 / 3; justify-self: center; }
+.pl-rta-panel.two .pl-rta-hide { grid-column: 3; justify-self: end; }
+.pl-rta-panel.two > .pl-rta-time { padding: 0 4px; }
+.pl-rta button:focus-visible, .pl-rta .pl-seek:focus-visible { outline: 2px solid var(--media-ink); outline-offset: 0; }
+/* clear of the levels' numbers, as in the box */
+.pl-rta .pl-next { left: max(12px, env(safe-area-inset-left)); right: calc(1.1rem + 18px + env(safe-area-inset-right)); max-width: 520px; margin: 0 auto; }
+@media (max-width: 379px) { .pl-rta .pl-keys { gap: 0; } .pl-rta .pl-play { width: 48px; } .pl-rta-panel.two { padding: 7px 3px; } }
+@media (prefers-reduced-motion: reduce) { .pl-rta-panel.slides, .pl-rta-panel.slides.away { transition: none; } }
+@media (prefers-reduced-transparency: reduce) { .pl-rta { --pl-rta-see: var(--surface); } }
+html.glass .pl-rta .pl-key.pl-five { background: transparent; border: 0; }
+html.glass .pl-rta .pl-next { background: var(--glass-panel-solid); }
+
 .pl-mini { position: relative; border-radius: 24px; }
 .pl-mini .mini-row { height: 72px; padding: 0 8px 0 0; }
 .pl-mini .mini-open { flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; min-height: 72px; padding: 0 4px 0 12px; border-radius: 24px 0 0 24px; }

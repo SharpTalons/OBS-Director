@@ -300,6 +300,8 @@ const settings = Object.assign({
 	installHintSeen: false,
 	/** how fast the spectrum in the player falls, in dB a second (Spectrum.FALLS) */
 	spectrumFall: 30,
+	/** the spectrum's full screen: its controls are slid away to the side */
+	spectrumPanelHidden: false,
 	/** "Clip that": how far back the one-tap clip reaches, in seconds */
 	clipLastSec: 30,
 	/** a running clip asks "Still clipping?" after this many minutes, and again each time after (0 = never) */
@@ -3546,6 +3548,7 @@ function navRemember() {
 addEventListener('popstate', (e) => {
 	const st = e.state;
 	if (boxPops > 0) { boxPops--; return; }
+	if (pl.rta) { rtaOff(true); return; }
 	if (!st || !st.obsd) return;
 	/* Back with a box open took the box's own step: the box closes (as ✕ does) and the page stays; one that has to be answered keeps its step */
 	const top = Array.from(document.querySelectorAll('#view dialog.box[open], #view dialog.ci-page[open]')).pop();
@@ -6273,19 +6276,23 @@ const Spectrum = {
 		this.drawn = '';
 		return this.canvas;
 	},
-	/** Each frame the player is on screen: listens while [playing], lets the picture fall otherwise, and rests once it's down. */
-	frame(playing) {
+	/**
+	 * Each frame the player is on screen: listens while [playing], lets the picture fall otherwise, and rests once it's down.
+	 * [fit], in full screen: {safe, foot, cover}, see layout.
+	 */
+	frame(playing, fit) {
 		const c = this.canvas;
 		if (!c || !c.isConnected || !c.clientWidth || !c.clientHeight) return;
 		const dpr = window.devicePixelRatio || 1, w = c.clientWidth, hgt = c.clientHeight;
-		const size = [Math.round(w * dpr), Math.round(hgt * dpr), textScale(), document.documentElement.className].join();
+		const size = [Math.round(w * dpr), Math.round(hgt * dpr), textScale(), document.documentElement.className, fit ? JSON.stringify(fit) : ''].join();
 		const on = playing && this.input && this.ctx.state === 'running';
 		const resting = !on && (!this.levels || this.levels.every((v) => v <= this.FLOOR));
 		if (resting && size === this.drawn) { this.last = this.due = 0; return; }
 		const now = performance.now(), seconds = this.last ? (now - this.last) / 1000 : 0;
 		this.last = now;
-		const g = c.getContext('2d'), area = (this.area = this.layout(g, w, hgt));
-		const count = Math.max(2, Math.round(area.right * dpr));
+		const g = c.getContext('2d'), area = (this.area = this.layout(g, w, hgt, fit));
+		/* one column a device pixel, up to 2048: past that the curve is no finer to look at, only more work */
+		const count = Math.max(2, Math.min(2048, Math.round(area.right * dpr)));
 		if (!this.levels || this.levels.length !== count) {
 			const old = this.levels;
 			this.levels = new Float32Array(count).fill(this.FLOOR);
@@ -6323,29 +6330,45 @@ const Spectrum = {
 	/**
 	 * Where things go in a box [w] by [hgt]: the graph ends at [right], and past it the levels have a strip of their own, so
 	 * nothing is ever drawn over a number.
+	 * [fit], in full screen: the numbers keep [safe] {top, right, bottom, left} clear (cut-outs, system bars); [foot] is how
+	 * much of the box's foot lies under the controls, and the pitches stand above it, while the graph runs on behind; no
+	 * level's number is drawn under the controls, nor where it would meet [cover] [from, to], the key that brings them back.
 	 */
-	layout(g, w, hgt) {
+	layout(g, w, hgt, fit) {
 		const size = 11 * textScale(), line = size * 1.2;
 		g.font = '500 ' + size + 'px ' + getComputedStyle(document.body).fontFamily;
-		const wide = g.measureText('-90').width, side = 10, top = 8 + line / 2, bottom = Math.max(top + 1, hgt - line - 9), per = (bottom - top) / 9;
+		const safe = (fit && fit.safe) || { top: 0, right: 0, bottom: 0, left: 0 }, foot = (fit && fit.foot) || 0, cover = (fit && fit.cover) || null;
+		const wide = g.measureText('-90').width, side = 10 + safe.right, top = 8 + line / 2 + safe.top, bottom = Math.max(top + 1, hgt - safe.bottom - line - 9), per = (bottom - top) / 9;
 		/* every level's number, or every second one where they would touch */
 		const every = per >= line ? 1 : per * 2 >= line ? 2 : 3;
-		return { font: g.font, size, line, side, wide, every, top, bottom, numbers: w - side - wide, right: Math.max(1, w - side - wide - 5) };
+		const pitch = hgt - Math.max(foot, safe.bottom) - line - 5;
+		return { font: g.font, size, line, side, wide, every, top, bottom, numbers: w - side - wide, right: Math.max(1, w - side - wide - 5), safe, pitch, under: hgt - foot, cover, full: !!fit };
+	},
+	/** The levels' numbers that are drawn in [area], as {db, y}. */
+	levelMarks(area) {
+		const { line, every, top, bottom, under, cover } = area, out = [];
+		for (let i = 0; i <= 9; i += every) {
+			const y = top + (i / 9) * (bottom - top);
+			if (area.full && (y + line / 2 > under || (cover && y + line / 2 > cover[0] && y - line / 2 < cover[1]))) continue;
+			out.push({ db: -10 * i, y });
+		}
+		return out;
 	},
 	draw(g, w, hgt, dpr) {
 		g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		g.clearRect(0, 0, w, hgt);
-		const { font, size, line: lineHigh, side, every, top, bottom, right } = this.area, tall = bottom - top;
-		const bright = tokenColour('--on-blue-tint'), ink = tokenColour('--lv-session-ink');
+		const { font, size, line: lineHigh, side, top, bottom, right, safe, pitch, full } = this.area, tall = bottom - top;
+		/* on the app's own ground: the curve and its fill in the app's light blue, the grid plain grey, the numbers muted */
+		const bright = tokenColour('--blue-ink'), ink = tokenColour('--muted');
 		const x = (f) => this.across(f) * right, y = (db) => top + (-db / -this.FLOOR) * tall, snap = (v) => (Math.floor(v * dpr) + 0.5) / dpr;
 		const rule = (x0, y0, x1, y1, alpha) => { g.globalAlpha = alpha; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
 		g.strokeStyle = '#ffffff';
 		g.lineWidth = 1;
 		for (let decade = 10; decade < this.HI; decade *= 10) for (let k = 1; k <= 9 && k * decade <= this.HI; k++) {
 			const f = k * decade, at = snap(x(f));
-			rule(at, 0, at, bottom, f === 100 || f === 1000 || f === 10000 ? 0.16 : 0.07);
+			rule(at, 0, at, full ? hgt : bottom, f === 100 || f === 1000 || f === 10000 ? 0.24 : 0.11);
 		}
-		for (let db = 0; db >= this.FLOOR; db -= 10) rule(0, snap(y(db)), right, snap(y(db)), 0.07);
+		for (let db = 0; db >= this.FLOOR; db -= 10) rule(0, snap(y(db)), right, snap(y(db)), 0.11);
 
 		/* the sound: only what stands above the floor, so silence is an empty grid */
 		const levels = this.levels, per = right / levels.length, runs = [];
@@ -6357,12 +6380,13 @@ const Spectrum = {
 		}
 		if (runs.length) {
 			g.save();
-			g.beginPath(); g.rect(0, top - 1, right, tall + 1); g.clip();
+			g.beginPath(); g.rect(0, top - 1, right, (full ? hgt : bottom) - top + 1); g.clip();
 			const fade = g.createLinearGradient(0, top, 0, bottom);
-			fade.addColorStop(0, 'rgba(166, 200, 255, .34)'); fade.addColorStop(1, 'rgba(166, 200, 255, .04)');
+			fade.addColorStop(0, bright + '57'); fade.addColorStop(1, bright + '0a');
 			for (const r of runs) {
 				const path = () => { g.beginPath(); g.moveTo(r[0][0], r[0][1]); for (const [px, py] of r) g.lineTo(px, py); };
-				path(); g.lineTo(r[r.length - 1][0], bottom); g.lineTo(r[0][0], bottom); g.closePath();
+				const floor = full ? hgt : bottom;
+				path(); g.lineTo(r[r.length - 1][0], floor); g.lineTo(r[0][0], floor); g.closePath();
 				g.globalAlpha = 1; g.fillStyle = fade; g.fill();
 				path(); g.strokeStyle = bright; g.lineWidth = 1.25; g.lineJoin = g.lineCap = 'round'; g.stroke();
 			}
@@ -6371,14 +6395,19 @@ const Spectrum = {
 
 		g.font = font;
 		g.fillStyle = ink;
-		g.globalAlpha = 0.78;
+		g.globalAlpha = 1;
 		g.textAlign = 'right'; g.textBaseline = 'middle';
-		for (let i = 0; i <= 9; i += every) g.fillText(String(-10 * i), w - side, y(-10 * i));
+		for (const m of this.levelMarks(this.area)) g.fillText(String(m.db), w - side, m.y);
 		/* the pitches along the foot, inside the box's round corners */
 		g.textAlign = 'center'; g.textBaseline = 'top';
-		let marks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].map((f) => { const text = f < 1000 ? String(f) : f / 1000 + 'k', half = g.measureText(text).width / 2; return { text, half, at: Math.max(half + 10, Math.min(right - half, x(f))) }; });
+		let marks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].map((f) => { const text = f < 1000 ? String(f) : f / 1000 + 'k', half = g.measureText(text).width / 2; return { text, half, at: Math.max(half + 10 + safe.left, Math.min(right - half, x(f))) }; });
 		while (marks.some((m, i) => i && m.at - m.half < marks[i - 1].at + marks[i - 1].half + 4)) marks = marks.filter((_, i) => i % 2 === 0);
-		for (const m of marks) g.fillText(m.text, m.at, hgt - lineHigh - 5 + (lineHigh - size) / 2);
+		/* in full screen the curve can run through them: each stands on an edge of the ground's own colour */
+		if (full) { g.strokeStyle = tokenColour('--ground'); g.lineWidth = 4; g.lineJoin = 'round'; }
+		for (const m of marks) {
+			if (full) g.strokeText(m.text, m.at, pitch + (lineHigh - size) / 2);
+			g.fillText(m.text, m.at, pitch + (lineHigh - size) / 2);
+		}
 		g.globalAlpha = 1;
 	},
 };
@@ -6588,7 +6617,7 @@ let watching = null;
  * next thing is on its way (so the page doesn't close in between), [note] the note sheet opened
  * over it, [back] the moment to come back to after Edit audio or Clip Studio.
  */
-const pl = { dlg: null, sig: '', paint: null, hold: 0, note: null, back: null, backTimer: 0, park: null, fsLeftAt: 0, asked: false };
+const pl = { dlg: null, sig: '', paint: null, hold: 0, note: null, back: null, backTimer: 0, park: null, fsLeftAt: 0, asked: false, rta: null, pic: null };
 
 const PL_ICONS = {
 	prev: '<path d="M6 5v14"/><path fill="currentColor" d="M19 5.5v13L9 12z"/>',
@@ -6690,7 +6719,7 @@ const plSmall = () => { view.fullPlayer = false; render(); };
  * a white line with a round top; tap or drag anywhere, the time over the line while dragging, one
  * seek when it's let go. No sound known yet: a plain bar in the same room.
  */
-function plSeekBar(m, label) {
+function plSeekBar(m, label, unlit = '--waveform') {
 	let scrub = null;
 	const canvas = h('canvas.pl-seek-canvas', { 'aria-hidden': 'true' });
 	const el = h('div.pl-seek', { role: 'slider', tabindex: '0', 'aria-label': 'Position in ' + label, 'aria-valuemin': '0' }, canvas);
@@ -6707,7 +6736,7 @@ function plSeekBar(m, label) {
 		const w = m.r && m.c ? waveFor(m.r.file, m.c.startMs, m.c.endMs) : null;
 		if (!w || !w.env) {
 			const bh = 6, y = mid - bh / 2;
-			g.fillStyle = tokenColour('--waveform'); roundRect(g, PAD, y, inner, bh, bh / 2);
+			g.fillStyle = tokenColour(unlit); roundRect(g, PAD, y, inner, bh, bh / 2);
 			g.fillStyle = tokenColour('--blue-ink'); roundRect(g, PAD, y, Math.max(bh, px - PAD), bh, bh / 2);
 		} else {
 			const bar = barMeasure(), bars = bar.count(inner), left = PAD + bar.left(inner, bars), room = foot - top;
@@ -6715,7 +6744,7 @@ function plSeekBar(m, label) {
 				const t = len * (k + 0.5) / bars;
 				const a = Math.max(0.08, Math.min(1, (loudAt(w, m.c ? keptToTime(m.c, t) : t) || 0.04) * 1.6));
 				const x = left + k * bar.pitch;
-				g.fillStyle = tokenColour(x + bar.width / 2 <= px ? '--blue-ink' : '--waveform');
+				g.fillStyle = tokenColour(x + bar.width / 2 <= px ? '--blue-ink' : unlit);
 				soundBar(g, x, mid, a * room, bar);
 			}
 		}
@@ -6821,15 +6850,19 @@ function plBody(m) {
 	/* the picture: the same box for both */
 	const keys = plKeys(m, true);
 	const seek = plSeekBar(m, title);
-	const nextCard = keys.next ? h('button.pl-next', { type: 'button', hidden: true, onclick: (e) => { e.stopPropagation(); plOpen(r, keys.next, m.kind === 'video'); } },
-		h('span.pl-next-art', plArt(keys.next)), h('span.pl-next-text', h('small', 'Next in this session'), h('b', clipName(keys.next, r))), icon('play', 26)) : null;
+	const nextCard = keys.next ? plNextCard(m, keys.next) : null;
 	let pic, fs = null;
 	if (v) {
 		const paused = h('span.pl-paused', { 'aria-hidden': 'true' }, icon('play', 30));
 		const fullBtn = h('button.pl-full', { type: 'button', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); plFull(pic, v); } }, plIcon('full', 24));
 		fs = plFullControls(m, title, () => plFullOff());
 		pic = h('div.pl-pic.video', { onclick: (e) => { if (fsOn()) fs.tap(e); else m.toggle(); } }, v, paused, fullBtn, nextCard, fs.el);
-	} else pic = h('div.pl-pic.sound', Spectrum.element(), m.aac && player.heardEl === false ? h('span.pl-nospectrum', 'No spectrum for this file in this browser') : null, nextCard);
+	} else {
+		/* in full screen the spectrum's canvas is there, and this box keeps its place */
+		const open = h('button.pl-full.pl-spec-full', { type: 'button', 'data-key': 'pl-spec-full', 'aria-label': 'Full screen', title: 'Full screen', onclick: (e) => { e.stopPropagation(); rtaOn(); } }, plIcon('full', 24));
+		pic = h('div.pl-pic.sound', pl.rta ? null : Spectrum.element(), m.aac && player.heardEl === false ? h('span.pl-nospectrum', 'No spectrum for this file in this browser') : null, open, nextCard);
+	}
+	pl.pic = v ? null : pic;
 
 	const tag = c && (c.tags || [])[0];
 	const sub = m.aac ? 'OBS sound · saved in this browser' : !r ? '' : m.kind === 'video'
@@ -6865,8 +6898,11 @@ function plBody(m) {
 		pos.textContent = playTime(now); pos.classList.toggle('scrubbing', seek.scrubbing());
 		length.textContent = playTime(m.len());
 		pic.classList.toggle('paused', paused && !ended);
-		if (!v) Spectrum.frame(!paused && !ended);
 		if (nextCard) nextCard.hidden = !ended;
+		if (pl.rta) pl.rta.paint(m);
+		if (!v) Spectrum.frame(!paused && !ended, pl.rta ? pl.rta.fit() : null);
+		/* where the box is low, the card starts beside the key, not under it */
+		if (!v && nextCard && ended) pic.classList.toggle('low', pic.clientHeight - nextCard.offsetHeight - parseFloat(getComputedStyle(nextCard).bottom) < 60);
 		const s = (ended ? 'end' : paused ? 'paused' : 'on') + m.kind;
 		if (s !== st) {
 			st = s;
@@ -6888,6 +6924,154 @@ function plBody(m) {
 	return { nodes, paint, scrubbing: seek.scrubbing };
 }
 
+const plNextCard = (m, next) => h('button.pl-next', { type: 'button', 'data-key': 'pl-next-card', hidden: true, onclick: (e) => { e.stopPropagation(); plOpen(m.r, next, m.kind === 'video'); } },
+	h('span.pl-next-art', plArt(next)), h('span.pl-next-text', h('small', 'Next in this session'), h('b', clipName(next, m.r))), icon('play', 26));
+
+/* ---------- full screen (the spectrum) ----------
+ * A layer over the page that fills the window, and the whole screen where the browser can do that for a part of a page
+ * (an iPhone can't: it stays filled). The layer is one element for as long as it is open, so the state's rebuilds of the
+ * page under it end neither the full screen nor the slide of its panel; what it shows is built anew when the clip changes.
+ */
+const RTA_SLIDE = 250;
+/** The easing of the page's slides, cubic-bezier(.2, 0, 0, 1), at time [t] of 0..1. */
+function easeSlide(t) {
+	let lo = 0, hi = 1;
+	for (let i = 0; i < 20; i++) { const u = (lo + hi) / 2; if (3 * (1 - u) * (1 - u) * u * 0.2 + u * u * u < t) lo = u; else hi = u; }
+	const u = (lo + hi) / 2;
+	return 3 * (1 - u) * u * u + u * u * u;
+}
+function rtaOn() {
+	const d = pl.dlg, m = plMedia();
+	if (!d || !m || m.kind !== 'sound' || pl.rta) return;
+	const safeBox = h('div.pl-rta-safe', { 'aria-hidden': 'true' });
+	const none = h('p.pl-rta-none', 'No spectrum for this file in this browser');
+	const body = h('div.pl-rta-body');
+	const el = h('div.pl-rta', { role: 'group', 'aria-label': 'Spectrum, full screen', tabindex: '-1' }, Spectrum.element(), safeBox, none, body);
+	const rta = pl.rta = { el, native: false, sig: '' };
+	let parts = null, seen = '', safe = null, panelFoot = 0, cover = null;
+	/* how much of the foot the controls take, gliding to where it is going */
+	let foot = null, from = 0, to = 0, since = 0;
+
+	const place = () => {
+		if (!parts || !el.clientWidth) return;
+		const { panel, show, keys, pos, seek, len, toggle, head } = parts;
+		const css = getComputedStyle(safeBox), px = (v) => parseFloat(v) || 0;
+		safe = { top: px(css.paddingTop), right: px(css.paddingRight), bottom: px(css.paddingBottom), left: px(css.paddingLeft) };
+		/* one row from 700 wide, if the waveform still gets 120; else the waveform over the keys */
+		const need = keys.children.length * 48 + 16 + pos.offsetWidth + len.offsetWidth + toggle.offsetWidth + 120 + 5 * 8 + 24;
+		const two = el.clientWidth < 700 || panel.clientWidth < need;
+		const order = two ? [pos, seek.el, len, keys, toggle] : [keys, pos, seek.el, len, toggle];
+		if (order.some((x, i) => panel.children[i] !== x)) {
+			const f = document.activeElement, had = panel.contains(f);
+			panel.append(...order);
+			if (had) f.focus({ preventScroll: true });
+		}
+		panel.classList.toggle('two', two);
+		const tall = el.clientHeight;
+		panelFoot = tall - panel.offsetTop;
+		/* the key that brings them back stands where the toggle stood */
+		const up = panelFoot - toggle.offsetTop - panel.clientTop - toggle.offsetHeight;
+		show.style.bottom = up + 'px';
+		cover = [tall - up - 48, tall - up];
+		head.style.maxWidth = 'calc(100% - ' + Math.round(safe.left + safe.right + 72) + 'px)';
+		seek.paint();
+	};
+	/* The card lies above the panel and the pitches; with the panel away, above the key too */
+	const cardPlace = () => {
+		if (!parts || !parts.card || !safe) return;
+		const line = 11 * textScale() * 1.2;
+		const low = settings.spectrumPanelHidden ? Math.max(safe.bottom + line + 5, el.clientHeight - cover[0]) : panelFoot + line + 5;
+		parts.card.style.bottom = Math.round(low + 8) + 'px';
+	};
+	const showPanel = (hidden, byKey) => {
+		const { panel, show, toggle } = parts;
+		panel.classList.toggle('away', hidden);
+		panel.inert = hidden;
+		show.hidden = !hidden;
+		if (byKey) (hidden ? show : toggle).focus({ preventScroll: true });
+		cardPlace();
+	};
+	const slide = (hidden) => {
+		settings.spectrumPanelHidden = hidden;
+		saveSettings();
+		parts.panel.classList.add('slides');
+		showPanel(hidden, true);
+	};
+	const build = (m) => {
+		const r = m.r, title = m.c ? clipName(m.c, r) : playingNow(m.key).title;
+		const keys = plKeys(m, false), seek = plSeekBar(m, title, '--pl-rta-unlit');
+		const pos = h('b.pl-rta-time'), len = h('span.pl-rta-time');
+		const toggle = h('button.pl-rta-key.pl-rta-hide', { type: 'button', 'data-key': 'rta-hide', 'aria-label': 'Hide the controls', title: 'Hide the controls', onclick: () => slide(true) }, icon('chev', 26));
+		const show = h('button.pl-rta-key.pl-rta-show', { type: 'button', 'data-key': 'rta-show', 'aria-label': 'Show the controls', title: 'Show the controls', onclick: () => slide(false) }, icon('back', 26));
+		const panel = h('div.pl-rta-panel', keys.el, pos, seek.el, len, toggle);
+		const exit = h('button.pl-rta-key.pl-rta-exit', { type: 'button', 'data-key': 'rta-exit', 'aria-label': 'Exit full screen', title: 'Exit full screen', onclick: () => rtaOff() }, plIcon('fullOff', 24));
+		const head = h('div.pl-rta-head', exit, h('span.pl-rta-title', title));
+		const card = keys.next ? plNextCard(m, keys.next) : null;
+		const f = document.activeElement, had = f && body.contains(f) ? f.dataset.key || f.getAttribute('aria-label') : null;
+		parts = { keys: keys.el, keysPaint: keys.paint, seek, pos, len, toggle, show, panel, head, card };
+		body.replaceChildren(head, card || '', panel, show);
+		keys.paint();
+		pos.textContent = playTime(seek.now()); len.textContent = playTime(m.len());
+		place();
+		showPanel(settings.spectrumPanelHidden, false);
+		if (had) {
+			const back = Array.from(body.querySelectorAll('button, [tabindex]')).find((x) => (x.dataset.key || x.getAttribute('aria-label')) === had);
+			(back && !back.disabled && !back.hidden && !back.closest('[inert]') ? back : el).focus({ preventScroll: true });
+		}
+	};
+
+	rta.paint = (m) => {
+		if (m.kind !== 'sound') return rtaOff();
+		const [prev, next] = plNeighbours(m.r, m.c);
+		const sig = [m.key, m.c ? clipName(m.c, m.r) + keptMs(m.c) : '', prev && prev.id, next && next.id].join('|');
+		if (sig !== rta.sig && !(parts && parts.seek.scrubbing())) { rta.sig = sig; build(m); }
+		if (Spectrum.canvas.parentNode !== el) el.prepend(Spectrum.element());
+		none.hidden = !(m.aac && player.heardEl === false);
+		const size = [el.clientWidth, el.clientHeight, textScale()].join();
+		if (size !== seen) { seen = size; place(); cardPlace(); }
+		parts.keysPaint();
+		parts.seek.paint();
+		parts.pos.textContent = playTime(parts.seek.now());
+		parts.len.textContent = playTime(m.len());
+		if (parts.card) parts.card.hidden = !m.ended();
+	};
+	/** What the spectrum is told of the layer: see Spectrum.layout. */
+	rta.fit = () => {
+		if (!safe) return { foot: 0 };
+		const want = settings.spectrumPanelHidden ? 0 : panelFoot, now = performance.now();
+		if (foot === null) { foot = from = to = want; }
+		if (want !== to) { from = foot; to = want; since = now; }
+		const t = reducedMotion() ? 1 : Math.min(1, (now - since) / RTA_SLIDE);
+		foot = t >= 1 ? to : Math.round(from + (to - from) * easeSlide(t));
+		return { safe, foot, cover: settings.spectrumPanelHidden ? cover : null };
+	};
+
+	for (const x of d.children) x.inert = true;
+	d.append(el);
+	placeToast();
+	rta.paint(m);
+	const first = settings.spectrumPanelHidden ? el : el.querySelector('.pl-play');
+	first.focus({ preventScroll: true });
+	/* Back leaves full screen, not the page */
+	const st = history.state;
+	if (st && st.obsd) try { history.pushState(Object.assign({}, st, { rta: true, d: (st.d || 0) + 1 }), ''); } catch { /* fine */ }
+	const ask = el.requestFullscreen || el.webkitRequestFullscreen;
+	if (ask) try { const p = ask.call(el, { navigationUI: 'hide' }); if (p) p.catch(() => {}); } catch { /* the window stays filled */ }
+}
+/** Back to the player's page as it was. [byBack]: the browser's Back did it, and its step is already taken. */
+function rtaOff(byBack) {
+	const rta = pl.rta, d = pl.dlg;
+	if (!rta) return;
+	pl.rta = null;
+	if (fsEl() === rta.el) plFullOff();
+	rta.el.remove();
+	if (d) for (const x of d.children) x.inert = false;
+	if (pl.pic && pl.pic.isConnected) pl.pic.prepend(Spectrum.element());
+	if (!byBack && history.state && history.state.rta) { boxPops++; history.back(); }
+	const key = d && d.isConnected && d.querySelector('[data-key="pl-spec-full"]');
+	if (key) key.focus({ preventScroll: true });
+}
+
 /* ---------- full screen (the video) ---------- */
 const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement || null;
 const fsOn = () => !!(pl.dlg && fsEl() && pl.dlg.contains(fsEl()));
@@ -6905,6 +7089,8 @@ function plFullOff() {
 	if (document.exitFullscreen) document.exitFullscreen().catch(() => {}); else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
 }
 const plFsChange = () => {
+	/* the spectrum's: once the browser has given it and taken it back (its own Escape), ours goes too */
+	if (pl.rta) { if (fsEl() === pl.rta.el) pl.rta.native = true; else if (pl.rta.native) rtaOff(); }
 	if (fsEl()) return;
 	pl.fsLeftAt = performance.now();
 	if (screen.orientation && screen.orientation.unlock) try { screen.orientation.unlock(); } catch { /* not locked */ }
@@ -6953,6 +7139,7 @@ function plSync() {
 		return plClose();
 	}
 	pl.hold = 0;
+	if (pl.rta && m.kind !== 'sound') rtaOff();
 	const [prev, next] = plNeighbours(m.r, m.c);
 	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, player.heardEl].join('|');
 	if (!pl.dlg) {
@@ -6960,6 +7147,7 @@ function plSync() {
 		dlg.addEventListener('animationend', () => dlg.classList.remove('pl-in'), { once: true });
 		dlg.addEventListener('cancel', (e) => {
 			e.preventDefault();
+			if (pl.rta) return rtaOff();
 			/* Escape that just left full screen stays on the page */
 			if (fsOn() || performance.now() - pl.fsLeftAt < 400) return plFullOff();
 			plSmall();
@@ -6978,10 +7166,15 @@ function plSync() {
 		const a = document.activeElement, focusKey = a && pl.dlg.contains(a) ? (a.dataset.key || a.getAttribute('aria-label') || a.textContent) : null;
 		pl.sig = sig;
 		const b = plBody(m);
-		pl.dlg.replaceChildren(...b.nodes);
+		/* the spectrum's full screen is never taken out of the page: that would end it */
+		if (pl.rta) {
+			for (const x of Array.from(pl.dlg.children)) if (x !== pl.rta.el) x.remove();
+			for (const x of b.nodes) x.inert = true;
+			pl.rta.el.before(...b.nodes);
+		} else pl.dlg.replaceChildren(...b.nodes);
 		pl.paint = b.paint; pl.scrubbing = b.scrubbing;
 		b.paint();
-		if (focusKey) {
+		if (focusKey && !pl.rta) {
 			const el = Array.from(pl.dlg.querySelectorAll('button, [tabindex]')).find((x) => (x.dataset.key || x.getAttribute('aria-label') || x.textContent) === focusKey);
 			if (el && !el.disabled) el.focus({ preventScroll: true });
 		}
@@ -6997,6 +7190,7 @@ function plSync() {
 function plClose() {
 	const d = pl.dlg;
 	if (!d) return;
+	rtaOff();
 	if (fsOn()) plFullOff();
 	if (pl.note) { pl.note.close(); pl.note.remove(); pl.note = null; }
 	if (view.note && view.note.from === 'player') view.note = null;
@@ -7026,6 +7220,7 @@ function plKeydown(e) {
 	const m = plMedia();
 	if (!m || e.altKey || e.ctrlKey || e.metaKey || (e.target.closest && e.target.closest('input, textarea, select'))) return;
 	const onSeek = e.target.classList && e.target.classList.contains('pl-seek');
+	if (e.key === 'Escape' && pl.rta) { e.preventDefault(); rtaOff(); return; }
 	if (e.key === 'Escape' && fsOn()) { e.preventDefault(); plFullOff(); return; }
 	const d = { ArrowLeft: -5000, ArrowRight: 5000 }[e.key] || (onSeek ? { ArrowDown: -5000, ArrowUp: 5000, PageDown: -30000, PageUp: 30000 }[e.key] : 0);
 	if (d) m.seek(m.at() + d);

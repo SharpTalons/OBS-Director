@@ -524,7 +524,7 @@ for (const [width, height] of [[360, 740], [412, 900], [412, 600], [1280, 800], 
 		assert.ok(pic.w <= room.w + 0.5 && pic.h <= room.h + 0.5, 'inside its place');
 		/* as large as fits: the whole width between the margins, or the whole height */
 		assert.ok(pic.w >= room.w - 1 || pic.h >= room.h - 1, 'as large as fits: ' + JSON.stringify([pic, room]));
-		assert.equal(got.ground, 'rgb(0, 49, 95)');
+		assert.equal(got.ground, 'rgb(17, 19, 24)');
 		assert.ok(area.right + 4 <= area.numbers, 'the graph ends before the numbers');
 		assert.equal(got.levels, Math.round(area.right * got.dpr));
 		assert.ok((area.bottom - area.top) / 9 * area.every >= area.line, 'the numbers don’t touch');
@@ -657,6 +657,355 @@ check('the sound is analysed at most 30 times a second, and not at all with the 
 	await page.evaluate(() => { window.looks = 0; });
 	await page.clock.runFor(1000);
 	assert.equal(await page.evaluate(() => looks), 0);
+});
+
+/* ---------------- the spectrum in full screen ---------------- */
+
+const pair = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.25, 'Welcome'], ['c2', 0.3, 0.45, 'Sermon']])];
+const denied = (pc) => { pc.answer = 'denied'; };
+const rtaKey = (page, name) => page.locator('.pl-rta').getByRole('button', { name, exact: true });
+const focused = (page) => page.evaluate(() => document.activeElement.getAttribute('aria-label'));
+async function playLoud(page, size) {
+	await keepSound(page, 'session-a', { seconds: 60 });
+	await playWelcome(page);
+	/* sized once it plays: a very short window's list is hard to tap */
+	if (size) await page.setViewportSize(size);
+	await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v > -20, 'the sine');
+}
+async function fullSpectrum(page) {
+	await page.locator('.pl-spec-full').click();
+	await page.locator('.pl-rta').waitFor();
+	await page.clock.runFor(500);
+}
+/** Where things are in the full screen: boxes on the page, and what the picture was told. */
+const rtaShape = (page) => page.evaluate(() => {
+	const box = (q) => { const e = document.querySelector(q); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, right: r.right, bottom: r.bottom }; };
+	const keys = [...document.querySelectorAll('.pl-rta-panel button')].map((e) => { const r = e.getBoundingClientRect(); return { x: r.x, w: r.width, h: r.height, right: r.right }; });
+	const c = Spectrum.canvas, panel = document.querySelector('.pl-rta-panel');
+	return { layer: box('.pl-rta'), canvas: box('.pl-rta canvas'), pixels: [c.width, c.height], dpr: devicePixelRatio, head: box('.pl-rta-head'), exit: box('.pl-rta-exit'), panel: box('.pl-rta-panel'), wave: box('.pl-rta .pl-seek'), hide: box('.pl-rta-hide'), show: box('.pl-rta-show:not([hidden])'), card: box('.pl-rta .pl-next:not([hidden])'), keys,
+		two: panel.classList.contains('two'), radius: getComputedStyle(panel).borderRadius, ground: getComputedStyle(panel).backgroundColor, area: Spectrum.area, marks: Spectrum.levelMarks(Spectrum.area).map((m) => m.db), levels: Spectrum.levels.length, window: [innerWidth, innerHeight], native: !!document.fullscreenElement };
+});
+
+check('the spectrum’s places with a foot and safe edges given: the pitches above the foot, no level’s number under it', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, g = document.createElement('canvas').getContext('2d'), safe = { top: 30, right: 40, bottom: 20, left: 25 };
+		const shown = (fit) => { const a = S.layout(g, 800, 600, fit); return { a, marks: S.levelMarks(a) }; };
+		return { plain: shown(), open: shown({ safe, foot: 112 }), hidden: shown({ safe, foot: 0, cover: [500, 548] }) };
+	});
+	const { plain, open, hidden } = got, line = plain.a.line;
+	assert.equal(plain.a.pitch, 600 - line - 5);
+	assert.equal(plain.marks.length, 10);
+	assert.equal(open.a.pitch, 600 - 112 - line - 5, 'the pitches stand just above the controls');
+	assert.equal(hidden.a.pitch, 600 - 20 - line - 5, 'and go down to the foot, clear of the system bar');
+	assert.equal(open.a.bottom, hidden.a.bottom, 'the graph’s scale stays: it runs on behind the controls');
+	assert.equal(open.a.bottom, 600 - 20 - line - 9);
+	assert.equal(open.a.top, plain.a.top + 30);
+	assert.equal(open.a.numbers, plain.a.numbers - 40, 'the levels keep clear of a cut-out');
+	assert.ok(open.marks.length < 10 && open.marks.every((m) => m.y + line / 2 <= 600 - 112), JSON.stringify(open.marks));
+	assert.ok(hidden.marks.every((m) => m.y + line / 2 <= 500 || m.y - line / 2 >= 548), 'none meets the key that brings them back');
+});
+
+check('the Full screen key is at the box’s top left, and a tap elsewhere on the graph does nothing', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page);
+	const got = await page.evaluate(() => {
+		const b = document.querySelector('.pl-pic').getBoundingClientRect(), k = document.querySelector('.pl-spec-full').getBoundingClientRect();
+		return { x: k.x - b.x, y: k.y - b.y, w: k.width, h: k.height, right: k.right - b.x, foot: k.bottom - b.y, numbers: Spectrum.area.numbers, pitch: Spectrum.area.pitch };
+	});
+	assert.deepEqual([got.x, got.y, got.w, got.h].map(Math.round), [8, 8, 48, 48]);
+	assert.ok(got.right < got.numbers && got.foot < got.pitch, 'over no number: ' + JSON.stringify(got));
+	await page.locator('.pl-pic').click({ position: { x: 200, y: 100 } });
+	assert.equal(await page.locator('.pl-rta').count(), 0);
+	assert.equal(await page.evaluate(() => player.paused), false);
+});
+
+for (const [width, height] of [[360, 740], [640, 320]]) {
+	check('the Next card doesn’t cover the Full screen key at ' + width + ' × ' + height, { recordings: pair(), pc: denied }, async (page) => {
+		await playLoud(page, { width, height });
+		await page.evaluate(() => player.finish());
+		await page.clock.runFor(500);
+		const [card, key] = await Promise.all(['.pl-pic .pl-next', '.pl-spec-full'].map((q) => page.locator(q).boundingBox()));
+		assert.ok(card.x >= key.x + key.width || card.y >= key.y + key.height, JSON.stringify([card, key]));
+	});
+}
+
+check('full screen fills the screen, the sound plays on and the graph goes on; Exit, Escape, the browser’s own leaving and Back all come back', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	const before = await page.evaluate(() => ({ el: (window.wasCanvas = Spectrum.canvas, true), at: player.posMs(), pic: document.querySelector('.pl-pic').getBoundingClientRect().toJSON() }));
+	await page.locator('.pl-spec-full').click();
+	await page.locator('.pl-rta').waitFor();
+	await page.clock.runFor(40);
+	assert.ok(await loudest(page) > -20, 'the graph didn’t start again from nothing');
+	await page.clock.runFor(1000);
+	const got = await rtaShape(page);
+	assert.ok(got.native, 'the browser’s full screen');
+	assert.deepEqual([got.layer.x, got.layer.y, got.layer.w, got.layer.h], [0, 0, ...got.window]);
+	assert.deepEqual([got.canvas.w, got.canvas.h], got.window);
+	assert.deepEqual(got.pixels, got.window.map((v) => v * got.dpr));
+	assert.equal(got.levels, Math.min(2048, Math.round(got.area.right * got.dpr)));
+	assert.ok(await page.evaluate(() => Spectrum.canvas === wasCanvas && !player.paused), 'the same picture, still playing');
+	assert.ok(await page.evaluate((at) => player.posMs() > at, before.at));
+	assert.equal(await page.locator('.pl-rta-title').textContent(), 'Clip 1 – Welcome');
+	assert.deepEqual([got.exit.w, got.exit.h], [48, 48]);
+	assert.ok(got.head.x <= 12 && got.head.y <= 12 && got.head.right < got.area.numbers);
+	assert.equal(await focused(page), 'Pause');
+
+	const back = async (how) => {
+		await page.locator('.pl-rta').waitFor({ state: 'detached' });
+		await page.clock.runFor(500);
+		assert.equal(await page.evaluate(() => !!document.fullscreenElement), false, how);
+		assert.equal(await page.locator('dialog.pl-page[open] .pl-pic canvas.pl-spectrum').count(), 1, how);
+		assert.deepEqual(await page.evaluate(() => document.querySelector('.pl-pic').getBoundingClientRect().toJSON()), before.pic, how);
+		assert.equal(await page.evaluate(() => player.paused), false, how);
+		await until(() => page.evaluate(() => !history.state.rta), Boolean, how + ': its step in the history is gone');
+		assert.equal(await page.evaluate(() => [...document.querySelector('dialog.pl-page').children].some((x) => x.inert)), false, how);
+	};
+	await rtaKey(page, 'Exit full screen').click();
+	await back('Exit');
+	assert.equal(await focused(page), 'Full screen');
+	await fullSpectrum(page);
+	await page.keyboard.press('Escape');
+	await back('Escape');
+	await fullSpectrum(page);
+	await page.evaluate(() => document.exitFullscreen());
+	await back('the browser’s own leaving');
+	await fullSpectrum(page);
+	await page.goBack();
+	await back('Back');
+});
+
+check('the panel: one row from 700 wide, 12 from the edges, about 80 high, see-through', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	const got = await rtaShape(page), { panel, wave, area } = got;
+	assert.deepEqual([got.two, panel.x, 1280 - panel.right, 720 - panel.bottom, panel.h, wave.h], [false, 12, 12, 12, 80, 48]);
+	assert.equal(got.radius, '24px');
+	assert.equal(got.ground, 'rgba(40, 42, 47, 0.4)');
+	assert.ok(wave.w > 600, 'the waveform takes the room left: ' + wave.w);
+	assert.deepEqual(await page.locator('.pl-rta-panel button').evaluateAll((all) => all.map((x) => x.getAttribute('aria-label'))), ['Previous clip', 'Back 5 seconds', 'Pause', 'Forward 5 seconds', 'Next clip', 'Hide the controls']);
+	/* the pitches just above it, no level's number under it, and the graph behind it to the foot */
+	assert.ok(area.pitch + area.line <= panel.y && area.pitch + area.line > panel.y - 12, 'pitches at ' + area.pitch);
+	assert.ok(area.bottom > panel.y && got.marks.every((db) => area.top + (-db / 90) * (area.bottom - area.top) + area.line / 2 <= panel.y), JSON.stringify(got.marks));
+	await page.emulateMedia({ reducedMotion: 'reduce', contrast: null });
+	const solid = await page.evaluate(() => [...document.styleSheets[0].cssRules].some((r) => r.media && /reduced-transparency/.test(r.media.mediaText) && /--pl-rta-see: var\(--surface\)/.test(r.cssText)));
+	assert.ok(solid, 'solid where less transparency is asked for');
+});
+
+for (const [width, height, text] of [[320, 640, 4], [390, 844, 2], [640, 320, 2], [640, 320, 4], [700, 500, 4], [760, 420, 'twice'], [1280, 720, 'twice']]) {
+	check('no key is cut and the waveform keeps 120 at ' + width + ' × ' + height + ', text ' + text, { recordings: pair(), pc: denied }, async (page) => {
+		await page.evaluate((text) => { if (text === 'twice') document.documentElement.style.fontSize = '200%'; else { settings.textSize = text; applyTextSize(); } }, text);
+		await playLoud(page, { width, height });
+		await fullSpectrum(page);
+		const got = await rtaShape(page);
+		assert.ok(got.wave.w >= 120, 'waveform ' + got.wave.w);
+		if (width < 700) assert.ok(got.two, 'two rows');
+		assert.equal(got.keys.length, 6);
+		for (const k of got.keys) assert.ok(k.w >= 48 && k.h >= 48 && k.x >= got.panel.x && k.right <= got.panel.right, JSON.stringify([k, got.panel]));
+		assert.ok(got.panel.y > got.head.bottom, 'clear of the top keys');
+		await page.evaluate(() => player.finish());
+		await page.clock.runFor(500);
+		const then = await rtaShape(page);
+		assert.ok(then.card.y >= then.head.bottom && then.card.bottom <= then.panel.y && then.card.w <= 520 && then.card.right <= then.area.numbers, JSON.stringify([then.card, then.head, then.panel]));
+	});
+}
+
+check('the controls slide away to the right and come back; focus goes to the key in their place, and it is remembered', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	const open = await rtaShape(page);
+	await rtaKey(page, 'Hide the controls').click();
+	await page.clock.runFor(500);
+	assert.equal(await focused(page), 'Show the controls');
+	assert.equal(await page.locator('.pl-rta-panel').isVisible(), false);
+	const got = await rtaShape(page);
+	assert.ok(got.panel.x >= 1280, 'gone to the right');
+	assert.deepEqual([got.show.w, got.show.h, 1280 - got.show.right, got.show.y], [48, 48, 12, open.hide.y]);
+	assert.equal(got.area.pitch, 720 - got.area.line - 5, 'the pitches are at the foot');
+	assert.ok(got.marks.every((db) => { const y = got.area.top + (-db / 90) * (got.area.bottom - got.area.top); return y + got.area.line / 2 <= got.show.y || y - got.area.line / 2 >= got.show.bottom; }), 'no number under the key');
+	/* it never comes or goes by itself */
+	await page.clock.runFor(20000);
+	assert.equal(await page.locator('.pl-rta-show').isVisible(), true);
+	assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('obsdirector.settings')).spectrumPanelHidden), true);
+	await page.keyboard.press('Escape');
+	await fullSpectrum(page);
+	assert.equal(await page.locator('.pl-rta-panel').isVisible(), false, 'as it was left');
+	await rtaKey(page, 'Show the controls').click();
+	await page.clock.runFor(500);
+	assert.equal(await focused(page), 'Hide the controls');
+	assert.deepEqual((await rtaShape(page)).panel, open.panel);
+	/* 250 ms on the usual easing; none with reduced motion */
+	const slide = () => page.evaluate(() => { const c = getComputedStyle(document.querySelector('.pl-rta-panel')); return c.transitionDuration + ' ' + c.transitionTimingFunction; });
+	assert.match(await slide(), /^0s/);
+	await page.emulateMedia({ reducedMotion: 'no-preference' });
+	assert.equal(await slide(), '0.25s cubic-bezier(0.2, 0, 0, 1)');
+	await rtaKey(page, 'Hide the controls').click();
+	assert.equal(await focused(page), 'Show the controls');
+	await page.clock.runFor(100);
+	const mid = (await rtaShape(page)).area.pitch;
+	assert.ok(mid > open.area.pitch && mid < got.area.pitch, 'the numbers glide: ' + mid);
+	await page.clock.runFor(500);
+	await rtaKey(page, 'Show the controls').click();
+	assert.equal(await focused(page), 'Hide the controls');
+});
+
+check('a rebuild of the page ends neither the full screen, a drag on the waveform nor the focus; Space plays and pauses', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	await page.keyboard.press('ArrowRight');
+	const wave = await page.locator('.pl-rta .pl-seek').boundingBox(), y = wave.y + wave.height / 2;
+	await page.mouse.move(wave.x + 20, y);
+	await page.mouse.down();
+	await page.mouse.move(wave.x + wave.width / 2, y, { steps: 4 });
+	const kept = await page.evaluateHandle(() => [document.querySelector('.pl-rta'), document.querySelector('.pl-rta .pl-seek')]);
+	/* something the page under it shows has changed */
+	await page.evaluate(() => { settings.duckPct = 90; render(); });
+	await page.clock.runFor(100);
+	assert.ok(await page.evaluate(([el, seek]) => el === document.fullscreenElement && seek === document.querySelector('.pl-rta .pl-seek'), kept));
+	await page.mouse.move(wave.x + wave.width * 0.8, y, { steps: 4 });
+	await page.mouse.up();
+	await until(() => page.evaluate(() => player.posMs() - player.fromMs), (ms) => ms > 11000 && ms < 13500, 'sought to 80% of 15 s');
+	await rtaKey(page, 'Back 5 seconds').focus();
+	await page.evaluate(() => { settings.duckPct = 100; render(); });
+	await page.clock.runFor(100);
+	assert.equal(await focused(page), 'Back 5 seconds');
+	await page.locator('.pl-rta').focus();
+	await page.keyboard.press(' ');
+	assert.equal(await page.evaluate(() => player.paused), true);
+	await page.keyboard.press(' ');
+	assert.equal(await page.evaluate(() => player.paused), false);
+});
+
+check('the next and previous clip stay in full screen; the Next card comes at the end; stopping leaves it', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	const el = await page.evaluateHandle(() => document.querySelector('.pl-rta'));
+	const title = (name) => until(async () => { await page.clock.runFor(200); return page.locator('.pl-rta-title').textContent(); }, (t) => t === name, name);
+	await rtaKey(page, 'Next clip').click();
+	await title('Clip 2 – Sermon');
+	assert.ok(await page.evaluate((el) => el === document.fullscreenElement && !player.paused, el));
+	await rtaKey(page, 'Previous clip').click();
+	await title('Clip 1 – Welcome');
+	await page.evaluate(() => player.finish());
+	await page.clock.runFor(500);
+	const got = await rtaShape(page);
+	assert.ok(got.card.w <= 520 && got.card.bottom <= got.panel.y, JSON.stringify(got.card));
+	await page.locator('.pl-rta .pl-next').click();
+	await title('Clip 2 – Sermon');
+	assert.ok(await page.evaluate((el) => el === document.fullscreenElement, el));
+	await page.evaluate(() => plStop());
+	await page.locator('.pl-rta').waitFor({ state: 'detached' });
+	assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+});
+
+check('switching to the video leaves full screen', { recordings: short(), pc: (pc) => { video(pc); pc.on['video.fetch'] = () => ({ state: 'ready', token: 't' }); } }, async (page) => {
+	await connected(page);
+	await playLoud(page);
+	await fullSpectrum(page);
+	await page.evaluate(() => { const r = recordings.find((x) => x.file === 'session-a'); plOpen(r, r.clips[0], true); });
+	await page.locator('.pl-pic.video').waitFor();
+	await page.clock.runFor(500);
+	assert.equal(await page.locator('.pl-rta').count(), 0);
+	assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+});
+
+check('where a part of a page can’t go full screen, the graph fills the window, upright stays upright, and Exit works the same', { recordings: pair(), pc: denied }, async (page) => {
+	await page.evaluate(() => { delete Element.prototype.requestFullscreen; delete Element.prototype.webkitRequestFullscreen; Element.prototype.requestFullscreen = undefined; Element.prototype.webkitRequestFullscreen = undefined; });
+	await playLoud(page, { width: 390, height: 844 });
+	await fullSpectrum(page);
+	const got = await rtaShape(page);
+	assert.equal(got.native, false);
+	assert.deepEqual([got.layer.x, got.layer.y, got.layer.w, got.layer.h], [0, 0, 390, 844]);
+	assert.ok(got.two && got.wave.bottom <= got.hide.y, 'the waveform over the keys');
+	assert.ok(await page.evaluate(() => [[5, 5], [385, 300], [200, 840]].every(([x, y]) => document.querySelector('.pl-rta').contains(document.elementFromPoint(x, y)))), 'above everything');
+	await rtaKey(page, 'Exit full screen').click();
+	await page.locator('.pl-rta').waitFor({ state: 'detached' });
+	assert.equal(await page.locator('.pl-pic canvas.pl-spectrum').count(), 1);
+});
+
+check('a file with no spectrum says so in full screen too', { recordings: short(), pc: denied }, async (page) => {
+	await keepSound(page, 'session-a');
+	await keepFile(page);
+	await page.evaluate(() => { delete HTMLMediaElement.prototype.captureStream; });
+	await playFile(page);
+	await noSpectrum(page).waitFor();
+	await fullSpectrum(page);
+	assert.equal(await page.locator('.pl-rta').getByText('No spectrum for this file in this browser').isVisible(), true);
+	await rtaKey(page, 'Exit full screen').click();
+	await page.locator('.pl-rta').waitFor({ state: 'detached' });
+});
+
+check('the grounds are plainly see-through, and words, icons and bars read over the loudest curve', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	/* the loudest there can be, 0 dB at every pitch: the fill is under all of the panel */
+	await page.evaluate(() => { Spectrum.columns = (power, rate, out) => out.fill(0); });
+	await page.clock.runFor(200);
+	const got = await page.evaluate(() => {
+		const css = (q) => getComputedStyle(document.querySelector(q));
+		return { grounds: ['.pl-rta-panel', '.pl-rta-head'].map((q) => css(q).backgroundColor), well: css('.pl-rta .pl-seek').backgroundColor,
+			edges: ['.pl-rta-title', '.pl-rta-time'].map((q) => css(q).textShadow).concat(['.pl-rta-exit > span', '.pl-rta .pl-five > span', '.pl-rta-hide > span', '.pl-rta .pl-seek-canvas'].map((q) => css(q).filter)) };
+	});
+	assert.deepEqual(got.grounds, ['rgba(40, 42, 47, 0.4)', 'rgba(40, 42, 47, 0.4)']);
+	assert.equal(got.well, 'rgba(0, 0, 0, 0)', 'no darker box behind the waveform');
+	for (const e of got.edges) assert.match(e, /rgba\(0, 0, 0, 0\.9\)/);
+	/* the ground as it is drawn, with what stands on it taken away: its lightest pixel behind the panel and behind the name */
+	const boxes = await page.evaluate(() => {
+		const out = ['.pl-rta-panel', '.pl-rta-head'].map((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + 20, y: r.y + 14, width: r.width - 40, height: r.height - 28 }; });
+		for (const x of document.querySelectorAll('.pl-rta-panel > *, .pl-rta-head > *')) x.style.visibility = 'hidden';
+		return out;
+	});
+	const shots = [];
+	for (const clip of boxes) shots.push((await page.screenshot({ clip })).toString('base64'));
+	const ratios = await page.evaluate(async (shots) => {
+		const light = (c) => [0, 1, 2].reduce((sum, i) => { const v = c[i] / 255; return sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+		const hex = (c) => c.slice(1).match(/../g).map((x) => parseInt(x, 16));
+		let ground = 0;
+		for (const data of shots) {
+			const img = new Image();
+			img.src = 'data:image/png;base64,' + data;
+			await img.decode();
+			const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), g = c.getContext('2d');
+			g.drawImage(img, 0, 0);
+			const p = g.getImageData(0, 0, c.width, c.height).data;
+			for (let i = 0; i < p.length; i += 4) ground = Math.max(ground, light([p[i], p[i + 1], p[i + 2]]));
+		}
+		const over = (colour) => Math.round(((light(hex(colour)) + 0.05) / (ground + 0.05)) * 10) / 10;
+		return { white: over('#ffffff'), played: over(tokenColour('--blue-ink')), toCome: over(tokenColour('--pl-rta-unlit')) };
+	}, shots);
+	assert.ok(ratios.white >= 4.5 && ratios.played >= 3 && ratios.toCome >= 3, JSON.stringify(ratios));
+	console.log('contrast over the loudest curve: ' + JSON.stringify(ratios));
+});
+
+check('the graph’s ground is the page’s own, the box and the see-through grounds edged with the line colour', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	const bg = (q) => page.evaluate((q) => getComputedStyle(document.querySelector(q)).backgroundColor, q);
+	assert.equal(await bg('.pl-pic.sound'), await bg('dialog.pl-page'));
+	assert.equal(await page.evaluate(() => { const c = getComputedStyle(document.querySelector('.pl-pic'), '::after'); return c.borderTopWidth + ' ' + c.borderTopColor; }), '1px rgb(68, 71, 78)');
+	const contrast = await page.evaluate(() => {
+		const light = (c) => c.slice(1).match(/../g).map((x) => parseInt(x, 16) / 255).reduce((sum, v, i) => sum + [0.2126, 0.7152, 0.0722][i] * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4), 0);
+		return (light(tokenColour('--muted')) + 0.05) / (light(tokenColour('--ground')) + 0.05);
+	});
+	assert.ok(contrast >= 4.5, 'numbers ' + contrast);
+	await fullSpectrum(page);
+	assert.equal(await bg('.pl-rta'), await bg('dialog.pl-page'));
+	const edge = (q) => page.evaluate((q) => { const c = getComputedStyle(document.querySelector(q)); return c.borderTopWidth + ' ' + c.borderTopColor; }, q);
+	for (const q of ['.pl-rta-panel', '.pl-rta-head', '.pl-rta-show']) assert.equal(await edge(q), '1px rgb(68, 71, 78)', q);
+});
+
+check('the part of the waveform played is light blue, the part to come clearly fainter', { recordings: pair(), pc: denied }, async (page) => {
+	await playLoud(page, { width: 1280, height: 720 });
+	await fullSpectrum(page);
+	await page.evaluate(() => { player.pause(); player.seek(player.fromMs + 7500); });
+	await page.clock.runFor(500);
+	/* the colours of the bars' solid pixels, a way in from each end */
+	const got = await until(() => page.evaluate(() => {
+		const c = document.querySelector('.pl-rta .pl-seek-canvas'), g = c.getContext('2d');
+		return [0.25, 0.75].map((at) => {
+			const p = g.getImageData(Math.round(c.width * at), Math.round(c.height * 0.7), 40, 1).data, seen = new Set();
+			for (let i = 0; i < p.length; i += 4) if (p[i + 3] === 255) seen.add('#' + [p[i], p[i + 1], p[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join(''));
+			return [...seen];
+		});
+	}), (x) => x[0].length && x[1].length, 'bars');
+	assert.deepEqual(got, [['#a6c8ff'], ['#999ba3']]);
 });
 
 /* ---------------- where Edit audio's playhead starts ---------------- */

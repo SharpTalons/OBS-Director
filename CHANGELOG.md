@@ -8,13 +8,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ### Added
 - Phone: **Clip info** shows how big the clip's sound is, and its video if it has one, and where each file is: its folder and name on the phone, the app's own storage, or the PC. Hold the text to copy it. For a clip saved to the phone before this version, the folder shows once it is saved again.
 - PC app: a clip with a finished video shows **the video's size and where the file is**, and each tile on Videos shows its folder.
+- Browser: **the clip page says how big the clip is and where it is:** the size of its sound when shared, and for a video its size, its folder and its file name (the folder only on the controlling device).
+- Browser: **the player shows the sound's spectrum** where the large waveform picture was, from 10 Hz to 30 kHz with 90 dB of level. It follows the clip playing, not the live mix.
+- Browser: **Spectrum smoothing** in Settings, Listening, from Very slow to Very fast.
 
 ### Changed
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
 - PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
-- Browser: **the clip page says how big the clip is and where it is:** the size of its sound when shared, and for a video its size, its folder and its file name (the folder only on the controlling device).
-- Browser: **the player shows the sound's spectrum** where the large waveform picture was, from 10 Hz to 30 kHz with 90 dB of level. It follows the clip playing, not the live mix.
-- Browser: **Spectrum smoothing** in Settings, Listening, from Very slow to Very fast.
 - Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.
 
 ## [0.40.0] - 2026-12-27

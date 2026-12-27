@@ -82,6 +82,7 @@ import dev.sharptalons.obsdirector.core.PhoneVideo
 import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.StudioProjects
+import dev.sharptalons.obsdirector.core.isOfClip
 import dev.sharptalons.obsdirector.core.RepairManager
 import dev.sharptalons.obsdirector.core.ShareOut
 import dev.sharptalons.obsdirector.core.Sync
@@ -223,7 +224,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         val unsaved by StudioProjects.dirtyKeys.collectAsState()
         ClipToolBar(sharing, onNote = { note() }, onAudio = { ClipEditing.open(r, c, back = editBack) }, onStudio = { ClipStudioing.open(r, c) },
             onShare = { if (onPhone != null) shareAsk = true else onShare() }, modifier = Modifier.testTag("clipToolBar"),
-            unfinished = (onPhone?.key ?: "${r.file}|${c.id}") in unsaved)
+            unfinished = unsaved.any { isOfClip(it, r.file, c.id) })
     }
 
     if (downloading && pv != null && job != null)

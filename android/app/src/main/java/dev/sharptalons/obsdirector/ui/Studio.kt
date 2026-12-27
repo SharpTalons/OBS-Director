@@ -147,6 +147,7 @@ import dev.sharptalons.obsdirector.core.StudioProjects
 import dev.sharptalons.obsdirector.core.VideoPart
 import dev.sharptalons.obsdirector.core.WordBlock
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -302,6 +303,15 @@ internal object StudioIcons {
     val cutAfter = line("cutAfter") { moveTo(10f, 3f); lineTo(10f, 21f); moveTo(14f, 9f); lineTo(20f, 15f); moveTo(20f, 9f); lineTo(14f, 15f); moveTo(4f, 8f); lineTo(6f, 8f); moveTo(4f, 16f); lineTo(6f, 16f) }
 }
 
+/** Keeps [p], unless it is a new one with nothing done in it. */
+internal fun keepStudio(p: StudioProject) {
+    when {
+        // a new one whose only words were thrown away again
+        !p.holdsWork && p.createdAt > 0 && p.updatedAt == 0L -> if (StudioProjects.exists(p.key)) StudioProjects.delete(p.key)
+        p.holdsWork || StudioProjects.exists(p.key) -> StudioProjects.save(p)
+    }
+}
+
 /**
  * The studio. [ed] holds the project; [ui] what is chosen and where the playhead is; [side] what the kind adds. Leaving never
  * asks: the project is saved, and carries on next time.
@@ -316,13 +326,20 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
 
     // saved by itself: half a second after a change, when it pauses, and on the way out
     LaunchedEffect(ed) {
-        snapshotFlow { ed.project }.collectLatest { delay(400); StudioProjects.save(it.copy(playheadMs = ui.t)) }
+        snapshotFlow { Triple(ed.project, ui.tab, ui.pxPerMs) }.collectLatest { (now, tab, zoom) ->
+            delay(400)
+            keepStudio(now.copy(playheadMs = ui.t, tab = tab.name, timelineZoom = if (zoom > 0f) zoom else now.timelineZoom))
+        }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(ed, lifecycle) {
-        val watch = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) { ui.pause(); ed.setPlayhead(ui.t); StudioProjects.save(ed.project) } }
+        StudioImports.opened(ed)
+        // words that were being typed when it was left are in the box again
+        ed.project.draft?.let { if (ui.editing == null) ui.editing = it }
+        fun keep() { ed.setPlayhead(ui.t); ed.setView(ui.tab.name, ui.pxPerMs); keepStudio(ed.project) }
+        val watch = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) { ui.pause(); keep() } }
         lifecycle.addObserver(watch)
-        onDispose { lifecycle.removeObserver(watch); ed.commit(); ed.setPlayhead(ui.t); StudioProjects.save(ed.project) }
+        onDispose { lifecycle.removeObserver(watch); leaveStudio(ed, ui); StudioImports.closed(ed) }
     }
 
     // the preview: the parts played gaplessly, the song with them
@@ -417,7 +434,8 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val pickSong = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         loadingMusic = true
-        scope.launch {
+        // goes on if the studio is left meanwhile, and lands in this project
+        StudioImports.bring(ed, {
             val f = StudioProjects.keepFile(context, uri, "song")
             val got = f?.let { file ->
                 withContext(Dispatchers.IO) {
@@ -430,16 +448,15 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 }
             }
             loadingMusic = false
-            if (f == null || got == null) { f?.delete(); Director.toast("That song can't be played here. Try an MP3 or M4A file."); return@launch }
-            ed.edit {
-                val old = music
-                copy(music = StudioExport.Music(f.path, got.first, got.second, only = old?.only ?: false, volume = old?.volume ?: 0.3f,
-                    duck = old?.duck ?: true, fade = old?.fade ?: true))
-            }
-            ui.choose(Pick.Music); ui.tab = StudioCat.SOUND
-        }
+            if (f == null || got == null) { f?.delete(); Director.toast("That song can't be played here. Try an MP3 or M4A file."); null } else f to got
+        }, { (f, got) ->
+            val old = music
+            copy(music = StudioExport.Music(f.path, got.first, got.second, only = old?.only ?: false, volume = old?.volume ?: 0.3f,
+                duck = old?.duck ?: true, fade = old?.fade ?: true))
+        }) { ui.choose(Pick.Music); ui.tab = StudioCat.SOUND }
     }
 
+    var renaming by remember { mutableStateOf(false) }
     // the export
     var progress by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf<Transformer?>(null) }
@@ -457,12 +474,15 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         running = side.startExport(proj, duck, out, { progress = it }) { err ->
             running = null
             if (err != null) { progress = null; Director.toast("Couldn't make the video ($err)."); return@startExport }
+            // the video is made: it is saved and noted, also if the studio is left now
             scope.launch {
+                withContext(NonCancellable) {
                 val (name, uri) = withContext(Dispatchers.IO) { val n = StudioExport.freeName(context, wanted); n to StudioExport.saveToMovies(context, out, n) }
                 val mb = "%.1f MB".format(out.length() / 1_000_000.0)
                 progress = null; ui.exportOpen = false
-                ed.markClean()
+                StudioImports.exported(proj)
                 made = Made(out, uri, name, (listOf(if (uri != null) "Saved in " + dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, uri.toString(), dev.sharptalons.obsdirector.core.SavedFiles.STUDIO) else "Made. Share it to keep it.") + about + mb).joinToString(" · "))
+                }
             }
         }
         if (running == null) progress = null
@@ -481,12 +501,12 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         BackHandler(enabled = made != null) { made = null }
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-                EditorTop(small = "Clip Studio · " + if (ed.project.dirty) "not saved yet" else "saved", title = side.title,
+                EditorTop(small = side.title, title = ed.project.name,
                     onClose = { running?.cancel(); ui.pause(); onClose() }, action = "Export", actionEnabled = side.actionEnabled && progress == null,
                     onAction = {
                         ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project))
                         ui.replace = true; ui.exportOpen = true
-                    }, menu = side.menu)
+                    }, menu = { EditorMenuItem("Rename project", Icons.Outlined.Edit) { renaming = true }; side.menu() })
                 side.banner()
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     // the picture keeps at least 45% of the room; the timeline scrolls when its lanes don't fit
@@ -528,20 +548,22 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }
     }
 
+    if (renaming) RenameProject(ed.project.name, onSave = { ed.rename(it); keepStudio(ed.project); renaming = false }, onDismiss = { renaming = false })
     ui.editing?.let { b ->
-        WordSheet(b, total, isNew = ed.project.words.none { it.id == b.id }, onDone = { nb ->
+        WordSheet(b, total, isNew = ed.project.words.none { it.id == b.id }, onTyped = { ed.setDraft(wordDraft(ed.project, it)) }, onDone = { nb ->
+            ed.setDraft(null)
             if (nb.kind == "lower") LowerNames.keep(context, nb.text)
             ed.edit { copy(words = if (words.any { it.id == nb.id }) words.map { if (it.id == nb.id) nb else it } else words + nb) }
             ui.editing = null; ui.tab = StudioCat.WORDS; ui.choose(Pick.Words(nb.id))
             if (ui.t < nb.fromMs || ui.t >= nb.toMs) ui.seek(nb.fromMs)
         }, onDelete = {
-            ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
-        }, onDismiss = { ui.editing = null })
+            ed.setDraft(null); ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
+        }, onDismiss = { ed.setDraft(null); keepStudio(ed.project); ui.editing = null })
     }
     if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { running?.cancel(); running = null; progress = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
-        onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName) }; ui.seek(0) },
+        onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName, name = name, createdAt = createdAt, clip = clip, source = source, sourceName = sourceName) }; ui.seek(0) },
         onDone = { ui.askStartAgain = false })
 }
 
@@ -917,7 +939,8 @@ private fun StudioFullScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, b
 
 /** The words sheet: Title, Lower third or Text, their look, and when they show. */
 @Composable
-internal fun WordSheet(b: WordBlock, total: Long, isNew: Boolean, onDone: (WordBlock) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+internal fun WordSheet(b: WordBlock, total: Long, isNew: Boolean, onDone: (WordBlock) -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit,
+                       onTyped: (WordBlock) -> Unit = {}) {
     val context = LocalContext.current
     var text by remember { mutableStateOf(b.text) }
     var line2 by remember { mutableStateOf(b.line2) }
@@ -927,6 +950,8 @@ internal fun WordSheet(b: WordBlock, total: Long, isNew: Boolean, onDone: (WordB
     val first = minOf(total, if (b.kind == "title") 5000L else 8000L)
     var shows by remember { mutableStateOf(when { from == 0L && to >= total -> "Whole clip"; from == 0L && to == first -> "First ${first / 1000} s"; else -> "Choose" }) }
     val names = remember { LowerNames.all(context) }
+    // what is in the box, as it is typed: kept until it is confirmed or thrown away
+    LaunchedEffect(text, line2, look, from, to) { onTyped(b.copy(text = text, line2 = line2, look = look, fromMs = from, toMs = to)) }
     MockSheet(onDismiss) {
         SheetTitle(b.label)
         Lab(if (b.kind == "lower") "Name" else "Words")

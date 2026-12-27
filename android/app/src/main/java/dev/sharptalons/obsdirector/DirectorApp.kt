@@ -47,12 +47,10 @@ class DirectorApp : Application() {
     /** Clip Studio projects of clips that no longer exist go; only once the clips were really read (never from an empty list that failed to load). */
     private fun pruneStudioProjects() {
         if (!ClipStore.loadedOk) return
-        val recordings = ClipStore.recordings.value
-        // a clip's project is kept under its recording or any OBS file of it (a video's key), and shared booth clips under their recording
-        val keys = HashSet<String>()
-        for (r in recordings) for (c in r.clips) { keys += "${r.file}|${c.id}"; r.obsFiles().forEach { keys += "$it|${c.id}" } }
-        val files = recordings.map { it.file }.toSet()
-        dev.sharptalons.obsdirector.core.StudioProjects.prune(keys, keep = { k -> k.substringBefore('|') in files && k.substringAfter('|').startsWith("booth-") })
+        // (nothing waits for an Undo at start: what was deleted and not yet gone is still a project, with its photos)
+        val (photos, ofVideos) = dev.sharptalons.obsdirector.core.PhoneVideos.photoFiles()
+        dev.sharptalons.obsdirector.core.StudioProjects.prune(emptySet(), keep = dev.sharptalons.obsdirector.core.studioKeeps(ClipStore.recordings.value),
+            loose = photos, alsoUsed = ofVideos)
     }
 
     override fun onTrimMemory(level: Int) {

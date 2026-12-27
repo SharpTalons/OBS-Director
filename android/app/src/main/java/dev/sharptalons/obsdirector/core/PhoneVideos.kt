@@ -115,11 +115,14 @@ object PhoneVideos {
     /** "obs file|clip id" -> how it should come, for videos that come by themselves when ready */
     val wanted: StateFlow<Map<String, Wanted>> get() = wantedState
 
+    /** the kept list was read (or there is none): only then is a photo no video has really loose */
+    private var listRead = false
+
     fun init(context: Context) {
         app = context.applicationContext
-        videosState.value = runCatching {
-            json.decodeFromString<List<PhoneVideo>>(store().readText()).filter { File(it.path).exists() }.associateBy { it.key }
-        }.getOrDefault(emptyMap())
+        val read = runCatching { json.decodeFromString<List<PhoneVideo>>(store().readText()) }
+        listRead = read.isSuccess || !store().exists()
+        videosState.value = read.getOrDefault(emptyList()).filter { File(it.path).exists() }.associateBy { it.key }
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
@@ -421,11 +424,26 @@ object PhoneVideos {
         }
     }
 
+    /**
+     * Deletes [v]'s file and its hidden copies, and the photos put over it that are not in [used] (what Clip Studio's
+     * projects use).
+     */
+    internal fun deleteFiles(v: PhoneVideo, used: () -> Set<String>) {
+        listOf(v.path, v.original, v.base).filter { it.isNotEmpty() }.forEach { File(it).delete() }
+        if (v.photos.isEmpty()) return
+        val keep = used()
+        v.photos.map { it.path }.filter { it.isNotEmpty() && it !in keep }.forEach { File(it).delete() }
+    }
+
+    /** The photos copied in for videos, and those a video on this phone has over it; empty both when the list wasn't read. */
+    fun photoFiles(): Pair<List<File>, Set<String>> =
+        if (!listRead) emptyList<File>() to emptySet()
+        else dir().listFiles { f -> f.name.startsWith("photo-") }.orEmpty().toList() to videosState.value.values.flatMap { v -> v.photos.map { it.path } }.toSet()
+
     private fun remove(v: PhoneVideo, keepFile: Boolean) {
         if (!keepFile) {
             File(v.path).delete()
-            // its hidden copies and the photos put over it go with it
-            (listOf(v.original, v.base) + v.photos.map { it.path }).filter { it.isNotEmpty() }.forEach { File(it).delete() }
+            scope.launch { deleteFiles(v) { StudioProjects.usedFiles() } }
         }
         // off the main thread: it waits its turn while files are being moved
         scope.launch { SavedFiles.delete(app, v.savedUri) }

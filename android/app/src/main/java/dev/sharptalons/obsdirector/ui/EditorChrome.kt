@@ -93,7 +93,7 @@ fun EditorIconButton(icon: ImageVector, name: String, enabled: Boolean = true, o
 
 /**
  * The top bar: Close, [small] (one line) over [title] (one line), the ⋮ menu if [menu] is given (its items are
- * [EditorMenuItem]s), and one filled button [action] (Export, Save). At least 56 dp tall.
+ * [EditorMenuItem]s), and one filled button [action] (Export, Save; "" none). At least 56 dp tall.
  */
 @Composable
 fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String, actionEnabled: Boolean, onAction: () -> Unit,
@@ -116,7 +116,7 @@ fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String,
                 }
             }
         }
-        Box(Modifier.heightIn(min = 44.dp).widthIn(min = 64.dp, max = 132.dp).clip(RoundedCornerShape(22.dp))
+        if (action.isNotEmpty()) Box(Modifier.heightIn(min = 44.dp).widthIn(min = 64.dp, max = 132.dp).clip(RoundedCornerShape(22.dp))
             .background(if (actionEnabled) T.primary else T.raised)
             .clickable(enabled = actionEnabled, role = Role.Button, onClick = onAction).padding(horizontal = 18.dp),
             contentAlignment = Alignment.Center) {

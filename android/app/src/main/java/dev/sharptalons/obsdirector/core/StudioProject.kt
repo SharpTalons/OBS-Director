@@ -32,7 +32,8 @@ data class LayerOf(val id: Long = 0, val kind: StudioLayerKind = StudioLayerKind
 
 /**
  * Everything Clip Studio keeps for one clip, so leaving never loses work: saved on the device by [StudioProjects]
- * and carried on from where it was left. [key] is "recording file|clip id". [kind] is "sound" (photos and words
+ * and carried on from where it was left. A clip can have any number of them. [key] is "recording file|clip id|id"
+ * ("OBS file|clip id|id" for a video); those from before the list of projects have no id. [kind] is "sound" (photos and words
  * over the clip's sound) or "video" (the clip's real video). [parts] is the video or sound as a row of parts
  * ([Cuts]); a sound project uses the path "" for the clip's own sound. [clipStart], [clipEnd] and [clipSkips] are the
  * clip as the project last knew it, to see when its sound changes ([Cuts.rebase]). [shape] null is the video's own
@@ -69,10 +70,28 @@ data class StudioProject(
     /** the small (WhatsApp) size */
     val small: Boolean = false,
     val playheadMs: Long = 0,
+    /** the tab it was left on (by name; "" the first) and the timeline's zoom, px per ms (0: the usual one) */
+    val tab: String = "",
+    val timelineZoom: Float = 0f,
     /** there are changes not yet exported or saved */
     val dirty: Boolean = false,
     val updatedAt: Long = 0,
+    /** its name in the list; "" one from before names, given one when first listed */
+    val name: String = "",
+    val createdAt: Long = 0,
+    /** the clip it was opened from, "recording file|clip id" */
+    val clip: String = "",
+    /** the booth-list clip it is made of, and that clip's name; "" the clip itself */
+    val source: String = "",
+    val sourceName: String = "",
+    /** words in the word box, not confirmed yet: it opens with them again */
+    val draft: WordBlock? = null,
 ) {
+    /** there is something of the person's in it: it belongs in the list. One never changed isn't listed (nor deleted). */
+    val holdsWork: Boolean get() = dirty || updatedAt > 0 || shots.isNotEmpty() || photos.isNotEmpty() || music != null ||
+        (kind == VIDEO && words.isNotEmpty()) ||
+        draft != null
+
     /** how long the video is */
     val lengthMs: Long get() = Cuts.total(parts)
 
@@ -81,6 +100,61 @@ data class StudioProject(
         const val VIDEO = "video"
     }
 }
+
+/** The booth-list clip a key names, when it is an old sound project of one ("file|booth-id"); else null. */
+private fun boothOf(key: String): String? = key.split('|').getOrNull(1)?.takeIf { it.startsWith("booth-") }
+
+/** The clip the project is made of when it isn't the clip itself: a booth-list clip's id; else "". */
+internal val StudioProject.madeOfClip: String get() = source.ifBlank { boothOf(key).orEmpty() }
+
+/**
+ * Whether [key] is of a project of clip [clipId] in recording [recording]: the key names the clip, or (a project of a booth
+ * clip saved before projects said which clip they were opened from) the recording.
+ */
+internal fun isOfClip(key: String, recording: String, clipId: String): Boolean {
+    val bits = key.split('|')
+    return bits.getOrNull(1) == clipId || (boothOf(key) != null && bits[0] == recording)
+}
+
+/** The projects of a clip that the list shows, the one worked on last first. */
+internal fun projectsOf(all: Collection<StudioProject>, recording: String, clipId: String): List<StudioProject> =
+    all.filter { it.holdsWork && isOfClip(it.key, recording, clipId) }.sortedWith(compareByDescending<StudioProject> { maxOf(it.updatedAt, it.createdAt) }.thenBy { it.key })
+
+private val NUMBERED = Regex("Project (\\d{1,6})")
+
+/** "Project N": one more than the highest number among [names]. */
+internal fun nextProjectName(names: Collection<String>): String =
+    "Project ${(names.mapNotNull { NUMBERED.matchEntire(it)?.groupValues?.get(1)?.toInt() }.maxOrNull() ?: 0) + 1}"
+
+/** [projects] with a name for each that has none, the oldest first; the rest as they are, in the same order. */
+internal fun named(projects: List<StudioProject>): List<StudioProject> {
+    val names = projects.map { it.name }.toMutableList()
+    val given = HashMap<String, String>()
+    projects.filter { it.name.isBlank() }.sortedWith(compareBy<StudioProject> { maxOf(it.updatedAt, it.createdAt) }.thenBy { it.key })
+        .forEach { p -> nextProjectName(names).let { names += it; given[p.key] = it } }
+    return projects.map { p -> given[p.key]?.let { p.copy(name = it) } ?: p }
+}
+
+/** The video project [p] with the parts that use the file [from] using [to] instead; [p] itself when none does. */
+internal fun repointed(p: StudioProject, from: String, to: String): StudioProject =
+    if (p.parts.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it })
+
+/**
+ * Which projects stay at the app's start: every one of a clip that still exists, whatever recording or OBS file its key
+ * names (they can change), and a shared booth clip's while its recording does.
+ */
+internal fun studioKeeps(recordings: List<Recording>): (String) -> Boolean {
+    val clips = recordings.flatMap { r -> r.clips.map { it.id } }.toSet()
+    val files = recordings.map { it.file }.toSet()
+    return { key ->
+        val bits = key.split('|')
+        val id = bits.getOrElse(1) { "" }
+        id in clips || (id.startsWith("booth-") && bits[0] in files)
+    }
+}
+
+/** What is said, once, when a project can't be written. */
+internal const val STUDIO_SAVE_FAILED = "Your work couldn't be saved. Free up some space, then change something to try again."
 
 /**
  * Clip Studio's projects, one JSON file each in filesDir/studio, and the photos and songs they use (copied into
@@ -95,6 +169,11 @@ object StudioProjects {
     private val scope = CoroutineScope(SupervisorJob() + io)
     private var dir: File? = null
     private val latest = ConcurrentHashMap<String, StudioProject>()
+    /** the projects whose last write failed: tried again with the next save */
+    private val stuck = ConcurrentHashMap.newKeySet<String>()
+    /** the last round of writing failed: it has been said */
+    @Volatile private var failing = false
+    internal var onSaveFailed: () -> Unit = { Director.toast(STUDIO_SAVE_FAILED) }
     private val touched = ConcurrentHashMap.newKeySet<String>()
     private val dirtyState = MutableStateFlow<Set<String>>(emptySet())
 
@@ -109,7 +188,7 @@ object StudioProjects {
         folder.mkdirs()
         mediaDir(folder).mkdirs()
         dir = folder
-        latest.clear(); touched.clear(); dirtyState.value = emptySet()
+        latest.clear(); stuck.clear(); failing = false; touched.clear(); dirtyState.value = emptySet()
         scope.launch {
             val found = readAll().filter { it.dirty && it.key !in touched }.map { it.key }
             dirtyState.update { it + found }
@@ -134,26 +213,51 @@ object StudioProjects {
         return runCatching { json.decodeFromString<StudioProject>(fileOf(folder, key).readText()) }.getOrNull()
     }
 
+    private val changesState = MutableStateFlow(0)
+    /** goes up with every save and delete, for a list that is showing them */
+    val changes: StateFlow<Int> get() = changesState
+
+    /** Every project kept, as it will be once written. */
+    fun all(): List<StudioProject> {
+        val kept = readAll().associateBy { it.key } + latest
+        return kept.values.toList()
+    }
+
+    /** Whether there is a project under [key] (also one not written yet). */
+    fun exists(key: String): Boolean = latest.containsKey(key) || dir?.let { fileOf(it, key).exists() } == true
+
     /** Keeps [project]: it is written on another thread, so this returns at once; the newest of several quick calls is the one that stays. */
     fun save(project: StudioProject) {
         if (dir == null) return
         touched += project.key
         latest[project.key] = project
         dirtyState.update { if (project.dirty) it + project.key else it - project.key }
-        scope.launch { write(project.key) }
+        changesState.update { it + 1 }
+        scope.launch { writeWaiting(project.key) }
     }
 
-    private fun write(key: String) {
-        val folder = dir ?: return
-        val p = latest[key] ?: return
-        val target = fileOf(folder, key)
-        val tmp = File(folder, target.name + ".tmp")
-        runCatching {
-            tmp.writeText(json.encodeToString(p))
+    private fun write(target: File, text: String): Boolean {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        return runCatching {
+            target.parentFile?.mkdirs()
+            tmp.writeText(text)
             if (!tmp.renameTo(target)) { target.delete(); check(tmp.renameTo(target)) { "rename" } }
-        }.onFailure { tmp.delete(); AppLog.w("studio", "A Clip Studio project couldn't be saved: ${it.message}") }
-        // no longer waiting once written, unless a newer one came in meanwhile
-        latest.remove(key, p)
+        }.onFailure { tmp.delete(); AppLog.w("studio", "A Clip Studio project couldn't be saved: ${it.message}") }.isSuccess
+    }
+
+    /**
+     * Writes [key]'s project, and what failed before. Only those: each save keeps its place among the deletes. What fails
+     * keeps waiting, so the next save (also the one on leaving) tries it again.
+     */
+    private fun writeWaiting(key: String) {
+        val folder = dir ?: return
+        for (k in stuck.toSet() + key) {
+            val p = latest[k]
+            // no longer waiting once written, unless a newer one came in meanwhile
+            if (p == null || write(fileOf(folder, k), json.encodeToString(p))) { if (p != null) latest.remove(k, p); stuck -= k } else stuck += k
+        }
+        if (stuck.isNotEmpty() && !failing) onSaveFailed()
+        failing = stuck.isNotEmpty()
     }
 
     /** Waits until everything given to [save] so far is on disk (before the app lets go of it). */
@@ -164,8 +268,24 @@ object StudioProjects {
         val folder = dir ?: return
         touched += key
         latest.remove(key)
+        stuck -= key
         dirtyState.update { it - key }
+        changesState.update { it + 1 }
         scope.launch { fileOf(folder, key).delete() }
+    }
+
+    /** Every photo, song and cover a project uses, by path. */
+    fun usedFiles(): Set<String> = used(readAll() + latest.values)
+
+    private fun used(projects: Collection<StudioProject>): Set<String> {
+        val used = HashSet<String>()
+        for (p in projects) {
+            p.shots.forEach { used += it.path }
+            p.photos.forEach { used += it.path }
+            p.music?.let { used += it.uri.removePrefix("file://") }
+            used += p.cover.removePrefix("file://")
+        }
+        return used
     }
 
     /**
@@ -173,24 +293,22 @@ object StudioProjects {
      * doesn't ask to keep; then the photos and songs no project uses, if they are older than [olderThanMs]. Never call it
      * with keys from recordings that failed to load or are still loading.
      */
-    fun prune(existingKeys: Set<String>, keep: (String) -> Boolean = { false }, olderThanMs: Long = 10 * 60_000L) {
+    fun prune(existingKeys: Set<String>, keep: (String) -> Boolean = { false }, olderThanMs: Long = 10 * 60_000L,
+              loose: List<File> = emptyList(), alsoUsed: Set<String> = emptySet()) {
         val folder = dir ?: return
         scope.launch {
             val left = ArrayList<StudioProject>()
+            // a project that can't be read may use any of the files: then none of them goes
+            var unread = false
             folder.listFiles { f -> f.name.endsWith(".json") }?.forEach { f ->
-                val p = runCatching { json.decodeFromString<StudioProject>(f.readText()) }.getOrNull() ?: return@forEach
+                val p = runCatching { json.decodeFromString<StudioProject>(f.readText()) }.getOrNull() ?: run { unread = true; return@forEach }
                 if (p.key in existingKeys || keep(p.key) || latest.containsKey(p.key)) left += p
                 else { f.delete(); dirtyState.update { it - p.key } }
             }
-            val used = HashSet<String>()
-            for (p in left + latest.values) {
-                p.shots.forEach { used += it.path }
-                p.photos.forEach { used += it.path }
-                p.music?.let { used += it.uri.removePrefix("file://") }
-                used += p.cover.removePrefix("file://")
-            }
+            if (unread) return@launch
+            val used = used(left + latest.values) + alsoUsed
             val old = System.currentTimeMillis() - olderThanMs
-            mediaDir(folder).listFiles()?.forEach { f -> if (f.path !in used && f.lastModified() < old) f.delete() }
+            (mediaDir(folder).listFiles().orEmpty().toList() + loose).forEach { f -> if (f.path !in used && f.lastModified() < old) f.delete() }
         }
     }
 
@@ -282,7 +400,7 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
     fun cancel() {
         val start = gesture ?: return
         gesture = null
-        project = start.copy(playheadMs = project.playheadMs, fileName = project.fileName)
+        project = start.copy(playheadMs = project.playheadMs, fileName = project.fileName, name = project.name, draft = project.draft)
         sync()
     }
 
@@ -290,7 +408,7 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
         commit()
         val back = undone.removeLastOrNull() ?: return
         push(redone, project)
-        project = stamped(back.copy(playheadMs = project.playheadMs, fileName = project.fileName))
+        project = stamped(back.copy(playheadMs = project.playheadMs, fileName = project.fileName, name = project.name, draft = project.draft))
         sync()
     }
 
@@ -298,7 +416,7 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
         commit()
         val forward = redone.removeLastOrNull() ?: return
         push(undone, project)
-        project = stamped(forward.copy(playheadMs = project.playheadMs, fileName = project.fileName))
+        project = stamped(forward.copy(playheadMs = project.playheadMs, fileName = project.fileName, name = project.name, draft = project.draft))
         sync()
     }
 
@@ -307,6 +425,21 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
 
     /** The export's file name: kept in the project, but not a step. */
     fun setFileName(name: String) { if (name != project.fileName) project = project.copy(fileName = name) }
+
+    /** Its name: not a step, and undo keeps it. A new project the person named is theirs, so it is kept. */
+    fun rename(name: String) {
+        if (name == project.name) return
+        project = project.copy(name = name, updatedAt = project.updatedAt.takeIf { it > 0 } ?: clock())
+    }
+
+    /** The word box's unconfirmed words: kept with the project, but not a step and no change of it. */
+    fun setDraft(draft: WordBlock?) { if (draft != project.draft) project = project.copy(draft = draft) }
+
+    /** The tab and zoom it is left with: kept in the project, but not a step. */
+    fun setView(tab: String, zoom: Float) {
+        val z = zoom.takeIf { it > 0f } ?: project.timelineZoom
+        if (tab != project.tab || z != project.timelineZoom) project = project.copy(tab = tab, timelineZoom = z)
+    }
 
     /** After a save or an export: the project is no longer dirty (not a step). */
     fun markClean() { if (project.dirty) project = project.copy(dirty = false) }
@@ -322,7 +455,8 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
 
     /** the same work: what the playhead, the file name and the stamps say is not part of it */
     private fun same(a: StudioProject, b: StudioProject) =
-        a.copy(playheadMs = 0, fileName = "", dirty = false, updatedAt = 0) == b.copy(playheadMs = 0, fileName = "", dirty = false, updatedAt = 0)
+        a.copy(draft = null, playheadMs = 0, tab = "", timelineZoom = 0f, fileName = "", name = "", dirty = false, updatedAt = 0) ==
+            b.copy(draft = null, playheadMs = 0, tab = "", timelineZoom = 0f, fileName = "", name = "", dirty = false, updatedAt = 0)
 
     companion object {
         const val MAX_STEPS = 100

@@ -92,7 +92,10 @@ import dev.sharptalons.obsdirector.core.StudioProjects
 import dev.sharptalons.obsdirector.core.VideoEdit
 import dev.sharptalons.obsdirector.core.VideoPart
 import dev.sharptalons.obsdirector.core.WordBlock
+import dev.sharptalons.obsdirector.core.isOfClip
+import dev.sharptalons.obsdirector.core.repointed
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -124,29 +127,72 @@ internal fun alreadyOnPhone(v: PhoneVideo, plain: List<VideoPart>, p: StudioProj
     if (v.madeOf.isNotEmpty()) madeOf(p) == v.madeOf
     else v.original.isEmpty() && madeOf(p) == madeOf(StudioProject(parts = plain, words = v.words, photos = v.photos))
 
-/**
- * Whether the project as it was left, [saved], is what opens: it has changes of its own (also ones only exported as a separate
- * file, made since the phone's video was), or it is the video as it is ([now] its parts). Else the phone's video came anew.
- */
-internal fun carriesOn(saved: StudioProject, v: PhoneVideo, now: List<VideoPart>): Boolean =
-    saved.dirty || saved.updatedAt > v.savedAt || (saved.parts == now && saved.words == v.words && saved.photos == v.photos)
-
 /** What the phone and the project know of a video, worked out off the main thread. */
 private class VideoState(val plain: List<VideoPart>, val project: StudioProject, val sources: Map<String, StudioSource>, val aspect: Float,
                          val full: Pair<Int, Int>, val small: Pair<Int, Int>)
 
 /**
- * The project of video [v] as it was left. One with changes not yet saved carries on; otherwise the video as it was saved last
- * (also one saved before projects existed: its words and photos) is what opens, with the project's other choices kept.
+ * The video project [saved] as it was left, on video [v]; a new one (no parts yet) starts on the plain video. One made on a
+ * file that has since come anew, or gone, moves onto the one that is here.
  */
-private fun loadVideo(v: PhoneVideo, inFile: Clip): StudioProject {
-    val now = VideoEdit.partsOf(v)
-    val saved = StudioProjects.load(v.key)?.takeIf { it.kind == StudioProject.VIDEO }
-    if (saved != null && saved.parts.isNotEmpty() && carriesOn(saved, v, now))
-        return saved.copy(layers = saved.layers.ifEmpty { defaultLayers() }, playheadMs = saved.playheadMs.coerceIn(0, Cuts.total(saved.parts)))
-    return (saved ?: StudioProject(v.key, StudioProject.VIDEO, layers = defaultLayers())).copy(kind = StudioProject.VIDEO, parts = now, words = v.words,
-        photos = v.photos, clipStart = inFile.startMs, clipEnd = inFile.endMs, clipSkips = inFile.cleanSkips(), dirty = false, layers = defaultLayers(),
-        playheadMs = (saved?.playheadMs ?: 0L).coerceIn(0, Cuts.total(now)))
+internal fun loadVideo(v: PhoneVideo, inFile: Clip, saved: StudioProject): StudioProject {
+    val plain = VideoEdit.partsOf(v.copy(parts = emptyList()))
+    if (saved.parts.isEmpty()) return saved.copy(kind = StudioProject.VIDEO, parts = plain, clipStart = inFile.startMs, clipEnd = inFile.endMs,
+        clipSkips = inFile.cleanSkips(), layers = defaultLayers())
+    // the phone's video was replaced from a project: the others stay on the plain one, without its words burned in
+    val kept = if (v.original.isNotEmpty()) repointed(saved, v.path, v.original) else saved
+    if (kept.parts.any { replaced(it, v) }) return movedOnto(kept, v, plain, inFile)
+    return kept.copy(layers = kept.layers.ifEmpty { defaultLayers() }, playheadMs = kept.playheadMs.coerceIn(0, Cuts.total(kept.parts)))
+}
+
+/** Before the phone's video (at [from]) is replaced, every other project of the clip that uses it is put on the plain one, [to]. */
+internal fun keepOthersPlain(but: String, recording: String, clipId: String, from: String, to: String) {
+    StudioProjects.all().filter { it.key != but && it.kind == StudioProject.VIDEO && isOfClip(it.key, recording, clipId) }
+        .forEach { p -> repointed(p, from, to).takeIf { it !== p }?.let(StudioProjects::save) }
+}
+
+/** Whether part [p] is of a file that isn't the video's any more: gone, or the plain copy kept of the video before this one. */
+private fun replaced(p: VideoPart, v: PhoneVideo): Boolean = p.path.isNotEmpty() &&
+    (!File(p.path).exists() || (File(p.path).name == "original-" + File(v.path).name && p.path != v.original))
+
+/**
+ * The work of [saved] on the video as it is now ([plain] its parts): each part keeps the moments of the recording it stood
+ * for, so cuts stay cuts; extra time at the ends and still pictures stay where they can; words and photos stay with their
+ * moments, and the music and everything else is as it was.
+ */
+private fun movedOnto(saved: StudioProject, v: PhoneVideo, plain: List<VideoPart>, inFile: Clip): StudioProject {
+    val moments = plain.filter { it.fileMs >= 0 }
+    fun extra(p: VideoPart) = p.fileMs < 0 && !p.still
+    val lead = plain.takeWhile { extra(it) }.lastOrNull()
+    val tail = plain.takeLastWhile { extra(it) }.firstOrNull()
+    fun leading(i: Int) = saved.parts.take(i).none { it.fileMs >= 0 }
+    val parts = saved.parts.flatMapIndexed { i, p ->
+        val here = !replaced(p, v)
+        val moved = when {
+            p.fileMs >= 0 -> moments.mapNotNull { q ->
+                val x = maxOf(p.fileMs, q.fileMs); val y = minOf(p.fileMs + p.lengthMs, q.fileMs + q.lengthMs)
+                if (y - x < 40) null else VideoPart(q.path, q.fromMs + (x - q.fileMs), q.fromMs + (y - q.fileMs), x, p.still)
+            }
+            extra(p) -> listOfNotNull(if (leading(i)) lead?.let { it.copy(fromMs = it.toMs - minOf(p.lengthMs, it.lengthMs)) }
+                else tail?.let { it.copy(toMs = it.fromMs + minOf(p.lengthMs, it.lengthMs)) })
+            else -> emptyList()
+        }
+        moved.ifEmpty { if (here) listOf(p) else emptyList() }
+    }.ifEmpty { plain }
+    // both rows of parts by what they show, so words and photos find their moments again
+    fun byMoment(row: List<VideoPart>) = row.mapIndexed { i, p ->
+        when {
+            p.fileMs >= 0 -> VideoPart("moment", p.fileMs, p.fileMs + p.lengthMs)
+            p.still -> VideoPart("still " + p.path, p.fromMs, p.toMs)
+            row.take(i).none { it.fileMs >= 0 } -> VideoPart("lead", Int.MAX_VALUE - p.lengthMs, Int.MAX_VALUE.toLong())
+            else -> VideoPart("tail", 0, p.lengthMs)
+        }
+    }
+    val old = byMoment(saved.parts); val new = byMoment(parts)
+    val moved = saved.copy(parts = parts, words = Cuts.carryWords(saved.words, old, new),
+        photos = Cuts.carryPhotos(saved.photos, old, new, saved.photos.map { it.id }.toSet()), clipStart = inFile.startMs, clipEnd = inFile.endMs,
+        clipSkips = inFile.cleanSkips(), layers = saved.layers.ifEmpty { defaultLayers() }, playheadMs = saved.playheadMs.coerceIn(0, Cuts.total(parts)))
+    return moved.copy(dirty = madeOf(moved) != madeOf(StudioProject(parts = plain, words = v.words, photos = v.photos)))
 }
 
 /** The files a project's parts use, with their lengths; one that isn't on the phone is left out. */
@@ -154,12 +200,12 @@ private fun sourcesOf(paths: Collection<String>): Map<String, StudioSource> =
     paths.filter { it.isNotEmpty() }.distinct().mapNotNull { path -> File(path).takeIf { it.exists() }?.let { f -> path to StudioSource(f, 0, VideoEdit.lengthOf(path)) } }.toMap()
 
 @Composable
-internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, fixNow: Boolean = false, onClose: () -> Unit) {
+internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, project: StudioProject, fixNow: Boolean = false, onClose: () -> Unit) {
     val inFile = remember(r, c, v.obsFile) { r.partIn(v.obsFile, c) ?: c }
     val loaded by produceState<VideoState?>(null, v.key) {
         value = withContext(Dispatchers.IO) {
             val plain = VideoEdit.partsOf(v.copy(parts = emptyList()))
-            val p = loadVideo(v, inFile)
+            val p = loadVideo(v, inFile, StudioProjects.load(project.key) ?: project)
             val first = (p.parts + plain).firstOrNull { !it.still }?.path ?: v.path
             val full = VideoEdit.sizeOf(first, false); val small = VideoEdit.sizeOf(first, true)
             VideoState(plain, p, sourcesOf((p.parts + plain).filter { !it.still || it.path.isNotEmpty() }.map { it.path }), full.first.toFloat() / full.second.coerceAtLeast(1), full, small)
@@ -174,7 +220,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ed = remember { StudioEditor(st.project) }
-    val ui = remember { StudioUi(ClipStudioing.startAt ?: StudioCat.PICTURE).also { it.t = st.project.playheadMs } }
+    val ui = remember { studioUi(st.project) }
     val p = ed.project
     val total = Cuts.total(p.parts).coerceAtLeast(1)
     // the files the parts use: those filled in from the PC come in later
@@ -199,7 +245,8 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     var photoSheet by remember { mutableStateOf<PhotoBlock?>(null) }
     var progress by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf<Transformer?>(null) }
-    DisposableEffect(Unit) { onDispose { running?.cancel() } }
+    val here = remember { booleanArrayOf(true) }
+    DisposableEffect(Unit) { onDispose { here[0] = false; running?.cancel() } }
     // opened from the clip's amber line: go straight to updating the video
     var fixAsked by remember { mutableStateOf(false) }
     LaunchedEffect(change, showChange) {
@@ -212,7 +259,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val id = swapping; swapping = null
         if (uri == null || id == null) return@rememberLauncherForActivityResult
-        scope.launch { keepPhoto(context, uri)?.let { path -> ed.edit { copy(photos = photos.map { if (it.id == id) it.copy(path = path) else it }) } } }
+        StudioImports.bring(ed, { keepPhoto(context, uri) }, { path -> copy(photos = photos.map { if (it.id == id) it.copy(path = path) else it }) })
     }
 
     /**
@@ -237,22 +284,26 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
             running = runCatching { VideoEdit.renderProject(context, replacementOf(proj, fixed), ui.duck, out, progress = { progress = it }) { err ->
                 running = null
                 if (err != null) { fail(err); return@renderProject }
+                // from here the video is put in place and noted as one piece, also if the studio is left
                 scope.launch {
+                    withContext(NonCancellable) {
                     val len = withContext(Dispatchers.IO) { VideoEdit.lengthOf(out.path) }
+                    withContext(Dispatchers.IO) { keepOthersPlain(proj.key, r.file, c.id, v.path, orig) }
                     val placed = putInPlace(v, out) { old, src -> SavedFiles.replace(context, old, src, SavedFiles.VIDEOS, v.name.ifBlank { File(v.path).name }, "video/mp4") }
                     withContext(Dispatchers.IO) { out.delete() }
-                    val uri = placed.getOrElse { AppLog.w("studio", "Couldn't put the saved video in place: ${it.message}"); fail(null); return@launch }
+                    val uri = placed.getOrElse { AppLog.w("studio", "Couldn't put the saved video in place: ${it.message}"); fail(null); return@withContext }
                     val origParts = withContext(Dispatchers.IO) { VideoEdit.partsOf(v.copy(parts = emptyList(), original = orig)) }
                     val bytes = withContext(Dispatchers.IO) { File(v.path).length() }
                     // the project first, so the studio opening on the saved video finds it as it is now (on the kept plain video, nothing unsaved)
                     ed.edit { copy(parts = fixed, words = proj.words, photos = proj.photos) }
                     ed.markClean()
                     ed.setPlayhead(ui.t)
-                    StudioProjects.save(ed.project)
+                    StudioImports.replaced(ed.project)
                     PhoneVideos.put(savedVideo(v, inFile, orig, fixed, origParts, proj, keptAs, len, bytes, uri.toString(), System.currentTimeMillis()))
                     progress = null
                     Director.toast(done)
-                    onClose()
+                    if (here[0]) onClose()
+                    }
                 }
             } }.getOrElse { AppLog.w("studio", "Couldn't start saving the video: ${it.message}"); fail(null); null }
         }
@@ -306,13 +357,9 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
 
     adding?.let { tab ->
         val at0 = ui.t.coerceIn(0, (total - 1000).coerceAtLeast(0))
-        AddPhotosSheet(r, v, tab, at = at0, onAdd = { paths, eachMs ->
+        AddPhotosSheet(r, v, tab, at = at0, ed = ed, onAdd = { paths, eachMs ->
             adding = null
-            var at = at0
-            val added = paths.mapNotNull { path ->
-                if (at >= total - 300) return@mapNotNull null
-                PhotoBlock(ClipStore.newId(), path, fromMs = at, toMs = minOf(total, at + eachMs)).also { at += eachMs }
-            }
+            val added = photosAt(paths, at0, eachMs, total)
             if (added.size < paths.size) Director.toast("${paths.size - added.size} didn't fit before the end of the video.")
             if (added.isNotEmpty()) { ed.edit { copy(photos = photos + added) }; ui.tab = StudioCat.PICTURE; ui.choose(Pick.Photo(added.first().id)); ui.seek(added.first().fromMs) }
         }, onDismiss = { adding = null })
@@ -603,11 +650,20 @@ private fun PhotoThumb(path: String, modifier: Modifier) {
     }
 }
 
+/** [paths] as photos one after another from [from], [eachMs] each, as many as start before the video of [total] ends. */
+internal fun photosAt(paths: List<String>, from: Long, eachMs: Long, total: Long): List<PhotoBlock> {
+    var at = from
+    return paths.mapNotNull { path ->
+        if (at >= total - 300) return@mapNotNull null
+        PhotoBlock(ClipStore.newId(), path, fromMs = at, toMs = minOf(total, at + eachMs)).also { at += eachMs }
+    }
+}
+
 /** Add photos (P2): from this phone, or pictures of the service from the recording; tapped in order, one after another. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddPhotosSheet(r: Recording, v: PhoneVideo, startTab: String, at: Long, onAdd: (List<String>, Long) -> Unit, onDismiss: () -> Unit,
-                            initial: List<String> = emptyList()) {
+                            initial: List<String> = emptyList(), ed: StudioEditor? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(startTab) }
@@ -616,13 +672,25 @@ internal fun AddPhotosSheet(r: Recording, v: PhoneVideo, startTab: String, at: L
     var loading by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(initial.take(2)) }
     var each by remember { mutableLongStateOf(5000L) }
+    val up = remember { booleanArrayOf(true) }
+    val thrownAway = remember { booleanArrayOf(false) }
+    DisposableEffect(Unit) { onDispose { up[0] = false } }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         loading = true
-        scope.launch {
+        if (ed == null) scope.launch {
             val got = uris.mapNotNull { keepPhoto(context, it) }
             mine = mine + got; chosen = chosen + got; loading = false
-        }
+        } else StudioImports.bring(ed, { uris.mapNotNull { keepPhoto(context, it) }.also { if (it.isEmpty()) loading = false }.ifEmpty { null } }, { got ->
+            when {
+                // still choosing: they are the sheet's, to be added from it
+                up[0] -> { mine = mine + got; chosen = chosen + got; loading = false; this }
+                // the sheet was closed by the person: not wanted any more
+                thrownAway[0] -> { got.forEach { File(it).delete() }; this }
+                // the studio was left while they came: they go on the video where they were to go
+                else -> copy(photos = photos + photosAt(got, at, each, Cuts.total(parts)))
+            }
+        })
     }
     LaunchedEffect(tab) {
         if (tab != "recording" || stills != null) return@LaunchedEffect
@@ -630,7 +698,7 @@ internal fun AddPhotosSheet(r: Recording, v: PhoneVideo, startTab: String, at: L
         stills = recordingStills(context, r, v)
         loading = false
     }
-    MockSheet(onDismiss) {
+    MockSheet({ thrownAway[0] = true; onDismiss() }) {
         SheetTitle("Add photos")
         Seg(listOf("phone" to "This phone", "recording" to "From the recording"), tab) { tab = it }
         val list = if (tab == "phone") mine else stills.orEmpty()

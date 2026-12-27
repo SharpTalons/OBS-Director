@@ -6,6 +6,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 ## [Unreleased]
 
 ### Added
+- Phone: **Clip Studio opens on the clip's list of projects,** on its video or its sound, the one worked on last first. Tap one to carry on, or **New project** to start another. Projects can be renamed and deleted (with Undo).
 - Phone: **Clip info** shows how big the clip's sound is, and its video if it has one, and where each file is: its folder and name on the phone, the app's own storage, or the PC. Hold the text to copy it. For a clip saved to the phone before this version, the folder shows once it is saved again.
 - PC app: a clip with a finished video shows **the video's size and where the file is**, and each tile on Videos shows its folder.
 - Browser: **the clip page says how big the clip is and where it is:** the size of its sound when shared, and for a video its size, its folder and its file name (the folder only on the controlling device).
@@ -17,6 +18,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
 
 ### Changed
+- Phone: a Clip Studio project comes back with the tab, playhead and timeline zoom you left, and the project's name is at the top.
 - Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Browser: **Edit audio opens with the playhead where you were listening,** also when you were watching the clip's video, and at the clip's start once it has played to the end.
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
@@ -27,6 +29,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser and PC app: **while the editor plays, the playhead stays in sight.** Scroll away to look, and the view goes back to it once you let go.
 
 ### Fixed
+- Phone: **work no longer goes missing from Clip Studio** once the clip's video has arrived, or after you chose a booth clip: every project you had is in the list.
+- Phone: words, photos, music and cuts on a video stay when the video is fetched again, also in another size.
+- Phone: if Clip Studio can't save your work it now says so, and tries again.
+- Phone: words still being typed in Clip Studio's word box are kept when you leave: the box opens with them again.
+- Phone: photos and songs still coming into a Clip Studio project now arrive when you leave meanwhile, and a video being saved is finished.
+- Phone: Clip Studio projects of clips you still have are no longer cleared away when a recording changes.
 - PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
 - PC app: the clip editor no longer moves under a held mouse or a turning wheel while it plays.
 - PC app: while the clip editor is stopped or paused, Undo, Redo and letting go of a handle no longer jump the view to the playhead.

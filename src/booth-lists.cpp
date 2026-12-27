@@ -21,6 +21,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QUrl>
 #include <QUuid>
 
@@ -104,13 +105,31 @@ QString cutterLock()
 {
 	return QDir(root()).filePath("cutter/clip-cutter.lock");
 }
+namespace {
+/* Whether the app that wrote the lock is still there: a crash leaves the file behind. QLockFile's
+ * own rules (its process gone, or its number another program's by now) are asked of a copy, so the
+ * app's lock is never taken or broken, not even for a moment. */
+bool lockOwnerAlive()
+{
+	qint64 pid = 0;
+	QString host, app;
+	if (!QLockFile(cutterLock()).getLockInfo(&pid, &host, &app))
+		return false;
+	const QTemporaryDir dir;
+	const QString copy = dir.filePath("probe.lock");
+	if (!dir.isValid() || !QFile::copy(cutterLock(), copy))
+		return true;
+	QLockFile probe(copy);
+	probe.setStaleLockTime(0); /* however old: only its owner counts */
+	return !probe.tryLock(0);
+}
+} // namespace
+
 QJsonObject cutterState(bool streaming)
 {
 	const QJsonObject s = readJson(QDir(root()).filePath("cutter/settings.json"));
 	/* the lock is only looked at: taking it, even for a moment, could keep the app from starting */
-	qint64 pid = 0;
-	QString host, app;
-	const bool running = QLockFile(cutterLock()).getLockInfo(&pid, &host, &app);
+	const bool running = lockOwnerAlive();
 	const bool byHand = s.value("pausedAll").toBool();
 	const bool byStream = streaming && s.value("pauseWhileStreaming").toBool(true);
 	QJsonObject state{{"running", running}, {"paused", byHand || byStream}};

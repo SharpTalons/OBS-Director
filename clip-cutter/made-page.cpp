@@ -15,6 +15,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QDateTime>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -25,6 +26,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QTimer>
 #include <QPainter>
 #include <QPushButton>
+#include <QSettings>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -49,6 +51,8 @@ public:
 	int heightForWidth(int w) const override
 	{
 		int h = (w - 12) * 9 / 16 + Kit::px(62);
+		if (from) /* which recording, when the heading is the day it was made */
+			h += from->heightForWidth(std::max(80, w - 52));
 		/* what says that part is missing takes its own room */
 		if (missing)
 			h += missing->sizeHint().height();
@@ -58,7 +62,7 @@ public:
 			h += folder->heightForWidth(std::max(80, w - 16 - (kebab ? kebab->sizeHint().width() : 40)));
 		return h;
 	}
-	QLabel *missing = nullptr, *warning = nullptr;
+	QLabel *missing = nullptr, *warning = nullptr, *from = nullptr;
 	Pages::FileFacts *folder = nullptr;
 	QWidget *kebab = nullptr;
 	std::function<void()> gone; /* its file went since the page was made */
@@ -112,6 +116,49 @@ MadePage::MadePage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Videos"), 
 	folder->setAccessibleName(tr("Open videos folder"));
 	connect(folder, &QPushButton::clicked, this, [this] { openVideosFolder(engine); });
 	addAction(folder);
+	order = new Kit::Segmented({tr("By date made"), tr("By recording")}, widget());
+	order->setAccessibleName(tr("Group videos"));
+	for (int i = 0; i < 2; i++) {
+		order->key(i)->setFocusPolicy(Qt::StrongFocus);
+		QPushButton *k = order->key(i);
+		Kit::style(k, "min-height: 48px; max-height: 48px; border-radius: 24px;");
+		/* room for the words in the chosen key's bold, so neither is cut */
+		QFont bold = k->font();
+		bold.setBold(true);
+		Kit::minSize(k, QFontMetrics(bold).horizontalAdvance(k->text()) + 40, 48);
+	}
+	order->setChosen(QSettings().value("videosBy").toString() == "recording" ? 1 : 0);
+	connect(order, &Kit::Segmented::picked, this, [this](int i) {
+		QSettings().setValue("videosBy", i == 1 ? "recording" : "made");
+		refresh(engine->jobs(), true);
+	});
+	body()->addWidget(order, 0, Qt::AlignLeft);
+	goneBox = new QWidget(widget());
+	auto *gone = new QVBoxLayout(goneBox);
+	gone->setContentsMargins(0, 10, 0, 0);
+	gone->setSpacing(4);
+	auto *goneLine = new QHBoxLayout;
+	goneLine->setSpacing(12);
+	goneCount = Kit::label(QString(), "sub", goneBox);
+	goneLine->addWidget(goneCount);
+	goneShow = key(tr("Show"), "o", goneBox);
+	Kit::style(goneShow, "min-height: 48px; max-height: 48px; border-radius: 24px; padding: 0 24px;");
+	Kit::minSize(goneShow, 88, 48);
+	connect(goneShow, &QPushButton::clicked, this, [this] {
+		goneNames->setVisible(goneNames->isHidden());
+		goneShow->setText(goneNames->isHidden() ? tr("Show") : tr("Hide"));
+	});
+	goneLine->addWidget(goneShow);
+	goneLine->addStretch(1);
+	gone->addLayout(goneLine);
+	goneNames = Kit::label(QString(), "sub", goneBox);
+	goneNames->setTextFormat(Qt::PlainText);
+	goneNames->setWordWrap(true);
+	goneNames->setTextInteractionFlags(Qt::TextSelectableByMouse);
+	goneNames->hide();
+	gone->addWidget(goneNames);
+	goneBox->hide();
+	body()->addWidget(goneBox);
 	auto *box = new QWidget(widget());
 	groups = new QVBoxLayout(box);
 	groups->setContentsMargins(0, 0, 0, 0);
@@ -134,21 +181,37 @@ MadePage::MadePage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Videos"), 
 
 void MadePage::refresh(const QJsonArray &jobs, bool force)
 {
-	QList<QJsonObject> done;
-	QStringList sig;
+	QList<QJsonObject> done, lost;
+	QSet<QString> there; /* clips with a video that is there */
+	const bool byMade = order->chosen() == 0;
+	const QDate today = MainWindow::now().date();
+	/* "Today" moves on at midnight, so the day is part of what is shown */
+	QStringList sig{QString::number(byMade), today.toString(Qt::ISODate)};
 	for (const QJsonValue &v : jobs) {
-		const QJsonObject j = v.toObject();
+		QJsonObject j = v.toObject();
 		const QString kind = j.value("kind").toString();
 		if (j.value("state").toString() != "done" || kind == "phone" || kind == "piece")
 			continue;
-		const QFileInfo fi(j.value("output").toString());
-		if (!fi.exists())
+		const QString at = engine->locateVideo(j);
+		if (at.isEmpty()) {
+			lost << j;
 			continue;
+		}
+		j["output"] = at;
+		there.insert(j.value("file").toString() + "|" + j.value("clipId").toString());
+		const QFileInfo fi(at);
 		done << j;
 		sig << j.value("id").toString() + fi.absoluteFilePath() +
 				QString::number(fi.lastModified().toMSecsSinceEpoch()) + missingWords(j) +
 				warningWords(j);
 	}
+	/* made again since: that clip's video isn't gone */
+	QStringList goneList;
+	for (const QJsonObject &j : std::as_const(lost))
+		if (!there.contains(j.value("file").toString() + "|" + j.value("clipId").toString()))
+			goneList << tr("%1 · from %2")
+					    .arg(clipTitle(j), MainWindow::serviceName(j.value("file").toString()));
+	sig << goneList;
 	if (!force && sig.join('/') == signature) {
 		filter();
 		return;
@@ -161,32 +224,47 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 	std::sort(done.begin(), done.end(), [&made](const QJsonObject &a, const QJsonObject &b) {
 		return made.value(a.value("id").toString()) > made.value(b.value("id").toString());
 	});
-	QStringList files;
-	QHash<QString, QList<QJsonObject>> byFile;
+	goneCount->setText(goneList.size() == 1 ? tr("1 video is no longer on this PC")
+						: tr("%1 videos are no longer on this PC").arg(goneList.size()));
+	goneNames->setText(goneList.join('\n'));
+	goneShow->setAccessibleName(tr("Show or hide their names"));
+	goneBox->setVisible(!goneList.isEmpty());
+	/* the groups: the day each was made, or its recording */
+	QStringList groupKeys;
+	QHash<QString, QList<QJsonObject>> byKey;
 	for (const QJsonObject &j : done) {
-		const QString f = j.value("file").toString();
-		if (!byFile.contains(f))
-			files << f;
-		byFile[f] << j;
+		const QString k = byMade ? made.value(j.value("id").toString()).date().toString(Qt::ISODate)
+					 : j.value("file").toString();
+		if (!byKey.contains(k))
+			groupKeys << k;
+		byKey[k] << j;
 	}
-	/* by service, the newest first (a recording's name starts with its date) */
-	std::stable_sort(files.begin(), files.end(), [](const QString &a, const QString &b) { return a > b; });
+	/* the newest first (a recording's name starts with its date) */
+	std::stable_sort(groupKeys.begin(), groupKeys.end(), [](const QString &a, const QString &b) { return a > b; });
 	const PlaceKeeper place(groups);
 	Kit::clear(groups);
-	for (const QString &f : files) {
+	for (const QString &k : groupKeys) {
 		auto *group = new QWidget(groups->parentWidget());
-		group->setProperty("placeKey", "made:" + f);
+		group->setProperty("placeKey", "made:" + k);
 		auto *gv = new QVBoxLayout(group);
 		gv->setContentsMargins(0, 14, 0, 6);
 		gv->setSpacing(8);
 		auto *day = Kit::label(QString(), "section", group);
-		MainWindow::sayService(day, f);
+		day->setProperty("day", true);
+		if (byMade) {
+			const QDate d = QDate::fromString(k, Qt::ISODate);
+			day->setText(d == today               ? tr("Today")
+				     : d == today.addDays(-1) ? tr("Yesterday")
+							      : QLocale().toString(d, "dddd, d MMMM yyyy"));
+		} else {
+			MainWindow::sayService(day, k);
+		}
 		gv->addWidget(day);
 		auto *grid = new QWidget(group);
 		auto *flow = new TileFlow(grid);
 		flow->setContentsMargins(0, 0, 0, 0);
 		flow->setSpacing(12);
-		for (const QJsonObject &j : byFile.value(f)) {
+		for (const QJsonObject &j : byKey.value(k)) {
 			const QFileInfo fi(j.value("output").toString());
 			const QString p = fi.absoluteFilePath();
 			auto *t = new Tile(grid, p);
@@ -209,10 +287,18 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 			auto *words = new QVBoxLayout;
 			words->setSpacing(0);
 			words->addWidget(new ElideLabel(clipTitle(j), "b14", t));
-			words->addWidget(new ElideLabel(
-				bytes(fi.size()) + " · " +
-					tr("made %1").arg(QLocale().toString(fi.lastModified(), "d MMM HH:mm")),
-				"sub", t));
+			/* under a day's heading the time says enough */
+			words->addWidget(
+				new ElideLabel(bytes(fi.size()) + " · " +
+						       tr("made %1").arg(QLocale().toString(
+							       fi.lastModified(), byMade ? "HH:mm" : "d MMM HH:mm")),
+					       "sub", t));
+			if (byMade) {
+				auto *from = Kit::label(tr("From %1").arg(MainWindow::serviceName(vf)), "sub", t);
+				from->setTextFormat(Qt::PlainText);
+				from->setWordWrap(true);
+				words->addWidget(t->from = from);
+			}
 			t->folder = new FileFacts(t);
 			t->folder->set(QString(), fi.absolutePath());
 			words->addWidget(t->folder);
@@ -239,7 +325,14 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 			line->addWidget(kebab, 0, Qt::AlignTop);
 			tv->addLayout(line);
 			t->setProperty("title", clipTitle(j).toLower());
-			t->setProperty("file", f);
+			t->setProperty("file", vf);
+			t->setProperty("madeDay",
+				       byMade ? day->text().toLower() + "\n" +
+							QLocale()
+								.toString(made.value(j.value("id").toString()).date(),
+									  "dddd, d MMMM yyyy")
+								.toLower()
+					      : QString());
 			flow->addWidget(t);
 			Thumbs::get().ask(p, std::min<qint64>(1000, jobLength(j) / 2), pic,
 					  [pic](const QImage &img) { pic->setImage(img); });
@@ -262,7 +355,8 @@ void MadePage::filter()
 		for (QFrame *t : g->findChildren<QFrame *>("tile")) {
 			/* the day's words as they are now ("Today" moves on) */
 			const bool on = q.isEmpty() || t->property("title").toString().contains(q) ||
-					MainWindow::serviceSearch(t->property("file").toString()).contains(q);
+					MainWindow::serviceSearch(t->property("file").toString()).contains(q) ||
+					t->property("madeDay").toString().contains(q);
 			t->setVisible(on);
 			n += on;
 			any++;
@@ -270,7 +364,8 @@ void MadePage::filter()
 		g->setVisible(n > 0);
 		groupsShown += n > 0;
 	}
-	nothing->setVisible(any == 0);
+	nothing->setVisible(any == 0 && goneBox->isHidden());
+	order->setVisible(any > 0);
 	noMatch->setVisible(any > 0 && groupsShown == 0);
 }
 

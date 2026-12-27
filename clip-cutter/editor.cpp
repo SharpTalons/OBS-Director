@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #endif
 
 #include "editor.hpp"
+#include "peaks.hpp"
 #include "cutter-engine.hpp"
 #include "page-parts.hpp"
 #include "booth-lists.hpp"
@@ -1543,8 +1544,18 @@ void ClipEditor::loadOutline(qint64 a, qint64 b)
 	carryPeak = 0;
 	timeline->setLimits(a, b);
 	listsSignature.clear();
+	soundKey.clear();
+	soundBroken = false;
 	if (recording.isEmpty() || !hasSound) {
 		overview->update();
+		return;
+	}
+	/* a recording still being written isn't kept: it is another one every few seconds */
+	if (!growing)
+		soundKey = Peaks::key(recording);
+	if (Peaks::load(soundKey, a, b, &outline)) {
+		/* after load() has had its say */
+		QTimer::singleShot(0, this, [this] { soundDone(); });
 		return;
 	}
 	wave = new QProcess(this);
@@ -1560,28 +1571,46 @@ void ClipEditor::loadOutline(qint64 a, qint64 b)
 		wave->deleteLater();
 		wave = nullptr;
 		pieces.clear();
+		soundBroken = true;
 		timeline->setSoundNote(tr("No sound to show: FFmpeg couldn't be started (%1)").arg(engine->ffmpeg));
 		refresh();
 	});
-	connect(wave, &QProcess::finished, this, [this] {
+	connect(wave, &QProcess::finished, this, [this](int code, QProcess::ExitStatus how) {
 		if (!wave)
 			return;
 		wave->deleteLater();
 		wave = nullptr;
-		nextPiece();
-		timeline->update();
-		overview->update();
-		refresh();
-		if (status->text().isEmpty()) {
-			const qsizetype n = silenceList.size();
-			say(n == 0   ? tr("No quiet parts over 1.5 s inside this clip")
-			    : n == 1 ? tr("1 quiet part over 1.5 s inside this clip")
-				     : tr("%1 quiet parts over 1.5 s inside this clip").arg(n));
-		}
+		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit;
+		soundDone();
 	});
 	endWithApp(wave);
 	wave->start(engine->ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", seconds(a), "-t", seconds(b - a),
 				     "-i", recording, "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"});
+}
+
+void ClipEditor::soundDone()
+{
+	nextPiece();
+	timeline->update();
+	overview->update();
+	refresh();
+	keepSound();
+	if (status->text().isEmpty()) {
+		const qsizetype n = silenceList.size();
+		say(n == 0   ? tr("No quiet parts over 1.5 s inside this clip")
+		    : n == 1 ? tr("1 quiet part over 1.5 s inside this clip")
+			     : tr("%1 quiet parts over 1.5 s inside this clip").arg(n));
+	}
+}
+
+void ClipEditor::keepSound()
+{
+	/* all that was asked for has been read, and of the recording as it still is */
+	if (wave || more || !pieces.isEmpty() || soundBroken || soundKey.isEmpty() || soundKey != Peaks::key(recording))
+		return;
+	Outline there;
+	if (!Peaks::load(soundKey, loadA, loadB, &there))
+		Peaks::save(soundKey, loadB, outline);
 }
 
 void ClipEditor::readMore(qint64 a, qint64 b)
@@ -1608,6 +1637,11 @@ void ClipEditor::nextPiece()
 	if (more || wave || pieces.isEmpty())
 		return;
 	const auto part = pieces.takeFirst();
+	Outline kept;
+	if (Peaks::load(soundKey, part.first, part.second, &kept)) {
+		addPiece(part.first, part.second, kept.peaks);
+		return;
+	}
 	piece = Outline();
 	piece.startMs = part.first;
 	pieceCarry = 0;
@@ -1622,40 +1656,48 @@ void ClipEditor::nextPiece()
 		more->deleteLater();
 		more = nullptr;
 		pieces.clear();
+		soundBroken = true;
 		say(tr("FFmpeg couldn't be started (%1): no more of the sound can be read").arg(engine->ffmpeg));
 	});
-	connect(more, &QProcess::finished, this, [this, part] {
+	connect(more, &QProcess::finished, this, [this, part](int code, QProcess::ExitStatus how) {
 		if (!more)
 			return;
 		more->deleteLater();
 		more = nullptr;
-		/* exactly the piece's length, then before or after what is there */
-		const qsizetype n = (part.second - part.first) / kPeakMs;
-		piece.peaks.resize(n);
-		if (outline.peaks.isEmpty()) {
-			outline.startMs = part.first;
-			outline.peaks = piece.peaks;
-		} else if (part.second <= outline.startMs) {
-			const qsizetype gap = (outline.startMs - part.second) / kPeakMs;
-			QVector<float> joined = piece.peaks;
-			joined.resize(n + gap);
-			joined += outline.peaks;
-			outline.peaks = joined;
-			outline.startMs = part.first;
-		} else {
-			outline.peaks.resize((part.first - outline.startMs) / kPeakMs);
-			outline.peaks += piece.peaks;
-		}
-		timeline->update();
-		overview->update();
-		listsSignature.clear();
-		refresh();
-		nextPiece();
+		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit;
+		addPiece(part.first, part.second, piece.peaks);
 	});
 	endWithApp(more);
 	more->start(engine->ffmpeg, {"-hide_banner", "-loglevel", "error", "-ss", seconds(part.first), "-t",
 				     seconds(part.second - part.first), "-i", recording, "-vn", "-ac", "1", "-ar",
 				     "8000", "-f", "s16le", "-"});
+}
+
+void ClipEditor::addPiece(qint64 from, qint64 to, QVector<float> peaks)
+{
+	/* exactly the piece's length, then before or after what is there */
+	const qsizetype n = (to - from) / kPeakMs;
+	peaks.resize(n);
+	if (outline.peaks.isEmpty()) {
+		outline.startMs = from;
+		outline.peaks = peaks;
+	} else if (to <= outline.startMs) {
+		const qsizetype gap = (outline.startMs - to) / kPeakMs;
+		QVector<float> joined = peaks;
+		joined.resize(n + gap);
+		joined += outline.peaks;
+		outline.peaks = joined;
+		outline.startMs = from;
+	} else {
+		outline.peaks.resize((from - outline.startMs) / kPeakMs);
+		outline.peaks += peaks;
+	}
+	timeline->update();
+	overview->update();
+	listsSignature.clear();
+	refresh();
+	keepSound();
+	nextPiece();
 }
 
 void ClipEditor::showFrame(qint64 ms)

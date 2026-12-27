@@ -4,12 +4,13 @@ ffprobe on the PATH. Run by CI (.github/workflows/plugin-tests.yaml):
 
   /usr/lib/qt6/libexec/moc clip-cutter/cutter-engine.hpp -o moc_cutter-engine.cpp
   g++ -std=c++17 -fPIC -Isrc -Iclip-cutter $(pkg-config --cflags Qt6Core) tests/cutter-test.cpp \
-      clip-cutter/cutter-engine.cpp moc_cutter-engine.cpp src/booth-lists.cpp $(pkg-config --libs Qt6Core) -o cutter-test
+      clip-cutter/cutter-engine.cpp clip-cutter/peaks.cpp moc_cutter-engine.cpp src/booth-lists.cpp $(pkg-config --libs Qt6Core) -o cutter-test
   ./cutter-test
 */
 #include "booth-lists.hpp"
 #include "clip-model.hpp"
 #include "cutter-engine.hpp"
+#include "peaks.hpp"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -1944,6 +1945,82 @@ static void testLive()
 	}
 }
 
+/* kept waveforms (peaks.hpp) and finding a finished video that moved */
+static void testKept()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.filePath("booth"));
+	const QString rec = d.filePath("rec.mkv");
+	auto write = [](const QString &path, const QByteArray &bytes) {
+		QDir().mkpath(QFileInfo(path).absolutePath());
+		QFile f(path);
+		if (f.open(QIODevice::WriteOnly))
+			f.write(bytes);
+	};
+	write(rec, "one");
+	const QString key = Peaks::key(rec);
+	CHECK(!key.isEmpty() && Peaks::key(d.filePath("none.mkv")).isEmpty());
+	Outline o;
+	for (int i = 0; i < 1000; i++)
+		o.peaks << float(i % 100) / 128.f;
+	Outline got;
+	CHECK(!Peaks::load(key, 0, 10000, &got));
+	Peaks::save(key, Peaks::kWhole, o);
+	CHECK(Peaks::load(key, 0, Peaks::kWhole, &got) && got.peaks == o.peaks);
+	// part of what is kept is cut from it
+	CHECK(Peaks::load(key, 2000, 3000, &got) && got.startMs == 2000 && got.peaks == o.peaks.mid(200, 100));
+	// past the end of the sound: what there is
+	CHECK(Peaks::load(key, 9000, 60000, &got) && got.peaks.size() == 100);
+	// a recording that changed is another one
+	write(rec, "longer now");
+	CHECK(Peaks::key(rec) != key);
+	// a damaged file is refused and goes, so it is made again
+	const QDir dir(Peaks::folder());
+	const QString name = dir.entryList({"*.pk"}, QDir::Files).value(0);
+	write(dir.filePath(name), "OBSDPK1\nrubbish that is long enough to be read");
+	CHECK(!Peaks::load(key, 0, 10000, &got) && !QFileInfo::exists(dir.filePath(name)));
+	// past the limit the oldest go first
+	Peaks::save("aaaa", 10000, o);
+	{
+		QFile f(dir.filePath("aaaa_0_10000.pk"));
+		CHECK(f.open(QIODevice::ReadWrite));
+		f.setFileTime(QDateTime::currentDateTime().addDays(-2), QFileDevice::FileModificationTime);
+	}
+	Peaks::save("bbbb", 10000, o, 3000);
+	CHECK(dir.entryList({"*.pk"}, QDir::Files) == QStringList{"bbbb_0_10000.pk"});
+
+	// a finished video that moved
+	CutterEngine e;
+	e.settings.outputDir = d.filePath("OBS Director");
+	e.drives = [&d] {
+		return QStringList{d.filePath("F") + "/"};
+	};
+	const QString was = d.filePath("old/2026-12-20/talk.mp4");
+	QJsonObject job{{"id", "v1"}, {"output", was}};
+	BoothFiles::writeJson(BoothFiles::jobs() + "/v1.json", job);
+	BoothFiles::writeJson(BoothFiles::status() + "/v1.json",
+			      QJsonObject{{"output", was}, {"video", QJsonObject{{"bytes", 5}}}});
+	CHECK(e.locateVideo(job).isEmpty());
+	const QString moved = d.filePath("OBS Director/2026-12-20/talk.mp4");
+	write(moved, "other size");
+	CHECK(e.locateVideo(job).isEmpty());
+	write(moved, "video");
+	CHECK(e.locateVideo(job) == moved);
+	// another job's video under that name isn't taken
+	BoothFiles::writeJson(BoothFiles::jobs() + "/v2.json", QJsonObject{{"id", "v2"}});
+	BoothFiles::writeJson(BoothFiles::status() + "/v2.json", QJsonObject{{"output", moved}});
+	CHECK(e.locateVideo(job).isEmpty());
+	QFile::remove(BoothFiles::jobs() + "/v2.json");
+	// a drive letter that changed
+	QFile::remove(moved);
+	const QString onE = "E:/Videos/talk.mp4";
+	const QString onF = d.filePath("F/Videos/talk.mp4");
+	write(onF, "video");
+	job["output"] = onE;
+	CHECK(e.locateVideo(job) == onF);
+	BoothFiles::setRoot(QString());
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -2080,6 +2157,7 @@ int main(int argc, char **argv)
 	testReasons();
 	testGaps();
 	testLive();
+	testKept();
 
 	std::printf(fails ? "%d failed\n" : "all passed\n", fails);
 	return fails ? 1 : 0;

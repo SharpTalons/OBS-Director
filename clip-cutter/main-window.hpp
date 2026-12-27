@@ -39,6 +39,7 @@ class QFrame;
 class QLabel;
 class QPushButton;
 class QStackedWidget;
+class PeakMaker;
 class SysStats;
 class BoothLink;
 class UsersPage;
@@ -132,6 +133,9 @@ private:
 	void usersChanged();
 	void showConnectNotice();
 	void showListNotice();
+	/* the desk's unread messages from phones: the newest, and how many */
+	void showMessageNotice();
+	void sawMessages();
 	void updateUse();
 	void showStrip();
 	void updateTray();
@@ -142,6 +146,7 @@ private:
 	CutterEngine *engine;
 	QSystemTrayIcon tray;
 	SysStats *stats = nullptr;
+	PeakMaker *peaks = nullptr;
 	Pages::Clock clock;
 
 	Kit::NavItem *nav[5] = {};
@@ -177,6 +182,7 @@ private:
 	QStringList connectIds, readyJobs, failedJobs;
 	QHash<QString, QString> connectNames;
 	QList<QJsonObject> listNotes;
+	QList<QJsonObject> messageNotes; /* unread, oldest first */
 
 	QAction *pauseAll = nullptr;
 	int badge = -1;

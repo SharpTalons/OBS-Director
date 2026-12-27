@@ -385,6 +385,7 @@ CutterSettings CutterSettings::load()
 	s.keepAwake = o.value("keepAwake").toBool(true);
 	s.shutdownWhenDone = o.value("shutdownWhenDone").toBool(false);
 	s.lowPriority = o.value("lowPriority").toBool(true);
+	s.phoneMessages = o.value("phoneMessages").toBool(true);
 	s.startWithWindows = o.value("startWithWindows").toBool(true);
 	s.startWhen = o.value("startWhen").toString(s.startWithWindows ? "windows" : "manual");
 	if (s.startWhen != "windows" && s.startWhen != "obs" && s.startWhen != "manual")
@@ -410,6 +411,7 @@ void CutterSettings::save(bool orderMoved) const
 	o["keepAwake"] = keepAwake;
 	o["shutdownWhenDone"] = shutdownWhenDone;
 	o["lowPriority"] = lowPriority;
+	o["phoneMessages"] = phoneMessages;
 	o["startWithWindows"] = startWhen == "windows";
 	o["startWhen"] = startWhen;
 	o["pausedAll"] = pausedAll;
@@ -449,6 +451,12 @@ CutterEngine::CutterEngine(QObject *parent) : QObject(parent)
 	};
 	driveThere = [](const QString &drive) {
 		return QFileInfo::exists(drive + "/");
+	};
+	drives = [] {
+		QStringList roots;
+		for (const QFileInfo &d : QDir::drives())
+			roots << d.absoluteFilePath();
+		return roots;
 	};
 	connect(&timer, &QTimer::timeout, this, &CutterEngine::tick);
 }
@@ -582,6 +590,45 @@ QString CutterEngine::locate(const QString &path) const
 		if (QFileInfo::exists(other))
 			return other;
 	}
+	return {};
+}
+
+QString CutterEngine::locateVideo(const QJsonObject &j) const
+{
+	const QString output = j.value("output").toString();
+	if (output.isEmpty())
+		return {};
+	if (QFileInfo::exists(output))
+		return output;
+	const QFileInfo was(output);
+	const QString name = was.fileName(), day = was.absoluteDir().dirName();
+	QStringList candidates{settings.moved.value(output).toString()};
+	CutterSettings usual; /* no folder chosen: the OBS Director folder in Videos */
+	for (const QString &folder : {settings.videosDir(), usual.videosDir()}) {
+		/* in the folder itself, or in one of its day folders */
+		candidates << QDir(folder).filePath(day + "/" + name) << QDir(folder).filePath(name);
+		for (const QString &sub : QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+			candidates << QDir(folder).filePath(sub + "/" + name);
+	}
+	if (!driveOf(output).isEmpty())
+		for (QString root : drives()) {
+			while (root.endsWith('/'))
+				root.chop(1);
+			candidates << root + output.mid(2);
+		}
+	/* never another job's video, nor one of another size under the same name */
+	const qint64 bytes = status(j.value("id").toString()).value("video").toObject().value("bytes").toInteger();
+	QSet<QString> others;
+	const QDir dir(BoothFiles::jobs());
+	for (const QString &file : dir.entryList({"*.json"}, QDir::Files)) {
+		const QString id = file.chopped(5), theirs = status(id).value("output").toString();
+		if (id != j.value("id").toString() && !theirs.isEmpty())
+			others.insert(BoothFiles::pathKey(theirs));
+	}
+	for (const QString &c : std::as_const(candidates))
+		if (!c.isEmpty() && QFileInfo(c).isFile() && (bytes <= 0 || QFileInfo(c).size() == bytes) &&
+		    !others.contains(BoothFiles::pathKey(c)))
+			return c;
 	return {};
 }
 

@@ -51,7 +51,7 @@ bool keyReason(Qt::FocusReason r)
 class TimePill : public QWidget {
 public:
 	explicit TimePill(QWidget *parent) : QWidget(parent) { setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed); }
-	/* [day]: "27 Dec" under the time, for a recording in the box of the day before */
+	/* [day]: "27 Dec" under the time, for a recording under the day before */
 	void set(const QString &t, const Kit::DayTone &of, const QString &day = {})
 	{
 		text = t;
@@ -110,50 +110,15 @@ private:
 	Kit::DayTone tone;
 };
 
-/* a date's box, under its heading: its colour softly over the page, one ring in its bright colour
- * round it, holding the date's services and nothing else */
-class DateFrame : public QFrame {
-public:
-	using QFrame::QFrame;
-	void setTone(const Kit::DayTone &t)
-	{
-		tone = t;
-		update();
-	}
-
-protected:
-	void paintEvent(QPaintEvent *) override
-	{
-		QPainter p(this);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setPen(Qt::NoPen);
-		p.setBrush(tone.fill.isValid() ? Kit::mix(Kit::ground, tone.fill, Kit::isLight() ? 0.14 : 0.22)
-					       : Kit::surface2);
-		p.drawRoundedRect(QRectF(rect()), 22, 22);
-		p.setBrush(Qt::NoBrush);
-		p.setPen(QPen(tone.bright.isValid() ? tone.bright : Kit::blue, 2));
-		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 21, 21);
-	}
-
-private:
-	Kit::DayTone tone;
-};
-
-/* one service: its head, then its clips, on a card; the cards of a date box read as one, so only the
- * box's first has the big corners at its top and its last at its foot. Open, the head is softly tinted */
+/* one recording (or synced recording): its head, then all its clips, on a card with its own ring in its
+ * date's colour, whole whether folded or open. Nothing is drawn round or between a date's cards. Open,
+ * the head is softly tinted */
 class ServiceCard : public QFrame {
 public:
 	using QFrame::QFrame;
 	void setTone(const Kit::DayTone &t)
 	{
 		tone = t;
-		update();
-	}
-	/* first, last of the cards its date box shows */
-	void setEnds(bool isFirst, bool isLast)
-	{
-		first = isFirst;
-		last = isLast;
 		update();
 	}
 	QWidget *head = nullptr, *rows = nullptr;
@@ -163,27 +128,24 @@ protected:
 	{
 		QPainter p(this);
 		p.setRenderHint(QPainter::Antialiasing);
-		const QRectF r(rect());
-		const qreal t = first ? 16 : 4, b = last ? 16 : 4;
 		QPainterPath shape;
-		shape.moveTo(r.left(), r.top() + t);
-		shape.arcTo(r.left(), r.top(), 2 * t, 2 * t, 180, -90);
-		shape.arcTo(r.right() - 2 * t, r.top(), 2 * t, 2 * t, 90, -90);
-		shape.arcTo(r.right() - 2 * b, r.bottom() - 2 * b, 2 * b, 2 * b, 0, -90);
-		shape.arcTo(r.left(), r.bottom() - 2 * b, 2 * b, 2 * b, 270, -90);
-		shape.closeSubpath();
+		shape.addRoundedRect(QRectF(rect()), 16, 16);
 		p.fillPath(shape, Kit::surface);
-		if (rows->isHidden() || !tone.fill.isValid())
-			return;
-		p.setClipPath(shape);
-		QColor tint = tone.fill;
-		tint.setAlphaF(0.14f);
-		p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1), tint);
+		if (!rows->isHidden() && tone.fill.isValid()) {
+			p.save();
+			p.setClipPath(shape);
+			QColor tint = tone.fill;
+			tint.setAlphaF(0.14f);
+			p.fillRect(QRect(0, 0, width(), head->geometry().bottom() + 1), tint);
+			p.restore();
+		}
+		/* inside the card's 2 px margins, so no row covers it */
+		p.setPen(QPen(tone.bright.isValid() ? tone.bright : Kit::blue, 2));
+		p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 15, 15);
 	}
 
 private:
 	Kit::DayTone tone;
-	bool first = true, last = true;
 };
 
 /* a service's head: its time, "4 clips · 2 videos", ⋮ and the chevron; a
@@ -575,9 +537,9 @@ private:
 };
 
 struct ServicesPage::DateBox {
-	QWidget *outer = nullptr, *heading = nullptr; /* the heading stands on the page, above the ring */
+	QWidget *outer = nullptr, *heading = nullptr; /* the heading stands on the page, above the rings */
 	QLabel *name = nullptr, *facts = nullptr;
-	DateFrame *frame = nullptr;
+	QWidget *under = nullptr; /* the date's cards, one under another, nothing drawn round them */
 	QVBoxLayout *cards = nullptr;
 	QList<Day *> list;
 	QDate date;
@@ -588,7 +550,7 @@ struct ServicesPage::Day {
 	QString name, file, path;
 	qint64 stamp = -1, began = 0;
 	QDate date;    /* the service's, not valid when nothing says it */
-	QDate boxDate; /* its date box's: the day its session began */
+	QDate boxDate; /* the date it stands under: the day its session began */
 	QList<QJsonObject> clips;
 	QWidget *box = nullptr, *rows = nullptr; /* box: the card */
 	ServiceCard *card = nullptr;
@@ -662,7 +624,7 @@ void ServicesPage::readLists()
 			MainWindow::dropService(days[i]->file);
 			renamed = true;
 			days[i]->box->hide();
-			days[i]->box->setParent(widget()); /* its date box may go with it */
+			days[i]->box->setParent(widget()); /* its date may go with it */
 			days[i]->box->deleteLater();
 			delete days.takeAt(i);
 		}
@@ -850,7 +812,7 @@ QList<ServicesPage::RecTimes> ServicesPage::recordingTimes() const
 	return all.values();
 }
 
-/* the cards into their date boxes, newest first, each box in its colour. A card already in its
+/* the cards under their dates, newest first, each date in its colour. A card already in its
  * place isn't touched, so the keyboard's place stays */
 void ServicesPage::regroup()
 {
@@ -871,7 +833,7 @@ void ServicesPage::regroup()
 		d->boxDate = d->date.isValid() ? carried.value(QFileInfo(d->file).completeBaseName(), d->date)
 					       : QDate();
 		if (d->clips.isEmpty()) {
-			/* out of its date box, which may go with this */
+			/* out from under its date, which may go with this */
 			d->box->hide();
 			d->box->setParent(widget());
 			continue;
@@ -892,7 +854,7 @@ void ServicesPage::regroup()
 			b = new DateBox;
 			b->outer = new QWidget(widget());
 			auto *o = new QVBoxLayout(b->outer);
-			/* clear space above each date, the heading close to its own ring */
+			/* clear space above each date, the heading close to its own cards */
 			o->setContentsMargins(0, 14, 0, 4);
 			o->setSpacing(6);
 			b->heading = new QWidget(b->outer);
@@ -907,12 +869,12 @@ void ServicesPage::regroup()
 				words->addWidget(l);
 			}
 			o->addWidget(b->heading);
-			b->frame = new DateFrame(b->outer);
-			b->frame->setObjectName("dateBox");
-			o->addWidget(b->frame);
-			b->cards = new QVBoxLayout(b->frame);
-			b->cards->setContentsMargins(10, 10, 10, 10); /* the same all round, inside the ring */
-			b->cards->setSpacing(2);
+			b->under = new QFrame(b->outer);
+			b->under->setObjectName("dateBox");
+			o->addWidget(b->under);
+			b->cards = new QVBoxLayout(b->under);
+			b->cards->setContentsMargins(0, 0, 0, 0);
+			b->cards->setSpacing(12); /* a clear gap between one ring and the next */
 		}
 		b->list = in.value(k);
 		b->date = b->list.first()->boxDate;
@@ -972,7 +934,6 @@ void ServicesPage::sayBox(DateBox *b)
 	const QString said = name + ", " + QString(facts).replace(QStringLiteral(" · "), QStringLiteral(", "));
 	if (said != b->heading->accessibleName())
 		b->heading->setAccessibleName(said);
-	b->frame->setTone(b->tone);
 }
 
 /* the files for video editors that are beside the recording: (editor, path) */
@@ -1182,26 +1143,13 @@ void ServicesPage::filter()
 		d->box->show();
 		shown++;
 	}
-	/* a date, its heading and box, shows while one of its services does; the last clip shown in a card
-	 * has no hairline */
-	for (int i = 0; i < body()->count(); i++) {
-		QWidget *w = body()->itemAt(i)->widget();
-		for (DateBox *b : boxes) {
-			if (b->outer != w)
-				continue;
-			bool any = false;
-			for (const Day *d : b->list)
-				any = any || !d->box->isHidden();
-			b->outer->setVisible(any);
-			if (!any)
-				continue;
-			QList<ServiceCard *> cards;
-			for (const Day *d : b->list)
-				if (!d->box->isHidden())
-					cards << d->card;
-			for (ServiceCard *c : cards)
-				c->setEnds(c == cards.first(), c == cards.last());
-		}
+	/* a date and its heading show while one of its services does; the last clip shown in a card has no
+	 * hairline */
+	for (DateBox *b : boxes) {
+		bool any = false;
+		for (const Day *d : b->list)
+			any = any || !d->box->isHidden();
+		b->outer->setVisible(any);
 	}
 	for (Day *d : days) {
 		ClipRow *last = nullptr;

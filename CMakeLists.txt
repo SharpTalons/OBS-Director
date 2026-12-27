@@ -116,6 +116,8 @@ target_sources(
     clip-cutter/editor.hpp
     clip-cutter/notify.cpp
     clip-cutter/notify.hpp
+    clip-cutter/peaks.cpp
+    clip-cutter/peaks.hpp
     clip-cutter/sys-stats.cpp
     clip-cutter/sys-stats.hpp
     clip-cutter/users-page.cpp

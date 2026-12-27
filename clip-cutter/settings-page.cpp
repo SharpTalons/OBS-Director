@@ -270,6 +270,8 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
 	});
 	obsSub = row(6, tr("OBS Studio"), obsButton);
+	row(6, tr("Messages from phones"), toggle(messages),
+	    tr("A note pops up when a phone or browser writes to the desk"));
 	pcUpdate = new PcUpdate(this);
 	auto *updateButton = key(tr("Check now"), "o", nullptr);
 	QLabel *updateSub = row(6, tr("OBS Director plugin and app"), updateButton);
@@ -383,14 +385,15 @@ void SettingsPage::loadSettings()
 	textSize->setChosen(Kit::textStep());
 	textSub->setText(tr("On top of Windows' own scaling · %1").arg(sizes.value(Kit::textStep())));
 	const CutterSettings &s = engine->settings;
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown, messages})
 		t->blockSignals(true);
 	gpu->setChecked(s.useGpu);
 	pauseStreaming->setChecked(s.pauseWhileStreaming);
 	lowPriority->setChecked(s.lowPriority);
 	awake->setChecked(s.keepAwake);
 	shutdown->setChecked(s.shutdownWhenDone);
-	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown})
+	messages->setChecked(s.phoneMessages);
+	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown, messages})
 		t->blockSignals(false);
 #ifndef Q_OS_WIN
 	shutdown->setEnabled(false);
@@ -449,6 +452,7 @@ void SettingsPage::saveSettings()
 	s.keepAwake = awake->isChecked();
 	s.startWithWindows = s.startWhen == "windows";
 	s.shutdownWhenDone = shutdown->isChecked();
+	s.phoneMessages = messages->isChecked();
 	s.save();
 	applyRunKey(s.startWithWindows);
 	loadSettings();

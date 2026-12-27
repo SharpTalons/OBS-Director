@@ -3,6 +3,7 @@ package dev.sharptalons.obsdirector.ui
 import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Skip
 import kotlin.math.abs
+import kotlin.math.roundToLong
 
 /** What a finger on the sound has hold of. */
 internal enum class Grab { Start, End, CutFrom, CutTo, Head }
@@ -31,13 +32,23 @@ internal object EditView {
     /** "Whole recording": the widest view. */
     fun whole(duration: Long): LongRange = fit(0, duration)
 
-    /** A view of [span] ms from [from], kept by the recording: no more than the margin past either end of it. */
-    fun clamp(from: Long, span: Long, duration: Long): LongRange {
+    /**
+     * A view of [span] ms from [from], kept by the recording: no more than the margin past either end of it. [was], the view on
+     * screen, may show more empty ground than that ("Center playhead" near an end): it keeps that share of the view, half at
+     * the most, so nothing jumps, and gives it up as the view moves back.
+     */
+    fun clamp(from: Long, span: Long, duration: Long, was: LongRange? = null): LongRange {
         if (duration <= 0) return of(maxOf(from, 0), maxOf(span, MIN_SPAN))
         val s = span.coerceIn(MIN_SPAN, span(whole(duration)))
         val margin = (s * MARGIN).toLong()
-        val last = duration + margin - s
-        return of(if (last < -margin) duration / 2 - s / 2 else from.coerceIn(-margin, last), s)
+        fun room(past: Long) = if (was == null) margin else (past * s.toDouble() / span(was).coerceAtLeast(1)).roundToLong().coerceIn(margin, maxOf(margin, (s + 1) / 2))
+        val before = room(-(was?.first ?: 0))
+        val after = room((was?.last ?: 0) - duration)
+        val first = -before
+        val last = duration + after - s
+        // too wide to scroll at all: the recording sits in the middle
+        if (last < first && before == margin && after == margin) return of(duration / 2 - s / 2, s)
+        return of(from.coerceIn(minOf(first, last), maxOf(first, last)), s)
     }
 
     /** A view [span] wide with [middle] in its middle. */
@@ -48,8 +59,8 @@ internal object EditView {
         val s = (span(v) * factor).toLong()
         if (anchor !in v) return around(anchor, s, duration)
         val at = (anchor - v.first).toDouble() / span(v).coerceAtLeast(1)
-        val wide = span(clamp(v.first, s, duration))
-        return clamp(anchor - (at * wide).toLong(), wide, duration)
+        val wide = span(clamp(v.first, s, duration, v))
+        return clamp(anchor - (at * wide).toLong(), wide, duration, v)
     }
 
     fun fine(edge: Long, duration: Long): LongRange = around(edge, FINE_SPAN, duration)
@@ -60,15 +71,23 @@ internal object EditView {
     /** [v], or moved so that [ms] shows. */
     fun show(v: LongRange, ms: Long, duration: Long): LongRange = if (ms in v) v else around(ms, span(v), duration)
 
+    /** [v] with [head] in its exact middle, as wide as before, with empty ground past an end of the recording if need be. */
+    fun centre(v: LongRange, head: Long): LongRange = of(head - span(v) / 2, span(v))
+
+    /** [v] with the playhead 15% from its left: room to play into. */
+    private fun ahead(v: LongRange, head: Long, duration: Long) = clamp(head - span(v) * 15 / 100, span(v), duration, v)
+
+    /** The view as sound starts at [ms]: [v] when that shows, else moved there. */
+    fun reveal(v: LongRange, ms: Long, duration: Long): LongRange = if (ms in v) v else ahead(v, ms, duration)
+
     /**
-     * Where the view goes as the playhead plays from [was] to [head]: a page on when it nears the right side or leaves the view,
-     * null to stay. A view that didn't hold the playhead before (scrolled away to look) is left alone.
+     * Where the view goes as the playhead is at [head]: a page on when it nears the right side or is out of sight, null to stay.
+     * Only while the sound is heard ([sounding]), and never under a finger ([held]): paused, a view scrolled away stays away.
      */
-    fun follow(v: LongRange, was: Long, head: Long, duration: Long): LongRange? {
-        if (was !in v) return null
-        val s = span(v)
-        if (head in v.first..(v.first + s * 85 / 100)) return null
-        return clamp(head - s * 15 / 100, s, duration).takeIf { it != v }
+    fun follow(v: LongRange, head: Long, duration: Long, sounding: Boolean, held: Boolean): LongRange? {
+        if (!sounding || held) return null
+        if (head in v.first..(v.first + span(v) * 85 / 100)) return null
+        return ahead(v, head, duration).takeIf { it != v }
     }
 
     /**

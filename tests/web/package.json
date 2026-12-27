@@ -3,6 +3,6 @@
   "private": true,
   "description": "Checks of the browser version (src/web) in a real browser, against a stand-in PC",
   "license": "GPL-2.0-or-later",
-  "scripts": { "test": "node --test checks.test.js" },
+  "scripts": { "test": "node --test checks.test.js track.test.js" },
   "dependencies": { "playwright": "1.63.0" }
 }

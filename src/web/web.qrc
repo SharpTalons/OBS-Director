@@ -8,6 +8,12 @@
     <file>icon.svg</file>
     <file>apple-touch-icon.png</file>
     <file>tap.wav</file>
+    <!-- subject tracking: loaded only when asked for (track.js says how); compressed as hard as this Qt can -->
+    <file>track.js</file>
+    <file compression-algorithm="best" threshold="1">track/vision_bundle.js</file>
+    <file compression-algorithm="best" threshold="1">track/vision_wasm_internal.js</file>
+    <file compression-algorithm="best" threshold="1">track/vision_wasm_internal.wasm</file>
+    <file compression-algorithm="best" threshold="1">track/efficientdet_lite0_int8.tflite</file>
     <file>fonts/roboto-flex-regular.ttf</file>
     <file>fonts/roboto-flex-medium.ttf</file>
     <file>fonts/roboto-flex-semibold.ttf</file>

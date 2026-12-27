@@ -27,7 +27,8 @@ object ClipCopy {
         var number = maxOf(same.size, same.maxOfOrNull { it.number } ?: 0) + 1
         if (reserved != null && reserved.first == c.name) number = maxOf(number, reserved.second + 1)
         val copy = Clip(id = id, startMs = startMs, endMs = endMs, note = c.note, tags = c.tags, createdAt = now, name = c.name,
-            number = number, pc = pc, audioSource = c.audioSource, sourceChosen = c.sourceChosen, skips = skips)
+            number = number, pc = pc, audioSource = c.audioSource, sourceChosen = c.sourceChosen, skips = skips,
+            rebuilt = c.rebuilt, unplaced = c.unplaced)
         return copy.copy(skips = copy.cleanSkips())
     }
 
@@ -77,8 +78,9 @@ object ClipCopy {
         val now = System.currentTimeMillis()
         val pc = Director.pc.value?.name ?: Prefs.settings.value.lastPcName
         val copy = of(ClipStore.recordings.value, r, c, startMs, endMs, skips, id, now, pc, Director.reservedClip())
-        val has = Director.liveLengthMs(r.file) != null ||
-            covered(r.audioSegments(), copy.startMs, copy.endMs) { File(ClipStore.sessionsDir, it).isFile }
+        // a clip whose place in the session is a guess has its sound only in its own copy
+        val has = !c.unplaced && (Director.liveLengthMs(r.file) != null ||
+            covered(r.audioSegments(), copy.startMs, copy.endMs) { File(ClipStore.sessionsDir, it).isFile })
         val held = ArrayList<String>()
         val made = withSound(c, copy, has, ClipKeeper.dir, RepairManager.dir, "${r.file}-$id-$now") {
             held += it; ClipKeeper.hold(listOf(it)); RepairManager.hold(it)

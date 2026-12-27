@@ -371,7 +371,9 @@ void TimelineView::setLimits(qint64 a, qint64 b)
 	limitB = std::max(a + 1000, b);
 	setProperty("min", limitA / 1000);
 	setProperty("max", limitB / 1000);
-	if (viewA < limitA || viewB > limitB || viewB - viewA < 500)
+	/* (up to half a view past an end is where "Center playhead" may have put it) */
+	const qint64 half = (viewB - viewA) / 2;
+	if (viewA < limitA - half || viewB > limitB + half || viewB - viewA < 500 || viewB - viewA > limitB - limitA)
 		showWhole();
 	else
 		setView(viewA, viewB);
@@ -380,11 +382,38 @@ void TimelineView::setLimits(qint64 a, qint64 b)
 
 void TimelineView::setView(qint64 a, qint64 b)
 {
+	place(a, b, true);
+}
+
+void TimelineView::place(qint64 a, qint64 b, bool past)
+{
 	const qint64 span = std::clamp<qint64>(b - a, std::min<qint64>(1500, limitB - limitA), limitB - limitA);
-	viewA = std::clamp(a, limitA, limitB - span);
+	/* zooming, that room is the same share of the view, so nothing moves under the pointer */
+	const double share = double(span) / double(std::max<qint64>(1, viewB - viewA));
+	const auto room = [&](qint64 by) {
+		return past ? std::clamp<qint64>(std::llround(double(by) * share), 0, span / 2) : 0;
+	};
+	const qint64 left = room(limitA - viewA), right = room(viewB - limitB);
+	viewA = std::clamp(a, limitA - left, limitB + right - span);
 	viewB = viewA + span;
 	update();
 	emit viewChanged();
+}
+
+void TimelineView::centre()
+{
+	const qint64 span = viewB - viewA;
+	viewA = std::clamp(playhead - span / 2, limitA - span / 2, limitB - span + span / 2);
+	viewB = viewA + span;
+	update();
+	emit viewChanged();
+}
+
+void TimelineView::reveal(qint64 ms)
+{
+	const qint64 span = viewB - viewA;
+	if (ms < viewA || ms > viewB)
+		place(ms - span * 15 / 100, ms - span * 15 / 100 + span, false);
 }
 
 QPair<qint64, qint64> TimelineView::clipView() const
@@ -408,7 +437,7 @@ bool TimelineView::atClip() const
 void TimelineView::showWhole()
 {
 	const auto want = clipView();
-	setView(want.first, want.second);
+	place(want.first, want.second, false);
 }
 
 void TimelineView::zoomAbout(double factor, qint64 anchor)
@@ -468,7 +497,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 	p.setFont(f);
 	for (qint64 t = (viewA / minor) * minor; t <= viewB; t += minor) {
 		const double x = xOf(t);
-		if (x < r.left() || x > r.right())
+		if (x < r.left() || x > r.right() || t < limitA || t > limitB)
 			continue;
 		const bool major = t % step == 0;
 		p.setPen(QPen(major ? Kit::muted : Kit::line, 1));
@@ -480,8 +509,11 @@ void TimelineView::paintEvent(QPaintEvent *)
 		}
 	}
 
+	/* past an end of the recording (after "Center playhead") is plain empty ground */
+	const QRectF there(QPointF(std::max(r.left(), xOf(limitA)), r.top()),
+			   QPointF(std::min(r.right(), xOf(limitB)), r.bottom()));
 	QPainterPath box;
-	box.addRoundedRect(r, 10, 10);
+	box.addRoundedRect(there, 10, 10);
 	p.fillPath(box, Kit::field);
 	p.save();
 	p.setClipPath(box);
@@ -515,7 +547,7 @@ void TimelineView::paintEvent(QPaintEvent *)
 				return edit.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue;
 			});
 	p.setPen(QPen(Kit::wash(18), 1));
-	p.drawLine(QPointF(r.left(), mid), QPointF(r.right(), mid));
+	p.drawLine(QPointF(there.left(), mid), QPointF(there.right(), mid));
 	if (!soundNote.isEmpty()) {
 		QFont nf = font();
 		nf.setPixelSize(Kit::px(13));
@@ -687,6 +719,7 @@ void TimelineView::mouseReleaseEvent(QMouseEvent *e)
 
 void TimelineView::wheelEvent(QWheelEvent *e)
 {
+	wheeled.start();
 	const QPoint a = e->angleDelta();
 	const bool along = (e->modifiers() & Qt::ShiftModifier) || std::abs(a.x()) > std::abs(a.y());
 	const int d = a.y() ? a.y() : a.x();
@@ -754,8 +787,10 @@ void OverviewView::paintEvent(QPaintEvent *)
 				return e.skipAt(m) >= 0 ? Kit::skipBar : Kit::blue;
 			});
 	/* the part the timeline shows */
-	const QRectF win(xOf(timeline->viewStart()), r.top() + 1,
-			 std::max(6.0, xOf(timeline->viewEnd()) - xOf(timeline->viewStart())), r.height() - 2);
+	/* (the part past an end has nothing to show here) */
+	const double from = std::max(r.left(), xOf(timeline->viewStart())),
+		     to = std::min(r.right(), xOf(timeline->viewEnd()));
+	const QRectF win(from, r.top() + 1, std::max(6.0, to - from), r.height() - 2);
 	p.setBrush(Kit::wash(22));
 	p.setPen(QPen(Kit::text, 2));
 	p.drawRoundedRect(win, 6, 6);
@@ -769,6 +804,7 @@ void OverviewView::mousePressEvent(QMouseEvent *e)
 	const qint64 a = timeline->viewStart(), span = timeline->viewEnd() - a;
 	grab = ms >= a && ms <= a + span ? double(ms - a) : double(span) / 2;
 	const qint64 from = ms - static_cast<qint64>(grab);
+	timeline->setHeld(true);
 	timeline->setView(from, from + span);
 	setCursor(Qt::ClosedHandCursor);
 }
@@ -860,6 +896,11 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	resetButton->setToolTip(tr("Back to the clip as the booth list has it"));
 	undoKey = new Kit::RoundKey("undo", tr("Undo (Ctrl+Z)"), 36, false, this);
 	redoKey = new Kit::RoundKey("redo", tr("Redo (Ctrl+Y)"), 36, false, this);
+	auto *centreButton = Kit::button(tr("Center playhead"), "o", this);
+	centreButton->setObjectName("centre");
+	centreButton->setToolTip(tr("Move the view so the playhead is in the middle"));
+	centreButton->setFocusPolicy(Qt::TabFocus);
+	connect(centreButton, &QPushButton::clicked, this, &ClipEditor::centrePlayhead);
 	wholeButton = Kit::button(tr("Whole recording"), "o", this);
 	wholeButton->setFocusPolicy(Qt::TabFocus);
 	kept->addWidget(keptLabel);
@@ -869,6 +910,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 	kept->addWidget(undoKey);
 	kept->addWidget(redoKey);
 	kept->addSpacing(12);
+	kept->addWidget(centreButton);
 	kept->addWidget(wholeButton);
 	outer->addLayout(kept);
 
@@ -1017,7 +1059,7 @@ ClipEditor::ClipEditor(CutterEngine *eng, const QString &f, const QString &p, co
 		const ClipEdit &e = current();
 		const qint64 pad = std::max<qint64>(20000, (e.to - e.from) / 6);
 		loadOutline(std::max<qint64>(0, e.from - pad), e.to + pad);
-		seek(playhead);
+		seek(playhead, true, false);
 		refresh();
 	});
 
@@ -1686,7 +1728,7 @@ qint64 ClipEditor::frameMs(qint64 frame) const
 	return std::llround(double(frame) * 1000.0 / fps);
 }
 
-void ClipEditor::seek(qint64 ms, bool showPicture)
+void ClipEditor::seek(qint64 ms, bool showPicture, bool show)
 {
 	ms = std::max<qint64>(0, duration > 0 ? std::min(ms, duration) : ms);
 	playhead = ms;
@@ -1695,7 +1737,8 @@ void ClipEditor::seek(qint64 ms, bool showPicture)
 	else if (showPicture)
 		showFrame(ms);
 	timeline->setPlayhead(ms);
-	timeline->follow(ms);
+	if (show)
+		timeline->follow(ms);
 	const ClipEdit &e = current();
 	timeLabel->setText(hmsMs(ms));
 	sayKeys();
@@ -1774,7 +1817,7 @@ void ClipEditor::apply(const ClipEdit &in, bool record)
 		b = duration > 0 ? std::min(duration, cur.to + pad) : cur.to + pad;
 	if (a != loadA || b != loadB)
 		readMore(a, b);
-	seek(playhead, false);
+	seek(playhead, false, false);
 	refresh();
 }
 
@@ -1944,7 +1987,7 @@ void ClipEditor::rebuildLists()
 			/* from a moment before it, so it is heard as it plays */
 			if (playing())
 				stopPlaying();
-			seek(std::max(current().from, s.first - 1500));
+			seek(std::max(current().from, s.first - 1500), true, false); /* play() brings it into view */
 			play();
 		});
 		connect(cut, &QPushButton::clicked, this, [this, s] {
@@ -2131,6 +2174,17 @@ void ClipEditor::toggleWhole()
 	timeline->setView(0, duration);
 }
 
+void ClipEditor::centrePlayhead()
+{
+	/* the sound either side of the playhead is read first, where the recording has it */
+	const qint64 span = timeline->viewEnd() - timeline->viewStart();
+	const qint64 a = std::max<qint64>(0, playhead - span / 2), end = playhead + (span - span / 2);
+	const qint64 b = duration > 0 ? std::min(duration, end) : loadB;
+	if (!recording.isEmpty() && (a < loadA || b > loadB))
+		readMore(a, b);
+	timeline->centre();
+}
+
 void ClipEditor::zoomBy(double factor)
 {
 	/* about the playhead when it can be seen, else about the middle */
@@ -2264,7 +2318,7 @@ bool ClipEditor::save(bool makeVideo)
 			clip = now;
 			history.reset(theirs);
 			timeline->setEdit(theirs);
-			seek(playhead, false);
+			seek(playhead, false, false);
 			refresh();
 			say(tr("This clip was changed on another device: the newer times are used"));
 			write = false;
@@ -2448,6 +2502,9 @@ void ClipEditor::play()
 	playKey->setToolTip(playKey->accessibleName());
 	playTimer.start();
 	playFrom(from);
+	/* in view on the press itself, before the picture and sound have come */
+	timeline->setPlayhead(playhead);
+	timeline->reveal(playhead);
 }
 
 void ClipEditor::playFrom(qint64 ms)
@@ -2582,7 +2639,8 @@ void ClipEditor::tickPlay()
 	}
 	playhead = t;
 	timeline->setPlayhead(t);
-	timeline->follow(t, true);
+	if (!timeline->busy())
+		timeline->follow(t, true);
 	timeLabel->setText(hmsMs(t));
 	sayKeys();
 	whereLabel->setText(tr("%1 into the clip").arg(shortLen(keptBefore(e, t))));

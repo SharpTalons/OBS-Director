@@ -39,6 +39,14 @@ data class Clip(
     val skips: List<Skip> = emptyList(),
     /** offered to the booth list (Suggest to the booth): later changes go to the booth too */
     val suggested: Boolean = false,
+    /** put back by a rescue: its own copy of the sound is never cut again from the session, nor thrown away for a new one */
+    val rebuilt: Boolean = false,
+    /** what of it the rescue had to guess, so a better source can fill just that; what the person changes leaves the list */
+    val guessed: List<String> = emptyList(),
+    /** where it is in its session is only an estimate: its sound comes from its own copy */
+    val unplaced: Boolean = false,
+    /** the id a rescue had given it, until the PC said which clip it is */
+    val was: String = "",
 ) {
     /** Its sound comes from the clean OBS copy, and that copy covers [fromMs]..[toMs]. */
     fun obsCovers(fromMs: Long, toMs: Long): Boolean =
@@ -172,6 +180,8 @@ data class Recording(
     val segments: List<AudioSeg> = emptyList(),
     /** where the saved audio has holes (lost packets never got back), in session time; [gaps] is the pre-0.9.0 file-time list */
     val sessionGaps: List<Gap> = emptyList(),
+    /** made by a rescue from what was left: never cleared away by age */
+    val rebuilt: Boolean = false,
 ) {
     /** The OBS recordings this entry covers, in its own timeline. */
     fun obsSpans(): List<ObsSpan> = if (session) obs else listOf(ObsSpan(file, 0, Long.MAX_VALUE / 4, 0))

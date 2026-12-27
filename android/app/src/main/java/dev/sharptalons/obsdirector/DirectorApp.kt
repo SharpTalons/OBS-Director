@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
@@ -14,6 +15,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.AppLog.init(this)
         Prefs.init(this)
         ClipStore.init(this)
+        // old log files may now be rolled away, unless a rescue still has to read them
+        dev.sharptalons.obsdirector.core.AppLog.holdOldLogs = ClipStore.rescue.value.needed
         dev.sharptalons.obsdirector.core.SoundLengths.init(this)
         dev.sharptalons.obsdirector.core.ClipKeeper.init(this)
         Notifier.createChannels(this)
@@ -21,6 +24,10 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneVideos.init(this)
         dev.sharptalons.obsdirector.core.StudioProjects.init(this)
         pruneStudioProjects()
+        // what was looked through of videos long unused
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { dev.sharptalons.obsdirector.core.SubjectFinder.prune(this@DirectorApp) }
+        }
         dev.sharptalons.obsdirector.audio.ClipPlayer.init(this)
         dev.sharptalons.obsdirector.audio.PlayFocus.init(this)
         // a playing clip's name and controls on the lock screen
@@ -35,6 +42,9 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
+        // puts the list back together if it was lost, off this thread
+        dev.sharptalons.obsdirector.core.RescueRun.start(this)
+        ClipStore.startNote?.let { Director.toast(it) }
         // clips made before this version, or whose copy was never finished, get their own sound now
         dev.sharptalons.obsdirector.core.ClipKeeper.catchUp()
         // session audio past the days chosen goes, once every clip in it has its own copy
@@ -47,12 +57,12 @@ class DirectorApp : Application() {
     /** Clip Studio projects of clips that no longer exist go; only once the clips were really read (never from an empty list that failed to load). */
     private fun pruneStudioProjects() {
         if (!ClipStore.loadedOk) return
-        val recordings = ClipStore.recordings.value
-        // a clip's project is kept under its recording or any OBS file of it (a video's key), and shared booth clips under their recording
-        val keys = HashSet<String>()
-        for (r in recordings) for (c in r.clips) { keys += "${r.file}|${c.id}"; r.obsFiles().forEach { keys += "$it|${c.id}" } }
-        val files = recordings.map { it.file }.toSet()
-        dev.sharptalons.obsdirector.core.StudioProjects.prune(keys, keep = { k -> k.substringBefore('|') in files && k.substringAfter('|').startsWith("booth-") })
+        // (nothing waits for an Undo at start: what was deleted and not yet gone is still a project, with its photos)
+        val (photos, ofVideos) = dev.sharptalons.obsdirector.core.PhoneVideos.photoFiles()
+        dev.sharptalons.obsdirector.core.StudioProjects.prune(emptySet(), keep = dev.sharptalons.obsdirector.core.studioKeeps(ClipStore.recordings.value),
+            loose = photos, alsoUsed = ofVideos,
+            gone = { key -> key.split('|').getOrNull(1) in ClipStore.deleted.clips },
+            protected = ClipStore.keep)
     }
 
     override fun onTrimMemory(level: Int) {

@@ -5,6 +5,55 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: **Track subject** on a video's Canvas tab keeps a person in frame when a new shape cuts the picture; tap someone else to follow them instead. It all happens on the phone.
+- Phone: **Clip Studio opens on the clip's list of projects,** on its video or its sound, the one worked on last first. Tap one to carry on, or **New project** to start another. Projects can be renamed and deleted (with Undo).
+- Phone: **Clip info** shows how big the clip's sound is, and its video if it has one, and where each file is: its folder and name on the phone, the app's own storage, or the PC. Hold the text to copy it. For a clip saved to the phone before this version, the folder shows once it is saved again.
+- PC app: a clip with a finished video shows **the video's size and where the file is**, and each tile on Videos shows its folder.
+- Browser: **the clip page says how big the clip is and where it is:** the size of its sound when shared, and for a video its size, its folder and its file name (the folder only on the controlling device).
+- Browser: **the player shows the sound's spectrum** where the large waveform picture was, from 10 Hz to 30 kHz with 90 dB of level. It follows the clip playing, not the live mix.
+- Browser: **Spectrum smoothing** in Settings, Listening, from Very slow to Very fast.
+- Browser: **the player's spectrum opens in full screen,** with the keys and the waveform over its lower part, see-through, and a key that slides them away to the side and back.
+- Phone: a **Center playhead** key in Edit audio puts the playhead in the middle of the sound, at the same zoom.
+- Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
+- Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
+- Phone: **the player's spectrum can fill the screen:** Full screen at its top left turns it to landscape, with the player's keys and waveform in a see-through panel at the bottom that can be put away to the side.
+- Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
+- Browser: **Track subject** on a video's Canvas tab keeps a person in frame when a new shape cuts the picture; tap someone else to follow them instead. It all happens in the browser.
+
+### Changed
+- Phone: a Clip Studio project comes back with the tab, playhead and timeline zoom you left, and the project's name is at the top.
+- Browser: **Clip Studio now lists a clip's projects,** on its sound or its video, with the one you worked on last first. Press **New project** to start another; rename or delete one from its ⋮ (with Undo). Projects you made before are in the list with their work, and each comes back with its playhead, tab and timeline zoom.
+- Browser: in Clip Studio, the **Fill** key is lit while the picture fills the frame, like the other chosen keys.
+- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
+- Browser: **Edit audio opens with the playhead where you were listening,** also when you were watching the clip's video, and at the clip's start once it has played to the end.
+- Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
+- PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
+- Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.
+- Phone: in Edit audio, **the playhead comes into view as soon as you press Play** (or hear an end or a cut-out), and stays in sight while the sound plays, also after you scroll away. While nothing plays, the view stays where you put it.
+- Browser and PC app: **pressing Play in the editor brings the playhead into view at once,** if it had been scrolled out of sight.
+- Browser and PC app: **while the editor plays, the playhead stays in sight.** Scroll away to look, and the view goes back to it once you let go.
+
+### Fixed
+- Phone: the recordings list can no longer come up empty after the phone restarts, and nothing is cleared away while it can't be read; earlier copies of it are kept.
+- Phone: **lost recordings and clips are put back** from those copies, the sound still on the phone and, once connected, the PC's lists. Clips found from sound alone have no note, and their place in the recording may be approximate.
+- Phone: **work no longer goes missing from Clip Studio** once the clip's video has arrived, or after you chose a booth clip: every project you had is in the list.
+- Phone: words, photos, music and cuts on a video stay when the video is fetched again, also in another size.
+- Phone: if Clip Studio can't save your work it now says so, and tries again.
+- Phone: words still being typed in Clip Studio's word box are kept when you leave: the box opens with them again.
+- Phone: photos and songs still coming into a Clip Studio project now arrive when you leave meanwhile, and a video being saved is finished.
+- Phone: Clip Studio projects of clips you still have are no longer cleared away when a recording changes.
+- Browser: work done on a clip's sound in Clip Studio no longer seems to vanish once the clip's video is there.
+- Browser: Clip Studio keeps a change made just before the page is reloaded, or a drag still under way when you switch to another app.
+- Browser: if Clip Studio can't save your work, it now says so, and the browser asks before you close or reload the page while it still isn't saved.
+- Browser: words still being typed in Clip Studio are kept, and so are photos or a song still loading when you close it.
+- Browser: Clip Studio in a second tab, a rename, or something added during an export can no longer overwrite your work or mark it as exported.
+- Browser: a song that can't be played in this browser stays in its Clip Studio project.
+- Browser: Edit audio's waveform no longer stays partly blank.
+- PC app: **every extracted video shows its picture** on Videos and Sessions, and so does the clip being extracted. The pictures were made, but the installed app couldn't open them.
+- PC app: the clip editor no longer moves under a held mouse or a turning wheel while it plays.
+- PC app: while the clip editor is stopped or paused, Undo, Redo and letting go of a handle no longer jump the view to the playhead.
+
 ## [0.40.0] - 2026-12-27
 
 ### Changed

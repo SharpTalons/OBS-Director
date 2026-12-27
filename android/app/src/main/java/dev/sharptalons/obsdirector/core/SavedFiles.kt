@@ -80,6 +80,33 @@ object SavedFiles {
         else -> subWords(Place.DOWNLOAD, sub)
     }
 
+    /** A saved file that is still there: where it is in words, its name at the end, and its size. */
+    data class There(val words: String, val bytes: Long)
+
+    /**
+     * The file at [path] in words, folders and name ("Phone storage › OBS Director › Videos › a.mp4"); one whose place
+     * can't be told as a path under [root] is said by its [folder]'s words and its [name].
+     */
+    internal fun placeWords(root: String, path: String?, folder: String, name: String): String =
+        if (path != null && path.startsWith("$root/")) "Phone storage › " + path.removePrefix("$root/").replace("/", " › ")
+        else "$folder › $name"
+
+    /** The file saved at [address] ([sub] its kind), or null when it is no longer there. Reads the phone: not on the main thread. */
+    fun placeOf(context: Context, address: String, sub: String): There? = runCatching {
+        val now = current(address)
+        val file = PlainFiles.fileOf(now)
+        if (file != null) {
+            if (!file.isFile) return null
+            There(placeWords(storageRoot().path, file.path, wordsFor(context, now, sub), file.name), file.length())
+        } else {
+            val u = Uri.parse(now)
+            val bytes = context.contentResolver.openFileDescriptor(u, "r")?.use { it.statSize } ?: return null
+            val name = context.contentResolver.query(u, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return null
+            There(placeWords(storageRoot().path, pathOf(context, now), wordsFor(context, now, sub), name), bytes)
+        }
+    }.getOrNull()
+
     /** The folder files are saved in now, in words, for Settings and Files. */
     fun chosenFolder(context: Context): String = folderWords(places(context).first())
 

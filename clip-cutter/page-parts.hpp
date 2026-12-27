@@ -239,6 +239,31 @@ protected:
 	void paintEvent(QPaintEvent *) override;
 };
 
+/* where a file is, in the quiet colour: "Video · 380 MB" and under it its whole path, or the path
+ * alone. It wraps (inside a word too) and is never cut. The size is the file's own, read on a worker
+ * thread, its place kept from the start; one that isn't known is left out */
+class FileFacts : public QLabel {
+	Q_OBJECT
+
+public:
+	explicit FileFacts(QWidget *parent = nullptr);
+	/* [kind] "Video" reads the size of [path]; empty shows [path] as it is (a folder). [version]
+	 * changes when the file may have */
+	void set(const QString &kind, const QString &path, const QString &version = {});
+	bool hasHeightForWidth() const override { return true; }
+	int heightForWidth(int w) const override;
+	QSize sizeHint() const override;
+	QSize minimumSizeHint() const override;
+	std::function<void()> arrived; /* the words changed with the size */
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+
+private:
+	void say(const QString &kind, const QString &path, qint64 size);
+	QString asked;
+};
+
 /* the slim line over a page while OBS records or streams (closed, the status line says it) */
 class Banner : public QFrame {
 	Q_OBJECT

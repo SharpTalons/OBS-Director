@@ -54,5 +54,26 @@ object Adts {
         }
     }
 
+    /** As [repair] counts the whole frames, but the file is only read, a block at a time. */
+    fun count(file: File): Long = runCatching {
+        val size = file.length()
+        java.io.DataInputStream(file.inputStream().buffered(1 shl 16)).use { f ->
+            val h = ByteArray(7)
+            var pos = 0L
+            var frames = 0L
+            while (pos + 7 <= size) {
+                f.readFully(h)
+                if (h[0] != 0xFF.toByte() || (h[1].toInt() and 0xF0) != 0xF0) break
+                val len = ((h[3].toInt() and 3) shl 11) or ((h[4].toInt() and 0xFF) shl 3) or ((h[5].toInt() and 0xFF) shr 5)
+                if (len < 7 || pos + len > size) break
+                var left = len - 7
+                while (left > 0) { val n = f.skipBytes(left); if (n <= 0) return@use frames; left -= n }
+                pos += len
+                frames++
+            }
+            frames
+        }
+    }.getOrDefault(0L)
+
     fun durationMs(frames: Long, rate: Int): Long = frames * FRAME_SAMPLES * 1000 / rate
 }

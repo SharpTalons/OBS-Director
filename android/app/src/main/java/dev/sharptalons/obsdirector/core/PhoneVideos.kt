@@ -115,11 +115,17 @@ object PhoneVideos {
     /** "obs file|clip id" -> how it should come, for videos that come by themselves when ready */
     val wanted: StateFlow<Map<String, Wanted>> get() = wantedState
 
+    /** the kept list was read (or there is none): only then is a photo no video has really loose */
+    private var listRead = false
+
     fun init(context: Context) {
         app = context.applicationContext
-        videosState.value = runCatching {
-            json.decodeFromString<List<PhoneVideo>>(store().readText()).filter { File(it.path).exists() }.associateBy { it.key }
-        }.getOrDefault(emptyMap())
+        val read = runCatching { json.decodeFromString<List<PhoneVideo>>(store().readText()) }
+        // a missing list with photos still here isn't "no videos": nothing says what uses them
+        listRead = read.isSuccess || !store().exists() && dir().list().isNullOrEmpty()
+        if (store().exists() && !read.isSuccess) SafeWrite.setAside(store())
+        videosState.value = read.getOrDefault(emptyList()).filter { File(it.path).exists() }.associateBy { it.key }
+        if (wantedStore().exists() && runCatching { json.decodeFromString<List<Wanted>>(wantedStore().readText()) }.isFailure) SafeWrite.setAside(wantedStore())
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
@@ -226,7 +232,9 @@ object PhoneVideos {
     private fun wantedStore() = File(app.filesDir, "videos-wanted.json")
     @Synchronized
     private fun saveWanted() {
-        runCatching { wantedStore().writeText(json.encodeToString(wantedState.value.values.toList())) }
+        val store = wantedStore()
+        val text = json.encodeToString(wantedState.value.values.toList())
+        SafeWrite.later(store.path) { SafeWrite.text(store, text) }
     }
 
     /** The video's height as people say it ("1080p", "720p", "480p"), read from the file; [fallback] when it can't be read. */
@@ -247,11 +255,7 @@ object PhoneVideos {
 
     /** written beside the list and renamed over it, so it is never left half written */
     @Synchronized
-    private fun save(): Boolean = runCatching {
-        val beside = File(app.filesDir, "videos.json.new")
-        beside.writeText(json.encodeToString(videosState.value.values.toList()))
-        check(beside.renameTo(store())) { "rename" }
-    }.isSuccess
+    private fun save(): Boolean = SafeWrite.text(store(), json.encodeToString(videosState.value.values.toList()))
 
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
      *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
@@ -421,11 +425,26 @@ object PhoneVideos {
         }
     }
 
+    /**
+     * Deletes [v]'s file and its hidden copies, and the photos put over it that are not in [used] (what Clip Studio's
+     * projects use).
+     */
+    internal fun deleteFiles(v: PhoneVideo, used: () -> Set<String>) {
+        listOf(v.path, v.original, v.base).filter { it.isNotEmpty() }.forEach { File(it).delete() }
+        if (v.photos.isEmpty()) return
+        val keep = used()
+        v.photos.map { it.path }.filter { it.isNotEmpty() && it !in keep }.forEach { File(it).delete() }
+    }
+
+    /** The photos copied in for videos, and those a video on this phone has over it; empty both when the list wasn't read. */
+    fun photoFiles(): Pair<List<File>, Set<String>> =
+        if (!listRead) emptyList<File>() to emptySet()
+        else dir().listFiles { f -> f.name.startsWith("photo-") }.orEmpty().toList() to videosState.value.values.flatMap { v -> v.photos.map { it.path } }.toSet()
+
     private fun remove(v: PhoneVideo, keepFile: Boolean) {
         if (!keepFile) {
             File(v.path).delete()
-            // its hidden copies and the photos put over it go with it
-            (listOf(v.original, v.base) + v.photos.map { it.path }).filter { it.isNotEmpty() }.forEach { File(it).delete() }
+            scope.launch { deleteFiles(v) { StudioProjects.usedFiles() } }
         }
         // off the main thread: it waits its turn while files are being moved
         scope.launch { SavedFiles.delete(app, v.savedUri) }

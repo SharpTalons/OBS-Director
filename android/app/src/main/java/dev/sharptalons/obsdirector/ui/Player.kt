@@ -11,6 +11,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -237,6 +238,20 @@ internal object PlayerTimes {
         return inClip(s ?: moment(videoMs, c.startMs, c.endMs, skips))
     }
 
+    /**
+     * Where Edit audio's playhead starts for clip [c] ([key] is its sound's): the moment of its sound that is playing or paused,
+     * inside the clip and past a cut-out, as Play would go on. Null (the clip's start) with nothing of it loaded, or played to its end.
+     */
+    fun editMoment(c: Clip, key: String, sound: ClipPlayer.State): Long? {
+        if (!sound.playing || sound.key != key || sound.ended || sound.posMs >= sound.toMs) return null
+        val skips = c.cleanSkips().map { it.fromMs to it.toMs }
+        return dev.sharptalons.obsdirector.audio.ClipPlaylist.pastSkips(sound.posMs.coerceIn(c.startMs, c.endMs), skips)
+    }
+
+    /** The same from the clip's video, at [videoMs] of it ([soundAt]); null once it has [ended]. */
+    fun editMomentInVideo(videoMs: Long, ended: Boolean, r: Recording?, c: Clip, obsFile: String, parts: List<VideoPart>?): Long? =
+        if (ended) null else soundAt(videoMs, r, c, obsFile, parts)
+
     /** The OBS recording's time at [t] of a video made of [parts]; a part standing for no moment gives the nearest one. */
     private fun fileAt(parts: List<VideoPart>, t: Long): Long? {
         var at = 0L
@@ -276,6 +291,8 @@ object PlayerUi {
     /** the page is showing (true) or only the mini player (false); for the sound and the video alike */
     internal val page = MutableStateFlow(false)
     internal val fullScreen = MutableStateFlow(false)
+    /** the sound's spectrum over the whole screen ([FullScreenSpectrum]) */
+    internal val fullGraph = MutableStateFlow(false)
     /** Asks for the page to open as soon as the sound for [key] starts (Play clip on a clip's sheet). */
     fun openWhenPlaying(key: String) { wanted.value = key }
 }
@@ -314,8 +331,15 @@ private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
 
 /** The app's video item for clip [c]: Send to Clip Studio, Edit audio and Share as everywhere else. */
 internal fun videoItem(context: android.content.Context, r: Recording, c: Clip, v: PhoneVideo) = VideoNow.Item(v, sessionDateWords(sessionStart(r, c)), clipTitle(r, c), r, c,
-    { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
+    { VideoNow.close(); ClipStudioing.open(r, c) }, {
+        val at = videoMoment(r, c, v)
+        VideoNow.close(); ClipEditing.open(r, c, at = at)
+    },
     { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(v.path), "video/mp4", clipTitle(r, c)) })
+
+/** Where the video on screen is in clip [c]'s sound, for Edit audio's playhead; asked before the video is closed. */
+private fun videoMoment(r: Recording, c: Clip, v: PhoneVideo): Long? =
+    PlayerTimes.editMomentInVideo(VideoNow.pos.value.toLong(), VideoNow.ended.value, r, c, v.obsFile, VideoNow.parts.value)
 
 /**
  * Coming back: Edit audio or Send to Clip Studio opened from the player brings the page back once it closes, at the same moment,
@@ -455,7 +479,10 @@ private fun PlayerPageHost() {
     val loading by ClipPlayer.loading.collectAsState()
     val soundOn = p.playing && p.key.contains(':')
     // nothing plays or is on its way: the page is done
-    LaunchedEffect(soundOn, item, loading) { if (!soundOn && item == null && loading == null) { PlayerUi.page.value = false; PlayerUi.fullScreen.value = false } }
+    LaunchedEffect(soundOn, item, loading) { if (!soundOn && item == null && loading == null) { PlayerUi.page.value = false; PlayerUi.fullScreen.value = false; PlayerUi.fullGraph.value = false } }
+    // the video has its own full screen: switching to it, or the page going, leaves the sound's
+    val graph = remember { GraphMemory() }
+    LaunchedEffect(item != null, page) { if (item != null || !page) PlayerUi.fullGraph.value = false }
     val show = page && !pip && (soundOn || item != null || loading != null)
     // the sound stays at its end while the page shows it; in the mini player it ends as before
     val holdKey = if (show && item == null && soundOn) p.key else null
@@ -466,15 +493,22 @@ private fun PlayerPageHost() {
     val model = pageModel(p, item, soundOn, loading)
     var last by remember { mutableStateOf<PageModel?>(null) }
     if (show && model != null) last = model
+    if (!show) graph.levels = null
     val vis = remember { MutableTransitionState(false) }
     vis.targetState = show && last != null
     val m = last ?: return
     if (!vis.currentState && !vis.targetState) return
-    Dialog(onDismissRequest = { toMini() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    // (Escape comes here too: from the full spectrum it goes back to the page)
+    Dialog(onDismissRequest = { if (PlayerUi.fullGraph.value) PlayerUi.fullGraph.value = false else toMini() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
         AnimatedVisibility(vis, enter = slideInVertically(tween(320)) { it }, exit = slideOutVertically(tween(240)) { it }) {
             val full by PlayerUi.fullScreen.collectAsState()
-            if (full && m.video && m.item != null) FullScreenVideo(m) else PlayerPage(m, context)
+            val spectrum by PlayerUi.fullGraph.collectAsState()
+            when {
+                full && m.video && m.item != null -> FullScreenVideo(m)
+                spectrum && !m.video -> FullScreenSpectrum(m, context, graph)
+                else -> PlayerPage(m, context, graph)
+            }
         }
     }
 }
@@ -482,6 +516,7 @@ private fun PlayerPageHost() {
 /** The page goes small; a sound that already finished goes with it, as it would have in the mini player. */
 private fun toMini() {
     PlayerUi.fullScreen.value = false
+    PlayerUi.fullGraph.value = false
     PlayerUi.page.value = false
     val p = ClipPlayer.playback.value
     if (p.playing && p.ended && VideoNow.item.value == null) ClipPlayer.stop()
@@ -593,12 +628,12 @@ private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: L
 
 /**
  * The player page. Sound and video share it; only the picture changes. From the top: Mini player, the Sound | Video switch and
- * Stop playing; the picture (the cookie artwork with the sound inside, or the video), which gives up height first; the name with
+ * Stop playing; the picture (the sound's live spectrum, or the video), which gives up height first; the name with
  * one line and the first tag; the clip's real sound as the seek bar; previous clip, back 5 s, Play/Pause, forward 5 s, next clip;
  * one status line; then the editors' tool row: Edit note, Edit audio, Send to Clip Studio, Share. Wide: the picture left.
  */
 @Composable
-internal fun PlayerPage(m: PageModel, context: android.content.Context) {
+internal fun PlayerPage(m: PageModel, context: android.content.Context, graph: GraphMemory = remember { GraphMemory() }) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     var drag by remember { mutableFloatStateOf(0f) }
@@ -612,7 +647,7 @@ internal fun PlayerPage(m: PageModel, context: android.content.Context) {
         val wide = maxWidth >= 600.dp && maxWidth > maxHeight
         val compact = maxHeight < 700.dp
         val top = @Composable { PageTop(m, context, swipe) }
-        val picture = @Composable { Picture(m, context, swipe) }
+        val picture = @Composable { Picture(m, context, swipe, graph) }
         val rest = @Composable { PageControls(m, context, compact, onNote = { m.r?.let { r -> m.c?.let { c -> NoteAsk.open(r.file, c.id) } } }, scope = scope) }
         if (wide) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Box(Modifier.weight(1f).fillMaxHeight()) { picture() }
@@ -719,62 +754,79 @@ internal suspend fun switchTo(m: PageModel, video: Boolean, context: android.con
 }
 
 /**
- * The picture (28 dp corners, 16 dp margins), the same box for both: the cookie artwork with the sound inside on a deep blue
- * field, or the video whole on black (a tap plays or pauses, Full screen at the bottom right). At the end, a card over its foot
- * offers the next clip of the session.
+ * The picture's place (16 dp margins, 28 dp corners). The sound's picture is its live spectrum ([SpectrumGraph]) in a 16:9 box
+ * on the page's black with a hairline edge, the largest that fits, in the middle of the place; the video has the whole place, whole on black (a tap
+ * plays or pauses, Full screen at the bottom right). The place is the same size for both, so nothing under it moves. At the end,
+ * a card over the box's foot offers the next clip of the session.
  */
 @Composable
-private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier) {
+private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier, graph: GraphMemory) {
     val shape = RoundedCornerShape(28.dp)
-    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).clip(shape).background(if (m.video) Color.Black else Level.session.bg).then(modifier)) {
-        if (m.video && m.item != null) {
-            val ready by VideoNow.ready.collectAsState()
-            val size by VideoNow.size.collectAsState()
-            Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = if (m.playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
-                Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = size.second * 1.2f > size.first)) {
-                    VideoSurface(Modifier.fillMaxSize())
-                    if (!ready) rememberFrame(m.item.v.path, m.item.v.savedAt)?.let {
-                        androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
-                    }
+    val next = m.next
+    val r = m.r
+    val offered = m.ended && next != null && r != null
+    if (m.video && m.item != null) Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).clip(shape).background(Color.Black).then(modifier)) {
+        val ready by VideoNow.ready.collectAsState()
+        val size by VideoNow.size.collectAsState()
+        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = if (m.playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
+            Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = size.second * 1.2f > size.first)) {
+                VideoSurface(Modifier.fillMaxSize())
+                if (!ready) rememberFrame(m.item.v.path, m.item.v.savedAt)?.let {
+                    androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(T.overPicture)
-                .clickable(role = Role.Button) { PlayerUi.fullScreen.value = true }.semantics { contentDescription = "Full screen" }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Fullscreen, null, tint = Color.White, modifier = Modifier.size(28.dp))
-            }
-        } else BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val side = minOf(maxWidth, maxHeight) * 0.62f
-            Box(Modifier.size(side).clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-                val p = ClipPlayer.playback.collectAsState().value
-                CookieWave(null, m.c?.startMs ?: p.fromMs, m.c?.endMs ?: p.toMs, if (m.loading) 0 else p.posMs, Modifier.size(width = side * 0.66f, height = side * 0.4f),
-                    bars = 24, r = m.r, c = m.c, aac = m.aac, color = Color.White)
-            }
         }
-        val next = m.next
-        val r = m.r
-        if (m.ended && next != null && r != null) NextCard(next, r, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { playOther(m, next, context) }
+        OverKey(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.BottomEnd).padding(8.dp)) { PlayerUi.fullScreen.value = true }
+        if (offered) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { playOther(m, next, context) }
+    }
+    // the swipe down works over the whole place, not only the box
+    else BoxWithConstraints(Modifier.fillMaxSize().then(modifier).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        val box = minOf(maxHeight, maxWidth * 9f / 16f)
+        // the card's two lines at this text size
+        val card = maxOf(56.dp, with(LocalDensity.current) { 37.sp.toDp() } + 8.dp)
+        // a box too low for the card's two lines under the Full screen key (or for its words inside the graph)
+        val low = box < 140.dp || box < card + 64.dp
+        SpectrumGraph(Modifier.aspectRatio(16f / 9f).clip(shape).background(SpectrumColours.ground).border(1.dp, SpectrumColours.edge, shape), graph) { foot, strip, height ->
+            // top left: the foot and the right side carry the numbers
+            OverKey(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.TopStart).padding(if (height < 140.dp) 4.dp else 8.dp)) { PlayerUi.fullGraph.value = true }
+            // on the graph, above the frequencies, short of the numbers and under the key
+            if (offered && !low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomStart)
+                .padding(start = 8.dp, end = strip, bottom = minOf(foot, height - 60.dp - card).coerceAtLeast(4.dp)), slim = true) { playOther(m, next, context) }
+        }
+        // else one line across the whole place, at its foot, under the key
+        if (offered && low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter).offset(y = 8.dp), slim = true, art = false, oneLine = true) { playOther(m, next, context) }
+    }
+}
+
+/** A round 48 key over a picture: the same look on the video and on the spectrum. */
+@Composable
+private fun OverKey(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Box(modifier.size(48.dp).clip(CircleShape).background(T.overPicture)
+        .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+        Icon(icon, null, tint = Color.White, modifier = Modifier.size(28.dp))
     }
 }
 
 /** "Next in this session – <name>": a tap plays it. The player never starts it by itself (it would lower the live mix unasked). */
 @Composable
-private fun NextCard(next: Clip, r: Recording, modifier: Modifier, onPlay: () -> Unit) {
-    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(22.dp)).background(T.raised)
-        .clickable(role = Role.Button, onClickLabel = "Play it", onClick = onPlay).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+internal fun NextCard(next: Clip, r: Recording, modifier: Modifier, slim: Boolean = false, art: Boolean = true, oneLine: Boolean = false, onPlay: () -> Unit) {
+    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = if (slim) 56.dp else 64.dp).clip(RoundedCornerShape(22.dp)).background(T.raised)
+        .clickable(role = Role.Button, onClickLabel = "Play it", onClick = onPlay).padding(start = 12.dp, end = 8.dp, top = if (slim) 4.dp else 8.dp, bottom = if (slim) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+        if (art) Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
             CookieWave(null, next.startMs, next.endMs, next.endMs, Modifier.size(width = 24.dp, height = 14.dp), bars = 6, r = r, c = next, color = Color.White)
         }
         Column(Modifier.weight(1f)) {
-            Text("Next in this session", style = Type.meta.copy(color = T.text2), maxLines = 1)
-            Text(clipTitle(r, next), style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!oneLine) Text("Next in this session", style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(clipTitle(r, next), style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = if (oneLine) Modifier.semantics { contentDescription = "Next in this session, " + clipTitle(r, next) } else Modifier)
         }
         Icon(Icons.Filled.PlayArrow, null, tint = T.text, modifier = Modifier.size(32.dp))
     }
 }
 
 /** Plays another clip of the session, staying in sound or video (a clip without video on this phone plays its sound). */
-private fun playOther(m: PageModel, other: Clip, context: android.content.Context) {
+internal fun playOther(m: PageModel, other: Clip, context: android.content.Context) {
     val r = m.r ?: return
     val rr = ClipStore.recordings.value.firstOrNull { it.file == r.file } ?: r
     val v = if (m.video) PhoneVideos.videos.value.values.firstOrNull { it.clipId == other.id } else null
@@ -818,42 +870,45 @@ private fun PageControls(m: PageModel, context: android.content.Context, compact
 }
 
 /** Moves to time [t] of the seek bar: one seek, when the finger lifts. */
-private fun seekTo(m: PageModel, t: Long) {
+internal fun seekTo(m: PageModel, t: Long) {
     if (m.video) PlayerDo.seekVideo(t.toInt()) else PlayerDo.seekSound(m.momentOf(t))
 }
 
 /** Previous clip, back 5 s, Play/Pause (exactly centred), forward 5 s, next clip. Previous/next are dimmed at the ends. */
 @Composable
-private fun Keys(m: PageModel, context: android.content.Context, modifier: Modifier, big: Boolean, onDark: Boolean = false) {
+internal fun Keys(m: PageModel, context: android.content.Context, modifier: Modifier, big: Boolean, onDark: Boolean = false, tight: Boolean = false,
+                  edged: Boolean = false) {
     val ink = if (onDark) Color.White else T.text
+    val round = if (tight) 48.dp else 56.dp
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            RoundKey(Icons.Outlined.SkipPrevious, "Previous clip", enabled = m.prev != null, fill = null, ink = ink) {
+            RoundKey(Icons.Outlined.SkipPrevious, "Previous clip", size = round, edged = edged, enabled = m.prev != null, fill = null, ink = ink) {
                 val prev = m.prev
                 if (prev == null) return@RoundKey
                 if (PlayerTimes.previousRestarts(m.posMs)) seekTo(m, 0) else playOther(m, prev, context)
             }
-            RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs - 5000).coerceAtLeast(0)) }
+            RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", size = round, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs - 5000).coerceAtLeast(0)) }
         }
         val playLabel = when { m.ended -> "Play again"; m.playing -> "Pause"; else -> "Play" }
-        Box(Modifier.padding(horizontal = 6.dp).size(width = if (big) 104.dp else 96.dp, height = if (big) 76.dp else 68.dp).clip(RoundedCornerShape(30.dp)).background(T.primary)
+        Box(Modifier.padding(horizontal = 6.dp).size(width = if (big) 104.dp else if (tight) 72.dp else 96.dp, height = if (big) 76.dp else if (tight) 60.dp else 68.dp).clip(RoundedCornerShape(30.dp)).background(T.primary)
             .clickable(enabled = !m.loading, role = Role.Button) { if (m.video) VideoNow.toggle() else ClipPlayer.toggle() }
             .semantics { contentDescription = playLabel }, contentAlignment = Alignment.Center) {
             Icon(when { m.ended -> Icons.Outlined.Replay; m.playing -> Icons.Outlined.Pause; else -> Icons.Filled.PlayArrow }, null, tint = T.onPrimary, modifier = Modifier.size(38.dp))
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            RoundKey(Icons.Outlined.Forward5, "Forward 5 seconds", fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs + 5000).coerceAtMost(m.lenMs)) }
-            RoundKey(Icons.Outlined.SkipNext, "Next clip", enabled = m.next != null, fill = null, ink = ink) { m.next?.let { playOther(m, it, context) } }
+            RoundKey(Icons.Outlined.Forward5, "Forward 5 seconds", size = round, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs + 5000).coerceAtMost(m.lenMs)) }
+            RoundKey(Icons.Outlined.SkipNext, "Next clip", size = round, edged = edged, enabled = m.next != null, fill = null, ink = ink) { m.next?.let { playOther(m, it, context) } }
         }
     }
 }
 
 @Composable
-private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, fill: Color?, ink: Color, onClick: () -> Unit) {
-    Box(Modifier.size(56.dp).clip(CircleShape).then(if (fill != null) Modifier.background(fill) else Modifier)
+private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, fill: Color?, ink: Color, size: Dp = 56.dp, edged: Boolean = false, onClick: () -> Unit) {
+    Box(Modifier.size(size).clip(CircleShape).then(if (fill != null) Modifier.background(fill) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label; if (!enabled) disabled() },
         contentAlignment = Alignment.Center) {
-        Icon(icon, null, tint = if (enabled) ink else ink.copy(alpha = 0.3f), modifier = Modifier.size(30.dp))
+        val tint = if (enabled) ink else ink.copy(alpha = 0.3f)
+        if (edged) EdgedIcon(icon, tint, Modifier.size(30.dp)) else Icon(icon, null, tint = tint, modifier = Modifier.size(30.dp))
     }
 }
 
@@ -865,7 +920,7 @@ private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, 
  */
 @Composable
 internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?, height: Dp, title: String, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit,
-                          modifier: Modifier = Modifier, light: Boolean = false) {
+                          modifier: Modifier = Modifier, light: Boolean = false, unplayed: Color? = null, edged: Boolean = false) {
     val len by rememberUpdatedState(lenMs.coerceAtLeast(1))
     val scrubber by rememberUpdatedState(onScrub)
     val seeker by rememberUpdatedState(onSeek)
@@ -875,7 +930,7 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
         val n = measure.count(with(LocalDensity.current) { maxWidth.toPx() }).coerceAtLeast(8)
         val bars = remember(loudness, n, lenMs) { loudness?.let { f -> FloatArray(n) { k -> barLoudness(f, lenMs * k / n, lenMs * (k + 1) / n) } } }
         val played = T.primary
-        val rest = if (light) Color.White.copy(alpha = 0.4f) else T.waveform
+        val rest = unplayed ?: if (light) Color.White.copy(alpha = 0.4f) else T.waveform
         Canvas(Modifier.fillMaxSize()
             .semantics {
                 contentDescription = "Position in $title"
@@ -911,10 +966,18 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
                 val top = 10.dp.toPx()
                 for (k in b.indices) {
                     val x = left + k * measure.pitch
-                    soundBar(x, mid + top / 2, b[k].coerceIn(0.06f, 1f) * (size.height - top), measure.width, if (x + measure.width / 2 <= px) played else rest)
+                    val high = b[k].coerceIn(0.06f, 1f) * (size.height - top)
+                    // over the see-through panel: a thin dark edge round each bar, so it reads with the curve behind it
+                    if (edged) soundBar(x - 1f, mid + top / 2, high + 2f, measure.width + 2f, Color.Black.copy(alpha = FullPanel.BAR_EDGE))
+                    soundBar(x, mid + top / 2, high, measure.width, if (x + measure.width / 2 <= px) played else rest)
                 }
             }
             val lw = 3.dp.toPx()
+            if (edged) {
+                val dark = Color.Black.copy(alpha = FullPanel.BAR_EDGE)
+                drawRect(dark, Offset(px - lw / 2 - 1.dp.toPx(), 6.dp.toPx()), Size(lw + 2.dp.toPx(), size.height - 6.dp.toPx()))
+                drawCircle(dark, 8.dp.toPx(), Offset(px, 7.dp.toPx()))
+            }
             drawRect(Color.White, Offset(px - lw / 2, 6.dp.toPx()), Size(lw, size.height - 6.dp.toPx()))
             drawCircle(Color.White, 7.dp.toPx(), Offset(px, 7.dp.toPx()))
         }
@@ -978,10 +1041,39 @@ private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, con
     val p = ClipPlayer.playback.value
     val moment = if (!m.video && p.playing && p.key == clipKey(r, c)) p.posMs else if (m.video) c.startMs else m.momentOf(m.posMs)
     PlayerReturn.arm(context, r, c, studio, moment, if (m.video) m.v else null, if (m.video) m.posMs.toInt() else 0)
+    // the editor's playhead: read before what plays is stopped
+    val at = if (m.video) m.v?.let { videoMoment(r, c, it) } else PlayerTimes.editMoment(c, clipKey(r, c), p)
     PlayerUi.fullScreen.value = false
     PlayerUi.page.value = false
     if (m.video) VideoNow.close() else ClipPlayer.stop()
-    if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c)
+    if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c, at = at)
+}
+
+/**
+ * The full screen's way of holding the phone: turned to landscape (unless [upright]) with the system bars hidden, and both put
+ * back on leaving. [underCutouts]: the window reaches under a camera cut-out too.
+ */
+@Composable
+internal fun Immersive(upright: Boolean, underCutouts: Boolean = false) {
+    val activity = androidx.activity.compose.LocalActivity.current
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val view = LocalView.current
+    DisposableEffect(upright) {
+        val before = activity?.requestedOrientation
+        if (!upright) activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
+        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        val cutout = window?.attributes?.layoutInDisplayCutoutMode
+        fun cutouts(mode: Int) { window?.let { w -> w.attributes = w.attributes.also { it.layoutInDisplayCutoutMode = mode } } }
+        if (underCutouts) cutouts(if (android.os.Build.VERSION.SDK_INT >= 30) android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES)
+        onDispose {
+            if (underCutouts && cutout != null) cutouts(cutout)
+            bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            if (before != null) activity.requestedOrientation = before
+        }
+    }
 }
 
 /**
@@ -992,22 +1084,8 @@ private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, con
 @Composable
 private fun FullScreenVideo(m: PageModel) {
     val context = LocalContext.current
-    val activity = androidx.activity.compose.LocalActivity.current
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-    val view = LocalView.current
     val size by VideoNow.size.collectAsState()
-    val upright = size.second > size.first
-    DisposableEffect(upright) {
-        val before = activity?.requestedOrientation
-        if (!upright) activity?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        val bars = window?.let { androidx.core.view.WindowCompat.getInsetsController(it, view) }
-        bars?.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-        onDispose {
-            bars?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
-            if (before != null) activity.requestedOrientation = before
-        }
-    }
+    Immersive(upright = size.second > size.first)
     androidx.activity.compose.BackHandler { PlayerUi.fullScreen.value = false }
     var controls by remember { mutableStateOf(true) }
     var touched by remember { mutableIntStateOf(0) }

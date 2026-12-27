@@ -202,7 +202,7 @@ private class TModel(
 @Composable
 internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, peaks: FloatArray, musicPeaks: FloatArray, bitmaps: Map<String, ImageBitmap>,
                             frames: Map<String, List<Pair<Long, ImageBitmap>>>, modifier: Modifier,
-                            onAddWords: () -> Unit, onAddPhotos: () -> Unit, onAddMusic: () -> Unit) {
+                            onAddWords: () -> Unit, onAddPhotos: () -> Unit, onAddMusic: () -> Unit, lost: List<LongRange> = emptyList()) {
     val density = LocalDensity.current
     val dp = density.density
     val p = ed.project
@@ -347,6 +347,13 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
                         val topDp = with(density) { top.toDp() }; val hDp = with(density) { h.toDp() }
                         Box(Modifier.fillMaxWidth().offset(y = topDp).height(hDp)) {
                             Lane(kind, model, side, peaks, musicPeaks, bitmaps, frames, lift, ui)
+                            // Track subject: where nobody is found, a thin amber line along the top of the video
+                            if (kind == StudioLayerKind.VIDEO && lost.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
+                                for (l in lost) {
+                                    val a = model.x(l.first); val z = model.x(l.last)
+                                    if (z > 0 && a < size.width) drawRect(T.warning, Offset(a, 0f), Size(z - a, 3.dp.toPx()))
+                                }
+                            }
                         }
                     }
                     // a chosen part: one outline over the video and its sound, which are cut together

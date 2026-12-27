@@ -519,11 +519,13 @@ internal sealed class Line(val key: String) {
     var boxEnd = true
     /** its date box's day ("2026-12-26"), which a recording carried past midnight doesn't share */
     var boxKey = ""
-    /** a month's heading ("December 2026"), before the first date box of that month; [month] ("2026-12") its key */
-    class Month(val label: String, month: String) : Line("month-$month")
-    /** a date box's heading: the day ([at] a moment of it), and how many [sessions] and [clips] it holds */
+    /** the first part of its date box's first card: the box's round top ends in it */
+    var opens = false
+    /** a date's heading, above its box: the day ([at] a moment of it), and how many [sessions] and [clips] the box holds */
     class DayHead(val at: Long, val day: String, val sessions: Int, val clips: Int) : Line("day-$day")
-    /** the foot of a date box: its round bottom corners and the gap to the next */
+    /** the top of a date box: where its ring begins */
+    class DayTop(day: String) : Line("daytop-$day")
+    /** the foot of a date box: its round bottom corners */
     class DayFoot(day: String) : Line("dayfoot-$day")
     /** a session card's header: its time, facts and ⋮; it sticks under the search while its open rows scroll */
     class Head(val s: ListSession, val open: Boolean) : Line("head-${s.id}")
@@ -584,30 +586,21 @@ internal fun sessionDays(all: List<RecTimes>): Map<String, Long> {
  */
 private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>, val day: Long = at)
 
-/** The cards of each day in a box of that day's colour, under a heading for each month. */
-private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) -> String, date: (Long) -> String): MutableList<Line> {
+/** The cards of each day in a box of that day's colour, under the date's heading. */
+private fun boxes(cards: List<Card>, date: (Long) -> String): MutableList<Line> {
     // [cards] is newest first, so the box holding the newest thing is on top
     val days = LinkedHashMap<String, MutableList<Card>>()
     for (card in cards) days.getOrPut(date(card.day)) { mutableListOf() } += card
     val hues = boxHues(days.values.map { it.first().day })
     val out = ArrayList<Line>()
-    var lastMonth: String? = null
-    val months = HashMap<String, Int>()
     days.entries.forEachIndexed { i, (day, its) ->
-        val at = its.first().day
-        val m = monthOf(at)
-        if (m != lastMonth) {
-            // a box carried over a month's end can sit between two of the next month: each heading keeps its own key
-            val nth = months.merge(m, 1, Int::plus)!!
-            out += Line.Month(month(at), if (nth == 1) m else "$m-$nth")
-            lastMonth = m
-        }
         val box = ArrayList<Line>()
-        box += Line.DayHead(at, day, its.count { it.session }, its.sumOf { it.clips })
+        box += Line.DayHead(its.first().day, day, its.count { it.session }, its.sumOf { it.clips })
+        box += Line.DayTop(day)
+        its.first().lines.first().opens = true
         its.forEachIndexed { k, card -> card.lines.forEach { it.boxTop = k == 0; it.boxEnd = k == its.lastIndex; box += it } }
         box += Line.DayFoot(day)
-        box.forEach { it.boxKey = day }
-        box.forEach { it.hue = hues[i] }
+        box.forEach { it.boxKey = day; it.hue = hues[i] }
         out += box
     }
     return out
@@ -617,10 +610,10 @@ private fun boxes(cards: List<Card>, month: (Long) -> String, monthOf: (Long) ->
  * The whole list, newest first: a box for each day, holding a card for each session (open or folded, as [open] says) and for
  * each run of clips no OBS recording holds, in their place by time. With a filter: the same boxes and cards holding only the
  * clips that pass, then how many. [hasVideo] says whether a clip's video is on this phone; [controller]: this phone may get
- * videos from the PC. [month] names a month, [monthOf] and [date] are its and a day's keys.
+ * videos from the PC. [date] is a day's key.
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
-                       controller: Boolean, month: (Long) -> String = ::monthWords, monthOf: (Long) -> String = ::monthKey, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
+                       controller: Boolean, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
                        recorded: List<RecTimes> = emptyList()): List<Line> {
     // from every recording known, whatever the search shows
     val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) } })
@@ -636,7 +629,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val xs = list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt }.map { it.first }
             Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"), s?.let { days[it.id] } ?: at)
         }.sortedByDescending { it.at }
-        return boxes(cards, month, monthOf, date).apply { add(Line.Count(shown.size, all.size)) }
+        return boxes(cards, date).apply { add(Line.Count(shown.size, all.size)) }
     }
     val entries: List<Pair<Long, Any>> = (sessions.map { it.at to it } + loose.map { it.c.createdAt to it }).sortedByDescending { it.first }
     val cards = ArrayList<Card>()
@@ -671,7 +664,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
         cards += Card(at, true, s.clips.size, lines, days[s.id] ?: at)
         i++
     }
-    return boxes(cards, month, monthOf, date)
+    return boxes(cards, date)
 }
 
 /** "2 recordings · 5 clips", as a date box's heading says it; a day of loose clips only says its clips. */
@@ -683,17 +676,13 @@ internal fun dayFacts(sessions: Int, clips: Int): String = listOfNotNull(
 internal fun looseFacts(clips: Int, of: Int = clips): String =
     (if (of == clips) clipsWords(clips) else "$clips of ${clipsWords(of)}") + " · not in an OBS recording"
 
-/** A date tile's words: the day's number and the month in three capitals ("20" to "DEC"). */
-internal fun tileWords(at: Long, locale: java.util.Locale = java.util.Locale.getDefault()): Pair<String, String> =
-    java.text.SimpleDateFormat("d", locale).format(java.util.Date(at)) to
-        java.text.SimpleDateFormat("MMM", locale).format(java.util.Date(at)).uppercase(locale).take(3)
+/** A date in full, in the device's language and order: "Sunday, 27 December 2026". */
+internal fun fullDate(at: Long, locale: java.util.Locale = java.util.Locale.getDefault()): String =
+    java.text.DateFormat.getDateInstance(java.text.DateFormat.FULL, locale).format(java.util.Date(at))
 
-/** The month a card is in: "December 2026". */
-internal fun monthWords(at: Long, locale: java.util.Locale = java.util.Locale.getDefault()): String =
-    java.text.SimpleDateFormat("LLLL yyyy", locale).format(java.util.Date(at))
-
-/** A month as a key: "2026-12". */
-internal fun monthKey(at: Long): String = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date(at))
+/** The quiet line under a date: "Today · 2 recordings · 1 clip"; a day that is neither today nor yesterday says only what it holds. */
+internal fun dayLine(at: Long, sessions: Int, clips: Int, now: Long = System.currentTimeMillis()): String =
+    listOfNotNull(nearDay(at, now), dayFacts(sessions, clips)).joinToString(" · ")
 
 /** "Today", "Yesterday", or null for any other day: the one place that decides it. */
 internal fun nearDay(at: Long, now: Long = System.currentTimeMillis()): String? {
@@ -706,7 +695,7 @@ internal fun nearDay(at: Long, now: Long = System.currentTimeMillis()): String? 
 private fun yearOf(at: Long) = java.util.Calendar.getInstance().apply { timeInMillis = at }.get(java.util.Calendar.YEAR)
 
 /**
- * A session's day in words, with its time: "Today, 09:30", "Yesterday, 19:00", "Sunday, 10:00" (the date tile beside it has
+ * A session's day in words, with its time: "Today, 09:30", "Yesterday, 19:00", "Sunday, 10:00" (the date's heading has
  * the day and month); another year's adds it: "Sunday, 10:00 · 2025". Without [time]: "Today", "Sunday" (a card of loose clips).
  */
 internal fun sessionWords(at: Long, time: Boolean = true, now: Long = System.currentTimeMillis(), locale: java.util.Locale = java.util.Locale.getDefault()): String {
@@ -715,7 +704,7 @@ internal fun sessionWords(at: Long, time: Boolean = true, now: Long = System.cur
     return if (yearOf(at) != yearOf(now)) words + " · " + yearOf(at) else words
 }
 
-/** A session named with its date, where there is no date tile beside it (Clip info, the player): "Sunday 13 Dec, 10:00"; another year's "… 2025, 10:00". */
+/** A session named with its date, where no date heading is over it (Clip info, the player): "Sunday 13 Dec, 10:00"; another year's "… 2025, 10:00". */
 internal fun sessionDateWords(at: Long, now: Long = System.currentTimeMillis(), locale: java.util.Locale = java.util.Locale.getDefault()): String {
     val thisYear = yearOf(at) == yearOf(now)
     return java.text.SimpleDateFormat(if (thisYear) "EEEE d MMM, HH:mm" else "EEEE d MMM yyyy, HH:mm", locale).format(java.util.Date(at))
@@ -825,3 +814,31 @@ internal fun notRecordedMs(c: Clip, spans: List<ObsSpan>): Long {
 
 internal fun notRecordedWords(ms: Long, elsewhere: Boolean = false): String? =
     if (ms > 0) clipLength((ms + 500) / 1000 * 1000) + " of this clip " + (if (elsewhere) "isn't in this recording" else "wasn't recorded") + ", so it won't be in the video." else null
+
+/** Clip info's two quiet lines about one file: what it is and how big ([title]), and where it is. */
+internal data class FileFacts(val title: String, val place: String)
+
+internal const val IN_APP = "In the app's own storage"
+internal const val VIDEO_IN_APP = "Only in the app's own storage, not in your folder"
+internal const val ON_PC = "On the PC"
+
+/** "Sound · 42 MB", counted as the video card counts ([mbText]); a size that isn't known is left out. */
+internal fun sizeLine(what: String, bytes: Long?): String =
+    if (bytes == null || bytes <= 0) what else "$what · ${mbText(bytes)}"
+
+/** A file of saved sound: its size and the stretch of the session it holds. */
+internal data class Piece(val bytes: Long, val fromMs: Long, val toMs: Long)
+
+/**
+ * How many bytes of [pieces] the [kept] stretches of a clip use: from each file the share of its time that is kept, cut-outs
+ * left out. Null when none of it is in them, or a file used doesn't say how long it is.
+ */
+internal fun stretchBytes(pieces: List<Piece>, kept: List<Pair<Long, Long>>): Long? {
+    var sum = 0.0
+    for (p in pieces) {
+        val used = kept.sumOf { (a, b) -> (minOf(b, p.toMs) - maxOf(a, p.fromMs)).coerceAtLeast(0) }
+        if (p.toMs <= p.fromMs) { if (kept.any { it.second > p.fromMs }) return null else continue }
+        sum += p.bytes.toDouble() * used / (p.toMs - p.fromMs)
+    }
+    return Math.round(sum).takeIf { it > 0 }
+}

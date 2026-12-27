@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.audio.SpectrumSpeed
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Need
 import dev.sharptalons.obsdirector.core.allowedLine
@@ -186,6 +187,11 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Choice("duck", "When you play a clip, lower the mix", null, listOf("By 80%", "By 90%", "All the way"), duckLabel(s.duckPct), { v ->
                 set { it.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 }) }
             }, "sound duck volume"),
+            // how the spectrum in the full player falls back; it is read every frame, so it works at once while playing
+            Item.Choice("spectrum", "Spectrum smoothing", "How fast the spectrum in the player falls back. Slow is smoother.",
+                SpectrumSpeed.entries.map { it.label }, SpectrumSpeed.of(s.spectrumSpeed).label, { v ->
+                    set { it.copy(spectrumSpeed = SpectrumSpeed.entries.first { e -> e.label == v }.ordinal) }
+                }, "spectrum smoothing analyser analyzer RTA"),
         )),
         Page("clips", "Clips", Icons.Outlined.ContentCut, "Clip that saves $clipThat · " + (if (s.remindMin == 0) "never asks" else "asks after ${s.remindMin} min"), false, listOf(
             Item.Choice("clipLast", "Clip that saves the last", "One tap, for a moment already gone by", listOf("15 s", "30 s", "1 min"), clipThat, { v ->
@@ -453,18 +459,34 @@ private fun ValueRow(name: AnnotatedString, value: String, chevron: Boolean, red
     }
 }
 
-/** A connected button group: the options side by side, the chosen one filled; long words wrap rather than being cut. */
+/**
+ * A connected button group: the options side by side, the chosen one filled; long words wrap rather than being cut. A group of
+ * more than four whose words would have to break (large text, a narrow phone) stands them one under the other instead.
+ */
 @Composable
 private fun ButtonGroup(label: String, options: List<String>, current: String, onPick: (String) -> Unit) {
-    Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min).selectableGroup().semantics { contentDescription = label },
-        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        options.forEachIndexed { i, o ->
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val style = Type.body.copy(fontWeight = FontWeight.SemiBold)
+        // each key's room for words: its share of the row, less the gaps and its padding
+        val room = (constraints.maxWidth - with(androidx.compose.ui.platform.LocalDensity.current) { ((options.size - 1) * 2 + options.size * 8).dp.roundToPx() }) / options.size
+        val stacked = options.size > 4 && options.any { o -> o.split(' ').any { measurer.measure(it, style, maxLines = 1).size.width > room } }
+        @Composable
+        fun Key(i: Int, modifier: Modifier) {
+            val o = options[i]
             val on = o == current
-            val shape = RoundedCornerShape(topStart = if (i == 0) 24.dp else 8.dp, bottomStart = if (i == 0) 24.dp else 8.dp,
-                topEnd = if (i == options.lastIndex) 24.dp else 8.dp, bottomEnd = if (i == options.lastIndex) 24.dp else 8.dp)
+            val first = if (i == 0) 24.dp else 8.dp
+            val last = if (i == options.lastIndex) 24.dp else 8.dp
+            val shape = if (stacked) RoundedCornerShape(topStart = first, topEnd = first, bottomStart = last, bottomEnd = last)
+                else RoundedCornerShape(topStart = first, bottomStart = first, topEnd = last, bottomEnd = last)
             Text(o, style = Type.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) T.onSecondaryContainer else T.text2), textAlign = TextAlign.Center,
-                modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 48.dp).clip(shape).background(if (on) T.secondaryContainer else T.surface2)
+                modifier = modifier.heightIn(min = 48.dp).clip(shape).background(if (on) T.secondaryContainer else T.surface2)
                     .selectable(on, role = Role.RadioButton) { if (!on) onPick(o) }.semantics { selected = on }.padding(horizontal = 4.dp, vertical = 12.dp).wrapContentHeight())
+        }
+        val group = Modifier.fillMaxWidth().selectableGroup().semantics { contentDescription = label }
+        if (stacked) Column(group, verticalArrangement = Arrangement.spacedBy(2.dp)) { options.indices.forEach { Key(it, Modifier.fillMaxWidth()) } }
+        else Row(group.height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            options.indices.forEach { Key(it, Modifier.weight(1f).fillMaxHeight()) }
         }
     }
 }

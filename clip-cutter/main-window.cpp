@@ -430,7 +430,7 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 			updateUse();
 		readInbox();
 		users->refresh();
-		/* past midnight: every "Today", date tile and month heading follows together */
+		/* past midnight: every "Today" and date heading follows together */
 		if (const QDate today = now().date(); today != shownDay) {
 			shownDay = today;
 			sayDaysAgain();

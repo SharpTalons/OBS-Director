@@ -4,6 +4,7 @@ import dev.sharptalons.obsdirector.core.Skip
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -50,12 +51,86 @@ class EditViewTest {
         assertEquals(4000, span(EditView.cut(Skip(2_000_000, 2_000_300), dur)))
     }
 
+    private fun follow(v: LongRange, head: Long, sounding: Boolean = true, held: Boolean = false) = EditView.follow(v, head, dur, sounding, held)
+
     @Test fun playingTurnsThePageOnlyNearTheRightSide() {
         val v = 0L..100_000L
-        assertNull(EditView.follow(v, was = 40_000, head = 41_000, duration = dur))
-        val n = EditView.follow(v, was = 84_000, head = 86_000, duration = dur)
+        assertNull(follow(v, 41_000))
+        assertNull(follow(v, 85_000))
+        val n = follow(v, 86_000)
         assertNotNull(n); assertEquals(86_000 - 15_000, n!!.first); assertEquals(100_000, span(n))
-        assertNull("scrolled away from the playhead: the view is left alone", EditView.follow(500_000L..600_000L, was = 86_000, head = 87_000, duration = dur))
+    }
+
+    @Test fun scrolledAwayWhilePlayingItComesBackOnceLetGo() {
+        val away = 500_000L..600_000L
+        assertNull("not under a finger", follow(away, 87_000, held = true))
+        assertEquals(72_000L..172_000L, follow(away, 87_000))
+        assertEquals("away to the right of it too", 885_000L..985_000L, follow(away, 900_000))
+    }
+
+    @Test fun scrolledAwayWhilePausedItStaysAway() {
+        assertNull(follow(500_000L..600_000L, 87_000, sounding = false))
+        assertNull(follow(500_000L..600_000L, 900_000, sounding = false))
+        assertNull(follow(0L..100_000L, 99_000, sounding = false))
+    }
+
+    @Test fun aPressThatPlaysBringsThePlayheadIn() {
+        val v = 500_000L..600_000L
+        assertSame("in view: nothing moves", v, EditView.reveal(v, 550_000, dur))
+        assertSame("near the right side too", v, EditView.reveal(v, 599_000, dur))
+        assertEquals("off to the left: 15% from the left, same zoom", 285_000L..385_000L, EditView.reveal(v, 300_000, dur))
+        assertEquals("off to the right", 885_000L..985_000L, EditView.reveal(v, 900_000, dur))
+        // near the ends the recording's limits hold, and the playhead is in view
+        assertEquals(-9_000L..91_000L, EditView.reveal(v, 2_000, dur))
+        assertEquals(dur + 9_000, EditView.reveal(v, dur - 1_000, dur).last)
+        assertTrue(dur - 1_000 in EditView.reveal(v, dur - 1_000, dur))
+        val all = EditView.whole(dur)
+        for (ms in listOf(0L, dur / 2, dur)) assertSame("the whole recording shows it already", all, EditView.reveal(all, ms, dur))
+    }
+
+    @Test fun centredAtBothEndsThenScrolledAndZoomed() {
+        val v = 500_000L..600_000L
+        assertEquals(250_000L..350_000L, EditView.centre(v, 300_000))
+        val first = EditView.centre(v, 0); val last = EditView.centre(v, dur)
+        assertEquals(-50_000L..50_000L, first); assertEquals(dur - 50_000..dur + 50_000, last)
+        for (c in listOf(first, last)) {
+            assertEquals("a touch that moves nothing leaves it", c, EditView.clamp(c.first, span(c), dur, c))
+            val head = (c.first + c.last) / 2
+            val inn = EditView.zoom(c, 0.5, head, dur)
+            assertEquals("zoomed in: still in the middle", head, (inn.first + inn.last) / 2)
+            val out = EditView.zoom(c, 2.0, head, dur)
+            assertEquals(head, (out.first + out.last) / 2)
+        }
+        // scrolling back towards the sound gives the empty ground up, and it is not given back
+        val back = EditView.clamp(first.first + 20_000, span(first), dur, first)
+        assertEquals(-30_000, back.first)
+        assertEquals(-30_000, EditView.clamp(-90_000, span(back), dur, back).first)
+        assertEquals("further out is not allowed either", -50_000, EditView.clamp(-90_000, 100_000, dur, first).first)
+        val end = EditView.clamp(last.first - 20_000, span(last), dur, last)
+        assertEquals(dur + 30_000, end.last)
+        assertEquals(dur + 30_000, EditView.clamp(dur, span(end), dur, end).last)
+        assertEquals("once past the margin, as before", -9_000, EditView.clamp(-90_000, 100_000, dur, 100_000L..200_000L).first)
+    }
+
+    @Test fun centredWithTheWholeRecordingShown() {
+        val all = EditView.whole(dur)
+        for (head in listOf(0L, dur)) {
+            val c = EditView.centre(all, head)
+            assertEquals(head, (c.first + c.last) / 2); assertEquals(span(all), span(c))
+            assertEquals(c, EditView.clamp(c.first, span(c), dur, c))
+            assertEquals("zooming out stops where it did", span(all), span(EditView.zoom(c, 4.0, head, dur)))
+        }
+        // a recording shorter than the narrowest view
+        val c = EditView.centre(EditView.whole(2_000), 0)
+        assertEquals(-2_000L..2_000L, c); assertEquals(c, EditView.clamp(c.first, span(c), 2_000, c))
+    }
+
+    @Test fun playingOnFromCentredNeverStepsBack() {
+        val c = EditView.centre(500_000L..600_000L, dur - 10_000)
+        assertNull(follow(c, dur - 5_000)); assertNull(follow(c, dur))
+        val start = EditView.centre(500_000L..600_000L, 0)
+        assertNull(follow(start, 30_000))
+        assertEquals(36_000 - 15_000L, follow(start, 36_000)!!.first)
     }
 
     @Test fun aFingerAtASideScrollsFasterTheFurtherItGoes() {

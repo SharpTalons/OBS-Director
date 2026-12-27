@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -149,8 +151,18 @@ object ClipEditing {
     /** the clip whose page to show again once the editor closes (opened from that page) */
     val back: StateFlow<String?> get() = backTo
     private var returnTo: String? = null
-    fun open(r: Recording, c: Clip, back: Boolean = false) { returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}" }
-    fun close() { state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
+    private var moment: Long? = null
+    /**
+     * Opens [c]. The playhead starts at [at] (the entry's own time), else where this clip's sound is if it is loaded in the
+     * player, else at the clip's start ([PlayerTimes.editMoment]).
+     */
+    fun open(r: Recording, c: Clip, back: Boolean = false, at: Long? = null) {
+        moment = at ?: PlayerTimes.editMoment(c, clipKey(r, c), ClipPlayer.playback.value)
+        returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}"
+    }
+    /** The moment [open] kept, once. */
+    fun takeMoment(): Long? = moment.also { moment = null }
+    fun close() { moment = null; state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
     fun backDone() { backTo.value = null }
 }
 
@@ -176,8 +188,10 @@ fun ClipEditorHost() {
  * Redo; the sound; the whole recording in a thin strip with zoom keys; and one panel whose height never changes.
  *
  * - **The view stays still and the playhead moves over it.** It opens on the whole clip, both ends showing. "Whole clip" and
- *   "Whole recording" go there; pinch, the strip and the zoom keys choose anything between. Playing turns the page when the
- *   playhead nears the right side.
+ *   "Whole recording" go there; pinch, the strip and the zoom keys choose anything between; "Center playhead" puts the
+ *   playhead in the middle. Whatever starts the sound brings the playhead into view, and it stays in sight while it plays:
+ *   the view turns its page when the playhead nears the right side, and comes back to it once a finger lets go. While nothing
+ *   plays, the view stays where it is put.
  * - **Times:** only on the sound, over the two ends and under the playhead, counted from the start of the OBS recording that
  *   holds the clip (or from the session's start where OBS wasn't recording), as Clip Cutter and the PC's files count.
  * - **Ends:** a thin line on each, with a small grip. A finger or pen holds it until it is picked up (a short buzz), then drags
@@ -195,11 +209,12 @@ fun ClipEditorHost() {
  * Nothing changes until Save. Close or Back with changes asks first; Back first leaves fine-tuning. Undo and Redo step through
  * every change, one step per finished gesture or key.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
-    var head by remember { mutableLongStateOf(c.startMs) }
+    var head by remember { mutableLongStateOf(ClipEditing.takeMoment()?.coerceIn(c.startMs, c.endMs) ?: c.startMs) }
     var askDiscard by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) } // Save acts once, however often it is tapped on the way out
     val copying = remember { CopyTaps() }
@@ -311,16 +326,19 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         touched += if (down) 1 else -1
     }
 
-    // the playhead follows the sound while it plays, and the view turns its page (never under a finger)
+    // the playhead follows the sound while it plays, and the view keeps it in sight (never under a finger)
     LaunchedEffect(Unit) {
         ClipPlayer.playback.collect { pb ->
-            if (pb.playing && pb.key == "trim" && held != Grab.Head) {
-                val was = head
+            // while the next sound loads, the one still playing no longer says where the playhead is
+            if (pb.playing && pb.key == "trim" && held != Grab.Head && ClipPlayer.loading.value != "trim") {
                 head = pb.posMs
-                if (!pb.paused && touched == 0) EditView.follow(aim, was, head, durationNow)?.let { glide(it) }
+                EditView.follow(aim, head, durationNow, sounding = !pb.paused, held = touched > 0)?.let { glide(it) }
             }
         }
     }
+    var letting by remember { mutableStateOf(false) } // a finger has just left the sound and what it did is being taken in
+    /** Sound is asked for at [ms]: that is brought into view at once, before it has loaded. */
+    fun reveal(ms: Long) { if (touched == 0 || letting) glide(EditView.reveal(aim, ms, durationNow)) }
 
     fun close() { if (trimPlaying) ClipPlayer.stop(); onClose() }
     fun leave() { if (changed) askDiscard = true else close() }
@@ -371,13 +389,17 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     fun hear(edge: String) {
         val n = now()
         hearing = edge
-        if (edge == "start") playClip(r, n, "trim", start, minOf(end, StudioExport.keptToTime(n, Trim.EDGE_MS) + 1).coerceAtLeast(start + 100))
-        else playClip(r, n, "trim", beforeEnd(Trim.EDGE_MS), end)
+        val from = if (edge == "start") start else beforeEnd(Trim.EDGE_MS)
+        head = from
+        reveal(from)
+        if (edge == "start") playClip(r, n, "trim", from, minOf(end, StudioExport.keptToTime(n, Trim.EDGE_MS) + 1).coerceAtLeast(start + 100))
+        else playClip(r, n, "trim", from, end)
     }
     /** 3 s either side of the cut-out [k], heard as the clip will sound: across the join */
     fun hearJoin(k: Skip) {
         val from = maxOf(start, k.fromMs - Trim.EDGE_MS)
         head = from
+        reveal(from)
         hearing = "join"
         playClip(r, now(), "trim", from, minOf(end, k.toMs + Trim.EDGE_MS), from)
     }
@@ -389,21 +411,32 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     fun playFromHead() {
         val length = durationNow // the length now: this also runs from effects that began earlier
         val pad = Trim.window(start, end, length)
-        val from = minOf(pad.first, aim.first).coerceAtLeast(0)
-        val far = maxOf(pad.last, aim.last).let { if (length > 0) it.coerceAtMost(length) else it }
+        // what will be on screen: a view scrolled away comes back to the playhead, it doesn't take the playhead elsewhere
+        val seen = EditView.reveal(aim, head, length)
+        val from = minOf(pad.first, seen.first).coerceAtLeast(0)
+        val far = maxOf(pad.last, seen.last).let { if (length > 0) it.coerceAtMost(length) else it }
         val at = when {
             head >= end - 50 && head <= end + 50 -> start // stopped at the end: hear the clip again
             head in from..far -> head
             else -> start
         }
         head = at
+        reveal(at)
         hearing = null
         playClip(r, now(), "trim", from, if (at in start until end) end else far, at)
+    }
+    /** Play and pause: a paused sound plays on, anything else starts from the playhead. */
+    fun playPause() {
+        when {
+            sounding -> ClipPlayer.pause()
+            trimPlaying && hearing == null -> { reveal(head); ClipPlayer.resume() }
+            else -> playFromHead()
+        }
     }
     /** Puts the playhead at [ms] and brings it into view. If it's playing, it plays on from there; if paused, Play starts there. */
     fun place(ms: Long) {
         head = ms.coerceIn(0, if (duration > 0) duration else Long.MAX_VALUE)
-        glide(EditView.show(aim, head, duration))
+        if (!sounding) glide(EditView.show(aim, head, duration)) // playing, [playFromHead] brings it in
         if (sounding) playFromHead() else if (trimPlaying) ClipPlayer.stop()
     }
 
@@ -559,8 +592,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         val mine = p.playing && p.key == clipKey(r, c)
         if (p.playing && p.key != "trim") ClipPlayer.stop()
         if (Director.listening.value) { Director.setListening(false); Director.resumeListening = true }
-        if (mine) {
-            head = p.posMs.coerceIn(c.startMs, c.endMs)
+        // played to its end: it stays at the start, and doesn't play
+        if (mine) PlayerTimes.editMoment(c, p.key, p)?.let {
+            head = it
             if (!p.paused) playFromHead()
         }
     }
@@ -596,14 +630,19 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val said = remember { SnackbarHostState() } // the messages shown over the sound
     val wholeClip = EditView.fit(start, end)
     val widest = EditView.whole(duration)
+    var keysHeight by remember { mutableIntStateOf(0) } // of the keys over the sound: two rows where they don't fit one
     val sound: @Composable () -> Unit = {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 8.dp), contentAlignment = Alignment.CenterEnd) {
-                // one small key, to the other of the two views worth a jump; none when the clip is the whole recording
+            // two small keys, one under the other where they don't fit side by side (large text, a narrow screen)
+            FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp).onSizeChanged { keysHeight = it.height },
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.Center) {
+                // a message lies over this row: the keys are away meanwhile, their place kept
+                val away = said.currentSnackbarData != null
+                Chip("Center playhead", away) { glide(EditView.centre(aim, head)) }
+                // to the other of the two views worth a jump; none when the clip is the whole recording
                 if (duration > 0 && widest.last - widest.first > wholeClip.last - wholeClip.first) {
                     val atClip = abs(aim.first - wholeClip.first) < 100 && abs(aim.last - wholeClip.last) < 100
-                    // a message lies over this row: the key is away meanwhile, its place kept
-                    Chip(if (atClip) "Whole recording" else "Whole clip", away = said.currentSnackbarData != null) {
+                    Chip(if (atClip) "Whole recording" else "Whole clip", away) {
                         chosen = Mode.Clip; back = null; hearing = null
                         glide(if (atClip) widest else wholeClip)
                     }
@@ -618,10 +657,10 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 onLift = { lift() },
                 onNotHeld = { if (!told) { told = true; Director.toast("Hold the bar, then drag it.") } },
                 onDrag = { g, ms -> dragged(g, ms) },
-                onRelease = { g, moved, ms -> released(g, moved, ms) },
+                onRelease = { g, moved, ms -> letting = true; released(g, moved, ms); letting = false },
                 onLetGo = { letGo() },
-                onView = { jump(EditView.clamp(it.first, it.last - it.first, durationNow)) },
-                onScroll = { by -> jump(EditView.clamp(view.first + by, view.last - view.first, durationNow)) },
+                onView = { jump(EditView.clamp(it.first, it.last - it.first, durationNow, view)) },
+                onScroll = { by -> jump(EditView.clamp(view.first + by, view.last - view.first, durationNow, view)) },
                 onEnd = { which -> fineTune(which) },
                 onNudgeEnd = { which, by -> val b = edit(); if (moveEnd(which, (if (which == "start") start else end) + by)) noteChange(b) },
                 onCut = { openCut(it) },
@@ -637,7 +676,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundKey(Icons.Outlined.ZoomOut, "Zoom out", enabled = duration <= 0 || aim.last - aim.first < widest.last - widest.first) { zoom(2.0) }
             Overview(envelope, loudest, duration, view, start, end, head, cuts, Modifier.weight(1f).height(36.dp), onTouch = { touch(it) }) { v ->
-                jump(EditView.clamp(v.first, v.last - v.first, durationNow))
+                jump(EditView.clamp(v.first, v.last - v.first, durationNow, view))
             }
             RoundKey(Icons.Outlined.ZoomIn, "Zoom in", enabled = aim.last - aim.first > EditView.MIN_SPAN) { zoom(0.5) }
         }
@@ -668,7 +707,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                                 0 -> ClipKeys(compact, short, sounding,
                                     canStart = head <= end - Trim.MIN_MS, canCut = head >= start && head < end, canEnd = head >= start + Trim.MIN_MS,
                                     onBack = { place(maxOf(0, head - 5000)) },
-                                    onPlay = { when { sounding -> ClipPlayer.pause(); trimPlaying && hearing == null -> ClipPlayer.resume(); else -> playFromHead() } },
+                                    onPlay = { playPause() },
                                     onOn = { place(if (duration > 0) minOf(duration, head + 5000) else head + 5000) },
                                     onStart = { endHere("start") }, onCut = { cutOut() }, onEnd = { endHere("end") },
                                     canCopy = changed, onCopy = { saveCopy() })
@@ -711,7 +750,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     }
                 }
             }
-            // what is said lies on the row over the sound, where only "Whole clip" is: the sound, the strip and every other key stay free
+            // what is said lies on the row over the sound, where only "Center playhead" and "Whole clip" are: the sound, the strip and every other key stay free
             val spoken: @Composable () -> Unit = {
                 Box {
                     sound()
@@ -745,7 +784,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 }
             } else SoundGivesWay(
                 above = { Column { top(); length(short) } }, sound = spoken, below = strip,
-                panel = { panel(Modifier.fillMaxWidth()) }, least = 48.dp + soundRow() * 2 + SOUND_MIN, // the key over the sound, its two rows, the sound
+                panel = { panel(Modifier.fillMaxWidth()) }, least = with(LocalDensity.current) { maxOf(48.dp, keysHeight.toDp()) } + soundRow() * 2 + SOUND_MIN, // the keys over the sound, its two rows, the sound
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1098,7 +1137,7 @@ private fun SoundView(
             contentDescription = "Clip editor. Keeps ${hmsTenth(start + off)} to ${hmsTenth(end + off)}, ${hms(keptMs)}" +
                 (if (cuts.isNotEmpty()) ", ${cuts.size} cut out" else "") + ". Playhead at ${hmsTenth(head + off)}, " +
                 (if (head < start) "before the clip" else if (head > end) "after the clip" else "${hms(keptTo(head))} into the clip") + ". " +
-                "Showing ${hmsTenth(view.last - view.first)} from ${if (view.first < 0) "-" else ""}${hmsTenth(abs(view.first + off))}."
+                "Showing ${hmsTenth(view.last - view.first)} from ${if (view.first + off < 0) "-" else ""}${hmsTenth(abs(view.first + off))}."
         }) {
         /** What is at [at]: an end or a chosen cut-out's edge (on its line, or on an end's time), else the playhead. */
         fun under(at: Offset, inset: Float): Grab {
@@ -1389,8 +1428,9 @@ private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view
                     if (!ch.pressed) break
                     val t = at(ch.position.x)
                     when (mode) {
-                        "left" -> changer(t.coerceIn(0, maxOf(0, v.last - EditView.MIN_SPAN))..v.last)
-                        "right" -> changer(v.first..t.coerceIn(v.first + EditView.MIN_SPAN, maxOf(all, v.first + EditView.MIN_SPAN)))
+                        // empty ground past an end is not on the strip: it stays beside the side that is dragged, so nothing jumps
+                        "left" -> changer(t.coerceIn(0, maxOf(0, v.last - EditView.MIN_SPAN)) + minOf(0, v.first)..v.last)
+                        "right" -> changer(v.first..t.coerceIn(v.first + EditView.MIN_SPAN, maxOf(all, v.first + EditView.MIN_SPAN)) + maxOf(0, v.last - all))
                         else -> changer(panTo(t - grabbed))
                     }
                     ch.consume()

@@ -54,9 +54,13 @@ public:
 			h += missing->sizeHint().height();
 		if (warning)
 			h += warning->heightForWidth(std::max(80, w - 52));
+		if (folder) /* beside the ⋮, inside the tile's margins */
+			h += folder->heightForWidth(std::max(80, w - 16 - (kebab ? kebab->sizeHint().width() : 40)));
 		return h;
 	}
 	QLabel *missing = nullptr, *warning = nullptr;
+	Pages::FileFacts *folder = nullptr;
+	QWidget *kebab = nullptr;
 	std::function<void()> gone; /* its file went since the page was made */
 	QSize sizeHint() const override { return {220, heightForWidth(220)}; }
 	QString video;
@@ -141,8 +145,9 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 		if (!fi.exists())
 			continue;
 		done << j;
-		sig << j.value("id").toString() + QString::number(fi.lastModified().toMSecsSinceEpoch()) +
-				missingWords(j) + warningWords(j);
+		sig << j.value("id").toString() + fi.absoluteFilePath() +
+				QString::number(fi.lastModified().toMSecsSinceEpoch()) + missingWords(j) +
+				warningWords(j);
 	}
 	if (!force && sig.join('/') == signature) {
 		filter();
@@ -208,6 +213,9 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 				bytes(fi.size()) + " · " +
 					tr("made %1").arg(QLocale().toString(fi.lastModified(), "d MMM HH:mm")),
 				"sub", t));
+			t->folder = new FileFacts(t);
+			t->folder->set(QString(), fi.absolutePath());
+			words->addWidget(t->folder);
 			if (!missingWords(j).isEmpty())
 				words->addWidget(t->missing = new ElideLabel(missingWords(j), "warn", t));
 			if (const QString warning = warningWords(j); !warning.isEmpty()) {
@@ -216,20 +224,19 @@ void MadePage::refresh(const QJsonArray &jobs, bool force)
 				words->addWidget(t->warning = all);
 			}
 			line->addLayout(words, 1);
-			line->addWidget(more(t, tr("More for %1").arg(clipTitle(j)),
-					     [this, p, vf, vid, vpath](QMenu &m) {
-						     m.addAction(tr("Open"), this, [this, p] {
-							     if (!openFile(p)) /* gone since: it leaves the page */
-								     refresh(engine->jobs());
-						     });
-						     m.addAction(tr("Show in folder"), this, [p] { showInFolder(p); });
-						     if (!vid.isEmpty())
-							     m.addAction(tr("Edit clip…"), this,
-									 [this, vf, vid, vpath] {
-										 emit editClip(vf, vpath, vid);
-									 });
-					     }),
-					0, Qt::AlignTop);
+			QPushButton *kebab =
+				more(t, tr("More for %1").arg(clipTitle(j)), [this, p, vf, vid, vpath](QMenu &m) {
+					m.addAction(tr("Open"), this, [this, p] {
+						if (!openFile(p)) /* gone since: it leaves the page */
+							refresh(engine->jobs());
+					});
+					m.addAction(tr("Show in folder"), this, [p] { showInFolder(p); });
+					if (!vid.isEmpty())
+						m.addAction(tr("Edit clip…"), this,
+							    [this, vf, vid, vpath] { emit editClip(vf, vpath, vid); });
+				});
+			t->kebab = kebab;
+			line->addWidget(kebab, 0, Qt::AlignTop);
 			tv->addLayout(line);
 			t->setProperty("title", clipTitle(j).toLower());
 			t->setProperty("file", f);

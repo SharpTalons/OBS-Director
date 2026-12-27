@@ -41,7 +41,7 @@ object ClipKeeper {
         val f = File(dir, name)
         if (f.exists()) return
         val part = File(dir, "$name.part")
-        part.outputStream().use { from.copyTo(it) }
+        java.io.FileOutputStream(part).use { from.copyTo(it); it.fd.sync() }
         part.renameTo(f)
     }
 
@@ -56,6 +56,8 @@ object ClipKeeper {
         val c = r.clips.firstOrNull { it.id == clipId } ?: return
         val from = (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0)
         val to = c.endMs + ClipAudio.SPARE_MS
+        // a rebuilt clip's own copy is what there is of it: kept while it holds the clip, never cut again from the session
+        if (fileOf(c) != null && (c.unplaced || c.rebuilt && c.startMs >= c.ownFromMs && c.endMs <= c.ownToMs)) return
         // already holds this clip's stretch
         if (fileOf(c) != null && c.ownFromMs <= from && c.ownToMs >= to) return
         val pieces = Director.sessionAudio(r, from, to)
@@ -73,6 +75,7 @@ object ClipKeeper {
         val name = "$recording-${c.id}-${System.currentTimeMillis()}.m4a"
         val out = File(dir, name)
         val ok = withContext(Dispatchers.IO) { ClipAudio.cut(pieces, c.startMs, c.endMs, out) }
+        if (ok) SafeWrite.sync(out)
         if (!ok) { out.delete(); AppLog.w("clipaudio", "Couldn't cut clip ${c.id} of $recording."); return }
         val old = c.ownFile
         ClipStore.update(recording) { rec ->
@@ -82,7 +85,12 @@ object ClipKeeper {
         }
         val stillThere = ClipStore.recordings.value.firstOrNull { it.file == recording }?.clips?.firstOrNull { it.id == c.id }?.ownFile == name
         if (!stillThere) out.delete() // the clip changed while this was cut; the next schedule does it again
-        else if (old.isNotEmpty() && old != name) File(dir, old).delete()
+        else if (old.isNotEmpty() && old != name && !c.rebuilt && ClipStore.loadedOk) {
+            // the list naming the new one is on storage before the old one goes
+            val list = ClipStore.ticket
+            SafeWrite.flush()
+            if (ClipStore.isWritten(list)) File(dir, old).delete()
+        }
     }
 
     /** Deletes own copies that no clip uses any more (a clip or recording deleted, or recut). */
@@ -99,8 +107,8 @@ object ClipKeeper {
         if (!::dir.isInitialized) return
         scope.launch {
             lock.withLock {
-                val used = ClipStore.recordings.value.flatMap { r -> r.clips.map { it.ownFile } }.toSet() + held
-                dir.listFiles()?.forEach { if (it.name !in used) it.delete() }
+                if (!ClipStore.loadedOk) return@withLock
+                Sweeps.clipAudio(dir, ClipStore.recordings.value, ClipStore.deleted, ClipStore.keep, held)
             }
         }
     }

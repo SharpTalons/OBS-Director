@@ -67,6 +67,7 @@ object SyncManager {
     fun init(context: Context) {
         app = context.applicationContext
         loadTimes()
+        if (file.exists() && runCatching { json.decodeFromString<List<ObsRecordingSync>>(file.readText()) }.isFailure) SafeWrite.setAside(file)
         runCatching {
             val list: List<ObsRecordingSync> = json.decodeFromString(file.readText())
             state.value = list.associateBy { it.file }.mapValues { Sync.reduce(it.value, Sync.Event.Restart) }
@@ -92,12 +93,9 @@ object SyncManager {
     }
 
     private fun persist() {
-        val list = state.value.values.filter { it.state != Sync.NONE }
-        runCatching {
-            val tmp = File(file.path + ".tmp")
-            tmp.writeText(json.encodeToString(list))
-            tmp.renameTo(file)
-        }
+        val store = file
+        // said often while a copy comes in: only the latest is written, off this thread
+        SafeWrite.later(store.path) { SafeWrite.text(store, json.encodeToString(state.value.values.filter { it.state != Sync.NONE })) }
     }
 
     // ---------------------------------------------------------------- from Director

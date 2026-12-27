@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import dev.sharptalons.obsdirector.core.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,8 @@ object ClipPlayer {
     /** makes the one ExoPlayer, once [init] has been called (holds the app's context, not an activity's) */
     private var make: (() -> ExoPlayer)? = null
     private var exo: ExoPlayer? = null
+    /** the sound on its way to the speaker and which moment of it is heard, for the full player's spectrum */
+    internal val heard = SoundTap()
     private var items: List<ClipPlaylist.Item> = emptyList()
     private val state = MutableStateFlow(State())
     val playback: StateFlow<State> get() = state
@@ -106,7 +109,12 @@ object ClipPlayer {
     private fun build(c: Context): ExoPlayer {
         // the session audio is ADTS (no index of its frames): seek it by its steady bit rate, or a clip can't start part way into a piece
         val extractors = androidx.media3.extractor.DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true).setConstantBitrateSeekingAlwaysEnabled(true)
-        return ExoPlayer.Builder(c)
+        // the usual sink, with its sound and position copied out on the way ([TappedSink]); the sound itself isn't touched
+        val renderers = object : DefaultRenderersFactory(c) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean) =
+                super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)?.let { TappedSink(it, heard) }
+        }
+        return ExoPlayer.Builder(c, renderers)
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(c, extractors))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(), true)
             .setHandleAudioBecomingNoisy(true)

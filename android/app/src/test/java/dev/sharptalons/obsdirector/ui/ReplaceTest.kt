@@ -52,11 +52,14 @@ class ReplaceTest {
     }
 
     @Test fun `what was changed and only exported is still there on coming back`() {
-        val exported = project.copy(words = listOf(word), dirty = false, updatedAt = 150)
-        assertTrue(carriesOn(exported, pc, plain))
-        // the PC's video came anew since: the studio opens on that
-        assertFalse(carriesOn(exported, pc.copy(savedAt = 300), plain))
-        assertTrue(carriesOn(exported.copy(dirty = true), pc.copy(savedAt = 300), plain))
+        // the project chosen in the list is what opens, whether or not the PC's video came anew since
+        val exported = project.copy(parts = listOf(VideoPart("", 0, 20_000)), words = listOf(word), dirty = false, updatedAt = 150)
+        val inFile = dev.sharptalons.obsdirector.core.Clip("c", 0, 30_000, createdAt = 0)
+        for (v in listOf(pc, pc.copy(savedAt = 300))) {
+            val back = loadVideo(v, inFile, exported)
+            assertEquals(listOf(word), back.words)
+            assertEquals(20_000L, back.lengthMs)
+        }
     }
 
     @Test fun `the window in front speaks, the app when no other is open`() {

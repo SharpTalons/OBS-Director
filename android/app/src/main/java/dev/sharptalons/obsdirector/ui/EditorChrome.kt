@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -93,7 +95,7 @@ fun EditorIconButton(icon: ImageVector, name: String, enabled: Boolean = true, o
 
 /**
  * The top bar: Close, [small] (one line) over [title] (one line), the ⋮ menu if [menu] is given (its items are
- * [EditorMenuItem]s), and one filled button [action] (Export, Save). At least 56 dp tall.
+ * [EditorMenuItem]s), and one filled button [action] (Export, Save; "" none). At least 56 dp tall.
  */
 @Composable
 fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String, actionEnabled: Boolean, onAction: () -> Unit,
@@ -116,7 +118,7 @@ fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String,
                 }
             }
         }
-        Box(Modifier.heightIn(min = 44.dp).widthIn(min = 64.dp, max = 132.dp).clip(RoundedCornerShape(22.dp))
+        if (action.isNotEmpty()) Box(Modifier.heightIn(min = 44.dp).widthIn(min = 64.dp, max = 132.dp).clip(RoundedCornerShape(22.dp))
             .background(if (actionEnabled) T.primary else T.raised)
             .clickable(enabled = actionEnabled, role = Role.Button, onClick = onAction).padding(horizontal = 18.dp),
             contentAlignment = Alignment.Center) {
@@ -177,14 +179,14 @@ fun EditorTransport(left: @Composable () -> Unit, playing: Boolean, enabled: Boo
 private val LocalToolFit = compositionLocalOf { false }
 
 /**
- * The tool row (64 dp): [ToolKey]s side by side, scrolling sideways when they don't fit. With [fit] they share the width and nothing
+ * The tool row (64 dp or more): [ToolKey]s side by side, 4 dp apart and all as tall as the tallest, scrolling sideways when they don't fit. With [fit] they share the width and nothing
  * scrolls, each at least 44 dp (for a few keys that have to be seen together, like Edit audio's six nudges at 360 dp).
  */
 @Composable
 fun ToolRow(fit: Boolean = false, content: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).then(if (fit) Modifier else Modifier.horizontalScroll(rememberScrollState()))
-        .padding(horizontal = if (fit) 0.dp else 8.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fit) 0.dp else 4.dp)) {
+        .padding(horizontal = if (fit) 4.dp else 8.dp, vertical = 4.dp).height(IntrinsicSize.Max),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         CompositionLocalProvider(LocalToolFit provides fit) { content() }
     }
 }
@@ -196,10 +198,11 @@ fun ToolRow(fit: Boolean = false, content: @Composable RowScope.() -> Unit) {
  */
 @Composable
 fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on: Boolean = false, negative: Boolean = false,
-                     enabled: Boolean = true, onClick: () -> Unit) {
+                     enabled: Boolean = true, state: String? = null, onClick: () -> Unit) {
     val fit = LocalToolFit.current
     KeyBody(label, icon, main, on, negative, enabled, onClick,
-        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top))
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top)
+            .fillMaxHeight().then(if (state == null) Modifier else Modifier.semantics { stateDescription = state }))
 }
 
 /**
@@ -210,7 +213,7 @@ fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on
 fun RowScope.ToolKey(label: String, glyph: String, name: String, main: Boolean = false, on: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val fit = LocalToolFit.current
     KeyBody(label, null, main, on, false, enabled, onClick,
-        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top).semantics { contentDescription = name }, glyph)
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top).fillMaxHeight().semantics { contentDescription = name }, glyph)
 }
 
 /** The key that lets go of what is chosen (a chevron down): the first key of the row while something is chosen. */

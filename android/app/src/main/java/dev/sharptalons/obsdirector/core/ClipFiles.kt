@@ -99,12 +99,7 @@ class WrittenLists(private val store: () -> java.io.File) {
     @Synchronized
     fun set(file: String, any: Boolean) {
         if (!(if (any) files.add(file) else files.remove(file))) return
-        runCatching {
-            val to = store()
-            val part = java.io.File(to.path + ".part")
-            part.writeText(Json.encodeToString(files.toList()))
-            java.nio.file.Files.move(part.toPath(), to.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-        }
+        runCatching { SafeWrite.text(store(), Json.encodeToString(files.toList())) }
     }
 }
 

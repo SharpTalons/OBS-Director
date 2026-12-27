@@ -47,49 +47,6 @@ bool keyReason(Qt::FocusReason r)
 }
 } // namespace
 
-/* the date's number and month, in its box's hue; today's is filled with the bright tone. It grows
- * with the text rather than cutting */
-class DateTile : public QWidget {
-public:
-	explicit DateTile(QWidget *parent) : QWidget(parent) { Kit::fixedSize(this, 52, 56); }
-	void set(const QDate &d, const Kit::DayTone &t)
-	{
-		day = d;
-		tone = t;
-		setVisible(d.isValid()); /* a recording with no known date has no tile */
-		update();
-	}
-
-protected:
-	void paintEvent(QPaintEvent *) override
-	{
-		if (!day.isValid())
-			return;
-		const bool today = day == MainWindow::now().date();
-		QPainter p(this);
-		p.setRenderHint(QPainter::Antialiasing);
-		p.setPen(Qt::NoPen);
-		p.setBrush(today ? tone.bright : tone.fill);
-		p.drawRoundedRect(QRectF(rect()), 16, 16);
-		p.setPen(today ? tone.onBright : tone.onFill);
-		QFont f = font();
-		f.setPixelSize(Kit::px(22));
-		f.setWeight(QFont::Bold);
-		p.setFont(f);
-		p.drawText(QRectF(0, height() * 0.08, width(), height() * 0.55), Qt::AlignCenter,
-			   QString::number(day.day()));
-		f.setPixelSize(Kit::px(11));
-		f.setWeight(QFont::DemiBold);
-		p.setFont(f);
-		p.drawText(QRectF(0, height() * 0.6, width(), height() * 0.3), Qt::AlignCenter,
-			   QLocale().standaloneMonthName(day.month(), QLocale::ShortFormat).toUpper().left(3));
-	}
-
-private:
-	QDate day;
-	Kit::DayTone tone;
-};
-
 /* a service's start time in a pill of its date's colour */
 class TimePill : public QWidget {
 public:
@@ -153,8 +110,8 @@ private:
 	Kit::DayTone tone;
 };
 
-/* a date's box: its colour softly over the page, one ring in its bright colour round it, holding the
- * heading and its services */
+/* a date's box, under its heading: its colour softly over the page, one ring in its bright colour
+ * round it, holding the date's services and nothing else */
 class DateFrame : public QFrame {
 public:
 	using QFrame::QFrame;
@@ -322,6 +279,13 @@ public:
 		stateLay->setContentsMargins(0, 2, 0, 0);
 		stateLay->setSpacing(8);
 		words->addLayout(stateLay);
+		/* the finished video's size and where it is */
+		facts = new FileFacts(this);
+		facts->arrived = [this] {
+			Kit::sayRow(this);
+		};
+		facts->hide();
+		words->addWidget(facts);
 		why = new QLabel(this);
 		why->setProperty("r", "sub");
 		why->setTextFormat(Qt::PlainText);
@@ -362,6 +326,13 @@ public:
 						      warning + missing + (gone ? "|gone" : "");
 		job = j;
 		isHeld = held;
+		const QString video = j.value("output").toString();
+		const bool made = st == "done" && !gone && !video.isEmpty();
+		if (made)
+			facts->set(MainWindow::tr("Video"), video,
+				   j.value("updated").toVariant().toString() + "|" +
+					   QString::number(page->folderStamp(QFileInfo(video).absolutePath())));
+		facts->setVisible(made);
 		if (sig == shown) {
 			if (bar) {
 				bar->setValue(j.value("progress").toDouble());
@@ -592,6 +563,7 @@ private:
 	QHBoxLayout *stateLay = nullptr, *keyLay = nullptr;
 	QLabel *state = nullptr, *why = nullptr;
 	QPushButton *details = nullptr;
+	FileFacts *facts = nullptr;
 	bool isHeld = false, isThere = false;
 	QString seen;
 	qint64 seenAt = 0;
@@ -603,11 +575,9 @@ private:
 };
 
 struct ServicesPage::DateBox {
-	QWidget *outer = nullptr;
-	QLabel *month = nullptr;
+	QWidget *outer = nullptr, *heading = nullptr; /* the heading stands on the page, above the ring */
+	QLabel *name = nullptr, *facts = nullptr;
 	DateFrame *frame = nullptr;
-	DateTile *tile = nullptr;
-	ElideLabel *name = nullptr, *facts = nullptr;
 	QVBoxLayout *cards = nullptr;
 	QList<Day *> list;
 	QDate date;
@@ -922,32 +892,27 @@ void ServicesPage::regroup()
 			b = new DateBox;
 			b->outer = new QWidget(widget());
 			auto *o = new QVBoxLayout(b->outer);
-			o->setContentsMargins(0, 0, 0, 14);
-			o->setSpacing(0);
-			b->month = Kit::label(QString(), "section", b->outer);
-			b->month->setContentsMargins(0, 4, 0, 8);
-			o->addWidget(b->month);
-			b->frame = new DateFrame(b->outer);
-			o->addWidget(b->frame);
-			auto *v = new QVBoxLayout(b->frame);
-			v->setContentsMargins(8, 12, 8, 8);
-			v->setSpacing(8);
-			auto *head = new QHBoxLayout;
-			head->setContentsMargins(8, 0, 8, 4);
-			head->setSpacing(14);
-			b->tile = new DateTile(b->frame);
-			head->addWidget(b->tile);
-			auto *words = new QVBoxLayout;
+			/* clear space above each date, the heading close to its own ring */
+			o->setContentsMargins(0, 14, 0, 4);
+			o->setSpacing(6);
+			b->heading = new QWidget(b->outer);
+			b->heading->setProperty("dateHeading", true);
+			auto *words = new QVBoxLayout(b->heading);
+			words->setContentsMargins(0, 0, 0, 0);
 			words->setSpacing(1);
-			b->name = new ElideLabel(QString(), "h2", b->frame);
-			b->facts = new ElideLabel(QString(), "sub13", b->frame);
-			words->addWidget(b->name);
-			words->addWidget(b->facts);
-			head->addLayout(words, 1);
-			v->addLayout(head);
-			b->cards = new QVBoxLayout;
+			b->name = Kit::label(QString(), "h2", b->heading);
+			b->facts = Kit::label(QString(), "sub13", b->heading);
+			for (QLabel *l : {b->name, b->facts}) {
+				l->setWordWrap(true);
+				words->addWidget(l);
+			}
+			o->addWidget(b->heading);
+			b->frame = new DateFrame(b->outer);
+			b->frame->setObjectName("dateBox");
+			o->addWidget(b->frame);
+			b->cards = new QVBoxLayout(b->frame);
+			b->cards->setContentsMargins(10, 10, 10, 10); /* the same all round, inside the ring */
 			b->cards->setSpacing(2);
-			v->addLayout(b->cards);
 		}
 		b->list = in.value(k);
 		b->date = b->list.first()->boxDate;
@@ -984,36 +949,30 @@ void ServicesPage::regroup()
 	}
 }
 
-/* "Today", "2 recordings · 6 clips" and the date tile */
+/* "Sunday, 27 December 2026" and under it "Today · 2 recordings · 6 clips" */
 void ServicesPage::sayBox(DateBox *b)
 {
 	int clips = 0;
 	for (const Day *d : b->list)
 		clips += int(d->clips.size());
 	const QDate today = MainWindow::now().date();
-	QString name;
-	if (!b->date.isValid())
-		name = tr("Date not known");
-	else if (b->date == today)
-		name = tr("Today");
-	else if (b->date == today.addDays(-1))
-		name = tr("Yesterday");
-	else
-		name = QLocale().toString(b->date, "dddd") +
-		       (b->date.year() != today.year() ? " · " + QString::number(b->date.year()) : QString());
-	b->name->setFullText(name);
+	const QString name = b->date.isValid() ? QLocale().toString(b->date, QLocale::LongFormat)
+					       : tr("Date not known");
 	const int n = int(b->list.size());
-	b->facts->setFullText((n == 1 ? tr("1 recording") : tr("%1 recordings").arg(n)) + " · " +
-			      (clips == 1 ? tr("1 clip") : tr("%1 clips").arg(clips)));
-	const QString ink = b->tone.bright.isValid() ? "color: " + b->tone.bright.name() + ";"
-						     : QStringLiteral("color: {text2};");
-	if (b->facts->property("textStyle").toString() != ink) /* refreshed with every step of a video */
-		Kit::style(b->facts, ink);
-	b->tile->set(b->date, b->tone);
+	QString facts = (n == 1 ? tr("1 recording") : tr("%1 recordings").arg(n)) + " · " +
+			(clips == 1 ? tr("1 clip") : tr("%1 clips").arg(clips));
+	if (b->date == today)
+		facts = tr("Today") + " · " + facts;
+	else if (b->date == today.addDays(-1))
+		facts = tr("Yesterday") + " · " + facts;
+	if (name != b->name->text()) /* refreshed with every step of a video */
+		b->name->setText(name);
+	if (facts != b->facts->text())
+		b->facts->setText(facts);
+	const QString said = name + ", " + QString(facts).replace(QStringLiteral(" · "), QStringLiteral(", "));
+	if (said != b->heading->accessibleName())
+		b->heading->setAccessibleName(said);
 	b->frame->setTone(b->tone);
-	b->month->setText(b->date.isValid() ? QLocale().standaloneMonthName(b->date.month()) + " " +
-						      QString::number(b->date.year())
-					    : QString());
 }
 
 /* the files for video editors that are beside the recording: (editor, path) */
@@ -1223,9 +1182,8 @@ void ServicesPage::filter()
 		d->box->show();
 		shown++;
 	}
-	/* a date box shows while one of its services does; a month heads its first one shown; the last
-	 * clip shown in a card has no hairline */
-	QString month;
+	/* a date, its heading and box, shows while one of its services does; the last clip shown in a card
+	 * has no hairline */
 	for (int i = 0; i < body()->count(); i++) {
 		QWidget *w = body()->itemAt(i)->widget();
 		for (DateBox *b : boxes) {
@@ -1243,8 +1201,6 @@ void ServicesPage::filter()
 					cards << d->card;
 			for (ServiceCard *c : cards)
 				c->setEnds(c == cards.first(), c == cards.last());
-			b->month->setVisible(!b->month->text().isEmpty() && b->month->text() != month);
-			month = b->month->text();
 		}
 	}
 	for (Day *d : days) {

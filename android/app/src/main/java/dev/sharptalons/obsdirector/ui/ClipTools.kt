@@ -71,6 +71,8 @@ import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Exporter
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.SavedClips
+import dev.sharptalons.obsdirector.core.SavedFiles
 import dev.sharptalons.obsdirector.core.Tag
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -97,16 +99,21 @@ internal fun shareAac(context: Context, file: String) {
  */
 internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     val out = cutClipAudio(context, r, c) ?: return
-    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip")
+    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip", clip = clipKey(r, c), cut = SavedClips.cutOf(c))
 }
 
 /** Cuts each of [clips] as it is now and opens the share sheet with them all (Recordings › Select › Share). */
 internal suspend fun shareClipsAudio(context: Context, clips: List<Pair<Recording, Clip>>) {
-    val files = clips.mapNotNull { (r, c) -> cutClipAudio(context, r, c, quiet = clips.size > 1) }
+    val made = clips.mapNotNull { (r, c) -> cutClipAudio(context, r, c, quiet = clips.size > 1)?.let { it to (r to c) } }
+    val files = made.map { it.first }
     // the ones without sound on this phone are said, once, for them all
     shareWords(files.size, clips.size)?.let { if (clips.size > 1) Director.toast(it) }
     if (files.isEmpty()) return
-    if (files.size == 1) { dev.sharptalons.obsdirector.core.ShareOut.open(context, files[0], "audio/mp4", "Share or save this clip"); return }
+    if (files.size == 1) {
+        val (r, c) = made[0].second
+        dev.sharptalons.obsdirector.core.ShareOut.open(context, files[0], "audio/mp4", "Share or save this clip", clip = clipKey(r, c), cut = SavedClips.cutOf(c))
+        return
+    }
     val uris = ArrayList(files.mapNotNull { f -> runCatching { FileProvider.getUriForFile(context, "${context.packageName}.share", f) }.getOrNull() })
     dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).setType("audio/mp4")
         .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share ${files.size} clips")
@@ -117,8 +124,10 @@ internal suspend fun shareClipsAudio(context: Context, clips: List<Pair<Recordin
 internal suspend fun saveClipAudio(context: Context, r: Recording, c: Clip) {
     val out = cutClipAudio(context, r, c) ?: return
     val saved = withContext(Dispatchers.IO) {
-        dev.sharptalons.obsdirector.core.SavedFiles.save(context, out, dev.sharptalons.obsdirector.core.SavedFiles.CLIPS, out.name, "audio/mp4")
-            ?.let { dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, it.toString(), dev.sharptalons.obsdirector.core.SavedFiles.CLIPS) }
+        // saved and written down in one hold, so a move can't come between
+        synchronized(SavedFiles.lock) {
+            SavedFiles.save(context, out, SavedFiles.CLIPS, out.name, "audio/mp4")?.also { SavedClips.remember(context, clipKey(r, c), it.toString(), SavedClips.cutOf(c)) }
+        }?.let { SavedFiles.wordsFor(context, it.toString(), SavedFiles.CLIPS) }
     }
     Director.toast(if (saved != null) "Saved to $saved." else "Couldn't save the clip to the phone.")
 }

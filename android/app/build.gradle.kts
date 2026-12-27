@@ -74,6 +74,17 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // compressed in the APK: the update download stays small
+        jniLibs.useLegacyPackaging = true
+    }
+    // the person detector's model is read straight from the APK
+    androidResources.noCompress += "tflite"
+}
+
+// released for phones (ARM): the detector's x86 code is left out; there the app runs without subject tracking
+androidComponents {
+    onVariants(selector().withBuildType("release")) {
+        it.packaging.jniLibs.excludes.addAll("**/x86/libmediapipe_tasks_jni.so", "**/x86_64/libmediapipe_tasks_jni.so")
     }
 }
 
@@ -104,6 +115,8 @@ dependencies {
     implementation("androidx.media3:media3-common:1.8.0")
     // Clip Studio's preview: the parts and the song played as they will sound
     implementation("androidx.media3:media3-exoplayer:1.8.0")
+    // subject tracking: finds people in the video, on the phone (Apache-2.0)
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

@@ -151,8 +151,18 @@ object ClipEditing {
     /** the clip whose page to show again once the editor closes (opened from that page) */
     val back: StateFlow<String?> get() = backTo
     private var returnTo: String? = null
-    fun open(r: Recording, c: Clip, back: Boolean = false) { returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}" }
-    fun close() { state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
+    private var moment: Long? = null
+    /**
+     * Opens [c]. The playhead starts at [at] (the entry's own time), else where this clip's sound is if it is loaded in the
+     * player, else at the clip's start ([PlayerTimes.editMoment]).
+     */
+    fun open(r: Recording, c: Clip, back: Boolean = false, at: Long? = null) {
+        moment = at ?: PlayerTimes.editMoment(c, clipKey(r, c), ClipPlayer.playback.value)
+        returnTo = if (back) "${r.file}|${c.id}" else null; state.value = "${r.file}|${c.id}"
+    }
+    /** The moment [open] kept, once. */
+    fun takeMoment(): Long? = moment.also { moment = null }
+    fun close() { moment = null; state.value = null; returnTo?.let { backTo.value = it }; returnTo = null }
     fun backDone() { backTo.value = null }
 }
 
@@ -204,7 +214,7 @@ fun ClipEditorHost() {
 private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
-    var head by remember { mutableLongStateOf(c.startMs) }
+    var head by remember { mutableLongStateOf(ClipEditing.takeMoment()?.coerceIn(c.startMs, c.endMs) ?: c.startMs) }
     var askDiscard by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) } // Save acts once, however often it is tapped on the way out
     val copying = remember { CopyTaps() }
@@ -582,8 +592,9 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         val mine = p.playing && p.key == clipKey(r, c)
         if (p.playing && p.key != "trim") ClipPlayer.stop()
         if (Director.listening.value) { Director.setListening(false); Director.resumeListening = true }
-        if (mine) {
-            head = p.posMs.coerceIn(c.startMs, c.endMs)
+        // played to its end: it stays at the start, and doesn't play
+        if (mine) PlayerTimes.editMoment(c, p.key, p)?.let {
+            head = it
             if (!p.paused) playFromHead()
         }
     }

@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ObsSpan
 import dev.sharptalons.obsdirector.core.Recording
@@ -88,5 +89,35 @@ class PlayerTimesTest {
         assertFalse(PlayerTimes.previousRestarts(0))
         assertFalse(PlayerTimes.previousRestarts(3_000))
         assertTrue(PlayerTimes.previousRestarts(3_001))
+    }
+
+    private fun sound(pos: Long, key: String = "k", playing: Boolean = true, paused: Boolean = false, ended: Boolean = false) =
+        ClipPlayer.State(key, clip.startMs, clip.endMs, pos, playing, paused, ended = ended)
+
+    @Test fun editAudioStartsWhereTheSoundIs() {
+        assertEquals("playing", 150_000L, PlayerTimes.editMoment(clip, "k", sound(150_000)))
+        assertEquals("paused", 150_000L, PlayerTimes.editMoment(clip, "k", sound(150_000, paused = true)))
+        assertEquals("in a cut-out: where Play goes on", 130_000L, PlayerTimes.editMoment(clip, "k", sound(125_000, paused = true)))
+    }
+
+    @Test fun editAudioStartsAtTheClipsStartOtherwise() {
+        assertNull("played to its end", PlayerTimes.editMoment(clip, "k", sound(200_000, paused = true, ended = true)))
+        assertNull("at its end", PlayerTimes.editMoment(clip, "k", sound(200_000)))
+        assertNull("stopped", PlayerTimes.editMoment(clip, "k", sound(150_000, playing = false)))
+        assertNull("another clip", PlayerTimes.editMoment(clip, "k", sound(150_000, key = "other")))
+    }
+
+    @Test fun editAudiosMomentStaysInsideTheClip() {
+        assertEquals(100_000L, PlayerTimes.editMoment(clip, "k", sound(90_000)))
+        // the clip was made shorter than what is loaded
+        assertEquals(200_000L, PlayerTimes.editMoment(clip, "k", sound(250_000).copy(toMs = 300_000)))
+    }
+
+    @Test fun editAudioFromTheVideoTakesTheSameMomentOfTheSound() {
+        // 5 s into the part after the video's join: the recording's 135 s, past the sound's cut-out
+        assertEquals(135_000L, PlayerTimes.editMomentInVideo(30_000, false, rec, clip, obs, plain))
+        assertEquals("the video has cut-outs of its own", 165_000L, PlayerTimes.editMomentInVideo(45_000, false, rec, clip, obs, studio))
+        assertEquals(PlayerTimes.soundAt(30_000, rec, clip, obs, plain), PlayerTimes.editMomentInVideo(30_000, false, rec, clip, obs, plain))
+        assertNull("played to its end", PlayerTimes.editMomentInVideo(100_000, true, rec, clip, obs, plain))
     }
 }

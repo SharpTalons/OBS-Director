@@ -17,6 +17,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
 
 ### Changed
+- Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
 - PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
 - Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.

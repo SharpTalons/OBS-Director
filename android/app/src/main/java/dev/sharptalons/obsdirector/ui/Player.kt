@@ -237,6 +237,20 @@ internal object PlayerTimes {
         return inClip(s ?: moment(videoMs, c.startMs, c.endMs, skips))
     }
 
+    /**
+     * Where Edit audio's playhead starts for clip [c] ([key] is its sound's): the moment of its sound that is playing or paused,
+     * inside the clip and past a cut-out, as Play would go on. Null (the clip's start) with nothing of it loaded, or played to its end.
+     */
+    fun editMoment(c: Clip, key: String, sound: ClipPlayer.State): Long? {
+        if (!sound.playing || sound.key != key || sound.ended || sound.posMs >= sound.toMs) return null
+        val skips = c.cleanSkips().map { it.fromMs to it.toMs }
+        return dev.sharptalons.obsdirector.audio.ClipPlaylist.pastSkips(sound.posMs.coerceIn(c.startMs, c.endMs), skips)
+    }
+
+    /** The same from the clip's video, at [videoMs] of it ([soundAt]); null once it has [ended]. */
+    fun editMomentInVideo(videoMs: Long, ended: Boolean, r: Recording?, c: Clip, obsFile: String, parts: List<VideoPart>?): Long? =
+        if (ended) null else soundAt(videoMs, r, c, obsFile, parts)
+
     /** The OBS recording's time at [t] of a video made of [parts]; a part standing for no moment gives the nearest one. */
     private fun fileAt(parts: List<VideoPart>, t: Long): Long? {
         var at = 0L
@@ -314,8 +328,15 @@ private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
 
 /** The app's video item for clip [c]: Send to Clip Studio, Edit audio and Share as everywhere else. */
 internal fun videoItem(context: android.content.Context, r: Recording, c: Clip, v: PhoneVideo) = VideoNow.Item(v, sessionDateWords(sessionStart(r, c)), clipTitle(r, c), r, c,
-    { VideoNow.close(); ClipStudioing.open(r, c) }, { VideoNow.close(); ClipEditing.open(r, c) },
+    { VideoNow.close(); ClipStudioing.open(r, c) }, {
+        val at = videoMoment(r, c, v)
+        VideoNow.close(); ClipEditing.open(r, c, at = at)
+    },
     { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(v.path), "video/mp4", clipTitle(r, c)) })
+
+/** Where the video on screen is in clip [c]'s sound, for Edit audio's playhead; asked before the video is closed. */
+private fun videoMoment(r: Recording, c: Clip, v: PhoneVideo): Long? =
+    PlayerTimes.editMomentInVideo(VideoNow.pos.value.toLong(), VideoNow.ended.value, r, c, v.obsFile, VideoNow.parts.value)
 
 /**
  * Coming back: Edit audio or Send to Clip Studio opened from the player brings the page back once it closes, at the same moment,
@@ -983,10 +1004,12 @@ private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, con
     val p = ClipPlayer.playback.value
     val moment = if (!m.video && p.playing && p.key == clipKey(r, c)) p.posMs else if (m.video) c.startMs else m.momentOf(m.posMs)
     PlayerReturn.arm(context, r, c, studio, moment, if (m.video) m.v else null, if (m.video) m.posMs.toInt() else 0)
+    // the editor's playhead: read before what plays is stopped
+    val at = if (m.video) m.v?.let { videoMoment(r, c, it) } else PlayerTimes.editMoment(c, clipKey(r, c), p)
     PlayerUi.fullScreen.value = false
     PlayerUi.page.value = false
     if (m.video) VideoNow.close() else ClipPlayer.stop()
-    if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c)
+    if (studio) ClipStudioing.open(r, c) else ClipEditing.open(r, c, at = at)
 }
 
 /**

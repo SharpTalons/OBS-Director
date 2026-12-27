@@ -37,11 +37,14 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QStandardPaths>
+#include <QTextLayout>
+#include <QHash>
 #include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace Pages {
@@ -790,6 +793,107 @@ void ElideLabel::paintEvent(QPaintEvent *)
 	p.setPen(palette().color(foregroundRole()));
 	p.setFont(font());
 	p.drawText(rect(), Qt::AlignLeft | Qt::AlignVCenter, fontMetrics().elidedText(text(), Qt::ElideRight, width()));
+}
+
+/* ---- where a file is ---- */
+
+namespace {
+/* lays [text] out in [width], breaking inside a word where it must; draws it with [p], else only
+ * says how high it is */
+int wrapped(const QString &text, const QFont &font, int width, QPainter *p)
+{
+	qreal y = 0;
+	QTextOption option;
+	option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+	for (const QString &line : text.split('\n')) {
+		QTextLayout layout(line, font);
+		layout.setTextOption(option);
+		layout.beginLayout();
+		for (QTextLine l = layout.createLine(); l.isValid(); l = layout.createLine()) {
+			l.setLineWidth(std::max(1, width));
+			l.setPosition(QPointF(0, y));
+			y += l.height();
+		}
+		layout.endLayout();
+		if (p)
+			layout.draw(p, QPointF(0, 0));
+	}
+	return int(std::ceil(y));
+}
+/* the sizes last read, so rows built again don't show theirs late */
+QHash<QString, qint64> sizes;
+} // namespace
+
+FileFacts::FileFacts(QWidget *parent) : QLabel(parent)
+{
+	setTextFormat(Qt::PlainText);
+	setProperty("r", "muted");
+	setWordWrap(true); /* with a row's sentences, not its name */
+	QSizePolicy sp(QSizePolicy::Preferred, QSizePolicy::Preferred);
+	sp.setHeightForWidth(true);
+	setSizePolicy(sp);
+}
+
+void FileFacts::say(const QString &kind, const QString &path, qint64 size)
+{
+	QString words = QDir::toNativeSeparators(path);
+	if (!kind.isEmpty())
+		words = (size < 0 ? kind : kind + " · " + bytes(size)) + "\n" + words;
+	if (words == text())
+		return;
+	setText(words);
+	updateGeometry();
+	update();
+}
+
+void FileFacts::set(const QString &kind, const QString &path, const QString &version)
+{
+	const QString want = kind + "|" + path + "|" + version;
+	if (want == asked)
+		return;
+	asked = want;
+	say(kind, path, sizes.value(path, -1));
+	if (kind.isEmpty())
+		return;
+	QPointer<FileFacts> to(this);
+	QThreadPool::globalInstance()->start([to, want, kind, path] {
+		const QFileInfo file(path);
+		const qint64 size = file.isFile() ? file.size() : -1;
+		QMetaObject::invokeMethod(
+			qApp,
+			[to, want, kind, path, size] {
+				sizes.insert(path, size);
+				if (!to || to->asked != want)
+					return;
+				to->say(kind, path, size);
+				if (to->arrived)
+					to->arrived();
+			},
+			Qt::QueuedConnection);
+	});
+}
+
+int FileFacts::heightForWidth(int w) const
+{
+	ensurePolished();
+	return wrapped(text(), font(), w, nullptr);
+}
+
+QSize FileFacts::sizeHint() const
+{
+	return {200, heightForWidth(width() > 0 ? width() : 200)};
+}
+
+QSize FileFacts::minimumSizeHint() const
+{
+	return {40, fontMetrics().height()};
+}
+
+void FileFacts::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setPen(palette().color(foregroundRole()));
+	wrapped(text(), font(), width(), &p);
 }
 
 /* ---- the banner ---- */

@@ -1620,11 +1620,21 @@ public:
 	QVariant minimumStepSize() const override { return 1; }
 };
 
+/* a date's heading on Sessions: said as one heading, with its name */
+class HeadingFace : public QAccessibleWidget {
+public:
+	explicit HeadingFace(QWidget *w) : QAccessibleWidget(w, QAccessible::Heading) {}
+	int childCount() const override { return 0; }
+	QAccessibleInterface *child(int) const override { return nullptr; }
+};
+
 QAccessibleInterface *faceFor(const QString &className, QObject *o)
 {
 	auto *w = qobject_cast<QWidget *>(o);
 	if (!w)
 		return nullptr;
+	if (w->property("dateHeading").isValid())
+		return new HeadingFace(w);
 	if (w->property("accRow").isValid())
 		return new RowFace(w);
 	if (className == QLatin1String("Kit::Progress"))

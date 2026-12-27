@@ -3,6 +3,7 @@ package dev.sharptalons.obsdirector.ui
 import dev.sharptalons.obsdirector.core.StudioEditor
 import dev.sharptalons.obsdirector.core.StudioProject
 import dev.sharptalons.obsdirector.core.StudioProjects
+import dev.sharptalons.obsdirector.core.movedFollows
 import dev.sharptalons.obsdirector.core.repointed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
@@ -85,7 +86,8 @@ internal object StudioImports {
         var unchanged = true
         fun after(p: StudioProject): StudioProject {
             unchanged = work(p) == work(pressed)
-            return if (unchanged) p.copy(parts = made.parts, words = made.words, photos = made.photos) else repointed(p, from, to)
+            return if (unchanged) p.copy(parts = made.parts, words = made.words, photos = made.photos, follows = movedFollows(p.follows, from, to))
+            else repointed(p, from, to)
         }
         if (live != null) {
             val next = after(live.project)
@@ -94,7 +96,7 @@ internal object StudioImports {
             StudioProjects.save(live.project)
         } else if (key !in deleted) {
             val kept = StudioProjects.change(key) { after(this).let { if (unchanged) it.copy(dirty = false) else it } }
-            if (kept == null) StudioProjects.save(made.copy(dirty = false))
+            if (kept == null) StudioProjects.save(made.copy(dirty = false, follows = movedFollows(made.follows, from, to)))
         }
         return unchanged
     }

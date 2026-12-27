@@ -1,5 +1,8 @@
 package dev.sharptalons.obsdirector.ui
 
+import dev.sharptalons.obsdirector.core.PhoneVideo
+import dev.sharptalons.obsdirector.core.FollowTap
+import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.PhotoBlock
 import dev.sharptalons.obsdirector.core.Shot
 import dev.sharptalons.obsdirector.core.StudioEditor
@@ -117,5 +120,33 @@ class StudioLossTest {
             else assertTrue("round $i", "/p$i.jpg" in StudioProjects.usedFiles())
         }
         StudioProjects.flush()
+    }
+
+    private val tap = FollowTap(from, 0, 1_000, 0.2, 0.5)
+
+    @Test fun aTappedPersonGoesAlongToThePlainCopy() {
+        val pressed = asked.copy(track = true, follows = listOf(tap))
+        val ed = StudioEditor(pressed).also { StudioImports.opened(it) }
+        assertTrue(StudioImports.replaced(pressed, pressed.copy(parts = made.parts), from, to))
+        assertEquals(listOf(tap.copy(path = to)), ed.project.follows)
+        StudioImports.closed(ed)
+        assertEquals(listOf(tap.copy(path = to)), disk().follows)
+    }
+
+    @Test fun andWhenTheStudioWasLeft() {
+        val pressed = asked.copy(track = true, follows = listOf(tap))
+        StudioProjects.save(pressed)
+        assertTrue(StudioImports.replaced(pressed, pressed.copy(parts = made.parts), from, to))
+        assertEquals(listOf(tap.copy(path = to)), disk().follows)
+    }
+
+    /** The mark kept with the video is of the project as it then is, or the next look would take it for changed. */
+    @Test fun theMarkKeptWithTheVideoHasTheTapOnThePlainCopy() {
+        val pressed = asked.copy(track = true, follows = listOf(tap))
+        val v = PhoneVideo("a.mkv", "c", "j", quality = "full", path = from)
+        val saved = savedVideo(v, Clip("c", 0, 10_000), to, made.parts, made.parts, pressed, "", 10_000, 1, "", 1)
+        StudioProjects.save(pressed)
+        StudioImports.replaced(pressed, pressed.copy(parts = made.parts), from, to)
+        assertEquals(saved.madeOf, madeOf(disk().copy(small = false)))
     }
 }

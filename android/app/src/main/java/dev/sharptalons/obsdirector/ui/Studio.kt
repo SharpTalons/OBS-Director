@@ -522,7 +522,11 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }
         // with Track subject, the looking finishes first: never a video with the person cut off for want of it
         if (ui.canvasTracked(proj) == null) make()
-        else waiting = scope.launch { if (tracking.ready(proj.parts, ::trackingOff) && progress != null) make() else progress = null }
+        else waiting = scope.launch {
+            val ready = tracking.ready(proj.parts, ::trackingOff)
+            if (progress == null) return@launch // the export's own Stop: nothing to say
+            if (ready) make() else { progress = null; tracking.stoppedWhy(ed.project.track)?.let(Director::toast) }
+        }
     }
 
     // over everything, in a window of its own (in place for previews and tests)
@@ -565,7 +569,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                                 Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("Finding the person · $done%", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), modifier = Modifier.weight(1f))
-                                    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { tracking.stop(); ed.edit { copy(track = false) } }
+                                    Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { ed.edit { copy(track = false) }; tracking.stop() }
                                         .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text("Stop", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium)) }
                                 }
                                 LinearProgressIndicator({ done / 100f }, Modifier.fillMaxWidth().height(2.dp), color = T.primary, trackColor = T.raised)
@@ -607,7 +611,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ed.setDraft(null); ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
         }, onDismiss = { ed.setDraft(null); keepStudio(ed.project); ui.editing = null })
     }
-    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { waiting?.cancel(); tracking.stop(); running?.cancel(); running = null; progress = null },
+    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { progress = null; waiting?.cancel(); tracking.stop(); running?.cancel(); running = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
         onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName, name = name, createdAt = createdAt, clip = clip, source = source, sourceName = sourceName) }; ui.seek(0) },
@@ -757,7 +761,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                         val canvas = SubjectPlan.canvas(p)
                         val aspect = side.videoAspect ?: (16f / 9f)
                         when {
-                            p.track -> { ui.tracking?.stop(); ed.edit { copy(track = false) } }
+                            p.track -> { ed.edit { copy(track = false) }; ui.tracking?.stop() }
                             canvas == null || !SubjectPlan.cuts((aspect * 1080).toInt(), 1080, canvas) -> Director.toast(NOTHING_TO_FOLLOW)
                             ui.tracking?.finder?.available == false -> Director.toast(CANT_TRACK)
                             else -> ed.edit { copy(track = true) }

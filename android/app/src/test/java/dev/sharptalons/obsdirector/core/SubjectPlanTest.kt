@@ -128,6 +128,16 @@ class SubjectPlanTest {
         for (ms in 6_000L..10_000L step 33) assertTrue("at $ms", abs(then.path.x(ms + 33) - then.path.x(ms)) < 0.08)
         assertEquals("a later choice takes the earlier one's place", listOf(tap.copy(fromMs = 2_000)), SubjectPlan.followed(listOf(tap), tap.copy(fromMs = 2_000)))
     }
+
+    /** A still picture standing in where OBS wasn't recording isn't looked through, and says nothing about it. */
+    @Test fun stillPicturesAreLeftOut() {
+        val parts = listOf(VideoPart("/a.mp4", 0, 4_000, 0), VideoPart("/still.mp4", 0, 3_000, still = true))
+        assertEquals(setOf("/a.mp4"), SubjectPlan.needs(parts).keys)
+        val nobody = SubjectPlan.track(SubjectPlan.Known(1920, 1080, listOf(Look(0, emptyList())), listOf(0L..9_000L)), 0.5625, emptyList())
+        assertEquals(listOf(0L..4_000L), SubjectPlan.lostSpans(parts) { nobody })
+        // only stills: nothing to look for, and so nothing to report
+        assertTrue(SubjectPlan.anyone(parts.drop(1), emptyMap()))
+    }
 }
 
 private operator fun <T> List<T>.component4() = this[3]

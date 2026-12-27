@@ -88,6 +88,7 @@ import dev.sharptalons.obsdirector.core.SavedFiles
 import dev.sharptalons.obsdirector.core.Skip
 import dev.sharptalons.obsdirector.core.StudioEditor
 import dev.sharptalons.obsdirector.core.StudioProject
+import dev.sharptalons.obsdirector.core.movedFollows
 import dev.sharptalons.obsdirector.core.StudioProjects
 import dev.sharptalons.obsdirector.core.SubjectFinder
 import dev.sharptalons.obsdirector.core.VideoEdit
@@ -285,12 +286,14 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                     f.path
                 }
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; AppLog.w("studio", "Couldn't keep the plain video: ${e.message}"); fail(null); return@launch }
+            // Stop pressed meanwhile (keeping what was looked through waits for a looking under way)
+            if (progress == null) return@launch
             val fixed = proj.parts.map { if (it.path == v.path) it.copy(path = orig) else it }
             // with Track subject, the looking finishes first
             val tracking = ui.tracking
             if (ui.canvasTracked(proj) != null && tracking != null && !tracking.ready(proj.parts) { ed.trackOff(); Director.toast(it) }) {
                 // (nothing to say when Stop was pressed)
-                if (progress != null) fail(null)
+                if (progress != null) { progress = null; tracking.stoppedWhy(ed.project.track)?.let(Director::toast) }
                 return@launch
             }
             val crops = ui.crops(proj).let { c -> c[v.path]?.let { c + (orig to it) } ?: c }
@@ -338,7 +341,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(ui.tracking?.progress?.let { "Finding the person · $it%" } ?: "Saving the video · $pr%", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { ui.tracking?.stop(); running?.cancel(); running = null; progress = null }
+                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { progress = null; ui.tracking?.stop(); running?.cancel(); running = null }
                             .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text("Stop", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium)) }
                     }
                     LinearProgressIndicator(progress = { pr / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp), color = T.primary, trackColor = T.raised)
@@ -469,7 +472,7 @@ internal fun savedVideo(v: PhoneVideo, inFile: Clip, orig: String, fixed: List<V
     return v.copy(original = orig, parts = if (isPlain) emptyList() else fixed, words = proj.words, photos = proj.photos, keptAs = keptAs,
         fromMs = if (follow) inFile.startMs else v.fromMs, toMs = if (follow) inFile.endMs else v.toMs, skips = if (follow) inFile.cleanSkips() else v.skips,
         additions = VideoEdit.additions(proj.words, fixed, origParts, proj.photos), bytes = bytes, savedAt = now, lengthMs = len, savedUri = uri,
-        cutOut = Cuts.dropped(origParts, fixed).map { Skip(it.first, it.second) }, madeOf = madeOf(proj.copy(parts = fixed)))
+        cutOut = Cuts.dropped(origParts, fixed).map { Skip(it.first, it.second) }, madeOf = madeOf(proj.copy(parts = fixed, follows = movedFollows(proj.follows, v.path, orig))))
 }
 
 @Composable

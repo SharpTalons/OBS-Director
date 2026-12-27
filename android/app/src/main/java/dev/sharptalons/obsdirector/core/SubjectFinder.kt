@@ -56,24 +56,44 @@ object SubjectFinder {
     /** What is known of a file: the looks made, and the stretches (ms) they cover. */
     data class Found(val looks: List<Look>, val covered: List<LongRange>)
 
-    /** What is kept of [source] already, without looking. */
+    /** What is kept of [source] already, without looking. Never waits for a finding under way, and never rewrites. */
     suspend fun kept(context: Context, source: String): Found = withContext(Dispatchers.IO) {
-        runCatching { open(context, source).let { (extractor, kept) -> extractor.release(); kept.found() } }.getOrDefault(Found(emptyList(), emptyList()))
+        runCatching { open(context, source, repair = false).let { (extractor, kept) -> extractor.release(); kept.found() } }
+            .getOrDefault(Found(emptyList(), emptyList()))
     }
 
     /** What was looked through of the file at [from] counts for its copy at [to]. */
-    suspend fun copyKept(context: Context, from: String, to: String) = withContext(Dispatchers.IO) {
+    suspend fun copyKept(context: Context, from: String, to: String) = one.withLock { withContext(Dispatchers.IO) {
         runCatching {
             val (a, old) = open(context, from); a.release()
             val (b, new) = open(context, to); b.release()
             if (new.found().looks.isEmpty()) { old.found().looks.forEach(new::add); old.covered.forEach { new.cover(it.first, it.last) } }
         }
         Unit
+    } }
+
+    private const val UNUSED_MS = 90L * 24 * 3600 * 1000
+    private const val MOST_BYTES = 50L * 1024 * 1024
+
+    /** Lets go of kept looks long unused, or beyond what may be kept; for the app's start. */
+    suspend fun prune(context: Context) = one.withLock {
+        withContext(Dispatchers.IO) { prune(File(context.filesDir, "subjects"), System.currentTimeMillis()) }
+    }
+
+    /** Deletes the files of [dir] not used for [unused] ms, then those least recently used until the rest are [most] bytes. */
+    internal fun prune(dir: File, now: Long, unused: Long = UNUSED_MS, most: Long = MOST_BYTES) {
+        var total = 0L
+        for (f in dir.listFiles { f -> f.name.endsWith(".looks") }.orEmpty().sortedByDescending { it.lastModified() }) {
+            if (now - f.lastModified() > unused) { f.delete(); continue }
+            total += f.length()
+            // (newest first: once over, everything older goes too)
+            if (total > most) f.delete()
+        }
     }
 
     private fun uriOf(source: String): Uri = if (source.startsWith("/")) Uri.fromFile(File(source)) else Uri.parse(source)
 
-    private fun open(context: Context, source: String): Pair<MediaExtractor, Kept> {
+    private fun open(context: Context, source: String, repair: Boolean = true): Pair<MediaExtractor, Kept> {
         val uri = uriOf(source)
         val extractor = MediaExtractor()
         try {
@@ -86,9 +106,9 @@ object SubjectFinder {
             val lengthMs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
             val bytes = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: 0L
             val kept = Kept(File(context.filesDir, "subjects/${key(source, bytes, lengthMs)}.looks"))
-            kept.read()
+            kept.read(repair)
             return extractor to kept
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             extractor.release()
             throw e
         }
@@ -116,7 +136,7 @@ object SubjectFinder {
                             var looker: SubjectLooker? = null
                             var told = stretch.first
                             // the decoder works on the next pictures while the detector looks at this one
-                            val pictures = Channel<Pair<Long, Bitmap>>(2)
+                            val pictures = Channel<Pair<Long, Bitmap>>(2, onUndeliveredElement = { it.second.recycle() })
                             val decoding = launch(Dispatchers.IO) {
                                 runCatching {
                                     decode(extractor, format, stretch) { t, small -> pictures.trySendBlocking(t to small.copy(Bitmap.Config.ARGB_8888, false)).getOrThrow() }
@@ -126,7 +146,7 @@ object SubjectFinder {
                                 coroutineContext.ensureActive()
                                 bitmap = picture
                                 val l = looker ?: SubjectLooker(picture.width, picture.height) { part -> look(d, bitmap!!, part) }.also { looker = it }
-                                kept.add(l.look(t, thumb(picture)))
+                                try { kept.add(l.look(t, thumb(picture))) } catch (e: Throwable) { picture.recycle(); throw e }
                                 progress(((doneMs + t - stretch.first).toFloat() / all).coerceIn(0f, 1f))
                                 if (t - told >= TELL_MS) { kept.cover(stretch.first, t); told = t; partial(kept.found()) }
                                 picture.recycle()
@@ -195,9 +215,11 @@ object SubjectFinder {
         var covered: List<LongRange> = emptyList()
             private set
 
-        fun read() {
+        /** Reads the file, which counts as using it. [repair]: a line cut short is taken out of it too (only under the mutex). */
+        fun read(repair: Boolean = true) {
             looks.clear(); covered = emptyList()
             if (!file.exists()) return
+            file.setLastModified(System.currentTimeMillis())
             val text = file.readText()
             // a line cut short by the app closing is dropped
             val whole = text.substring(0, text.lastIndexOf('\n') + 1)
@@ -207,7 +229,7 @@ object SubjectFinder {
                 else parse(line)?.let { looks[it.t] = it }
             }
             covered = joined(stretches)
-            if (whole.length != text.length) file.writeText(whole)
+            if (repair && whole.length != text.length) file.writeText(whole)
         }
 
         fun found() = Found(ArrayList(looks.values), covered)
@@ -252,8 +274,9 @@ object SubjectFinder {
     /** The people in one part of [picture] (left, top, width, height), in pixels of the part. */
     private fun look(d: ObjectDetector, picture: Bitmap, part: IntArray): List<Box> {
         val whole = part[0] == 0 && part[1] == 0 && part[2] == picture.width && part[3] == picture.height
-        val cut = if (whole) picture else Bitmap.createBitmap(picture, part[0], part[1], part[2], part[3])
-        val image = BitmapImageBuilder(cut).build()
+        val image = BitmapImageBuilder(handed(whole, picture, { it.copy(Bitmap.Config.ARGB_8888, false) }) {
+            Bitmap.createBitmap(it, part[0], part[1], part[2], part[3])
+        }).build()
         return try {
             d.detect(image).detections().map {
                 val b = it.boundingBox()
@@ -263,6 +286,12 @@ object SubjectFinder {
             image.close()
         }
     }
+
+    /**
+     * What of [picture] the detector gets: never the picture itself, as closing the detector's image recycles what it was
+     * given, and the picture is still needed for the other parts.
+     */
+    internal fun <P> handed(whole: Boolean, picture: P, copy: (P) -> P, cut: (P) -> P): P = if (whole) copy(picture) else cut(picture)
 
     // --- the frames ---
 

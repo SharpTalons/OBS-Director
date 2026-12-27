@@ -53,8 +53,11 @@ object SubjectPlan {
     /** Whether there is anything to follow in a picture [w] x [h] filled into [canvas]. */
     fun cuts(w: Int, h: Int, canvas: Double): Boolean = SubjectTrack.cropSize(w, h, canvas).let { it.first < SAME || it.second < SAME }
 
-    /** The stretches of each file the project uses, a little more at each end. */
-    fun needs(parts: List<VideoPart>): Map<String, List<LongRange>> = parts.filter { it.path.isNotEmpty() }.groupBy { it.path }
+    /**
+     * The stretches of each file the project uses, a little more at each end. A still picture standing in where OBS wasn't
+     * recording is left out: its crop stays in the middle, and nothing is said about it.
+     */
+    fun needs(parts: List<VideoPart>): Map<String, List<LongRange>> = parts.filter { it.path.isNotEmpty() && !it.still }.groupBy { it.path }
         .mapValues { (_, ps) -> SubjectFinder.joined(ps.map { (it.fromMs - SPARE_MS).coerceAtLeast(0)..(it.toMs + SPARE_MS) }) }
 
     /** Whether everything the parts need is in [known]. */
@@ -63,7 +66,7 @@ object SubjectPlan {
 
     /** Whether there is anybody at all in what the parts use. */
     fun anyone(parts: List<VideoPart>, known: Map<String, Known>): Boolean =
-        parts.any { p -> known[p.path]?.looks?.any { it.t >= p.fromMs - SPARE_MS && it.t <= p.toMs + SPARE_MS && it.boxes.isNotEmpty() } == true }
+        needs(parts).isEmpty() || parts.filterNot { it.still }.any { p -> known[p.path]?.looks?.any { it.t >= p.fromMs - SPARE_MS && it.t <= p.toMs + SPARE_MS && it.boxes.isNotEmpty() } == true }
 
     fun track(k: Known, canvas: Double, follows: List<FollowTap>): Track {
         val aspect = k.w.toDouble() / k.h
@@ -102,7 +105,7 @@ object SubjectPlan {
         var at = 0L
         val out = ArrayList<LongRange>()
         for (p in parts) {
-            tracks(p.path)?.lost?.forEach { l ->
+            if (!p.still) tracks(p.path)?.lost?.forEach { l ->
                 val a = max(l.first, p.fromMs); val b = min(l.last, p.toMs)
                 if (b > a) out += (at + a - p.fromMs)..(at + b - p.fromMs)
             }

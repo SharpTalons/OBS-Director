@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector
 
+import kotlinx.coroutines.launch
 import android.app.Application
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
@@ -21,6 +22,10 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.PhoneVideos.init(this)
         dev.sharptalons.obsdirector.core.StudioProjects.init(this)
         pruneStudioProjects()
+        // what was looked through of videos long unused
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { dev.sharptalons.obsdirector.core.SubjectFinder.prune(this@DirectorApp) }
+        }
         dev.sharptalons.obsdirector.audio.ClipPlayer.init(this)
         dev.sharptalons.obsdirector.audio.PlayFocus.init(this)
         // a playing clip's name and controls on the lock screen

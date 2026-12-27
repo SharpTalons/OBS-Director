@@ -71,4 +71,34 @@ class SubjectFinderTest {
         val beside = Box(60.0, 10.0, 40.0, 100.0, 0.7)
         assertEquals(listOf(a, beside), SubjectLooker.merge(listOf(same, beside, a)))
     }
+
+    @Test fun readingWithoutRepairLeavesTheFileAndCountsAsUse() {
+        val file = File(tmp.root, "a.looks")
+        file.writeText("0\n200;0.1,0.2")
+        file.setLastModified(1_000_000)
+        val k = SubjectFinder.Kept(file)
+        k.read(repair = false)
+        assertEquals(listOf(0L), k.found().looks.map { it.t })
+        assertEquals("0\n200;0.1,0.2", file.readText())
+        assertTrue(file.lastModified() > 1_000_000)
+    }
+
+    @Test fun longUnusedGoFirstThenTheLeastRecentlyUsedOverTheLimit() {
+        val day = 24 * 3600_000L
+        val now = 1_000 * day
+        fun file(name: String, daysAgo: Int, bytes: Int) = File(tmp.root, name).apply { writeBytes(ByteArray(bytes)); setLastModified(now - daysAgo * day) }
+        val old = file("old.looks", 91, 1)
+        val a = file("a.looks", 1, 40); val b = file("b.looks", 2, 40); val c = file("c.looks", 3, 40)
+        val other = file("note.txt", 200, 500)
+        SubjectFinder.prune(tmp.root, now, most = 100)
+        assertEquals(listOf(false, true, true, false, true), listOf(old, a, b, c, other).map { it.exists() })
+        SubjectFinder.prune(File(tmp.root, "none"), now)
+    }
+
+    @Test fun theDetectorNeverGetsThePictureItself() {
+        val picture = "picture"
+        fun copy(p: String) = String(p.toCharArray())
+        assertFalse(SubjectFinder.handed(true, picture, ::copy) { it } === picture)
+        assertEquals("part", SubjectFinder.handed(false, picture, ::copy) { "part" })
+    }
 }

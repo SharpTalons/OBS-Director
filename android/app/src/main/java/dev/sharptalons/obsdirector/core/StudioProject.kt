@@ -145,7 +145,10 @@ internal fun named(projects: List<StudioProject>): List<StudioProject> {
 /** The video project [p] with the parts that use the file [from] using [to] instead; [p] itself when none does. */
 internal fun repointed(p: StudioProject, from: String, to: String): StudioProject =
     if (p.parts.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it },
-        follows = p.follows.map { if (it.path == from) it.copy(path = to) else it })
+        follows = movedFollows(p.follows, from, to))
+
+/** [follows] with the people chosen in the file [from] belonging to its copy [to]. */
+internal fun movedFollows(follows: List<FollowTap>, from: String, to: String): List<FollowTap> = follows.map { if (it.path == from) it.copy(path = to) else it }
 
 /**
  * Which projects stay at the app's start: every one of a clip that still exists, whatever recording or OBS file its key

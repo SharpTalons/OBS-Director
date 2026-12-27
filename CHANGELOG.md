@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.40.0] - 2026-12-27
+
 ### Changed
 - Phone: **the app no longer closes itself when you switch to another app** or open recent apps. It stays open and connected, on the page you left, like any other app. A clip's video waits paused, where it was. Swiping the app away still closes it, unless it is listening, clipping, playing or saving.
 

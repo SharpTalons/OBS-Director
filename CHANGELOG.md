@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.42.0] - 2026-12-27
+
 ### Added
 - Phone: **a restore file, saved by itself** in OBS Director › Backup after changes: your recordings, clips, notes, times and Clip Studio projects, not the sound, with smaller copies of the projects’ photos. Earlier versions are kept beside it, and a file with clips the app lacks is never written over.
 - Phone: **Restore my clips** in Settings lists the files found; tap one to get back what is missing. An empty or unreadable Recordings page offers it too.

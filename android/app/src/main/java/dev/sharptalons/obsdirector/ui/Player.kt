@@ -593,7 +593,7 @@ private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: L
 
 /**
  * The player page. Sound and video share it; only the picture changes. From the top: Mini player, the Sound | Video switch and
- * Stop playing; the picture (the cookie artwork with the sound inside, or the video), which gives up height first; the name with
+ * Stop playing; the picture (the sound's live spectrum, or the video), which gives up height first; the name with
  * one line and the first tag; the clip's real sound as the seek bar; previous clip, back 5 s, Play/Pause, forward 5 s, next clip;
  * one status line; then the editors' tool row: Edit note, Edit audio, Send to Clip Studio, Share. Wide: the picture left.
  */
@@ -719,54 +719,59 @@ internal suspend fun switchTo(m: PageModel, video: Boolean, context: android.con
 }
 
 /**
- * The picture (28 dp corners, 16 dp margins), the same box for both: the cookie artwork with the sound inside on a deep blue
- * field, or the video whole on black (a tap plays or pauses, Full screen at the bottom right). At the end, a card over its foot
- * offers the next clip of the session.
+ * The picture's place (16 dp margins, 28 dp corners). The sound's picture is its live spectrum ([SpectrumGraph]) in a 16:9 box
+ * on a deep blue field, the largest that fits, in the middle of the place; the video has the whole place, whole on black (a tap
+ * plays or pauses, Full screen at the bottom right). The place is the same size for both, so nothing under it moves. At the end,
+ * a card over the box's foot offers the next clip of the session.
  */
 @Composable
 private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier) {
     val shape = RoundedCornerShape(28.dp)
-    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).clip(shape).background(if (m.video) Color.Black else Level.session.bg).then(modifier)) {
-        if (m.video && m.item != null) {
-            val ready by VideoNow.ready.collectAsState()
-            val size by VideoNow.size.collectAsState()
-            Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = if (m.playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
-                Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = size.second * 1.2f > size.first)) {
-                    VideoSurface(Modifier.fillMaxSize())
-                    if (!ready) rememberFrame(m.item.v.path, m.item.v.savedAt)?.let {
-                        androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
-                    }
+    val next = m.next
+    val r = m.r
+    val offered = m.ended && next != null && r != null
+    if (m.video && m.item != null) Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp).clip(shape).background(Color.Black).then(modifier)) {
+        val ready by VideoNow.ready.collectAsState()
+        val size by VideoNow.size.collectAsState()
+        Box(Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = if (m.playing) "Pause" else "Play") { VideoNow.toggle() }, contentAlignment = Alignment.Center) {
+            Box(Modifier.aspectRatio(size.first.toFloat() / size.second.coerceAtLeast(1), matchHeightConstraintsFirst = size.second * 1.2f > size.first)) {
+                VideoSurface(Modifier.fillMaxSize())
+                if (!ready) rememberFrame(m.item.v.path, m.item.v.savedAt)?.let {
+                    androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Fit)
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(T.overPicture)
-                .clickable(role = Role.Button) { PlayerUi.fullScreen.value = true }.semantics { contentDescription = "Full screen" }, contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Fullscreen, null, tint = Color.White, modifier = Modifier.size(28.dp))
-            }
-        } else BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            val side = minOf(maxWidth, maxHeight) * 0.62f
-            Box(Modifier.size(side).clip(CookieShape(12, 0.045f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
-                val p = ClipPlayer.playback.collectAsState().value
-                CookieWave(null, m.c?.startMs ?: p.fromMs, m.c?.endMs ?: p.toMs, if (m.loading) 0 else p.posMs, Modifier.size(width = side * 0.66f, height = side * 0.4f),
-                    bars = 24, r = m.r, c = m.c, aac = m.aac, color = Color.White)
-            }
         }
-        val next = m.next
-        val r = m.r
-        if (m.ended && next != null && r != null) NextCard(next, r, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { playOther(m, next, context) }
+        Box(Modifier.align(Alignment.BottomEnd).padding(8.dp).size(48.dp).clip(CircleShape).background(T.overPicture)
+            .clickable(role = Role.Button) { PlayerUi.fullScreen.value = true }.semantics { contentDescription = "Full screen" }, contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Fullscreen, null, tint = Color.White, modifier = Modifier.size(28.dp))
+        }
+        if (offered) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter).padding(12.dp)) { playOther(m, next, context) }
+    }
+    // the swipe down works over the whole place, not only the box
+    else BoxWithConstraints(Modifier.fillMaxSize().then(modifier).padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+        // a box this low (large text on a small phone) is too narrow for the card's words inside the graph
+        val low = minOf(maxHeight, maxWidth * 9f / 16f) < 140.dp
+        SpectrumGraph(Modifier.aspectRatio(16f / 9f).clip(shape).background(Level.session.bg)) { foot, strip, height ->
+            // on the graph, above the frequencies and short of the numbers
+            if (offered && !low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomStart)
+                .padding(start = 8.dp, end = strip, bottom = (height - 112.dp).coerceIn(4.dp, maxOf(4.dp, foot))), slim = true) { playOther(m, next, context) }
+        }
+        // then it lies across the whole place, at the box's foot, without its little picture
+        if (offered && low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter), slim = true, art = false) { playOther(m, next, context) }
     }
 }
 
 /** "Next in this session – <name>": a tap plays it. The player never starts it by itself (it would lower the live mix unasked). */
 @Composable
-private fun NextCard(next: Clip, r: Recording, modifier: Modifier, onPlay: () -> Unit) {
-    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(22.dp)).background(T.raised)
-        .clickable(role = Role.Button, onClickLabel = "Play it", onClick = onPlay).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+private fun NextCard(next: Clip, r: Recording, modifier: Modifier, slim: Boolean = false, art: Boolean = true, onPlay: () -> Unit) {
+    Row(modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(min = if (slim) 56.dp else 64.dp).clip(RoundedCornerShape(22.dp)).background(T.raised)
+        .clickable(role = Role.Button, onClickLabel = "Play it", onClick = onPlay).padding(start = 12.dp, end = 8.dp, top = if (slim) 4.dp else 8.dp, bottom = if (slim) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
+        if (art) Box(Modifier.size(44.dp).clip(CookieShape(9, 0.06f)).background(T.primaryContainer), contentAlignment = Alignment.Center) {
             CookieWave(null, next.startMs, next.endMs, next.endMs, Modifier.size(width = 24.dp, height = 14.dp), bars = 6, r = r, c = next, color = Color.White)
         }
         Column(Modifier.weight(1f)) {
-            Text("Next in this session", style = Type.meta.copy(color = T.text2), maxLines = 1)
+            Text("Next in this session", style = Type.meta.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(clipTitle(r, next), style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Icon(Icons.Filled.PlayArrow, null, tint = T.text, modifier = Modifier.size(32.dp))

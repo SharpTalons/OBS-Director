@@ -11,12 +11,14 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: **the clip page says how big the clip is and where it is:** the size of its sound when shared, and for a video its size, its folder and its file name (the folder only on the controlling device).
 - Browser: **the player shows the sound's spectrum** where the large waveform picture was, from 10 Hz to 30 kHz with 90 dB of level. It follows the clip playing, not the live mix.
 - Browser: **Spectrum smoothing** in Settings, Listening, from Very slow to Very fast.
+- Phone: a **Center playhead** key in Edit audio puts the playhead in the middle of the sound, at the same zoom.
+- Phone: while a clip or a recording's sound plays, **the full player shows a live spectrum of the sound** in a wide blue box, from 10 Hz to 30 kHz over a 90 dB range, in place of the artwork.
+- Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
 
 ### Changed
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.
 - PC app: **each date on Sessions now has its date in full above its ring**, with "Today" or "Yesterday" and how many recordings and clips under it. The ring goes round that date's recordings only, and the month headings are gone.
 - Browser: **each date in Recordings is headed by the date in full** above its ring, which now goes round that date's recordings only. The month headings and the date tile are gone.
-- Phone: a **Center playhead** key in Edit audio puts the playhead in the middle of the sound, at the same zoom.
 - Phone: in Edit audio, **the playhead comes into view as soon as you press Play** (or hear an end or a cut-out), and stays in sight while the sound plays, also after you scroll away. While nothing plays, the view stays where you put it.
 
 ## [0.40.0] - 2026-12-27

@@ -17,6 +17,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 
 /** One photo of a sound project: its file (the app's own copy), its share of the video's time, and where its crop sits when it fills the frame (-1..1). */
@@ -203,14 +206,25 @@ object StudioProjects {
     /** The folder the projects' photos and songs are kept in. */
     fun mediaFolder(): File? = dir?.let { mediaDir(it).apply { mkdirs() } }
 
-    private fun readAll(): List<StudioProject> =
-        dir?.listFiles { f -> f.name.endsWith(".json") }?.mapNotNull { f -> runCatching { json.decodeFromString<StudioProject>(f.readText()) }.getOrNull() }.orEmpty()
+    private fun tmpOf(target: File) = File(target.parentFile, target.name + ".tmp")
+
+    private fun decode(f: File): StudioProject? = runCatching { json.decodeFromString<StudioProject>(f.readText()) }.getOrNull()
+
+    /** The project kept in [target]; where only its temporary file is there, and whole, that one. */
+    private fun read(target: File): StudioProject? = if (target.exists()) decode(target) else decode(tmpOf(target))
+
+    /** The files projects are kept in, also one only its temporary file is there of. */
+    private fun files(folder: File): List<File> =
+        folder.listFiles().orEmpty().filter { it.name.endsWith(".json") || it.name.endsWith(".json.tmp") }
+            .map { File(folder, it.name.removeSuffix(".tmp")) }.distinct()
+
+    private fun readAll(): List<StudioProject> = dir?.let { folder -> files(folder).mapNotNull(::read) }.orEmpty()
 
     /** The project of [key]; null when there is none (or it can't be read). Reads a small file: call off the main thread where you can. */
     fun load(key: String): StudioProject? {
         latest[key]?.let { return it }
         val folder = dir ?: return null
-        return runCatching { json.decodeFromString<StudioProject>(fileOf(folder, key).readText()) }.getOrNull()
+        return read(fileOf(folder, key))
     }
 
     private val changesState = MutableStateFlow(0)
@@ -224,10 +238,24 @@ object StudioProjects {
     }
 
     /** Whether there is a project under [key] (also one not written yet). */
-    fun exists(key: String): Boolean = latest.containsKey(key) || dir?.let { fileOf(it, key).exists() } == true
+    fun exists(key: String): Boolean = latest.containsKey(key) || dir?.let { read(fileOf(it, key)) != null || fileOf(it, key).exists() } == true
+
+    /** held by every save and delete, so a [change] reads and saves with none of them in between */
+    private val lock = Any()
+
+    /**
+     * Changes one thing of the project under [key], as it is now: never an older copy saved over a newer one. What it is
+     * after, or null when there is none.
+     */
+    fun change(key: String, change: StudioProject.() -> StudioProject): StudioProject? = synchronized(lock) {
+        val now = load(key) ?: return null
+        val next = now.change()
+        if (next != now) save(next)
+        next
+    }
 
     /** Keeps [project]: it is written on another thread, so this returns at once; the newest of several quick calls is the one that stays. */
-    fun save(project: StudioProject) {
+    fun save(project: StudioProject): Unit = synchronized(lock) {
         if (dir == null) return
         touched += project.key
         latest[project.key] = project
@@ -236,13 +264,28 @@ object StudioProjects {
         scope.launch { writeWaiting(project.key) }
     }
 
+    /** Puts the whole file [from] in place of [to] in one step: there is never a moment with neither. */
+    internal var replace: (from: File, to: File) -> Unit = { from, to ->
+        try {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
     private fun write(target: File, text: String): Boolean {
-        val tmp = File(target.parentFile, target.name + ".tmp")
+        val tmp = tmpOf(target)
         return runCatching {
             target.parentFile?.mkdirs()
+            // a temporary file that is the only copy takes its place before it is written over
+            if (!target.exists() && decode(tmp) != null) replace(tmp, target)
             tmp.writeText(text)
-            if (!tmp.renameTo(target)) { target.delete(); check(tmp.renameTo(target)) { "rename" } }
-        }.onFailure { tmp.delete(); AppLog.w("studio", "A Clip Studio project couldn't be saved: ${it.message}") }.isSuccess
+            replace(tmp, target)
+        }.onFailure {
+            // never the only good copy
+            if (target.exists()) tmp.delete()
+            AppLog.w("studio", "A Clip Studio project couldn't be saved: ${it.message}")
+        }.isSuccess
     }
 
     /**
@@ -264,14 +307,14 @@ object StudioProjects {
     suspend fun flush() { withContext(io) { } }
 
     /** Deletes the project of [key]. Its photos and songs go with the next [prune], so an undo can still use them. */
-    fun delete(key: String) {
+    fun delete(key: String): Unit = synchronized(lock) {
         val folder = dir ?: return
         touched += key
         latest.remove(key)
         stuck -= key
         dirtyState.update { it - key }
         changesState.update { it + 1 }
-        scope.launch { fileOf(folder, key).delete() }
+        scope.launch { fileOf(folder, key).let { tmpOf(it).delete(); it.delete() } }
     }
 
     /** Every photo, song and cover a project uses, by path. */
@@ -300,10 +343,11 @@ object StudioProjects {
             val left = ArrayList<StudioProject>()
             // a project that can't be read may use any of the files: then none of them goes
             var unread = false
-            folder.listFiles { f -> f.name.endsWith(".json") }?.forEach { f ->
-                val p = runCatching { json.decodeFromString<StudioProject>(f.readText()) }.getOrNull() ?: run { unread = true; return@forEach }
+            files(folder).forEach { f ->
+                // (a temporary file alone and not whole is only what a write that died left)
+                val p = read(f) ?: run { if (f.exists()) unread = true; return@forEach }
                 if (p.key in existingKeys || keep(p.key) || latest.containsKey(p.key)) left += p
-                else { f.delete(); dirtyState.update { it - p.key } }
+                else { tmpOf(f).delete(); f.delete(); dirtyState.update { it - p.key } }
             }
             if (unread) return@launch
             val used = used(left + latest.values) + alsoUsed

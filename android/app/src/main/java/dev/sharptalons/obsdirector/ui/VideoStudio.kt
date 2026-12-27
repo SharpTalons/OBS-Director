@@ -148,7 +148,7 @@ internal fun loadVideo(v: PhoneVideo, inFile: Clip, saved: StudioProject): Studi
 /** Before the phone's video (at [from]) is replaced, every other project of the clip that uses it is put on the plain one, [to]. */
 internal fun keepOthersPlain(but: String, recording: String, clipId: String, from: String, to: String) {
     StudioProjects.all().filter { it.key != but && it.kind == StudioProject.VIDEO && isOfClip(it.key, recording, clipId) }
-        .forEach { p -> repointed(p, from, to).takeIf { it !== p }?.let(StudioProjects::save) }
+        .forEach { p -> StudioProjects.change(p.key) { repointed(this, from, to) } }
 }
 
 /** Whether part [p] is of a file that isn't the video's any more: gone, or the plain copy kept of the video before this one. */
@@ -269,6 +269,8 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     fun save(proj: StudioProject, keptAs: String = v.keptAs, done: String) {
         ui.pause()
         progress = 0
+        // what the project is at this moment: what is done while the video is made must not be lost
+        val pressed = ed.project
         fun fail(why: String?) { progress = null; running = null; Director.toast("Couldn't save the video" + (why?.let { " ($it)" } ?: "") + ". Your changes are kept.") }
         scope.launch {
             // the plain video, kept out of sight the first time it changes
@@ -295,14 +297,13 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                     val origParts = withContext(Dispatchers.IO) { VideoEdit.partsOf(v.copy(parts = emptyList(), original = orig)) }
                     val bytes = withContext(Dispatchers.IO) { File(v.path).length() }
                     // the project first, so the studio opening on the saved video finds it as it is now (on the kept plain video, nothing unsaved)
-                    ed.edit { copy(parts = fixed, words = proj.words, photos = proj.photos) }
-                    ed.markClean()
                     ed.setPlayhead(ui.t)
-                    StudioImports.replaced(ed.project)
+                    val unchanged = StudioImports.replaced(pressed, proj.copy(parts = fixed), v.path, orig)
                     PhoneVideos.put(savedVideo(v, inFile, orig, fixed, origParts, proj, keptAs, len, bytes, uri.toString(), System.currentTimeMillis()))
                     progress = null
                     Director.toast(done)
-                    if (here[0]) onClose()
+                    // with work done meanwhile it stays open, on it
+                    if (unchanged && here[0]) onClose()
                     }
                 }
             } }.getOrElse { AppLog.w("studio", "Couldn't start saving the video: ${it.message}"); fail(null); null }

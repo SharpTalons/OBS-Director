@@ -3,6 +3,7 @@ package dev.sharptalons.obsdirector.ui
 import dev.sharptalons.obsdirector.core.StudioEditor
 import dev.sharptalons.obsdirector.core.StudioProject
 import dev.sharptalons.obsdirector.core.StudioProjects
+import dev.sharptalons.obsdirector.core.repointed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
@@ -54,31 +55,52 @@ internal object StudioImports {
         val live = open[key]
         if (live != null) { live.edit(change); keepStudio(live.project); return }
         if (key in deleted) return
-        val kept = StudioProjects.load(key) ?: left[key] ?: return
-        val next = kept.change()
-        if (next == kept) return
-        val done = next.copy(dirty = true, updatedAt = System.currentTimeMillis())
-        left[key]?.let { left[key] = done }
-        StudioProjects.save(done)
+        fun landed(p: StudioProject): StudioProject {
+            val next = p.change()
+            return if (next == p) p else next.copy(dirty = true, updatedAt = System.currentTimeMillis())
+        }
+        // (as it is kept now; a new one left before it was kept, as it was left)
+        val done = StudioProjects.change(key, ::landed) ?: left[key]?.let { p -> landed(p).also { if (it != p) StudioProjects.save(it) } } ?: return
+        if (key in left) left[key] = done
     }
 
     /** [made] was exported: its project has nothing unexported, unless it was changed since. */
     fun exported(made: StudioProject) {
+        fun same(p: StudioProject) = work(p.copy(draft = made.draft)) == work(made)
         val live = open[made.key]
-        val now = live?.project ?: StudioProjects.load(made.key) ?: return
-        fun work(p: StudioProject) = p.copy(playheadMs = 0, tab = "", timelineZoom = 0f, fileName = "", name = "", draft = null, dirty = false, updatedAt = 0)
-        if (work(now) != work(made)) return
-        if (live != null) { live.markClean(); keepStudio(live.project) } else StudioProjects.save(now.copy(dirty = false))
+        if (live == null) StudioProjects.change(made.key) { if (same(this)) copy(dirty = false) else this }
+        else if (same(live.project)) { live.markClean(); keepStudio(live.project) }
     }
 
-    /** [p] replaced the phone's video, as it is now: kept so, also in an editor opened on it meanwhile. */
-    fun replaced(p: StudioProject) {
-        val live = open[p.key]
-        if (live == null) { if (p.key !in deleted) StudioProjects.save(p); return }
-        live.edit { copy(parts = p.parts, words = p.words, photos = p.photos) }
-        live.markClean()
-        StudioProjects.save(live.project)
+    /**
+     * The phone's video (at [from], its plain copy kept at [to]) was replaced with [made], asked for when the project was
+     * [pressed]. Unchanged since, it is kept as what was made, with nothing unexported: true. Changed meanwhile, what was
+     * done stays, only its parts move to the plain copy, and it is still not exported: false. In the editor when one is
+     * open on it (also opened again meanwhile), else in what is kept.
+     */
+    fun replaced(pressed: StudioProject, made: StudioProject, from: String, to: String): Boolean {
+        val key = pressed.key
+        val live = open[key]
+        live?.commit()
+        var unchanged = true
+        fun after(p: StudioProject): StudioProject {
+            unchanged = work(p) == work(pressed)
+            return if (unchanged) p.copy(parts = made.parts, words = made.words, photos = made.photos) else repointed(p, from, to)
+        }
+        if (live != null) {
+            val next = after(live.project)
+            live.edit { next }
+            if (unchanged) live.markClean()
+            StudioProjects.save(live.project)
+        } else if (key !in deleted) {
+            val kept = StudioProjects.change(key) { after(this).let { if (unchanged) it.copy(dirty = false) else it } }
+            if (kept == null) StudioProjects.save(made.copy(dirty = false))
+        }
+        return unchanged
     }
+
+    /** What of [p] is the person's work: not where they were in it, nor its name. */
+    private fun work(p: StudioProject) = p.copy(playheadMs = 0, tab = "", timelineZoom = 0f, fileName = "", name = "", dirty = false, updatedAt = 0)
 }
 
 /**

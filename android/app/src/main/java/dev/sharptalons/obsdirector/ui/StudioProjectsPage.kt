@@ -154,8 +154,14 @@ internal fun listedProjects(r: Recording, c: Clip, videos: Collection<PhoneVideo
             layers = defaultLayers(), updatedAt = v.savedAt, clip = "${r.file}|${c.id}"))
     }
     val found = projectsOf(StudioProjects.all(), r.file, c.id)
-    return named(found).onEachIndexed { i, p -> if (p.name != found[i].name) StudioProjects.save(p) }
+    return named(found).also { keepNames(found, it) }
 }
+
+/** Keeps the names just given: the name only, of each project as it is now. */
+internal fun keepNames(found: List<StudioProject>, named: List<StudioProject>) =
+    named.forEachIndexed { i, p -> if (p.name != found[i].name) StudioProjects.change(p.key) { if (name.isBlank()) copy(name = p.name) else this } }
+
+internal fun renameProject(p: StudioProject, name: String) { StudioProjects.change(p.key) { copy(name = name) } }
 
 /**
  * Takes [p] off for good. Where its video has work on it, an empty project is left under the video's own key (not listed), so
@@ -236,7 +242,7 @@ internal fun StudioProjectsPage(r: Recording, c: Clip, onClose: () -> Unit) {
             ActionRow("With the sound", Icons.Outlined.GraphicEq, sub = "Photos, words and music over the sound", chevron = false, line = false, onClick = { start(onVideo = false) })
         }
     }
-    renaming?.let { p -> RenameProject(p.name, onSave = { StudioProjects.save(p.copy(name = it)); renaming = null }, onDismiss = { renaming = null }) }
+    renaming?.let { p -> RenameProject(p.name, onSave = { renameProject(p, it); renaming = null }, onDismiss = { renaming = null }) }
 }
 
 @Composable

@@ -9,7 +9,7 @@ const path = require('path');
 
 const WEB = process.env.WEB_DIR || path.join(__dirname, '..', '..', 'src', 'web');
 const HOST = 'director.test';
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', wav: 'audio/wav', woff2: 'font/woff2' };
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', png: 'image/png', wav: 'audio/wav', woff2: 'font/woff2', wasm: 'application/wasm', tflite: 'application/octet-stream' };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; "
 	+ `connect-src 'self' ws://${HOST}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
 
@@ -45,7 +45,7 @@ class Pc {
 			if (!file.startsWith(WEB) || !fs.existsSync(file)) return route.fulfill({ status: 404, body: 'Not found' });
 			let body = fs.readFileSync(file);
 			if (name === 'app.js') body = body.toString().replaceAll('@PLUGIN_VERSION@', '0.0.0');
-			return route.fulfill({ status: 200, body, headers: { 'Content-Type': TYPES[name.split('.').pop()] || 'application/octet-stream', 'Content-Security-Policy': CSP } });
+			return route.fulfill({ status: 200, body, headers: { 'Content-Type': TYPES[name.split('.').pop()] || 'application/octet-stream', 'Content-Security-Policy': name === 'track.js' ? CSP.replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'") : CSP } });
 		});
 		await context.routeWebSocket(`ws://${HOST}/ws`, (ws) => {
 			this.sock = ws;

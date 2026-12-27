@@ -7,6 +7,8 @@
  * Each check has a browser of its own, with nothing kept from another. Any error on the page fails it.
  */
 'use strict';
+const fs = require('fs');
+const path = require('path');
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
@@ -581,7 +583,9 @@ const keepFile = (page) => page.evaluate(async () => {
 	const [seg] = await idb.forFile('session-a');
 	await idb.aacPut({ file: 'one.mkv', blob: seg.blob, at: Date.now() });
 });
-const playFile = (page) => page.evaluate(async () => { view.fullPlayer = true; await player.playAac('one.mkv'); render(); });
+/* the full player is opened once the file has a player, as the app does it: opened before, any redraw while the file is still
+   being fetched closes it again (there is nothing to show), which a busy machine is slow enough for */
+const playFile = (page) => page.evaluate(async () => { await player.playAac('one.mkv'); view.fullPlayer = true; render(); });
 const noSpectrum = (page) => page.getByText('No spectrum for this file in this browser');
 
 check('a file’s copy that gets its sound late is heard, and the notice never shows before or after', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
@@ -1217,6 +1221,125 @@ csCheck('what the older video studio kept is a project too', withVideo, async (p
 	assert.equal(await page.evaluate(() => document.querySelector('dialog.studio').studio.p.key), 'one.mkv|c1');
 });
 
+/* a recording that isn't a session is its own OBS file: its sound's one-per-clip key is the video's too */
+const oneFile = () => [{ file: 'one.mkv', startedAt: dec(26, 10, 0), durationMs: MIN, live: false, savedOnPc: null, clips: [{ id: 'c1', startMs: 0, endMs: 15000, note: 'Welcome', number: 1, createdAt: dec(26, 10, 1) }] }];
+/** What the older video studio kept for the PC's job: words and a photo. */
+const keepOld = (page) => page.evaluate(async () => {
+	const c = Object.assign(document.createElement('canvas'), { width: 40, height: 30 });
+	c.getContext('2d').fillRect(0, 0, 40, 30);
+	const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
+	await VS.keep('j', { words: [{ id: 'w', kind: 'text', text: 'Long ago', from: 0, to: 4000 }], photos: [{ id: 'ph', blob, look: 'corner', corner: 'tr', size: 'm', from: 0, to: 4000 }] });
+});
+const oneCheck = (name, pc, body) => check('Clip Studio: ' + name, { recordings: oneFile(), pc }, async (page, thePc) => {
+	await serveVideo(page, 'walk.webm');
+	await connected(page);
+	await keepSound(page, 'one.mkv', { seconds: 60 });
+	await body(page, thePc);
+});
+/** What is open in the editor, once its video (and with it the old work) is read. */
+const inEditor = async (page) => { await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.S.vlen), (v) => v > 0, 'the video'); return read(page); };
+const read = (page) => page.evaluate(() => { const p = document.querySelector('dialog.studio').studio.p; return { key: p.key, kind: p.kind, words: p.words.map((w) => w.text), photos: p.photos.length }; });
+const kinds = async (page) => (await rowNames(page)).map((n) => n.split(', ')[1]).sort();
+async function deleteRow(page, kind) {
+	const row = rowsOf(page).filter({ has: page.locator('.pj-open[aria-label*=", ' + kind + ', "]') });
+	await row.locator('.pj-more').click();
+	await list(page).getByRole('menuitem', { name: 'Delete project' }).click();
+}
+/** Undo is let go: what was deleted goes for good. */
+const forGood = async (page) => { await page.clock.runFor(61000); await list(page).locator('.undo-snack').waitFor({ state: 'detached' }); };
+const oldJob = (page) => page.evaluate(async () => !!(await VS.load('j')));
+
+oneCheck('old video work isn’t hidden by a sound project never changed, under the very same key', withVideo, async (page) => {
+	await keepRecords(page, [['one.mkv|c1', released()]]);
+	await keepOld(page);
+	await openList(page);
+	assert.deepEqual(await kinds(page), ['video']);
+	await openRow(page, 'Project 1');
+	assert.deepEqual(await inEditor(page), { key: 'one.mkv|c1|j', kind: 'video', words: ['Long ago'], photos: 1 });
+	await backToList(page);
+	assert.equal((await storedKeys(page)).includes('one.mkv|c1'), true, 'the sound project stays');
+});
+
+oneCheck('old video work beside a sound project has a row of its own, and neither takes the other along', withVideo, async (page) => {
+	await keepRecords(page, [['one.mkv|c1', released({ words: [mine], dirty: true })]]);
+	await keepOld(page);
+	await openList(page);
+	assert.deepEqual(await kinds(page), ['sound', 'video']);
+	/* renamed, opened with its words and photo, saved under its own key: still one row */
+	await rowsOf(page).filter({ has: page.locator('.pj-open[aria-label*=", video, "]') }).locator('.pj-more').click();
+	await list(page).getByRole('menuitem', { name: 'Rename' }).click();
+	await page.getByRole('textbox', { name: 'Project name' }).fill('From before');
+	await page.keyboard.press('Enter');
+	await list(page).locator('.pj-open', { hasText: 'From before' }).waitFor();
+	await openRow(page, 'From before');
+	assert.deepEqual(await inEditor(page), { key: 'one.mkv|c1|j', kind: 'video', words: ['Long ago'], photos: 1 });
+	await addWords(page, 'Now');
+	await backToList(page);
+	assert.deepEqual(await kinds(page), ['sound', 'video']);
+	assert.deepEqual(await storedKeys(page), ['j', 'one.mkv|c1', 'one.mkv|c1|j']);
+	await openRow(page, 'From before');
+	assert.deepEqual((await inEditor(page)).words, ['Long ago', 'Now']);
+	await backToList(page);
+	/* the sound project deleted: Undo brings it back; for good, the video work is untouched */
+	await deleteRow(page, 'sound');
+	await until(() => kinds(page), (k) => k.join() === 'video', 'gone from the list');
+	await list(page).getByRole('button', { name: 'Undo' }).click();
+	await until(() => rowsOf(page).count(), (n) => n === 2, 'back');
+	await deleteRow(page, 'sound');
+	await forGood(page);
+	assert.deepEqual(await kinds(page), ['video']);
+	assert.deepEqual(await storedKeys(page), ['j', 'one.mkv|c1|j']);
+	assert.ok(await oldJob(page));
+});
+
+oneCheck('the old video work’s own row deletes, with Undo, without touching the sound project', withVideo, async (page) => {
+	await keepRecords(page, [['one.mkv|c1', released({ words: [mine], dirty: true })]]);
+	await keepOld(page);
+	await openList(page);
+	await deleteRow(page, 'video');
+	await until(() => kinds(page), (k) => k.join() === 'sound', 'gone from the list');
+	await list(page).getByRole('button', { name: 'Undo' }).click();
+	await until(() => rowsOf(page).count(), (n) => n === 2, 'back');
+	await deleteRow(page, 'video');
+	await forGood(page);
+	assert.deepEqual(await storedKeys(page), ['one.mkv|c1']);
+	assert.deepEqual(await kinds(page), ['sound']);
+});
+
+const OLDER = 'Older video projects show once connected to the PC.';
+check('Clip Studio: with the PC away, old video work isn’t called no projects', { recordings: oneFile(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'one.mkv', { seconds: 60 });
+	await openList(page);
+	await list(page).getByText('No projects yet', { exact: true }).waitFor();
+	assert.equal(await list(page).getByText(OLDER).count(), 0, 'nothing old kept: as ever');
+	await closeList(page);
+	await keepOld(page);
+	await openList(page);
+	await list(page).getByText(OLDER, { exact: true }).waitFor();
+	assert.equal(await list(page).getByText('No projects yet').count(), 0);
+});
+
+csCheck('with the PC there, old work of a job it no longer has says nothing', sound, async (page) => {
+	await keepOld(page);
+	await openList(page);
+	await list(page).getByText('No projects yet', { exact: true }).waitFor();
+	assert.equal(await list(page).getByText('Older video projects').count(), 0);
+});
+
+/* ---------------- the Fill key ---------------- */
+csCheck('the Fill key is lit while the picture fills the frame, and not as Fit', sound, async (page) => {
+	await openList(page);
+	await newProject(page);
+	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
+	const key = studio(page).locator('.ex-key[data-key="fill"]');
+	const look = () => key.evaluate((k) => [k.textContent, k.classList.contains('on'), k.getAttribute('aria-pressed')]);
+	assert.deepEqual(await look(), ['Fill', true, 'true']);
+	await key.click();
+	assert.deepEqual(await look(), ['Fit', false, 'false']);
+	await key.click();
+	assert.deepEqual(await look(), ['Fill', true, 'true']);
+});
+
 csCheck('several projects each keep their own work, the one worked on last first', sound, async (page) => {
 	await openList(page);
 	await list(page).getByText('No projects yet', { exact: true }).waitFor();
@@ -1405,6 +1528,160 @@ for (const [how, leave] of Object.entries(leaves)) {
 		await until(() => stored(page), (p) => p && p.words.includes('Just done'), 'kept');
 	});
 }
+
+/* ---------------- the journal: what a page on its way out couldn't get into the database is there all the same ---------------- */
+
+/**
+ * The database's writes never finish, as when the page goes before it has had its turn: each is given up at its end
+ * ([how] 'abort'), or its answer never comes ('hold': nothing is ever put).
+ */
+const never = (page, how = 'abort') => page.evaluate((how) => {
+	const get = IDBObjectStore.prototype.get;
+	IDBObjectStore.prototype.get = function (...a) {
+		if (this.name !== 'studio' || this.transaction.mode !== 'readwrite') return get.apply(this, a);
+		if (how === 'hold') {
+			/* one request after another keeps the transaction open; the one asked for is never answered */
+			const store = this, again = () => { get.call(store, 'nothing').onsuccess = again; };
+			again();
+			return {};
+		}
+		const q = get.apply(this, a);
+		this.transaction.abort();
+		return q;
+	};
+}, how);
+const reload = async (page) => { await page.reload(); await page.getByRole('navigation', { name: 'Main' }).waitFor(); };
+const notes = (page) => page.evaluate(() => Notes.keys());
+const all = (page) => page.evaluate(async () => (await Projects.all()).filter((x) => x.v === 2).map((x) => ({ name: x.p.name, words: x.p.words.map((w) => w.text), photos: x.p.photos.length + x.p.shots.length, blobs: [...x.p.photos, ...x.p.shots].every((y) => y.blob instanceof Blob) })));
+/** A project with 'First' in the database, open again. */
+async function withFirst(page) {
+	await openList(page);
+	await newProject(page);
+	await addWords(page, 'First');
+	await until(() => all(page), (p) => p.length === 1 && p[0].words.includes('First'), 'stored');
+}
+
+for (const how of ['abort', 'hold']) {
+	csCheck('words whose write never finishes (' + how + ') are there after a reload', sound, async (page) => {
+		await withFirst(page);
+		await never(page, how);
+		await addWords(page, 'Just done');
+		assert.equal((await notes(page)).length, 1, 'noted');
+		await reload(page);
+		await until(() => all(page), (p) => p[0].words.join() === 'Welcome,First,Just done', 'back');
+		assert.deepEqual(await notes(page), [], 'written, and the note gone');
+		await openList(page);
+		await openRow(page, 'Project 1');
+		assert.deepEqual(await wordsIn(page), ['Welcome', 'First', 'Just done']);
+		await addWords(page, 'On we go');
+		await until(() => all(page), (p) => p[0].words.includes('On we go'), 'saves as ever');
+		assert.equal(await page.getByText('This project was changed in another tab').count(), 0);
+	});
+}
+
+csCheck('a new project that never reached the database comes back, name and all', sound, async (page) => {
+	await openList(page);
+	await never(page);
+	await newProject(page);
+	await addWords(page, 'Brand new');
+	await studio(page).getByRole('button', { name: 'More' }).click();
+	await studio(page).getByRole('menuitem', { name: 'Rename project' }).click();
+	await page.getByRole('textbox', { name: 'Project name' }).fill('For Sunday');
+	await page.getByRole('button', { name: 'Save', exact: true }).click();
+	await reload(page);
+	await openList(page);
+	assert.deepEqual((await rowNames(page)).map((n) => n.split(', ')[0]), ['For Sunday']);
+	await openRow(page, 'For Sunday');
+	assert.deepEqual(await wordsIn(page), ['Welcome', 'Brand new']);
+});
+
+csCheck('a photo already stored stays with the new words; one that was never stored is left out, not shown broken', sound, async (page) => {
+	const photo = async (name) => {
+		const bytes = Buffer.from(await page.evaluate(() => Object.assign(document.createElement('canvas'), { width: 8, height: 8 }).toDataURL('image/png').split(',')[1]), 'base64');
+		const chooser = page.waitForEvent('filechooser');
+		await studio(page).getByRole('button', { name: 'Add photos', exact: true }).first().click();
+		await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: bytes });
+	};
+	await withFirst(page);
+	await studio(page).getByRole('tab', { name: 'Picture' }).click();
+	await photo('one.png');
+	await until(() => all(page), (p) => p[0].photos === 1, 'the photo stored');
+	await studio(page).getByRole('button', { name: /^Done/ }).click().catch(() => {});
+	await never(page);
+	await addWords(page, 'After the photo');
+	await studio(page).getByRole('tab', { name: 'Picture' }).click();
+	await photo('two.png');
+	await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.p.shots.length), (n) => n === 2, 'the second shown');
+	await reload(page);
+	await until(() => all(page), (p) => p[0].words.includes('After the photo'), 'back');
+	assert.deepEqual((await all(page)).map((p) => [p.photos, p.blobs]), [[1, true]]);
+});
+
+csCheck('a note never brings back a project deleted for good in another tab, or goes over what that tab wrote', sound, async (page) => {
+	await withFirst(page);
+	await never(page);
+	await addWords(page, 'Never stored');
+	const [key] = await notes(page);
+	const two = await page.context().newPage();
+	await two.goto(`http://${HOST}/nothing`).catch(() => {});
+	await two.goto(`http://${HOST}/`);
+	await two.getByRole('navigation', { name: 'Main' }).waitFor();
+	/* the other tab's own start wrote what was noted; then it is deleted there, and this page types on */
+	await until(() => notes(two), (n) => !n.length, 'recovered by the other tab');
+	await two.evaluate((key) => Projects.delete(key), key);
+	await addWords(page, 'Typed after it was deleted');
+	await reload(page);
+	assert.deepEqual(await all(page), []);
+	assert.deepEqual(await notes(page), []);
+
+	/* and one written elsewhere since stays */
+	await page.evaluate(async () => {
+		await Projects.save({ key: 'session-a|c1|w', kind: 'sound', name: 'Theirs', updatedAt: 2000, parts: [], words: [], shots: [], photos: [] });
+		Notes.put({ key: 'session-a|c1|w', kind: 'sound', name: 'Mine', updatedAt: 3000, parts: [], words: [], shots: [], photos: [] }, { seen: [1000], had: true });
+		/* one of a clip that is no more, and one that isn't readable */
+		Notes.put({ key: 'session-a|gone|x', kind: 'sound', updatedAt: 1, parts: [], words: [], shots: [], photos: [] });
+		store.set('studioNote:session-a|c1|bad', { p: 'nonsense' });
+		/* one never stored, deleted all the same */
+		await Projects.delete('session-a|c1|t');
+		Notes.put({ key: 'session-a|c1|t', kind: 'sound', name: 'Deleted', updatedAt: 1, parts: [], words: [], shots: [], photos: [] });
+	});
+	assert.deepEqual((await all(page)).map((p) => p.name), ['Theirs']);
+	assert.deepEqual(await notes(page), []);
+});
+
+csCheck('with localStorage full or blocked, saving works as it did', sound, async (page) => {
+	await openList(page);
+	await page.evaluate(() => {
+		const set = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (k, v) { if (k.includes('studio')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); };
+	});
+	await newProject(page);
+	await addWords(page, 'No room');
+	await backToList(page);
+	assert.deepEqual((await all(page)).map((p) => p.words), [['Welcome', 'No room']]);
+	assert.deepEqual(await notes(page), []);
+	await reload(page);
+	assert.equal((await all(page)).length, 1);
+});
+
+csCheck('the bottom bar fits 320 wide with large text, and is as it was elsewhere', sound, async (page) => {
+	await openNew(page);
+	const look = () => page.evaluate(() => {
+		const d = document.querySelector('dialog.studio'), labels = Array.from(d.querySelectorAll('.cs-tabs-host .ex-tab-l'));
+		d.scrollLeft = 99;
+		return { aside: d.scrollLeft, over: d.scrollWidth > d.clientWidth, cut: labels.filter((l) => l.scrollWidth > l.clientWidth + 1 || l.scrollHeight > l.clientHeight + 1).map((l) => l.textContent), size: parseFloat(getComputedStyle(labels[0]).fontSize), bar: d.querySelector('.ex-tabs').offsetHeight };
+	});
+	for (const [width, font, size] of [[412, '', 12], [320, '', 12], [390, '32px', 23.985], [320, '32px', 19.68]]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.evaluate((f) => { document.documentElement.style.fontSize = f; }, font);
+		await studio(page).getByRole('tab', { name: 'Trim' }).click();
+		await studio(page).getByRole('tab', { name: 'Canvas' }).click();
+		const got = await look(), said = width + ' ' + font + ' ' + JSON.stringify(got);
+		assert.deepEqual([got.aside, got.over, got.cut], [0, false, []], said);
+		assert.ok(Math.abs(got.size - size) < 0.1, said);
+		if (!font) assert.equal(got.bar, 60, said);
+	}
+});
 
 /** As when another app comes to the front. */
 const hide = (page) => page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); });
@@ -1768,7 +2045,8 @@ csCheck('a project written while the list is being read isn’t missed', sound, 
 	await full(page);
 	await newProject(page);
 	await addWords(page, 'Waiting');
-	await until(() => page.evaluate(() => Projects.unsaved.size), (n) => n === 1, 'waiting to be written');
+	/* with the words: an earlier copy without them can be waiting first */
+	await until(() => page.evaluate(() => [...Projects.unsaved.values()].some((p) => (p.words || []).some((w) => w.text === 'Waiting'))), Boolean, 'waiting to be written');
 	await page.evaluate(() => {
 		window.full = false;
 		/* a record that can't be read: the list then reads them one at a time, and a write can finish part way */
@@ -1791,14 +2069,212 @@ csCheck('a waiting copy older than the stored one neither hides it nor is writte
 	/* something newer is stored by another tab */
 	await page.evaluate(async () => {
 		window.full = false;
-		const [x] = await Projects.all(), db = await idb.open();
+		/* read as it is stored: that tab never saw what was still waiting here */
+		const [x] = await Projects.records(), db = await idb.open();
 		const p = Object.assign({}, x.p, { words: x.p.words.concat([Object.assign({}, x.p.words[0], { id: 'n', text: 'Newer' })]), updatedAt: Date.now() + 1000 });
 		await new Promise((res) => { const tx = db.transaction('studio', 'readwrite'); tx.objectStore('studio').put({ job: x.job, v: 2, at: Date.now(), p }); tx.oncomplete = res; });
 	});
 	assert.deepEqual(await page.evaluate(listed), ['Welcome,Old,Newer']);
 	const key = await page.evaluate(async () => (await Projects.all())[0].job);
 	assert.equal(await page.evaluate(async (key) => (await Projects.load(key)).words.map((w) => w.text).join(), key), 'Welcome,Old,Newer');
+	assert.deepEqual(await page.evaluate(() => Notes.keys()), [], 'its note was older, and is gone');
 });
+
+/* ---------------- Track subject ---------------- */
+
+/** The stand-in PC sends this video (tests/web/media) for every clip's video, in parts as a browser asks. */
+const serveVideo = (page, name) => page.context().route('**/video/**', (route) => {
+	const file = fs.readFileSync(path.join(__dirname, 'media', name)), range = route.request().headers().range, from = Number((range || 'bytes=0-').slice(6).split('-')[0]);
+	return route.fulfill({ status: range ? 206 : 200, body: file.subarray(from), headers: Object.assign({ 'Content-Type': 'video/webm', 'Accept-Ranges': 'bytes', 'Content-Length': String(file.length - from) }, range ? { 'Content-Range': 'bytes ' + from + '-' + (file.length - 1) + '/' + file.length } : {}) });
+});
+const videoClip = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 8 / 60, 'Welcome']])];
+const tracking = (page) => page.evaluate(() => { const d = document.querySelector('dialog.studio'), p = d.studio.p; return { track: p.track, follows: p.follows.length, label: d.querySelector('.cs-tracking').hidden ? '' : d.querySelector('.cs-tracking').textContent, finding: d.querySelector('.cs-finding').hidden ? '' : d.querySelector('.cs-finding-row span').textContent, undo: d.studio.steps()[0] }; });
+const trackKey = (page) => studio(page).getByRole('button', { name: /^Track subject/ });
+const trackCheck = (name, media, body) => check('Track subject: ' + name, { recordings: videoClip(), pc: withVideo }, async (page, pc) => {
+	await serveVideo(page, media);
+	await connected(page);
+	await keepSound(page, 'session-a');
+	await openList(page);
+	await newProject(page, 'video');
+	await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.S.vlen), (v) => v > 0, 'the video');
+	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
+	await body(page, pc);
+});
+const shape = (page, name) => studio(page).getByRole('button', { name: 'Shape ' + name }).click();
+const until20 = async (page, read, ok, what) => { for (let i = 0; i < 3; i++) { try { return await until(read, ok, what); } catch (e) { if (i === 2) throw e; } } return null; };
+/** Until what the parts use has been looked through. */
+const found = (page) => until20(page, () => page.evaluate(() => { const S = document.querySelector('dialog.studio').studio.S; return !!S.known && S.finding == null && S.known.covered.some((c) => c[1] > 3000); }), Boolean, 'looked through');
+/** Moves the playhead to [ms] and waits for the picture there. */
+async function at(page, ms) {
+	await page.evaluate((ms) => { const d = document.querySelector('dialog.studio').studio; d.S.t = ms; document.querySelector('dialog.studio .cs-tl-canvas').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); d.S.t = ms; }, ms - 1000);
+	await page.waitForTimeout(400);
+}
+
+trackCheck('where the whole picture shows it says why, else it is on as one Undo step and stays with the project', 'walk.webm', async (page) => {
+	await trackKey(page).click();
+	await page.getByText('The whole picture shows, so there is nothing to follow. Choose another shape, or Fill.').first().waitFor();
+	assert.equal((await tracking(page)).track, false);
+	await shape(page, '9:16');
+	await studio(page).getByRole('button', { name: /^Fill the frame/ }).click();
+	await trackKey(page).click();
+	assert.equal((await tracking(page)).track, false, 'Fit shows it all');
+	await studio(page).getByRole('button', { name: /^Fit the whole picture/ }).click();
+	const steps = (await tracking(page)).undo;
+	await trackKey(page).click();
+	await until(() => tracking(page), (t) => t.track && t.label === 'Tracking', 'on');
+	assert.equal((await tracking(page)).undo, steps + 1, 'one step');
+	assert.deepEqual(await trackKey(page).evaluate((k) => [k.getAttribute('aria-label'), k.getAttribute('aria-pressed')]), ['Track subject: on', 'true']);
+	await found(page);
+	await studio(page).getByRole('button', { name: 'Undo' }).click();
+	await until(() => tracking(page), (t) => !t.track && !t.label, 'off');
+	await studio(page).getByRole('button', { name: 'Redo' }).click();
+	await backToList(page);
+	await openRow(page, 'Project 1');
+	await until(() => tracking(page), (t) => t.track && t.label === 'Tracking', 'still on');
+});
+
+check('Track subject: a sound project has no key, and one kept before has it off', { recordings: videoClip(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a');
+	await keepRecords(page, worked());
+	await openList(page);
+	await openRow(page, 'Project 1');
+	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
+	assert.equal(await trackKey(page).count(), 0);
+	assert.deepEqual(await page.evaluate(() => { const p = document.querySelector('dialog.studio').studio.p; return [p.track, p.follows]; }), [false, []]);
+});
+
+trackCheck('the Canvas keys have one height, one line of icons and an even gap, also with large text and 320 wide', 'walk.webm', async (page) => {
+	const row = () => page.evaluate(() => {
+		const bar = document.querySelector('dialog.studio .cs-shapes'), keys = Array.from(bar.children), r = keys.map((k) => k.getBoundingClientRect()), round = (v) => Math.round(v * 2) / 2;
+		return { fit: bar.classList.contains('fit'), count: keys.length, heights: new Set(r.map((x) => round(x.height))).size, icons: new Set(keys.map((k) => { const i = k.firstElementChild.getBoundingClientRect(); return Math.round(i.top + i.height / 2); })).size, labels: new Set(keys.map((k) => round(k.lastElementChild.getBoundingClientRect().top))).size,
+			gaps: new Set(r.slice(1).map((x, i) => round(x.left - r[i].right))).size, cut: r.some((x, i) => keys[i].scrollHeight > x.height + 1), over: bar.scrollWidth > bar.clientWidth + 1, page: document.documentElement.scrollWidth > innerWidth };
+	});
+	const even = { count: 7, heights: 1, icons: 1, labels: 1, gaps: 1, cut: false, page: false };
+	const redraw = async () => { await studio(page).getByRole('tab', { name: 'Trim' }).click(); await studio(page).getByRole('tab', { name: 'Canvas' }).click(); };
+	for (const [width, font, fit] of [[390, '', true], [360, '', true], [320, '', false], [390, '32px', false], [320, '32px', false]]) {
+		await page.setViewportSize({ width, height: 760 });
+		await page.evaluate((f) => { document.documentElement.style.fontSize = f; }, font);
+		await redraw();
+		const got = await row();
+		assert.deepEqual(got, Object.assign({ fit, over: !fit }, even), width + ' ' + font);
+		if (!fit) { await trackKey(page).scrollIntoViewIfNeeded(); await trackKey(page).click({ trial: true }); }
+	}
+});
+
+trackCheck('the looking shows how far it is, and Stop turns it off', 'walk.webm', async (page) => {
+	await shape(page, '9:16');
+	await page.evaluate(() => loadTracking());
+	await page.evaluate(() => { SubjectTrack.find = (source, { onProgress, signal, need }) => new Promise((ok) => { window.asked = need; onProgress(0.42, [], []); signal.addEventListener('abort', () => ok({ looks: [], covered: [], done: false })); }); });
+	await trackKey(page).click();
+	await until(() => tracking(page), (t) => t.finding === 'Finding the person · 42%', 'the line');
+	assert.deepEqual(await page.evaluate(() => window.asked), [[0, 8500]], 'only what the parts use, a little more');
+	await studio(page).getByRole('button', { name: 'Stop', exact: true }).click();
+	/* the picture, with its label, is drawn again at the next frame */
+	await until(() => tracking(page), (t) => !t.track && !t.finding && !t.label, 'off');
+});
+
+trackCheck('a new finding that changes the path moves the preview there smoothly, not at once', 'walk.webm', async (page) => {
+	await shape(page, '9:16');
+	await page.evaluate(() => loadTracking());
+	await page.evaluate(() => {
+		SubjectTrack.find = (source, { onProgress, signal }) => new Promise((ok) => {
+			window.say = (x) => onProgress(0.5, Array.from({ length: 41 }, (_, i) => ({ t: i * 200, boxes: [{ x: x - 0.05, y: 0.25, w: 0.1, h: 0.5, score: 0.9 }] })), [[0, 8000]]);
+			signal.addEventListener('abort', () => ok({ looks: [], covered: [], done: false }));
+		});
+		/* where the preview draws the video, across */
+		const draw = CanvasRenderingContext2D.prototype.drawImage, prev = document.querySelector('dialog.studio .cs-canvas');
+		window.drawn = [];
+		CanvasRenderingContext2D.prototype.drawImage = function (img, x) { if (this.canvas === prev && img instanceof HTMLVideoElement) window.drawn.push(x / this.canvas.width); return draw.apply(this, arguments); };
+	});
+	await trackKey(page).click();
+	await until(() => page.evaluate(() => !!window.say), Boolean, 'looking');
+	const move = async (x) => {
+		await page.waitForTimeout(1100); // the path is worked out again once a second
+		await page.evaluate((x) => { window.drawn.length = 0; window.say(x); }, x);
+		await page.waitForTimeout(900);
+		return page.evaluate(() => window.drawn.slice());
+	};
+	await move(0.75);
+	const got = await move(0.25), from = got[0], to = got[got.length - 1];
+	assert.ok(Math.abs(to - from) > 0.5, 'it moved: ' + from + ' to ' + to);
+	assert.ok(got.filter((v) => Math.abs(v - from) > 0.05 && Math.abs(v - to) > 0.05).length >= 3, 'by way of places between: ' + got.join(' '));
+});
+
+trackCheck('a video with nobody in it says so and turns it off', 'empty.webm', async (page) => {
+	await shape(page, '9:16');
+	await trackKey(page).click();
+	await page.getByText('No person found in this video. The middle is shown.').first().waitFor();
+	assert.equal((await tracking(page)).track, false);
+});
+
+trackCheck('where the person can’t be found the label says so, with the stretch marked', 'leaves.webm', async (page) => {
+	await shape(page, '9:16');
+	await trackKey(page).click();
+	await until(() => tracking(page), (t) => t.track, 'on');
+	await found(page);
+	await at(page, 1000);
+	await until(() => tracking(page), (t) => t.label === 'Tracking', 'there');
+	await at(page, 6000);
+	await until(() => tracking(page), (t) => t.label === 'Not found here', 'gone');
+	const spans = await page.evaluate(() => SubjectTrack.lostSpans(document.querySelector('dialog.studio').studio.p.parts, SubjectTrack.planTrack({ looks: [], covered: [[0, 8000]], width: 1280, height: 720 }, 9, 16)));
+	assert.equal(spans.length, 1);
+});
+
+trackCheck('a tap on another person follows them; a tap on nobody does what it did', 'two.webm', async (page) => {
+	await shape(page, '9:16');
+	await trackKey(page).click();
+	await until(() => tracking(page), (t) => t.track, 'on');
+	await found(page);
+	/* 4:3 of this video is three quarters of it: the first person is followed, the other is at its right side */
+	await shape(page, '4:3');
+	await at(page, 1000);
+	const canvas = studio(page).locator('.cs-canvas'), box = await canvas.boundingBox();
+	const middle = () => page.evaluate(() => SubjectTrack.planTrack(document.querySelector('dialog.studio').studio.S.known, 4, 3, document.querySelector('dialog.studio').studio.p.follows).path.at(3000).x);
+	const before = await middle(), steps = (await tracking(page)).undo;
+	await canvas.click({ position: { x: box.width * 0.92, y: box.height * 0.48 } });
+	await page.getByText('Following this person').first().waitFor();
+	assert.deepEqual(await tracking(page).then((t) => [t.follows, t.undo]), [1, steps + 1]);
+	assert.ok((await middle()) > before + 0.05, 'the crop goes over to them');
+	/* and an empty part of the picture plays, as before */
+	await canvas.click({ position: { x: box.width * 0.05, y: box.height * 0.05 } });
+	await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.S.playing), Boolean, 'plays');
+});
+
+/** The finished video's frames: where the figure's dark clothes are in each (rows of head and shoulders), as shares of the width. */
+const framesOf = (page) => page.evaluate(async () => {
+	const blob = window.made, v = document.createElement('video');
+	v.muted = true; v.src = URL.createObjectURL(blob);
+	await new Promise((ok) => v.addEventListener('loadeddata', ok, { once: true }));
+	if (!isFinite(v.duration)) { await new Promise((ok) => { v.addEventListener('seeked', ok, { once: true }); v.currentTime = 1e9; }); }
+	const out = [], length = v.duration, c = document.createElement('canvas');
+	c.width = 108; c.height = 192;
+	const g = c.getContext('2d', { willReadFrequently: true });
+	for (let t = 0.3; t < length - 0.2; t += 0.4) {
+		await new Promise((ok) => { v.addEventListener('seeked', ok, { once: true }); v.currentTime = t; });
+		g.drawImage(v, 0, 0, 108, 192);
+		const d = g.getImageData(0, 50, 108, 30).data;
+		let from = 108, to = -1, dark = 0;
+		for (let i = 0; i < 108 * 30; i++) if (d[4 * i] + d[4 * i + 1] + d[4 * i + 2] < 120) { const x = i % 108; from = Math.min(from, x); to = Math.max(to, x); dark++; }
+		out.push({ t: +t.toFixed(1), dark, from: from / 108, to: (to + 1) / 108 });
+	}
+	return out;
+});
+const inside = (f) => f.dark > 40 && f.from > 0.01 && f.to < 0.99;
+
+for (const on of [true, false]) {
+	trackCheck('the exported video ' + (on ? 'keeps the walking person inside at every frame' : 'loses them without it'), 'walk.webm', async (page) => {
+		await page.evaluate(() => { const make = URL.createObjectURL; URL.createObjectURL = (b) => { if (b && /video/.test(b.type)) window.made = b; return make.call(URL, b); }; });
+		await shape(page, '9:16');
+		if (on) await trackKey(page).click();
+		await studio(page).getByRole('button', { name: 'Export', exact: true }).click();
+		await studio(page).getByRole('button', { name: 'Export video' }).click();
+		await until20(page, async () => page.evaluate(() => !!window.made), Boolean, 'the video made');
+		const frames = await framesOf(page);
+		assert.ok(frames.length >= 15, 'frames ' + frames.length);
+		if (on) assert.deepEqual(frames.filter((f) => !inside(f)), [], 'out of the picture');
+		else assert.ok(frames.filter((f) => !inside(f)).length >= 4, 'went out: ' + JSON.stringify(frames));
+	});
+}
 
 /* ---------------- the editor's waveform ---------------- */
 

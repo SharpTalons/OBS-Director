@@ -109,22 +109,52 @@ test('a stranger crossing does not take the crop, seen beside or hiding the spea
 	}
 });
 
-test('lost and back: within 2 s the gap is filled, longer is "lost" and the crop waits, then is there in time', () => {
+/** The crop's largest step in 100 ms: FAST is more than it ever takes following someone who runs. */
+const step = (p, ms) => { let most = 0; for (let t = 0; t <= ms - 100; t += 10) most = Math.max(most, Math.abs(p.at(t + 100).x - p.at(t).x)); return most; };
+const FAST = 0.06;
+
+test('lost and back: within 2 s the gap is filled, longer is "lost", and the crop stays, then glides there in time', () => {
 	const short = run(film(10, (s) => [s > 4 && s < 5.5 ? null : person(0.2 + 0.05 * s)]), 10000);
 	assert.deepEqual(short.path.lost, []);
 	holds(short.path, (s) => person(0.2 + 0.05 * s), 9800);
 
-	const truth = (s) => (s < 4 ? person(0.25) : s >= 12 ? person(0.7) : null);
-	const { path: p } = run(film(20, (s) => [truth(s)]), 20000);
-	assert.deepEqual(p.lost, [{ fromMs: 3800, toMs: 12000 }]);
-	holds(p, truth, 20000, (ms) => ms > 3800 && ms < 12000);
-	assert.ok(Math.abs(p.at(4000).x - p.at(10000).x) < 1e-4);
-	assert.ok(Math.abs(p.at(10000).x - 0.25) < 0.02);
-	/* still until a second before they are back, then on its way; the last of the way is quick (as the phone
-	 * app's: the smoothing lags, and the rule pulls the crop the rest of it as they appear) */
-	assert.equal(motion(p, 4000, 9900).speed < 0.001, true);
-	const back = motion(p, 0, 20000).speed;
-	assert.ok(back < 2.5, 'speed ' + back);
+	/* gone, and back at another place: in frame from the first look, and no quicker on the way than in following */
+	for (const [from, there, gone, back] of [[0.25, 0.7, 4, 12], [0.2, 0.8, 6, 12.2], [0.5, 0.06, 6, 12.2], [0.5, 0.94, 6, 12.2], [0.12, 0.88, 6, 8]]) {
+		const truth = (s) => (s < gone ? person(from) : s >= back ? person(there) : null);
+		const { path: p } = run(film(20, (s) => [truth(s)]), 20000);
+		assert.equal(p.lost.length, 1);
+		holds(p, truth, 20000, (ms) => ms > gone * 1000 - 200 && ms < back * 1000);
+		assert.ok(step(p, 20000) <= FAST, 'a step of ' + step(p, 20000) + ' from ' + from + ' to ' + there);
+		if (back - gone > 4) assert.ok(Math.abs(p.at(gone * 1000).x - p.at(gone * 1000 + 500).x) < 1e-9, 'it stays where they were until it goes over');
+		assert.ok(Math.abs(p.at(18000).x - p.at(back * 1000).x) < 0.1);
+	}
+});
+
+test('lost at the very start and end, or back only for a moment: there before and after, and never a snap', () => {
+	const only = run(film(20, (s) => [s >= 5 && s <= 9 ? person(0.75) : null]), 20000).path;
+	for (let t = 0; t <= 20000; t += 16) assert.ok(Math.abs(only.at(t).x - 0.75) < 0.02, 'at ' + t);
+	const moment = run(film(20, (s) => [s < 5 || s >= 15 ? person(0.25) : s === 10 ? person(0.75) : null]), 20000).path;
+	holds(moment, (s) => (s < 4.8 ? person(0.25) : s === 10 ? person(0.75) : s >= 15 ? person(0.25) : null), 20000, (ms) => (ms > 4600 && ms < 15000 && ms !== 10000));
+	assert.ok(step(moment, 20000) <= FAST, 'a step of ' + step(moment, 20000));
+});
+
+test('what is not known yet is not looked ahead: still being looked through, it stays', () => {
+	const soFar = run(film(11, (s) => [s >= 6 ? null : person(0.2)]), 11000).path;
+	for (let t = 6000; t <= 11000; t += 100) assert.ok(Math.abs(soFar.at(t).x - soFar.at(6000).x) < 1e-9);
+});
+
+test('the same paths as the phone app, to the millionth', () => {
+	const numbers = require('./media/track-numbers.json');
+	for (const [name, value] of Object.entries(numbers.maths)) assert.equal(T.N[name], value, name);
+	assert.equal(numbers.cases.length, 5);
+	for (const c of numbers.cases) {
+		const [width, height] = c.picture;
+		const p = T.cropPath(T.chooseSubject(c.looks, { width, height, durationMs: c.durationMs }), { width, height, canvasW: c.canvas, canvasH: 1 });
+		assert.ok(Math.abs(p.cropW - c.cropW) < 1e-6 && Math.abs(p.cropH - c.cropH) < 1e-6, c.name);
+		assert.deepEqual(p.lost.map((l) => [l.fromMs, l.toMs]), c.lost, c.name);
+		assert.deepEqual(p.cuts, c.cuts, c.name);
+		for (const q of c.path) { const got = p.at(q.t); assert.ok(Math.abs(got.x - q.x) < 1e-6 && Math.abs(got.y - q.y) < 1e-6, c.name + ' at ' + q.t + ': ' + got.x + ',' + got.y + ' not ' + q.x + ',' + q.y); }
+	}
 });
 
 test('a picture cut: the crop jumps, and is still on each side', () => {
@@ -196,6 +226,87 @@ test('3 hours are worked out in seconds', () => {
 	holds(p, truth, 3 * 3600000 - 200);
 });
 
+/* ---------------- what the detector is run on ---------------- */
+
+/** A 640 x 360 video watched: [who](t) the boxes there (px). Each part run is noted. */
+function watch(times, who, thumb = () => new Array(576).fill(100)) {
+	const l = T.looker(640, 360), ran = [], looks = [];
+	for (const t of times) {
+		const job = T.plan(l, t, thumb(t)), parts = [];
+		const result = T.run(job, ([x, y, w, h]) => {
+			parts.push([x, y, w, h]);
+			return who(t).filter((b) => b.x + b.w / 2 >= x && b.x + b.w / 2 <= x + w && b.y + b.h / 2 >= y && b.y + b.h / 2 <= y + h).map((b) => Object.assign({}, b, { x: b.x - x, y: b.y - y }));
+		});
+		assert.equal(result.runs, parts.length);
+		looks.push(T.take(l, job, result));
+		ran.push(parts);
+	}
+	return { l, ran, looks, runs: (t) => ran[times.indexOf(t)].length };
+}
+const every = (to) => Array.from({ length: to / 200 + 1 }, (_, i) => i * 200);
+const small = (x) => ({ x, y: 120, w: 30, h: 100, score: 0.8 });
+
+test('once somebody is followed, one run on a square round them; all the picture at the start and about once a second', () => {
+	const got = watch(every(3000), (t) => [small(100 + t / 100)]);
+	for (const t of every(1000)) assert.equal(got.runs(t), 3, 'the first second, the whole picture and both ends, at ' + t);
+	assert.deepEqual(every(3000).slice(6).map(got.runs), [1, 1, 1, 1, 3, 1, 1, 1, 1, 3]);
+	/* the square: the person and half their height round them, never under 160 */
+	const [x, y, w, h] = got.ran[6][0];
+	assert.deepEqual([w, h], [200, 200]);
+	assert.ok(x <= 112 && x + w >= 142 && y <= 120 && y + h >= 220);
+	assert.ok(got.looks.every((l) => l.boxes.length === 1));
+});
+
+test('someone large needs no closer look, and a missed person is looked for in all of it at once', () => {
+	const big = watch(every(2000), () => [{ x: 200, y: 60, w: 90, h: 280, score: 0.9 }]);
+	assert.deepEqual(every(2000).map(big.runs), every(2000).map(() => 1));
+	/* at 1400 they are suddenly at the other end: seen there at once; the old place is given up after 2 s unseen */
+	const jumped = watch(every(5000), (t) => [small(t < 1400 ? 100 : 500)]);
+	assert.equal(jumped.runs(1400), 4, 'the square, then the whole picture and both ends');
+	assert.ok(Math.abs(jumped.looks[7].boxes[0].x * 640 - 500) < 1);
+	assert.equal(jumped.runs(3600), 1, 'followed again, one run');
+});
+
+test('a picture cut is looked at whole, nobody to follow costs one run, and a long absence starts again', () => {
+	const cut = watch(every(2400), () => [small(100)], (t) => new Array(576).fill(t < 1600 ? 100 : 180));
+	assert.equal(cut.runs(1400), 1);
+	assert.equal(cut.runs(1600), 3);
+	const empty = watch(every(2400), () => []);
+	assert.deepEqual([empty.runs(1000), empty.runs(1200), empty.runs(1400), empty.runs(2000)], [3, 1, 1, 3]);
+});
+
+test('stretches: what is wanted and not yet looked through', () => {
+	assert.deepEqual(T.joined([[5000, 6000], [0, 1000], [1100, 2000]]), [[0, 2000], [5000, 6000]]);
+	assert.deepEqual(T.missing([[0, 8000]], [[2000, 4000]]), [[0, 2000], [4000, 8000]]);
+	assert.deepEqual(T.missing([[2100, 3900]], [[2000, 4000]]), []);
+});
+
+test('over a project: the label and corners, the stretches with nobody, and a tap on another person', () => {
+	const box = (x) => ({ x, y: 0.3, w: 0.1, h: 0.5, score: 0.8 });
+	/* two stand still for 4 s, then both are gone */
+	const known = { width: 1280, height: 720, covered: [[0, 10000]], looks: film(10, (s) => (s < 4 ? [box(0.3), box(0.62)] : [])) };
+	const one = T.planTrack(known, 4, 3);
+	const here = T.mark(one, 1000);
+	assert.ok(!here.lost && here.box.x >= 0 && here.box.x + here.box.w <= 1);
+	assert.deepEqual(T.mark(one, 8000), { lost: true, box: null });
+	assert.deepEqual(T.mark(one, 20000), { lost: false, box: null }, 'not looked through yet: nothing is claimed');
+	assert.deepEqual(T.mark(null, 0), { lost: false, box: null });
+	assert.equal(one.lost.length, 1);
+	/* on the project's own time: two parts, the second from 6 s of the file */
+	assert.deepEqual(T.lostSpans([{ fromMs: 1000, toMs: 2000 }, { fromMs: 6000, toMs: 7000 }], one), [[1000, 2000]]);
+	/* the other one, tapped, from 2 s on; tapping who is followed already does nothing */
+	const r = one.path.rect(2000), followedOne = T.subjectAt(one, 2000);
+	const other = followedOne.x < 0.45 ? box(0.62) : box(0.3);
+	const tap = T.tapped(known, one, 2000, 2000, (other.x + 0.05 - r.x) / r.w, (0.55 - r.y) / r.h);
+	assert.equal(tap.fromMs, 2000);
+	assert.equal(T.tapped(known, one, 2000, 2000, (followedOne.x + 0.05 - r.x) / r.w, (0.55 - r.y) / r.h), null);
+	const two = T.planTrack(known, 4, 3, T.followed([{ fromMs: 3000, atMs: 3000, x: 0, y: 0 }], tap));
+	assert.ok(Math.abs(T.subjectAt(two, 3000).x - other.x) < 0.02 && Math.abs(T.subjectAt(two, 500).x - followedOne.x) < 0.02);
+	assert.deepEqual(T.followed([{ fromMs: 0 }, { fromMs: 3000 }], { fromMs: 2000 }), [{ fromMs: 0 }, { fromMs: 2000 }]);
+	assert.deepEqual(T.needs([{ fromMs: 200, toMs: 1000 }, { fromMs: 1100, toMs: 2000 }]), [[0, 2500]]);
+	assert.ok(T.anyone([{ fromMs: 0, toMs: 1000 }], known.looks) && !T.anyone([{ fromMs: 6000, toMs: 9000 }], known.looks));
+});
+
 /* ---------------- the finder, in a browser ---------------- */
 
 test('the finder follows a real person in a video: plain http, the PC\'s policy, no internet', { timeout: 180000 }, async () => {
@@ -239,7 +350,11 @@ test('the finder follows a real person in a video: plain http, the PC\'s policy,
 			const found = await SubjectTrack.find(source, { onProgress: (p) => progress.push(p) });
 			const took = performance.now() - started;
 			const again = await SubjectTrack.find(source);
-			return { secure: isSecureContext, can: SubjectTrack.can(), stopped, found, took, progress, again: again.looks.length };
+			/* only the stretches wanted, then the rest */
+			const part = await SubjectTrack.find({ url: 'walk.webm', name: 'part', size: 1 }, { need: [[2000, 4000]] });
+			const covered = JSON.stringify(part.covered), first2 = part.looks.length;
+			const rest = await SubjectTrack.find({ url: 'walk.webm', name: 'part', size: 1 });
+			return { part: { covered, looks: first2, done: part.done }, rest: { covered: rest.covered, looks: rest.looks.length, times: rest.looks.map((l) => l.t) }, secure: isSecureContext, can: SubjectTrack.can(), stopped, found, took, progress, again: again.looks.length };
 		});
 		assert.equal(got.secure, false);
 		assert.equal(got.can.ok, true);
@@ -252,6 +367,12 @@ test('the finder follows a real person in a video: plain http, the PC\'s policy,
 		assert.equal(got.progress.at(-1), 1);
 		assert.ok(got.progress[0] > 0.3, 'it started over');
 		assert.equal(got.again, got.found.looks.length);
+		assert.equal(got.part.covered, '[[2000,4000]]');
+		assert.ok(got.part.done && got.part.looks >= 8 && got.part.looks <= 11, JSON.stringify(got.part));
+		assert.deepEqual(got.rest.covered, [[0, got.found.durationMs]]);
+		assert.equal(new Set(got.rest.times).size, got.rest.times.length, 'no moment twice');
+		/* most looks are one run, not the whole picture and both ends */
+		assert.ok(got.found.runs <= 2 * (got.found.looks.length - got.stopped.looks), got.found.runs + ' runs');
 		console.log(`# ${got.found.looks.length - got.stopped.looks} looks of 1280x720 in ${Math.round(got.took)} ms; people in ${got.found.looks.filter((l) => l.boxes.length).length} of ${got.found.looks.length}`);
 		/* the person is 259 px wide at 420 tall and goes from x = 60 to 961 of 1280 */
 		const truth = (s) => ({ x: (60 + (1280 - 265 - 120) * s / 8 + 0.15 * 265) / 1280, y: (150 + 0.08 * 420) / 720, w: 0.56 * 265 / 1280, h: 0.86 * 420 / 720 });

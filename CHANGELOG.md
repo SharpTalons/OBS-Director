@@ -19,10 +19,12 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: **Settings, Listening, Spectrum smoothing** sets how fast the spectrum falls back, from Very slow to Very fast (Medium to start with).
 - Phone: **the player's spectrum can fill the screen:** Full screen at its top left turns it to landscape, with the player's keys and waveform in a see-through panel at the bottom that can be put away to the side.
 - Browser and PC app: **Center playhead**, a new key beside Whole clip in the audio or clip editor. It keeps the zoom and puts the playhead in the middle, also near the start or the end of the recording.
+- Browser: **Track subject** on a video's Canvas tab keeps a person in frame when a new shape cuts the picture; tap someone else to follow them instead. It all happens in the browser.
 
 ### Changed
 - Phone: a Clip Studio project comes back with the tab, playhead and timeline zoom you left, and the project's name is at the top.
 - Browser: **Clip Studio now lists a clip's projects,** on its sound or its video, with the one you worked on last first. Press **New project** to start another; rename or delete one from its ⋮ (with Undo). Projects you made before are in the list with their work, and each comes back with its playhead, tab and timeline zoom.
+- Browser: in Clip Studio, the **Fill** key is lit while the picture fills the frame, like the other chosen keys.
 - Phone: **Edit audio opens with the playhead where you were listening or watching,** not at the clip's start.
 - Browser: **Edit audio opens with the playhead where you were listening,** also when you were watching the clip's video, and at the clip's start once it has played to the end.
 - Phone: on **Recordings**, each date is now written in full above its ring ("Sunday, 27 December 2026"), with "Today · 2 recordings · 1 clip" under it, and the ring goes round that date's recordings only. The month heading and the date tile are gone.

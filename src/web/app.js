@@ -131,6 +131,8 @@ function icon(name, size = 20) {
 		more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
 		moreV: '<circle cx="12" cy="5" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="12" cy="19" r="1.2"/>',
 		aspect: '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 12V9h3M17 12v3h-3"/>',
+	/* a person in frame corners */
+	track: '<path d="M3 7V3h4M17 3h4v4M21 17v4h-4M7 21H3v-4"/><circle cx="12" cy="9" r="2.5"/><path d="M7.5 18c.5-5 8.5-5 9 0"/>',
 		cover: '<rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 15l4-4 4 4 2-2 6 6"/><circle cx="15" cy="9" r="1.5"/>',
 		zoomIn: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6M11 8v6"/>',
 		zoomOut: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5M8 11h6"/>',
@@ -8812,15 +8814,80 @@ if (studioNews) studioNews.onmessage = (e) => {
 	if (list) list.refresh();
 };
 /**
+ * A journal for the projects, in localStorage, which is written at once, even by a page on its way out. The database isn't:
+ * a write reads the record first and puts the new one when that answers, and a page that has gone by then has stored
+ * nothing. So each new version is noted here as its write starts, without its pictures and songs (they are in the stored
+ * record already, by their ids), and the note goes once the database has committed it. Projects.recover reads the rest.
+ * Where localStorage is full or blocked there is no note, and saving is as it would be without one.
+ */
+const Notes = {
+	PRE: 'studioNote:',
+	tab: Math.random().toString(36).slice(2),
+	n: 0,
+	get(key) { const x = store.get(this.PRE + key, null); return x && readable(key, x.p) && Array.isArray(x.base) ? x : null; },
+	keys() {
+		const pre = 'obsdirector.' + this.PRE, out = [];
+		try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k.startsWith(pre)) out.push(k.slice(pre.length)); } } catch { /* blocked */ }
+		return out;
+	},
+	/** Notes [p]. [seen]: the versions it may be written over; [had]: it was stored; [name]: as the editor got it. Gives the note's stamp. */
+	put(p, { seen = [], had = false, name } = {}) {
+		const was = this.get(p.key), mine = was && was.tab === this.tab, stamp = this.tab + ':' + ++this.n;
+		const base = [...new Set([...(mine ? [...was.base, was.p.updatedAt] : []), ...seen])].slice(-40);
+		let plain;
+		try { plain = JSON.parse(JSON.stringify(p, (k, v) => (v instanceof Blob ? { blob: v.size } : v))); } catch { return null; }
+		store.set(this.PRE + p.key, { tab: this.tab, stamp, base, had: !!(had || (mine && was.had)), name, p: plain });
+		return stamp;
+	},
+	/** Away with [key]'s note; with [stamp], only if it is still that one. */
+	drop(key, stamp) {
+		if (stamp !== undefined && (this.get(key) || {}).stamp !== stamp) return;
+		try { localStorage.removeItem('obsdirector.' + this.PRE + key); } catch { /* blocked */ }
+	},
+	/* deleted for good, here or in another tab: no note brings these back */
+	isGone: (key) => store.get('studioGone', []).includes(key),
+	gone(key, yes) {
+		const list = store.get('studioGone', []), now = list.filter((k) => k !== key);
+		if (yes) now.push(key);
+		if (yes || now.length !== list.length) store.set('studioGone', now.slice(-500));
+	},
+	/**
+	 * [note]'s project with its pictures and songs put back from [sources] (stored projects, the newest first). A photo
+	 * whose picture was never stored is left out; a song that wasn't gives way to the one stored before it.
+	 */
+	whole(note, sources) {
+		const p = Object.assign({}, note.p), items = sources.flatMap((s) => [...(s.photos || []), ...(s.shots || [])]);
+		const back = (list) => list.map((x) => {
+			if (!x.blob) return x;
+			const had = items.find((y) => String(y.id) === String(x.id) && y.blob instanceof Blob);
+			return had ? Object.assign({}, x, { blob: had.blob }) : null;
+		}).filter(Boolean);
+		p.photos = back(p.photos);
+		p.shots = back(p.shots);
+		if (p.music && p.music.blob) {
+			const songs = sources.map((s) => s.music).filter((m) => m && m.blob instanceof Blob);
+			const same = songs.find((m) => m.name === p.music.name && m.blob.size === p.music.blob.blob);
+			p.music = same ? Object.assign({}, p.music, { blob: same.blob }) : songs[0] || null;
+		}
+		if (p.cover && !String(p.cover).startsWith('at:') && ![...p.photos, ...p.shots].some((x) => x.id === p.cover)) p.cover = '';
+		return p;
+	},
+};
+
+/**
  * Clip Studio's projects, kept in this browser (the 'studio' store, as the app's StudioProjects): one record per project,
  * { job: key (keyClip), v: 2, p: project } with the photos and the song as blobs. A clip has any number. Records of the
- * older video studio ({ job: job id, words, photos }) are a video's project too, while it has no other.
+ * older video studio ({ job: job id, words, photos }) are a video's project too, while it has no other. Where a sound
+ * project has their key (a recording that is its own OBS file), they are a project of their own, under "file|clip id|job id".
  */
 const Projects = {
 	dirty: new Set(),
 	/** projects whose last write didn't work, by key: still what is opened, until one does or the page closes */
 	unsaved: new Map(),
 	writes: new Map(),
+	/** writes of this page not finished yet, by key; and the version of each the database is known to hold */
+	flying: new Map(),
+	sure: new Map(),
 	async get(key) {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return null;
@@ -8829,9 +8896,43 @@ const Projects = {
 	/* A copy waiting to be written is looked for before the stored one is read and again after: one written in between is in
 	   one of the two. It counts while it is the newer: never over something stored since. */
 	async load(key) {
+		if (this.noted(key)) await this.recover(key);
 		const before = this.unsaved.get(key), x = await this.get(key), now = this.unsaved.get(key);
 		const stored = x && x.v === 2 && x.p ? x.p : null, waiting = now || before;
+		if (stored) this.sure.set(key, stored.updatedAt);
 		return waiting && (!stored || waiting.updatedAt > stored.updatedAt || (now && waiting.updatedAt === stored.updatedAt)) ? waiting : stored;
+	},
+	/** Whether [key] has a note that no write of this page is about to take away. */
+	noted(key) {
+		const x = Notes.get(key);
+		return !!x && !(x.tab === Notes.tab && this.flying.get(key));
+	},
+	/**
+	 * The note of [key] is written to the database and taken away: unless the project was deleted, its clip is gone, or what
+	 * is stored was written by someone who hadn't been seen (that one stays). One that can't be written waits as any
+	 * write that didn't work does.
+	 */
+	async recover(key) {
+		const note = Notes.get(key);
+		if (!note) return Notes.drop(key);
+		if (this.gone.has(key) || (recordings.length && !recordings.some((r) => (r.clips || []).some((c) => c.id === keyClip(key))))) return Notes.drop(key);
+		/* a video project made from the older studio's records, not stored yet: their pictures are there */
+		const older = note.p.photos.some((x) => x.blob) ? (await this.records()).filter((x) => x.v !== 2 && Array.isArray(x.photos)) : [];
+		let next = null;
+		const ok = await this.write(key, (cur) => {
+			if (cur ? note.p.updatedAt < cur.updatedAt || !(cur.updatedAt === note.p.updatedAt || note.base.includes(cur.updatedAt)) : note.had || Notes.isGone(key)) return null;
+			next = Notes.whole(note, cur ? [cur, ...older] : older);
+			/* a name given elsewhere since stays, as in save */
+			if (cur && cur.name && note.name !== undefined && next.name === note.name) next.name = cur.name;
+			return next;
+		});
+		if (next && next.dirty) this.dirty.add(key);
+		if (ok) {
+			Notes.drop(key, note.stamp);
+			const held = this.unsaved.get(key);
+			if (next && held && held.updatedAt <= next.updatedAt) this.unsaved.delete(key);
+			if (next) this.tell(key);
+		} else if (next && !this.unsaved.has(key)) this.unsaved.set(key, next);
 	},
 	/** The versions (updatedAt) an editor opening [p] has: its own, and the stored one under a write that didn't work. */
 	async versions(key, p) {
@@ -8844,24 +8945,27 @@ const Projects = {
 	 * read) and gives what to store, or null to leave it. true when that is done; a write that fails leaves what was there.
 	 */
 	async write(key, fn) {
+		this.flying.set(key, (this.flying.get(key) || 0) + 1);
+		const done = (ok) => { this.flying.set(key, this.flying.get(key) - 1); return ok; };
 		/* with the database open already, the transaction starts at once */
 		const db = idb.db || (await idb.open());
-		if (!db || !db.objectStoreNames.contains('studio')) return false;
+		if (!db || !db.objectStoreNames.contains('studio')) return done(false);
 		return new Promise((res) => {
+			let put = null;
 			try {
 				const tx = db.transaction('studio', 'readwrite'), store = tx.objectStore('studio');
-				tx.oncomplete = () => res(true);
+				tx.oncomplete = () => { if (put) { this.sure.set(key, put.updatedAt); Notes.gone(key, false); } res(true); };
 				tx.onerror = tx.onabort = () => res(false);
 				const had = store.get(key);
 				had.onsuccess = () => {
 					try {
 						const next = fn(had.result && had.result.v === 2 && had.result.p ? had.result.p : null);
-						if (next) store.put({ job: key, v: 2, at: Date.now(), p: next });
+						if (next) { store.put({ job: key, v: 2, at: Date.now(), p: next }); put = next; }
 						if (tx.commit) tx.commit();
 					} catch { try { tx.abort(); } catch { res(false); } }
 				};
 			} catch { res(false); }
-		});
+		}).then(done);
 	},
 	/** Other tabs hear of a write. */
 	tell(key) { if (studioNews) studioNews.postMessage(key); },
@@ -8874,16 +8978,20 @@ const Projects = {
 	async save(p, { seen, had, name } = {}) {
 		if (this.gone.has(p.key)) return { ok: true, deleted: true };
 		if (p.dirty) this.dirty.add(p.key); else this.dirty.delete(p.key);
+		/* noted first, before anything is waited for; a version the database has (the playhead alone moved) needs none */
+		const note = this.sure.get(p.key) === p.updatedAt ? null : Notes.put(p, { seen: seen ? [...seen] : [], had, name });
 		const n = (this.writes.get(p.key) || 0) + 1;
 		this.writes.set(p.key, n);
 		let theirs = null, deleted = false, out = p;
 		const ok = await this.write(p.key, (cur) => {
-			if (seen && cur && !seen.has(cur.updatedAt)) { theirs = cur; return null; }
+			/* the same version as this one isn't someone else's: its note may have been written before it */
+			if (seen && cur && cur.updatedAt !== p.updatedAt && !seen.has(cur.updatedAt)) { theirs = cur; return null; }
 			if (had && !cur) { deleted = true; return null; }
 			out = cur && name !== undefined && p.name === name && cur.name ? Object.assign({}, p, { name: cur.name }) : p;
 			if (seen) seen.add(out.updatedAt);
 			return out;
 		});
+		if (note && (ok || theirs || deleted)) Notes.drop(p.key, note);
 		if (theirs || deleted) return { ok: true, theirs, deleted };
 		/* only the newest write of a project has the say */
 		if (this.writes.get(p.key) === n) { if (ok) this.unsaved.delete(p.key); else this.unsaved.set(p.key, out); }
@@ -8893,12 +9001,15 @@ const Projects = {
 	/** One change made to the project as it is stored now ([fn] as write's): nothing else of it is touched. */
 	async patch(key, fn) {
 		if (this.gone.has(key)) return true;
-		let next = null;
+		if (this.noted(key)) await this.recover(key);
+		let next = null, note = null;
 		const ok = await this.write(key, (cur) => {
 			const held = this.unsaved.get(key);
 			next = fn(held && (!cur || held.updatedAt >= cur.updatedAt) ? held : cur);
+			if (next) note = Notes.put(Object.assign({}, next, { key }), { seen: cur ? [cur.updatedAt] : [], had: !!cur });
 			return next;
 		});
+		if (ok && note) Notes.drop(key, note);
 		if (next) {
 			if (ok) { this.unsaved.delete(key); this.tell(key); } else this.unsaved.set(key, next);
 			if (next.dirty) this.dirty.add(key);
@@ -8909,7 +9020,12 @@ const Projects = {
 	retry() {
 		for (const [key, p] of this.unsaved) this.patch(key, (cur) => (cur && cur.updatedAt > p.updatedAt ? null : p)).then((ok) => { if (ok) this.unsaved.delete(key); });
 	},
+	/** Every project's note recovered, then every record. */
 	async all() {
+		for (const key of Notes.keys()) if (this.noted(key) || !Notes.get(key)) await this.recover(key);
+		return this.records();
+	},
+	async records() {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return [];
 		const ask = (make) => new Promise((res) => { try { const q = make(db.transaction('studio').objectStore('studio')); q.onsuccess = () => res(q.result); q.onerror = (e) => { e.preventDefault(); res(undefined); }; } catch { res(undefined); } });
@@ -8921,6 +9037,9 @@ const Projects = {
 		return out;
 	},
 	async delete(key) {
+		Notes.gone(key, true);
+		Notes.drop(key);
+		this.sure.delete(key);
 		this.dirty.delete(key);
 		this.unsaved.delete(key);
 		const db = await idb.open();
@@ -8933,7 +9052,8 @@ const Projects = {
 	gone: new Set(),
 	/**
 	 * Clip [c]'s projects, the one worked on last first: { list: [{ key, p, older: the older video studio's records it
-	 * has }], next: the number a new one's name takes }. One kept before projects had names gets one here, the oldest first.
+	 * has }], next: the number a new one's name takes, away: the PC isn't connected and there is old video work whose clip
+	 * can't be told without it }. One kept before projects had names gets one here, the oldest first.
 	 */
 	async forClip(r, c) {
 		/* as load does: the waiting ones before and after, or one written while the others are read is in neither */
@@ -8943,11 +9063,17 @@ const Projects = {
 		for (const [key, p] of this.unsaved) if (!kept.has(key) || p.updatedAt >= kept.get(key).updatedAt) kept.set(key, p);
 		const entries = new Map();
 		for (const [key, p] of kept) if (keyClip(key) === c.id && !(oldKey(key) && !p.name && neverChanged(p, r, c))) entries.set(key, { key, p, older: [] });
+		let away = false;
 		for (const x of all) {
 			if (x.v === 2 || !Array.isArray(x.words) || !Array.isArray(x.photos) || !(x.words.length || x.photos.length)) continue;
 			const j = booth.jobs.find((y) => y.id === x.job && y.clipId === c.id);
-			if (!j) continue;
-			const key = j.file + '|' + c.id;
+			if (!j) {
+				if (state.link !== 'connected' && !booth.jobs.some((y) => y.id === x.job)) away = true;
+				continue;
+			}
+			/* a sound project never hides them or takes them with it: then their key is their own, and stays it once saved */
+			const base = j.file + '|' + c.id, own = base + '|' + x.job;
+			const key = kept.has(own) || (kept.has(base) && kept.get(base).kind !== 'video') ? own : base;
 			if (kept.has(key) && !entries.has(key)) continue;
 			const e = entries.get(key) || { key, older: [], p: null };
 			e.older.push(x);
@@ -8959,7 +9085,7 @@ const Projects = {
 		for (const e of list) { const n = /^Project (\d+)$/.exec(e.p.name || ''); if (n) top = Math.max(top, +n[1]); }
 		for (const e of list.filter((x) => !x.p.name).sort((a, b) => (a.p.updatedAt || 0) - (b.p.updatedAt || 0))) await this.rename(e, 'Project ' + ++top, true);
 		list.sort((a, b) => (b.p.updatedAt || 0) - (a.p.updatedAt || 0));
-		return { list: list.filter((e) => !this.hidden.has(e.key)), next: top + 1 };
+		return { list: list.filter((e) => !this.hidden.has(e.key)), next: top + 1, away };
 	},
 	/** Gives [e] (of forClip) the name [name]; only the name (and when it was made, if it didn't say) is added to what is
 	 * stored now. [unnamed]: only if it still has none. false when it couldn't be written. */
@@ -8973,6 +9099,8 @@ const Projects = {
 			for (const old of e.older) { const q = store.get(old.job); q.onsuccess = () => { if (q.result && !(unnamed && q.result.name)) store.put(Object.assign(q.result, { name })); }; }
 			return new Promise((res) => { tx.oncomplete = () => res(true); tx.onerror = tx.onabort = () => res(false); });
 		}
+		/* a name the person gave is noted at once, as the editor's work is */
+		if (!unnamed) Notes.put(Object.assign({}, e.p, { key: e.key }), { seen: [e.p.updatedAt], had: true });
 		return this.patch(e.key, (p) => {
 			if (!p) return null;
 			if (unnamed && p.name) { e.p.name = p.name; return null; }
@@ -8982,6 +9110,8 @@ const Projects = {
 	/** It and what it was made from go. */
 	async drop(e) {
 		this.gone.add(e.key);
+		Notes.gone(e.key, true);
+		Notes.drop(e.key);
 		Drafts.clear(e.key);
 		for (const x of e.older) await this.delete(x.job);
 		await this.delete(e.key);
@@ -9046,6 +9176,18 @@ const Studios = {
 };
 const NOT_SAVED = 'Your work couldn’t be saved. Free up some space, then change something to try again.';
 
+/* Track subject: the finder and the maths (track.js) are fetched only when first wanted. */
+let trackScript = null;
+function loadTracking() {
+	if (window.SubjectTrack) return Promise.resolve();
+	if (!trackScript) trackScript = new Promise((ok, no) => { const el = h('script', { src: 'track.js' }); el.onload = () => ok(); el.onerror = () => { trackScript = null; el.remove(); no(new Error('track.js')); }; document.head.append(el); });
+	return trackScript;
+}
+const NOBODY = 'No person found in this video. The middle is shown.';
+const NOTHING_TO_FOLLOW = 'The whole picture shows, so there is nothing to follow. Choose another shape, or Fill.';
+const CANT_TRACK = 'Subject tracking can’t run in this browser.';
+const LOOK_FAILED = 'Subject tracking couldn’t look through this video. The middle is shown.';
+
 /**
  * Clip Studio: one editor for a clip's sound (photos and words over it, music under it) and for its extracted video
  * (words and photos over it), in the grammar every editor has: edTop, the picture, edTransport, the timeline, a row of
@@ -9063,6 +9205,8 @@ function clipStudio(r, c, o, saved, cat) {
 		/* a sound project starts with the clip's note low on the picture for its first 4 s */
 		words: !video && note ? [{ id: newId(), kind: 'text', text: note, line2: '', look: 'plain', fromMs: 0, toMs: Math.min(4000, Cuts.total(parts)), x: -1, y: 0.86, scale: 1 }] : [],
 		shots: [], photos: [], music: null, shape: video ? null : 'tall', fill: true, zoom: true, between: 'dissolve', soundVolume: 1, cover: '',
+		/* Track subject: where the shape cuts the picture, the crop follows a person; [follows]: people chosen by a tap */
+		track: false, follows: [],
 		layers: ['WORDS', 'PHOTOS', 'VIDEO', 'VIDEO_SOUND', 'MUSIC'].map((kind, i) => ({ id: i + 1, kind })),
 		fileName: studioFileName(r, c), small: false, playheadMs: 0, tab: 'picture', pps: 0, dirty: false,
 		name: o.name || 'Project 1', clip: c.id, createdAt: Date.now(), updatedAt: Date.now(),
@@ -9237,6 +9381,156 @@ function clipStudio(r, c, o, saved, cat) {
 	const toggle = () => (S.playing ? stopPlay() : play());
 	function seek(t) { const was = S.playing; if (was) stopPlay(); S.t = Math.max(0, Math.min(total(), Math.round(t))); if (video) vidAt(S.t); if (was) play(); else { frame(); paintTl(); paintTransport(); } }
 
+	/* ---------- Track subject (video projects): what the parts use is looked through once, while editing goes on; the crop's
+	   path, the marks on the picture and the timeline's lines all come from what is known so far */
+	const trackRatio = () => (video && E.p.shape ? Studio.shapes[E.p.shape].full[0] / Studio.shapes[E.p.shape].full[1] : null);
+	/** Whether this shape cuts the picture, so that there is something to follow. */
+	const canFollow = () => {
+		const shape = trackRatio(), picture = (vid && vid.videoWidth) / (vid && vid.videoHeight) || 16 / 9;
+		return !!shape && E.p.fill && (shape / picture < 0.999 || picture / shape < 0.999);
+	};
+	const tracked = () => E.p.track && canFollow();
+	let looking = null; // { want, abort, done (a promise of whether it went well) }
+	function stopLooking() { if (looking) looking.abort.abort(); looking = null; S.finding = null; }
+	/** Turned off by itself (nobody there, or it can't be done): no step for Undo. */
+	function trackOff(why) {
+		E.p = Object.assign({}, E.p, { track: false, updatedAt: Date.now() });
+		toast(why);
+		keepNow(); if (dlg.isConnected) paint();
+	}
+	/** Starts, restarts or stops the looking to match the project; gives the promise of it. */
+	function trackSync() {
+		if (!tracked() || !dlg.isConnected) { if (looking) stopLooking(); return Promise.resolve(false); }
+		const want = JSON.stringify(E.p.parts.map((p) => [p.fromMs, p.toMs]));
+		if (looking && looking.want === want) return looking.done;
+		stopLooking();
+		if (!E.p.parts.length || !S.vlen) return Promise.resolve(false);
+		const abort = new AbortController(), mine = { want, abort };
+		looking = mine;
+		mine.done = (async () => {
+			try {
+				await loadTracking();
+				if (!SubjectTrack.can().ok) { trackOff(CANT_TRACK); return false; }
+				const need = SubjectTrack.needs(E.p.parts);
+				let shown = 0;
+				const know = (looks, covered) => { S.known = { looks: looks.slice(), covered, width: vid.videoWidth, height: vid.videoHeight }; };
+				const got = await SubjectTrack.find({ url: o.src, name: o.file + '|' + c.id + '|' + o.job.id, size: (o.job.video && o.job.video.bytes) || 0 }, {
+					need, signal: abort.signal,
+					onProgress: (f, looks, covered) => {
+						if (looking !== mine) return;
+						S.finding = Math.round(f * 100);
+						/* the path is worked out again once a second, not with every look */
+						if (performance.now() - shown > 1000) { shown = performance.now(); know(looks, covered); paintPicture(); }
+						paintFinding();
+					},
+				});
+				if (looking !== mine) return false;
+				know(got.looks, got.covered);
+				S.finding = null;
+				if (!got.done) return false;
+				if (!SubjectTrack.anyone(E.p.parts, got.looks)) trackOff(NOBODY);
+				paintPicture(); paintFinding();
+				return true;
+			} catch (e) {
+				if (looking !== mine) return false;
+				applog.add('W', 'Looking for people failed: ' + (e && e.message));
+				looking = null; S.finding = null;
+				trackOff(LOOK_FAILED);
+				return false;
+			}
+		})();
+		return mine.done;
+	}
+	let planned = null; // [what it was made from, the track]
+	/** The crop's path as known now, or null. */
+	function follow() {
+		if (!tracked() || !S.known || !window.SubjectTrack) return null;
+		const shape = Studio.shapes[E.p.shape].full, from = [S.known, E.p.shape, E.p.follows];
+		if (!planned || planned[0].some((x, i) => x !== from[i])) {
+			const was = planned, newlyFound = !was || was[0][0] !== S.known;
+			planned = [from, SubjectTrack.planTrack(S.known, shape[0], shape[1], E.p.follows)];
+			/* a new finding can change the path under the playhead: the preview goes there smoothly */
+			if (newlyFound && S.finding != null) easeFrom(was ? was[1].path.at(fileTime(S.t)) : { x: 0.5, y: 0.5 }, planned[1].path.at(fileTime(S.t)));
+		}
+		return planned[1];
+	}
+	/* how far the preview's picture still is from the path, going away over half a second; never in the finished video */
+	let ease = null;
+	function easing() {
+		if (!ease) return { x: 0, y: 0 };
+		const u = (performance.now() - ease.at) / 500;
+		if (u >= 1) { ease = null; return { x: 0, y: 0 }; }
+		const left = 1 - u * u * (3 - 2 * u);
+		return { x: ease.x * left, y: ease.y * left };
+	}
+	function easeFrom(before, after) {
+		const still = easing(), x = before.x + still.x - after.x, y = before.y + still.y - after.y;
+		if (Math.abs(x) < 1e-3 && Math.abs(y) < 1e-3) return;
+		const running = !!ease;
+		ease = { x, y, at: performance.now() };
+		const go = () => { if (!ease || !dlg.isConnected) return; frame(); if (ease) requestAnimationFrame(go); };
+		if (!running) requestAnimationFrame(go);
+	}
+	/** the video's own time showing at project time [t] */
+	const fileTime = (t) => (vid && vid.readyState >= 2 ? vid.currentTime * 1000 : Cuts.at(E.p.parts, t)[1]);
+	/** where the video is drawn on a W x H frame, [k] times its size, [shift] to the side for a photo beside the speaker */
+	const videoAt = (t, W, H, k, shift, onScreen) => {
+		const vw = vid.videoWidth, vh = vid.videoHeight, followed = follow();
+		if (!followed) return [(W - vw * k) / 2 - shift, (H - vh * k) / 2];
+		const at = followed.path.at(fileTime(t)), more = onScreen ? easing() : { x: 0, y: 0 };
+		at.x += more.x; at.y += more.y;
+		return [W / 2 - at.x * vw * k - shift, H / 2 - at.y * vh * k];
+	};
+	const paintPicture = () => { if (dlg.isConnected) { frame(); paintTl(); } };
+	/** The label and, round the person followed, four corner marks: on the preview only, never in the video. */
+	const badge = h('div.cs-tracking', { role: 'status', hidden: true });
+	let badgeSaid = '';
+	function paintMarks(g, W, H, t) {
+		const followed = follow(), on = tracked();
+		const m = on && followed ? SubjectTrack.mark(followed, fileTime(t)) : { lost: false, box: null };
+		const said = !on ? '' : m.lost ? 'Not found here' : 'Tracking';
+		if (said !== badgeSaid) {
+			badgeSaid = said;
+			badge.replaceChildren(said ? icon('track', 14) : '', said);
+			badge.classList.toggle('lost', m.lost);
+		}
+		badge.hidden = !said;
+		if (said) { badge.style.left = prev.offsetLeft + 8 + 'px'; badge.style.top = prev.offsetTop + 8 + 'px'; }
+		if (!m.box) return;
+		const more = easing(), side = 0.25 * VS.beside(overPhotos(t), t) + (more.x * vid.videoWidth * Math.max(W / vid.videoWidth, H / vid.videoHeight)) / W, down = (more.y * vid.videoHeight * Math.max(W / vid.videoWidth, H / vid.videoHeight)) / H, inside = (v, size) => Math.max(1, Math.min(size - 1, v));
+		const x0 = inside((m.box.x - side) * W - 4, W), x1 = inside((m.box.x - side + m.box.w) * W + 4, W), y0 = inside((m.box.y - down) * H - 4, H), y1 = inside((m.box.y - down + m.box.h) * H + 4, H);
+		const arm = Math.min(14, (x1 - x0) / 3, (y1 - y0) / 3);
+		g.save(); g.strokeStyle = tokenColour('--on-picture'); g.globalAlpha = 0.85; g.lineWidth = 2; g.beginPath();
+		for (const [x, dx] of [[x0, arm], [x1, -arm]]) for (const [y, dy] of [[y0, arm], [y1, -arm]]) { g.moveTo(x + dx, y); g.lineTo(x, y); g.lineTo(x, y + dy); }
+		g.stroke(); g.restore();
+	}
+	/** A tap on another person in the picture ([fx], [fy] of the frame): followed from that part's start on. */
+	function followTap(fx, fy) {
+		const followed = follow();
+		if (!followed) return false;
+		const i = Cuts.at(E.p.parts, S.t)[0], t = fileTime(S.t);
+		const tap = SubjectTrack.tapped(S.known, followed, E.p.parts[i].fromMs, t, fx + 0.25 * VS.beside(overPhotos(S.t), S.t), fy);
+		if (!tap) return false;
+		edit((p) => Object.assign({}, p, { follows: SubjectTrack.followed(p.follows, tap) }));
+		toast('Following this person');
+		return true;
+	}
+	/* the slim line over the timeline while the looking goes on */
+	const findingText = h('span.grow'), findingBar = h('i');
+	const finding = h('div.cs-finding', { hidden: true }, h('div.cs-finding-row', findingText, h('button.btn.text', { type: 'button', 'data-key': 'track-stop', onclick: () => { stopLooking(); edit((p) => Object.assign({}, p, { track: false })); paint(); } }, 'Stop')), h('div.cs-finding-bar', findingBar));
+	function paintFinding() {
+		finding.hidden = S.finding == null;
+		if (S.finding != null) { findingText.textContent = 'Finding the person · ' + S.finding + '%'; findingBar.style.width = S.finding + '%'; }
+		if (S.exporting && S.exporting.finding && S.exporting.pct !== S.finding && S.finding != null) { S.exporting.pct = S.finding; paintSheet(); }
+	}
+	const trackKey = () => edKey('Track subject', 'track', async () => {
+		if (E.p.track) { stopLooking(); edit((p) => Object.assign({}, p, { track: false })); return paint(); }
+		if (!canFollow()) return toast(NOTHING_TO_FOLLOW);
+		try { await loadTracking(); } catch { return toast(CANT_TRACK); }
+		if (!SubjectTrack.can().ok) return toast(CANT_TRACK);
+		if (!E.p.track) edit((p) => Object.assign({}, p, { track: true }));
+	}, { on: E.p.track, key: 'track', name: 'Track subject: ' + (E.p.track ? 'on' : 'off') });
+
 	/* ---------- the picture */
 	const prev = h('canvas.cs-canvas', { 'aria-label': 'The picture. Tap words or a photo to choose it, elsewhere to play or pause' });
 	const pictureBox = h('div.cs-picture', prev);
@@ -9277,7 +9571,8 @@ function clipStudio(r, c, o, saved, cat) {
 			const ph = overPhotos(t), shift = 0.25 * W * VS.beside(ph, t);
 			if (vid && vid.readyState >= 2) {
 				const vw = vid.videoWidth, vh = vid.videoHeight, k = E.p.shape ? (E.p.fill ? Math.max(W / vw, H / vh) : Math.min(W / vw, H / vh)) : W / vw;
-				g.drawImage(vid, (W - vw * k) / 2 - shift, (H - vh * k) / 2, vw * k, vh * k);
+				const [vx, vy] = videoAt(t, W, H, k, shift, g.canvas === prev);
+				g.drawImage(vid, vx, vy, vw * k, vh * k);
 			}
 			VS.drawPhotos(g, W, H, ph, t, wordsAt(t).some((w) => w.kind === 'lower'));
 		} else drawShots(g, W, H, t);
@@ -9292,6 +9587,7 @@ function clipStudio(r, c, o, saved, cat) {
 		pv = { W, H };
 		const g = prev.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
 		drawFrame(g, W, H, S.t);
+		if (video) paintMarks(g, W, H, S.t);
 		/* what is chosen, outlined; the centre line while words snap to it */
 		const sel = S.sel, mark = tokenColour('--on-picture');
 		if (sel && sel.type === 'words') { const w = E.p.words.find((x) => x.id === sel.id); const L = w && S.t >= w.fromMs && S.t < w.toMs ? WordsLayout.layout(w, W, H, g) : null; if (L) { g.strokeStyle = mark; g.lineWidth = 3; g.beginPath(); g.roundRect ? g.roundRect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8, 10) : g.rect(L.box.l - 4, L.box.t - 4, L.box.r - L.box.l + 8, L.box.b - L.box.t + 8); g.stroke(); } }
@@ -9302,7 +9598,7 @@ function clipStudio(r, c, o, saved, cat) {
 		paintTime();
 	}
 	const emptyNote = h('div.cs-empty', h('p', 'Play the sound now, or add photos and words'), h('button.btn.tonal', { type: 'button', onclick: () => addPhotosNow() }, icon('plus', 18), 'Add photos'));
-	pictureBox.append(emptyNote);
+	pictureBox.append(emptyNote, badge);
 
 	/* ---------- the timeline: a gutter of layer icons, the lanes sliding under a fixed playhead in the middle */
 	const RULER = 26, GUT = 44, GAP = 6, HANDLE = 14, GRAB = 22;
@@ -9379,6 +9675,8 @@ function clipStudio(r, c, o, saved, cat) {
 				if (mp) wave(y, hh, tokenColour('--purple-ink'), (t) => peakAt(mp, m.startMs + t) * Math.min(1, Studio.musicGain(m, duck, t, L) / Math.max(0.05, m.volume)));
 				g.fillStyle = tokenColour('--purple-ink'); g.font = 12 * textScale() + 'px ' + font; g.textBaseline = 'top'; g.fillText(m.name + (S.songBad ? ' · can’t be played here' : ''), Math.max(bx, 0) + 8, y + 3);
 			}
+			/* Track subject: where nobody is found, a thin amber line along the top of the video */
+			if (b.type === 'part' && b.lane === 'VIDEO' && tracked()) { g.fillStyle = tokenColour('--amber-ink'); for (const [a, z] of follow() ? window.SubjectTrack.lostSpans(E.p.parts, follow()) : []) g.fillRect(xOf(Math.max(a, b.from)), y, Math.max(0, xOf(Math.min(z, b.to)) - xOf(Math.max(a, b.from))), 3); }
 			g.restore();
 			if (on) {
 				/* chosen: a white outline and a handle at each end */
@@ -9640,7 +9938,8 @@ function clipStudio(r, c, o, saved, cat) {
 			if (g1.chosen && (g1.moved || g1.pinch)) return;
 			if (g1.pinch) { frame(); return; }
 			if (g1.target && !g1.moved && !g1.chosen && g1.target.type !== 'shot') { S.sel = { type: g1.target.type, id: g1.target.id }; S.tab = g1.target.type === 'words' ? 'words' : 'picture'; S.slider = null; stopPlay(); paint(); return; }
-			if (!g1.moved && !g1.pinch) toggle();
+			/* Track subject: a tap on another person follows them; anywhere else plays or pauses, as before */
+			if (!g1.moved && !g1.pinch && !(tracked() && followTap((e.clientX - g1.box.left) / g1.box.width, (e.clientY - g1.box.top) / g1.box.height))) toggle();
 			frame();
 		},
 	});
@@ -9761,7 +10060,7 @@ function clipStudio(r, c, o, saved, cat) {
 	const topHost = h('div.cs-top-host'), trHost = h('div.cs-tr-host'), toolsHost = h('div.cs-tools-host'), tabsHost = h('div.cs-tabs-host'), sheetHost = h('div.st-sheet-host'), viewer = h('div.st-viewer');
 	const fullBar = h('div.cs-fullbar');
 	const timeEl = h('div.cs-time');
-	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, tl), toolsHost, tabsHost);
+	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, finding, tl), toolsHost, tabsHost);
 	dlg.append(body, fullBar, viewer, sheetHost, picker, songPicker);
 	function paintTime() { timeEl.replaceChildren(h('b', shortTime(S.t)), h('span', ' / ' + clipLength(total()))); }
 	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }],
@@ -9797,11 +10096,11 @@ function clipStudio(r, c, o, saved, cat) {
 		setTimeout(() => fillRange(range), 0);
 		return h('div.ex-tools.cs-slider', { role: 'group', 'aria-label': label }, edKey('Done', 'chevDown', () => { commit(); S.slider = null; paint(); }, { key: 'slider-done', name: 'Done with ' + label.toLowerCase() }), h('span.cs-range-l', label), range, out);
 	}
-	const shapeIcon = (ratio) => { const w = ratio >= 1 ? 18 : 18 * ratio, hh = ratio >= 1 ? 18 / ratio : 18; const el = h('span.cs-shape', { style: { width: w + 'px', height: hh + 'px' } }); return el; };
+	const shapeIcon = (ratio) => { const w = ratio >= 1 ? 18 : 18 * ratio, hh = ratio >= 1 ? 18 / ratio : 18; const el = h('span.cs-shape', { style: { width: w + 'px', height: hh + 'px', margin: (22 - hh) / 2 + 'px 0' } }); return el; };
 	const shapeKey = (id, label, ratio) => { const k = edKey(label, 'aspect', () => edit((p) => Object.assign({}, p, { shape: id })), { on: (E.p.shape || null) === id, key: 'shape-' + (id || 'film'), name: label === 'As filmed' ? 'As filmed: the video’s own shape' : 'Shape ' + label }); k.firstChild.replaceWith(shapeIcon(ratio)); return k; };
 	const betweenKey = () => edKey({ dissolve: 'Dissolve', fade: 'Fade', cut: 'Cut' }[E.p.between], 'between', () => edit((p) => Object.assign({}, p, { between: { dissolve: 'fade', fade: 'cut', cut: 'dissolve' }[p.between] })), { on: E.p.between !== 'cut', key: 'between', name: 'Between photos: ' + E.p.between + '. Tap for the next' });
 	const zoomKey = () => edKey('Slow zoom', 'search', () => edit((p) => Object.assign({}, p, { zoom: !p.zoom })), { on: E.p.zoom, key: 'slow-zoom' });
-	const fillKey = () => edKey(E.p.fill ? 'Fill' : 'Fit', 'aspect', () => edit((p) => Object.assign({}, p, { fill: !p.fill })), { key: 'fill', name: E.p.fill ? 'Fill the frame (tap to fit the whole picture)' : 'Fit the whole picture (tap to fill the frame)' });
+	const fillKey = () => edKey(E.p.fill ? 'Fill' : 'Fit', 'aspect', () => edit((p) => Object.assign({}, p, { fill: !p.fill })), { on: !!E.p.fill, key: 'fill', name: E.p.fill ? 'Fill the frame (tap to fit the whole picture)' : 'Fit the whole picture (tap to fill the frame)' });
 	const done = () => edKey('Done', 'chevDown', () => { S.sel = null; S.slider = null; paint(); }, { key: 'done', name: 'Done: let go' });
 	function paintTools() {
 		const p = E.p, sel = S.sel;
@@ -9855,7 +10154,7 @@ function clipStudio(r, c, o, saved, cat) {
 				VIDEO: [h('span.cs-note', 'The video itself: choose a part on it to cut')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
 			row = [done(), ...what];
 		} else row = {
-			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey()],
+			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey(), ...(video ? [trackKey()] : [])],
 			trim: () => [edKey('Split', 'split', split, { key: 'split', name: 'Split at the line' }), edKey('Cut before', 'cutBefore', cutBefore, { key: 'cut-before', name: 'Cut before the line' }), edKey('Cut after', 'cutAfter', cutAfter, { key: 'cut-after', name: 'Cut after the line' }),
 				edKey('Cut out', 'cut', () => { stopPlay(); S.mark = S.t; S.sel = null; paint(); }, { main: true, key: 'cut-out', name: 'Cut out: marks the line, then move it to where the cut ends' }),
 				isCut() ? edKey('Bring back cuts', 'restore', bringBack, { key: 'bring-back' }) : null],
@@ -9864,7 +10163,12 @@ function clipStudio(r, c, o, saved, cat) {
 				edKey('Clip sound', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'sound-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'edit-audio', name: 'Edit audio: the clip’s own ends and cut-outs' })],
 			words: () => [edKey('Title', 'text', () => newWords('title'), { main: true, key: 'add-title' }), edKey('Lower third', 'list', () => newWords('lower'), { key: 'add-lower' }), edKey('Text', 'edit', () => newWords('text'), { key: 'add-text' })],
 		}[S.tab]();
-		toolsHost.replaceChildren(edTools(row, { label: 'Tools' }));
+		/* the video's Canvas tab has seven keys: they share the width, so Track subject is in sight; with large text or on a
+		   narrow screen there isn't room for that, and the row scrolls. As the phone app */
+		const shapes = video && S.tab === 'canvas';
+		const bar = edTools(row, { label: 'Tools', fit: shapes && innerWidth >= 360 && parseFloat(getComputedStyle(document.documentElement).fontSize) <= 20 });
+		if (S.tab === 'canvas') bar.classList.add('cs-shapes');
+		toolsHost.replaceChildren(bar);
 	}
 	function paintTabs() { const t = edTabs(Studio.cats, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
 
@@ -9999,7 +10303,7 @@ function clipStudio(r, c, o, saved, cat) {
 				h('small.st-hint-line', 'About ' + mb(p.small) + (p.small ? ', a small file for chats' : ''))),
 			h('div.st-field', h('small', 'Thumbnail'), coverRow(moment)),
 			h('div.st-field', h('small', 'What’s in it'), h('div.cs-what', what))];
-		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')), h('button.btn.outline', { type: 'button', 'data-key': 'export-stop', onclick: () => ex.stop() }, 'Stop')));
+		if (ex) kids.push(h('div.st-progress', h('div.grow', h('div', ex.finding ? 'Finding the person · ' + ex.pct + '%' : 'Making the video… ' + ex.pct + '%'), h('div.bar', h('i', { style: { width: ex.pct + '%' } })), h('small', 'It plays through once while it is made. Keep this tab open.')), h('button.btn.outline', { type: 'button', 'data-key': 'export-stop', onclick: () => ex.stop() }, 'Stop')));
 		else kids.push(failed ? h('p.st-fail', { role: 'alert' }, 'The export didn’t finish, so nothing was saved. Your edits are kept: you can try again.') : null, h('button.btn.primary.big.st-go', { type: 'button', 'data-key': 'export-go', onclick: () => makeVideo() }, icon('export', 18), 'Export video'));
 		return sheet('Export', kids, () => { if (!S.exporting) { S.sheet = null; paint(); } });
 	}
@@ -10042,6 +10346,17 @@ function clipStudio(r, c, o, saved, cat) {
 	async function makeVideo() {
 		if (!window.MediaRecorder || !window.HTMLCanvasElement.prototype.captureStream) return toast('This browser can’t make videos. Try Chrome, Edge or Safari 14.1 or later.');
 		stopPlay(); ac.resume();
+		/* with Track subject, the looking finishes first: never a video with the person cut off for want of it */
+		if (tracked()) {
+			let stop = false;
+			S.exporting = { finding: true, pct: S.finding || 0, stop: () => { stop = true; S.exporting = null; paint(); } };
+			paint();
+			const went = await trackSync();
+			if (stop || !dlg.isConnected) return;
+			S.exporting = null;
+			/* nobody there: tracking is off now and the middle is shown, which is what was said; anything else: no video */
+			if (!went) { if (S.sheet) S.sheet.failed = true; return paint(); }
+		}
 		const sz = frameSize(E.p.small), kind = recorderType(), cv = h('canvas', { width: sz.w, height: sz.h }), g = cv.getContext('2d');
 		const cover = await coverPicture(sz.w, sz.h);
 		const made = E.p;
@@ -10126,6 +10441,7 @@ function clipStudio(r, c, o, saved, cat) {
 		if (S.sheet && !sheetHost.querySelector('.st-sheet')) S.from = document.activeElement && document.activeElement.dataset.key;
 		const had = dlg.contains(document.activeElement);
 		paintTop(); paintTransport(); paintTools(); paintTabs(); paintSheet();
+		if (video) { trackSync(); paintFinding(); }
 		/* a key that had the focus may be gone now: it stays in Clip Studio, or Ctrl+Z and Space would go unheard */
 		if (had && !dlg.contains(document.activeElement)) dlg.focus();
 		requestAnimationFrame(() => { frame(); paintTl(); });
@@ -10144,7 +10460,7 @@ function clipStudio(r, c, o, saved, cat) {
 	}
 	async function close() {
 		if (S.exporting) return;
-		stopPlay(); commit();
+		stopPlay(); commit(); stopLooking();
 		await keepNow();
 		/* a new one with every change undone isn't kept either */
 		if (S.written && unchanged() && !S.draft) await Projects.delete(key);
@@ -10247,6 +10563,7 @@ function clipStudio(r, c, o, saved, cat) {
 					photos: (o.legacy.photos || []).filter((p) => p.blob).map((p) => ({ id: String(p.id || newId()), blob: p.blob, look: p.look || 'corner', corner: p.corner || 'tr', size: p.size || 'm', fromMs: Math.round(p.from || 0), toMs: Math.round(Math.min(S.vlen, p.to || S.vlen)), zoom: p.zoom !== false, fade: p.fade !== false })) });
 			}
 			vidAt(S.t); paint(); grabFrames();
+			if (E.p.track) loadTracking().then(() => { trackSync(); paintPicture(); }).catch(() => trackOff(CANT_TRACK));
 		});
 		vid.addEventListener('seeked', () => { if (!S.playing) frame(); });
 		vid.addEventListener('loadeddata', () => frame());
@@ -10434,7 +10751,8 @@ function openProjects(r, c) {
 		urls = [];
 		const at = body.scrollTop;
 		body.replaceChildren(h('h2.pj-h', 'Projects'), ...(got.list.length ? got.list.map(rowOf)
-			: [h('div.sp-empty.pj-none', h('b', 'No projects yet'), h('p', 'Start one with this clip. It saves by itself as you work.'))]));
+			: [got.away ? h('div.sp-empty.pj-none', h('p', 'Older video projects show once connected to the PC.'))
+				: h('div.sp-empty.pj-none', h('b', 'No projects yet'), h('p', 'Start one with this clip. It saves by itself as you work.'))]));
 		body.scrollTop = at;
 		dlg.dataset.read = String(mine);
 		snack.replaceChildren(undoing && undoing.kind === 'project' ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text), h('button', { type: 'button', 'data-key': 'pj-undo', onclick: runUndo }, 'Undo')) : '');
@@ -10584,7 +10902,7 @@ async function openVideoStudio(r, c, j, file, { key = file + '|' + c.id, name, i
 			: res.error === 'unknown_job' ? "The PC doesn't have this video any more. Extract it again." : "Couldn't open the video. Try again.");
 	}
 	player.stop();
-	const saved = draft || (await Studios.read(key)), seen = draft ? [] : await Projects.versions(key, saved), legacy = saved || isNew || !oldKey(key) ? null : older.slice().sort((a, b) => b.at - a.at)[0] || (await VS.load(j.id));
+	const saved = draft || (await Studios.read(key)), seen = draft ? [] : await Projects.versions(key, saved), legacy = saved || isNew ? null : older.slice().sort((a, b) => b.at - a.at)[0] || (oldKey(key) ? await VS.load(j.id) : null);
 	clipStudio(r, c, { kind: 'video', job: j, file, src: '/video/' + encodeURIComponent(res.data.token), legacy: legacy && !legacy.v ? legacy : null, key, name: name || (legacy && legacy.name), isNew, seen }, saved);
 }
 

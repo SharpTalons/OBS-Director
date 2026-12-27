@@ -1466,7 +1466,7 @@ dialog.studio.cs:focus { outline: none; } /* it holds the focus only when the ke
 .cs-mark { gap: 8px; }
 .cs-mark-l { flex: 1; min-width: 0; padding-left: 8px; font-size: .875rem; color: var(--text-2); line-height: 1.25; }
 .cs-mark .ex-key.main { flex: 0 1 180px; max-width: 200px; }
-.cs-shape { display: inline-block; box-sizing: border-box; margin: 2px 0; border: 2px solid currentColor; border-radius: 3px; }
+.cs-shape { display: inline-block; box-sizing: border-box; flex: none; border: 2px solid currentColor; border-radius: 3px; }
 .cs-thumb { display: inline-block; width: 30px; height: 22px; border-radius: 4px; background: var(--control) center / cover no-repeat; }
 .cs-note { align-self: center; padding: 0 8px; font-size: .875rem; color: var(--text-2); white-space: nowrap; }
 /* the thumbnail's choices in the Export sheet: one row, sideways */
@@ -2253,3 +2253,21 @@ html.glass .pj-row { background: var(--glass-faint); }
 /* over the editor: the clip's name gives way, whether it is saved doesn't */
 .cs .ex-small { display: flex; white-space: pre; }
 .cs-of { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Clip Studio's Canvas tab: an even gap, one height for all keys (Track subject takes two lines), the icons on one line */
+.ex-tools.cs-shapes { gap: 4px; align-items: stretch; }
+.ex-tools.cs-shapes .ex-key { height: auto; justify-content: flex-start; padding-top: 5px; }
+
+/* Clip Studio's bottom bar fits a narrow screen with large text: the labels stop growing where they would push the screen
+ * sideways (6.15vw is still their full size from 390 wide up), and their lines are as tall as they are */
+.cs-tabs-host .ex-tabs { height: auto; min-height: calc(60px + env(safe-area-inset-bottom)); }
+.cs-tabs-host .ex-tab-l { font-size: clamp(10px, .75rem, 6.15vw); line-height: max(14px, 1.17em); flex: none; }
+
+/* Track subject: on the picture, the label; over the timeline, the line while the person is being found */
+.cs-tracking { position: absolute; display: flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 12px; background: rgba(0, 0, 0, .55); color: var(--on-picture); font-size: 0.8125rem; font-weight: 600; pointer-events: none; }
+.cs-tracking[hidden], .cs-finding[hidden], dialog.cs.full .cs-finding { display: none; }
+.cs-tracking.lost { color: var(--amber-ink); }
+.cs-finding { flex: none; padding: 0 16px; }
+.cs-finding-row { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.cs-finding-bar { height: 2px; background: var(--surface-2); }
+.cs-finding-bar i { display: block; height: 100%; background: var(--blue-ink); }

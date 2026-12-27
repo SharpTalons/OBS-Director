@@ -227,10 +227,12 @@ Two tabs, the same in the app and the browser version: **Clips** (made on the ph
 
 ### Track subject
 
-- A key on a video project's Canvas tab, after Fill/Fit (a person in frame corners), lit while on; the seven keys share the width. Where the whole picture shows, pressing it says there is nothing to follow.
+- A key on a video project's Canvas tab, after Fill/Fit (a person in frame corners), lit while on and kept with the project; the seven keys share the width (they scroll with large text or under 360 wide), with an even gap, one height, and their icons on one line. Where the whole picture shows, pressing it says there is nothing to follow. A sound project has no such key.
 - First the parts used are looked through: "Finding the person · 42%" with **Stop** on a slim line over the timeline; editing goes on and the crop follows as far as it knows. Kept per file.
-- While on, in the preview and full screen only: a "Tracking" label at the top left on a see-through dark ground and four thin light corners round the person; amber "Not found here", no corners, where nobody is found, and a thin amber line along the top of those stretches of the video lane.
-- A tap on another person follows them from the start of that part ("Following this person"). Export and replacing the phone's video wait for the looking, and cut with the path the preview shows.
+- Where the person is lost the crop stays, then glides (eased, at least a second, never quicker than half the picture a second) to where they come back, and is there when they appear. While the looking goes on, a finding that changes the path moves the preview there over half a second.
+- While on, on the preview and full screen only, never in the video: a "Tracking" label at the top left on a see-through dark ground and four thin light corners round the person; amber "Not found here", no corners, where nobody is found, and a thin amber line along the top of those stretches of the video lane. The label is spoken when it changes.
+- A tap on another person follows them from the start of that part ("Following this person"). Export, and replacing the phone's video, wait for the looking and cut with the path the preview shows. On the phone, still pictures inside a video are not looked through and show their middle.
+- **Looking** (the same numbers as the phone app): once somebody is followed, one detector run on a square round where they were; the whole picture and its two ends only in the first second, about once a second, at a picture cut, and when the single run misses.
 
 ## Saved files (the Android app)
 

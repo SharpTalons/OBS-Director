@@ -36,6 +36,11 @@ const N = Object.freeze({
 	GATE_PER_S: 0.6,     // ...and how much further for each second unseen
 	SIZE_GATE: 2.0,      // the same person's height changes less than this
 	START_MS: 1000,      // the subject is picked over the first second
+	/* what the detector is run on (as the phone app's core/SubjectLooker.kt) */
+	FULL_EVERY_MS: 1000, // once somebody is followed, the whole picture is looked at again this often
+	CUT_CHANGE: 28,      // the grey values of a small picture changing this much on average is a picture cut
+	REACH: 0.5,          // a person, in their own heights, can move this far each way between two looks
+	SMALLEST: 160,       // the smallest square (px) looked at
 	/* a picture cut: nothing is near anything that was there before */
 	CUT_NEAR: 0.7,       // in heights
 	CUT_NEAR_MIN: 0.15,  // in picture heights
@@ -48,7 +53,8 @@ const N = Object.freeze({
 	STILL_DRIFT: 0.6,    // of DEAD: more drift than this between halves is walking
 	SMOOTH_R: 10,        // samples each side in the smoothing
 	SMOOTH_PASSES: 2,
-	GLIDE_MS: 1000,      // the way back after a loss starts this long before
+	GLIDE_MS: 1000,      // the way over to where they come back takes at least this long
+	GLIDE_SPEED: 0.5,    // ... and longer, so that it is never quicker than this (picture widths or heights a second)
 });
 
 /* ------------------------------------------------------------------ choosing the subject */
@@ -215,12 +221,57 @@ function cropSize(width, height, canvasW, canvasH) {
 	return { w: Math.min(1, canvas / picture), h: Math.min(1, picture / canvas) };
 }
 
-/** One direction of one shot's path. [size] is the crop's share of the picture that way. */
+/**
+ * One direction of one shot's path. [size] is the crop's share of the picture that way. Where the person is lost, the crop
+ * stays where they were and then goes over to where they come back, so that it is there when they are: each stretch they
+ * are seen in is worked out on its own, and the way from one to the next is laid between.
+ */
 function axis(shot, times, size, before, across) {
 	const n = times.length;
 	if (size >= 1 - 1e-9) return new Float64Array(n).fill(0.5);
 	const low = size / 2, high = 1 - size / 2, seen = shot.seen;
 	if (!seen.length) return new Float64Array(n).fill(clamp(before, low, high));
+
+	/* the stretches without a loss between their sightings */
+	const runs = [];
+	let from = 0;
+	for (let i = 1; i <= seen.length; i++) if (i === seen.length || seen[i][0] - seen[i - 1][0] > N.LOST_MS) {
+		runs.push(seen.slice(from, i));
+		from = i;
+	}
+	const out = new Float64Array(n);
+	let end = -1; // the last sample laid
+	runs.forEach((run, k) => {
+		const first = run[0][0], last = run[run.length - 1][0];
+		/* the samples of this run: from the one at or before the first sighting to the one at or after the last */
+		let a = k === 0 && first - shot.fromMs <= N.LOST_MS ? 0 : clamp(Math.trunc((first - shot.fromMs) / N.STEP_MS), 0, n - 1);
+		const b = k === runs.length - 1 && shot.toMs - last <= N.LOST_MS ? n - 1 : clamp(Math.ceil((last - shot.fromMs) / N.STEP_MS), a, n - 1);
+		a = Math.min(Math.max(a, end + 1), b);
+		const here = through(run, times.subarray(a, b + 1), size, across);
+		if (end < 0) out.fill(here[0], 0, a);
+		else glide(out, times, end, a, here[0]);
+		out.set(here, a);
+		end = b;
+	});
+	out.fill(out[end], end + 1, n);
+	return out;
+}
+
+/** From the sample [from] to the sample [to], where the crop is at [value]: still, then over, easing in and out. */
+function glide(out, times, from, to, value) {
+	if (to <= from + 1) return;
+	const was = out[from];
+	/* (an eased way is 1.5 times as quick at its middle as on average) */
+	const takes = Math.min(Math.max(N.GLIDE_MS, 1500 * Math.abs(value - was) / N.GLIDE_SPEED), times[to] - times[from]);
+	for (let i = from + 1; i < to; i++) {
+		const u = clamp((times[i] - (times[to] - takes)) / takes, 0, 1);
+		out[i] = was + (value - was) * u * u * (3 - 2 * u);
+	}
+}
+
+/** The path through [times] while the person is seen ([seen], with no loss in it). */
+function through(seen, times, size, across) {
+	const n = times.length, low = size / 2, high = 1 - size / 2;
 
 	/* where the middle may be with this box in the picture: head and shoulders inside, with room */
 	const bounds = (b) => {
@@ -237,32 +288,19 @@ function axis(shot, times, size, before, across) {
 		const [ta, a] = seen[at];
 		if (t <= ta || at + 1 >= seen.length) return a;
 		const [tb, b] = seen[at + 1];
-		if (tb - ta > N.LOST_MS) return a;
 		const f = (t - ta) / (tb - ta);
 		return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f, h: a.h + (b.h - a.h) * f };
 	};
-	/* whether anyone has to be in frame at [t]: not in the middle of a loss */
-	const held = (t) => {
-		const ta = seen[at][0];
-		if (t <= ta || at + 1 >= seen.length) return t - ta <= N.LOST_MS && ta - t <= N.LOST_MS;
-		return seen[at + 1][0] - ta <= N.LOST_MS;
-	};
-
 	const hardLo = new Float64Array(n).fill(low), hardHi = new Float64Array(n).fill(high);
 	const softLo = new Float64Array(n), softHi = new Float64Array(n), aim = new Float64Array(n);
 	const limit = (i, [lo, hi]) => { hardLo[i] = Math.max(hardLo[i], lo); hardHi[i] = Math.min(hardHi[i], hi); };
 	let k = 0; // the next sighting not yet passed
 	for (let i = 0; i < n; i++) {
-		const t = times[i], b = boxAt(t), must = held(t);
-		let lo = low, hi = high;
-		if (must) {
-			const two = bounds(b);
-			[lo, hi] = two;
-			/* this sample's limits also hold for the steps on each side of it */
-			limit(i, two);
-			if (i > 0) limit(i - 1, two);
-			if (i + 1 < n) limit(i + 1, two);
-		}
+		const t = times[i], b = boxAt(t), two = bounds(b), [lo, hi] = two;
+		/* this sample's limits also hold for the steps on each side of it */
+		limit(i, two);
+		if (i > 0) limit(i - 1, two);
+		if (i + 1 < n) limit(i + 1, two);
 		/* a sighting between two samples limits both */
 		for (; k < seen.length && seen[k][0] <= t; k++) {
 			if (i > 0 && seen[k][0] > times[i - 1]) {
@@ -272,9 +310,8 @@ function axis(shot, times, size, before, across) {
 			}
 		}
 		aim[i] = clamp(clamp(across ? cx(b) : cy(b), low, high), lo, hi);
-		const free = !must && k < seen.length && seen[k][0] - t <= N.GLIDE_MS;
-		softLo[i] = free ? low : Math.max(lo, aim[i] - N.DEAD * size);
-		softHi[i] = free ? high : Math.min(hi, aim[i] + N.DEAD * size);
+		softLo[i] = Math.max(lo, aim[i] - N.DEAD * size);
+		softHi[i] = Math.min(hi, aim[i] + N.DEAD * size);
 	}
 	for (let i = 0; i < n; i++) {
 		if (hardLo[i] > hardHi[i]) hardLo[i] = hardHi[i] = (hardLo[i] + hardHi[i]) / 2;
@@ -423,6 +460,221 @@ function merge(boxes) {
 	return kept;
 }
 
+/* ------------------------------------------------------------------ what the detector is run on */
+
+/*
+ * As the phone app's core/SubjectLooker.kt, so both look alike: change both. A full look is the whole picture and, for people
+ * far off, two square halves of it. Once somebody is followed, most looks are one run on a square round where they were: a
+ * full look is made only in the first second, about once a second, at a hard cut of the picture, and at once when the single
+ * run doesn't find them. Boxes here are in pixels of the [w] x [h] picture.
+ *
+ * In three steps, so two pictures can be on their way at once: [plan] as a picture is taken, [run] where the detector is,
+ * [take] with the answers in the pictures' order. Step by step, in turn, it does just what the phone does.
+ */
+const looker = (w, h) => ({ w, h, started: -1, fullAt: 0, lookedAt: 0, before: null, them: null, seenAt: 0, epoch: 0 });
+
+const hardCut = (a, b) => a.length === b.length && a.length > 0 && a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length > N.CUT_CHANGE;
+
+/** What to do with the picture at [t] ms; [thumb]: it as a few grey values (0..255), to tell when it cuts. */
+function plan(l, t, thumb) {
+	if (l.started < 0 || t < l.lookedAt) { l.started = t; l.them = null; l.epoch++; }
+	const cut = !!l.before && hardCut(l.before, thumb);
+	l.before = thumb;
+	l.lookedAt = t;
+	/* gone at a cut, or too long to be where they were */
+	if (cut || (l.them && t - l.seenAt > N.LOST_MS)) { l.them = null; l.epoch++; }
+	const due = cut || t - l.started <= N.START_MS || t - l.fullAt >= N.FULL_EVERY_MS;
+	if (due) l.fullAt = t;
+	return { t, due, them: l.them, seenAt: l.seenAt, epoch: l.epoch, w: l.w, h: l.h };
+}
+
+/** Two squares [left, top, width, height] at the ends of a long picture: a small person is twice as big in them. */
+function tiles(w, h) {
+	const side = Math.min(w, h);
+	if (Math.max(w, h) < side * N.TILE_SHAPE) return [];
+	return w > h ? [[0, 0, side, side], [w - side, 0, side, side]] : [[0, 0, side, side], [0, h - side, side, side]];
+}
+/** A box ending at a part's inner edge is part of someone; the other looks have them whole. */
+const cutByTile = (b, [left, top, width, height], w, h) => (left > 0 && b.x <= left + N.TILE_EDGE) || (left + width < w && b.x + b.w >= left + width - N.TILE_EDGE) ||
+	(top > 0 && b.y <= top + N.TILE_EDGE) || (top + height < h && b.y + b.h >= top + height - N.TILE_EDGE);
+
+/** The square looked at for someone at [b]: all of them, and REACH round them. */
+function lookWindow(b, w, h) {
+	/* large already: the whole picture is as close a look as they need */
+	if (b.h >= N.BIG_H * h) return [0, 0, w, h];
+	const short = Math.min(w, h), side = clamp(Math.round(Math.max(b.h * (1 + 2 * N.REACH), b.w + 2 * N.REACH * b.h)), Math.min(N.SMALLEST, short), short);
+	return [clamp(Math.round(cx(b) - side / 2), 0, w - side), clamp(Math.round(cy(b) - side / 2), 0, h - side), side, side];
+}
+
+/** Of [found], who is where [was] was: the nearest of about their size, within reach. */
+function nearest(found, was, t, seenAt, h) {
+	const gate = N.GATE + N.GATE_PER_S * (t - seenAt) / 1000;
+	const fit = found.filter((b) => Math.max(b.h, was.h) / Math.max(1, Math.min(b.h, was.h)) <= N.SIZE_GATE)
+		.map((b) => [b, Math.hypot(cx(b) - cx(was), cy(b) - cy(was)) / Math.max(was.h, 0.1 * h)]).filter((x) => x[1] <= gate);
+	const best = least(fit, (x) => x[1]);
+	return best ? best[0] : null;
+}
+
+/** The detector run as [job] says: [detect](part) gives the people in that part, in its own pixels. */
+function run(job, detect) {
+	const { t, due, them, seenAt, w, h } = job;
+	let runs = 0;
+	const at = (part) => { runs++; return detect(part).map((b) => ({ x: b.x + part[0], y: b.y + part[1], w: b.w, h: b.h, score: b.score })); };
+	const full = () => {
+		let found = at([0, 0, w, h]);
+		/* someone filling much of the frame needs no closer look; a small figure far off does */
+		if (!found.some((b) => b.h >= N.BIG_H * h && b.score >= N.BIG_SCORE))
+			for (const tile of tiles(w, h)) found = found.concat(at(tile).filter((b) => !cutByTile(b, tile, w, h)));
+		return merge(found);
+	};
+	if (!due && them) {
+		const part = lookWindow(them, w, h), found = merge(at(part).filter((b) => !cutByTile(b, part, w, h)));
+		const again = nearest(found, them, t, seenAt, h);
+		if (again) return { found, again, full: false, runs };
+		return { found: full(), full: true, runs };
+	}
+	/* nobody to follow: the whole picture, once, until the next full look */
+	if (!due) return { found: merge(at([0, 0, w, h])), full: false, runs };
+	return { found: full(), full: true, runs };
+}
+
+/** The answer of [job] taken in: who is followed now. Gives the look, in fractions of the picture. */
+function take(l, job, result) {
+	const { t } = job, { w, h } = l;
+	const follow = (b) => { if (job.epoch === l.epoch) { l.them = b; l.seenAt = t; } };
+	if (result.full) {
+		l.fullAt = Math.max(l.fullAt, t);
+		const was = l.them, again = was && job.epoch === l.epoch ? nearest(result.found, was, t, l.seenAt, h) : null;
+		/* in the first second (and with nobody yet) the biggest, most central one, as the path picks them */
+		if (again && t - l.started > N.START_MS) follow(again);
+		else if (!was || t - l.started <= N.START_MS) {
+			const best = least(result.found, (b) => -(b.w * b.h * (1 - Math.abs(cx(b) / w - 0.5))));
+			if (best) follow(best);
+		}
+	} else if (result.again) follow(result.again);
+	const r = (v) => Math.round(v * 10000) / 10000;
+	return { t, boxes: result.found.map((b) => {
+		const x = clamp(b.x / w, 0, 1), y = clamp(b.y / h, 0, 1);
+		return { x: r(x), y: r(y), w: r(clamp(b.w / w, 0, 1 - x)), h: r(clamp(b.h / h, 0, 1 - y)), score: r(b.score) };
+	}) };
+}
+
+/* ------------------------------------------------------------------ stretches of a video */
+
+/** [ranges] ([from, to] in ms) in order, those that touch or nearly do made one. */
+function joined(ranges) {
+	const out = [];
+	for (const [from, to] of ranges.slice().sort((a, b) => a[0] - b[0])) {
+		const last = out[out.length - 1];
+		if (last && from <= last[1] + N.LOOK_MS) last[1] = Math.max(last[1], to);
+		else out.push([from, to]);
+	}
+	return out;
+}
+/** The stretches of [need] not in [covered]; slivers shorter than a look are nothing. */
+function missing(need, covered) {
+	const out = [];
+	for (const [from, to] of joined(need)) {
+		let at = from;
+		for (const [a, b] of covered) {
+			if (b <= at || a >= to) continue;
+			if (a - at >= N.LOOK_MS) out.push([at, a]);
+			at = Math.max(at, b);
+		}
+		if (to - at >= N.LOOK_MS) out.push([at, to]);
+	}
+	return out;
+}
+
+/* ------------------------------------------------------------------ over a Clip Studio project */
+
+/* As the phone app's core/SubjectPlan.kt: what the crop, the picture's marks and the timeline say for one video file. */
+const NEAR_MS = 600, GLIDE_HALF = 500;
+
+/**
+ * The crop's path in a video, from what is known so far. [known]: { looks, covered, width, height }; [follows]: the people
+ * chosen by a tap, [{ fromMs (from where on: a part's start), atMs, x, y }]. Gives { path, shots, lost, covered }.
+ */
+function planTrack(known, canvasW, canvasH, follows = []) {
+	const { looks, covered, width, height } = known;
+	const durationMs = Math.max(covered.reduce((m, c) => Math.max(m, c[1]), 0), looks.reduce((m, l) => Math.max(m, l.t), 0));
+	const sorted = looks.slice().sort((a, b) => a.t - b.t), with_ = (tap) => chooseSubject(sorted, { width, height, durationMs, tap });
+	const subject = with_(null);
+	let shots = subject.shots;
+	for (const f of follows) {
+		const i = shots.findIndex((s, n) => f.atMs >= s.fromMs && (f.atMs < s.toMs || n === shots.length - 1));
+		if (i < 0) continue;
+		const theirs = (with_({ t: f.atMs, x: f.x, y: f.y }).shots[i] || {}).seen;
+		if (!theirs) continue;
+		/* the person before is left a moment early and the new one taken a moment late: the crop goes over, it doesn't jump */
+		const shot = shots[i], half = f.fromMs - shot.fromMs < GLIDE_HALF ? 0 : GLIDE_HALF;
+		const seen = shot.seen.filter((x) => x[0] < f.fromMs - half).concat(theirs.filter((x) => x[0] >= f.fromMs + half));
+		shots = shots.map((s, n) => (n === i ? Object.assign({}, s, { seen }) : s));
+	}
+	const path = cropPath({ durationMs, shots }, { width, height, canvasW, canvasH });
+	const lost = [];
+	for (const l of path.lost) for (const [a, b] of covered) { const from = Math.max(l.fromMs, a), to = Math.min(l.toMs, b); if (to - from > 200) lost.push([from, to]); }
+	return { path, shots, lost, covered };
+}
+
+/** Who is followed at [t], in fractions of the picture; null when nobody is known to be there. */
+function subjectAt(track, t) {
+	const shot = track.shots.find((s) => t >= s.fromMs && t < s.toMs) || track.shots[track.shots.length - 1], seen = shot ? shot.seen : [];
+	if (!seen.length) return null;
+	const i = seen.findIndex((x) => x[0] >= t);
+	if (i >= 0 && seen[i][0] === t) return seen[i][1];
+	const a = i < 0 ? seen[seen.length - 1] : seen[i - 1], b = i < 0 ? null : seen[i];
+	if (!a) return b[0] - t <= NEAR_MS ? b[1] : null;
+	if (!b) return t - a[0] <= NEAR_MS ? a[1] : null;
+	if (b[0] - a[0] > N.LOST_MS) return t - a[0] <= NEAR_MS ? a[1] : b[0] - t <= NEAR_MS ? b[1] : null;
+	const f = (t - a[0]) / (b[0] - a[0]), mix = (p, q) => p + (q - p) * f;
+	return { x: mix(a[1].x, b[1].x), y: mix(a[1].y, b[1].y), w: mix(a[1].w, b[1].w), h: mix(a[1].h, b[1].h) };
+}
+const lookedAt = (track, t) => track.covered.some(([a, b]) => t >= a && t <= b);
+
+/** What the picture says at [t]: nobody found here, else where the person followed is in the frame (0..1), if known. */
+function mark(track, t) {
+	if (!track || !lookedAt(track, t)) return { lost: false, box: null };
+	if (track.lost.some(([a, b]) => t > a && t < b)) return { lost: true, box: null };
+	const b = subjectAt(track, t);
+	if (!b) return { lost: false, box: null };
+	const r = track.path.rect(t), x = clamp((b.x - r.x) / r.w, 0, 1), y = clamp((b.y - r.y) / r.h, 0, 1);
+	const w = clamp((b.x + b.w - r.x) / r.w, 0, 1) - x, h = clamp((b.y + b.h - r.y) / r.h, 0, 1) - y;
+	return { lost: false, box: w > 0.01 && h > 0.01 ? { x, y, w, h } : null };
+}
+
+/** The stretches of the project's time (its [parts] end to end) where nobody is found. */
+function lostSpans(parts, track) {
+	const out = [];
+	let at = 0;
+	for (const p of parts) {
+		for (const [from, to] of track ? track.lost : []) { const a = Math.max(from, p.fromMs), b = Math.min(to, p.toMs); if (b > a) out.push([at + a - p.fromMs, at + b - p.fromMs]); }
+		at += p.toMs - p.fromMs;
+	}
+	return out;
+}
+
+/**
+ * A tap at ([fx], [fy]) of the frame at [t] of the file, in the part starting at [partFromMs]: the person there, to follow
+ * from that part's start on; null when nobody but the one already followed is under the finger.
+ */
+function tapped(known, track, partFromMs, t, fx, fy) {
+	const r = track.path.rect(t), x = r.x + fx * r.w, y = r.y + fy * r.h;
+	const inside = (b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
+	const look = least(known.looks.filter((l) => Math.abs(l.t - t) <= 1000 && l.boxes.some(inside)), (l) => Math.abs(l.t - t));
+	if (!look) return null;
+	const who = least(look.boxes.filter(inside), (b) => b.w * b.h), now = subjectAt(track, look.t);
+	if (now && iou(now, who) > 0.5) return null;
+	return { fromMs: partFromMs, atMs: look.t, x, y };
+}
+/** [follows] with [f] added: what was chosen from there on is replaced. */
+const followed = (follows, f) => follows.filter((x) => x.fromMs < f.fromMs).concat([f]);
+
+/* The stretches a project's parts use, a little more at each end. */
+const needs = (parts) => joined(parts.map((p) => [Math.max(0, p.fromMs - 500), p.toMs + 500]));
+/** Whether there is anybody at all in what the parts use. */
+const anyone = (parts, looks) => parts.some((p) => looks.some((l) => l.boxes.length && l.t >= p.fromMs - 500 && l.t <= p.toMs + 500));
+
 /* ------------------------------------------------------------------ finding the people */
 
 const FILES = {
@@ -485,8 +737,9 @@ function startWorker() {
  * Plays [video] fast from [from] ms and calls [look](ms) about every 200 ms of it, on the frame then showing;
  * pauses while [busy](), and plays slower if looks come late. Ends true at the video's end or when stopped,
  * false if this browser stops handing over frames (a hidden tab, say): stepping carries on from there.
+ * Looks up to [to] ms, and ends true there too.
  */
-function play(video, from, look, busy, stopped) {
+function play(video, from, look, busy, stopped, to = Infinity) {
 	return new Promise((resolve) => {
 		let next = from, rate = 4, heard = Date.now(), over = false, ask = 0;
 		const done = (all) => {
@@ -498,13 +751,20 @@ function play(video, from, look, busy, stopped) {
 			video.pause();
 			resolve(all);
 		};
-		const ended = () => done(true);
+		/* the end of the file may have gone by unlooked: then stepping takes the rest */
+		const ended = () => done(next >= Math.min(to, (video.duration || 0) * 1000 - N.LOOK_MS));
 		const go = () => { heard = Date.now(); video.play().catch(() => done(false)); };
 		const frame = (now, meta) => {
 			if (over) return;
 			heard = Date.now();
 			const ms = Math.round(meta.mediaTime * 1000);
-			if (ms >= next) {
+			if (ms >= to && next >= to) return done(true);
+			if (ms - next >= N.LOOK_MS && !video.seeking) {
+				/* a busy machine showed the pictures faster than they came here: back to the moment missed, and slower */
+				rate = Math.max(1, rate / 2);
+				video.playbackRate = rate;
+				video.currentTime = next / 1000;
+			} else if (ms >= next) {
 				rate = ms - next > 100 ? Math.max(1, rate * 0.7) : Math.min(8, rate * 1.05);
 				video.playbackRate = rate;
 				next = (Math.floor(ms / N.LOOK_MS) + 1) * N.LOOK_MS;
@@ -528,10 +788,12 @@ function play(video, from, look, busy, stopped) {
 /**
  * The people in a video, about 5 looks a second. [source]: { url, name, size }. A second, unseen <video> is
  * played fast through it (stepped, where a browser can't). Kept on this device by name, size and length, so
- * it is done once; stopped with [signal] (an AbortSignal) it answers with what it has (done: false) and
- * carries on from there next time. [onProgress](fraction, looksSoFar). Returns { looks, width, height, durationMs, done }.
+ * a stretch is done once; stopped with [signal] (an AbortSignal) it answers with what it has (done: false) and
+ * carries on from there next time. [need]: the stretches ([from, to] in ms) wanted, else the whole video.
+ * [onProgress](fraction of what is wanted, looks, covered). Returns { looks, covered (the stretches looked
+ * through), width, height, durationMs, done, runs (of the detector, this time) }.
  */
-async function find({ url, name, size = 0 }, { onProgress = () => {}, signal } = {}) {
+async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, need = null } = {}) {
 	const able = can();
 	if (!able.ok) throw new Error(able.why);
 	const video = document.createElement('video');
@@ -546,56 +808,90 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal } =
 		const key = name + '|' + size + '|' + durationMs;
 		const kept = await store('readonly', (s) => s.get(key));
 		const looks = kept ? kept.looks : [];
-		const result = (done) => ({ looks, width, height, durationMs, done });
-		if (kept && kept.done) { onProgress(1, looks); return result(true); }
-		const keep = (done) => store('readwrite', (s) => s.put({ key, looks, done, width, height, durationMs }));
+		/* one kept before stretches were noted: done is all of it, else from the start to its last look */
+		let covered = !kept ? [] : kept.covered || (kept.done ? [[0, durationMs]] : looks.length ? [[0, looks[looks.length - 1].t + N.LOOK_MS]] : []);
+		const wanted = joined(need ? need.map(([a, b]) => [Math.max(0, a), Math.min(durationMs, b)]) : [[0, durationMs]]);
+		const length = (list) => list.reduce((sum, [a, b]) => sum + b - a, 0);
+		const fraction = () => (length(wanted) ? Math.max(0, 1 - length(missing(wanted, covered)) / length(wanted)) : 1);
+		let runs = 0;
+		const result = () => ({ looks: looks.sort((a, b) => a.t - b.t), covered, width, height, durationMs, done: !missing(wanted, covered).length, runs });
+		if (!missing(wanted, covered).length) { onProgress(1, looks, covered); return result(); }
+		const keep = () => store('readwrite', (s) => s.put({ key, looks, covered, done: !missing([[0, durationMs]], covered).length, width, height, durationMs }));
 		const stopped = () => !!(signal && signal.aborted);
-		if (stopped()) return result(false);
+		if (stopped()) return result();
 
 		/* two look at once where the device has the cores: each has its own copy of the finder */
 		for (let i = (navigator.hardwareConcurrency || 1) >= 4 ? 2 : 1; i > 0; i--) workers.push(startWorker());
 		const scale = Math.min(1, N.MAX_SIDE / Math.max(width, height));
-		const small = { resizeWidth: Math.round(width * scale), resizeHeight: Math.round(height * scale) };
-		await Promise.all(workers.map((w) => w.ask({ load: FILES })));
-		let saved = Date.now(), asked = 0, flying = 0, tail = Promise.resolve(), failed = null;
-		/* the frame showing now, at [t]: taken at once, looked at in turn */
-		const look = (t) => {
-			const picture = createImageBitmap(video, small);
-			flying++;
-			const worker = workers[asked++ % workers.length];
-			const answer = picture.then((p) => worker.ask({ picture: p }, [p]));
-			answer.catch(() => {});
-			tail = tail.then(async () => {
-				const { boxes } = await answer;
-				flying--;
-				looks.push({ t, boxes });
-				onProgress(Math.min(1, (t + N.LOOK_MS) / durationMs), looks);
-				if (Date.now() - saved > 10000) { saved = Date.now(); await keep(false); }
-			}).catch((e) => { failed = failed || e; });
+		const w = Math.round(width * scale), h = Math.round(height * scale), small = { resizeWidth: w, resizeHeight: h };
+		await Promise.all(workers.map((x) => x.ask({ load: FILES })));
+		const grey = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true }) : null;
+		/** the frame as 32 x 18 grey values */
+		const thumb = () => {
+			grey.drawImage(video, 0, 0, 32, 18);
+			const d = grey.getImageData(0, 0, 32, 18).data, out = new Array(32 * 18);
+			for (let i = 0; i < out.length; i++) out[i] = (d[4 * i] * 3 + d[4 * i + 1] * 6 + d[4 * i + 2]) / 10;
+			return out;
 		};
-		const resume = () => (looks.length ? (Math.floor(looks[looks.length - 1].t / N.LOOK_MS) + 1) * N.LOOK_MS : 0);
-		const seek = async (ms) => { if (video.currentTime !== ms / 1000) await once(video, 'seeked', () => { video.currentTime = ms / 1000; }); };
-		let done = false;
-		if (video.requestVideoFrameCallback && resume() < durationMs) {
-			await seek(resume());
-			const through = await play(video, resume(), look, () => flying >= 2 * workers.length || !!failed, () => stopped() || !!failed);
+		for (const [from, to] of missing(wanted, covered)) {
+			const state = looker(w, h);
+			let saved = Date.now(), tail = Promise.resolve(), failed = null, last = -1;
+			const idle = workers.slice(), waiting = [];
+			/* pictures are taken ahead, so a finder never waits for one; what to run on a picture is decided only when a finder
+			   takes it, knowing all but the answer the other is still on */
+			const pump = () => {
+				while (idle.length && waiting.length && !failed) {
+					const next = waiting.shift(), worker = idle.shift();
+					const job = plan(state, next.t, next.thumb);
+					next.go(next.picture.then((p) => worker.ask({ picture: p, job }, [p])).then((got) => ({ job, got })).finally(() => { idle.push(worker); setTimeout(pump); }));
+				}
+			};
+			/* the frame showing now, at [t]: taken at once, looked at in turn */
+			const look = (t) => {
+				const one = { t, thumb: thumb(), picture: createImageBitmap(video, small) };
+				const answer = new Promise((go) => { one.go = go; });
+				waiting.push(one);
+				tail = tail.then(async () => {
+					const { job, got } = await answer;
+					runs += got.result.runs;
+					const found = take(state, job, got.result);
+					const at = looks.findIndex((x) => x.t === found.t);
+					if (at < 0) looks.push(found); else looks[at] = found;
+					last = Math.max(last, t);
+					covered = joined(covered.concat([[from, Math.min(to, t + N.LOOK_MS)]]));
+					onProgress(Math.min(1, fraction()), looks, covered);
+					if (Date.now() - saved > 10000) { saved = Date.now(); await keep(); }
+				}).catch((e) => { failed = failed || e; });
+				pump();
+			};
+			const busy = () => waiting.length >= 3 * workers.length || !!failed;
+			const next = () => (last < 0 ? from : (Math.floor(last / N.LOOK_MS) + 1) * N.LOOK_MS);
+			const seek = async (ms) => { if (video.currentTime !== ms / 1000) await once(video, 'seeked', () => { video.currentTime = ms / 1000; }); };
+			let through = false;
+			if (video.requestVideoFrameCallback) {
+				await seek(from);
+				through = await play(video, from, look, busy, () => stopped() || !!failed, to);
+				await tail;
+				through = through && !stopped();
+			}
+			for (let at = next(); !through && !failed && !stopped(); at += N.LOOK_MS) {
+				if (at >= to) { through = true; break; }
+				await seek(at);
+				look(at);
+				/* pictures are looked at while the next are fetched */
+				if (busy()) await tail;
+			}
 			await tail;
-			done = through && !stopped();
+			if (failed) throw failed;
+			if (through) covered = joined(covered.concat([[from, to]]));
+			await keep();
+			if (stopped()) break;
 		}
-		for (let at = resume(); !done && !failed && !stopped(); at += N.LOOK_MS) {
-			if (at >= durationMs) { done = true; break; }
-			await seek(at);
-			look(at);
-			/* pictures are looked at while the next are fetched */
-			if (flying >= 2 * workers.length) await tail;
-		}
-		await tail;
-		if (failed) throw failed;
-		await keep(done);
-		if (done) onProgress(1, looks);
-		return result(done);
+		const out = result();
+		if (out.done) onProgress(1, looks, covered);
+		return out;
 	} finally {
-		for (const w of workers) w.end();
+		for (const x of workers) x.end();
 		video.removeAttribute('src');
 		video.load();
 	}
@@ -629,28 +925,16 @@ function work() {
 			}
 			pen.drawImage(picture, 0, 0);
 			picture.close();
-			/* the people in the part of the picture from (left, top) of this size, as fractions of the whole;
-			 * one touching the edge [inner] (-1 the near side, 1 the far side of the long way) is dropped */
-			const r = (v) => Math.round(v * 10000) / 10000;
-			const find = (left, top, width, height, inner) => detector.detect(pen.getImageData(left, top, width, height)).detections.flatMap((d) => {
-				const b = d.boundingBox, from = w > h ? b.originX : b.originY, to = from + (w > h ? b.width : b.height);
-				if ((inner < 0 && from <= N.TILE_EDGE) || (inner > 0 && to >= (w > h ? width : height) - N.TILE_EDGE)) return [];
-				const x = clamp((left + b.originX) / w, 0, 1), y = clamp((top + b.originY) / h, 0, 1);
-				return [{ x: r(x), y: r(y), w: r(clamp((left + b.originX + b.width) / w, 0, 1) - x), h: r(clamp((top + b.originY + b.height) / h, 0, 1) - y), score: r(d.categories[0].score) }];
-			});
-			let boxes = find(0, 0, w, h, 0); // merged below, tiles or not, as the phone does
-			const side = Math.min(w, h);
-			if (!boxes.some((b) => b.h >= N.BIG_H && b.score >= N.BIG_SCORE) && Math.max(w, h) / side >= N.TILE_SHAPE)
-				boxes = boxes.concat(find(0, 0, side, side, 1), find(w - side, h - side, side, side, -1));
-			boxes = merge(boxes);
-			self.postMessage({ boxes });
+			const detect = ([left, top, width, height]) => detector.detect(pen.getImageData(left, top, width, height)).detections
+				.map((d) => ({ x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, score: d.categories[0].score }));
+			self.postMessage({ result: run(e.data.job, detect) });
 		} catch (err) {
 			self.postMessage({ error: 'The person finder failed: ' + (err && err.message || err) });
 		}
 	};
 }
 
-const SubjectTrack = { N, iou, merge, chooseSubject, cropSize, cropPath, can, find };
+const SubjectTrack = { N, iou, merge, chooseSubject, cropSize, cropPath, can, find, looker, plan, run, take, lookWindow, joined, missing, planTrack, mark, lostSpans, tapped, followed, needs, anyone, subjectAt };
 if (typeof module === 'object' && module.exports) module.exports = SubjectTrack;
 else if (typeof window === 'object') window.SubjectTrack = SubjectTrack;
 else work();

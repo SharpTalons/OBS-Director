@@ -12,19 +12,28 @@ import kotlinx.coroutines.flow.StateFlow
 object SavedClips {
     data class Saved(val address: String, val cut: String)
 
-    private var prefs: SharedPreferences? = null
+    @Volatile private var prefs: SharedPreferences? = null
     private val state = MutableStateFlow<Map<String, Saved>>(emptyMap())
     val saved: StateFlow<Map<String, Saved>> get() = state
 
-    /** Reads what is kept; does nothing the second time. */
-    @Synchronized
+    /**
+     * Reads what is kept; does nothing the second time. It reads the phone: not on the main thread. Once read it takes no
+     * lock, so nothing waits here behind a move's writing.
+     */
     fun init(context: Context) {
         if (prefs != null) return
-        val sp = context.applicationContext.getSharedPreferences("savedclips", Context.MODE_PRIVATE)
-        prefs = sp
+        synchronized(this) {
+            if (prefs == null) load(context.applicationContext.getSharedPreferences("savedclips", Context.MODE_PRIVATE))
+        }
+    }
+
+    @Synchronized
+    internal fun load(sp: SharedPreferences) {
         state.value = sp.all.mapNotNull { (key, v) ->
             (v as? String)?.let { key to Saved(it.substringBefore('\n'), it.substringAfter('\n', "")) }
         }.toMap()
+        // last: [init] takes this as "read"
+        prefs = sp
     }
 
     /** The clip's times and cut-outs in a few characters: when they differ from [Saved.cut], the clip changed since. */
@@ -38,14 +47,20 @@ object SavedClips {
     }
 
     /** The saved files at [from] are at [to] now; false when that couldn't be written down. */
-    @Synchronized
     internal fun moved(context: Context, from: List<String>, to: String): Boolean {
         init(context)
+        return move(from, to)
+    }
+
+    /** Written down first, then taken up: after a failed write the old address still stands, for the retry to find. */
+    @Synchronized
+    internal fun move(from: List<String>, to: String): Boolean {
         val changed = state.value.filterValues { it.address in from }.mapValues { it.value.copy(address = to) }
         if (changed.isEmpty()) return true
-        state.value = state.value + changed
         val edit = prefs?.edit() ?: return false
         changed.forEach { (key, s) -> edit.putString(key, "${s.address}\n${s.cut}") }
-        return edit.commit()
+        if (!edit.commit()) return false
+        state.value = state.value + changed
+        return true
     }
 }

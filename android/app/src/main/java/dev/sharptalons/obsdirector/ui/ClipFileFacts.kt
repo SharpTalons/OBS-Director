@@ -78,14 +78,15 @@ private fun soundFacts(context: Context, r: Recording, c: Clip, saved: SavedClip
     return if (here) FileFacts(sizeLine("Sound", bytes), IN_APP) else null
 }
 
-/** The video: on this phone ([video]), else the finished one on the PC ([job]). */
-private fun videoFacts(context: Context, video: PhoneVideo?, job: VideoJob?): FileFacts? {
+/**
+ * The video: a file of it on this phone ([video]'s saved copy, as [placeOf] finds it, or its working copy), else the finished
+ * one on the PC ([job]).
+ */
+internal fun videoFacts(video: PhoneVideo?, job: VideoJob?, placeOf: (String) -> SavedFiles.There?): FileFacts? {
     if (video != null) {
-        if (video.savedUri.isNotEmpty()) SavedFiles.placeOf(context, video.savedUri, SavedFiles.VIDEOS)?.let {
-            return FileFacts(sizeLine("Video", it.bytes), it.words)
-        }
+        if (video.savedUri.isNotEmpty()) placeOf(video.savedUri)?.let { return FileFacts(sizeLine("Video", it.bytes), it.words) }
         val work = File(video.path)
-        return if (work.isFile) FileFacts(sizeLine("Video", work.length()), VIDEO_IN_APP) else null
+        if (work.isFile) return FileFacts(sizeLine("Video", work.length()), VIDEO_IN_APP)
     }
     return job?.takeIf { it.state == "done" && it.kind.isEmpty() }?.let { FileFacts(sizeLine("Video", it.video?.bytes), ON_PC) }
 }
@@ -94,11 +95,15 @@ private fun videoFacts(context: Context, video: PhoneVideo?, job: VideoJob?): Fi
 @Composable
 internal fun ClipFileLines(r: Recording, c: Clip, video: PhoneVideo?, job: VideoJob?) {
     val context = LocalContext.current
-    SavedClips.init(context)
+    // only to read again when it changes: before the first read it is empty
     val saved by SavedClips.saved.collectAsState()
     val mine = saved[clipKey(r, c)]
     val facts by produceState<List<FileFacts>?>(null, r, c, video, job, mine) {
-        value = withContext(Dispatchers.IO) { listOfNotNull(soundFacts(context, r, c, mine), videoFacts(context, video, job)) }
+        value = withContext(Dispatchers.IO) {
+            SavedClips.init(context)
+            listOfNotNull(soundFacts(context, r, c, SavedClips.saved.value[clipKey(r, c)]),
+                videoFacts(video, job) { SavedFiles.placeOf(context, it, SavedFiles.VIDEOS) })
+        }
     }
     // until the files are read their lines hold their room unseen, so nothing moves when the words arrive
     val room = facts ?: listOfNotNull(FileFacts("Sound", IN_APP),

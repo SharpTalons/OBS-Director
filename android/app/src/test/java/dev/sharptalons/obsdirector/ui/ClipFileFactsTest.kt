@@ -1,12 +1,19 @@
 package dev.sharptalons.obsdirector.ui
 
+import android.content.SharedPreferences
 import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.PhoneVideo
 import dev.sharptalons.obsdirector.core.SavedClips
 import dev.sharptalons.obsdirector.core.SavedFiles
 import dev.sharptalons.obsdirector.core.Skip
+import dev.sharptalons.obsdirector.core.VideoInfo
+import dev.sharptalons.obsdirector.core.VideoJob
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Clip info's size and place of a clip's files. */
@@ -61,4 +68,45 @@ class ClipFileFactsTest {
         assertNotEquals(saved, SavedClips.cutOf(clip(1000, 8000)))
         assertNotEquals(saved, SavedClips.cutOf(clip(1000, 9000, Skip(2000, 3000))))
     }
+
+    @Test fun aVideoWithNoFileLeftOnThePhoneSaysWhatThePcHas() {
+        val work = File.createTempFile("video", ".mp4").apply { writeBytes(ByteArray(2000)); deleteOnExit() }
+        val video = PhoneVideo("a.mkv", "c", "j", quality = "full", path = work.path, savedUri = "file:/gone.mp4")
+        val job = VideoJob("j", "a.mkv", "c", 1, "", "", "", "done", 1.0, "", "", 0, video = VideoInfo(1920, 1080, bytes = 380_000_000))
+        assertEquals(FileFacts("Video · 2 kB", VIDEO_IN_APP), videoFacts(video, job) { null })
+        work.delete()
+        assertEquals(FileFacts("Video · 380 MB", ON_PC), videoFacts(video, job) { null })
+        assertNull("the PC has none either", videoFacts(video, null) { null })
+        assertNull("not finished there", videoFacts(video, job.copy(state = "waiting")) { null })
+        assertEquals(FileFacts("Video · 5 MB", "there"), videoFacts(video, job) { SavedFiles.There("there", 5_000_000) })
+    }
+
+    @Test fun aMoveThatCouldNotBeWrittenDownCanBeTriedAgain() {
+        val disk = FailingPrefs(mutableMapOf("a:c" to "file:/old.m4a\n0-1000"))
+        SavedClips.load(disk)
+        disk.works = false
+        assertFalse(SavedClips.move(listOf("file:/old.m4a"), "file:/new.m4a"))
+        assertEquals("file:/old.m4a", SavedClips.saved.value.getValue("a:c").address)
+        disk.works = true
+        assertTrue(SavedClips.move(listOf("file:/old.m4a"), "file:/new.m4a"))
+        assertEquals("file:/new.m4a\n0-1000", disk.kept["a:c"])
+        assertEquals(SavedClips.Saved("file:/new.m4a", "0-1000"), SavedClips.saved.value["a:c"])
+    }
+
+    /** Preferences whose writing can be made to fail: [kept] is what is on the disk. Only what [SavedClips] uses. */
+    private class FailingPrefs(val kept: MutableMap<String, String>) : SharedPreferences by unused() {
+        var works = true
+        override fun getAll(): Map<String, *> = kept.toMap()
+        override fun edit(): SharedPreferences.Editor {
+            val put = HashMap<String, String>()
+            return object : SharedPreferences.Editor by unused() {
+                override fun putString(key: String, value: String?): SharedPreferences.Editor { put[key] = value!!; return this }
+                override fun commit(): Boolean { if (works) kept.putAll(put); return works }
+            }
+        }
+    }
 }
+
+/** An interface nothing may call. */
+private inline fun <reified T> unused(): T =
+    java.lang.reflect.Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, m, _ -> error("not used: ${m.name}") } as T

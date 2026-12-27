@@ -319,7 +319,7 @@ object Director {
 
     /**
      * Something is going on that leaving the app shouldn't stop: listening, a clip running, a clip
-     * or an AAC file playing, or a recording's sound being saved. Otherwise leaving closes the app.
+     * or an AAC file playing, or a recording's sound being saved. The bubble shows meanwhile.
      */
     fun busy(): Boolean =
         (listenState.value && linkState.value != LinkState.DISCONNECTED) ||
@@ -1227,11 +1227,13 @@ object Director {
         val found = LinkedHashMap<String, ObsRecording>()
         fun add(o: ObsRecording) {
             val had = found[o.file]
-            found[o.file] = if (had == null) o else had.copy(startedAt = minOf(had.startedAt, o.startedAt), durationMs = maxOf(had.durationMs, o.durationMs))
+            found[o.file] = if (had == null) o else had.copy(startedAt = minOf(had.startedAt, o.startedAt), durationMs = maxOf(had.durationMs, o.durationMs),
+                endedAt = maxOf(had.endedAt, o.endedAt))
         }
         for (r in recs) {
             if (!r.session) { add(ObsRecording(r.file, r.startedAt, r.durationMs, false)); continue }
-            for (span in r.obs) add(ObsRecording(span.file, r.startedAt + span.fromMs - span.fileStartMs, span.fileStartMs + span.toMs - span.fromMs, false))
+            for (span in r.obs) add(ObsRecording(span.file, r.startedAt + span.fromMs - span.fileStartMs, span.fileStartMs + span.toMs - span.fromMs, false,
+                endedAt = r.startedAt + span.toMs))
         }
         if (s.recActive && s.file.isNotBlank()) add(ObsRecording(s.file, System.currentTimeMillis() - s.fileTimeMs, s.fileTimeMs, true))
         val hidden = Prefs.settings.value.hiddenObs

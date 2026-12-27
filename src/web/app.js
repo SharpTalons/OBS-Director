@@ -2151,16 +2151,17 @@ function cancelClip() {
 
 /* =============================================================== OBS recordings, and their sound as AAC */
 
-/** The OBS recordings this browser was connected for, newest first: [{file, startedAt, durationMs, live}] */
+/** The OBS recordings this browser was connected for, newest first: [{file, startedAt, durationMs, live,
+ * endedAt: the last moment this browser saw it, after a pause later than its start and length say}] */
 function obsRecordings(removedToo = false) {
 	const found = new Map();
 	const add = (o) => {
 		const had = found.get(o.file);
-		found.set(o.file, had ? Object.assign(had, { startedAt: Math.min(had.startedAt, o.startedAt), durationMs: Math.max(had.durationMs, o.durationMs) }) : o);
+		found.set(o.file, had ? Object.assign(had, { startedAt: Math.min(had.startedAt, o.startedAt), durationMs: Math.max(had.durationMs, o.durationMs), endedAt: Math.max(had.endedAt || 0, o.endedAt || 0) }) : o);
 	};
 	for (const r of recordings.map(withOpen)) {
 		if (!r.session) { add({ file: r.file, startedAt: r.startedAt, durationMs: r.durationMs || 0 }); continue; }
-		for (const x of r.obs) add({ file: x.file, startedAt: r.startedAt + x.fromMs - x.fileStartMs, durationMs: x.fileStartMs + x.toMs - x.fromMs });
+		for (const x of r.obs) add({ file: x.file, startedAt: r.startedAt + x.fromMs - x.fileStartMs, durationMs: x.fileStartMs + x.toMs - x.fromMs, endedAt: r.startedAt + x.toMs });
 	}
 	const s = state.status || {};
 	const connected = state.link === 'connected';
@@ -2499,7 +2500,7 @@ const booth = {
 	pictures: store.get('pictures', {}),
 	/** recording -> how long it really is, as the PC measured it */
 	trueLength: new Map(),
-	/** every recording the PC knows of ({file, startedAt, durationMs}), kept so the date boxes don't move while it is away */
+	/** every recording the PC knows of ({file, startedAt, durationMs, endedAt}), kept so the date boxes don't move while it is away */
 	times: store.get('recordingTimes', []),
 	/** 'file|clip' -> this browser's mark for a video asked for and not answered yet */
 	pending: new Map(),
@@ -2532,7 +2533,7 @@ async function loadLengths(wait) {
 	const res = await command('recordings.list', {}, wait);
 	if (!res.ok || !res.data || !Array.isArray(res.data.recordings)) return res;
 	for (const x of res.data.recordings) if (x.durationMs > 0) booth.trueLength.set(x.file, x.durationMs);
-	const times = res.data.recordings.filter((x) => x.startedAt > 0).map((x) => ({ file: x.file, startedAt: x.startedAt, durationMs: x.durationMs || 0 }));
+	const times = res.data.recordings.filter((x) => x.startedAt > 0).map((x) => ({ file: x.file, startedAt: x.startedAt, durationMs: x.durationMs || 0, endedAt: x.endedAt || 0 }));
 	if (JSON.stringify(times) !== JSON.stringify(booth.times)) {
 		booth.times = times;
 		store.set('recordingTimes', times);
@@ -5026,21 +5027,21 @@ function dateSaid(at, options) {
 /** A recording that starts this soon after the one before it ends (or before that) is the same session, past midnight too. */
 const SESSION_JOIN_MS = 10 * 60000;
 /**
- * For each OBS recording ({ file, startedAt, durationMs (0: not known), live }), by file: a moment of its date box's day, the
- * start of the recording its session began with. Worked out over all of them, before a search narrows anything.
+ * For each OBS recording ({ file, startedAt, durationMs (0: not known), live, endedAt: when OBS stopped it, if known }), by file: a
+ * moment of its date box's day, the start of the recording its session began with. Worked out over all of them, before a search narrows anything.
  */
 function sessionDays(all) {
 	const byFile = new Map();
 	for (const o of all) {
 		const had = byFile.get(o.file);
-		byFile.set(o.file, had ? { file: o.file, startedAt: Math.min(had.startedAt, o.startedAt), durationMs: Math.max(had.durationMs, o.durationMs), live: had.live || o.live } : o);
+		byFile.set(o.file, had ? { file: o.file, startedAt: Math.min(had.startedAt, o.startedAt), durationMs: Math.max(had.durationMs, o.durationMs), live: had.live || o.live, endedAt: Math.max(had.endedAt || 0, o.endedAt || 0) } : o);
 	}
 	const days = new Map();
 	let end = null, began = 0;
 	for (const o of [...byFile.values()].sort((a, b) => a.startedAt - b.startedAt || a.file.localeCompare(b.file))) {
 		if (end === null || o.startedAt - end > SESSION_JOIN_MS) began = o.startedAt;
 		days.set(o.file, began);
-		end = o.live || o.durationMs > 0 ? o.startedAt + (o.durationMs || 0) : null;
+		end = o.live || o.durationMs > 0 || o.endedAt > 0 ? Math.max(o.startedAt + (o.durationMs || 0), o.endedAt || 0) : null;
 	}
 	return days;
 }

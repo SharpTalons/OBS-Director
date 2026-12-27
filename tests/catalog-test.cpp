@@ -39,6 +39,7 @@ int main()
 		c.load(d.path());
 		CatalogEntry &e = c.upsert("x.mkv", "/r/x.mkv");
 		e.durationMs = 1234;
+		e.endedAt = 99000;
 		e.recTracks = 5;
 		e.syncWanted << "phone1";
 		e.aac.state = "ready";
@@ -53,7 +54,7 @@ int main()
 		RecordingCatalog c2;
 		c2.load(d.path());
 		CatalogEntry *x = c2.find("x.mkv");
-		CHECK(x && x->durationMs == 1234 && x->recTracks == 5 && x->aac.token == t &&
+		CHECK(x && x->durationMs == 1234 && x->endedAt == 99000 && x->recTracks == 5 && x->aac.token == t &&
 		      x->syncWanted == QStringList{"phone1"});
 		CHECK(c2.aacPathForToken(t) == "/r/x.m4a");
 		CHECK(c2.aacPathForToken("nope").isEmpty());

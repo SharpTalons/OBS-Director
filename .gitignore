@@ -51,3 +51,6 @@ keystore.properties
 .env
 .env.*
 /android/.kotlin/
+
+# The browser checks' own packages
+/tests/web/node_modules/

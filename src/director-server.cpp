@@ -1742,6 +1742,7 @@ void DirectorServer::handleFrontendEvent(enum obs_frontend_event e)
 			CatalogEntry &e = rememberRecording(lastFile);
 			e.startedAt = recStartedAt ? recStartedAt : QDateTime::currentMSecsSinceEpoch() - lengthMs;
 			e.durationMs = lengthMs;
+			e.endedAt = QDateTime::currentMSecsSinceEpoch();
 			e.recTracks = recTracks;
 			e.updatedAt = QDateTime::currentMSecsSinceEpoch();
 			/* A few seconds after OBS has stopped, so it has finished writing the file; and only

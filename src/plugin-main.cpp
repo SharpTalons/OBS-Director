@@ -37,6 +37,7 @@ with this program. If not, see <https://www.gnu.org/licenses/>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -75,7 +76,7 @@ static QString pcAppExe()
 	return QFileInfo::exists(exe) ? exe : QString();
 }
 
-static void openPcApp(void * = nullptr)
+static void openPcApp()
 {
 	const QString exe = pcAppExe();
 	if (exe.isEmpty() || !QProcess::startDetached(exe, {})) {
@@ -96,32 +97,36 @@ static void openPcApp(void * = nullptr)
  * the parts only the Tools window uses. */
 static QString lookSheet()
 {
-	return Kit::appSheet() + Kit::sheet(R"(
+	/* one size, OBS's own (atObsSize): headings are told apart by weight and colour */
+	return ObsLook::atObsSize(Kit::appSheet() + Kit::sheet(R"(
+QWidget { font-size: 1px; }
+QMenu::item { font-size: 1px; }
+QToolTip { font-size: 1px; }
 QDialog, QWidget#page { background: {ground}; }
-QLabel[r="h1"] { font-size: 24px; font-weight: 500; }
-QLabel[r="sect"] { font-size: 14px; font-weight: 600; color: {text2}; }
+QLabel[r="h1"] { font-weight: 700; }
+QLabel[r="sect"] { font-weight: 600; color: {text2}; }
 QFrame#connect { background: {bt}; border-radius: 20px; }
 QFrame#connect QLabel { color: {onBt}; }
-QFrame#connect QLabel[r="b18"] { font-size: 19px; font-weight: 600; }
-QFrame#connect QLabel[r="addr"] { color: {blue}; font-size: 19px; font-weight: 700; }
-QFrame#connect QPushButton { background: {sec}; color: {onSec}; min-height: 36px; max-height: 36px; border-radius: 18px;
-	padding: 0 16px; font-size: 14px; }
+QFrame#connect QLabel[r="b18"] { font-weight: 600; }
+QFrame#connect QLabel[r="addr"] { color: {blue}; font-weight: 700; }
+QFrame#connect QPushButton { background: {sec}; color: {onSec}; min-height: {key}px; max-height: {key}px; border-radius: {half}px;
+	padding: 0 16px; }
 QFrame#connect QPushButton:disabled { background: {control}; color: {muted}; }
 QLabel#qr { background: #ffffff; border-radius: 16px; }
 QFrame#row { background: transparent; border-top: 1px solid {divider}; }
-QLabel[r="ctl"] { color: {blue}; font-size: 14px; font-weight: 700; }
-QLabel[r="wait"] { font-size: 13px; font-weight: 400; }
-QPushButton { min-height: 36px; max-height: 36px; border-radius: 18px; padding: 0 16px; font-size: 14px; }
+QLabel[r="ctl"] { color: {blue}; font-weight: 700; }
+QLabel[r="wait"] { font-weight: 400; }
+QPushButton { min-height: {key}px; max-height: {key}px; border-radius: {half}px; padding: 0 16px; }
 QPushButton[k="p"] { padding: 0 20px; }
 QPushButton[k="crumb"] { color: {blue}; font-weight: 600; }
-QPushButton[k="kb"] { min-width: 36px; max-width: 36px; }
+QPushButton[k="kb"] { min-width: {key}px; max-width: {key}px; }
 QPushButton[seg] { background: {surface2}; color: {text}; border-radius: 0; padding: 0 16px; font-weight: 500; }
 QPushButton[seg]:hover { background: {control}; }
 QPushButton[seg]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
-QPushButton[seg="first"] { border-top-left-radius: 18px; border-bottom-left-radius: 18px; }
-QPushButton[seg="last"] { border-top-right-radius: 18px; border-bottom-right-radius: 18px; }
+QPushButton[seg="first"] { border-top-left-radius: {half}px; border-bottom-left-radius: {half}px; }
+QPushButton[seg="last"] { border-top-right-radius: {half}px; border-bottom-right-radius: {half}px; }
 QPushButton:focus { border: 2px solid {text}; }
-)");
+)"));
 }
 
 /* Enter in the window presses nothing by itself: every key is pressed on purpose */
@@ -193,13 +198,11 @@ static void showConnectInfo(void *)
 	dlg->setAttribute(Qt::WA_DeleteOnClose);
 	dlg->setWindowTitle(text("OBSDirector"));
 	dlg->setStyleSheet(lookSheet());
-	dlg->setMinimumSize(560, 420);
 	auto *outer = new QVBoxLayout(dlg);
 	outer->setContentsMargins(0, 0, 0, 0);
 	auto *scrollArea = new QScrollArea(dlg);
 	scrollArea->setWidgetResizable(true);
 	scrollArea->setFrameShape(QFrame::NoFrame);
-	scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 	auto *page = new QWidget(scrollArea);
 	page->setObjectName("page");
 	auto *root = new QVBoxLayout(page);
@@ -438,7 +441,20 @@ static void showConnectInfo(void *)
 		};
 		showPin();
 		QObject::connect(pinSet, &QPushButton::clicked, dlg, [dlg, showPin] {
-			const QString pin = Kit::askNewPin(dlg);
+			const QString pin = Kit::askNewPin(dlg, [](QDialog *d) {
+				/* the fields have a sheet of their own: OBS's size for them too */
+				auto size = [d] {
+					for (QLineEdit *e : d->findChildren<QLineEdit *>())
+						e->setStyleSheet(ObsLook::atObsSize(e->styleSheet()));
+				};
+				size();
+				ObsLook::follow(d, size);
+				/* wide enough for its words at OBS's size */
+				d->setMinimumWidth(QFontMetrics(ObsLook::font()).height() * 22);
+				for (QLabel *l : d->findChildren<QLabel *>())
+					l->setMaximumWidth(QWIDGETSIZE_MAX);
+				ObsLook::keepOnScreen(d);
+			});
 			if (!pin.isEmpty() && BoothPin::set(pin))
 				obs_log(LOG_INFO, "the booth PIN was set");
 			showPin();
@@ -537,10 +553,19 @@ static void showConnectInfo(void *)
 		if (!ObsLook::light())
 			Kit::darkTitleBar(dlg);
 	});
-	dlg->resize(720, 760);
+	/* as wide as its words ask and as tall as its contents, never more than the screen leaves free:
+	 * the rest scrolls */
+	const int width = QFontMetrics(ObsLook::font()).height() * 37;
+	ObsLook::keepOnScreen(dlg, QSize(560, 420));
+	dlg->resize(width, 420);
 	if (!ObsLook::light())
 		Kit::darkTitleBar(dlg);
 	dlg->show();
+	ObsLook::placeOnScreen(dlg);
+	root->activate();
+	dlg->resize(dlg->width(), root->hasHeightForWidth() ? root->totalHeightForWidth(dlg->width())
+							    : root->totalSizeHint().height());
+	ObsLook::placeOnScreen(dlg);
 }
 
 static void onFrontendEvent(enum obs_frontend_event event, void *)
@@ -553,7 +578,6 @@ static void onFrontendEvent(enum obs_frontend_event event, void *)
 			obs_log(LOG_WARNING, "could not add the desk dock");
 		server = new DirectorServer(dock);
 		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools"), showConnectInfo, nullptr);
-		obs_frontend_add_tools_menu_item(obs_module_text("OBSDirector.Tools.OpenPcApp"), openPcApp, nullptr);
 		updates = new UpdateCheck(
 			[](const QString &line) {
 				if (dock && !exiting)

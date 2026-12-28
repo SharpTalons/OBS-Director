@@ -13,7 +13,8 @@ the Free Software Foundation; either version 2 of the License, or
 /*
  * Settings (27-rest-pc-app, 28): the categories on the left, the chosen one's rows on the right,
  * and a search across all of them that lists the matching rows under their category's name with
- * the words found lit. Choices of 2 to 3 are button groups; longer ones open today's menu.
+ * the words found lit. The categories stand under small headings, as on the phone. Choices of 2 to
+ * 3 are button groups; amounts (text size, extra time) are sliders.
  * Every setting keeps its stored key and default (CutterSettings, and "appearance").
  */
 
@@ -24,12 +25,15 @@ class PcUpdate;
 namespace Kit {
 class Toggle;
 class Segmented;
+class AmountSlider;
 } // namespace Kit
 
 class SettingsPage : public Pages::PageScroll {
 	Q_OBJECT
 
 public:
+	/* the pages, in the order the left list shows them */
+	enum Page { Extracting, Files, Finished, Obs, Look, Starting, Backups, Updates };
 	explicit SettingsPage(CutterEngine *engine, QWidget *parent = nullptr);
 	void loadSettings();
 	void saveSettings();
@@ -53,8 +57,10 @@ private:
 		QLabel *sub;
 		QString text;
 		int section;
+		Kit::AmountSlider *amount;
 	};
 	QLabel *row(int section, const QString &title, QWidget *right, const QString &sub = {});
+	void slider(int section, Kit::AmountSlider *s);
 	void filter();
 	void restoreBackup(const QString &file);
 	/* while a video is being made, the same question as Quit; true to go on */
@@ -67,15 +73,13 @@ private:
 	QList<QPushButton *> cats;
 	QList<QLabel *> sectionTitles;
 	QVBoxLayout *rowsBox = nullptr;
-	int current = 1;
+	int current = Extracting;
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
 		    *shutdown = nullptr, *messages = nullptr;
-	Kit::Segmented *textSize = nullptr;
-	QLabel *textSub = nullptr;
+	Kit::AmountSlider *textSize = nullptr, *margin = nullptr;
 	Kit::Segmented *look = nullptr, *quality = nullptr, *start = nullptr;
-	QPushButton *margin = nullptr;
-	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *marginSub = nullptr, *folderSub = nullptr,
-	       *startSub = nullptr, *backupSub = nullptr, *obsSub = nullptr, *lookSub = nullptr;
+	QLabel *gpuSub = nullptr, *qualitySub = nullptr, *folderSub = nullptr, *startSub = nullptr,
+	       *backupSub = nullptr, *obsSub = nullptr, *lookSub = nullptr;
 	QFrame *noMatch = nullptr;
 	QPushButton *obsButton = nullptr;
 };

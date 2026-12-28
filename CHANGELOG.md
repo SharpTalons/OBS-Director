@@ -5,6 +5,53 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Browser: Clip Studio's Canvas has **3:4**, upright, for feed posts.
+- Browser: a session’s card, **Clip info** and the player say whose sound it is, with **Sync**, **Cancel** or
+  **Try again**; a thin line under the waveform shows OBS’s parts, with an **OBS sound** legend.
+- Browser: **Delete this session** says what goes and what stays on the PC, with Undo.
+- Browser: once an OBS recording’s sound is saved here, it goes into the session itself, as one
+  continuous sound; the browser’s own stays where OBS wasn’t recording.
+- Browser: sound lost in a Wi-Fi drop is filled in from the OBS recording.
+- Browser: Settings has a Spectrum page with an Averaging slider, a Speed slider and a live example.
+- Browser: Save as copy asks for the copy’s name, and that name shows wherever the clip’s does.
+- Browser: deleting clips that have Clip Studio projects names them first and asks: Delete or Keep.
+- Browser: every session and clip gets its waveform soon after the page opens, or says why there is none.
+
+### Changed
+- Phone and browser: in the spectrum’s full screen, the controls and the clip’s name are two thirds as tall.
+- Phone: waveforms are made for every clip and session soon after the app starts, newest first.
+- Phone: where there is no waveform, words say why: being made, no sound on this phone, or unreadable.
+- Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
+- Browser: Canvas starts with **Fill/Fit** and **Track subject**, then a line, then the shapes; the row scrolls.
+- Browser: Track subject looks up to twice as often, and looks through videos again that were looked through before.
+- Browser: every session has its own card on **Recordings**, with everything a recording had and **Play** for
+  the whole session; a recording a session holds has no card of its own.
+- Browser: **Save sound to this browser** on Recordings is now **Sync**.
+- PC app: **Settings** lists its pages under Videos, OBS and phones, This PC, and Keeping and help,
+  with OBS and Updates on their own pages and **Look and text** in place of Appearance.
+- PC app: **Text size** and **Extra time before and after** are sliders, with the value in words.
+- Browser: Settings is grouped under four headings like the phone’s, and amounts are sliders.
+- Browser: Clip that can save the last 10 seconds to 2 minutes.
+- Browser: the player shows the spectrum only; the RTA and Waveform switch is gone.
+- OBS plugin: every word in its windows, boxes and dock is OBS’s own text size (times and days a little
+  smaller), and follows it; keys are about the height of OBS’s own.
+- OBS plugin: **Tools** has one line, **OBS Director**; **Open OBS Director app** is the button in its window.
+
+### Fixed
+- Phone and browser: the spectrum’s dB numbers are true: levels per 1/3 octave, a full-level tone reads
+  0 dB, and Averaging changes only the detail.
+- Phone: sessions that OBS recorded get their own waveform.
+- Browser: playing hours of a session no longer needs gigabytes of memory, and starts at once.
+- Browser: a session whose sound is all OBS’s keeps its card and Play; a copy the browser cleared can be
+  synced again.
+- Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
+- Browser: at large text, the lines of a question’s title no longer run into each other.
+- Phone and browser: deleting a session of one minute says “1 minute”.
+- Browser: **Delete all recordings and clips** says that recordings and their sound go too.
+- OBS plugin: no window or box is taller or wider than the screen leaves free; the window opens as tall
+  as it needs and the rest scrolls.
+
 ## [0.44.0] - 2026-12-28
 
 ### Added

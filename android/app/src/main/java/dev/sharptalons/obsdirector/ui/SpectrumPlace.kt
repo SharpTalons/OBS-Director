@@ -31,8 +31,12 @@ internal object SpectrumColours {
 internal object FullPanel {
     /** from this wide the controls stand in one row */
     const val ONE_ROW_FROM = 700f
-    /** the player's five keys side by side */
-    const val KEYS = 340f
+    /** the player's five keys side by side, the small ones of the panel */
+    const val KEYS = 300f
+    /** the panel's height in one row: two thirds of what it was, and still more than a finger's 48 */
+    const val HEIGHT = 53f
+    /** the space under the panel */
+    const val FOOT = 8f
     /** the waveform is never narrower than this in one row */
     const val WAVE_MIN = 120f
     /** how solid the see-through grounds are: the graph is plainly seen through them */

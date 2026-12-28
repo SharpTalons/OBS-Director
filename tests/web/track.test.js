@@ -168,7 +168,10 @@ test('a picture cut: the crop jumps, and is still on each side', () => {
 });
 
 test('one missed person and one false box are not a cut', () => {
-	const { subject, path: p } = run(film(6, (s) => [Math.abs(s - 3) < 0.05 ? person(0.85, 0.05, 0.2) : person(0.3)]), 6000);
+	/* (looks as the finder makes them, saying what each one looks like: the false box is like nobody) */
+	const red = Uint8Array.from({ length: 36 }, (_, i) => (i % 12 ? 0 : 255)), blue = Uint8Array.from({ length: 36 }, (_, i) => (i % 12 === 5 ? 255 : 0));
+	const speaker = () => Object.assign(person(0.3), { sig: red }), speck = () => Object.assign(person(0.85, 0.05, 0.2), { sig: blue });
+	const { subject, path: p } = run(film(6, (s) => [Math.abs(s - 3) < 0.05 ? speck() : speaker()]), 6000);
 	assert.deepEqual(p.cuts, []);
 	assert.ok(followed(subject).every((q) => Math.abs(q.x - 0.3) < 1e-9));
 });
@@ -226,53 +229,226 @@ test('3 hours are worked out in seconds', () => {
 	holds(p, truth, 3 * 3600000 - 200);
 });
 
-/* ---------------- what the detector is run on ---------------- */
+/* ---------------- keeping to the same person: the phone app's SubjectIdentityTest ---------------- */
 
-/** A 640 x 360 video watched: [who](t) the boxes there (px). Each part run is noted. */
-function watch(times, who, thumb = () => new Array(576).fill(100)) {
-	const l = T.looker(640, 360), ran = [], looks = [];
-	for (const t of times) {
-		const job = T.plan(l, t, thumb(t)), parts = [];
-		const result = T.run(job, ([x, y, w, h]) => {
-			parts.push([x, y, w, h]);
-			return who(t).filter((b) => b.x + b.w / 2 >= x && b.x + b.w / 2 <= x + w && b.y + b.h / 2 >= y && b.y + b.h / 2 <= y + h).map((b) => Object.assign({}, b, { x: b.x - x, y: b.y - y }));
-		});
-		assert.equal(result.runs, parts.length);
-		looks.push(T.take(l, job, result));
-		ran.push(parts);
+const PW = 640, PH = 360, RED = [192, 32, 32], BLUE = [32, 48, 192];
+/** A picture with a plain wall and, on it, people: a box in pixels and the colour they wear, with some cloth to it. */
+function picture(...people) {
+	const d = new Uint8ClampedArray(PW * PH * 4);
+	for (let i = 0; i < PW * PH; i++) {
+		const x = i % PW, y = Math.floor(i / PW);
+		const on = people.find(([b]) => x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h);
+		/* (an uneven pattern, fixed to them) */
+		const dark = on && ((Math.floor((x - Math.trunc(on[0].x)) / 7) * 131 + Math.floor((y - Math.trunc(on[0].y)) / 9)) * 2654435761 >>> 7) % 4 === 0;
+		d.set(on ? (dark ? [16, 16, 16] : on[1]) : [128, 128, 128], i * 4);
+		d[i * 4 + 3] = 255;
 	}
-	return { l, ran, looks, runs: (t) => ran[times.indexOf(t)].length };
+	return { w: PW, h: PH, d };
 }
-const every = (to) => Array.from({ length: to / 200 + 1 }, (_, i) => i * 200);
-const small = (x) => ({ x, y: 120, w: 30, h: 100, score: 0.8 });
+const boxed = { x: 100, y: 50, w: 80, h: 250 };
+const sig = (colour) => T.signature(picture([boxed, colour]), boxed);
+const me = sig(RED), other = sig(BLUE);
+/** In fractions of the picture: someone whose middle is at [cx], [tall] high. */
+const at = (cx, tall = 0.6, who = me, score = 0.9) => ({ x: cx - tall * 0.12, y: 0.25, w: tall * 0.24, h: tall, score, sig: who });
+const still = { dx: 0, dy: 0, s: 1 };
+const looked = (ms, who, cuts = []) => Array.from({ length: ms / 100 + 1 }, (_, i) => ({ t: i * 100, boxes: who(i * 100), cut: cuts.includes(i * 100), motion: still }));
+const pathOf = (looks, ms, tap = null) => run(looks, ms, { ...NINE, width: PW, height: PH }, tap).path;
+const close_ = (a, b, e, what = '') => assert.ok(Math.abs(a - b) <= e, `${what} ${a} not ${b}`);
+const lostAt = (p, t) => p.lost.some((l) => t > l.fromMs && t < l.toMs);
 
-test('once somebody is followed, one run on a square round them; all the picture at the start and about once a second', () => {
-	const got = watch(every(3000), (t) => [small(100 + t / 100)]);
-	for (const t of every(1000)) assert.equal(got.runs(t), 3, 'the first second, the whole picture and both ends, at ' + t);
-	assert.deepEqual(every(3000).slice(6).map(got.runs), [1, 1, 1, 1, 3, 1, 1, 1, 1, 3]);
-	/* the square: the person and half their height round them, never under 160 */
-	const [x, y, w, h] = got.ran[6][0];
-	assert.deepEqual([w, h], [200, 200]);
-	assert.ok(x <= 112 && x + w >= 142 && y <= 120 && y + h >= 220);
-	assert.ok(got.looks.every((l) => l.boxes.length === 1));
+test('after a loss nobody else is taken for them, and they are taken up again wherever they come back', () => {
+	assert.ok(T.likeSig(me, sig(RED)) > 0.99 && T.likeSig(me, other) < T.N.UNLIKE);
+	const p = pathOf(looked(20000, (t) => (t < 5000 ? [at(0.3)] : t >= 8000 && t <= 11000 ? [at(0.75, 0.6, other)] : [])), 20000);
+	for (let t = 0; t <= 20000; t += 100) close_(p.at(t).x, 0.3, 0.01, 'at ' + t);
+	assert.ok(lostAt(p, 12000));
+	close_(pathOf(looked(20000, (t) => (t < 5000 ? [at(0.25)] : t < 9000 ? [] : [at(0.45, 0.62, other), at(0.8)])), 20000).at(18000).x, 0.8, 0.02);
 });
 
-test('someone large needs no closer look, and a missed person is looked for in all of it at once', () => {
-	const big = watch(every(2000), () => [{ x: 200, y: 60, w: 90, h: 280, score: 0.9 }]);
-	assert.deepEqual(every(2000).map(big.runs), every(2000).map(() => 1));
-	/* at 1400 they are suddenly at the other end: seen there at once; the old place is given up after 2 s unseen */
-	const jumped = watch(every(5000), (t) => [small(t < 1400 ? 100 : 500)]);
-	assert.equal(jumped.runs(1400), 4, 'the square, then the whole picture and both ends');
-	assert.ok(Math.abs(jumped.looks[7].boxes[0].x * 640 - 500) < 1);
-	assert.equal(jumped.runs(3600), 1, 'followed again, one run');
+test('someone missed as others appear is no picture cut', () => {
+	const p = pathOf(looked(8000, (t) => (t >= 3000 && t <= 3900 ? [at(0.85, 0.6, other), at(0.1, 0.6, other)] : [at(0.45)])), 8000);
+	assert.deepEqual(p.cuts, []);
+	close_(p.at(3500).x, 0.45, 0.01);
 });
 
-test('a picture cut is looked at whole, nobody to follow costs one run, and a long absence starts again', () => {
-	const cut = watch(every(2400), () => [small(100)], (t) => new Array(576).fill(t < 1600 ? 100 : 180));
-	assert.equal(cut.runs(1400), 1);
-	assert.equal(cut.runs(1600), 3);
-	const empty = watch(every(2400), () => []);
-	assert.deepEqual([empty.runs(1000), empty.runs(1200), empty.runs(1400), empty.runs(2000)], [3, 1, 1, 3]);
+test('after a cut the same person, not the largest; with nobody alike the prominent one, only without a tap', () => {
+	close_(pathOf(looked(20000, (t) => (t < 8000 ? [at(0.3)] : [at(0.5, 0.7, other), at(0.82, 0.45)]), [8000]), 20000).at(15000).x, 0.82, 0.02);
+	const l = looked(20000, (t) => (t < 8000 ? [at(0.3)] : [at(0.6, 0.7, other)]), [8000]);
+	close_(pathOf(l, 20000).at(15000).x, 0.6, 0.02);
+	const tapped = pathOf(l, 20000, { t: 2000, x: 0.3, y: 0.5 });
+	close_(tapped.at(15000).x, 0.3, 0.02, 'a chosen person: the crop holds still');
+	assert.ok(lostAt(tapped, 15000));
+});
+
+test('a chosen person stays chosen through every shot, in the project too', () => {
+	const l = looked(20000, (t) => (t < 6000 ? [at(0.3, 0.65, other), at(0.75, 0.45)] : t < 12000 ? [at(0.2, 0.45), at(0.6, 0.65, other)] : [at(0.45, 0.65, other), at(0.85, 0.45)]), [6000, 12000]);
+	const p = pathOf(l, 20000, { t: 2000, x: 0.75, y: 0.4 });
+	close_(p.at(3000).x, 0.75, 0.02); close_(p.at(9000).x, 0.2, 0.02); close_(p.at(18000).x, 0.84, 0.03);
+	const plan = T.planTrack({ width: PW, height: PH, looks: l, covered: [[0, 20000]] }, 9, 16, [{ fromMs: 0, atMs: 2000, x: 0.75, y: 0.4 }]);
+	close_(plan.path.at(18000).x, 0.84, 0.03, 'and in the project');
+});
+
+test('a weak find goes on with them but starts nobody', () => {
+	const p = pathOf(looked(8000, (t) => [at(0.3 + 0.3 * t / 8000, 0.6, me, t < 1000 ? 0.9 : 0.15)]), 8000);
+	assert.deepEqual(p.lost, []);
+	close_(p.at(8000).x, 0.6, 0.03);
+	close_(pathOf(looked(8000, () => [at(0.8, 0.6, me, 0.2)]), 8000).at(4000).x, 0.5, 0.01);
+});
+
+test('the camera\'s pan is taken out before linking', () => {
+	const l = Array.from({ length: 41 }, (_, i) => i * 100).map((t) => { const x = t < 2000 ? 0.3 : 0.62; return { t, boxes: [at(x), at(x + 0.3)], cut: false, motion: { dx: t === 2000 ? 0.32 : 0, dy: 0, s: 1 } }; });
+	close_(pathOf(l, 4000, { t: 500, x: 0.3, y: 0.5 }).at(3500).x, 0.62, 0.02);
+});
+
+test('a second box mostly inside is a part of them, and someone near is aimed at by their face', () => {
+	const whole = { x: 100, y: 20, w: 200, h: 330, score: 0.9 };
+	assert.deepEqual(T.merge([{ x: 220, y: 30, w: 110, h: 320, score: 0.5 }, whole]), [whole]);
+	close_(pathOf(looked(4000, () => [{ x: 0.2, y: 0.1, w: 0.7, h: 0.9, score: 0.9, sig: me, head: 0.35 }]), 4000).at(2000).x, 0.35, 0.05);
+});
+
+/** A signature made by hand: the same shares of its colours ([bin, share]) for head, upper and lower body. */
+const made = (...parts) => Uint8Array.from({ length: 36 }, (_, i) => Math.trunc(Math.sqrt((parts.find((p) => p[0] === i % 12) || [0, 0])[1]) * 255));
+
+test('a weak find beside them does not take them away', () => {
+	const p = pathOf(looked(8000, (t) => [t < 3000 ? at(0.25) : at(0.36 + 0.3 * (t - 3000) / 5000, 0.6, me, 0.16)]), 8000);
+	close_(p.at(8000).x, 0.25, 0.02);
+});
+
+test('a scrap does not shut out someone far more in the video', () => {
+	const nearly = T.mixSig(me, other, 0.2);
+	assert.ok(T.likeSig(me, nearly) >= T.N.SAME_LIKE && T.likeSig(me, nearly) <= 0.97);
+	const l = looked(20000, (t) => (t < 5000 ? [at(0.3)] : [at(0.75, 0.6, nearly)].concat(t < 7000 ? [at(0.15, 0.2)] : [])), [5000]);
+	close_(pathOf(l, 20000).at(15000).x, 0.75, 0.03);
+});
+
+test('who goes on where they left off is not taken for somebody else', () => {
+	const learnt = made([0, 0.62], [1, 0.38]), facing = made([0, 1]), turned = made([1, 1]), beside = made([1, 0.9], [2, 0.1]);
+	const l = looked(14000, (t) => (t < 6000 ? [at(0.3, 0.6, learnt)] : t <= 10000 ? [at(0.3, 0.6, facing), at(0.75, 0.6, beside)] : t < 10500 ? [at(0.75, 0.6, beside)] : [at(0.37, 0.5, turned), at(0.75, 0.6, beside)]), [6000]);
+	const shots = T.chooseSubject(l, { width: PW, height: PH, durationMs: 14000, tap: { t: 2000, x: 0.3, y: 0.5 } }).shots;
+	assert.ok(shots.at(-1).seen.some(([t, b]) => t > 12000 && b.x + b.w / 2 < 0.5), 'still them after turning');
+});
+
+/** The small grey picture of a look: a scene of blocks, one for each [seed]. */
+const scene = (seed) => { let v = seed * 2654435761 >>> 0; const block = Array.from({ length: 48 }, () => { v = (Math.imul(v, 1664525) + 1013904223) >>> 0; return 20 + (v >>> 16) % 200; }); return Array.from({ length: 576 }, (_, i) => block[Math.floor(i % 32 / 4) + Math.floor(Math.floor(i / 32) / 3) * 8]); };
+const watched = (thumbs) => { const w = T.fadeWatch(), out = []; for (let t = 0; t <= 6000; t += 100) { const found = w.look(t, thumbs(t)); if (found !== null) out.push(found); } return out; };
+
+test('a cross-fade is one cut in its middle; a pan, a walker or a change of light is none', () => {
+	const a = scene(1), b = scene(9);
+	const found = watched((t) => { const k = Math.max(0, Math.min(1, (t - 2000) / 1000)); return a.map((v, i) => Math.trunc(v + k * (b[i] - v))); });
+	assert.equal(found.length, 1);
+	close_(found[0], 2500, 200);
+	assert.deepEqual(watched((t) => a.map((v) => Math.trunc(v * (t < 3000 ? 1 : 0.5)))), [], 'light');
+	assert.deepEqual(watched((t) => a.map((v, i) => a[Math.floor(i / 32) * 32 + (i % 32 + Math.floor(t / 100)) % 32])), [], 'pan');
+	assert.deepEqual(watched((t) => a.map((v, i) => (i % 32 >= Math.floor(t / 200) && i % 32 < Math.floor(t / 200) + 10 ? 250 : v))), [], 'walker');
+});
+
+test('the shot ends where the fade was', () => {
+	/* (nothing about the person says so: only the fade) */
+	const l = looked(8000, () => [at(0.3)]).map((x) => (x.t === 4800 ? Object.assign(x, { faded: 4000 }) : x));
+	assert.deepEqual(pathOf(l, 8000).cuts, [3950]);
+});
+
+/* ---------------- what the detector is run on: the phone app's SubjectLookerTest ---------------- */
+
+const flat = new Array(576).fill(100);
+/** A detector that sees those of [people] wholly inside the part it is given, and only in a part as small as [tiny]. */
+const inPart = (people, part, tiny = PW) => people.filter((p) => p.x >= part[0] && p.y >= part[1] && p.x + p.w <= part[0] + part[2] && p.y + p.h <= part[1] + part[3] && part[2] <= tiny)
+	.map((p) => Object.assign({}, p, { x: p.x - part[0], y: p.y - part[1] }));
+
+test('once lost, every look searches closer until they are found', () => {
+	const far = { x: 40, y: 30, w: 12, h: 40, score: 0.9 };
+	let t = 0, found = 0;
+	const looker = T.looker(PW, PH, { detect: (part) => (t >= 3000 ? inPart([far], part, 240) : []) });
+	for (; t < 8000 && !found; t += 100) if (looker.look(t, flat).boxes.length) found = t;
+	assert.ok(found >= 3000 && found <= 4500, 'found by ' + found);
+});
+
+test('where the detector misses them, the picture says where they went', () => {
+	let t = 0;
+	const where = (ms) => ({ x: 200 + ms / 20, y: 90, w: 60, h: 200, score: 0.9 });
+	const looker = T.looker(PW, PH, { detect: (part) => (t >= 2000 && t <= 2900 ? [] : inPart([where(t)], part)) });
+	for (; t <= 2900; t += 100) {
+		const got = looker.look(t, flat, picture([where(t), RED]));
+		if (t >= 2100) {
+			const b = got.boxes.filter((x) => x.tracked);
+			assert.equal(b.length, 1, 'at ' + t);
+			close_(b[0].x + b[0].w / 2, (where(t).x + 30) / PW, 0.03, 'at ' + t);
+		}
+	}
+});
+
+test('the person chosen is the one looked round; the camera\'s way is told', () => {
+	const large = { x: 60, y: 60, w: 80, h: 250, score: 0.9 }, little = { x: 480, y: 120, w: 40, h: 110, score: 0.9 }, parts = [];
+	const looker = T.looker(PW, PH, { person: T.signature(picture([little, RED]), little), detect: (part) => { parts.push(part); return inPart([large, little], part); } });
+	for (let t = 0; t <= 4000; t += 100) looker.look(t, flat, picture([large, BLUE], [little, RED]));
+	const windows = parts.filter((p) => p[2] < PH);
+	assert.ok(windows.length > 5 && windows.every((p) => p[0] <= little.x && p[0] + p[2] >= little.x + little.w), 'round the chosen one');
+	let v = 3;
+	const grid = Array.from({ length: 30 * 60 }, () => { v = (Math.imul(v, 1664525) + 1013904223) >>> 0; return (v >>> 16) % 200; });
+	const from = (left) => { const d = new Uint8ClampedArray(PW * PH * 4); for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) d.fill(grid[Math.floor(y / 12) * 60 + Math.floor((x + left) / 12)], (y * PW + x) * 4, (y * PW + x) * 4 + 3); return { w: PW, h: PH, d }; };
+	const m = T.pictureMotion();
+	m.step(from(40));
+	const moved = m.step(from(20)).motion;
+	close_(moved.dx, 20 / PW, 0.008, 'the picture went right');
+	close_(moved.dy, 0, 0.01);
+});
+
+test('the face of someone near is placed where it is in the picture', () => {
+	/* a box reaching out to a hand on the right; the face is near its left side, told in the pixels of the part asked about */
+	const wide = { x: 200, y: 20, w: 300, h: 330, score: 0.9 };
+	const looker = T.looker(PW, PH, { detect: (part) => inPart([wide], part), face: () => [{ x: 40, y: 20, w: 50, h: 60, score: 0.9 }] });
+	close_(looker.look(0, flat).boxes[0].head, (200 + 40 + 25) / PW, 0.001);
+});
+
+test('a second look adds to the looks kept, and a tap says what the person looks like', () => {
+	const looks = [{ t: 200, boxes: [at(0.3)], cut: false, motion: still }];
+	assert.equal(T.personOf(looks, { atMs: 200, x: 0.3, y: 0.5 }), me);
+	assert.equal(T.personOf(looks, { atMs: 200, x: 0.9, y: 0.5 }), null);
+	T.secondLook(looks, { t: 200, boxes: [at(0.3), at(0.8, 0.6, other)] });
+	assert.equal(looks.length, 1);
+	assert.equal(looks[0].boxes.length, 2);
+});
+
+/** A 640 x 360 video watched with three runs at every look, or as the looker does it: the same path for far fewer runs. */
+const walker = (cx, tall, feet = 320) => ({ x: cx - tall * 0.19, y: feet - tall, w: tall * 0.38, h: tall, score: 0.9 });
+const walk = (t, from, to, a, b) => a + (b - a) * Math.max(0, Math.min(1, (t - from) / (to - from)));
+function sees(people, part) {
+	const out = [];
+	for (const p of people) {
+		const x = Math.max(p.x, part[0]), y = Math.max(p.y, part[1]), r = Math.min(p.x + p.w, part[0] + part[2]), b = Math.min(p.y + p.h, part[1] + part[3]);
+		if (r <= x || b <= y || (r - x) * (b - y) < 0.75 * p.w * p.h || p.h < part[3] / 7 || (part[2] === PW && p.h < PH / 4.5)) continue;
+		out.push({ x: x - part[0], y: y - part[1], w: r - x, h: b - y, score: p.score });
+	}
+	return out;
+}
+
+test('looking once round the person followed finds the path three looks at every look would, for far fewer runs', () => {
+	const scenes = {
+		walking: [24000, (t) => [walker(walk(t, 3000, 19000, 70, 570), 110)]],
+		crossing: [24000, (t) => [walker(walk(t, 3000, 19000, 120, 500), 120)].concat(t >= 6000 && t <= 18000 ? [walker(walk(t, 6000, 18000, 600, 60), 80, 340)] : [])],
+		cut: [20000, (t) => [t < 10000 ? walker(150, 110) : walker(480, 90, 300)], (t) => (t < 10000 ? 100 : 180)],
+		running: [8000, (t) => [walker(walk(t, 2000, 4000, 80, 560), 120)], () => 100, 0.03],
+		gone: [20000, (t) => (t >= 6000 && t <= 13000 ? [] : [walker(t < 6000 ? 200 : 420, 110)])],
+	};
+	for (const [name, [ms, people, shade = () => 100, within = 0.02]] of Object.entries(scenes)) {
+		let runs = 0, now = 0;
+		const three = [], once = [];
+		const looker = T.looker(PW, PH, { detect: (part) => sees(people(now), part) });
+		for (now = 0; now <= ms; now += 200) {
+			const part = (p) => (runs++, sees(people(now), p).map((b) => Object.assign(b, { x: b.x + p[0], y: b.y + p[1] })));
+			let found = part([0, 0, PW, PH]);
+			if (!found.some((b) => b.h >= 0.5 * PH)) for (const tile of T.tiles(PW, PH)) found = found.concat(part(tile).filter((b) => !T.cutByTile(b, tile, PW, PH)));
+			three.push({ t: now, boxes: T.merge(found).map((b) => ({ x: b.x / PW, y: b.y / PH, w: b.w / PW, h: b.h / PH, score: b.score })) });
+			once.push(looker.look(now, new Array(576).fill(shade(now))));
+		}
+		for (const canvas of [9 / 16, 1]) {
+			const shape = { width: PW, height: PH, canvasW: canvas, canvasH: 1 }, p = run(three, ms, shape).path, q = run(once, ms, shape).path;
+			for (let t = 0; t <= ms; t += 50) close_(q.at(t).x, p.at(t).x, within, `${name}: the paths part at ${t}:`);
+			assert.deepEqual(q.lost, p.lost, name);
+		}
+		assert.ok(looker.runs < runs * 0.6, `${name}: runs ${runs} -> ${looker.runs}`);
+	}
+	assert.equal(T.lookWindow(walker(300, 100), PW, PH)[2], 200);
+	assert.deepEqual(T.lookWindow(walker(300, 250), PW, PH), [0, 0, PW, PH]);
 });
 
 test('stretches: what is wanted and not yet looked through', () => {
@@ -358,17 +534,18 @@ test('the finder follows a real person in a video: plain http, the PC\'s policy,
 		});
 		assert.equal(got.secure, false);
 		assert.equal(got.can.ok, true);
-		assert.ok(!got.stopped.done && got.stopped.looks > 5 && got.stopped.looks < 30, JSON.stringify(got.stopped));
+		assert.ok(!got.stopped.done && got.stopped.looks > 5 && got.stopped.looks < 60, JSON.stringify(got.stopped));
 		assert.equal(got.found.done, true);
 		/* about 5 a second, the whole way, on the frames that were showing */
 		const times = got.found.looks.map((l) => l.t);
-		assert.ok(times.length >= 36 && times.length <= 41, times.length + ' looks');
+		/* (10 a second; this machine may be busy with other work, then 5) */
+		assert.ok(times.length >= 36 && times.length <= 81, times.length + ' looks');
 		assert.ok(times.every((t, i) => t - (i ? times[i - 1] : 0) >= 0 && t - (i ? times[i - 1] : 0) <= 400) && times.at(-1) >= 7600, times.join());
 		assert.equal(got.progress.at(-1), 1);
 		assert.ok(got.progress[0] > 0.3, 'it started over');
 		assert.equal(got.again, got.found.looks.length);
 		assert.equal(got.part.covered, '[[2000,4000]]');
-		assert.ok(got.part.done && got.part.looks >= 8 && got.part.looks <= 11, JSON.stringify(got.part));
+		assert.ok(got.part.done && got.part.looks >= 8 && got.part.looks <= 21, JSON.stringify(got.part));
 		assert.deepEqual(got.rest.covered, [[0, got.found.durationMs]]);
 		assert.equal(new Set(got.rest.times).size, got.rest.times.length, 'no moment twice');
 		/* most looks are one run, not the whole picture and both ends */
@@ -380,7 +557,10 @@ test('the finder follows a real person in a video: plain http, the PC\'s policy,
 		assert.ok(followed(subject).length >= got.found.looks.length - 2, 'found in only ' + followed(subject).length);
 		holds(p, truth, 7800);
 		assert.deepEqual(errors, []);
-		assert.ok(asked.includes('/track/vision_wasm_internal.wasm'));
+		assert.ok(asked.includes('/track/vision_wasm_internal.wasm') && asked.includes('/track/blaze_face_short_range.tflite'));
+		/* the real clip-cutter and plugin serve the same files */
+		const booth = fs.readFileSync(path.join(__dirname, '../../clip-cutter/booth-web.cpp'), 'utf8');
+		for (const file of asked.filter((u) => u.startsWith('/track/'))) assert.ok(booth.includes('"' + file + '"'), file + ' is not served by the PC app');
 	} finally {
 		await browser.close();
 		listening.close();

@@ -459,6 +459,7 @@ QLabel[r="b14"] { font-size: 14px; font-weight: 600; }
 QLabel[r="b15"] { font-size: 15px; font-weight: 600; }
 QLabel[r="b18"] { font-size: 18px; font-weight: 600; }
 QLabel[r="sub"] { font-size: 12px; color: {text2}; }
+QLabel[r="value"] { font-size: 14px; font-weight: 600; color: {blue}; }
 QLabel[r="sub13"] { font-size: 13px; color: {text2}; }
 QLabel[r="muted"] { font-size: 12px; color: {muted}; }
 QLabel[r="over"] { font-size: 12px; font-weight: 600; color: {blue}; letter-spacing: 1px; }
@@ -509,9 +510,9 @@ QCheckBox { spacing: 10px; }
 QLineEdit#search { background: {surface2}; border: 1px solid {divider}; border-radius: 18px; padding: 0 10px 0 2px;
 	min-height: 34px; max-height: 34px; font-size: 13px; }
 QLineEdit#search:focus { border-color: {blue}; }
-QPushButton[k="seg"] { background: {control}; color: {text2}; border-radius: 16px; padding: 0 14px; font-weight: 500; }
+QPushButton[k="seg"] { background: {control}; color: {text2}; border-radius: 16px; padding: 0 14px; font-weight: 600; }
 QPushButton[k="seg"]:hover { background: {secHover}; color: {onSec}; }
-QPushButton[k="seg"]:checked { background: {sec}; color: {onSec}; font-weight: 700; }
+QPushButton[k="seg"]:checked { background: {sec}; color: {onSec}; }
 QPushButton[k="amber"] { background: {amber}; color: {surface}; }
 QPushButton[k="amber"]:hover { background: {amber}; border: 1px solid {text}; }
 QPushButton[k="text"] { background: transparent; color: {blue}; padding: 0 8px; }
@@ -882,7 +883,7 @@ QString pinState(bool on)
 		  : QCoreApplication::translate("Kit", "Off · anyone on the network can ask to connect");
 }
 
-QString askNewPin(QWidget *parent)
+QString askNewPin(QWidget *parent, const std::function<void(QDialog *)> &dress)
 {
 	auto tr = [](const char *s) {
 		return QCoreApplication::translate("Kit", s);
@@ -935,6 +936,8 @@ QString askNewPin(QWidget *parent)
 	QObject::connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
 	QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
 	first->setFocus();
+	if (dress)
+		dress(&d);
 	return d.exec() == QDialog::Accepted ? first->text() : QString();
 }
 
@@ -1157,6 +1160,176 @@ int Segmented::chosen() const
 		if (keys[i]->isChecked())
 			return i;
 	return -1;
+}
+
+/* ---- an amount on a slider ---- */
+
+namespace {
+constexpr int kKnob = 10, kEdge = kKnob + 4; /* the knob's radius, and the room for its ring */
+}
+
+StepTrack::StepTrack(QWidget *parent) : QSlider(Qt::Horizontal, parent)
+{
+	setPageStep(1);
+	setCursor(Qt::PointingHandCursor);
+	setFocusPolicy(Qt::StrongFocus);
+	setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+void StepTrack::setStep(int i)
+{
+	kept = i;
+	setValue(i);
+	kept = value();
+}
+
+void StepTrack::pick(int i)
+{
+	setValue(i);
+	commit();
+}
+
+void StepTrack::commit()
+{
+	if (value() == kept)
+		return;
+	kept = value();
+	emit picked(kept);
+}
+
+int StepTrack::stepAt(const QPointF &at) const
+{
+	const double share = (at.x() - kEdge) / std::max(1, width() - 2 * kEdge);
+	return qRound(std::clamp(share, 0.0, 1.0) * (maximum() - minimum())) + minimum();
+}
+
+void StepTrack::mousePressEvent(QMouseEvent *e)
+{
+	if (e->button() != Qt::LeftButton)
+		return;
+	setSliderDown(true);
+	setValue(stepAt(e->position()));
+}
+
+void StepTrack::mouseMoveEvent(QMouseEvent *e)
+{
+	if (isSliderDown())
+		setValue(stepAt(e->position()));
+}
+
+void StepTrack::mouseReleaseEvent(QMouseEvent *e)
+{
+	if (e->button() != Qt::LeftButton || !isSliderDown())
+		return;
+	setSliderDown(false);
+	commit();
+}
+
+void StepTrack::keyReleaseEvent(QKeyEvent *e)
+{
+	if (!e->isAutoRepeat() && !isSliderDown())
+		commit();
+	QSlider::keyReleaseEvent(e);
+}
+
+void StepTrack::wheelEvent(QWheelEvent *e)
+{
+	e->ignore(); /* the page scrolls; a value is never changed by scrolling past it */
+}
+
+void StepTrack::focusInEvent(QFocusEvent *e)
+{
+	keyFocus = e->reason() == Qt::TabFocusReason || e->reason() == Qt::BacktabFocusReason ||
+		   e->reason() == Qt::ShortcutFocusReason;
+	QSlider::focusInEvent(e);
+}
+
+void StepTrack::focusOutEvent(QFocusEvent *e)
+{
+	setSliderDown(false);
+	commit();
+	QSlider::focusOutEvent(e);
+}
+
+void StepTrack::paintEvent(QPaintEvent *)
+{
+	QPainter p(this);
+	p.setRenderHint(QPainter::Antialiasing);
+	const double y = height() / 2.0, run = width() - 2.0 * kEdge;
+	const int steps = std::max(1, maximum() - minimum());
+	const double x = kEdge + run * (value() - minimum()) / steps;
+	p.setPen(Qt::NoPen);
+	p.setBrush(control);
+	p.drawRoundedRect(QRectF(kEdge - 4, y - 4, run + 8, 8), 4, 4);
+	p.setBrush(blue);
+	p.drawRoundedRect(QRectF(kEdge - 4, y - 4, x - kEdge + 8, 8), 4, 4);
+	for (int i = 0; i <= steps; i++) {
+		const double at = kEdge + run * i / steps;
+		p.setBrush(at <= x ? onBlue : muted);
+		p.drawEllipse(QPointF(at, y), 2, 2);
+	}
+	p.setBrush(blue);
+	p.drawEllipse(QPointF(x, y), kKnob, kKnob);
+	if (hasFocus() && keyFocus)
+		focusRing(p, QRectF(x - kEdge, y - kEdge, 2 * kEdge, 2 * kEdge), kEdge);
+}
+
+AmountSlider::AmountSlider(const QString &name, const QStringList &stepWords, const QString &low, const QString &high,
+			   QWidget *parent)
+	: QWidget(parent),
+	  words(stepWords)
+{
+	auto *v = new QVBoxLayout(this);
+	v->setContentsMargins(0, 0, 0, 0);
+	v->setSpacing(2);
+	auto *top = new QHBoxLayout;
+	top->setSpacing(16);
+	nameLabel = label(name, "b14", this);
+	nameLabel->setWordWrap(true);
+	valueLabel = label(QString(), "value", this);
+	top->addWidget(nameLabel, 1);
+	top->addWidget(valueLabel, 0, Qt::AlignTop);
+	v->addLayout(top);
+	subLabel = label(QString(), "sub", this);
+	subLabel->setWordWrap(true);
+	v->addWidget(subLabel);
+	track = new StepTrack(this);
+	track->setRange(0, int(words.size()) - 1);
+	track->setAccessibleName(name);
+	v->addWidget(track);
+	auto *ends = new QHBoxLayout;
+	ends->setContentsMargins(kEdge - kKnob, 0, kEdge - kKnob, 0);
+	ends->addWidget(label(low, "muted", this));
+	ends->addStretch(1);
+	ends->addWidget(label(high, "muted", this));
+	v->addLayout(ends);
+	say(words.value(0));
+	connect(track, &QSlider::valueChanged, this, [this](int i) {
+		say(words.value(i));
+		QAccessibleValueChangeEvent changed(track, i);
+		QAccessible::updateAccessibility(&changed);
+		emit moved(i);
+	});
+	connect(track, &StepTrack::picked, this, &AmountSlider::picked);
+}
+
+void AmountSlider::say(const QString &text)
+{
+	valueLabel->setText(text);
+	track->setProperty("words", text);
+	track->setAccessibleDescription(text); /* Windows reads this with the name */
+}
+
+void AmountSlider::setStep(int i, const QString &said)
+{
+	track->setStep(i);
+	say(said.isEmpty() ? words.value(track->value()) : said);
+	emit moved(track->value());
+}
+
+void AmountSlider::addBelow(QWidget *w)
+{
+	static_cast<QVBoxLayout *>(layout())->addWidget(w);
 }
 
 /* ---- switch ---- */
@@ -1620,6 +1793,32 @@ public:
 	QVariant minimumStepSize() const override { return 1; }
 };
 
+/* an AmountSlider's track: its value said in its words */
+class SliderFace : public QAccessibleWidget, public QAccessibleValueInterface {
+public:
+	explicit SliderFace(QWidget *w) : QAccessibleWidget(w, QAccessible::Slider) {}
+	void *interface_cast(QAccessible::InterfaceType t) override
+	{
+		if (t == QAccessible::ValueInterface)
+			return static_cast<QAccessibleValueInterface *>(this);
+		return QAccessibleWidget::interface_cast(t);
+	}
+	QString text(QAccessible::Text t) const override
+	{
+		if (t == QAccessible::Value)
+			return widget()->property("words").toString();
+		return QAccessibleWidget::text(t);
+	}
+	QVariant currentValue() const override { return track()->value(); }
+	void setCurrentValue(const QVariant &v) override { track()->pick(v.toInt()); }
+	QVariant maximumValue() const override { return track()->maximum(); }
+	QVariant minimumValue() const override { return track()->minimum(); }
+	QVariant minimumStepSize() const override { return 1; }
+
+private:
+	StepTrack *track() const { return static_cast<StepTrack *>(widget()); }
+};
+
 /* a date's heading on Sessions: said as one heading, with its name */
 class HeadingFace : public QAccessibleWidget {
 public:
@@ -1637,6 +1836,8 @@ QAccessibleInterface *faceFor(const QString &className, QObject *o)
 		return new HeadingFace(w);
 	if (w->property("accRow").isValid())
 		return new RowFace(w);
+	if (className == QLatin1String("Kit::StepTrack"))
+		return new SliderFace(w);
 	if (className == QLatin1String("Kit::Progress"))
 		return new ValueFace(w, QAccessible::ProgressBar);
 	if (className == QLatin1String("TimelineView"))

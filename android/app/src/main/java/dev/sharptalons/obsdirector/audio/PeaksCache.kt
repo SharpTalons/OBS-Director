@@ -49,16 +49,20 @@ object PeaksCache {
         if (toMs <= fromMs) return FloatArray(0)
         fun compute(): FloatArray {
             val saved = dev.sharptalons.obsdirector.core.Director.savedClipAudio(r, c, fromMs, toMs)
-            Waveform.whole(saved, fromMs, toMs, go)?.takeIf { p -> p.any { it > 0f } }?.let { return it }
+            val at1 = Waveform.whole(saved, fromMs, toMs, go)
+            at1?.takeIf { p -> p.any { it > 0f } }?.let { return it }
+            var decoded = at1 != null
             // chunk by chunk, when one pass got nothing
             val out = FloatArray(((toMs - fromMs) / Waveform.BIN_MS).toInt())
             var a = fromMs
             while (a < toMs) {
                 val got = Waveform.chunk(dev.sharptalons.obsdirector.core.Director.savedClipAudio(r, c, a, a + Waveform.CHUNK_MS), a, go)
+                if (got != null) decoded = true
                 if (got != null) for (i in got.indices) { val k = ((a - fromMs) / Waveform.BIN_MS).toInt() + i; if (k in out.indices) out[k] = got[i] }
                 a += Waveform.CHUNK_MS
             }
-            return out
+            // nothing at all could be decoded: no values, which is not silence
+            return if (decoded) out else FloatArray(0)
         }
         if (r.live) return compute()
         return cached(context, keyOf(r, c, fromMs, toMs)) { compute() }

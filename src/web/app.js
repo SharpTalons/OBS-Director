@@ -2355,6 +2355,21 @@ function obsClips(file) {
 let aacSizes = {};
 idb.aacSizes().then((x) => { aacSizes = x; render(); });
 const aacCopies = {};
+/*
+ * OBS's sound in the session itself: once a recording's sound is here, it takes the place of this browser's own in the parts
+ * of a session OBS recorded. The copy is that part of the session from then on, so it is kept once and never re-encoded:
+ * an entry of a session's obs[] then has swapped: true and alignMs (how much later the copy runs than its times say), or
+ * swapFailed: true. What is under way, by session: {kind: 'after' | 'working' | 'room' | 'failed', pct, needMb}.
+ */
+const swapStates = {};
+/** Tries again to put OBS's sound into session [file], after 'room' or 'failed'. */
+function retrySwap(file) {
+	delete swapStates[file];
+	const r = recordings.find((x) => x.file === file);
+	if (r) for (const x of r.obs || []) delete x.swapFailed;
+	saveRecordings();
+	render();
+}
 /** Asks the PC to take a finished recording's sound out as AAC (.m4a), then copies it into this browser. */
 async function saveAac(file) {
 	if (state.aacJobs[file]) return;

@@ -265,6 +265,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var info by rememberSaveable { mutableStateOf<String?>(null) }
     var sheetObs by rememberSaveable { mutableStateOf<String?>(null) }
     var listFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // the session whose list of clip lists is open, under the one recording's box
+    var listsFor by rememberSaveable { mutableStateOf<String?>(null) }
+    fun openLists(session: String, files: List<String>) { if (files.size > 1) listsFor = session else listFor = files.firstOrNull() }
     var keptMenu by rememberSaveable { mutableStateOf<String?>(null) }
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
     var shareFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -634,7 +637,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             BoxPart(line.hue) { CardPart { words?.let { SwapRow(it) { act -> swapDo(r, act) } } } }
                         }
                         is Line.SendLine -> item(line.key) { BoxPart(line.hue) { CardPart {
-                            SendLine(line.file, line.file.substringBeforeLast('.').takeIf { line.s.files.size > 1 }) { listFor = line.file } } } }
+                            SendLine(line.files) { openLists(line.s.id, line.files) } } } }
                         is Line.NoClips -> item(line.key) {
                             val s = line.s
                             val k = s.kept
@@ -802,6 +805,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     if (requestsOpen) MenuSheet("Videos asked for", "Say yes or no to each", onDismiss = { requestsOpen = false }) { VideoRequestsCard() }
     if (tagging) TagChosenSheet(chosenIds.mapNotNull { find(it) }.map { it.r to it.c }, distinctTags(Tag.entries.map { it.id } + clipsAll.flatMap { it.c.tags })) { tagging = false }
     // and the session's own ⋮: play or save its sound, share it, its clip lists, and take it off the list
+    listsFor?.let { id ->
+        val s = sessions.firstOrNull { it.id == id }
+        val files = s?.let { listFiles(it, sentLists.keys) }.orEmpty()
+        if (s == null || files.isEmpty()) LaunchedEffect(id) { listsFor = null }
+        else ClipListsSheet(files, sessionDateWords(s.at), onOpen = { listFor = it }) { listsFor = null }
+    }
     listFor?.let { file -> ClipListSheet(file, sessionDateWords(sessions.firstOrNull { s -> s.id == file || s.files.any { it.file == file } }?.at ?: System.currentTimeMillis())) { listFor = null } }
     sheetObs?.let { file ->
         val o = obs.firstOrNull { it.file == file }
@@ -824,7 +833,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         else if (s.files.isNotEmpty()) SessionSheet(s, k, all, playing = playingKey == soundKey(s), saved = savedHere, sent = sentLists.keys,
             onPlay = { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(k, s.lengthMs, from) },
             onShare = { Busy.launch(scope, "share:session:${k.file}") { shareSessionSound(context, k, s.lengthMs) } },
-            onOpenClip = { entry, clip -> keptMenu = null; info = "$entry|$clip" }, onClipList = { listFor = it },
+            onOpenClip = { entry, clip -> keptMenu = null; info = "$entry|$clip" }, onClipList = { openLists(s.id, it) },
             onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
             onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })
         else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(s.at, settings.keepDays) else keptSoundWords(s)),

@@ -762,6 +762,29 @@ function clipListState(o) {
 	return st('latest', 'The ' + who + ' has your latest clip list · ' + (Object.keys(o.now).length ? o.sentAt : 'no clips'), 'Send again', 'Send the clip list again');
 }
 
+/** The states of a session's lists ([st], and [at]: when it was last sent, in ms) as one, for its one line: the first that fits. */
+function clipListsState(lists, controller) {
+	const who = controller ? 'PC' : 'booth';
+	const of = (kind) => lists.filter((x) => x.st.kind === kind);
+	const st = (kind, words, key, keyName) => ({ kind, words, key, keyName });
+	const n = (count) => (count === 1 ? '1 clip list' : count + ' clip lists');
+	const send = (count) => 'Send ' + n(count) + ' to the ' + who;
+	if (of('locked').length) return st('locked', of('locked')[0].st.words, '');
+	if (of('sending').length) return st('sending', 'Updating…', '');
+	const failed = of('failed'), fresh = of('new'), changed = of('changed');
+	const due = failed.length + fresh.length + changed.length;
+	if (failed.length) return st('failed', failed.length === 1 ? failed[0].st.words : n(failed.length) + ' couldn\'t be sent', 'Try again', 'Try sending ' + n(due) + ' to the ' + who + ' again');
+	if (fresh.length && changed.length) return st('changed', n(due) + ' to send', 'Send', send(due));
+	if (fresh.length) {
+		const words = due === lists.length ? (controller ? 'Not on the PC yet' : "The booth doesn't have it yet")
+			: n(due) + (due === 1 ? ' isn\'t' : ' aren\'t') + ' on the ' + who + ' yet';
+		return st('new', words, 'Send', send(due));
+	}
+	if (changed.length) return st('changed', 'The ' + who + ' has ' + due + ' older clip ' + (due === 1 ? 'list' : 'lists'), 'Update the ' + who, 'Update ' + n(due) + ' on the ' + who);
+	const newest = new Date(Math.max(...lists.map((x) => x.at)));
+	return st('latest', 'The ' + who + ' has your latest clip lists · ' + pad2(newest.getHours()) + ':' + pad2(newest.getMinutes()), '');
+}
+
 function download(name, blob) {
 	const url = URL.createObjectURL(blob);
 	const a = h('a', { href: url, download: String(name).replace(/[\u2013\u2014]/g, '-') });
@@ -3165,6 +3188,16 @@ function sendClipList(file) {
 	if (state.link !== 'connected') return toast('Connect to the PC first.');
 	return sendList(file, true);
 }
+/** Send on a session's one line: every list that needs it, one after another, then one word about them all. */
+async function sendClipLists(files) {
+	if (state.link !== 'connected') return toast('Connect to the PC first.');
+	const due = files.filter((f) => ['new', 'changed', 'failed'].includes(listStateFor(f).kind));
+	for (const file of due) await sendList(file, false);
+	/* one the automatic way had already taken up is waited for too */
+	await Promise.all(due.map((f) => fileTurns.get(f)));
+	const failed = due.map((f) => failedLists.get(f)).find(Boolean);
+	toast(failed ? failed.words : state.canSendClipList ? 'Clip lists saved beside the recordings on ' + (state.pc || 'the PC') + '.' : 'On the booth, under your name.');
+}
 const sentList = (file) => (settings.sentLists || {})[file] || null;
 function markSent(file, clips) {
 	settings.sentLists = { ...(settings.sentLists || {}), [file]: { at: Date.now(), clips: clips.length, ids: clips.map((c) => c.id), sigs: ClipLists.signatures(clips) } };
@@ -3372,7 +3405,7 @@ function openFailures() {
 	const notes = [...failNotes.values()];
 	if (!notes.length) return;
 	failNotes.clear();
-	view.queueOpen = false; view.listFor = null; view.vbox = null; view.spMenu = null; view.sheet = null; view.details = null;
+	view.queueOpen = false; view.listFor = null; view.lists = null; view.vbox = null; view.spMenu = null; view.sheet = null; view.details = null;
 	view.name = 'recordings';
 	if (notes.length === 1) {
 		const { job } = notes[0], mine = clipIn(job.file, job.clipId);
@@ -4161,7 +4194,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.listFor, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.listFor, view.lists && view.lists.card, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -6717,7 +6750,7 @@ function sessionSection(card, all, found = null, day = card.startedAt) {
 			h('p', card.recording ? 'Press Start clip on Monitor at the moment you want, or hold it for 1 second to save the last ' + lastSecWords() + '. The clip shows here.'
 				: card.r ? 'No clips in this session. Clips are made on Monitor.' : 'No clips in this recording. Clips are made on Monitor while it records.'),
 			card.recording ? h('button.btn.tonal', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor') : null);
-	const lists = card.files.map((o) => clipListLine(o.file, items.filter((x) => x.file === o.file), card.files.length > 1));
+	const lists = clipListLine(card);
 	const body = h('div.rl-open' + (rl.anim === file ? '.rl-in' : ''),
 		h('div.rl-side', sessionSound(card, loud), line ? swapRow(line, sid, (act) => swapDo(card.full, act)) : null, lists),
 		h('div.rl-rows', rows, !controller && items.some((x) => x.file) ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
@@ -12928,15 +12961,53 @@ function clipListBox() {
 	const n = clips.length;
 	return openBox(box({ cls: '.cl-box', id: 'cliplist-title', title: 'Clip list', sub: sessionName(file) + ' · ' + (n === 0 ? 'no clips' : n === 1 ? '1 clip' : n + ' clips'), closeName: 'Close the clip list', onClose: close, body }));
 }
-/** The open session's one line about its clip list: how it stands, and the key for what's to do; else "Clip list". */
-function clipListLine(file, items, named = false) {
-	if (!items.length && !sentList(file)) return null;
-	const st = listStateFor(file), sid = cssId(file);
+/** The recordings of [card] that have a clip list, in time order. */
+const listFiles = (card) => card.files.slice().sort((a, b) => a.startedAt - b.startedAt).map((o) => o.file)
+	.filter((file) => card.items.some((x) => x.file === file) || sentList(file));
+const listsState = (files) => clipListsState(files.map((f) => ({ st: listStateFor(f), at: (sentList(f) || {}).at })), state.canSendClipList);
+/** The open session's one line about its clip lists: how they stand, and the key for what's to do; else "Clip list". */
+function clipListLine(card) {
+	const files = listFiles(card);
+	if (!files.length) return null;
+	const several = files.length > 1, st = several ? listsState(files) : listStateFor(files[0]), sid = cssId(card.id);
 	const act = st.kind === 'new' || st.kind === 'changed' || st.kind === 'failed';
-	const of = named ? ' · ' + fileBase(file) : '';
+	const open = (from) => (several ? openClipLists(card.id, from) : openClipList(files[0]));
+	const named = several ? 'Open the clip lists' : 'Open the clip list';
 	return h('div.cl-line.' + st.kind,
-		h('button.cl-open', { type: 'button', 'data-key': 'cl-line:' + sid, 'aria-haspopup': 'dialog', 'aria-label': st.words + of + '. Open the clip list', onclick: () => openClipList(file) }, listWords(st), named ? h('small.cl-of', fileBase(file)) : null),
-		st.kind === 'sending' ? null : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-key:' + sid, 'aria-label': (act ? st.keyName : 'Open the clip list') + of, onclick: () => (act ? sendClipList(file) : openClipList(file)) }, act ? st.key : 'Clip list'));
+		h('button.cl-open', { type: 'button', 'data-key': 'cl-line:' + sid, 'aria-haspopup': 'dialog', 'aria-label': st.words + '. ' + named, onclick: () => open('cl-line:' + sid) }, listWords(st)),
+		st.kind === 'sending' ? null : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-key:' + sid, 'aria-label': act ? st.keyName : named,
+			onclick: () => (!act ? open('cl-key:' + sid) : several ? sendClipLists(files) : sendClipList(files[0])) }, act ? st.key : 'Clip list'));
+}
+/** "Clip lists": a session's recordings, each opening its own Clip list box. [from]: the key that gets the focus back. */
+function openClipLists(card, from) { view.lists = { card, from, row: null }; render(); }
+/** A recording's list in a few words. */
+function listShort(file) {
+	const st = listStateFor(file), who = state.canSendClipList ? 'PC' : 'booth', sent = sentList(file), at = sent ? new Date(sent.at) : null;
+	switch (st.kind) {
+	case 'latest': return 'on the ' + who + ', ' + pad2(at.getHours()) + ':' + pad2(at.getMinutes());
+	case 'new': return 'not on the ' + who + ' yet';
+	case 'changed': return 'older on the ' + who;
+	case 'failed': return "couldn't be sent";
+	case 'sending': return 'updating…';
+	default: return "can't be sent now";
+	}
+}
+function clipListsBox() {
+	const card = cardFor(view.lists.card), files = card ? listFiles(card) : [];
+	if (!files.length) { view.lists = null; return null; }
+	const { from, row } = view.lists;
+	const close = () => { view.lists = null; render(); };
+	const rows = files.map((file) => {
+		const n = ClipLists.of(file).length, words = (n === 0 ? 'no clips' : clipsText(n)) + ' · ' + listShort(file);
+		return h('button.ci-row', { type: 'button', 'data-key': 'cls:' + cssId(file), 'aria-haspopup': 'dialog', onclick: () => { view.lists.row = 'cls:' + cssId(file); openClipList(file); } },
+			h('span.grow', h('b', fileBase(file)), h('small', words)), h('span.ci-row-ic.cl-go', { 'aria-hidden': 'true' }, icon('chevDown', 22)));
+	});
+	const dlg = openBox(box({ cls: '.cl-box', id: 'cliplists-title', title: 'Clip lists', sub: sessionDate(card.startedAt), closeName: 'Close the clip lists', onClose: close, body: h('div.ci-rows', rows) }));
+	/* kept while one of its boxes is open in its place */
+	boxReturn['cliplists-title'] = { key: from };
+	/* back from a recording's box: to the row it was opened from (queued after the box's own opening) */
+	if (row) setTimeout(() => { const el = dlg.open && Array.from(dlg.querySelectorAll('[data-key]')).find((x) => x.dataset.key === row); if (el) { el.focus(); if (view.lists) view.lists.row = null; } }, 0);
+	return dlg;
 }
 
 /** The player and the clip editor, over every page while they're open. */
@@ -12944,7 +13015,7 @@ function overlays() {
 	const key = nowPlaying();
 	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
 	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null,
-		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.logText ? logBox() : null, view.listFor ? clipListBox() : null, view.details ? detailsBox() : null,
+		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.logText ? logBox() : null, view.listFor ? clipListBox() : view.lists ? clipListsBox() : null, view.details ? detailsBox() : null,
 		view.vbox ? downloadBox(view.vbox) : null, view.pcBox ? pcBox() : null, connectBox(), walkthroughDialog()];
 }
 
@@ -13214,12 +13285,16 @@ function recordingSheet() {
 						? syncRowFor(o.file)
 						: h('button.btn.big' + (card.r ? '.tonal' : '.primary'), Object.assign(named(st.action === 'retry' ? 'Try again' : st.enabled ? 'Sync' : 'Connect to sync its sound'), { disabled: !st.enabled, onclick: () => saveAac(o.file) }), icon(st.action === 'retry' ? 'sync' : 'down', 18),
 							st.action === 'retry' ? 'Try again' : st.enabled ? 'Sync' : 'Connect to sync its sound');
-			const hasList = items.some((x) => x.file === o.file) || sentList(o.file);
 			return [several ? h('h3.tl-title.sheet-file', fileBase(o.file)) : null,
 				boothSection(o.file),
-				sound,
-				hasList ? h('button.btn.tonal.big', Object.assign(named('Clip list'), { 'data-key': 'obs-list', onclick: () => { view.sheet = null; view.pgFocus = 'sess-more:' + sid; openClipList(o.file); } }), icon('list', 18), 'Clip list') : null];
+				sound];
 		});
+		const listed = listFiles(card);
+		/* one row for the session's clip lists */
+		const listRow = listed.length ? h('button.btn.tonal.big', { type: 'button', 'data-key': 'obs-list', onclick: () => {
+			view.sheet = null; view.pgFocus = 'sess-more:' + sid;
+			if (listed.length > 1) openClipLists(card.id, 'sess-more:' + sid); else openClipList(listed[0]);
+		} }, icon('list', 18), 'Clip list') : null;
 		const first = items.find((x) => !(x.c.note || '').trim());
 		const sounding = !!snd && player.key === snd.key;
 		body = [
@@ -13227,6 +13302,7 @@ function recordingSheet() {
 			snd && snd.own ? h('button.btn.primary.big', { type: 'button', 'data-key': 'sheet-play', onclick: () => { if (sounding) player.stop(); else snd.play(); close(); } }, icon(sounding ? 'stop' : 'play', 18), sounding ? 'Stop playing' : 'Play') : null,
 			line ? swapRow(line, 'sheet', (act) => swapDo(card.full, act)) : null,
 			each,
+			listRow,
 			/* naming every clip of the session in one go: the note sheet, from the first without a note */
 			first ? h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.sheet = null; openNote(clipKey(first.r, first.c), 'session', 'sess-more:' + sid); } }, icon('edit', 18), 'Add notes to its clips')) : null,
 			items.length ? null : h('div.small', card.r ? 'No clips in this session.' : 'No clips in this recording.'),

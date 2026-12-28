@@ -140,11 +140,11 @@ internal fun ObsLegend(modifier: Modifier = Modifier) {
 
 /**
  * Everything a session with OBS recordings offers, from its ⋮: its clips on its own time, the sound (play, sync, save, share),
- * each recording's clip list and booth list, and Delete this session. What is done for each recording is named for it.
+ * the clip lists, each recording's booth list, and Delete this session. What is done for each recording is named for it.
  */
 @Composable
 internal fun SessionSheet(s: ListSession, r: Recording, all: List<Recording>, playing: Boolean, saved: Set<String>, sent: Set<String>,
-                          onPlay: () -> Unit, onShare: () -> Unit, onOpenClip: (String, String) -> Unit, onClipList: (String) -> Unit, onMake: () -> Unit,
+                          onPlay: () -> Unit, onShare: () -> Unit, onOpenClip: (String, String) -> Unit, onClipList: (List<String>) -> Unit, onMake: () -> Unit,
                           onDelete: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val line = rememberSwapLine(r)
@@ -168,8 +168,8 @@ internal fun SessionSheet(s: ListSession, r: Recording, all: List<Recording>, pl
                     MenuRow(Icons.Outlined.PlayArrow, named("Play OBS's sound", f.file)) { done(); playAac(f.file) }
                     MenuRow(Icons.Outlined.Share, named("Share OBS's sound", f.file)) { shareAac(context, f.file); done() }
                 }
-                s.files.filter { f -> s.clips.any { it.file == f.file } || f.file in sent }.forEach { f ->
-                    MenuRow(Icons.AutoMirrored.Outlined.List, named("Clip list", f.file)) { done(); onClipList(f.file) }
+                listFiles(s, sent).takeIf { it.isNotEmpty() }?.let { files ->
+                    MenuRow(Icons.AutoMirrored.Outlined.List, "Clip list") { done(); onClipList(files) }
                 }
             }
             s.files.forEach { f ->

@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ExpandLess
@@ -120,31 +121,57 @@ private fun ListWords(st: ListState, modifier: Modifier) {
 }
 
 /**
- * The open session's one line about its clip list: how it stands, and the key for what's to do (Send, Update the PC, Try
- * again); with nothing to do, "Clip list". A tap on the words opens the clip list.
+ * The open session's one line about its clip lists ([files]: the recordings that have one): how it stands, and the key for
+ * what's to do (Send, Update the PC, Try again); with nothing to do, "Clip list". A tap on the words opens the clip list,
+ * or with several recordings the list of them.
  */
 @Composable
-internal fun SendLine(file: String, name: String? = null, onOpen: () -> Unit) {
-    val st = rememberListState(file)
+internal fun SendLine(files: List<String>, onOpen: () -> Unit) {
+    val states = files.map { rememberListState(it) }
+    val several = files.size > 1
+    val controller by Director.canSendClipList.collectAsState()
+    val sent by Director.sentLists.collectAsState()
+    val st = if (several) sumListStates(states, controller, files.mapNotNull { sent[it]?.at }.maxOrNull()?.let { clockText(it) }) else states.single()
+    val open = if (several) "Open the clip lists" else "Open the clip list"
     val big = bigText()
     val hairline = T.border
-    val act = st.kind == ListKind.NEW || st.kind == ListKind.CHANGED || st.kind == ListKind.FAILED
+    val act = st.needsSending
     val words: @Composable (Modifier) -> Unit = { m ->
-        ListWords(st, m.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "Open the clip list", onClick = onOpen))
+        ListWords(st, m.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = open, onClick = onOpen))
     }
     val key: @Composable () -> Unit = {
         if (st.kind != ListKind.SENDING) Text(if (act) st.key else "Clip list",
             style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = if (st.kind == ListKind.CHANGED) T.warning else T.primary), maxLines = 1,
             modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Button) { if (act) Director.sendClipList(file) else onOpen() }
-                .semantics { contentDescription = if (act) st.keyName else "Open the clip list" }.padding(horizontal = 8.dp, vertical = 13.dp))
+                .clickable(role = Role.Button) {
+                    if (!act) onOpen()
+                    else if (several) Director.sendClipLists(files.filterIndexed { i, _ -> states[i].needsSending })
+                    else Director.sendClipList(files.single())
+                }
+                .semantics { contentDescription = if (act) st.keyName else open }.padding(horizontal = 8.dp, vertical = 13.dp))
     }
     Column(Modifier.fillMaxWidth().testTag("sendLine").drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
         .padding(top = 6.dp, bottom = 6.dp)) {
-        // with several recordings in a session, which one this is about
-        if (name != null) Text(name, style = Type.small.copy(color = T.muted))
         if (big) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
         else Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
+    }
+}
+
+/** A session with several recordings: one row for each one's clip list, which opens that list's own box. */
+@Composable
+internal fun ClipListsSheet(files: List<String>, about: String, onOpen: (String) -> Unit, onDismiss: () -> Unit) {
+    val recs by ClipStore.recordings.collectAsState()
+    val controller by Director.canSendClipList.collectAsState()
+    val sent by Director.sentLists.collectAsState()
+    BoxSheet("Clip lists", about, onClose = onDismiss, closeName = "Close the clip lists") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            files.forEach { file ->
+                val st = rememberListState(file)
+                BigRow(file.substringBeforeLast('.'), listRowWords(st, ClipLists.of(recs, file).size, sent[file]?.let { clockText(it.at) }, controller),
+                    Icons.AutoMirrored.Outlined.List, onClick = { onOpen(file) },
+                    end = { Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2) })
+            }
+        }
     }
 }
 

@@ -164,7 +164,7 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 	body()->addLayout(split);
 	for (int i = 0; i < sections.size(); i++) {
 		auto *t = Kit::label(sections[i], "h2", widget());
-				sectionTitles << t;
+		sectionTitles << t;
 	}
 	auto toggle = [this](Kit::Toggle *&t) {
 		t = new Kit::Toggle(nullptr);

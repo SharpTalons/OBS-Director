@@ -11,11 +11,13 @@ the Free Software Foundation; either version 2 of the License, or
 #include "desk-dock.hpp"
 #include "ui-kit.hpp"
 
+#include <obs-frontend-api.h>
 #include <obs-module.h>
 
 #include <QAccessible>
 #include <QApplication>
 #include <QDateTime>
+#include <QDialog>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -27,11 +29,14 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPainterPath>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTextDocument>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 
 namespace {
 
@@ -92,6 +97,140 @@ QPixmap sendGlyph(const QColor &c, int size, qreal dpr)
 	return pm;
 }
 
+/* OBS's main window: its screen, and where the font is read */
+QWidget *obsWindow()
+{
+	return static_cast<QWidget *>(obs_frontend_get_main_window());
+}
+
+/* "10pt" or "13px", as the font gives it, scaled (never under 7) */
+QString sizeText(const QFont &f, double scale = 1.0)
+{
+	if (f.pixelSize() > 0)
+		return QString::number(qMax(7, qRound(f.pixelSize() * scale))) + QStringLiteral("px");
+	const double pt = f.pointSizeF() > 0 ? f.pointSizeF() : 9.0;
+	return QString::number(scale < 1.0 ? qMax(qMin(7.0, pt), pt * scale) : pt, 'g', 4) + QStringLiteral("pt");
+}
+
+/* Keeps one window of ours within the free part of its screen (without the taskbar), title bar and
+ * frame included: when it shows, changes size, moves to another screen or the screen changes. */
+class OnScreen : public QObject {
+public:
+	/* how far a fit may move the window: not at all, up or down (while it is being dragged), or both ways */
+	enum Move { Stay, UpDown, Both };
+
+	OnScreen(QWidget *w, const QSize &l) : QObject(w), least(l) { w->installEventFilter(this); }
+
+	void fit(Move move, QScreen *screen = nullptr)
+	{
+		auto *w = static_cast<QWidget *>(parent());
+		if (!screen)
+			screen = w->screen();
+		if (!screen || busy)
+			return;
+		busy = true;
+		const QRect free = screen->availableGeometry();
+		const QRect frame = w->frameGeometry();
+		const QSize edges = (frame.size() - w->size()).expandedTo(QSize(0, 0));
+		const QSize room = free.size() - edges;
+		if (least.isValid())
+			w->setMinimumSize(least.boundedTo(room));
+		const QSize size = w->size().boundedTo(room);
+		if (size != w->size()) {
+			/* a question box fixes its own size */
+			if (w->minimumSize() == w->maximumSize())
+				w->setFixedSize(size);
+			else
+				w->resize(size);
+		}
+		if (move != Stay) {
+			const QSize outer = size + edges;
+			QPoint to = frame.topLeft();
+			if (move == Both)
+				to.setX(qBound(free.left(), to.x(), free.left() + free.width() - outer.width()));
+			to.setY(qBound(free.top(), to.y(), free.top() + free.height() - outer.height()));
+			if (to != frame.topLeft())
+				w->move(to);
+		}
+		busy = false;
+	}
+
+	/* over the middle of OBS's window, on its screen */
+	void place()
+	{
+		auto *w = static_cast<QWidget *>(parent());
+		QWidget *main = obsWindow();
+		QScreen *screen = main ? main->screen() : w->screen();
+		if (main && screen) {
+			fit(Stay, screen);
+			const QRect over = main->isVisible() ? main->frameGeometry() : screen->availableGeometry();
+			w->move(over.center() - QPoint(w->frameGeometry().width(), w->frameGeometry().height()) / 2);
+		}
+		fit(Both, screen);
+	}
+
+protected:
+	bool eventFilter(QObject *obj, QEvent *event) override
+	{
+		if (obj != parent())
+			return false;
+		if (event->type() == QEvent::Show) {
+			watch();
+			/* placed when it opens, not again when it comes back from the taskbar */
+			later(Both, !shown);
+			shown = true;
+		} else if (event->type() == QEvent::Resize) {
+			/* a question box grows by itself: up if it now reaches past the bottom */
+			auto *w = static_cast<QWidget *>(parent());
+			later(w->minimumSize() == w->maximumSize() ? UpDown : Stay);
+		}
+		return false;
+	}
+
+private:
+	void later(Move move, bool opening = false)
+	{
+		QMetaObject::invokeMethod(
+			this,
+			[this, move, opening] {
+				if (opening)
+					place();
+				else
+					fit(move);
+			},
+			Qt::QueuedConnection);
+	}
+	void watch()
+	{
+		QWindow *window = static_cast<QWidget *>(parent())->windowHandle();
+		if (!window || watched)
+			return;
+		watched = true;
+		connect(window, &QWindow::screenChanged, this, [this](QScreen *s) {
+			watchScreen(s);
+			later(UpDown);
+		});
+		watchScreen(window->screen());
+	}
+	/* its free part or the display scaling changes */
+	void watchScreen(QScreen *s)
+	{
+		for (const QMetaObject::Connection &c : std::as_const(screenSignals))
+			disconnect(c);
+		screenSignals.clear();
+		if (!s)
+			return;
+		screenSignals << connect(s, &QScreen::availableGeometryChanged, this, [this] { later(Both); })
+			      << connect(s, &QScreen::logicalDotsPerInchChanged, this, [this] { later(Both); });
+	}
+
+	QSize least;
+	QList<QMetaObject::Connection> screenSignals;
+	bool watched = false;
+	bool shown = false;
+	bool busy = false;
+};
+
 /* Watches one window for OBS changing its theme, and restyles it once the palette has changed. */
 class Follower : public QObject {
 public:
@@ -105,7 +244,8 @@ protected:
 	{
 		const QEvent::Type t = event->type();
 		if (obj == parent() && !pending &&
-		    (t == QEvent::ApplicationPaletteChange || t == QEvent::ThemeChange || t == QEvent::StyleChange)) {
+		    (t == QEvent::ApplicationPaletteChange || t == QEvent::ThemeChange || t == QEvent::StyleChange ||
+		     t == QEvent::FontChange || t == QEvent::ApplicationFontChange)) {
 			/* OBS sets its palette and its style sheet one after the other: look once both are in */
 			pending = true;
 			QMetaObject::invokeMethod(this, [this] { check(); }, Qt::QueuedConnection);
@@ -118,7 +258,7 @@ private:
 	{
 		const QPalette p = QApplication::palette();
 		return p.color(QPalette::Window).name() + p.color(QPalette::WindowText).name() +
-		       p.color(QPalette::Base).name() + p.color(QPalette::Text).name();
+		       p.color(QPalette::Base).name() + p.color(QPalette::Text).name() + ObsLook::font().toString();
 	}
 	void check()
 	{
@@ -244,7 +384,6 @@ protected:
 				p.setBrush(Kit::control);
 				p.drawEllipse(r);
 				QFont f = font();
-				f.setPixelSize(11);
 				f.setBold(true);
 				p.setFont(f);
 				p.setPen(Kit::text);
@@ -273,39 +412,41 @@ QString dayLabel(const QDate &d)
 
 /*
  * The chat's style: grounds and text from OBS's palette (via Kit's colours, set by ObsLook), the
- * blue only on the desk's own bubbles and the keys. Text sizes follow the PC's own text size
- * (Windows, Accessibility, Text size), so they're worked out from OBS's font, not fixed in pixels.
+ * blue only on the desk's own bubbles and the keys. Every word is OBS's own size; only the times
+ * and the day lines are a little smaller.
  */
-QString chatStyle(double pt)
+QString chatStyle()
 {
-	auto size = [pt](double scale) {
-		return QString::number(qMax(7.0, pt * scale), 'f', 1) + QStringLiteral("pt");
-	};
-	return Kit::sheet(R"(
+	const QFont f = ObsLook::font();
+	/* {key} and {half} first, then the two sizes */
+	return ObsLook::atObsSize(Kit::sheet(R"(
+QWidget { font-size: %1; }
+QMenu::item { font-size: %1; }
+QToolTip { font-size: %1; }
 DeskDock { background: {ground}; }
 QWidget#head { background: {surface}; border-bottom: 1px solid {divider}; }
 QLabel#count { color: {text}; font-weight: 600; font-size: %1; }
-QLabel#who { color: {text2}; font-size: %3; }
+QLabel#who { color: {text2}; font-size: %1; }
 QScrollArea, QWidget#chat { background: {ground}; border: none; }
-QLabel#empty { color: {text2}; font-size: %2; }
+QLabel#empty { color: {text2}; font-size: %1; }
 QFrame#in { background: {surface2}; border: 1px solid {cardEdge}; border-radius: 14px; border-bottom-left-radius: 4px; }
 QFrame#out { background: {bt}; border: none; border-radius: 14px; border-bottom-right-radius: 4px; }
-QLabel#name { font-weight: 600; font-size: %3; background: transparent; }
+QLabel#name { font-weight: 600; font-size: %1; background: transparent; }
 QLabel#body { color: {text}; font-size: %1; background: transparent; }
 QFrame#out QLabel#body { color: {onBt}; }
-QLabel#time { color: {muted}; font-size: %4; background: transparent; }
+QLabel#time { color: {muted}; font-size: %2; background: transparent; }
 QFrame#out QLabel#time { color: {onBt}; }
-QLabel#note, QLabel#day { color: {muted}; font-size: %4; background: transparent; padding: 2px 8px; }
-QLabel#day { font-weight: 600; }
-QPushButton#fold { background: transparent; color: {blue}; border: none; font-size: %4; font-weight: 600;
+QLabel#note { color: {muted}; font-size: %1; background: transparent; padding: 2px 8px; }
+QLabel#day { color: {muted}; font-size: %2; font-weight: 600; background: transparent; padding: 2px 8px; }
+QPushButton#fold { background: transparent; color: {blue}; border: none; font-size: %1; font-weight: 600;
 	padding: 2px 8px; min-height: 0; }
 QPushButton#fold:hover { text-decoration: underline; }
-QPushButton#newer { background: {blue}; color: {onBlue}; border: none; border-radius: 14px; padding: 0 14px;
-	min-height: 28px; max-height: 28px;
-	font-size: %4; font-weight: 700; }
+QPushButton#newer { background: {blue}; color: {onBlue}; border: none; border-radius: {half}px; padding: 0 14px;
+	min-height: {key}px; max-height: {key}px;
+	font-size: %1; font-weight: 700; }
 QWidget#bar { background: {ground}; }
 QPushButton#reply { background: transparent; color: {text}; border: 1px solid {line}; border-radius: 10px;
-	padding: 5px 11px; font-size: %3; }
+	padding: 5px 11px; font-size: %1; }
 QPushButton#reply:hover { background: {control}; }
 QPlainTextEdit#input { background: {field}; color: {text}; border: 1px solid {line}; border-radius: 20px;
 	padding: 5px 12px; font-size: %1; selection-background-color: {bt}; selection-color: {onBt}; }
@@ -319,8 +460,8 @@ QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
 QScrollBar::handle:vertical { background: {line}; border-radius: 3px; min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
 QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-)")
-		.arg(size(1.0), size(0.92), size(0.85), size(0.78));
+)"))
+		.arg(sizeText(f), sizeText(f, 0.85));
 }
 
 /* a line in the chat, centred */
@@ -436,13 +577,46 @@ QPixmap face(const QString &name, int size, qreal dpr)
 	p.setPen(Qt::NoPen);
 	p.setBrush(discs[nameHash(name) % 8]);
 	p.drawEllipse(QRectF(0, 0, size, size));
-	QFont f = QApplication::font();
-	f.setPixelSize(qMax(9, size * 3 / 7));
+	QFont f = font();
 	f.setBold(true);
 	p.setFont(f);
 	p.setPen(QColor("#16181c")); /* dark letters on the light discs, in both themes */
 	p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, name.trimmed().left(1).toUpper());
 	return pm;
+}
+
+QFont font()
+{
+	QWidget *main = obsWindow();
+	if (!main)
+		return QApplication::font();
+	QLabel probe(main);
+	probe.ensurePolished();
+	return probe.font();
+}
+
+QString atObsSize(QString sheet)
+{
+	const QFont f = font();
+	static const QRegularExpression size(QStringLiteral("font-size:\\s*[0-9.]+(px|pt)"));
+	sheet.replace(size, QStringLiteral("font-size: ") + sizeText(f));
+	/* about the height of OBS's own buttons at the usual size, and growing with its text */
+	const int key = QFontMetrics(f).height() + 12;
+	sheet.replace(QStringLiteral("{key}"), QString::number(key));
+	sheet.replace(QStringLiteral("{half}"), QString::number(key / 2));
+	return sheet;
+}
+
+void keepOnScreen(QWidget *w, const QSize &least)
+{
+	new OnScreen(w, least);
+}
+
+void placeOnScreen(QWidget *w)
+{
+	for (QObject *c : w->children())
+		if (auto *o = dynamic_cast<OnScreen *>(c))
+			o->place();
 }
 
 void follow(QWidget *w, std::function<void()> restyle)
@@ -461,25 +635,29 @@ void dressBox(QMessageBox *box, const QString &glyph, bool green, QPushButton *m
 		}
 		box->setIconPixmap(Kit::roundGlyph(glyph, green ? Kit::okBg : Kit::lvSession,
 						   green ? Kit::ok : Kit::lvSessionInk, 56));
-		box->setStyleSheet(Kit::appSheet() + Kit::sheet(R"(
+		box->setStyleSheet(atObsSize(Kit::appSheet() + Kit::sheet(R"(
+QWidget { font-size: 1px; }
 QMessageBox { background: {surface}; }
-QMessageBox QLabel { color: {text2}; font-size: 14px; }
-QMessageBox QLabel#qt_msgbox_label { color: {text}; font-size: 19px; font-weight: 600; }
-QMessageBox QPushButton { min-height: 36px; max-height: 36px; border-radius: 18px; padding: 0 18px; font-size: 14px; }
+QMessageBox QLabel { color: {text2}; font-size: 1px; }
+QMessageBox QLabel#qt_msgbox_label { color: {text}; font-weight: 700; }
+QMessageBox QPushButton { min-height: {key}px; max-height: {key}px; border-radius: {half}px; padding: 0 16px; }
 QMessageBox QPushButton[k="crumb"] { color: {text}; }
 QMessageBox QPushButton[k="p"], QMessageBox QPushButton[k="crumb"] { border: 2px solid transparent; }
 QMessageBox QPushButton:focus { border: 2px solid {text}; }
-)"));
+)")));
 		if (!lightNow)
 			Kit::darkTitleBar(box);
 	};
 	sync();
 	dress();
 	follow(box, dress);
+	keepOnScreen(box);
 	/* as wide as the drawing, so the question reads in a few lines (the box still fits small screens) */
+	const QWidget *obs = obsWindow();
+	const int wide = obs ? qMin(480, obs->screen()->availableGeometry().width() / 2) : 480;
 	if (auto *grid = qobject_cast<QGridLayout *>(box->layout()))
-		grid->addItem(new QSpacerItem(480, 0, QSizePolicy::Minimum, QSizePolicy::Fixed), grid->rowCount(), 0, 1,
-			      grid->columnCount());
+		grid->addItem(new QSpacerItem(wide, 0, QSizePolicy::Minimum, QSizePolicy::Fixed), grid->rowCount(), 0,
+			      1, grid->columnCount());
 }
 
 void dismissBox(QMessageBox *box)
@@ -498,10 +676,12 @@ QMessageBox *allowBox(QWidget *parent, const QString &device, const QString &ip,
 	auto *box = new QMessageBox(parent);
 	box->setWindowTitle(text("OBSDirector"));
 	box->setTextFormat(Qt::PlainText); /* the name comes from the phone */
-	box->setText(text("OBSDirector.Allow.Title").arg(device));
+	/* a very long name from a phone is cut short: the box must fit the screen */
+	box->setText(
+		text("OBSDirector.Allow.Title").arg(device.size() > 80 ? device.left(79) + QChar(0x2026) : device));
 	const QString can = text(mayControl ? "OBSDirector.Allow.CanControl" : "OBSDirector.Allow.Can");
 	const QString where = text(browser ? "OBSDirector.Allow.Browser" : "OBSDirector.Allow.Phone").arg(ip);
-	box->setInformativeText(QStringLiteral("%1<div style=\"margin-top:8px; font-size:12px\">%2</div>")
+	box->setInformativeText(QStringLiteral("%1<div style=\"margin-top:8px\">%2</div>")
 					.arg(can.toHtmlEscaped(), where.toHtmlEscaped()));
 	if (auto *info = box->findChild<QLabel *>(QStringLiteral("qt_msgbox_informativelabel")))
 		info->setTextFormat(Qt::RichText);
@@ -670,14 +850,11 @@ void DeskDock::applyStyle()
 {
 	if (!input)
 		return;
-	/* setStyleSheet sends a FontChange of its own; don't answer it */
-	styling = true;
-	setStyleSheet(chatStyle(QApplication::font().pointSizeF() > 0 ? QApplication::font().pointSizeF() : 9.0));
+	setStyleSheet(chatStyle());
 	/* each sender's name in their colour, which differs between light and dark */
 	for (QLabel *name : inner->findChildren<QLabel *>(QStringLiteral("name")))
 		name->setStyleSheet(
 			QStringLiteral("color: %1;").arg(ObsLook::nameColour(name->property("who").toString()).name()));
-	styling = false;
 	QIcon icon;
 	const qreal dpr = qMax<qreal>(2.0, devicePixelRatioF());
 	icon.addPixmap(sendGlyph(Kit::onBlue, 20, dpr), QIcon::Normal);
@@ -689,6 +866,7 @@ void DeskDock::applyStyle()
 		pal.setColor(QPalette::PlaceholderText, Kit::muted);
 		input->setPalette(pal);
 	}
+	input->ensurePolished();
 	const int lines = qBound(1, int(input->document()->size().height()), 5);
 	input->setFixedHeight(lines * input->fontMetrics().lineSpacing() + 26);
 	faces->update();
@@ -697,15 +875,6 @@ void DeskDock::applyStyle()
 		r->setProperty("fitW", 0);
 	fitVisible();
 	refit->start();
-}
-
-void DeskDock::changeEvent(QEvent *event)
-{
-	QWidget::changeEvent(event);
-	/* the PC's text size changed */
-	if (!styling && input &&
-	    (event->type() == QEvent::FontChange || event->type() == QEvent::ApplicationFontChange))
-		applyStyle();
 }
 
 bool DeskDock::eventFilter(QObject *obj, QEvent *event)
@@ -868,6 +1037,8 @@ int DeskDock::bubbleRoom() const
 
 void DeskDock::fitBubble(QLabel *body) const
 {
+	/* measured in the size it will be drawn in */
+	body->ensurePolished();
 	/* a note: one line while it fits, wrapped in a narrow dock */
 	if (body->objectName() == QLatin1String("note") || body->objectName() == QLatin1String("day")) {
 		const int room = scroll ? qMax(60, scroll->viewport()->width() - 24) : 200;

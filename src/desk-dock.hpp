@@ -12,6 +12,7 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include <QColor>
 #include <QDate>
+#include <QFont>
 #include <QHash>
 #include <QList>
 #include <QPixmap>
@@ -42,7 +43,18 @@ bool light();
  * the round initial behind dark letters */
 QColor nameColour(const QString &name);
 QPixmap face(const QString &name, int size, qreal dpr);
-/* calls restyle (after sync) when OBS's theme changes while w exists */
+/* OBS's own font, as it really draws it: its theme's style sheet and Settings, Appearance, Font size
+ * set it, so it is read from a polished label of its main window */
+QFont font();
+/* a style sheet of ours in OBS's size: every font-size becomes that one, in the unit OBS gives it,
+ * and {key} and {half} become a key's height (from the font) and half of it, in px */
+QString atObsSize(QString sheet);
+/* keeps a window or box of the plugin no bigger than the free part of its screen and on it, opened
+ * on the screen of OBS's main window; `least`: its smallest size where the screen has the room */
+void keepOnScreen(QWidget *w, const QSize &least = {});
+/* over the middle of OBS's main window, wholly on that screen */
+void placeOnScreen(QWidget *w);
+/* calls restyle (after sync) when OBS's theme or font size changes while w exists */
 void follow(QWidget *w, std::function<void()> restyle);
 /* a question box in the plugin's look: a round icon, the question as the title, `main` filled;
  * green = the update's colours, else the blue. It follows OBS's theme while it is open. */
@@ -93,7 +105,6 @@ protected:
 	bool eventFilter(QObject *obj, QEvent *event) override;
 	void showEvent(QShowEvent *event) override;
 	void resizeEvent(QResizeEvent *event) override;
-	void changeEvent(QEvent *event) override;
 	void hideEvent(QHideEvent *event) override;
 
 private:
@@ -139,5 +150,4 @@ private:
 	qint64 lastAt = 0;
 	QHash<QString, QPointer<QLabel>> stamps; /* the desk's own messages' times and ticks, by id */
 	bool followEnd = true;                   /* the chat is scrolled to the newest message */
-	bool styling = false;
 };

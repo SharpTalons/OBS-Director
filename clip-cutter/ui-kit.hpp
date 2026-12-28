@@ -30,6 +30,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QSlider>
 
 class QApplication;
+class QDialog;
 class QPainter;
 class QBoxLayout;
 class QLayout;
@@ -131,8 +132,9 @@ QPixmap roundGlyph(const QString &name, const QColor &bg, const QColor &fg, int 
 void dressBox(QMessageBox *box, const QString &glyphName, const QColor &bg, const QColor &fg, QPushButton *main);
 
 /* Asks for the booth's new 4-digit PIN, typed twice; empty if cancelled. Shared by the plugin
- * (Tools, OBS Director) and the PC app (Users), which both keep it in the booth folder. */
-QString askNewPin(QWidget *parent);
+ * (Tools, OBS Director) and the PC app (Users), which both keep it in the booth folder.
+ * [dress]: the plugin fits the box to OBS before it opens. */
+QString askNewPin(QWidget *parent, const std::function<void(QDialog *)> &dress = {});
 /* how the PIN setting reads: "Off" or "On · …" */
 QString pinState(bool on);
 

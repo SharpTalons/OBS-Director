@@ -19,6 +19,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: every session and clip gets its waveform soon after the page opens, or says why there is none.
 
 ### Changed
+- Phone: the full-screen spectrum’s controls and name are two thirds as tall; keys stay 48 to touch.
+- Phone: waveforms are made for every clip and session soon after the app starts, newest first.
+- Phone: where there is no waveform, words say why: being made, no sound on this phone, or unreadable.
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
 - Browser: Canvas starts with **Fill/Fit** and **Track subject**, then a line, then the shapes; the row scrolls.
 - Browser: Track subject looks up to twice as often, and looks through videos again that were looked through before.
@@ -31,14 +34,21 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: Settings is grouped under four headings like the phone’s, and amounts are sliders.
 - Browser: Clip that can save the last 10 seconds to 2 minutes.
 - Browser: the player shows the spectrum only; the RTA and Waveform switch is gone.
+- OBS plugin: every word in its windows, boxes and dock is OBS’s own text size (times and days a little
+  smaller), and follows it; keys are about the height of OBS’s own.
+- OBS plugin: **Tools** has one line, **OBS Director**; **Open OBS Director app** is the button in its window.
 
 ### Fixed
+- Phone: the spectrum’s dB numbers are true: levels per 1/3 octave, no tilt, a full-level tone reads 0 dB.
+- Phone: sessions that OBS recorded get their own waveform.
 - Browser: playing hours of a session no longer needs gigabytes of memory, and starts at once.
 - Browser: a session whose sound is all OBS’s keeps its card and Play; a copy the browser cleared can be
   synced again.
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
 - Browser: at large text, the lines of a question’s title no longer run into each other.
 - Phone and browser: deleting a session of one minute says “1 minute”.
+- OBS plugin: no window or box is taller or wider than the screen leaves free; the window opens as tall
+  as it needs and the rest scrolls.
 
 ## [0.44.0] - 2026-12-28
 

@@ -883,7 +883,7 @@ QString pinState(bool on)
 		  : QCoreApplication::translate("Kit", "Off · anyone on the network can ask to connect");
 }
 
-QString askNewPin(QWidget *parent)
+QString askNewPin(QWidget *parent, const std::function<void(QDialog *)> &dress)
 {
 	auto tr = [](const char *s) {
 		return QCoreApplication::translate("Kit", s);
@@ -936,6 +936,8 @@ QString askNewPin(QWidget *parent)
 	QObject::connect(cancel, &QPushButton::clicked, &d, &QDialog::reject);
 	QObject::connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
 	first->setFocus();
+	if (dress)
+		dress(&d);
 	return d.exec() == QDialog::Accepted ? first->text() : QString();
 }
 

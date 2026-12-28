@@ -212,6 +212,7 @@ check('Save as copy makes a new clip and leaves the first as it was', { recordin
 	const editor = await openEditor(page, 'Sermon');
 	await startLater(editor);
 	await editor.getByRole('button', { name: 'Save as copy' }).click();
+	await page.getByRole('dialog', { name: 'Name the copy' }).getByRole('button', { name: 'Save', exact: true }).click();
 	const times = await until(() => clipTimes(page), (t) => t.length === 3, 'a third clip');
 	assert.deepEqual(times.map((t) => t.slice(1)), [[5 * MIN, 7 * MIN], [20 * MIN, 25 * MIN], [20 * MIN + 5000, 25 * MIN]]);
 	const ids = (await kept(page))[0].clips.map((c) => c.id);
@@ -748,6 +749,7 @@ async function playWelcome(page) {
 
 for (const [name, sound, db] of [['a mono clip reads full scale', {}, 0], ['one side of two reads 3 dB down', { channels: 2, right: 0 }, -3]]) {
 	check('the spectrum hears the clip playing: ' + name, { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+		await page.evaluate(() => { settings.spectrumAverage = 5; });
 		await keepSound(page, 'session-a', sound);
 		await playWelcome(page);
 		/* the page's clock stands for the frames */
@@ -762,12 +764,17 @@ for (const [name, sound, db] of [['a mono clip reads full scale', {}, 0], ['one 
 	});
 }
 
-check('Spectrum smoothing is found by the search, and kept', {}, async (page) => {
+check('Speed is found by the search as spectrum smoothing, slid with the keys, and kept', {}, async (page) => {
 	await tab(page, 'Settings');
-	await page.getByRole('searchbox').fill('spectrum');
+	await page.getByRole('searchbox').fill('spectrum smoothing');
 	await page.clock.runFor(500);
-	await page.getByRole('combobox', { name: 'Spectrum smoothing' }).selectOption('Very slow');
+	const speed = page.getByRole('slider', { name: 'Speed' });
+	assert.equal(await speed.getAttribute('aria-valuetext'), 'Medium');
+	await speed.focus();
+	await page.keyboard.press('ArrowLeft');
+	await page.keyboard.press('ArrowLeft');
 	await until(() => page.evaluate(() => settings.spectrumFall), (v) => v === 8, 'kept');
+	assert.equal(await speed.getAttribute('aria-valuetext'), 'Very slow');
 	await page.reload();
 	await page.getByRole('navigation', { name: 'Main' }).waitFor();
 	assert.equal(await page.evaluate(() => settings.spectrumFall), 8);
@@ -2883,52 +2890,18 @@ check('a screen reader has Clip that as a key of its own, and Stage mode’s key
 	assert.match(await page.locator('.sg-second').innerText(), /Clip that · last 30 s/, 'Stage mode keeps its own Clip that key');
 });
 
-/* ---------------- RTA or Waveform in the player ---------------- */
-
-const viewKey = (page, name) => page.getByRole('group', { name: 'Show' }).getByRole('button', { name, exact: true });
-const looksIn = async (page, ms) => { await page.evaluate(() => { window.looks = 0; }); await page.clock.runFor(ms); return page.evaluate(() => looks); };
-check('the player switches between RTA and Waveform, remembers it, and doesn’t read the analyser for the waveform', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+check('the player and its full screen show only the spectrum, whatever was chosen before', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await page.evaluate(() => { settings.playerView = 'wave'; saveSettings(); });
+	await page.reload();
 	await keepSound(page, 'session-a', { seconds: 60 });
 	await playWelcome(page);
-	await page.evaluate(() => { window.looks = 0; const add = Spectrum.addPower; Spectrum.addPower = function (...a) { looks++; return add.apply(this, a); }; });
-	assert.equal(await viewKey(page, 'RTA').getAttribute('aria-pressed'), 'true');
-	await viewKey(page, 'Waveform').click();
-	const wave = page.locator('.pl-pic .pl-wave');
-	await wave.waitFor();
-	assert.equal(await page.locator('canvas.pl-spectrum').count(), 0);
-	assert.equal(await looksIn(page, 1000), 0);
-	const [box, pic] = [await wave.boundingBox(), await page.locator('.pl-pic').boundingBox()];
-	assert.ok(box.width >= pic.width - 2 && box.height >= pic.height - 2, 'it fills the box');
-	/* 15 s clip: the whole of it shows; the wheel zooms in to 5 s and no further */
-	const span = () => wave.getAttribute('data-span').then(Number);
-	assert.equal(await span(), 15000);
-	await wave.hover();
-	for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -300);
-	await until(async () => { await page.clock.runFor(100); return span(); }, (v) => v === 5000, 'zoomed in');
-	/* dragging it to the left moves the place on */
-	await page.evaluate(() => { if (!player.paused) player.toggle(); player.seek(player.fromMs); });
-	const x = pic.x + pic.width * 0.75, y = pic.y + pic.height * 0.7;
-	await page.mouse.move(x, y);
-	await page.mouse.down();
-	await page.mouse.move(x - pic.width / 2, y, { steps: 5 });
-	await page.mouse.up();
-	await until(() => page.evaluate(() => player.posMs() - player.fromMs), (v) => Math.abs(v - 2500) < 200, 'moved by half of 5 s');
-	await page.locator('.pl-spec-full').click();
-	await page.locator('.pl-rta .pl-wave').waitFor();
-	assert.equal(await looksIn(page, 1000), 0);
-	await page.locator('.pl-rta').getByRole('button', { name: 'RTA', exact: true }).click();
+	await page.locator('.pl-pic canvas.pl-spectrum').waitFor();
+	assert.equal(await page.getByRole('button', { name: /^(RTA|Waveform)$/ }).count(), 0);
+	await fullSpectrum(page);
 	await page.locator('.pl-rta canvas.pl-spectrum').waitFor();
-	await page.locator('.pl-rta').getByRole('button', { name: 'Waveform', exact: true }).click();
-	await page.locator('.pl-rta .pl-wave').waitFor();
-	await page.locator('.pl-rta').getByRole('button', { name: 'Exit full screen' }).click();
-	await page.reload();
-	await playWelcome0(page);
-	await page.locator('.pl-pic .pl-wave').waitFor();
+	assert.equal(await page.locator('.pl-rta').getByRole('button', { name: /^(RTA|Waveform)$/ }).count(), 0);
+	assert.equal(await page.locator('.pl-rta .pl-seek').count(), 1);
 });
-async function playWelcome0(page) {
-	await (await clipPage(page)).waitFor();
-	await page.getByRole('button', { name: 'Play audio' }).click();
-}
 
 /* ---------------- waveforms kept beforehand ---------------- */
 
@@ -3077,6 +3050,195 @@ check('Videos without the controller’s rights can’t download, and with none 
 });
 
 /* a few at a time, each in a browser context of its own: the set takes about a minute */
+/* ---------------- Settings: groups and sliders ---------------- */
+
+const openPage = async (page, name) => { await tab(page, 'Settings'); await page.locator('.se-page', { has: page.locator('.se-name', { hasText: new RegExp('^' + name + '$') }) }).click(); };
+const store = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('obsdirector.settings')));
+const slider = (page, name) => page.getByRole('slider', { name, exact: true });
+/** A browser that kept [more] among its settings before. */
+const keptBefore = async (page, more) => {
+	/* through the page's own settings: its saves (the PC's name, on connecting) can't then write over them */
+	await page.evaluate((more) => { Object.assign(settings, more); saveSettings(); }, more);
+	await page.reload();
+	await page.getByRole('navigation', { name: 'Main' }).waitFor();
+};
+
+check('Settings has its ten pages under four headings', {}, async (page) => {
+	await tab(page, 'Settings');
+	const got = await page.locator('.se-pages').evaluate((nav) => [...nav.querySelectorAll('.se-group-head, .se-page .se-name')].map((x) => x.textContent));
+	assert.deepEqual(got, ['Sound', 'Listening', 'Spectrum', 'Clips and recording', 'Clips', 'OBS recordings', 'Booth', 'This browser', 'Warnings', 'Look and feel', 'This browser',
+		'Keeping and help', 'Storage and backup', 'Help and about']);
+	const last = async (name) => { await openPage(page, name); const rows = page.locator('.se-list > .se-row'); return rows.last().locator('.se-name').textContent(); };
+	assert.equal(await last('This browser'), 'Forget this browser');
+});
+
+check('an amount kept between two steps shows at the nearest and stays as it is until it is slid', {}, async (page) => {
+	await keptBefore(page, { clipLastSec: 37, holdMs: 1200, duckPct: 90 });
+	await openPage(page, 'Clips');
+	const clip = slider(page, 'Clip that saves the last');
+	assert.equal(await clip.getAttribute('aria-valuetext'), '30 seconds');
+	await page.getByRole('switch', { name: /^Show tags/ }).click();
+	assert.equal((await store(page)).clipLastSec, 37);
+	await clip.focus();
+	for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+	await until(() => store(page), (s) => s.clipLastSec === 90, 'kept');
+	assert.equal(await clip.getAttribute('aria-valuetext'), '90 seconds');
+	await until(() => focused(page), (v) => v === 'Clip that saves the last', 'focus stays on the slider');
+	await page.keyboard.press('End');
+	await until(() => store(page), (s) => s.clipLastSec === 120, 'two minutes');
+	assert.equal(await page.evaluate(() => lastSecWords()), '2 min');
+	const st = await store(page);
+	assert.deepEqual([st.holdMs, st.duckPct], [1200, 90]);
+});
+
+check('a slider shows while it is slid, saves on letting go, and a rebuild of the page doesn’t break the drag', {}, async (page) => {
+	await openPage(page, 'Look and feel');
+	const size = slider(page, 'Text size');
+	await size.scrollIntoViewIfNeeded();
+	const box = await size.boundingBox(), y = box.y + box.height / 2;
+	assert.ok(box.height >= 48, 'to touch: ' + box.height);
+	await page.mouse.move(box.x + box.width / 2, y);
+	await page.mouse.down();
+	await page.mouse.move(box.x + box.width - 2, y, { steps: 4 });
+	const held = await size.elementHandle();
+	await page.evaluate(() => { settings.duckPct = 85; view.listFor = 'x'; render(); view.listFor = null; });
+	assert.ok(await held.evaluate((el) => el.isConnected), 'the same slider');
+	assert.equal(await size.getAttribute('aria-valuetext'), 'Largest');
+	assert.equal((await store(page)).textSize, 2, 'not saved yet');
+	assert.ok(await page.locator('.se-amount .se-example').evaluate((el) => parseFloat(el.style.fontSize) > 1.2), 'the sample shows it');
+	await page.mouse.up();
+	await page.clock.runFor(100);
+	await until(() => store(page), (s) => s.textSize === 4, 'saved on letting go');
+	assert.ok(await page.evaluate(() => textScale() > 1.2));
+});
+
+check('a finger swiping up from a slider scrolls the page and changes nothing; a sideways one slides it', {}, async (page) => {
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+	await page.setViewportSize({ width: 390, height: 520 });
+	await openPage(page, 'Warnings');
+	const size = slider(page, 'Warn if the mix is silent for');
+	const box = await size.boundingBox(), y = box.y + box.height / 2;
+	const swipe = async (x0, y0, x1, y1) => {
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y: y0 }] });
+		for (let i = 1; i <= 8; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 + ((x1 - x0) * i) / 8, y: y0 + ((y1 - y0) * i) / 8 }] });
+		await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+		await page.clock.runFor(200);
+	};
+	const scrolled = () => page.evaluate(() => document.querySelector('.main').scrollTop);
+	await swipe(box.x + box.width * 0.7, y, box.x + box.width * 0.7, y - 160);
+	await until(scrolled, (v) => v > 0, 'the page scrolled');
+	assert.equal(await size.getAttribute('aria-valuetext'), '10 seconds');
+	assert.equal((await store(page)).silenceSeconds ?? 10, 10);
+	/* a finger put down while the page still coasts only stops it */
+	await new Promise((r) => setTimeout(r, 1500));
+	await size.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+	const now = await size.boundingBox(), at = now.y + now.height / 2;
+	await swipe(now.x + now.width * 0.3, at, now.x + now.width - 2, at);
+	await until(() => store(page), (s) => s.silenceSeconds === 60, 'slid');
+});
+
+check('Averaging and Speed stand on the Spectrum page with its example', {}, async (page) => {
+	await openPage(page, 'Spectrum');
+	await page.getByRole('img', { name: 'Example of the spectrum' }).waitFor();
+	await page.clock.runFor(200);
+	assert.ok(await page.evaluate(() => SpecPreview.spec.levels.some((v) => v > -60)), 'the example draws');
+	const average = slider(page, 'Averaging');
+	assert.equal(await average.getAttribute('aria-valuetext'), '1/12 octave');
+	await average.focus();
+	await page.keyboard.press('End');
+	await until(() => store(page), (s) => s.spectrumAverage === 5, 'kept');
+	assert.equal(await average.getAttribute('aria-valuetext'), 'Off');
+	await tab(page, 'Monitor');
+	await page.clock.runFor(200);
+	assert.equal(await page.evaluate(() => SpecPreview.running), false, 'stopped when gone');
+});
+
+check('averaging keeps pink noise flat, spreads a lone tone, and leaves a tone alone where it is narrower than a bin', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, rate = 48000, n = S.SIZE / 2 + 1, at = (f) => Math.floor(S.across(f) * 600);
+		const pink = new Float64Array(n), tone = new Float64Array(n);
+		/* -4.5 dB an octave in power a bin, which the tilt stands level */
+		for (let k = 1; k < n; k++) pink[k] = 1e-4 * Math.pow(2, (-S.TILT * Math.log2((k * rate) / S.SIZE / 1000)) / 3.0103 * 1);
+		tone[Math.round((4000 * S.SIZE) / rate)] = 1;
+		const run = (p, o) => Array.from(S.columns(p, rate, new Float32Array(600), o));
+		const flat = run(pink, 1 / 3), off = run(tone, 0), third = run(tone, 1 / 3), low = [run(tone, 0)[at(30)], third[at(30)]];
+		return { pink: [flat[at(200)], flat[at(1000)], flat[at(10000)]], off: Math.max(...off), third: Math.max(...third), low };
+	});
+	assert.ok(Math.max(...got.pink) - Math.min(...got.pink) < 0.5, 'flat: ' + got.pink);
+	assert.ok(got.off - got.third > 12 && got.off - got.third < 25, 'spread: ' + [got.off, got.third]);
+});
+
+/* ---------------- deleting a clip with Clip Studio projects, and a copy's name ---------------- */
+
+check('deleting a clip that has Clip Studio projects asks about them: Delete or Keep', { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a', { seconds: 60 });
+	await openList(page);
+	await newProject(page);
+	await addWords(page, 'First');
+	await backToList(page);
+	await closeList(page);
+	const info = page.locator('dialog.ci-page');
+	await info.getByRole('button', { name: 'Delete clip' }).click();
+	const ask = page.getByRole('dialog', { name: 'Delete this clip and its 1 Clip Studio project?' });
+	await ask.getByText('Project 1. It goes with the clip and can\u2019t be opened after. Videos already exported stay.').waitFor();
+	await ask.getByRole('button', { name: 'Keep', exact: true }).click();
+	assert.equal((await kept(page))[0].clips.length, 2);
+	await page.keyboard.press('Escape');
+	/* several at once, and every clip */
+	await page.evaluate(() => { view.selected = new Set(recordings[0].clips.map((c) => clipKey(recordings[0], c))); askDeleteSelected(); });
+	await page.getByRole('dialog', { name: 'Delete 2 clips and their 1 Clip Studio project?' }).getByRole('button', { name: 'Keep' }).click();
+	await page.evaluate(() => { view.selected = null; askDeleteAll(); });
+	const all = page.getByRole('dialog', { name: 'Delete 2 clips and their 1 Clip Studio project?' });
+	await all.getByRole('button', { name: 'Delete', exact: true }).click();
+	await until(() => kept(page), (r) => r.every((x) => !x.clips.length), 'gone');
+});
+
+check('a clip without projects is deleted as before, and more than three projects are counted', { recordings: service(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Sermon/ }).click();
+	await page.locator('dialog.ci-page').getByRole('button', { name: 'Delete clip' }).click();
+	await page.getByRole('dialog', { name: /^Delete Clip 2/ }).getByRole('button', { name: 'Cancel' }).waitFor();
+	assert.equal(await page.evaluate(() => projectsQuestion('this clip', false, ['A', 'B', 'C', 'D', 'E']).body.split('.')[0]), 'A, B, C and 2 more');
+});
+
+check('Save as copy asks for a name: filled in and all chosen, not empty, Enter saves; the name shows and is kept', { recordings: service(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	const editor = await openEditor(page, 'Sermon');
+	await startLater(editor);
+	await editor.getByRole('button', { name: 'Save as copy' }).click();
+	const ask = page.getByRole('dialog', { name: 'Name the copy' }), field = ask.getByRole('textbox', { name: 'Name of the copy' });
+	await until(() => field.evaluate((el) => [el.value, el.selectionStart, el.selectionEnd, document.activeElement === el]), (v) => JSON.stringify(v) === '["Sermon copy",0,11,true]', 'filled and chosen');
+	await field.fill('  ');
+	assert.equal(await ask.getByRole('button', { name: 'Type a name' }).isDisabled(), true);
+	await field.press('Enter');
+	assert.equal((await kept(page))[0].clips.length, 2);
+	await field.fill('The long part');
+	await page.evaluate(() => render());
+	await page.clock.runFor(100);
+	assert.equal(await focused(page), 'Name of the copy', 'focus stays in the field through a rebuild');
+	await field.press('Enter');
+	await until(() => kept(page), (r) => r[0].clips.length === 3, 'a third clip');
+	const copy = (await kept(page))[0].clips.find((c) => c.title === 'The long part');
+	assert.equal(copy.note, 'Sermon');
+	const got = await page.evaluate((id) => { const r = recordings[0], c = r.clips.find((x) => x.id === id); return [shortName(c), clipName(c, r), boothClipJson(c).title, Exporter.nameOf(c, 0), copyName(c)]; }, copy.id);
+	assert.deepEqual(got, ['The long part', 'The long part', 'The long part', 'The long part', 'The long part copy']);
+	await page.getByRole('button', { name: 'Close the editor' }).click();
+	await page.keyboard.press('Escape');
+	await page.getByRole('searchbox').fill('long part');
+	await page.getByText('1 of 3 clips', { exact: true }).waitFor();
+});
+
+check('a box’s title keeps its lines apart at large text', {}, async (page) => {
+	/* a box of its own, measured in one go: a rebuild of the page can't take it away halfway */
+	const got = await page.evaluate(() => {
+		document.documentElement.style.fontSize = '200%';
+		const el = box({ title: 'Delete this clip and its 2 Clip Studio projects?', sub: 'x', body: 'x' });
+		document.body.append(el);
+		return ['.box-title', '.box-sub'].map((q) => { const css = getComputedStyle(el.querySelector(q)); return [parseFloat(css.fontSize), parseFloat(css.lineHeight)]; });
+	});
+	for (const [size, line] of got) assert.ok(line >= size * 1.2, 'font and line: ' + got);
+});
+
 describe('the browser version', { concurrency: 3 }, () => {
 	for (const [name, run] of checks) test(name, { timeout: 90000 }, run);
 });

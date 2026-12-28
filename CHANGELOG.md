@@ -13,6 +13,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: once an OBS recording’s sound is saved here, it goes into the session itself, as one
   continuous sound; the browser’s own stays where OBS wasn’t recording.
 - Browser: sound lost in a Wi-Fi drop is filled in from the OBS recording.
+- Browser: Settings has a Spectrum page with an Averaging slider, a Speed slider and a live example.
+- Browser: Save as copy asks for the copy’s name, and that name shows wherever the clip’s does.
+- Browser: deleting clips that have Clip Studio projects names them first and asks: Delete or Keep.
 
 ### Changed
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
@@ -24,9 +27,13 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - PC app: **Settings** lists its pages under Videos, OBS and phones, This PC, and Keeping and help,
   with OBS and Updates on their own pages and **Look and text** in place of Appearance.
 - PC app: **Text size** and **Extra time before and after** are sliders, with the value in words.
+- Browser: Settings is grouped under four headings like the phone’s, and amounts are sliders.
+- Browser: Clip that can save the last 10 seconds to 2 minutes.
+- Browser: the player shows the spectrum only; the RTA and Waveform switch is gone.
 
 ### Fixed
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
+- Browser: at large text, the lines of a question’s title no longer run into each other.
 
 ## [0.44.0] - 2026-12-28
 

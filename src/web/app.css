@@ -1533,28 +1533,7 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-art-bars path { stroke: var(--on-blue-tint); stroke-width: 1.2; }
 .pl-paused { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; display: none; place-items: center; background: var(--media-key); color: var(--media-ink); pointer-events: none; }
 .pl-pic.paused .pl-paused { display: grid; }
-/* RTA or Waveform, at the box's top right, clear of the levels' numbers */
-.pl-view { position: absolute; top: 8px; right: 40px; z-index: 1; display: flex; padding: 0; border: 1px solid var(--line-strong); border-radius: 25px; background: var(--surface); overflow: hidden; }
-.pl-view-b { min-width: 48px; min-height: 48px; padding: 0 12px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .875rem; font-weight: 500; cursor: pointer; }
-.pl-view-b[aria-pressed="true"] { background: var(--blue-tint); color: var(--on-blue-tint); }
-.pl-view-b:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -3px; }
-.bigtext .pl-view { flex-direction: column; }
-.bigtext .pl-view-b { padding: 0 8px; }
-/* a box too small for both at its top (very large text on a narrow phone): the switch goes above the pitches, in words that fit */
 .pl-pic.sound { container-type: inline-size; }
-@container (max-width: 260px) {
-	.pl-view, .bigtext .pl-view { flex-direction: row; top: auto; bottom: 18px; right: 4px; }
-	.pl-view-b, .bigtext .pl-view-b { font-size: min(.875rem, 8.5cqw); padding: 0 8px; }
-}
-.pl-wave { position: absolute; inset: 0; cursor: grab; touch-action: none; }
-.pl-wave canvas { display: block; width: 100%; height: 100%; }
-.pl-wave:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -4px; }
-.pl-rta .pl-view { top: max(8px, env(safe-area-inset-top)); right: calc(40px + env(safe-area-inset-right)); background: var(--pl-rta-see); }
-.pl-rta .pl-view-b { color: var(--media-ink); }
-.pl-rta .pl-view-b[aria-pressed="true"] { background: var(--blue-tint); color: var(--on-blue-tint); }
-.pl-rta .pl-wave { top: 72px; bottom: 96px; }
-/* a narrow screen: the switch under the clip's name, so both can be read */
-@media (max-width: 420px) { .pl-rta .pl-view { top: calc(64px + env(safe-area-inset-top)); } .pl-rta .pl-wave { top: 128px; } }
 .pl-full { position: absolute; right: 8px; bottom: 8px; width: 48px; height: 48px; border: 0; border-radius: 24px; display: grid; place-items: center; background: var(--media-key-soft); color: var(--media-ink); cursor: pointer; }
 /* the spectrum's: at the top left, as its numbers run down the right and along the foot */
 .pl-spec-full { left: 8px; right: auto; top: 8px; bottom: auto; }
@@ -1953,9 +1932,31 @@ button.se-row:hover { background: var(--sunken); }
 .se-opt { flex: 1 1 0; min-width: 0; min-height: 48px; padding: 6px 8px; border: 0; background: var(--surface-2); color: var(--text); font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 4px; line-height: 1.2; }
 .se-opt.on { background: var(--secondary-tint); color: var(--on-secondary-tint); }
 .se-field { min-height: 48px; }
+.copy-name { width: 100%; min-width: 0; }
 .se-found { font-size: 1rem; font-weight: 600; color: var(--text-2); margin-top: 8px; }
 .se-count { text-align: center; color: var(--text-2); }
 .se-list mark { background: transparent; color: var(--blue-ink); }
+.se-pages { display: flex; flex-direction: column; }
+.se-group-head { margin: 16px 0 4px; padding: 0 4px; font-size: .9375rem; font-weight: 600; color: var(--text-2); }
+.se-group-head:first-child { margin-top: 0; }
+.se-head { margin: 0; padding: 18px 4px 4px; font-size: .9375rem; font-weight: 600; color: var(--text-2); }
+.se-head + .se-row { border-top: 0; }
+/* an amount: name and value, the slider, the words at its ends */
+.se-amount { gap: 4px; padding-top: 12px; padding-bottom: 12px; }
+.se-amount-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+.se-amount-v { font-weight: 600; color: var(--blue-ink); margin-left: auto; }
+.se-slide { position: relative; height: 48px; }
+.se-slide input[type=range] { position: relative; z-index: 1; height: 48px; margin: 0; outline-offset: -2px; border-radius: 12px; }
+.se-ticks { position: absolute; inset: 0 2px; display: flex; justify-content: space-between; align-items: flex-end; pointer-events: none; }
+.se-ticks i { width: 4px; height: 4px; margin: 0 -2px 3px; border-radius: 50%; background: var(--text-2); }
+.se-ticks i:first-child { margin-left: 0; }
+.se-ticks i:last-child { margin-right: 0; }
+html.glass .se-ticks { inset: 0 13px; }
+.se-ends { display: flex; justify-content: space-between; gap: 12px; font-size: .875rem; color: var(--text-2); }
+.se-preview { position: relative; align-self: center; width: 100%; max-width: 360px; aspect-ratio: 16 / 9; margin: 4px 0 8px; flex: none; border-radius: 20px; overflow: hidden; background: var(--ground); border: 1px solid var(--line-strong); }
+.se-preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.se-preview span { position: absolute; top: 6px; left: 12px; font-size: .8125rem; color: var(--text-2); }
+.se-preview + .se-row { border-top: 0; }
 @media (min-width: 900px) {
 	body[data-view="settings"] .page { max-width: 1100px; }
 	.se-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 32px; align-items: start; }
@@ -2217,10 +2218,6 @@ html.glass .rl-shead.stuck { background: var(--glass-stuck); }
 .booth-badge.amber { background: var(--control); color: var(--amber-ink); }
 /* Text size: the page is shown once its text has its size; five "A"s growing, and a line to judge it by */
 html:not(.sized) .shell { visibility: hidden; }
-.se-textsize { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; width: 100%; }
-.se-textsize button { min-height: 56px; min-width: 0; border: 0; border-radius: 6px; background: var(--surface-2); font-weight: 600; line-height: 1.4; }
-.se-textsize button:first-child { border-radius: 24px 6px 6px 24px; }
-.se-textsize button:last-child { border-radius: 6px 24px 24px 6px; }
 .se-textsize button.on { background: var(--blue); color: var(--on-blue); }
 .se-example { font-size: 1rem; }
 

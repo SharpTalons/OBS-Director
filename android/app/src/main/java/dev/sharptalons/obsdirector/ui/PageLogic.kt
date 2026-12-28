@@ -18,7 +18,7 @@ import dev.sharptalons.obsdirector.core.VideoQueue
  */
 
 /** The video card's states, in the order they are tried: the first that fits is shown. */
-internal enum class VideoStep { DOWNLOADING, CHANGED, FAILED, EXTRACTING, WAITING, COMING, READY, ON_PHONE, NONE }
+internal enum class VideoStep { DOWNLOADING, UPDATING, CHANGED, FAILED, EXTRACTING, WAITING, COMING, READY, ON_PHONE, NONE }
 
 /** The colour of a state: what it says about the video. */
 internal enum class VideoTone { OK, AMBER, RED, BLUE, PLAIN }
@@ -104,6 +104,12 @@ internal data class VideoFacts(
     val changedSince: Boolean = false,
     /** when [wanted] and it's ready: the bytes it needs, while this phone has no room for it */
     val noRoom: Long = 0,
+    /** a new video is on its way to take the phone's video's place */
+    val updating: Boolean = false,
+    /** the connection to the PC is away */
+    val away: Boolean = false,
+    /** connected, but not the controller: it can't ask for a new video */
+    val listener: Boolean = false,
 )
 
 /**
@@ -250,9 +256,11 @@ private fun videoState(f: VideoFacts): VideoCard? {
         f.downloading -> VideoCard(VideoStep.DOWNLOADING, VideoTone.BLUE, "Downloading to this phone", f.downloadWords.ifBlank { "Coming from the PC" },
             percent = f.downloadFraction?.let { pct(it.toDouble()) }, extracted = 1f, toPhone = (f.downloadFraction ?: 0f).coerceIn(0f, 1f),
             short = "Downloading" + (f.downloadFraction?.let { " " + pct(it.toDouble()) } ?: ""))
-        f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound", changeWords(f.shrankMs, f.grewMs),
-            button = "Update", buttonName = "Update the video", act = VideoAct.UPDATE, again = again, extracted = 1f, toPhone = 1f,
-            phoneLabel = "On this phone", short = "Sound changed")
+        f.onPhone && f.updating -> updatingCard(f)
+        f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound",
+            if (f.listener) "Only the controller can update it" else changeWords(f.shrankMs, f.grewMs),
+            button = if (f.listener) null else "Update", buttonName = if (f.listener) null else "Update the video", act = if (f.listener) null else VideoAct.UPDATE,
+            extracted = 1f, toPhone = 1f, phoneLabel = "On this phone", short = "Sound changed")
         f.canExtract && f.asked && !running && !pending && !f.onPhone -> VideoCard(VideoStep.WAITING, VideoTone.PLAIN, "Asked. Waiting for the controller",
             "The video is made once the controller says yes.", extractedLabel = "Extracting", short = "Asked")
         f.canExtract && f.wanted && f.changedSince && !f.onPhone -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "You changed this clip after asking",
@@ -291,6 +299,29 @@ private fun videoState(f: VideoFacts): VideoCard? {
             button = "Extract video", buttonName = "Extract video using clip", act = VideoAct.EXTRACT, short = "No video yet")
         else VideoCard(VideoStep.NONE, VideoTone.PLAIN, "No video yet", "Only the booth can extract it",
             button = "Ask the booth", buttonName = "Ask the booth for the video", act = VideoAct.ASK, short = "No video yet")
+    }
+}
+
+/** The phone's video is being replaced: how far the new one is. The old one stays until it is here. */
+private fun updatingCard(f: VideoFacts): VideoCard {
+    val title = "Updating the video"
+    // with the PC away, what was last heard of the job would look alive
+    if (f.away && f.job in listOf(null, "waiting", "paused", "cutting", "checking"))
+        return VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, "Goes on when the PC is back", short = "Updating")
+    return when (f.job) {
+        "failed", "missing" -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
+            val key = !f.noRetry && !f.listener
+            VideoCard(VideoStep.FAILED, VideoTone.RED, "Couldn't update the video", why.line, button = if (key) "Try again" else null,
+                buttonName = if (key) "Try again to update the video" else null, act = if (key) VideoAct.UPDATE else null, short = "Didn't update",
+                details = noFolders(f.detail).ifBlank { why.details.orEmpty() }.ifBlank { null })
+        }
+        "cutting", "checking" -> VideoCard(VideoStep.UPDATING, VideoTone.BLUE, title, "The PC is cutting it again", percent = pct(f.progress),
+            extracted = f.progress.toFloat().coerceIn(0f, 1f), extractedLabel = "Extracting", short = "Updating " + pct(f.progress))
+        "done" -> if (f.noRoom > 0) VideoCard(VideoStep.UPDATING, VideoTone.AMBER, title, "Not enough room on this phone · needs " + mbText(f.noRoom),
+            button = "Try again", buttonName = "Try again to download it", act = VideoAct.TRY_ROOM, extracted = 1f, short = "No room for it")
+        else VideoCard(VideoStep.UPDATING, VideoTone.BLUE, title, "The new video is ready on the PC", extracted = 1f, short = "Updating")
+        else -> VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, f.queue?.words ?: "In the queue", button = "Video queue",
+            buttonName = "Open the video queue", act = VideoAct.QUEUE, quiet = true, extractedLabel = "Extracting", short = "Updating")
     }
 }
 
@@ -600,7 +631,7 @@ internal sealed class Line(val key: String) {
     /** an open session's line about OBS's sound */
     class SyncLine(val s: ListSession) : Line("sync-${s.id}")
     /** an open session's clip list line, one for each recording ([file]) */
-    class SendLine(val s: ListSession, val file: String) : Line("send-${s.id}" + if (s.files.size > 1) "|$file" else "")
+    class SendLine(val s: ListSession, val files: List<String>) : Line("send-${s.id}")
     /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it) */
     class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
@@ -722,8 +753,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
         else {
             lines += Line.Sound(s)
             if (s.kept != null && s.files.isNotEmpty()) lines += Line.SyncLine(s)
-            s.files.filter { f -> (if (s.obs != null) s.clips.isNotEmpty() else s.clips.any { it.file == f.file }) || f.file in sent }
-                .forEach { lines += Line.SendLine(s, it.file) }
+            listFiles(s, sent).takeIf { it.isNotEmpty() }?.let { lines += Line.SendLine(s, it) }
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
             lines += rows(s.clips, s)
             if (!controller && s.clips.any { it.file != null }) lines += Line.OnlyController(s)
@@ -808,6 +838,10 @@ internal fun boxHues(days: List<Long>): List<DayHue> {
     return out
 }
 
+/** The session's OBS recordings that have a clip list (clips, or a list sent before), in time order. */
+internal fun listFiles(s: ListSession, sent: Set<String>): List<String> =
+    s.files.filter { f -> (if (s.obs != null) s.clips.isNotEmpty() else s.clips.any { it.file == f.file }) || f.file in sent }.map { it.file }
+
 /** Where a recording's clip list stands with the PC (or, for a listener, the booth). */
 internal enum class ListKind { LOCKED, NEW, CHANGED, SENDING, LATEST, FAILED }
 
@@ -842,6 +876,50 @@ internal fun clipListState(now: Map<String, String>, connected: Boolean, control
         // noted by an older version, which didn't keep what each clip was
         sentSigs.isEmpty() && now.isNotEmpty() -> ListState(ListKind.CHANGED, "Sent before this update", "Update the $who", "Update the $who's clip list")
         else -> ListState(ListKind.LATEST, "The $who has your latest clip list · " + (if (now.isEmpty()) "no clips" else sentAt), "Send again", "Send the clip list again")
+    }
+}
+
+/** The lists a Send, Update or Try again is about. */
+internal val ListState.needsSending get() = kind == ListKind.NEW || kind == ListKind.CHANGED || kind == ListKind.FAILED
+
+/**
+ * Several recordings' clip lists ([states], each from [clipListState]) said as one: the first of locked, being sent, failed,
+ * to send, all sent. [newest]: when any of them was last sent ("20:07").
+ */
+internal fun sumListStates(states: List<ListState>, controller: Boolean, newest: String?): ListState {
+    val who = if (controller) "PC" else "booth"
+    val to = states.filter { it.needsSending }
+    val failed = states.filter { it.kind == ListKind.FAILED }
+    fun lists(n: Int) = if (n == 1) "1 clip list" else "$n clip lists"
+    val send = "Send ${lists(to.size)} to the $who"
+    states.firstOrNull { it.kind == ListKind.LOCKED }?.let { return it }
+    if (states.any { it.kind == ListKind.SENDING }) return ListState(ListKind.SENDING, "Updating…", "", send)
+    if (failed.isNotEmpty()) return ListState(ListKind.FAILED, failed.singleOrNull()?.words ?: "${lists(failed.size)} couldn't be sent",
+        "Try again", "Try sending ${lists(to.size)} to the $who again")
+    val n = to.size
+    return when {
+        n == 0 -> ListState(ListKind.LATEST, "The $who has your latest clip lists" + newest?.let { " · $it" }.orEmpty(), "Clip list", "Open the clip lists")
+        to.all { it.kind == ListKind.NEW } -> ListState(ListKind.NEW, when {
+            n == states.size -> if (controller) "Not on the PC yet" else "The booth doesn't have it yet"
+            n == 1 -> "1 clip list isn't on the $who yet"
+            else -> "$n clip lists aren't on the $who yet"
+        }, "Send", send)
+        to.all { it.kind == ListKind.CHANGED } -> ListState(ListKind.CHANGED, "The $who has $n older clip " + if (n == 1) "list" else "lists",
+            "Update the $who", "Update ${lists(n)} on the $who")
+        else -> ListState(ListKind.CHANGED, "${lists(n)} to send", "Send", send)
+    }
+}
+
+/** One recording's row in the "Clip lists" box: its clips and how its list stands, in short. [at]: when it was sent. */
+internal fun listRowWords(st: ListState, clips: Int, at: String?, controller: Boolean): String {
+    val who = if (controller) "PC" else "booth"
+    return (when (clips) { 0 -> "no clips"; 1 -> "1 clip"; else -> "$clips clips" }) + " · " + when (st.kind) {
+        ListKind.LOCKED -> "can't be sent now"
+        ListKind.SENDING -> "updating…"
+        ListKind.FAILED -> "couldn't be sent"
+        ListKind.NEW -> "not on the $who yet"
+        ListKind.CHANGED -> "older on the $who"
+        ListKind.LATEST -> "on the $who" + at?.let { ", $it" }.orEmpty()
     }
 }
 

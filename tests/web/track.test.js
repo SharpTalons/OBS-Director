@@ -403,6 +403,9 @@ test('a second look adds to the looks kept, and a tap says what the person looks
 	const looks = [{ t: 200, boxes: [at(0.3)], cut: false, motion: still }];
 	assert.equal(T.personOf(looks, { atMs: 200, x: 0.3, y: 0.5 }), me);
 	assert.equal(T.personOf(looks, { atMs: 200, x: 0.9, y: 0.5 }), null);
+	/* the look just after has only the one followed, as most have */
+	const near = [{ t: 200, boxes: [at(0.3), at(0.8, 0.6, other)] }, { t: 280, boxes: [at(0.3)] }];
+	assert.equal(T.personOf(near, { atMs: 200, x: 0.8, y: 0.5 }), other);
 	T.secondLook(looks, { t: 200, boxes: [at(0.3), at(0.8, 0.6, other)] });
 	assert.equal(looks.length, 1);
 	assert.equal(looks[0].boxes.length, 2);

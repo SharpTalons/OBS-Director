@@ -9,7 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -126,7 +128,9 @@ object PhoneVideos {
                       /** this phone's own clip's cut when it was asked ("" for a booth clip the phone hasn't got) */
                       val mine: String = "",
                       /** that there was no room has been said */
-                      val told: Boolean = false) {
+                      val told: Boolean = false,
+                      /** Update: the key of the video on this phone that the new one takes the place of; "" for a plain wish */
+                      val replaces: String = "") {
         /** "720", "1080" or "full" (the original); wishes saved before 0.28 only said small or not */
         val asked: String get() = quality.ifBlank { if (small) "720" else "full" }
     }
@@ -161,10 +165,7 @@ object PhoneVideos {
                 // comes: its wish moves with it, and isn't dropped. Never on a list still being put back together
                 if (!RescueRun.running.value && !ClipStore.rescue.value.needed) retie(recs, SyncManager.times.value.associate { it.file to it.startedAt })
                 if (wishes !== wantedState.value) return@collect
-                for ((key, w) in wishes) {
-                    val kept = Wishes.check(w, mineOf(recs, w.obsFile, w.clipId))
-                    if (kept == null) forget(key) else if (kept != w) change(key) { kept }
-                }
+                checkWishes(recs, wishes)
             }
         }
         // a wanted video sets off as soon as its job on the PC is done, this phone is connected to it and is the controller,
@@ -179,6 +180,14 @@ object PhoneVideos {
         // room can be made on the phone at any time
         scope.launch {
             while (true) { delay(30_000); if (roomState.value.isNotEmpty()) retry() }
+        }
+    }
+
+    /** A clip deleted takes its wish with it, and the video on its way for it; see [Wishes.check]. */
+    internal fun checkWishes(recs: List<Recording>, wishes: Map<String, Wanted> = wantedState.value) {
+        for ((key, w) in wishes) {
+            val kept = Wishes.check(w, mineOf(recs, w.obsFile, w.clipId))
+            if (kept == null) { forget(key); cancel(key) } else if (kept != w) change(key) { kept }
         }
     }
 
@@ -257,7 +266,7 @@ object PhoneVideos {
             fun moved(v: PhoneVideo) = v.copy(clipId = id, madeOf = v.madeOf.replace("|$old", "|$id"))
             videosState.value[key]?.let { v -> videosState.update { it - key + (now to moved(v)) } }
             lost.remove(key)?.let { lost[now] = moved(it) }
-            wantedState.value[key]?.let { w -> wantedState.update { it - key + (now to w.copy(clipId = id)) } }
+            wantedState.value[key]?.let { w -> wantedState.update { it - key + (now to w.copy(clipId = id, replaces = w.replaces.replace("|$old", "|$id"))) } }
             AppLog.i("video", "A video is tied to its clip again.")
         }
         save()
@@ -293,7 +302,7 @@ object PhoneVideos {
                     return
                 }
                 roomState.update { it - key }
-                get(w.obsFile, w.clipId, job, w.asked, w.title, w.lengthMs) { came ->
+                get(w.obsFile, w.clipId, job, w.asked, w.title, w.lengthMs, w.replaces) { came ->
                     // a lost connection keeps the wish for next time; anything else was said, and Download stays on offer
                     if (came || Director.link.value == LinkState.CONNECTED) forget(key)
                 }
@@ -315,6 +324,20 @@ object PhoneVideos {
         roomState.update { it - key }
         saveWanted()
     }
+
+    /**
+     * Update: the clip is asked of the PC again, cut as [cut]; that video comes by itself in the size [old] was asked in, and
+     * takes its place.
+     */
+    fun update(obsFile: String, clipId: String, old: PhoneVideo, cut: String, title: String, lengthMs: Long) {
+        val key = "$obsFile|$clipId"
+        wantedState.update { it + (key to Wanted(obsFile, clipId, old.quality == "720", title, lengthMs, old.quality, cut, mineCut(obsFile, clipId).orEmpty(), replaces = old.key)) }
+        roomState.update { it - key }
+        saveWanted()
+    }
+
+    /** This phone's own clip's cut in [obsFile] as it stands; null when it hasn't got it. */
+    fun mineCut(obsFile: String, clipId: String): String? = mineOf(ClipStore.recordings.value, obsFile, clipId)?.let(VideoQueue::cut)
 
     /** The clip was asked of the PC again, cut as [cut]: a wish for it goes on, with its size, for this one. */
     fun askedAgain(obsFile: String, clipId: String, cut: String) {
@@ -368,27 +391,29 @@ object PhoneVideos {
     }
 
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
-     *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
-    fun get(obsFile: String, clipId: String, job: VideoJob, asked: String, title: String, lengthMs: Long, after: ((Boolean) -> Unit)? = null) {
+     *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. [replaces]: see [Wanted]. */
+    fun get(obsFile: String, clipId: String, job: VideoJob, asked: String, title: String, lengthMs: Long, replaces: String = "", after: ((Boolean) -> Unit)? = null) {
         val key = "$obsFile|$clipId"
-        synchronized(running) { start(key, obsFile, clipId, job, asked, title, lengthMs, after) }
+        synchronized(running) { start(key, obsFile, clipId, job, asked, title, lengthMs, replaces, after) }
     }
 
-    private fun start(key: String, obsFile: String, clipId: String, job: VideoJob, asked: String, title: String, lengthMs: Long, after: ((Boolean) -> Unit)?) {
+    private fun start(key: String, obsFile: String, clipId: String, job: VideoJob, asked: String, title: String, lengthMs: Long, replaces: String, after: ((Boolean) -> Unit)?) {
         if (running[key]?.isActive == true) return
         // a size at or above the video's own is the original
         val quality = VideoSizes.effective(asked, job.video)
         videosState.value[key]?.let { have ->
-            if (have.sig == job.sig && VideoSizes.rank(have.quality) >= VideoSizes.rank(quality) && File(have.path).exists()) {
+            if (have.sig == job.sig && (job.sig.isNotEmpty() || have.job == job.id) && VideoSizes.rank(have.quality) >= VideoSizes.rank(quality) && File(have.path).exists()) {
                 Director.toast("This phone already has it in ${have.said}.")
                 after?.invoke(true)
                 return
             }
         }
+        // the cut the job was made of, as it is known now: the clip may be changed again before the video is here
+        val made = cutOf(key, obsFile, clipId, job)
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var came = false
             try {
-                came = fetch(key, obsFile, clipId, job, quality, title, lengthMs)
+                came = fetch(key, obsFile, clipId, job, quality, title, lengthMs, replaces, made)
             } finally {
                 comingState.update { it - key }
                 running.remove(key, coroutineContext[Job])
@@ -399,34 +424,111 @@ object PhoneVideos {
         work.start()
     }
 
-    fun cancel(obsFile: String, clipId: String) {
-        running.remove("$obsFile|$clipId")?.cancel()
+    /** Stops the video on its way for [key]: nothing of it is saved. */
+    private fun cancel(key: String) {
+        running.remove(key)?.cancel()
     }
 
     private fun say(key: String, words: String, fraction: Float? = null) {
         comingState.update { it + (key to Coming(words, fraction)) }
     }
 
-    private suspend fun fetch(key: String, obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long): Boolean {
+    private suspend fun fetch(key: String, obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long,
+                              replaces: String, made: Clip?): Boolean {
         val safe = obsFile.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "_") + " " + clipId.take(12)
-        val out = File(dir(), "$safe-$quality.mp4")
-        if (!fetchJob(key, job.id, quality, out)) return false
+        // every job's video has a file of its own: a new cut never writes over the old one, and projects see it came anew
+        val out = File(dir(), "$safe-$quality-${job.id.replace(Regex("[^A-Za-z0-9]"), "").take(16)}.mp4")
+        val me = currentCoroutineContext()[Job]
+        if (!fetcher(key, job.id, quality, out)) return false
+        return arrived(obsFile, clipId, job, quality, title, lengthMs, out, replaces, made) { me?.isActive == false }
+    }
+
+    /** how the video is brought over (tests have no PC) */
+    internal var fetcher: suspend (key: String, jobId: String, quality: String, out: File) -> Boolean = ::fetchJob
+
+    /** The cut [job] was made of, among those it can be: the one asked for, the booth list's, this phone's. */
+    internal fun cutOf(key: String, obsFile: String, clipId: String, job: VideoJob): Clip? {
+        val recs = ClipStore.recordings.value
+        val listed = Booth.lists.value[obsFile]?.firstOrNull { it.id == clipId }?.let { Clip(clipId, it.fromMs, it.toMs, skips = it.skips) }
+        val part = recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { r.partIn(obsFile, it) } }
+        return (listOfNotNull(wantedState.value[key]?.cut) + listOfNotNull(listed, mineOf(recs, obsFile, clipId), part).map(VideoQueue::cut))
+            .filter { it != Wishes.ANY && it.isNotEmpty() && VideoQueue.sameCut(job, it) }
+            .firstNotNullOfOrNull { VideoQueue.clipOf(it, clipId) }
+    }
+
+    /** how a video is saved to the folder, in place of the copy at [old] when there is one (tests have no phone to do it on) */
+    internal var saveCopy: (old: String, src: File, name: String) -> String? = { old, src, name ->
+        (if (old.isEmpty()) SavedFiles.save(app, src, SavedFiles.VIDEOS, name, "video/mp4")
+        else SavedFiles.replace(app, old, src, SavedFiles.VIDEOS, name, "video/mp4"))?.toString()
+    }
+    internal var folderWords: (String?) -> String = { uri ->
+        if (uri == null) SavedFiles.where(app, SavedFiles.VIDEOS) else SavedFiles.wordsFor(app, uri, SavedFiles.VIDEOS)
+    }
+
+    /**
+     * The video of [job] is here whole, in [out]: it is saved to the folder and becomes the clip's video. One it replaces stays
+     * until that is done; what was put on that one is kept as a Clip Studio project. [made]: see [cutOf]. [stopped]: the video
+     * or its clip was deleted meanwhile, and nothing of this one is kept.
+     */
+    internal fun arrived(obsFile: String, clipId: String, job: VideoJob, quality: String, title: String, lengthMs: Long, out: File,
+                         replaces: String, made: Clip?, stopped: () -> Boolean = { false }): Boolean {
+        val key = "$obsFile|$clipId"
         // the file is named by its picture's true size, 1080p, 720p, 480p (not "full")
         val size = qualityOf(out, if (quality != "full") "${quality}p" else job.video?.let { VideoSizes.name(it.short) } ?: "Original")
         val name = (title.ifBlank { "Clip" } + " · " + size + ".mp4").replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        say(key, "Saving to ${SavedFiles.where(app, SavedFiles.VIDEOS)}")
-        val uri = SavedFiles.save(app, out, SavedFiles.VIDEOS, name, "video/mp4")
-        // a video replaced by this one goes from the phone
-        videosState.value[key]?.let { old -> if (old.path != out.path) remove(old, keepFile = false) }
-        // the clip as the video has it: from the booth list, else as the phone has it
-        val clip = Booth.lists.value[obsFile]?.firstOrNull { it.id == clipId }
-        val mine = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { r.partIn(obsFile, it) } }
-        val v = PhoneVideo(obsFile, clipId, job.id, job.sig, quality, out.path, uri?.toString() ?: "", name,
+        say(key, "Saving to ${folderWords(null)}")
+        val olds = listOfNotNull(key, replaces.ifEmpty { null }).distinct().mapNotNull { videosState.value[it] ?: lost[it] }
+        val old = olds.firstOrNull()
+        val recs = ClipStore.recordings.value
+        olds.forEach { o ->
+            val r = recs.firstOrNull { r -> o.obsFile in r.obsFiles() && r.clips.any { it.id == o.clipId } } ?: recs.firstOrNull { r -> r.clips.any { it.id == o.clipId } }
+            if (r != null) dev.sharptalons.obsdirector.ui.keepWork(r, r.clips.first { it.id == o.clipId }, o)
+        }
+        fun dropOwn() { if (olds.none { it.path == out.path }) out.delete() }
+        if (stopped()) { dropOwn(); return false }
+        val uri = saveCopy(old?.savedUri.orEmpty(), out, name)
+        if (uri == null && old != null) {
+            dropOwn()
+            Director.toast("Couldn't update the video: it couldn't be saved to your folder. The old one is kept.")
+            return false
+        }
+        // the clip as the video has it: the job's cut, else as the booth list or the phone has it now
+        val clip = made ?: Booth.lists.value[obsFile]?.firstOrNull { it.id == clipId }?.let { Clip(clipId, it.fromMs, it.toMs, skips = it.skips) }
+            ?: recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { r.partIn(obsFile, it) } }
+        val v = PhoneVideo(obsFile, clipId, job.id, job.sig, quality, out.path, uri.orEmpty(), name,
             out.length(), System.currentTimeMillis(), lengthMs,
-            fromMs = clip?.fromMs ?: mine?.startMs ?: 0, toMs = clip?.toMs ?: mine?.endMs ?: 0,
-            skips = clip?.skips ?: mine?.cleanSkips() ?: emptyList(), size = size)
-        keep(v)
-        Director.toast(if (uri != null) "Saved to ${SavedFiles.wordsFor(app, uri.toString(), SavedFiles.VIDEOS)}." else "On this phone. It couldn't be saved to your folder.")
+            fromMs = clip?.startMs ?: 0, toMs = clip?.endMs ?: 0, skips = clip?.cleanSkips() ?: emptyList(), size = size)
+        // one step with [delete], which may have come while it was saved (locked in the order [put] locks)
+        val kept = synchronized(SavedFiles.lock) { synchronized(this) {
+            if (stopped()) return@synchronized false
+            // of another OBS file: its projects go over to the new one, in that file's times
+            for (o in olds.filter { it.key != key }) {
+                val r = recs.firstOrNull { r -> r.clips.any { it.id == o.clipId } } ?: continue
+                fun offset(file: String) = r.obsSpans().firstOrNull { it.file == file }?.let { it.obsStartMs - it.fromMs }
+                val to = offset(obsFile)
+                val from = offset(o.obsFile)
+                StudioProjects.move(o.key, key, if (to != null && from != null) to - from else 0)
+            }
+            // the old working files go before the new video is shown, so a project never takes them for still there
+            olds.forEachIndexed { i, o ->
+                deleteFiles(if (o.path == out.path) o.copy(path = "") else o) { StudioProjects.usedFiles() }
+                // (the first one's saved copy was replaced above)
+                if (i > 0) scope.launch { deleteSaved(o.savedUri) }
+            }
+            val gone = olds.map { it.key }.filter { it != key }
+            gone.forEach { lost.remove(it) }
+            videosState.update { it - gone.toSet() }
+            keep(v)
+            true
+        } }
+        if (!kept) {
+            dropOwn()
+            uri?.let { scope.launch { deleteSaved(it) } }
+            return false
+        }
+        // that may have made the room something waits for
+        retry()
+        Director.toast(if (uri != null) "Saved to ${folderWords(uri)}." else "On this phone. It couldn't be saved to your folder.")
         return true
     }
 
@@ -468,7 +570,10 @@ object PhoneVideos {
             val token = d["token"]?.jsonPrimitive?.content ?: return false
             val port = d["port"]?.jsonPrimitive?.content?.toIntOrNull() ?: 4470
             val size = d["size"]?.jsonPrimitive?.longOrNull ?: -1
-            if (!download(key, Director.pcAddress(), port, "/video/$token", out, size)) {
+            val me = currentCoroutineContext()[Job]
+            if (!download(key, Director.pcAddress(), port, "/video/$token", out, size) { me?.isActive == false }) {
+                // stopped because it was deleted: nothing to say
+                currentCoroutineContext().ensureActive()
                 Director.toast("The video didn't come whole. Try again.")
                 return false
             }
@@ -526,11 +631,16 @@ object PhoneVideos {
     /** Deletes a clip's video from the phone, and from OBS Director › Videos. */
     @Synchronized
     fun delete(key: String) {
+        // what is on its way for it, or to replace it, is stopped
+        cancel(key)
+        wantedState.value.filterValues { it.replaces == key }.keys.forEach(::cancel)
         val v = videosState.value[key] ?: lost[key] ?: return
         videosState.update { it - key }
         lost.remove(key)
-        remove(v, keepFile = false)
+        remove(v)
         save()
+        // an update under way goes with the video it was to replace
+        wantedState.value.filterValues { it.replaces == key }.keys.forEach(::forget)
     }
 
     /** The clips of every video in the list, whose projects stay. */
@@ -567,17 +677,15 @@ object PhoneVideos {
         if (!listRead) emptyList<File>() to emptySet()
         else dir().listFiles { f -> f.name.startsWith("photo-") }.orEmpty().toList() to (videosState.value.values + lost.values).flatMap { v -> v.photos.map { it.path } }.toSet()
 
-    private fun remove(v: PhoneVideo, keepFile: Boolean) {
-        if (!keepFile) {
-            File(v.path).delete()
-            scope.launch { deleteFiles(v) { StudioProjects.usedFiles() } }
-        }
+    private fun remove(v: PhoneVideo) {
+        File(v.path).delete()
+        scope.launch { deleteFiles(v) { StudioProjects.usedFiles() } }
         // off the main thread: it waits its turn while files are being moved
         scope.launch { deleteSaved(v.savedUri) }
     }
 
     /** A plain GET from the PC's web port into [out], saying how far it is; true when it came whole. */
-    private fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long): Boolean = runCatching {
+    private fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long, stopped: () -> Boolean): Boolean = runCatching {
         val part = File(out.path + ".part")
         java.net.Socket().use { sock ->
             sock.connect(java.net.InetSocketAddress(ip, port), 5000)
@@ -604,6 +712,7 @@ object PhoneVideos {
             part.outputStream().use { o ->
                 val buf = ByteArray(1 shl 16)
                 while (true) {
+                    check(!stopped()) { "stopped" }
                     val n = input.read(buf)
                     if (n < 0) break
                     o.write(buf, 0, n)

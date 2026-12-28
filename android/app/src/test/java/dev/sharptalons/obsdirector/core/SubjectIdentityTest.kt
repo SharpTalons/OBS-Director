@@ -298,4 +298,13 @@ class SubjectIdentityTest {
         assertEquals(listOf(0L..200L), again.coveredFor("200,0.3,0.5"))
         assertTrue(abs(again.found().looks.single().motion!!.s - 1.0) < 1e-9)
     }
+
+    @Test fun aTapTakesThePersonOfItsOwnMomentThoughTheNextLookHasOnlyTheOneFollowed() {
+        val kept = SubjectFinder.Kept(File(tmp.root, "b.looks"))
+        kept.read()
+        kept.add(Look(200, listOf(person(0.3), person(0.8, who = other)), false, Motion(0.0, 0.0, 1.0)))
+        kept.add(Look(280, listOf(person(0.3)), false, Motion(0.0, 0.0, 1.0)))
+        assertEquals(other, kept.person(FollowTap("/a.mp4", 0, 200, 0.8, 0.5)))
+        assertNull(kept.person(FollowTap("/a.mp4", 0, 200, 0.05, 0.5)))
+    }
 }

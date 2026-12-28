@@ -257,17 +257,27 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 /** The plain facts about a clip's video for [videoCard], from what the app knows of it. */
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
                         job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
-                        cutNow: String? = null, noRetry: Boolean = false, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0) = VideoFacts(
+                        cutNow: String? = null, noRetry: Boolean = false, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0,
+                        listener: Boolean = false, away: Boolean = false): VideoFacts {
+    // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
+    val changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
+        job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut))
+    // only what a new cut from the recording can put right: not sound OBS wasn't recording
+    val cutAgain = change?.takeIf { it.removed.isNotEmpty() || it.missing.isNotEmpty() }
+    return VideoFacts(
     canExtract = canExtract, noRetry = noRetry, controller = controller, onPhone = onPhone != null, quality = onPhone?.said.orEmpty(), bytes = onPhone?.bytes ?: 0,
     edited = onPhone?.additions?.isNotEmpty() == true, downloading = coming != null, downloadFraction = coming?.fraction, downloadWords = coming?.words.orEmpty(),
-    soundChanged = change != null, shrankMs = change?.shrank ?: 0, grewMs = change?.grew ?: 0,
+    soundChanged = cutAgain != null, shrankMs = cutAgain?.shrank ?: 0, grewMs = cutAgain?.grew ?: 0,
     job = job?.state, detail = job?.detail.orEmpty(), progress = job?.progress ?: 0.0, error = job?.error.orEmpty(), jobOutdated = outdated, wanted = wanted != null, queue = queue,
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
     errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
     warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded, unrecorded = unrecorded,
-    // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
-    changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
-        job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut)))
+    changedSince = changedSince, listener = listener, away = away,
+    // a wish for a video this phone has, and a job of the cut it asked for that isn't the one here. With the PC away no job
+    // may be known: an update's wish still stands
+    updating = onPhone != null && wanted != null && !changedSince && if (job == null) away && wanted.replaces.isNotEmpty()
+        else job.state != "cancelled" && job.id != onPhone.job && dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut))
+}
 
 /** "0:40 of this clip wasn't recorded…" for clip [c] of entry [r], by the stretches OBS was recording (the live ones while it goes on). */
 internal fun notRecordedNow(r: Recording, c: Clip): String? {
@@ -376,7 +386,7 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
         if (card.step != VideoStep.COMING && card.step != VideoStep.FAILED) Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp).semantics(mergeDescendants = true) {
             stateDescription = "${card.extractedLabel} ${(card.extracted * 100).toInt()}%, ${card.phoneLabel} ${(card.toPhone * 100).toInt()}%"
         }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BarPart(card.extracted, card.extractedLabel, if (card.step == VideoStep.EXTRACTING || card.step == VideoStep.WAITING) T.primary
+            BarPart(card.extracted, card.extractedLabel, if (card.step == VideoStep.EXTRACTING || card.step == VideoStep.WAITING || card.step == VideoStep.UPDATING && card.tone != VideoTone.AMBER) T.primary
                 else if (card.tone == VideoTone.AMBER || card.tone == VideoTone.RED) ink else T.positive, Modifier.weight(1f))
             BarPart(card.toPhone, card.phoneLabel, if (card.step == VideoStep.DOWNLOADING) T.primary else if (card.tone == VideoTone.AMBER) ink else T.positive, Modifier.weight(1f))
         }

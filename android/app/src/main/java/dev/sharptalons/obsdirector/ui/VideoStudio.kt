@@ -204,7 +204,7 @@ private fun sourcesOf(paths: Collection<String>): Map<String, StudioSource> =
     paths.filter { it.isNotEmpty() }.distinct().mapNotNull { path -> File(path).takeIf { it.exists() }?.let { f -> path to StudioSource(f, 0, VideoEdit.lengthOf(path)) } }.toMap()
 
 @Composable
-internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, project: StudioProject, fixNow: Boolean = false, onClose: () -> Unit) {
+internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, project: StudioProject, onClose: () -> Unit) {
     val inFile = remember(r, c, v.obsFile) { r.partIn(v.obsFile, c) ?: c }
     val loaded by produceState<VideoState?>(null, v.key) {
         value = withContext(Dispatchers.IO) {
@@ -216,11 +216,11 @@ internal fun VideoStudio(r: Recording, c: Clip, v: PhoneVideo, project: StudioPr
         }
     }
     val st = loaded ?: return Loading(onClose)
-    VideoStudioBody(r, c, v, inFile, st, fixNow, onClose)
+    VideoStudioBody(r, c, v, inFile, st, onClose)
 }
 
 @Composable
-private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, st: VideoState, fixNow: Boolean, onClose: () -> Unit) {
+private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, st: VideoState, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ed = remember { StudioEditor(st.project) }
@@ -251,14 +251,6 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     var running by remember { mutableStateOf<Transformer?>(null) }
     val here = remember { booleanArrayOf(true) }
     DisposableEffect(Unit) { onDispose { here[0] = false; running?.cancel() } }
-    // opened from the clip's amber line: go straight to updating the video
-    var fixAsked by remember { mutableStateOf(false) }
-    LaunchedEffect(change, showChange) {
-        val ch = change ?: return@LaunchedEffect
-        if (!fixNow || fixAsked || !showChange) return@LaunchedEffect
-        fixAsked = true
-        if (ch.shrank > 0) askRemove = true else if (ch.grew > 0) askGrow = true
-    }
     var swapping by remember { mutableStateOf<String?>(null) }
     val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val id = swapping; swapping = null

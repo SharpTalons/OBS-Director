@@ -82,13 +82,13 @@ class SessionCardsTest {
         assertEquals(t0, cardStart(one, one.clips[0], listOf(ObsRecording(a, t0 + 10 * min, 7 * min, false))))
     }
 
-    @Test fun theCardsLinesHaveOneSyncLineAndAClipListForEachRecording() {
+    @Test fun theCardsLinesHaveOneSyncLineAndOneClipListLine() {
         val r = one.copy(obs = listOf(span(a, 0, 30 * min), span(b, 60 * min, 90 * min)), clips = listOf(clip("late", 70 * min), clip("early", 5 * min)))
         val (cards, loose) = listSessions(listOf(r), listOf(obsA(), obsB), emptyMap(), "Me")
         val lines = listLines(cards, loose, { true }, ListFilter(), { false }, true)
         val keys = lines.map { it.key }
         assertEquals(1, keys.count { it == "sync-session-one" })
-        assertEquals(listOf(a, b), lines.filterIsInstance<Line.SendLine>().map { it.file })
+        assertEquals(listOf(a, b), lines.filterIsInstance<Line.SendLine>().single().files)
         assertEquals(keys.size, keys.toSet().size)
         assertEquals("1 recording · 2 clips", lines.filterIsInstance<Line.DayHead>().single().let { dayFacts(it.sessions, it.clips) })
         val none = listLines(cards, loose, { true }, ListFilter(), { false }, false).map { it.key }

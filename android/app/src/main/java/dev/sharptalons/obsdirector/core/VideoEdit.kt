@@ -214,7 +214,10 @@ object VideoEdit {
             val tail = parts.takeLastWhile { it.fileMs < 0 && !it.still }.sumOf { it.lengthMs }
             if (tail > 0) removed += (total - tail) to total
         }
-        val missing = minus(now, had + cutOut)
+        // what the session itself doesn't hold of the file inside the clip was never in a video either
+        val part = r.partIn(v.obsFile, inSession)
+        val holes = ClipLists.of(listOf(r), v.obsFile).firstOrNull { it.id == inSession.id }?.skips.orEmpty() - part?.skips.orEmpty().toSet()
+        val missing = minus(now, had + cutOut + holes.map { it.fromMs to it.toMs })
         // the clip's sound outside the OBS recording: no picture there
         // (in another recording is outside this one too)
         val start = r.toObsFile(inSession.startMs)?.first != v.obsFile

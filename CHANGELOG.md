@@ -5,6 +5,18 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- Phone and browser: a session with several OBS recordings has one clip list line, not one for each. **Send** sends every list
+  that needs it, and **Clip list** shows the recordings, each with its own list.
+- Browser: a video made before its clip was edited says **Doesn’t match the sound**, with **Update** and **Download as it is**.
+
+### Fixed
+- Phone: **Update** on a clip whose sound was edited no longer opens Clip Studio. The PC extracts the video again with the new
+  start and end, it comes to the phone by itself, and it takes the old one’s place, which stays until then. A video with words
+  or photos from Clip Studio on it is asked about first, and that work is kept in Clip Studio.
+- Phone and browser: **Track subject** looks closely for the person you tap every time. Often it didn’t, and could lose them.
+- Phone and browser: a clip changed since the clip list was last sent is extracted with its new start and end, not the old ones.
+
 ## [0.45.1] - 2026-12-28
 
 ### Fixed

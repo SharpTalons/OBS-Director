@@ -76,24 +76,20 @@ object ClipStudioing {
     /** the key of the project opened last, whose row the list goes back to */
     var last: String? = null
         private set
-    /** asked once: straight into the video, to bring it in line with the clip's changed sound */
-    internal var fixing = false
     /** the category a project opens on (any of them); its own when not said */
     var startAt: StudioCat? = null
     /** draw it in place rather than in a window of its own (for previews) */
     internal var inPlace = false
     /** photos to start with, taken once when a new sound project opens */
     internal var startPhotos: List<Uri> = emptyList()
-    fun open(r: Recording, c: Clip, start: StudioCat? = null) { startAt = start; last = null; fixing = false; editing.value = null; state.value = "${r.file}|${c.id}" }
+    fun open(r: Recording, c: Clip, start: StudioCat? = null) { startAt = start; last = null; editing.value = null; state.value = "${r.file}|${c.id}" }
     /** the tab asked for by whoever opened it, once: after that the project's own */
     fun takeStartAt(): StudioCat? = startAt.also { startAt = null }
-    /** the video, straight to bringing it in line with the clip's changed sound */
-    fun fix(r: Recording, c: Clip) { open(r, c); fixing = true }
     /** into the editor on [p] */
     fun edit(p: StudioProject) { last = p.key; editing.value = p }
     /** from the editor back to the list */
     fun back() { editing.value = null }
-    fun close() { state.value = null; editing.value = null; fixing = false }
+    fun close() { state.value = null; editing.value = null }
 }
 
 /** Clip Studio's categories, along the bottom; each shows its own tools and add key. */
@@ -115,20 +111,12 @@ fun ClipStudioHost() {
     val page by ClipStudioing.project.collectAsState()
     val p = page
     if (p == null) {
-        val video = clipVideo(r, c, videos)
-        // updating the video after its sound changed goes past the list, into the video project worked on last
-        if (ClipStudioing.fixing && video != null) LaunchedEffect(key) {
-            val last = withContext(Dispatchers.IO) { listedProjects(r, c, videos.values) }.firstOrNull { it.kind == StudioProject.VIDEO && videoOf(r, c, it.key, videos) != null }
-            ClipStudioing.edit(last ?: newProject(r, c, video))
-        } else {
-            ClipStudioing.fixing = false
-            androidx.compose.runtime.key(key) { StudioProjectsPage(r, c) { ClipStudioing.close() } }
-        }
+        androidx.compose.runtime.key(key) { StudioProjectsPage(r, c) { ClipStudioing.close() } }
     } else if (p.kind == StudioProject.VIDEO) {
         val v = videoOf(r, c, p.key, videos)
         if (v == null) LaunchedEffect(p.key) { ClipStudioing.back() }
         else androidx.compose.runtime.key(p.key, v.savedAt) {
-            VideoStudio(r, c, v, p, fixNow = remember { ClipStudioing.fixing.also { ClipStudioing.fixing = false } }, onClose = { ClipStudioing.back() })
+            VideoStudio(r, c, v, p, onClose = { ClipStudioing.back() })
         }
     } else androidx.compose.runtime.key(p.key, p.source) { ClipStudio(r, c, p) { ClipStudioing.back() } }
 }

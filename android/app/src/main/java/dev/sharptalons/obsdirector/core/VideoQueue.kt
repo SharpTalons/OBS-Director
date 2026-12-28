@@ -66,6 +66,12 @@ object VideoQueue {
     /** What of a clip a video is cut by: its start, end and cut-outs, as the plugin writes them into a job's signature. */
     fun cut(c: Clip): String = "${c.startMs},${c.endMs}," + c.cleanSkips().joinToString("") { "${it.fromMs}-${it.toMs}," }
 
+    /** Clip [id] as cut [cut] has it (the reverse of [VideoQueue.cut]); null when that isn't a cut. */
+    fun clipOf(cut: String, id: String): Clip? = runCatching {
+        val bits = cut.split(',').filter { it.isNotEmpty() }
+        Clip(id, bits[0].toLong(), bits[1].toLong(), skips = bits.drop(2).map { Skip(it.substringBefore('-').toLong(), it.substringAfter('-').toLong()) })
+    }.getOrNull()
+
     private fun print(cut: String, title: String): String =
         java.security.MessageDigest.getInstance("SHA-1").digest((cut + title.trim().take(200)).toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }.take(12)

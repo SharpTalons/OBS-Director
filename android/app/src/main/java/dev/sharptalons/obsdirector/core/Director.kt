@@ -420,21 +420,55 @@ object Director {
         }
     }
 
+    /** Send, Update or Try again for several recordings: one after another, with one toast at the end. */
+    fun sendClipLists(files: List<String>) {
+        scope.launch {
+            if (connection == null || linkState.value != LinkState.CONNECTED) { toast("Connect to the PC first."); return@launch }
+            // all on their way from the start, so the one line says so until the last is done
+            val going = synchronized(sendingState) { files.filter { it !in sendingState.value }.onEach(::begin) }
+            if (going.isEmpty()) { toast("The clip list is on its way."); return@launch }
+            var wrong: String? = null
+            val left = going.toMutableList()
+            try {
+                for (file in going) {
+                    val words = sendList(file, byHand = true, quiet = true)
+                    if (wrong == null) wrong = words
+                    left -= file
+                    end(file)
+                }
+            } finally { left.forEach(::end) }
+            toast(wrong ?: if (canSendClipListState.value) "Clip lists saved beside the recordings on ${pcState.value?.name ?: "the PC"}." else "On the booth, under your name.")
+        }
+    }
+
+    private fun begin(file: String) = synchronized(sendingState) {
+        senders[file] = (senders[file] ?: 0) + 1
+        sendingState.value = sendingState.value + file
+    }
+
+    private fun end(file: String) = synchronized(sendingState) {
+        val left = (senders[file] ?: 1) - 1
+        if (left > 0) senders[file] = left else { senders.remove(file); sendingState.value = sendingState.value - file }
+    }
+
     /** how many sends of each recording's list are under way or waiting their turn */
     private val senders = HashMap<String, Int>()
 
-    /** One recording's list to the PC. It counts as sent only once the PC has answered that it has it. */
-    private suspend fun sendList(file: String, byHand: Boolean) {
+    /**
+     * One recording's list to the PC. It counts as sent only once the PC has answered that it has it. Returns why it didn't
+     * go, or null. [quiet]: one of several, which say it all once ([sendClipLists]).
+     */
+    private suspend fun sendList(file: String, byHand: Boolean, quiet: Boolean = false): String? {
+        val say = { words: String -> if (byHand && !quiet) toast(words) }
         // a list still being put back together would take clips and notes off the PC's
-        if (listsHeld()) { if (byHand) toast("Your recordings are still being checked. Try again in a moment."); return }
+        if (listsHeld()) { val words = "Your recordings are still being checked. Try again in a moment."; say(words); return words }
         // nothing to say about a recording that never had a list
-        if (ClipLists.of(ClipStore.recordings.value, file).isEmpty() && file !in sentState.value) return
-        if (connection == null) return
+        if (ClipLists.of(ClipStore.recordings.value, file).isEmpty() && file !in sentState.value) return null
+        if (connection == null) return ClipLists.why("not_connected", controller = canSendClipListState.value)
         synchronized(sendingState) {
             // a tap is never silent. The loop's own send waits its turn: there may be a change since
-            if (byHand && file in sendingState.value) { toast("The clip list is on its way."); return }
-            senders[file] = (senders[file] ?: 0) + 1
-            sendingState.value = sendingState.value + file
+            if (byHand && !quiet && file in sendingState.value) { toast("The clip list is on its way."); return null }
+            begin(file)
         }
         var clips: List<Clip>? = null
         var sigs: Map<String, String> = emptyMap()
@@ -452,7 +486,7 @@ object Director {
             }
             // the PC takes this phone for its controller after all
             if (sent.error == "use_sync") sent = clipFilesOnPc.send(file) { clips ?: take() }
-            val going = clips ?: return
+            val going = clips ?: return null
             val error = sent.error
             // lost on the way, or no booth list to be had: tried again on the next change or reconnect
             if (sent.booth && error != "too_large" || error == "not_connected" || error == "timeout" || error == "disconnected") sentClipLists.remove(file)
@@ -465,17 +499,16 @@ object Director {
                     val pcName = pcState.value?.name ?: "the PC"
                     for (r in ClipStore.recordings.value) if (file in r.obsFiles() && r.savedOnPc != pcName) ClipStore.update(r.file) { it.copy(savedOnPc = pcName) }
                 }
-                if (byHand) toast(if (canSendClipListState.value) "Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}." else "On the booth, under your name.")
+                say(if (canSendClipListState.value) "Clip list saved beside the recording on ${pcState.value?.name ?: "the PC"}." else "On the booth, under your name.")
+                return null
             } else {
                 val words = ClipLists.why(error, controller = canSendClipListState.value)
                 failedState.value = failedState.value + (file to ListFailure(sigs, words))
-                if (byHand) toast(words)
+                say(words)
+                return words
             }
         } finally {
-            synchronized(sendingState) {
-                val left = (senders[file] ?: 1) - 1
-                if (left > 0) senders[file] = left else { senders.remove(file); sendingState.value = sendingState.value - file }
-            }
+            end(file)
         }
     }
 

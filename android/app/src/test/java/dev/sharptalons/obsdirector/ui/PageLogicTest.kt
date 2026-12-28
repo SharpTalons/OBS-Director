@@ -52,7 +52,7 @@ class PageLogicTest {
         assertEquals("37%", d.percent); assertEquals("31 of 84 MB", d.line); assertNull(d.button); assertEquals("Downloading 37%", d.short)
         val ch = videoCard(off.copy(onPhone = true, soundChanged = true, shrankMs = 25_000))!!
         assertEquals("0:25 was cut from the sound", ch.line); assertEquals(VideoAct.UPDATE, ch.act); assertEquals(VideoTone.AMBER, ch.tone)
-        assertTrue("Extract video again stays reachable", ch.again)
+        assertFalse("Update is the one key: it extracts again", ch.again)
         val f = videoCard(off.copy(job = "failed", error = "the recording ended early"))!!
         assertEquals("the recording ended early", f.line); assertEquals(VideoAct.EXTRACT_AGAIN, f.act); assertEquals("Extract video again", f.buttonName)
         assertEquals(VideoAct.ASK, videoCard(off.copy(job = "failed", controller = false))!!.act)

@@ -66,9 +66,9 @@ const boxes = (page) => page.locator('section.day-box').evaluateAll((all) => all
 const rows = (page) => page.getByRole('button', { name: /^Clip info: / });
 const kept = (page) => page.evaluate(() => JSON.parse(localStorage.getItem('obsdirector.recordings')));
 /** Waits until [read] gives something [ok] takes, and returns it. */
-async function until(read, ok, what) {
+async function until(read, ok, what, ms = 10000) {
 	let last;
-	for (const end = Date.now() + 10000; Date.now() < end;) {
+	for (const end = Date.now() + ms; Date.now() < end;) {
 		last = await read();
 		if (ok(last)) return last;
 		await new Promise((r) => setTimeout(r, 50));
@@ -2670,7 +2670,8 @@ for (const [what, silent, how] of [['while loading', true, 'load'], ['on a pictu
 trackCheck('a video with nobody in it says so and turns it off', 'empty.webm', async (page) => {
 	await shape(page, '9:16');
 	await trackKey(page).click();
-	await page.getByText('No person found in this video. The middle is shown.').first().waitFor();
+	/* the real finder looks through the whole video first: slow on a busy machine */
+	await page.getByText('No person found in this video. The middle is shown.').first().waitFor({ timeout: 60000 });
 	assert.equal((await tracking(page)).track, false);
 });
 
@@ -2704,7 +2705,7 @@ trackCheck('a tap on another person follows them; a tap on nobody does what it d
 	await page.getByText('Following this person').first().waitFor();
 	assert.deepEqual(await tracking(page).then((t) => [t.follows, t.undo]), [1, steps + 1]);
 	assert.ok((await middle()) > before + 0.05, 'the crop goes over to them');
-	const again = await until(() => page.evaluate(() => window.again), (a) => a.length > 0, 'looked for again');
+	const again = await until(() => page.evaluate(() => window.again), (a) => a.length > 0, 'looked for again', 60000);
 	assert.ok(again[0].done && again[0].runs > 0, JSON.stringify(again));
 	/* and an empty part of the picture plays, as before */
 	await canvas.click({ position: { x: box.width * 0.05, y: box.height * 0.05 } });

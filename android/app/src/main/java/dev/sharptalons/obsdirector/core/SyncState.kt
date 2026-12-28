@@ -25,6 +25,8 @@ data class ObsRecordingSync(
     val updatedAt: Long = 0,
     /** an old plugin (before 0.10.0): no catalog, no SHA-256; fetched as Save as AAC did */
     val legacy: Boolean = false,
+    /** its sound is in the sessions it belongs to ([SessionSwap]), so the copy itself was let go of: still synced, never fetched again by itself */
+    val takenIn: Boolean = false,
 )
 
 object Sync {

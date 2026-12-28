@@ -127,6 +127,8 @@ data class ObsSpan(
     val alignConfidence: Double = 0.0,
     /** the copies couldn't be lined up: clips in it keep the live sound */
     val alignFailed: Boolean = false,
+    /** the session's own sound for this stretch is OBS's now ([SessionSwap]) */
+    val swapped: Boolean = false,
 )
 
 /**

@@ -18,6 +18,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
   or photos from Clip Studio on it is asked about first, and that work is kept in Clip Studio.
 - Phone and browser: **Track subject** looks closely for the person you tap every time. Often it didn’t, and could lose them.
 - Phone and browser: a clip changed since the clip list was last sent is extracted with its new start and end, not the old ones.
+- Browser: a tap is no longer lost when the page refreshes itself while your finger is still on the button.
 
 ## [0.45.1] - 2026-12-28
 

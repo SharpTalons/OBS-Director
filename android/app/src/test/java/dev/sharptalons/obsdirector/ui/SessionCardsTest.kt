@@ -39,6 +39,7 @@ class SessionCardsTest {
         assertEquals(listOf(a, null), s.clips.map { it.file })
         assertEquals("its place in the recording, for its video", 2 * min, s.clips[0].inFile!!.startMs)
         assertEquals("its place in the session, for the sound", 12 * min to 13 * min, s.place(s.clips[0]))
+        assertEquals("every clip by the time of day, recorded by OBS or not", listOf(timeOfDay(t0 + 12 * min), timeOfDay(t0 + 100 * min)), s.clips.map { it.clock })
         assertTrue(loose.isEmpty())
     }
 

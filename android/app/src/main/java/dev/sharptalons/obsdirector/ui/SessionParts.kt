@@ -706,8 +706,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
         soundLabel(x.r, x.c) != "OBS sound" && ClipRepair.choppy(x.c, x.r) })
     val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED && it.act != null }
-    // in an OBS recording its time in the recording; else the time of day it was made
-    val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clipClock(x.r, x.c)) + " · " + x.by
+    val time = x.clock + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
         .drawBehind {
             val inset = CARD_INSET.toPx()

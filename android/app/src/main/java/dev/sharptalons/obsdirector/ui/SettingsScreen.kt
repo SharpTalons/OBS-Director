@@ -263,7 +263,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             // saved on letting go, so the page doesn't jump under the finger; the line below shows the size meanwhile
             Item.Slider("textSize", "Text size", "On top of the phone's own text size", TextSize.FACTORS.indices.toList(), s.textSize, { TextSize.NAMES[it] },
                 { v -> set { it.copy(textSize = v) } }, ends = "Smaller" to "Larger", words = "font larger smaller bigger largest smallest display",
-                below = { i -> Text("10:00 · Sunday, 3 clips", style = Type.bodyLarge.copy(fontSize = Type.bodyLarge.fontSize * size(i), lineHeight = Type.bodyLarge.lineHeight * size(i))) }),
+                below = { i -> Text("10:00 · Sunday, 3 clips", modifier = Modifier.padding(top = 8.dp), style = Type.bodyLarge.copy(fontSize = Type.bodyLarge.fontSize * size(i), lineHeight = Type.bodyLarge.lineHeight * size(i))) }),
             Item.Toggle("keepScreenOn", "Keep the screen on", null, s.keepScreenOn, { v -> set { it.copy(keepScreenOn = v) } }, "display"),
             if (bubbleBlocked) Item.Custom("bubbleWarn", "Allow the bubble over other apps", "bubble") {
                 FixCard("The bubble isn't allowed", "Android has to let OBS Director show over other apps.", "Allow") { openOverlay() }

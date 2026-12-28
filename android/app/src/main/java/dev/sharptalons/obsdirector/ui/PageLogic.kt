@@ -401,10 +401,14 @@ internal fun rowStatus(card: VideoCard?, choppy: Boolean = false): Pair<String, 
 }
 
 /** One clip in the list: its entry and the clip, its OBS recording ([file], null for a clip no OBS recording holds) and its part in it, its number, who made it. */
-internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String, val videoFile: String? = file) {
+internal data class ListClip(val r: Recording, val c: Clip, val file: String?, val inFile: Clip?, val n: Int, val by: String, val videoFile: String? = file,
+                             /** on a session's card, where every clip goes by the time of day, recorded by OBS or not */
+                             val inSession: Boolean = false) {
     /** "entry|clip id", the way the app names one clip everywhere */
     val id: String get() = "${r.file}|${c.id}"
     /** "obs file|clip id", the key of its video on this phone ([videoFile] may be the other recording of a clip that ran across two) */
+    /** When it was, as its row says it: in an OBS recording the time in the recording; else the time of day. */
+    val clock: String get() = if (inSession && r.startedAt > 0 && !c.unplaced) timeOfDay(r.startedAt + c.startMs) else if (file != null && inFile != null) BoothClock.hms(inFile.startMs) else clipClock(r, c)
     val videoKey: String? get() = (videoFile ?: file)?.let { "$it|${c.id}" }
 }
 
@@ -490,7 +494,7 @@ internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: 
                 files.isEmpty() -> c.number.takeIf { it > 0 } ?: (i + 1)
                 else -> one[c.id]?.n ?: generateSequence(i + 1) { it + 1 }.first { taken.add(it) }
             }
-            ListClip(r, c, file, file?.let { r.partIn(it, c) } ?: c, n, on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
+            ListClip(r, c, file, file?.let { r.partIn(it, c) } ?: c, n, on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos), inSession = true)
         }
         its.forEach { inCard += it.id }
         ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its, r.startGuessed, files)

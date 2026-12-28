@@ -59,7 +59,7 @@ fun UpdateRow() {
             horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
-                Text("${Updates.NAME} ${Updates.CURRENT_VERSION}", style = Type.body.copy(color = if (u != null) T.accent else T.text, fontWeight = FontWeight.Medium))
+                Text(if (u != null) "Version ${u.version} is ready" else "Updates", style = Type.body.copy(color = if (u != null) T.accent else T.text, fontWeight = FontWeight.Medium))
                 Text(
                     when {
                         prog != null -> "Downloading ${u?.version ?: "the update"}… ${(prog * 100).toInt()}%"

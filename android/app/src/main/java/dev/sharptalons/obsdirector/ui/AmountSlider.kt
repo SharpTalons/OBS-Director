@@ -59,7 +59,7 @@ internal fun AmountSlider(
             // (the slider says it)
             Text(words(at), style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold, color = T.primary), modifier = Modifier.clearAndSetSemantics { })
         }
-        if (sub != null) Text(sub, style = Type.support.copy(color = T.text2))
+        if (sub != null) Text(sub, style = Type.support.copy(color = T.text2), modifier = Modifier.padding(bottom = 6.dp))
         // (the state form of the slider is the one that takes a handle of our size)
         val state = remember(stored, steps) { SliderState(stored.toFloat(), steps - 2, trackRange = 0f..(steps - 1).toFloat()) }
         val touch = remember { MutableInteractionSource() }

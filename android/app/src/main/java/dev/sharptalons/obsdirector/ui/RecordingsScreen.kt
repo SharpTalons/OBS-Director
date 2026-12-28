@@ -180,7 +180,10 @@ internal fun clipKey(r: Recording, c: Clip) = "${r.file}:${c.id}"
  * moment in no recording, the time of day of a session ("19:14:05"), else the entry's own time.
  */
 fun clockAt(r: Recording, ms: Long): String =
-    r.toObsFile(ms)?.let { BoothClock.hms(it.second) } ?: if (r.session) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(r.startedAt + ms)) else Director.tc(ms)
+    r.toObsFile(ms)?.let { BoothClock.hms(it.second) } ?: if (r.session) timeOfDay(r.startedAt + ms) else Director.tc(ms)
+
+/** The time of day at [at], to the second. */
+internal fun timeOfDay(at: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(at))
 
 /** Where clip [c] begins, as the list says it: in the recording it belongs to, so one begun in the recording before shows no time of that one. */
 fun clipClock(r: Recording, c: Clip): String = r.homeFile(c)?.let { f -> r.partIn(f, c)?.let { BoothClock.hms(it.startMs) } } ?: clockAt(r, c.startMs)
@@ -706,7 +709,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     // a clip's ⋮: everything the four buttons each clip had before could do, and more
     find(menuFor)?.let { x ->
         val (card, video) = rememberRowCard(x)
-        MenuSheet(clipTitle(x.r, x.c), clipLength(x.c.keptMs) + " · " + (x.inFile?.let { BoothClock.hms(it.startMs) } ?: clipClock(x.r, x.c)),
+        MenuSheet(clipTitle(x.r, x.c), clipLength(x.c.keptMs) + " · " + x.clock,
             onDismiss = { menuFor = null }) { done ->
             MenuRow(if (video != null) Icons.Outlined.Headphones else Icons.Outlined.PlayArrow, "Play audio") { done(); playSound(x) }
             if (video != null) MenuRow(Icons.Outlined.PlayArrow, "Play video") { done(); watch = video.key }

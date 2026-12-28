@@ -446,14 +446,18 @@ check('sound kept while OBS was recording is never a session of its own beside t
 /* ---------------- a clip's files ---------------- */
 
 /** Keeps [wav] (made in the page) as the saved sound of session [file] from its start. */
-const keepSound = (page, file, { rate = 48000, seconds = 30, channels = 1, hz = 1000, right = 1, at = 0 } = {}) => page.evaluate(async (o) => {
+const keepSound = (page, file, { rate = 48000, seconds = 30, channels = 1, hz = 1000, right = 1, at = 0, tones = null } = {}) => page.evaluate(async (o) => {
 	const n = o.rate * o.seconds, size = n * o.channels * 2, v = new DataView(new ArrayBuffer(44 + size));
 	const str = (at, t) => { for (let i = 0; i < t.length; i++) v.setUint8(at + i, t.charCodeAt(i)); };
 	str(0, 'RIFF'); v.setUint32(4, 36 + size, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, o.channels, true);
 	v.setUint32(24, o.rate, true); v.setUint32(28, o.rate * o.channels * 2, true); v.setUint16(32, o.channels * 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, size, true);
-	for (let i = 0; i < n; i++) for (let c = 0; c < o.channels; c++) v.setInt16(44 + (i * o.channels + c) * 2, Math.round(Math.sin((2 * Math.PI * o.hz * i) / o.rate) * 32767 * (c ? o.right : 1)), true);
+	for (let i = 0; i < n; i++) for (let c = 0; c < o.channels; c++) {
+		/* one tone, or [tones] added: [hz, dB on the left, dB on the right] */
+		const x = o.tones ? o.tones.reduce((sum, t) => sum + (t[1 + c] === null ? 0 : 10 ** (t[1 + c] / 20) * Math.sin((2 * Math.PI * t[0] * i) / o.rate)), 0) : Math.sin((2 * Math.PI * o.hz * i) / o.rate) * (c ? o.right : 1);
+		v.setInt16(44 + (i * o.channels + c) * 2, Math.round(x * 32767), true);
+	}
 	await idb.put({ id: o.file + ':' + o.at, file: o.file, startMs: o.at, durMs: o.seconds * 1000, mime: 'audio/wav', blob: new Blob([v.buffer], { type: 'audio/wav' }), at: Date.now() });
-}, { file, rate, seconds, channels, hz, right, at });
+}, { file, rate, seconds, channels, hz, right, at, tones });
 const short = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.25, 'Welcome']])];
 /* ---------------- the list goes by session ---------------- */
 
@@ -667,79 +671,135 @@ check('a clip with no sound here says so, and only the controller is shown the P
 
 /* ---------------- the spectrum ---------------- */
 
-check('the spectrum’s maths: level, place, no tilt, fall and silence', {}, async (page) => {
+/** Puts into the page what the maths' checks share: one analysis of made sound, and what was made of it. */
+const analyser = (page) => page.evaluate(() => {
+	window.look = (left, right, rate, octaves, count) => {
+		const power = Spectrum.sizes(rate).map((n) => Spectrum.power(left, right, new Float64Array(n / 2 + 1)));
+		return Spectrum.columns(power, rate, new Float32Array(count), octaves);
+	};
+	window.sine = (hz, rate, db = 0, n = Spectrum.sizes(rate)[0]) => { const amp = 10 ** (db / 20); return Float32Array.from({ length: n }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate + 0.7)); };
+	window.middle = (j, count) => Spectrum.at((j + 0.5) / count);
+});
+
+check('the spectrum’s maths: full scale, one side, silence, half the rate and the fall', {}, async (page) => {
+	await analyser(page);
 	const got = await page.evaluate(() => {
-		const S = Spectrum, N = S.SIZE, columns = 716;
-		const sine = (hz, rate, amp = 1) => Float32Array.from({ length: N }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate));
-		const power = (x) => S.addPower(x, new Float64Array(N / 2 + 1));
-		const out = {};
-		for (const rate of [44100, 48000]) {
-			out[rate] = [100, 1000, 10000].map((want) => {
-				const bin = Math.round((want * N) / rate), hz = (bin * rate) / N, p = power(sine(hz, rate)), cols = S.columns(p, rate, new Float32Array(columns));
-				const top = Math.max(...cols);
-				/* a third octave round the tone holds it, so the top is flat: the tone stands in it */
-				const mid = (S.LO * Math.pow(S.HI / S.LO, S.across(hz)));
-				return { db: 10 * Math.log10(Math.max(...p)), shown: top, at: cols[Math.floor(S.across(mid) * columns)] };
-			});
-			out['above' + rate] = S.columns(power(sine(1000, rate)), rate, new Float32Array(columns)).every((v, i) => S.at(i / columns) < rate / 2 || v === -Infinity);
+		const S = Spectrum, columns = 716, out = { rates: [] };
+		for (const rate of [8000, 22050, 44100, 48000, 96000, 192000]) {
+			const sizes = S.sizes(rate), x = sine(1000, rate), none = new Float32Array(sizes[0]);
+			const both = look(x, x, rate, 1 / 12, columns), one = look(x, none, rate, 1 / 12, columns);
+			out.rates.push({ rate, sizes, top: Math.max(...both), one: Math.max(...both) - Math.max(...one),
+				above: both.every((v, i) => (S.at(i / columns) < rate / 2 ? v > -Infinity || S.at((i + 1) / columns) > rate / 2 : v === -Infinity)) });
 		}
-		out.quiet = Math.max(...S.columns(power(sine(1000, 48000, 0.1)), 48000, new Float32Array(columns)));
+		const none = new Float32Array(16384), silent = look(none, none, 48000, 1 / 12, columns);
+		out.silent = Math.max(...S.fall(new Float32Array(columns).fill(S.FLOOR), silent, 30, 1));
 		out.fall = S.FALLS.map(([rate]) => [60, 120].map((fps) => {
 			const l = Float32Array.of(0);
 			for (let i = 0; i < fps / 2; i++) S.fall(l, null, rate, 1 / fps);
 			return [rate, l[0]];
 		}));
 		out.rise = S.fall(Float32Array.of(-80), Float32Array.of(-3), 8, 1 / 60)[0];
-		const silent = S.columns(power(new Float32Array(N)), 48000, new Float32Array(columns));
-		out.silent = Math.max(...S.fall(new Float32Array(columns).fill(S.FLOOR), silent, 30, 1));
 		return out;
 	});
-	for (const rate of [44100, 48000]) {
-		for (const x of got[rate]) {
-			assert.ok(Math.abs(x.db) < 0.01, rate + ' level ' + x.db);
-			assert.ok(Math.abs(x.shown) < 0.1 && Math.abs(x.at) < 0.1, rate + ' shown ' + x.shown + ', at its place ' + x.at);
-		}
-		assert.ok(got['above' + rate], 'nothing above half of ' + rate);
+	for (const x of got.rates) {
+		assert.ok(Math.abs(x.top) <= 0.1, 'full scale at ' + x.rate + ' reads ' + x.top);
+		assert.ok(Math.abs(x.one - 3.0103) < 0.01, 'one side at ' + x.rate + ' is ' + x.one + ' lower');
+		assert.ok(x.above, 'nothing above half of ' + x.rate);
 	}
-	assert.ok(Math.abs(got.quiet + 20) < 0.1, 'a tenth of full is 20 dB down: ' + got.quiet);
+	assert.deepEqual(got.rates.map((x) => x.sizes), [[8192, 4096, 2048], [8192, 4096, 2048], [16384, 8192, 4096], [16384, 8192, 4096], [32768, 16384, 8192], [32768, 32768, 16384]]);
 	for (const both of got.fall) for (const [rate, db] of both) assert.ok(Math.abs(db - Math.max(-90, -rate / 2)) < 0.001, rate + ' dB a second: ' + db);
 	assert.equal(got.rise, -3, 'rises at once');
 	assert.equal(got.silent, -90, 'silence is empty');
 });
 
-check('a sine reads its true level within half a dB at every averaging step, on and between bins, at 44.1 and 48 kHz', {}, async (page) => {
+check('a sine reads its true level at its true pitch, at every averaging step, at 44.1 and 48 kHz', {}, async (page) => {
+	await analyser(page);
 	const got = await page.evaluate(() => {
-		const S = Spectrum, N = S.SIZE, bad = [];
-		let low = 0, high = 0;
-		for (const rate of [44100, 48000]) for (const nominal of [31, 50, 63, 100, 440, 1000, 5000, 10000, 16000]) {
-			const k = Math.round((nominal * N) / rate);
-			for (const hz of [nominal, (k * rate) / N, ((k + 0.25) * rate) / N, ((k + 0.5) * rate) / N]) for (const amp of [1, 0.1]) {
-				const p = S.addPower(Float32Array.from({ length: N }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate + 0.3)), new Float64Array(N / 2 + 1));
-				for (const [octaves, name] of S.AVERAGES) {
-					const off = Math.max(...S.columns(p, rate, new Float32Array(500), octaves)) - 20 * Math.log10(amp);
-					low = Math.min(low, off); high = Math.max(high, off);
-					if (Math.abs(off) > 0.5) bad.push(hz.toFixed(1) + ' at ' + rate + ', ' + name + ': ' + off.toFixed(2));
-				}
+		const bad = [];
+		let level = 0, pitch = 0;
+		for (const rate of [44100, 48000]) for (const hz of [31.5, 41.2, 55, 82.4, 110, 220, 331, 440, 650, 1000, 1777, 2637, 5000, 9999, 15000]) {
+			const x = sine(hz, rate, -24), power = Spectrum.sizes(rate).map((n) => Spectrum.power(x, x, new Float64Array(n / 2 + 1)));
+			for (const count of [400, 1024]) for (const [octaves, name] of Spectrum.AVERAGES) {
+				const cols = Spectrum.columns(power, rate, new Float32Array(count), octaves);
+				let j = 0;
+				for (let i = 1; i < count; i++) if (cols[i] > cols[j]) j = i;
+				const off = cols[j] + 24, away = 12 * Math.log2(middle(j, count) / hz), half = (6 * Math.log2(Spectrum.HI / Spectrum.LO)) / count;
+				level = Math.max(level, Math.abs(off)); pitch = Math.max(pitch, Math.abs(away));
+				if (Math.abs(off) > 0.1 || Math.abs(away) > half + 0.05) bad.push(hz + ' at ' + rate + ', ' + count + ', ' + name + ': ' + off.toFixed(2) + ' dB, ' + away.toFixed(2) + ' semitones');
 			}
 		}
-		return { bad, low, high };
+		return { bad, level, pitch };
 	});
+	console.log('spectrum sines: worst level error ' + got.level.toFixed(3) + ' dB, worst pitch error ' + got.pitch.toFixed(3) + ' semitones');
 	assert.deepEqual(got.bad.slice(0, 12), [], got.bad.length + ' wrong');
 });
 
-check('pink noise is a flat line at its third octave level, and keeps its height at every averaging step', {}, async (page) => {
+check('the sine’s level holds where one FFT hands over to the next', {}, async (page) => {
+	await analyser(page);
 	const got = await page.evaluate(() => {
-		const S = Spectrum, N = S.SIZE, size = 1 << 19, columns = 500, rms = Math.pow(10, -14 / 20);
-		const out = [];
-		for (const rate of [44100, 48000]) {
-			/* equal power in every octave from 10 Hz to 22 kHz, made in the frequencies, turned into sound by one long transform */
+		let low = 0, high = 0;
+		for (const rate of [44100, 48000]) for (const from of [250, 2000]) for (let i = 0; i <= 40; i++) {
+			const x = sine(from * 2 ** (i / 40), rate, -24);
+			for (const [octaves] of Spectrum.AVERAGES) {
+				const off = Math.max(...look(x, x, rate, octaves, 1024)) + 24;
+				low = Math.min(low, off); high = Math.max(high, off);
+			}
+		}
+		return { low, high };
+	});
+	console.log('spectrum cross-over: ' + got.low.toFixed(3) + ' to ' + got.high.toFixed(3) + ' dB');
+	assert.ok(got.low >= -0.1 && got.high <= 0.1, JSON.stringify(got));
+});
+
+check('one note is a rounded bell, with no flat top', {}, async (page) => {
+	await analyser(page);
+	const got = await page.evaluate(() => {
+		const x = sine(650, 48000, -24), cols = Array.from(look(x, x, 48000, 1 / 3, 1024));
+		return { cols, octaves: Math.log2(Spectrum.HI / Spectrum.LO) / 1024 };
+	});
+	const { cols, octaves } = got, top = Math.max(...cols), peak = cols.indexOf(top);
+	/* the bell of a third octave: exp(-pi u^2), u the distance in bands; the band is so much of the frequency */
+	const spread = 2 ** (1 / 6) - 2 ** (-1 / 6), u = (db) => Math.sqrt(-Math.log(10 ** (db / 10)) / Math.PI);
+	const most = 2 * Math.floor((u(-0.02) * spread) / Math.LN2 / octaves) + 1;
+	assert.ok(cols.filter((v) => v > top - 0.02).length <= most && most <= 3, 'at the top: ' + cols.filter((v) => v > top - 0.02).length + ' of ' + most);
+	const widths = [-1, 1].map((way) => {
+		let i = peak, half = null;
+		while (cols[i] > top - 20) {
+			assert.ok(cols[i + way] < cols[i], 'falls all the way, column ' + i);
+			if (cols[i + way] <= top - 3) half = half ?? Math.abs(i - peak) + (cols[i] - (top - 3)) / (cols[i] - cols[i + way]);
+			i += way;
+		}
+		return half;
+	});
+	const wide = (widths[0] + widths[1]) * octaves, want = Math.log2((1 + u(-3) * spread) / (1 - u(-3) * spread));
+	assert.ok(Math.abs(wide / want - 1) <= 0.1, '3 dB down it is ' + wide + ' of an octave, not ' + want);
+});
+
+check('two notes a whole tone apart stand apart at 1/12 octave', {}, async (page) => {
+	await analyser(page);
+	const got = await page.evaluate(() => [44100, 48000].flatMap((rate) => [400, 1024].map((count) => {
+		const a = sine(440, rate, -20), b = sine(493.9, rate, -26.02), x = a.map((v, i) => v + b[i]), cols = look(x, x, rate, 1 / 12, count);
+		const at = (hz) => Math.floor(Spectrum.across(hz) * count), near = (hz) => Math.max(...cols.slice(at(hz) - 2, at(hz) + 3));
+		return { rate, count, a: near(440), b: near(493.9), dip: Math.min(...cols.slice(at(440), at(493.9) + 1)) };
+	})));
+	for (const x of got) {
+		assert.ok(Math.abs(x.a + 20) <= 0.3 && Math.abs(x.b + 26.02) <= 0.3, JSON.stringify(x));
+		assert.ok(x.b - x.dip >= 4, JSON.stringify(x));
+	}
+});
+
+check('white and pink noise read the power in the band, at 1/3, 1/6 and 1/12 octave', {}, async (page) => {
+	await analyser(page);
+	const got = await page.evaluate(() => {
+		const size = 1 << 21, rate = 48000, rms = 0.1, frames = 120, count = 400, out = [];
+		const cos = Float64Array.from({ length: size / 2 }, (_, i) => Math.cos((2 * Math.PI * i) / size)), sin = Float64Array.from({ length: size / 2 }, (_, i) => Math.sin((2 * Math.PI * i) / size));
+		for (const kind of ['white', 'pink']) {
+			/* made in the frequencies, from 5 Hz to half the rate, then turned into sound by one long transform */
 			const re = new Float64Array(size), im = new Float64Array(size);
 			let seed = 21;
-			for (let k = 1; k < size / 2; k++) {
-				const hz = (k * rate) / size;
-				if (hz < 10 || hz > 22000) continue;
+			for (let k = Math.ceil((5 * size) / rate); k < size / 2; k++) {
 				seed = (seed * 16807) % 2147483647;
-				const a = 1 / Math.sqrt(hz), ph = (seed / 2147483647) * 2 * Math.PI;
+				const a = kind === 'pink' ? 1 / Math.sqrt(k) : 1, ph = (seed / 2147483647) * 2 * Math.PI;
 				re[k] = a * Math.cos(ph); im[k] = a * Math.sin(ph); re[size - k] = re[k]; im[size - k] = -im[k];
 			}
 			for (let i = 1, j = 0; i < size; i++) {
@@ -749,75 +809,55 @@ check('pink noise is a flat line at its third octave level, and keeps its height
 				if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
 			}
 			for (let len = 2; len <= size; len *= 2) for (let i = 0; i < size; i += len) for (let j = 0; j < len / 2; j++) {
-				const c = Math.cos((-2 * Math.PI * j) / len), s = Math.sin((-2 * Math.PI * j) / len), a = i + j, b = a + len / 2, x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
+				const c = cos[(j * size) / len], s = sin[(j * size) / len], a = i + j, b = a + len / 2, x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
 				re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
 			}
 			let sq = 0;
 			for (let i = 0; i < size; i++) sq += re[i] * re[i];
 			const k = rms / Math.sqrt(sq / size), sound = Float32Array.from(re, (v) => v * k);
-			const sums = S.AVERAGES.map(() => new Float64Array(columns)), cols = new Float32Array(columns), frames = 200;
+			const steps = Spectrum.AVERAGES.slice(0, 3), sums = steps.map(() => new Float64Array(count));
+			const power = Spectrum.sizes(rate).map((n) => new Float64Array(n / 2 + 1)), cols = new Float32Array(count);
 			for (let f = 0; f < frames; f++) {
-				const from = (f * 7919 * 13) % (size - N), p = S.addPower(sound.subarray(from, from + N), new Float64Array(N / 2 + 1));
-				S.AVERAGES.forEach(([octaves], a) => { S.columns(p, rate, cols, octaves); for (let j = 0; j < columns; j++) sums[a][j] += Math.pow(10, cols[j] / 10); });
+				const x = sound.subarray(f * 16384, (f + 1) * 16384);
+				for (const p of power) Spectrum.power(x, x, p);
+				steps.forEach(([octaves], a) => { Spectrum.columns(power, rate, cols, octaves); for (let j = 0; j < count; j++) sums[a][j] += 10 ** (cols[j] / 10); });
 			}
-			const lo = Math.floor(S.across(50) * columns), hi = Math.floor(S.across(16000) * columns);
-			const levels = sums.map((sum) => Array.from(sum.slice(lo, hi + 1), (v) => 10 * Math.log10(v / frames)));
-			const want = 10 * Math.log10((2 * rms * rms * Math.log(Math.pow(2, 1 / 3))) / Math.log(2200));
-			out.push({ rate, want, steps: levels.map((l, a) => {
-				const mean = l.reduce((x, y) => x + y, 0) / l.length;
-				return { name: S.AVERAGES[a][1], mean, flat: Math.max(...l.map((v) => Math.abs(v - mean))), off: Math.max(...l.map((v, j) => Math.abs(v - levels[0][j]))), want: Math.max(...l.map((v) => Math.abs(v - want))) };
-			}) });
+			steps.forEach(([octaves, name], a) => {
+				for (const hz of [200, 500, 1000, 3000, 8000]) {
+					const j = Math.floor(Spectrum.across(hz) * count), f = middle(j, count), band = f * (2 ** (octaves / 2) - 2 ** (-octaves / 2));
+					/* the mean square in the band, and a full-scale sine's is a half */
+					const share = kind === 'white' ? band / (rate / 2 - 5) : band / f / Math.log(rate / 2 / 5);
+					out.push({ kind, name, hz, off: 10 * Math.log10(sums[a][j] / frames) - 10 * Math.log10(2 * rms * rms * share) });
+				}
+			});
 		}
 		return out;
 	});
-	for (const { rate, want, steps } of got) for (const s of steps) {
-		const what = s.name + ' at ' + rate + ' ' + JSON.stringify(s) + ', true ' + want.toFixed(1);
-		if (s.name === 'Off') assert.ok(s.flat <= 2 && Math.abs(s.mean - want) <= 2.5, what);
-		/* every step as high as the widest, which stands at the true level */
-		else assert.ok(s.flat <= 1.5 && s.off <= 1.5 && s.want <= (s.name === '1/3 octave' ? 1 : 2), what);
-	}
+	console.log('spectrum noise: worst error ' + Math.max(...got.map((x) => Math.abs(x.off))).toFixed(2) + ' dB');
+	assert.deepEqual(got.filter((x) => Math.abs(x.off) > 1), []);
 });
 
-check('a tone between two bins is put back where it is, and noise is not raised', {}, async (page) => {
-	const got = await page.evaluate(() => {
-		const S = Spectrum, N = S.SIZE;
-		const power = (x) => S.addPower(x, new Float64Array(N / 2 + 1));
-		const out = { half: [] };
-		for (const rate of [44100, 48000, 96000]) for (const bin of [4, 17, 170, 1707]) {
-			const hz = ((bin + 0.5) * rate) / N, p = power(Float32Array.from({ length: N }, (_, i) => Math.sin((2 * Math.PI * hz * i) / rate + 0.3)));
-			for (const columns of [300, 716, 1472]) out.half.push({ rate, hz, raw: 10 * Math.log10(Math.max(...p)), read: Math.max(...S.columns(p, rate, new Float32Array(columns))) });
-		}
-		/* white noise, always the same. Now and then a bin of it stands 12 dB clear by chance and is moved, as on the phone:
-		   what must not happen is the noise as a whole reading louder */
-		let seed = 7, moved = 0, bins = 0, was = 0, is = 0;
-		for (let frame = 0; frame < 20; frame++) {
-			const p = power(Float32Array.from({ length: N }, () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1));
-			const { x, y } = S.curve(p, 48000);
-			for (let k = 2; k <= N / 2 - 2; k++) { bins++; was += p[k]; is += 10 ** (y[k] / 10); if (x[k] !== k) moved++; }
-		}
-		out.noise = 10 * Math.log10(is / was);
-		out.moved = moved / bins;
-		return out;
-	});
-	for (const x of got.half) {
-		assert.ok(x.raw < -1.4, 'the bins alone read low: ' + x.raw);
-		assert.ok(Math.abs(x.read) <= 0.1, x.hz.toFixed(1) + ' Hz at ' + x.rate + ' read ' + x.read);
-	}
-	assert.ok(got.noise < 0.02 && got.moved < 0.01, 'noise raised by ' + got.noise + ' dB, ' + got.moved + ' of its bins moved');
-});
-
-check('a frame of the spectrum’s maths allocates nothing', {}, async (page) => {
+check('a frame of the spectrum’s maths allocates nothing, and its time is printed', {}, async (page) => {
 	const cdp = await page.context().newCDPSession(page);
 	await page.evaluate(() => {
-		const S = Spectrum, n = S.SIZE;
-		const sound = Float32Array.from({ length: n }, (_, i) => Math.sin(i / 3) * 0.5 + Math.sin(i / 41) * 0.3), power = new Float64Array(n / 2 + 1), out = new Float32Array(1024);
-		window.frames_ = (count) => { for (let i = 0; i < count; i++) { power.fill(0); S.addPower(sound, power, 1); S.columns(power, 48000, out, i % 2 ? 1 / 12 : 0); } };
+		const S = Spectrum, rate = 48000;
+		const sound = Float32Array.from({ length: 16384 }, (_, i) => Math.sin(i / 3) * 0.5 + Math.sin(i / 41) * 0.3), power = S.sizes(rate).map((n) => new Float64Array(n / 2 + 1)), out = new Float32Array(1024);
+		window.frames_ = (count, octaves) => { for (let i = 0; i < count; i++) { for (let k = 0; k < 3; k++) S.power(sound, sound, power[k]); S.columns(power, rate, out, octaves ?? (i % 2 ? 1 / 12 : 0)); } };
 		window.frames_(600);
 	});
+	/* the page's clock stands still, so the time is taken here */
+	const times = [];
+	for (const [octaves, name] of [[1 / 3, '1/3'], [1 / 12, '1/12'], [0, 'Off']]) {
+		await page.evaluate((o) => window.frames_(5, o), octaves);
+		const from = Date.now();
+		await page.evaluate((o) => window.frames_(200, o), octaves);
+		times.push(name + ' ' + ((Date.now() - from) / 200).toFixed(2) + ' ms');
+	}
+	console.log('spectrum: one analysis, 1024 columns: ' + times.join(', '));
 	await cdp.send('HeapProfiler.startSampling', { samplingInterval: 256, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
 	await page.evaluate(() => window.frames_(300));
 	const { profile } = await cdp.send('HeapProfiler.stopSampling');
-	const mine = ['addPower', 'columns', 'curve', 'before', 'at', 'slope', 'db', 'band'], got = {};
+	const mine = ['power', 'columns', 'planFor', 'setUp', 'sizes', 'shares', 'sineGain', 'at', 'db'], got = {};
 	const walk = (node, inside) => {
 		const name = node.callFrame.functionName, now = inside || (mine.includes(name) ? name : null);
 		if (now) got[now] = (got[now] || 0) + node.selfSize;
@@ -851,6 +891,24 @@ for (const [name, sound, db] of [['a mono clip reads full scale', {}, 0], ['one 
 		assert.equal(await loudest(page), -90);
 	});
 }
+
+check('a saved clip’s sines are read off the player’s spectrum at their true level and pitch', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	/* one on both sides, one only on the left, one only on the right: the line is the mean of both sides' power */
+	const tones = [[440, -12, -12], [2637, -20, null], [82.4, null, -18]], want = [[440, -12], [2637, -23.01], [82.4, -21.01]];
+	await keepSound(page, 'session-a', { channels: 2, tones });
+	await playWelcome(page);
+	/* in real time until the longest FFT has nothing but the tones */
+	await page.waitForTimeout(1500);
+	const read = () => page.evaluate((want) => want.map(([hz]) => {
+		const l = Spectrum.levels, n = l.length, at = Math.floor(Spectrum.across(hz) * n);
+		let j = at - 8;
+		for (let i = j; i <= at + 8; i++) if (l[i] > l[j]) j = i;
+		return { db: l[j], semitones: 12 * Math.log2(Spectrum.at((j + 0.5) / n) / hz), half: (6 * Math.log2(Spectrum.HI / Spectrum.LO)) / n };
+	}), want);
+	const good = (got) => got.every((x, i) => Math.abs(x.db - want[i][1]) <= 0.5 && Math.abs(x.semitones) <= x.half + 0.05);
+	const got = await until(async () => { await page.clock.runFor(100); return read(); }, good, 'the three sines');
+	console.log('spectrum in the player: ' + got.map((x, i) => want[i][0] + ' Hz ' + x.db.toFixed(2) + ' dB (true ' + want[i][1] + '), ' + x.semitones.toFixed(2) + ' semitones').join('; '));
+});
 
 check('Speed is found by the search as spectrum smoothing, slid with the keys, and kept', {}, async (page) => {
 	await tab(page, 'Settings');
@@ -1083,10 +1141,10 @@ check('the sound is analysed at most 30 times a second, and not at all with the 
 	await keepSound(page, 'session-a');
 	await playWelcome(page);
 	await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v > -20, 'the sine');
-	await page.evaluate(() => { window.looks = 0; const add = Spectrum.addPower; Spectrum.addPower = function (...a) { looks++; return add.apply(this, a); }; });
+	await page.evaluate(() => { window.looks = 0; const add = Spectrum.power; Spectrum.power = function (...a) { looks++; return add.apply(this, a); }; });
 	await page.clock.runFor(2000);
-	/* two sides each time */
-	const looks = await page.evaluate(() => looks / 2);
+	/* three FFT lengths each time */
+	const looks = await page.evaluate(() => looks / 3);
 	assert.ok(looks >= 40 && looks <= 61, looks + ' in 2 s');
 	await page.getByRole('button', { name: 'Mini player' }).click();
 	await page.clock.runFor(100);
@@ -3249,7 +3307,7 @@ check('Averaging and Speed stand on the Spectrum page with its example', {}, asy
 	assert.ok(await page.evaluate(() => SpecPreview.spec.levels.some((v) => v > -60)), 'the example draws');
 	const average = slider(page, 'Averaging');
 	assert.equal(await average.getAttribute('aria-valuetext'), '1/12 octave');
-	await page.getByText('Over how much of an octave the line is averaged. Levels are per 1/3 octave. A full-level tone reads 0 dB.').waitFor();
+	await page.getByText('How wide a band each point of the line covers. A clear note shows its true level at every step. A full-level tone reads 0 dB.').waitFor();
 	await average.focus();
 	await page.keyboard.press('End');
 	await until(() => store(page), (s) => s.spectrumAverage === 5, 'kept');

@@ -204,7 +204,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
         // both are read every frame, so they work at once on what is playing
         Page("spectrum", "Spectrum", Icons.Outlined.GraphicEq, "Averaging ${average.label.replaceFirstChar { it.lowercase() }} · speed ${speed.label.lowercase()}", false, listOf(
             Item.Preview("preview") { SpectrumPreview() },
-            Item.Slider("average", "Averaging", "Over how much of an octave the line is averaged. Levels are per 1/3 octave. A full-level tone reads 0 dB.", SpectrumAverage.entries.map { it.ordinal }, average.ordinal,
+            Item.Slider("average", "Averaging", "How wide a band each point of the line covers. A clear note shows its true level at every step. A full-level tone reads 0 dB.", SpectrumAverage.entries.map { it.ordinal }, average.ordinal,
                 { SpectrumAverage.of(it).label }, { v -> set { it.copy(spectrumAverage = v) }; SpectrumLive.average = null },
                 ends = "Smoother" to "More detail", words = "spectrum smoothing octave analyser analyzer RTA", onStep = { SpectrumLive.average = it; Feedback.mark() }),
             Item.Slider("speed", "Speed", "How fast the line falls back", SpectrumSpeed.entries.map { it.ordinal }, speed.ordinal,

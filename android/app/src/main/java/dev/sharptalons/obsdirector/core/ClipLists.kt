@@ -30,7 +30,7 @@ object ClipLists {
 
     /** Everything about a clip that is in the list: its times, title, tags and cut-outs. */
     fun signature(c: Clip): String = "${c.startMs},${c.endMs}," + c.cleanSkips().joinToString("") { "${it.fromMs}-${it.toMs}," } +
-        "|${c.number}|${c.note.trim()}|${c.tags.joinToString(",")}"
+        "|${c.number}|${c.label.trim()}|${c.tags.joinToString(",")}"
 
     fun signatures(clips: List<Clip>): Map<String, String> = clips.associate { it.id to signature(it) }
 

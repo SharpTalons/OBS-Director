@@ -68,7 +68,7 @@ object VideoTies {
         val note = m.groupValues[2]
         val start = startOf(v.obsFile, starts)
         return clips.filter { (r, c) ->
-            c.number == number && safe(c.note.trim()) == note && v.lengthMs > 0 && abs(c.keptMs - v.lengthMs) <= LENGTH &&
+            c.number == number && safe(c.label.trim()) == note && v.lengthMs > 0 && abs(c.keptMs - v.lengthMs) <= LENGTH &&
                 (start == null || r.startGuessed || abs(r.startedAt + (if (r.session) c.startMs else 0) - start) <= SAME_DAY)
         }
     }

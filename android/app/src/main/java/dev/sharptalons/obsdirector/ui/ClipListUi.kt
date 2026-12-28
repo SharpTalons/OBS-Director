@@ -227,7 +227,7 @@ internal fun ClipListSheet(file: String, about: String, onDismiss: () -> Unit) {
                 clips.forEachIndexed { i, c ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).semantics(mergeDescendants = true) { }, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("${c.number.takeIf { it > 0 } ?: (i + 1)}", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), modifier = Modifier.widthIn(min = 20.dp))
-                        Text(c.note.ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.label.ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(clipLength(c.keptMs), style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
                     }
                 }

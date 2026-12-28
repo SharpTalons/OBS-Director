@@ -65,7 +65,6 @@ object RepairManager {
 
     private suspend fun pass() {
         val syncs = SyncManager.syncs.value
-        val every = Prefs.settings.value.repairEveryClip
         var repaired = 0
         var failedLineUp = 0
         ClipKeeper.fromObsCopies()
@@ -96,7 +95,7 @@ object RepairManager {
                 // where it is in the session is a guess: nothing is put together from it
                 if (c.fromOwn) continue
                 val inside = now.obs.any { sp -> sp.fromMs < c.endMs && sp.toMs > c.startMs && syncs[sp.file]?.state == Sync.SYNCED && syncs[sp.file]?.trackMatchesLive == true }
-                val want = if (c.sourceChosen) c.audioSource == "obs" else ClipRepair.qualifies(c, now, sources, every)
+                val want = if (c.sourceChosen) c.audioSource == "obs" else ClipRepair.qualifies(c, now, sources, false)
                 if (!c.sourceChosen && inside && failedNow.any { it.fromMs < c.endMs && it.toMs > c.startMs } && ClipRepair.choppy(c, now)) failedLineUp++
                 val from = (c.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0)
                 val to = minOf(c.endMs + ClipAudio.SPARE_MS, maxOf(now.durationMs, c.endMs))

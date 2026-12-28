@@ -105,7 +105,7 @@ internal fun RestoreSheet(onDismiss: () -> Unit) {
         Column {
             val list = found
             if (list == null) Text("Looking…", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(vertical = 8.dp))
-            else if (list.isEmpty()) Text("No restore file found. " + (if (SavedFiles.hasAccess(context)) "" else "After reinstalling, allow access to the phone's storage in Settings, Permissions. ") +
+            else if (list.isEmpty()) Text("No restore file found. " + (if (SavedFiles.hasAccess(context)) "" else "After reinstalling, allow access to the phone's storage in Settings, Phone and permissions. ") +
                 "You can also choose a file.", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(vertical = 8.dp))
             list?.take(10)?.forEach { f ->
                 val m = f.meta

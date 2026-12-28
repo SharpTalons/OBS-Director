@@ -326,4 +326,108 @@ class SpectrumTest {
         tap.position(3_000_000)
         assertTrue(!a.step(tap, 21_000_000_000, true, SpectrumSpeed.MEDIUM))
     }
+
+    // ---- averaging over a fraction of an octave
+
+    private fun pinkFrames(tilt: Double, average: SpectrumAverage, frames: Int = 120): DoubleArray {
+        val random = java.util.Random(11)
+        var b0 = 0.0; var b1 = 0.0; var b2 = 0.0; var b3 = 0.0; var b4 = 0.0; var b5 = 0.0; var b6 = 0.0
+        val l = FloatArray(n)
+        val s = Spectrum(tilt)
+        val out = FloatArray(columns)
+        val sum = DoubleArray(columns)
+        repeat(frames) {
+            for (i in 0 until n) {
+                val w = random.nextGaussian() * 0.03
+                b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.96900 * b2 + w * 0.1538520
+                b3 = 0.86650 * b3 + w * 0.3104856; b4 = 0.55000 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.0168980
+                l[i] = ((b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11).toFloat()
+                b6 = w * 0.115926
+            }
+            s.analyse(l, l, 48_000)
+            s.columns(out, average = average)
+            for (j in out.indices) sum[j] += 10.0.pow(out[j] / 10.0)
+        }
+        return DoubleArray(columns) { sum[it] / frames }
+    }
+
+    @Test fun averagedPinkNoiseIsFlatAtThreeDbAnOctaveAndKeepsItsLevel() {
+        for (average in listOf(SpectrumAverage.THIRD, SpectrumAverage.TWELFTH)) {
+            val c = pinkFrames(3.0, average)
+            val db = (columnOf(200.0) until columnOf(10_000.0)).map { 10 * log10(c[it]) }
+            val mean = db.average()
+            assertTrue("$average is flat", db.all { abs(it - mean) < 1.2 })
+            val octave = db.size / 6
+            assertEquals("$average has no slope", db.take(octave).average(), db.takeLast(octave).average(), 0.5)
+        }
+    }
+
+    @Test fun averagingKeepsTheTotalWithinHalfADb() {
+        val random = java.util.Random(3)
+        val l = FloatArray(n) { (random.nextGaussian() * 0.1).toFloat() }
+        val s = Spectrum(0.0)
+        s.analyse(l, l, 48_000)
+        val from = 200.0; val to = 10_000.0
+        val binHz = 48_000.0 / n
+        val bins = (from / binHz).toInt()..(to / binHz).toInt()
+        val want = bins.sumOf { 10.0.pow(s.binDb(it) / 10) } / bins.count()
+        val out = FloatArray(4000)
+        for (average in SpectrumAverage.entries.filter { it != SpectrumAverage.OFF }) {
+            s.columns(out, from, to, average)
+            // columns are spaced by ratio, bins by hertz: weigh each column by its frequency
+            val f = DoubleArray(out.size) { from * (to / from).pow((it + 0.5) / out.size) }
+            val got = out.indices.sumOf { 10.0.pow(out[it] / 10.0) * f[it] } / f.sum()
+            assertEquals("$average", 10 * log10(want), 10 * log10(got), 0.5)
+        }
+    }
+
+    @Test fun moreAveragingIsSmoother() {
+        val random = java.util.Random(5)
+        val l = FloatArray(n) { (random.nextGaussian() * 0.1).toFloat() }
+        val s = Spectrum(0.0)
+        s.analyse(l, l, 48_000)
+        val out = FloatArray(columns)
+        val rough = SpectrumAverage.entries.map { a ->
+            s.columns(out, average = a)
+            (columnOf(1000.0) until columnOf(15_000.0)).sumOf { abs(out[it + 1] - out[it]).toDouble() }
+        }
+        // in the order of the slider: smoother on the left, more detail on the right
+        assertEquals(rough.sorted(), rough)
+        assertEquals(listOf("1/3 octave", "1/6 octave", "1/12 octave", "1/24 octave", "1/48 octave", "Off"), SpectrumAverage.entries.map { it.label })
+        assertEquals(SpectrumAverage.TWELFTH, SpectrumAverage.of(99))
+    }
+
+    @Test fun thereAreNoStepsBetweenColumns() {
+        val random = java.util.Random(9)
+        val t = tone(1000.0, 48_000, 0.3)
+        val l = FloatArray(n) { t[it] + (random.nextGaussian() * 0.01).toFloat() }
+        val s = Spectrum(0.0)
+        s.analyse(l, l, 48_000)
+        // a step (an edge that takes a whole bin or none of it) stays as high however fine the columns; a slope halves
+        fun worst(average: SpectrumAverage, count: Int): Double {
+            val out = FloatArray(count)
+            s.columns(out, 1000.0 * 0.8, 1000.0 * 1.25, average)
+            return (1 until count).maxOf { abs(10.0.pow(out[it] / 10.0) - 10.0.pow(out[it - 1] / 10.0)) }
+        }
+        for (average in SpectrumAverage.entries.filter { it != SpectrumAverage.OFF }) {
+            val coarse = worst(average, 4_000); val fine = worst(average, 16_000)
+            assertTrue("$average: $coarse, then $fine", fine < coarse * 0.35)
+        }
+    }
+
+    @Test fun whereTheSpanIsNarrowerThanABinTheLineStaysAsItWas() {
+        val random = java.util.Random(13)
+        val l = FloatArray(n) { (random.nextGaussian() * 0.1).toFloat() }
+        val s = Spectrum()
+        s.analyse(l, l, 48_000)
+        val off = FloatArray(columns).also { s.columns(it) }
+        val fine = FloatArray(columns).also { s.columns(it, average = SpectrumAverage.FORTY_EIGHTH) }
+        for (j in 0 until columnOf(300.0)) assertEquals(off[j], fine[j], 0f)
+        val low = FloatArray(columns).also { s.columns(it, average = SpectrumAverage.THIRD) }
+        for (j in 0 until columnOf(20.0)) assertEquals(off[j], low[j], 0f)
+        // and above half the sample rate there is still nothing
+        s.analyse(l, l, 44_100)
+        s.columns(fine, average = SpectrumAverage.THIRD)
+        assertTrue(fine[columnOf(25_000.0)].isNaN())
+    }
 }

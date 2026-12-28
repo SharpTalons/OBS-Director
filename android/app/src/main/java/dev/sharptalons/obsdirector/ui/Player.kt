@@ -669,7 +669,7 @@ internal fun PlayerPage(m: PageModel, context: android.content.Context, graph: G
         // where a finger holds the play place, on the seek bar or the big waveform
         val scrub = remember(m.key, m.video) { mutableStateOf<Long?>(null) }
         val top = @Composable { PageTop(m, context, swipe) }
-        val picture = @Composable { Picture(m, context, swipe, graph, scrub) }
+        val picture = @Composable { Picture(m, context, swipe, graph) }
         val rest = @Composable { PageControls(m, context, compact, scrub, onNote = { m.r?.let { r -> m.c?.let { c -> NoteAsk.open(r.file, c.id) } } }, scope = scope) }
         if (wide) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Box(Modifier.weight(1f).fillMaxHeight()) { picture() }
@@ -782,7 +782,7 @@ internal suspend fun switchTo(m: PageModel, video: Boolean, context: android.con
  * a card over the box's foot offers the next clip of the session.
  */
 @Composable
-private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier, graph: GraphMemory, scrub: MutableState<Long?>) {
+private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier, graph: GraphMemory) {
     val shape = RoundedCornerShape(28.dp)
     val next = m.next
     val r = m.r
@@ -808,28 +808,16 @@ private fun Picture(m: PageModel, context: android.content.Context, modifier: Mo
         val card = maxOf(56.dp, with(LocalDensity.current) { 37.sp.toDp() } + 8.dp)
         // a box too low for the card's two lines under the Full screen key (or for its words inside the graph)
         val low = box < 140.dp || box < card + 64.dp
-        val wave = Prefs.settings.collectAsState().value.playerWave
-        // 16:9, only never so narrow that Full screen and the switch would meet
-        val shaped = Modifier.size(maxOf(box * 16f / 9f, minOf(maxWidth, 288.dp)), box).clip(shape).background(SpectrumColours.ground)
+        // 16:9, only never too narrow for the next card's words
+        val shaped = Modifier.size(maxOf(box * 16f / 9f, minOf(maxWidth, 240.dp)), box).clip(shape).background(SpectrumColours.ground)
         val edge = Modifier.border(1.dp, SpectrumColours.edge, shape)
-        val keys: @Composable BoxScope.(Dp, Dp, Dp) -> Unit = { foot, strip, height ->
+        SpectrumGraph(shaped.then(edge), graph) { foot, strip, height ->
             val pad = if (height < 140.dp) 4.dp else 8.dp
-            // top left, and the switch top right: the foot and the right side carry the numbers
+            // top left: the foot and the right side carry the numbers
             OverKey(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.TopStart).padding(pad)) { PlayerUi.fullGraph.value = true }
-            PictureSwitch(wave, Modifier.align(Alignment.TopEnd).padding(pad))
             // on the graph, above the frequencies, short of the numbers and under the key
             if (offered && !low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomStart)
                 .padding(start = 8.dp, end = maxOf(strip, 8.dp), bottom = minOf(foot, height - 60.dp - card).coerceAtLeast(4.dp)), slim = true) { playOther(m, next, context) }
-        }
-        if (wave) Box(shaped.then(edge)) {
-            val head = with(LocalDensity.current) { 56.dp.toPx() }
-            PlayerWave(m, scrub.value, graph, Modifier.fillMaxSize(), onScrub = { scrub.value = it }, onSeek = { scrub.value = null; seekTo(m, it) },
-                top = { head })
-            keys(0.dp, 0.dp, box)
-        } else {
-            val cover = remember { GraphCover() }
-            cover.head = with(LocalDensity.current) { 56.dp.toPx() }
-            SpectrumGraph(shaped.then(edge), graph, cover = cover, over = keys)
         }
         // else one line across the whole place, at its foot, under the key
         if (offered && low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter).offset(y = 8.dp), slim = true, art = false, oneLine = true) { playOther(m, next, context) }

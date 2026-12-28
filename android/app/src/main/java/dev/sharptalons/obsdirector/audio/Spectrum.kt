@@ -29,6 +29,20 @@ enum class SpectrumSpeed(val label: String, val dbPerSecond: Float) {
 }
 
 /**
+ * How much of an octave each point of the spectrum is averaged over (a power mean), in the order of the slider: the widest
+ * gives the smoothest line, [OFF] the most detail.
+ */
+enum class SpectrumAverage(val label: String, val octaves: Double) {
+    THIRD("1/3 octave", 1.0 / 3), SIXTH("1/6 octave", 1.0 / 6), TWELFTH("1/12 octave", 1.0 / 12),
+    TWENTY_FOURTH("1/24 octave", 1.0 / 24), FORTY_EIGHTH("1/48 octave", 1.0 / 48), OFF("Off", 0.0);
+
+    companion object {
+        /** The averaging saved as [index]; anything else is [TWELFTH]. */
+        fun of(index: Int) = entries.getOrElse(index) { TWELFTH }
+    }
+}
+
+/**
  * The last [SECONDS] of PCM sound, left and right, with the time of every frame: one run of sound whose times follow on from
  * each other, as the audio sink counts them (the first buffer's time, then by the frames). A time that jumps starts it over.
  * Written by the player's thread and read by the analysis; nothing is allocated per buffer.
@@ -213,6 +227,8 @@ class Spectrum(private val tilt: Double = TILT) {
     private val im = DoubleArray(SIZE)
     private val fft = Fft(SIZE)
     private val power = DoubleArray(SIZE / 2 + 1)
+    /** the power of all the bins before each one, so a mean over any stretch costs the same */
+    private val sum = DoubleArray(SIZE / 2 + 2)
     /** the curve's points: where (in bins) and how high (dB, tilted) */
     private val x = DoubleArray(SIZE / 2 + 1)
     private val y = DoubleArray(SIZE / 2 + 1)
@@ -235,6 +251,7 @@ class Spectrum(private val tilt: Double = TILT) {
             power[k] = (re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]) * 0.25 * scale
         }
         for (k in power.indices) { x[k] = k.toDouble(); y[k] = db(power[k]) + tiltAt[k] }
+        for (k in power.indices) sum[k + 1] = sum[k] + power[k]
         for (k in 2..power.size - 3) {
             val p = power[k]
             if (p < 1e-10 || p <= power[k - 1] || p < power[k + 1] || power[k - 2] * 16 > p || power[k + 2] * 16 > p) continue
@@ -258,23 +275,48 @@ class Spectrum(private val tilt: Double = TILT) {
      * One value per column, the columns spaced evenly on a logarithmic scale from [fromHz] to [toHz]: the largest point of the
      * curve inside the column's span, and where columns are narrower than the bins, a smooth line between them that never
      * overshoots. Columns above half the sample rate are NaN: there is nothing there.
+     *
+     * With an [average], a column is instead the mean power of the bins within half that much of an octave either side of its
+     * middle (bins cut by an edge count in part, so nothing steps). Where that stretch is narrower than a bin the line stays as
+     * above, and between one and two bins it passes from one to the other.
      */
-    fun columns(out: FloatArray, fromHz: Double = LOW_HZ, toHz: Double = HIGH_HZ) {
+    fun columns(out: FloatArray, fromHz: Double = LOW_HZ, toHz: Double = HIGH_HZ, average: SpectrumAverage = SpectrumAverage.OFF) {
         val last = SIZE / 2
         val binHz = rate.toDouble() / SIZE
         val step = (toHz / fromHz).pow(1.0 / out.size)
+        val half = 2.0.pow(average.octaves / 2)
+        val middle = sqrt(step)
         var f = fromHz
         for (j in out.indices) {
             val a = f / binHz
+            val centre = f * middle
             f *= step
             var b = f / binHz
             if (rate <= 0 || a >= last) { out[j] = Float.NaN; continue }
             if (b > last) b = last.toDouble()
-            var v = maxOf(at(a), at(b))
-            var k = maxOf(0, a.toInt() - 1)
-            while (k <= last && x[k] <= b) { if (x[k] >= a && y[k] > v) v = y[k]; k++ }
+            // how many bins the average takes in
+            val wide = centre / binHz * (half - 1 / half)
+            var v = 0.0
+            if (wide < 2) {
+                v = maxOf(at(a), at(b))
+                var k = maxOf(0, a.toInt() - 1)
+                while (k <= last && x[k] <= b) { if (x[k] >= a && y[k] > v) v = y[k]; k++ }
+            }
+            if (wide > 1) {
+                val lo = centre / binHz / half
+                val hi = minOf(centre / binHz * half, last + 0.5)
+                val mean = db(maxOf(0.0, powerBefore(hi) - powerBefore(lo)) / maxOf(hi - lo, 1e-9)) + tiltDb(centre)
+                v = if (wide >= 2) mean else v + (mean - v) * (wide - 1)
+            }
             out[j] = v.toFloat()
         }
+    }
+
+    /** The power below [t] bins, each bin spread from half a bin under it to half a bin over. */
+    private fun powerBefore(t: Double): Double {
+        val u = (t + 0.5).coerceIn(0.0, power.size.toDouble())
+        val k = minOf(u.toInt(), power.size - 1)
+        return sum[k] + (u - k) * power[k]
     }
 
     /** The curve at [t] bins: monotone cubic (no overshoot) through the points. */
@@ -363,11 +405,18 @@ class SpectrumAnalyser(columns: Int) {
      * [nowNanos] is this frame's time. [sounding]: the player is putting out sound; else the graph only falls. Returns false once
      * every column is on the floor.
      */
-    fun step(tap: SoundTap, nowNanos: Long, sounding: Boolean, speed: SpectrumSpeed): Boolean {
+    fun step(tap: SoundTap, nowNanos: Long, sounding: Boolean, speed: SpectrumSpeed, average: SpectrumAverage = SpectrumAverage.OFF): Boolean {
         val heard = if (sounding) tap.heardUs() else Long.MIN_VALUE
         val rate = if (heard == Long.MIN_VALUE || heard - tap.ring.endUs() > STARVED_US) 0 else tap.ring.read(heard, left, right)
-        if (rate > 0) { spectrum.analyse(left, right, rate); spectrum.columns(target) }
+        if (rate > 0) { spectrum.analyse(left, right, rate); spectrum.columns(target, average = average) }
         return fall(if (rate > 0) target else null, nowNanos, speed)
+    }
+
+    /** As [step], for a sound [fill] writes into the left and right windows itself and gives the rate of. */
+    fun made(fill: (FloatArray, FloatArray) -> Int, nowNanos: Long, speed: SpectrumSpeed, average: SpectrumAverage): Boolean {
+        spectrum.analyse(left, right, fill(left, right))
+        spectrum.columns(target, average = average)
+        return fall(target, nowNanos, speed)
     }
 
     /** The ballistics alone: [to] is the sound's spectrum now (null: silence). */

@@ -187,7 +187,7 @@ fun clipClock(r: Recording, c: Clip): String = r.homeFile(c)?.let { f -> r.partI
 
 /** A clip's name: "2026-11-28 19-02-11 clip 2 – Choir intro"; older clips go by their note or time. */
 /** A clip as the screen names it: "Clip 7 – Drum fill". The OBS file's stamped name is only for exported files. */
-fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0) c.shortName() else c.note.ifBlank { "Clip at ${clipClock(r, c)}" }
+fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0 || c.title.isNotBlank()) c.shortName() else c.note.ifBlank { "Clip at ${clipClock(r, c)}" }
 
 internal fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.keptMs)} · ${clipClock(r, c)}" +
     (if (c.skips.isNotEmpty()) " · ${c.cleanSkips().size} cut out" else "") + if (c.recovered) " · saved after the app closed" else ""
@@ -752,7 +752,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     if (queueOpen) QueueSheet(
         clipOf = { j ->
             val x = mine(j)
-            QueueClip(x?.let { it.c.note.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
+            QueueClip(x?.let { it.c.label.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
                 x?.inFile?.keptMs ?: boothLists[j.file]?.firstOrNull { it.id == j.clipId }?.keptMs ?: 0L, x?.let { { info = it.id } })
         },
         atOf = { f -> sessions.firstOrNull { s -> s.id == f || s.files.any { it.file == f } }?.at },
@@ -773,7 +773,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val job = file?.let { f -> Booth.latestVideos(f, jobsHere)[x.c.id] }
         // still on the PC's queue, the same question is asked for when it is ready
         if (file == null || job == null) LaunchedEffect(x.id) { phoneFor = null }
-        else DownloadSheet(file, x.c.id, job, "Clip ${x.n} · " + x.c.note.ifBlank { clipTitle(x.r, x.c) }, clipTitle(x.r, x.c), x.inFile?.keptMs ?: x.c.keptMs) { phoneFor = null }
+        else DownloadSheet(file, x.c.id, job, "Clip ${x.n} · " + x.c.label.ifBlank { clipTitle(x.r, x.c) }, clipTitle(x.r, x.c), x.inFile?.keptMs ?: x.c.keptMs) { phoneFor = null }
     }
     watch?.let { key ->
         val v = phoneVideos[key]
@@ -830,7 +830,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         if (r == null) LaunchedEffect(id) { confirmKept = null }
         else {
             val files = r.obsFiles()
-            ConfirmDelete(title = "Delete ${recordingTitle(r)} now?", body = deleteSessionWords(r, files.size), confirmLabel = "Delete",
+            ConfirmDeleteClips("this session", r.clips.map { r.file to it.id }, wholeRecordings = files.toSet() + r.file, title = "Delete ${recordingTitle(r)} now?", body = deleteSessionWords(r, files.size), confirmLabel = "Delete",
                 onConfirm = {
                     if (playingKey == "session:$id" || files.any { playingKey == "aac:$it" }) ClipPlayer.stop()
                     ClipStore.removeRecording(r.file)
@@ -842,7 +842,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     }
     // deleting a clip always asks first (from a swipe, its ⋮ or Clip info); Undo still follows
     find(confirmClip)?.let { x ->
-        ConfirmDelete(
+        ConfirmDeleteClips("this clip", listOf(x.r.file to x.c.id),
             title = "Delete ${x.c.shortName()}?",
             body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. You can undo it for a few seconds.",
             confirmLabel = "Delete clip",
@@ -859,7 +859,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     } ?: confirmClip?.let { LaunchedEffect(it) { confirmClip = null } }
     if (confirmMany) {
         val chosen = chosenIds.mapNotNull { find(it) }
-        if (chosen.isEmpty()) LaunchedEffect(Unit) { confirmMany = false } else ConfirmDelete(
+        if (chosen.isEmpty()) LaunchedEffect(Unit) { confirmMany = false } else ConfirmDeleteClips(
+            if (chosen.size == 1) "this clip" else "${chosen.size} clips", chosen.map { it.r.file to it.c.id },
             title = if (chosen.size == 1) "Delete 1 clip?" else "Delete ${chosen.size} clips?",
             body = "Their notes, tags and sound go from this phone. The OBS recordings on the PC aren't touched. You can undo it for a few seconds.",
             confirmLabel = if (chosen.size == 1) "Delete clip" else "Delete ${chosen.size} clips",

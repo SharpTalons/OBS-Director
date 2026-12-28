@@ -15,6 +15,8 @@ data class Clip(
     val name: String = "",
     /** its number among the clips with that [name]: 1, 2, 3… */
     val number: Int = 0,
+    /** the name the person gave it (Save as copy asks for one); "" it goes by its number and note */
+    val title: String = "",
     /** saved after the app closed while the clip ran: it ends where the saved sound ends */
     val recovered: Boolean = false,
     /** where its sound comes from: "live" (the phone's own copy) or "obs" (the synced OBS copy) */
@@ -83,15 +85,19 @@ data class Clip(
         return out
     }
 
-    /** "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
+    /** what it is called in words: its own name, else its note */
+    val label: String get() = title.trim().ifEmpty { note }
+
+    /** Its own name; else "Clip 2 – Choir intro", or the note alone for a clip from before numbers. */
     fun shortName(): String = when {
+        title.isNotBlank() -> title.trim()
         number > 0 -> "Clip $number" + (if (note.isNotBlank()) " – ${note.trim()}" else "")
         note.isNotBlank() -> note.trim()
         else -> "Clip"
     }
 
     /** "2026-11-28 19-02-11 clip 2 – Choir intro"; null for a clip from before names. */
-    fun fullName(): String? = if (name.isBlank() || number <= 0) null
+    fun fullName(): String? = if (title.isNotBlank()) title.trim() else if (name.isBlank() || number <= 0) null
         else "$name clip $number" + (if (note.isNotBlank()) " – ${note.trim()}" else "")
 }
 

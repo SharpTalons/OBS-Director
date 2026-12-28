@@ -541,7 +541,7 @@ private fun ClipTile(r: Recording, c: Clip, playing: Boolean, videoPath: String?
             .padding(top = 6.dp)) {
             if (noNote) Text("Add note", style = Type.row.copy(color = T.accent, fontWeight = FontWeight.SemiBold))
             else Text(c.note, style = Type.row.copy(fontWeight = FontWeight.SemiBold), maxLines = 3, overflow = TextOverflow.Ellipsis)
-            Text(tag ?: (c.shortName() + " · " + clockText(c.createdAt)), style = Type.meta)
+            Text(tag?.takeIf { c.title.isBlank() } ?: (c.shortName() + " · " + clockText(c.createdAt)), style = Type.meta)
         }
     }
 }
@@ -574,9 +574,9 @@ fun MonitorClipInfo(modifier: Modifier, onOpenRecording: (String) -> Unit) {
             // the editors open over this page, so it is still here when they close
             editBack = false)
     }
-    if (confirm) ConfirmDelete(
+    if (confirm) ConfirmDeleteClips("this clip", listOf(r.file to c.id),
         title = "Delete ${c.shortName()}?",
-        body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. You can undo it for a few seconds.",
+        body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. This can't be undone.",
         confirmLabel = "Delete clip",
         onConfirm = { if (playback.key == key) ClipPlayer.stop(); monitorClip.value = null; ClipStore.removeClip(r.file, c.id) },
         onDone = { confirm = false })
@@ -766,7 +766,7 @@ fun ClipLastButton(modifier: Modifier = Modifier, ink: Color = T.onSecondaryCont
         Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
             Icon(Icons.Outlined.Replay, null, modifier = Modifier.size(20.dp))
-            Text("Clip that · last " + (if (settings.clipLastSec < 60) "${settings.clipLastSec} s" else "1 min"), style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = ink))
+            Text("Clip that · last " + lastWords(settings.clipLastSec), style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium, color = ink))
         }
     }
 }

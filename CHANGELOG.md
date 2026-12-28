@@ -7,13 +7,23 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ### Added
 - Phone: a thin line under a session’s waveform shows which parts are OBS’s sound, with an **OBS sound** legend.
+- Phone: **Settings › Spectrum**: an **Averaging** slider (1/3 octave to Off) and a live example picture.
+- Phone: **Save as copy** asks for the copy’s name, and that name shows wherever the clip’s does.
+- Phone: a switch for **Ask for a note after each clip**.
 
 ### Changed
 - Phone: every session keeps its own card on **Recordings**, with its sync line and everything a recording had.
 - Phone: **Clip info** says whose sound a clip has, with **Sync**, in place of the repair row.
+- Phone: **Settings** is in ten pages under four headings, with sliders for amounts.
+- Phone: the **RTA | Waveform** switch is gone from the player; it shows the live spectrum.
+- Phone: **Use the OBS copy for** is gone: only choppy clips take OBS’s sound by themselves.
 
 ### Fixed
 - Phone: sessions that vanished behind their synced recording are listed again.
+- Phone: deleting a clip with Clip Studio projects now says they go with it, and asks first.
+- Phone: **Clip that** of more than a minute is no longer called “last 1 min”.
+- Phone: deleting a clip from Monitor no longer says it can be undone.
+- Phone: the browser address no longer breaks into letters on narrow screens with large text.
 
 ## [0.43.0] - 2026-12-28
 

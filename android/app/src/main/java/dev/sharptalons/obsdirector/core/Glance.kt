@@ -303,7 +303,7 @@ fun ranges(text: String, terms: List<String>): List<IntRange> {
 /** How much each kind of OBS Director's own storage holds, in bytes. */
 data class StoreSizes(val videos: Long, val sessions: Long, val clips: Long, val studio: Long, val lists: Long)
 
-/** One kind on Files and storage: [share] of the total, for the bar. */
+/** One kind on the Files page: [share] of the total, for the bar. */
 data class StoreKind(val id: String, val name: String, val line: String, val bytes: Long, val share: Float)
 
 fun storageByKind(s: StoreSizes, keepDays: Int): List<StoreKind> {

@@ -198,7 +198,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
         else Clip(id = sourceId, startMs = kept.clipStart, endMs = kept.clipEnd, note = kept.sourceName, skips = kept.clipSkips)
     }
     val src = if (sourceId == c.id) c else shared.firstOrNull { it.second.id == sourceId }?.second ?: asKept ?: c
-    val clipName = if (src.id == c.id) c.note.ifBlank { clipTitle(r, c) } else shared.firstOrNull { it.second.id == src.id }?.first?.name ?: src.note.ifBlank { clipTitle(r, c) }
+    val clipName = if (src.id == c.id) c.label.ifBlank { clipTitle(r, c) } else shared.firstOrNull { it.second.id == src.id }?.first?.name ?: src.label.ifBlank { clipTitle(r, c) }
     val key = project.key
     val ed = remember { StudioEditor(loadSound(kept, src)) }
     val ui = remember { studioUi(ed.project) }

@@ -71,7 +71,7 @@ object VideoQueue {
             .joinToString("") { "%02x".format(it) }.take(12)
 
     /** The clip's fingerprint as the plugin works it out (BoothLists::signature) for a clip in file times. */
-    fun signature(c: Clip): String = print(cut(c), c.note)
+    fun signature(c: Clip): String = print(cut(c), c.label)
 
     /** The same, from a cut and a title. */
     fun signature(cut: String, title: String): String = print(cut, title)

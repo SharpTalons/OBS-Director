@@ -26,7 +26,7 @@ object ShareOut {
             FileProvider.getUriForFile(context, "${context.packageName}.share", file)
         } catch (e: IllegalArgumentException) {
             AppLog.e("share", "Couldn't share ${file.name}: ${e.message}")
-            Director.toast("Couldn't share this file. Settings › Troubleshooting has the log.")
+            Director.toast("Couldn't share this file. Settings › Help and about has the log.")
             return
         }
         val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)

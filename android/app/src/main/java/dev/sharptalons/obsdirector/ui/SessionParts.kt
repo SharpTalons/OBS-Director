@@ -701,7 +701,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     val big = bigText()
     val bg by animateColorAsState(when { flashing -> T.primary.copy(alpha = 0.26f); selected -> T.secondaryContainer.copy(alpha = 0.55f); else -> T.surface }, label = "flash")
     val hairline = if (last) Color.Transparent else T.border
-    val title = x.c.note.ifBlank { clipTitle(x.r, x.c) }
+    val title = x.c.label.ifBlank { clipTitle(x.r, x.c) }
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
         soundLabel(x.r, x.c) != "OBS sound" && ClipRepair.choppy(x.c, x.r) })

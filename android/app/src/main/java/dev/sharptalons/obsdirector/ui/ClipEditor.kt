@@ -218,6 +218,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     var askDiscard by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) } // Save acts once, however often it is tapped on the way out
     val copying = remember { CopyTaps() }
+    var naming by remember { mutableStateOf<Edit?>(null) } // Save as copy has asked for the name: the part it was tapped on
     // the parts cut out of the middle
     var skips by remember { mutableStateOf(c.cleanSkips()) }
     var chosen by remember { mutableStateOf<Mode>(Mode.Clip) }
@@ -454,11 +455,19 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             CopyTap.SAVE -> {}
         }
         if (trimPlaying) ClipPlayer.stop()
-        val asked = edit()
+        naming = edit()
+    }
+
+    /** The name was given (or, null, given up on): the copy is made of what was on screen. */
+    fun named(title: String?) {
+        val asked = naming ?: return
+        naming = null
+        if (title == null) return copying.cancel()
+        val n = now()
         scope.launch {
             // once tapped it is saved, also if the editor is closed meanwhile
             withContext(NonCancellable) {
-                val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips) }.getOrNull()
+                val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips, title) }.getOrNull()
                 copying.done(android.os.SystemClock.elapsedRealtime())
                 if (made == null) return@withContext Director.toast("Couldn't save the copy.")
                 // moved again while it was saved: that stays as it is
@@ -468,7 +477,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     glide(EditView.fit(c.startMs, c.endMs))
                 }
                 Feedback.detent()
-                Director.toast("Saved as ${clipNo(made)} · ${hms(made.keptMs)}")
+                Director.toast("Saved as ${made.shortName()} · ${hms(made.keptMs)}")
             }
         }
     }
@@ -801,6 +810,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Discard", color = Tints.rec.ink) } },
             dismissButton = { TextButton({ askDiscard = false }) { Text("Keep editing", color = T.accent) } },
         )
+        if (naming != null) NameCopySheet(remember { ClipCopy.suggestName(ClipStore.recordings.value, c) }, { named(it) }, { named(null) })
     }
 }
 
@@ -995,9 +1005,6 @@ internal fun chunkDue(lastTry: Long?, now: Long): Boolean = lastTry == null || n
 
 private const val COPY_FIRST = "Move the start or the end first, then save that part as a copy."
 
-/** "Clip 15", as the message after a copy names it. */
-private fun clipNo(c: Clip) = "Clip ${c.number}"
-
 internal enum class CopyTap { SAVE, WHY, IGNORE }
 
 /** What a tap on "Save as copy" does: the second of two quick taps makes no second copy and leaves the message up. */
@@ -1009,6 +1016,8 @@ internal class CopyTaps {
         !changed -> CopyTap.WHY
         else -> { busy = true; CopyTap.SAVE }
     }
+    /** No name was given: nothing is being saved. */
+    fun cancel() { busy = false }
     fun done(now: Long) { busy = false; doneAt = now }
     private companion object { const val QUICK_MS = 700L }
 }

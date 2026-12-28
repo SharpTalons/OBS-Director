@@ -18,16 +18,27 @@ object ClipCopy {
     private const val SHORT_MS = 1_000L
     /** the most that may be missing between two pieces */
     private const val JOIN_MS = 100L
+    /** the longest name a clip can be given */
+    const val NAME_MAX = 80
+    private val COPY = Regex(" copy( \\d{1,6})?$")
+
+    /** The name offered for a copy of [c]: its own with "copy", and a number where that is taken. */
+    fun suggestName(all: List<Recording>, c: Clip): String {
+        val own = c.label.trim().ifEmpty { if (c.number > 0) "Clip ${c.number}" else "Clip" }.replace(Regex("\\s+"), " ")
+        val base = own.replace(COPY, "").take(NAME_MAX - " copy 999999".length).trim()
+        val taken = all.flatMapTo(HashSet()) { r -> r.clips.map { it.title.trim() } }
+        return generateSequence(1) { it + 1 }.map { if (it == 1) "$base copy" else "$base copy $it" }.first { it !in taken }
+    }
 
     /** The copy of [c] as it is to be saved. [reserved]: the name and number a clip still running will take. */
     fun of(all: List<Recording>, r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>, id: String, now: Long,
-           pc: String, reserved: Pair<String, Int>? = null): Clip {
+           pc: String, reserved: Pair<String, Int>? = null, title: String = ""): Clip {
         // counted by name as new clips are; a clip from before names counts within its own recording
         val same = (if (c.name.isBlank()) r.clips else all.flatMap { it.clips }).filter { it.name == c.name }
         var number = maxOf(same.size, same.maxOfOrNull { it.number } ?: 0) + 1
         if (reserved != null && reserved.first == c.name) number = maxOf(number, reserved.second + 1)
         val copy = Clip(id = id, startMs = startMs, endMs = endMs, note = c.note, tags = c.tags, createdAt = now, name = c.name,
-            number = number, pc = pc, audioSource = c.audioSource, sourceChosen = c.sourceChosen, skips = skips,
+            number = number, title = title.trim().take(NAME_MAX), pc = pc, audioSource = c.audioSource, sourceChosen = c.sourceChosen, skips = skips,
             rebuilt = c.rebuilt, unplaced = c.unplaced, timed = c.timed, ownOnly = c.ownOnly)
         return copy.copy(skips = copy.cleanSkips())
     }
@@ -73,11 +84,11 @@ object ClipCopy {
     }
 
     /** Saves the copy of [c] with these ends and cut-outs, its sound with it, and returns it; null when the recording has gone meanwhile. */
-    suspend fun save(r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>): Clip? = withContext(Dispatchers.IO) {
+    suspend fun save(r: Recording, c: Clip, startMs: Long, endMs: Long, skips: List<Skip>, title: String = ""): Clip? = withContext(Dispatchers.IO) {
         val id = ClipStore.newId()
         val now = System.currentTimeMillis()
         val pc = Director.pc.value?.name ?: Prefs.settings.value.lastPcName
-        val copy = of(ClipStore.recordings.value, r, c, startMs, endMs, skips, id, now, pc, Director.reservedClip())
+        val copy = of(ClipStore.recordings.value, r, c, startMs, endMs, skips, id, now, pc, Director.reservedClip(), title)
         // a clip whose place in the session is a guess has its sound only in its own copy
         val has = !c.fromOwn && (Director.liveLengthMs(r.file) != null ||
             covered(r.audioSegments(), copy.startMs, copy.endMs) { File(ClipStore.sessionsDir, it).isFile })

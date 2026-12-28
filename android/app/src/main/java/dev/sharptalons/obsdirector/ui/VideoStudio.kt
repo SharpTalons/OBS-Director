@@ -326,7 +326,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     }
 
     val side = StudioSide(
-        title = c.note.ifBlank { clipTitle(r, c) }, actionEnabled = progress == null,
+        title = c.label.ifBlank { clipTitle(r, c) }, actionEnabled = progress == null,
         replace = {
             val changed = !alreadyOnPhone(v, VideoEdit.partsOf(v), ed.project)
             if (changed) save(ed.project, done = "Video saved. It replaced the one on the phone.")
@@ -364,7 +364,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         sizeOf = { proj, small -> proj.shape?.size(small)?.let { it.w to it.h } ?: if (small) st.small else st.full },
         suggestedName = { proj ->
             val day = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(r.startedAt))
-            dev.sharptalons.obsdirector.core.StudioExport.fileName("${proj.words.firstOrNull { it.text.isNotBlank() }?.text ?: c.note.ifBlank { clipTitle(r, c) }} $day")
+            dev.sharptalons.obsdirector.core.StudioExport.fileName("${proj.words.firstOrNull { it.text.isNotBlank() }?.text ?: c.label.ifBlank { clipTitle(r, c) }} $day")
         },
         fresh = { StudioProject(v.key, StudioProject.VIDEO, inFile.startMs, inFile.endMs, inFile.cleanSkips(), st.plain, layers = defaultLayers()) },
     )

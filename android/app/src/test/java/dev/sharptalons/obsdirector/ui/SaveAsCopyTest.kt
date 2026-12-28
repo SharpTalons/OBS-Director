@@ -16,6 +16,13 @@ class SaveAsCopyTest {
         assertEquals(CopyTap.SAVE, taps.tap(true, 4_000))
     }
 
+    @Test fun givingUpOnTheNameLeavesTheKeyReady() {
+        val taps = CopyTaps()
+        assertEquals(CopyTap.SAVE, taps.tap(true, 1_000))
+        taps.cancel()
+        assertEquals(CopyTap.SAVE, taps.tap(true, 1_100))
+    }
+
     @Test fun goingBackToTheOriginalIsOneUndoStep() {
         val c = Clip("c", 1_000, 60_000, skips = listOf(Skip(5_000, 6_000)))
         val part = Edit(10_000, 20_000, emptyList())

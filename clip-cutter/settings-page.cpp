@@ -26,7 +26,6 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
-#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
@@ -83,6 +82,29 @@ QString gpuName()
 	return {};
 }
 
+/* the steps of Extra time, in seconds */
+const double kMargins[] = {0.0, 0.5, 1.0, 2.0, 3.0, 5.0};
+
+QString marginWords(double sec)
+{
+	return sec <= 0 ? SettingsPage::tr("None") : SettingsPage::tr("%1 s").arg(QLocale().toString(sec));
+}
+
+int nearestMargin(double sec)
+{
+	int best = 0;
+	for (int i = 1; i < int(std::size(kMargins)); i++)
+		if (std::abs(kMargins[i] - sec) < std::abs(kMargins[best] - sec))
+			best = i;
+	return best;
+}
+
+QStringList sizeNames()
+{
+	return {SettingsPage::tr("Smallest"), SettingsPage::tr("Smaller"), SettingsPage::tr("Normal"),
+		SettingsPage::tr("Larger"), SettingsPage::tr("Largest")};
+}
+
 /* the words found, lit, in a title */
 QString lit(const QString &text, const QString &q)
 {
@@ -102,13 +124,30 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 {
 	auto *find = addSearch(tr("Search settings"));
 	connect(find, &QLineEdit::textChanged, this, [this] { filter(); });
-	sections = {tr("Appearance"), tr("Extracting videos"),  tr("Files"),          tr("Starting"),
-		    tr("Backups"),    tr("When it's finished"), tr("OBS and updates")};
+	sections = {tr("Extracting videos"),
+		    tr("Files"),
+		    tr("When it's finished"),
+		    tr("OBS"),
+		    tr("Look and text"),
+		    tr("Starting"),
+		    tr("Backups"),
+		    tr("Updates")};
+	/* the small headings over them, as the phone groups its settings */
+	const QMap<int, QString> groups = {{Extracting, tr("Videos")},
+					   {Obs, tr("OBS and phones")},
+					   {Look, tr("This PC")},
+					   {Backups, tr("Keeping and help")}};
 	auto *split = new QHBoxLayout;
 	split->setSpacing(24);
 	auto *catBox = new QVBoxLayout;
 	catBox->setSpacing(2);
 	for (int i = 0; i < sections.size(); i++) {
+		if (groups.contains(i)) {
+			auto *g = Kit::label(groups[i], "role", widget());
+			g->setObjectName("catHead");
+			g->setContentsMargins(12, i ? 12 : 4, 0, 2);
+			catBox->addWidget(g);
+		}
 		auto *b = key(sections[i], "cat", widget());
 		b->setCheckable(true);
 		b->setAutoExclusive(true);
@@ -125,8 +164,7 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 	body()->addLayout(split);
 	for (int i = 0; i < sections.size(); i++) {
 		auto *t = Kit::label(sections[i], "h2", widget());
-		t->setContentsMargins(0, i ? 18 : 4, 0, 6);
-		sectionTitles << t;
+				sectionTitles << t;
 	}
 	auto toggle = [this](Kit::Toggle *&t) {
 		t = new Kit::Toggle(nullptr);
@@ -135,66 +173,33 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 		return t;
 	};
 
-	/* Appearance */
-	look = new Kit::Segmented({tr("Same as Windows"), tr("Light"), tr("Dark")});
-	lookSub = row(0, tr("Light or dark"), look);
-	connect(look, &Kit::Segmented::picked, this, [this](int i) {
-		Kit::saveTheme(i == 1 ? Kit::Theme::Light : i == 2 ? Kit::Theme::Dark : Kit::Theme::System);
-		Kit::applySavedTheme();
-		loadSettings();
-		emit themeChanged();
-	});
-	/* the phone's five steps: an "A" of each size */
-	textSize = new Kit::Segmented({tr("A"), tr("A"), tr("A"), tr("A"), tr("A")});
-	const QStringList names = {tr("Smallest"), tr("Smaller"), tr("Normal"), tr("Larger"), tr("Largest")};
-	const double factors[] = {0.8, 0.9, 1.0, 1.15, 1.3};
-	for (int i = 0; i < names.size(); i++) {
-		QPushButton *k = textSize->key(i);
-		k->setStyleSheet(QStringLiteral("padding: 0; font-size: %1px;").arg(qRound(16 * factors[i])));
-		k->setAccessibleName(names[i]);
-		Kit::fixedSize(k, 40, 0);
-		k->setToolTip(names[i]);
-	}
-	textSub = row(0, tr("Text size"), textSize);
-	connect(textSize, &Kit::Segmented::picked, this, [this](int i) {
-		Kit::setTextStep(i);
-		loadSettings();
-		emit textSizeChanged();
-	});
-
 	/* Extracting videos */
-	gpuSub = row(1, tr("Use the graphics card when it can"), toggle(gpu));
+	gpuSub = row(Extracting, tr("Use the graphics card when it can"), toggle(gpu));
 	quality = new Kit::Segmented({tr("Same as OBS"), tr("Fast copy")});
-	qualitySub = row(1, tr("Quality"), quality);
+	qualitySub = row(Extracting, tr("Quality"), quality);
 	connect(quality, &Kit::Segmented::picked, this, [this](int i) {
 		engine->settings.exact = i == 0;
 		saveSettings();
 	});
-	margin = key(QString(), "o", nullptr);
-	marginSub = row(1, tr("Extra time before and after"), margin);
-	connect(margin, &QPushButton::clicked, this, [this] {
-		QMenu m(this);
-		for (double s : {0.0, 0.5, 1.0, 2.0, 3.0, 5.0}) {
-			auto *a = m.addAction(s == 0 ? tr("None") : tr("%1 s").arg(QLocale().toString(s)));
-			a->setCheckable(true);
-			a->setChecked(qFuzzyCompare(engine->settings.marginSec + 1, s + 1));
-			a->setData(s);
-		}
-		QAction *a = m.exec(margin->mapToGlobal(QPoint(0, margin->height())));
-		if (a) {
-			engine->settings.marginSec = a->data().toDouble();
-			saveSettings();
-		}
+	QStringList amounts;
+	for (double sec : kMargins)
+		amounts << marginWords(sec);
+	margin = new Kit::AmountSlider(tr("Extra time before and after"), amounts, amounts.first(), amounts.last());
+	slider(Extracting, margin);
+	connect(margin, &Kit::AmountSlider::picked, this, [this](int i) {
+		engine->settings.marginSec = kMargins[i];
+		saveSettings();
 	});
-	row(1, tr("Wait while OBS streams"), toggle(pauseStreaming), tr("So the stream keeps full power"));
-	row(1, tr("Let OBS go first"), toggle(lowPriority), tr("Videos are made at low priority, so OBS never waits"));
-	row(1, tr("Keep the PC awake while extracting videos"), toggle(awake), tr("So a long list finishes"));
-	row(1, tr("If the graphics card can't"), Kit::pill(tr("Automatic"), "sayOk", nullptr),
+	row(Extracting, tr("Wait while OBS streams"), toggle(pauseStreaming), tr("So the stream keeps full power"));
+	row(Extracting, tr("Let OBS go first"), toggle(lowPriority),
+	    tr("Videos are made at low priority, so OBS never waits"));
+	row(Extracting, tr("Keep the PC awake while extracting videos"), toggle(awake), tr("So a long list finishes"));
+	row(Extracting, tr("If the graphics card can't"), Kit::pill(tr("Automatic"), "sayOk", nullptr),
 	    tr("The processor does it instead, without asking"));
 
 	/* Files */
 	auto *change = key(tr("Change…"), "o", nullptr, "folder");
-	folderSub = row(2, tr("Save videos to"), change);
+	folderSub = row(Files, tr("Save videos to"), change);
 	connect(change, &QPushButton::clicked, this, [this] {
 		const QString d =
 			QFileDialog::getExistingDirectory(this, tr("Save videos in"), engine->settings.videosDir());
@@ -206,11 +211,54 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 	auto *shared = key(tr("Open"), "o", nullptr, "folder");
 	connect(shared, &QPushButton::clicked, this,
 		[] { QDesktopServices::openUrl(QUrl::fromLocalFile(BoothFiles::root())); });
-	row(2, tr("Shared with OBS"), shared, QDir::toNativeSeparators(BoothFiles::root()));
+	row(Files, tr("Shared with OBS"), shared, QDir::toNativeSeparators(BoothFiles::root()));
+
+	/* When it's finished */
+	row(Finished, tr("Shut down the PC when every video is done"), toggle(shutdown), tr("With a minute's warning"));
+
+	/* OBS */
+	obsButton = key(tr("Open OBS"), "o", nullptr, "play");
+	connect(obsButton, &QPushButton::clicked, this, [this] {
+		if (!ObsLauncher::open())
+			QMessageBox::information(
+				this, tr("OBS Director"),
+				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
+	});
+	obsSub = row(Obs, tr("OBS Studio"), obsButton);
+	row(Obs, tr("Messages from phones"), toggle(messages),
+	    tr("A note pops up when a phone or browser writes to the desk"));
+	/* Look and text */
+	look = new Kit::Segmented({tr("Same as Windows"), tr("Light"), tr("Dark")});
+	lookSub = row(Look, tr("Light or dark"), look);
+	connect(look, &Kit::Segmented::picked, this, [this](int i) {
+		Kit::saveTheme(i == 1 ? Kit::Theme::Light : i == 2 ? Kit::Theme::Dark : Kit::Theme::System);
+		Kit::applySavedTheme();
+		loadSettings();
+		emit themeChanged();
+	});
+	/* the phone's five steps; the sample follows the slider, saving waits until it is let go */
+	textSize = new Kit::AmountSlider(tr("Text size"), sizeNames(), tr("Smaller"), tr("Larger"));
+	textSize->sub()->setText(tr("On top of Windows' own scaling"));
+	auto *sample = Kit::label(tr("10:00 · Sunday, 3 clips"), "", nullptr);
+	sample->setObjectName("sample");
+	sample->setWordWrap(true);
+	sample->setContentsMargins(0, 8, 0, 0);
+	textSize->addBelow(sample);
+	connect(textSize, &Kit::AmountSlider::moved, this, [sample](int i) {
+		/* the size body text has at that step */
+		const double factors[] = {0.8, 0.9, 1.0, 1.15, 1.3};
+		sample->setStyleSheet(QStringLiteral("font-size: %1px;").arg(qRound(14 * factors[i])));
+	});
+	slider(Look, textSize);
+	connect(textSize, &Kit::AmountSlider::picked, this, [this](int i) {
+		Kit::setTextStep(i);
+		loadSettings();
+		emit textSizeChanged();
+	});
 
 	/* Starting: with Windows, when OBS starts (the plugin starts it), or only by hand */
 	start = new Kit::Segmented({tr("With Windows"), tr("With OBS"), tr("When I open it")});
-	startSub = row(3, tr("Start OBS Director"), start);
+	startSub = row(Starting, tr("Start OBS Director"), start);
 	connect(start, &Kit::Segmented::picked, this, [this](int i) {
 		engine->settings.startWhen = i == 0 ? "windows" : i == 1 ? "obs" : "manual";
 		saveSettings();
@@ -218,7 +266,7 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 
 	/* Backups: one a day of the settings, allowed devices, PIN and lists, outside the booth folder */
 	auto *now = key(tr("Back up now"), "o", nullptr, "backup");
-	backupSub = row(4, tr("Back up settings and devices"), now);
+	backupSub = row(Backups, tr("Back up settings and devices"), now);
 	connect(now, &QPushButton::clicked, this, [this] {
 		QString why;
 		if (BoothBackup::make(engine->settings.backupsDir(), &why).isEmpty()) {
@@ -229,7 +277,7 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 		saveSettings();
 	});
 	auto *folder = key(tr("Change…"), "o", nullptr, "folder");
-	row(4, tr("Keep backups in another folder"), folder, tr("The next backup is made there at once"));
+	row(Backups, tr("Keep backups in another folder"), folder, tr("The next backup is made there at once"));
 	connect(folder, &QPushButton::clicked, this, [this] {
 		const QString d =
 			QFileDialog::getExistingDirectory(this, tr("Keep backups in"), engine->settings.backupsDir());
@@ -240,13 +288,13 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 		}
 	});
 	auto *openBackups = key(tr("Open"), "o", nullptr, "folder");
-	row(4, tr("Open the backups folder"), openBackups);
+	row(Backups, tr("Open the backups folder"), openBackups);
 	connect(openBackups, &QPushButton::clicked, this, [this] {
 		QDir().mkpath(engine->settings.backupsDir());
 		QDesktopServices::openUrl(QUrl::fromLocalFile(engine->settings.backupsDir()));
 	});
 	auto *restore = key(tr("Restore…"), "danger", nullptr);
-	row(4, tr("Restore from a backup"), restore,
+	row(Backups, tr("Restore from a backup"), restore,
 	    tr("Puts back settings, devices, PIN and lists; the app starts again"));
 	connect(restore, &QPushButton::clicked, this, [this] {
 		if (!okToQuit()) /* restoring starts the app again */
@@ -258,23 +306,10 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 			restoreBackup(file);
 	});
 
-	/* When it's finished */
-	row(5, tr("Shut down the PC when every video is done"), toggle(shutdown), tr("With a minute's warning"));
-
-	/* OBS, and updating OBS Director (the plugin and this app) from here */
-	obsButton = key(tr("Open OBS"), "o", nullptr, "play");
-	connect(obsButton, &QPushButton::clicked, this, [this] {
-		if (!ObsLauncher::open())
-			QMessageBox::information(
-				this, tr("OBS Director"),
-				tr("OBS Studio isn't installed on this PC, or Windows didn't start it."));
-	});
-	obsSub = row(6, tr("OBS Studio"), obsButton);
-	row(6, tr("Messages from phones"), toggle(messages),
-	    tr("A note pops up when a phone or browser writes to the desk"));
+	/* Updates: OBS Director (the plugin and this app) from here */
 	pcUpdate = new PcUpdate(this);
 	auto *updateButton = key(tr("Check now"), "o", nullptr);
-	QLabel *updateSub = row(6, tr("OBS Director plugin and app"), updateButton);
+	QLabel *updateSub = row(Updates, tr("OBS Director plugin and app"), updateButton);
 	auto showUpdate = [this, updateSub, updateButton] {
 		updateSub->setText(pcUpdate->status());
 		updateButton->setText(pcUpdate->available() ? tr("Update") : tr("Check now"));
@@ -301,9 +336,24 @@ SettingsPage::SettingsPage(CutterEngine *e, QWidget *parent) : PageScroll(tr("Se
 	noMatch = empty(tr("Nothing found"), tr("No setting has those words."), widget(), &clear, tr("Clear search"));
 	connect(clear, &QPushButton::clicked, this, [this] { search->clear(); });
 	rowsBox->addWidget(noMatch);
+	rowsBox->addStretch(1); /* a short page stays at the top beside the longer left list */
 	noMatch->hide();
 	loadSettings();
-	showCategory(1);
+	showCategory(Extracting);
+}
+
+void SettingsPage::slider(int section, Kit::AmountSlider *s)
+{
+	if (rows.isEmpty() || rows.last().section != section)
+		rowsBox->addWidget(sectionTitles[section]);
+	auto *f = new QFrame(widget());
+	f->setObjectName("setRow");
+	auto *v = new QVBoxLayout(f);
+	v->setContentsMargins(0, 12, 0, 12);
+	v->addWidget(s);
+	s->title()->setTextFormat(Qt::RichText);
+	rowsBox->addWidget(f);
+	rows << Row{f, s->title(), s->sub(), s->title()->text(), section, s};
 }
 
 QLabel *SettingsPage::row(int section, const QString &title, QWidget *right, const QString &subText)
@@ -332,7 +382,7 @@ QLabel *SettingsPage::row(int section, const QString &title, QWidget *right, con
 		h->addWidget(right, 0, Qt::AlignVCenter);
 	}
 	rowsBox->addWidget(f);
-	rows << Row{f, t, s, title, section};
+	rows << Row{f, t, s, title, section, nullptr};
 	return s;
 }
 
@@ -353,14 +403,20 @@ void SettingsPage::filter()
 	for (const Row &r : rows) {
 		const bool on = q.isEmpty() ? r.section == current
 					    : r.text.toLower().contains(q) || r.sub->text().toLower().contains(q) ||
-						      sections[r.section].toLower().contains(q);
+						      sections[r.section].toLower().contains(q) ||
+						      (r.amount && r.amount->value().toLower().contains(q));
 		r.frame->setVisible(on);
 		r.title->setText(lit(r.text, q));
 		if (on)
 			seen.insert(r.section);
 	}
-	for (int i = 0; i < sectionTitles.size(); i++)
+	bool first = true;
+	for (int i = 0; i < sectionTitles.size(); i++) {
 		sectionTitles[i]->setVisible(seen.contains(i));
+		/* the first one shown starts at the top, whichever it is */
+		sectionTitles[i]->setContentsMargins(0, first ? 4 : 18, 0, 6);
+		first = first && !seen.contains(i);
+	}
 	/* while searching no category is chosen: the rows come from all of them */
 	for (int i = 0; i < cats.size(); i++) {
 		cats[i]->setAutoExclusive(false);
@@ -381,9 +437,7 @@ void SettingsPage::setObsState(const QString &text, bool open)
 
 void SettingsPage::loadSettings()
 {
-	const QStringList sizes = {tr("Smallest"), tr("Smaller"), tr("Normal"), tr("Larger"), tr("Largest")};
-	textSize->setChosen(Kit::textStep());
-	textSub->setText(tr("On top of Windows' own scaling · %1").arg(sizes.value(Kit::textStep())));
+	textSize->setStep(Kit::textStep());
 	const CutterSettings &s = engine->settings;
 	for (Kit::Toggle *t : {gpu, pauseStreaming, lowPriority, awake, shutdown, messages})
 		t->blockSignals(true);
@@ -426,11 +480,10 @@ void SettingsPage::loadSettings()
 	quality->setChosen(s.exact ? 0 : 1);
 	qualitySub->setText(s.exact ? tr("Same as the OBS recording · starts on the exact frame")
 				    : tr("Fast copy · may start a little early"));
-	margin->setText((s.marginSec <= 0 ? tr("None") : tr("%1 s").arg(QLocale().toString(s.marginSec))) +
-			QStringLiteral("  ▾"));
-	marginSub->setText(s.marginSec <= 0
-				   ? tr("None")
-				   : tr("%1 s before and after each clip").arg(QLocale().toString(s.marginSec)));
+	margin->setStep(nearestMargin(s.marginSec), marginWords(s.marginSec));
+	margin->sub()->setText(s.marginSec <= 0
+				       ? tr("Clips start and end where you marked them")
+				       : tr("%1 s before and after each clip").arg(QLocale().toString(s.marginSec)));
 	folderSub->setText(QDir::toNativeSeparators(s.videosDir()));
 	const QString where = QDir::toNativeSeparators(s.backupsDir());
 	backupSub->setText(

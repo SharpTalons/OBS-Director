@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
  */
 
 #include <QAbstractButton>
+#include <algorithm>
 #include <QColor>
 #include <QDate>
 #include <functional>
@@ -26,6 +27,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QList>
 #include <QLabel>
 #include <QPushButton>
+#include <QSlider>
 
 class QApplication;
 class QPainter;
@@ -183,6 +185,70 @@ signals:
 
 private:
 	QList<QPushButton *> keys;
+};
+
+/* The track of an AmountSlider: a few steps with a tick each. Arrows, Home and End move it, the
+ * wheel is left to the page, and [picked] comes when the mouse or the key is let go */
+class StepTrack : public QSlider {
+	Q_OBJECT
+
+public:
+	explicit StepTrack(QWidget *parent = nullptr);
+	/* from the program: nothing is picked */
+	void setStep(int i);
+	/* from a person who has no key or mouse to let go of (a screen reader) */
+	void pick(int i);
+	/* never under 48 high, the size of a touch target, however small the text */
+	QSize sizeHint() const override { return {200, std::max(48, px(48))}; }
+	QSize minimumSizeHint() const override { return {120, sizeHint().height()}; }
+
+signals:
+	void picked(int i);
+
+protected:
+	void paintEvent(QPaintEvent *) override;
+	void mousePressEvent(QMouseEvent *e) override;
+	void mouseMoveEvent(QMouseEvent *e) override;
+	void mouseReleaseEvent(QMouseEvent *e) override;
+	void keyReleaseEvent(QKeyEvent *e) override;
+	void wheelEvent(QWheelEvent *e) override;
+	void focusInEvent(QFocusEvent *e) override;
+	void focusOutEvent(QFocusEvent *e) override;
+
+private:
+	int stepAt(const QPointF &at) const;
+	void commit();
+	int kept = 0; /* the step last picked or set */
+	bool keyFocus = false;
+};
+
+/* An amount on a slider: its name on the left, its value on the right in words, a line under the
+ * name, the steps, and the words for both ends */
+class AmountSlider : public QWidget {
+	Q_OBJECT
+
+public:
+	AmountSlider(const QString &name, const QStringList &words, const QString &low, const QString &high,
+		     QWidget *parent = nullptr);
+	/* [said]: the words for a stored value that sits between two steps */
+	void setStep(int i, const QString &said = {});
+	QLabel *title() const { return nameLabel; }
+	QLabel *sub() const { return subLabel; }
+	QString value() const { return valueLabel->text(); }
+	/* a line under the slider */
+	void addBelow(QWidget *w);
+
+signals:
+	/* while it is being moved */
+	void moved(int i);
+	/* let go: the step to keep */
+	void picked(int i);
+
+private:
+	void say(const QString &words);
+	QStringList words;
+	StepTrack *track;
+	QLabel *nameLabel, *valueLabel, *subLabel;
 };
 
 /* Screen readers. A row that is opened or chosen says so with its "accRow" property: true makes

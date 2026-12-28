@@ -246,6 +246,29 @@ class VideoUpdateTest {
         assertEquals("Doesn't match the sound", card(job = job("done", of = before, id = "j1")).title)
     }
 
+    @Test fun `with the PC away the card says the update goes on`() {
+        for (job in listOf(null, "waiting", "paused", "cutting", "checking")) {
+            val c = videoCard(VideoFacts(canExtract = false, controller = true, onPhone = true, soundChanged = true, updating = true, away = true, job = job, progress = 0.45))!!
+            assertEquals("Updating the video", c.title); assertEquals("Goes on when the PC is back", c.line); assertEquals("Updating", c.short)
+            assertNull(c.button); assertNull(c.act); assertNull(c.percent); assertNull(c.second)
+        }
+    }
+
+    @Test fun `away, an update's wish stands without a job`() {
+        val wish = PhoneVideos.Wanted(file, "c", false, "Choir", 40_000, "720", VideoQueue.cut(now), VideoQueue.cut(now), replaces = video.key)
+        fun facts(w: PhoneVideos.Wanted, away: Boolean, cut: Clip = now) =
+            videoFacts(false, true, video, null, null, null, false, w, cutNow = VideoQueue.cut(cut), away = away)
+        assertTrue(facts(wish, away = true).updating); assertTrue(facts(wish, away = true).away)
+        // connected with no job known, changed again, or a wish that isn't an update: as before
+        assertFalse(facts(wish, away = false).updating)
+        assertFalse(facts(wish, away = true, cut = now.copy(endMs = 140_000)).updating)
+        assertFalse(facts(wish.copy(replaces = ""), away = true).updating)
+        for (name in listOf("ClipPage", "SessionParts")) {
+            val source = File("src/main/java/dev/sharptalons/obsdirector/ui/$name.kt").readText()
+            assertTrue(name, source.contains("away = link != LinkState.CONNECTED"))
+        }
+    }
+
     // ---- arrival ----
 
     private fun arrive(done: VideoJob = job(), c: Clip? = null): Boolean {

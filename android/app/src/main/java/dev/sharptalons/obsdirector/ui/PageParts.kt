@@ -258,7 +258,7 @@ internal fun SoundBars(values: FloatArray?, modifier: Modifier, color: Color = T
 internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: PhoneVideo?, coming: PhoneVideos.Coming?, change: VideoEdit.Change?,
                         job: VideoJob?, outdated: Boolean, wanted: PhoneVideos.Wanted?, queue: QueuePlace? = null, startMs: Long = 0,
                         cutNow: String? = null, noRetry: Boolean = false, asked: Boolean = false, noRoom: Long = 0, notRecorded: String? = null, unrecorded: Long = 0,
-                        listener: Boolean = false): VideoFacts {
+                        listener: Boolean = false, away: Boolean = false): VideoFacts {
     // the clip was changed since the wish: on this phone, or the job there is of another cut than the one asked for
     val changedSince = wanted != null && (wanted.mine.isNotEmpty() && cutNow != null && cutNow != wanted.mine ||
         job != null && wanted.cut.isNotEmpty() && wanted.cut != dev.sharptalons.obsdirector.core.Wishes.ANY && !dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut))
@@ -272,10 +272,11 @@ internal fun videoFacts(canExtract: Boolean, controller: Boolean, onPhone: Phone
     wantedSize = wanted?.let { dev.sharptalons.obsdirector.core.VideoSizes.label(dev.sharptalons.obsdirector.core.VideoSizes.effective(it.asked, job?.video)) }.orEmpty(),
     errorCode = job?.errorCode.orEmpty(), startMs = startMs, asked = asked, noRoom = noRoom,
     warning = job?.warning.orEmpty(), missing = job?.let { missingWords(it.warning, it.missing) }, notRecorded = notRecorded, unrecorded = unrecorded,
-    changedSince = changedSince, listener = listener,
-    // a wish for a video this phone has, and a job of the cut it asked for that isn't the one here
-    updating = onPhone != null && wanted != null && !changedSince && job != null && job.state != "cancelled" && job.id != onPhone.job &&
-        dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut))
+    changedSince = changedSince, listener = listener, away = away,
+    // a wish for a video this phone has, and a job of the cut it asked for that isn't the one here. With the PC away no job
+    // may be known: an update's wish still stands
+    updating = onPhone != null && wanted != null && !changedSince && if (job == null) away && wanted.replaces.isNotEmpty()
+        else job.state != "cancelled" && job.id != onPhone.job && dev.sharptalons.obsdirector.core.VideoQueue.sameCut(job, wanted.cut))
 }
 
 /** "0:40 of this clip wasn't recorded…" for clip [c] of entry [r], by the stretches OBS was recording (the live ones while it goes on). */

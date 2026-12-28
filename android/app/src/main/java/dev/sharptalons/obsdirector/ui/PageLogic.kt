@@ -106,6 +106,8 @@ internal data class VideoFacts(
     val noRoom: Long = 0,
     /** a new video is on its way to take the phone's video's place */
     val updating: Boolean = false,
+    /** the connection to the PC is away */
+    val away: Boolean = false,
     /** connected, but not the controller: it can't ask for a new video */
     val listener: Boolean = false,
 )
@@ -303,6 +305,9 @@ private fun videoState(f: VideoFacts): VideoCard? {
 /** The phone's video is being replaced: how far the new one is. The old one stays until it is here. */
 private fun updatingCard(f: VideoFacts): VideoCard {
     val title = "Updating the video"
+    // with the PC away, what was last heard of the job would look alive
+    if (f.away && f.job in listOf(null, "waiting", "paused", "cutting", "checking"))
+        return VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, "Goes on when the PC is back", short = "Updating")
     return when (f.job) {
         "failed", "missing" -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
             val key = !f.noRetry && !f.listener

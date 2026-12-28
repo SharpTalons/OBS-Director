@@ -135,14 +135,16 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(onPhone, inFile, r, c) }.getOrNull() }
     }
     val soundChanged = change?.takeIf { !it.none && onPhone != null && inFile != null && onPhone.keptAs != VideoEdit.sigOf(inFile) }
+    // (an update's wish is found by the video it replaces too: with the PC away nothing says which recording it was asked of)
+    val wish = pv?.let { wanted["${it.file}|${c.id}"] } ?: onPhone?.let { v -> wanted.values.firstOrNull { it.replaces == v.key } }
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
-        pv?.let { wanted["${it.file}|${c.id}"] }, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
-        pv?.let { PhoneVideos.mineCut(it.file, c.id) ?: dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
+        wish, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
+        (wish?.obsFile ?: pv?.file)?.let { PhoneVideos.mineCut(it, c.id) } ?: pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
         // the controller's own clip is cut as it is here, the list brought up to it first
         sameFailureAgain(job, pv?.let { boothLists[it.file]?.firstOrNull { b -> b.id == c.id }?.takeIf { _ -> !it.controller }?.asClip() ?: it.fileClip }),
         pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0, notRecorded = notRecordedNow(r, c),
         unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0,
-        listener = link == LinkState.CONNECTED && !(pv?.controller ?: canSend))
+        listener = link == LinkState.CONNECTED && !(pv?.controller ?: canSend), away = link != LinkState.CONNECTED)
         .copy(elsewhere = (onPhone?.obsFile ?: pv?.file)?.let { elsewhere(r, c, it) } == true))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
     val session = r.homeFile(c)?.substringBeforeLast('.')

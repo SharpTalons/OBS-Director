@@ -707,8 +707,9 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val outdated = job?.done == true && dev.sharptalons.obsdirector.core.VideoQueue.changed(job, sig)
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
-    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        PhoneVideos.mineCut(file, x.c.id) ?: VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.takeIf { !controller }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(video?.obsFile ?: file, x.c.id, job, video), listener = link == LinkState.CONNECTED && !controller).copy(elsewhere = elsewhere(x.r, x.c, file))) to video
+    val wish = wanted[key] ?: video?.let { v -> wanted.values.firstOrNull { it.replaces == v.key } }
+    return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wish, rememberQueuePlace(job), inFile.startMs,
+        PhoneVideos.mineCut(wish?.obsFile ?: file, x.c.id) ?: VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.takeIf { !controller }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(video?.obsFile ?: file, x.c.id, job, video), listener = link == LinkState.CONNECTED && !controller, away = link != LinkState.CONNECTED).copy(elsewhere = elsewhere(x.r, x.c, file))) to video
 }
 
 /**

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.45.1] - 2026-12-28
+
 ### Fixed
 - Phone and browser: the spectrum is accurate. A note is one narrow peak at its own frequency and true level, in place of a
   wide block with a flat top, at every step of Averaging. Low notes are read over a longer stretch, high ones over a shorter.

@@ -53,6 +53,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -139,22 +143,22 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
         val measurer = rememberTextMeasurer()
         val timeStyle = Type.monoSmall.copy(fontWeight = FontWeight.Bold, color = Color.White)
         val time = with(density) { measurer.measure(playTime(m.lenMs), timeStyle).size.width.toDp() }
-        val inner = maxWidth - left - right - 24.dp - 24.dp
+        val inner = maxWidth - left - right - 24.dp - 16.dp
         val oneRow = FullPanel.oneRow(maxWidth.value, inner.value, time.value)
         val tight = !oneRow && FullPanel.tight(inner.value)
 
         var panelHeight by remember { mutableIntStateOf(0) }
         /** where the toggle's middle is, up from the panel's foot: the key left behind stands there */
-        val toggleAt = if (oneRow) with(density) { (panelHeight / 2).toDp() } else 8.dp + (if (tight) 30.dp else 34.dp)
+        val toggleAt = if (oneRow) with(density) { (panelHeight / 2).toDp() } else 24.dp
         val cover = remember { GraphCover() }
         val screen = constraints.maxHeight
         LaunchedEffect(away, oneRow, tight, panelHeight, screen, insets) {
             snapshotFlow { open.value }.collect { shown ->
                 with(density) {
-                    val panel = insets.bottom + 12.dp.toPx() + panelHeight
+                    val panel = insets.bottom + FullPanel.FOOT.dp.toPx() + panelHeight
                     cover.foot = if (shown > 0f) insets.bottom + (panel - insets.bottom) * shown else 0f
                     cover.panel = if (shown > 0f) panel else 0f
-                    val middle = screen - insets.bottom - 12.dp.toPx() - toggleAt.toPx()
+                    val middle = screen - insets.bottom - FullPanel.FOOT.dp.toPx() - toggleAt.toPx()
                     cover.keyTop = if (shown > 0f) 0f else middle - 24.dp.toPx()
                     cover.keyBottom = if (shown > 0f) 0f else middle + 24.dp.toPx()
                 }
@@ -164,13 +168,22 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
         SpectrumGraph(Modifier.fillMaxSize(), memory, insets, cover)
 
         // ---- top left: out again, and what is playing
-        Row(Modifier.align(AbsoluteAlignment.TopLeft).padding(start = left + 12.dp, top = top + 8.dp)
+        val line = with(density) { Type.bodyLarge.lineHeight.toDp() }
+        Row(Modifier.align(AbsoluteAlignment.TopLeft).padding(start = left + 12.dp, top = top)
             // short of the numbers at the right
-            .widthIn(max = (maxWidth - left - right - 76.dp).coerceAtLeast(120.dp)).background(ground, RoundedCornerShape(24.dp)).border(1.dp, SpectrumColours.edge, RoundedCornerShape(24.dp)),
+            .widthIn(max = (maxWidth - left - right - 76.dp).coerceAtLeast(120.dp)).heightIn(min = 48.dp)
+            // the pill to look at is 32 high (taller only for large text); what is touched is 48
+            .drawBehind {
+                val high = maxOf(32.dp.toPx(), line.toPx() + 4.dp.toPx())
+                val at = Offset(0f, (size.height - high) / 2)
+                val round = CornerRadius(high / 2)
+                drawRoundRect(ground, at, Size(size.width, high), round)
+                drawRoundRect(SpectrumColours.edge, at, Size(size.width, high), round, style = Stroke(1.dp.toPx()))
+            },
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { PlayerUi.fullGraph.value = false }
                 .semantics { contentDescription = "Exit full screen" }, contentAlignment = Alignment.Center) {
-                EdgedIcon(Icons.Outlined.FullscreenExit, Color.White, Modifier.size(28.dp))
+                EdgedIcon(Icons.Outlined.FullscreenExit, Color.White, Modifier.size(20.dp))
             }
             EdgedText(m.title, Type.bodyLarge.copy(color = Color.White, fontWeight = FontWeight.Medium), Modifier.padding(start = 2.dp, end = 16.dp))
         }
@@ -180,25 +193,25 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
             val toggle = @Composable {
                 FootKey(Icons.Outlined.ChevronRight, "Hide the controls", Modifier.focusRequester(hideKey), spoken) { put(true) }
             }
-            val keys = @Composable { modifier: Modifier -> Keys(m, context, modifier, big = false, onDark = true, tight = tight, edged = true) }
+            val keys = @Composable { modifier: Modifier -> Keys(m, context, modifier, big = false, onDark = true, tight = tight, edged = true, low = true) }
             val times = @Composable { modifier: Modifier ->
-                Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     EdgedText(playTime(at), timeStyle)
                     SoundSeekBar(m.lenMs, at, m.loudness, 48.dp, m.title, onScrub = { scrub = it }, onSeek = { scrub = null; seekTo(m, it) },
-                        modifier = Modifier.weight(1f), light = true, unplayed = Color.White.copy(alpha = FullPanel.UNPLAYED), edged = true)
+                        modifier = Modifier.weight(1f), light = true, unplayed = Color.White.copy(alpha = FullPanel.UNPLAYED), edged = true, drawn = 32.dp)
                     EdgedText(playTime(m.lenMs), timeStyle)
                 }
             }
             // (its ground is painted, not clipped to: the time over a dragged finger stands above it)
-            val panel = Modifier.align(Alignment.BottomCenter).padding(start = left + 12.dp, end = right + 12.dp, bottom = bottom + 12.dp)
+            val panel = Modifier.align(Alignment.BottomCenter).padding(start = left + 12.dp, end = right + 12.dp, bottom = bottom + FullPanel.FOOT.dp)
                 .offset { IntOffset(((1f - open.value) * (constraints.maxWidth)).roundToInt(), 0) }
                 .onSizeChanged { panelHeight = it.height }.testTag("spectrum-panel").fillMaxWidth()
-                .background(ground, RoundedCornerShape(24.dp)).border(1.dp, SpectrumColours.edge, RoundedCornerShape(24.dp)).padding(horizontal = 12.dp)
-            if (oneRow) Row(panel.heightIn(min = 80.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                .background(ground, RoundedCornerShape(24.dp)).border(1.dp, SpectrumColours.edge, RoundedCornerShape(24.dp)).padding(horizontal = 8.dp)
+            if (oneRow) Row(panel.heightIn(min = FullPanel.HEIGHT.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 keys(Modifier.width(FullPanel.KEYS.dp))
                 times(Modifier.weight(1f))
                 toggle()
-            } else Column(panel.padding(vertical = 8.dp)) {
+            } else Column(panel) {
                 times(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { keys(Modifier.widthIn(max = 440.dp)) }
@@ -206,8 +219,12 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
                 }
             }
         }
-        if (away) Box(Modifier.align(AbsoluteAlignment.BottomRight).padding(end = right + 12.dp, bottom = bottom + 12.dp + (toggleAt - 24.dp).coerceAtLeast(0.dp))
-            .background(ground, CircleShape).border(1.dp, SpectrumColours.edge, CircleShape)) {
+        if (away) Box(Modifier.align(AbsoluteAlignment.BottomRight).padding(end = right + 12.dp, bottom = bottom + FullPanel.FOOT.dp + (toggleAt - 24.dp).coerceAtLeast(0.dp))
+            // a 32 circle to look at, 48 to touch
+            .drawBehind {
+                drawCircle(ground, 16.dp.toPx())
+                drawCircle(SpectrumColours.edge, 16.dp.toPx(), style = Stroke(1.dp.toPx()))
+            }) {
             FootKey(Icons.Outlined.ChevronLeft, "Show the controls", Modifier.focusRequester(showKey), spoken) { put(false) }
         }
 
@@ -216,7 +233,7 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
         val r = m.r
         if (m.ended && next != null && r != null) {
             val labels = with(density) { Type.tiny.lineHeight.toDp() } + 12.dp
-            val panel = if (away) 0.dp else 12.dp + with(density) { panelHeight.toDp() }
+            val panel = if (away) 0.dp else FullPanel.FOOT.dp + with(density) { panelHeight.toDp() }
             NextCard(next, r, Modifier.align(Alignment.BottomCenter).padding(start = left + 72.dp, end = right + 72.dp, bottom = bottom + panel + labels)) {
                 playOther(m, next, context)
             }
@@ -229,7 +246,7 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
 private fun FootKey(icon: ImageVector, label: String, modifier: Modifier, spoken: Boolean, onClick: () -> Unit) {
     Box(modifier.then(if (spoken) Modifier.focusProperties { canFocus = true } else Modifier).size(48.dp).clip(CircleShape)
         .clickable(role = Role.Button, onClick = onClick).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        EdgedIcon(icon, Color.White, Modifier.size(30.dp))
+        EdgedIcon(icon, Color.White, Modifier.size(20.dp))
     }
 }
 

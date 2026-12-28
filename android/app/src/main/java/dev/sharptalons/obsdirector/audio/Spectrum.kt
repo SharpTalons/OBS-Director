@@ -3,8 +3,8 @@ package dev.sharptalons.obsdirector.audio
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
-import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
@@ -30,7 +30,7 @@ enum class SpectrumSpeed(val label: String, val dbPerSecond: Float) {
 
 /**
  * How much of an octave each point of the spectrum is averaged over (a power mean), in the order of the slider: the widest
- * gives the smoothest line, [OFF] the most detail.
+ * gives the smoothest line, [OFF] the most detail. The levels are per third octave at every step ([Spectrum.columns]).
  */
 enum class SpectrumAverage(val label: String, val octaves: Double) {
     THIRD("1/3 octave", 1.0 / 3), SIXTH("1/6 octave", 1.0 / 6), TWELFTH("1/12 octave", 1.0 / 12),
@@ -217,30 +217,29 @@ class SoundTap(private val clock: () -> Long = System::nanoTime) {
 }
 
 /**
- * The spectrum of [SIZE] frames with a Hann window: a full-scale sine reads 0 dB at its frequency, stereo is the average of the
- * two channels' power, and it is tilted by [tilt] dB an octave around 1 kHz. A clear single tone between two bins would read up to
- * 1.4 dB low (the window's own loss): its peak is put back where the two bins beside it say it is, at its true level.
+ * The spectrum of [SIZE] frames with a Hann window, stereo as the average of the two channels' power. The level at a frequency is
+ * the power in the third octave round it, as a real-time analyser shows it, a full-scale sine being 0 dB: nothing is tilted. A
+ * clear single tone between two bins would read up to 1.4 dB low in the curve (the window's own loss): its peak is put back where
+ * the two bins beside it say it is, at its true level, and it is drawn there where a third octave is too narrow to hold it.
  */
-class Spectrum(private val tilt: Double = TILT) {
+class Spectrum {
     private val window = DoubleArray(SIZE) { 0.5 - 0.5 * cos(2 * PI * it / SIZE) }
     private val re = DoubleArray(SIZE)
     private val im = DoubleArray(SIZE)
     private val fft = Fft(SIZE)
     private val power = DoubleArray(SIZE / 2 + 1)
-    /** the power of all the bins before each one, so a mean over any stretch costs the same */
+    /** the power of all the bins before each one, so a sum over any stretch costs the same */
     private val sum = DoubleArray(SIZE / 2 + 2)
-    /** the curve's points: where (in bins) and how high (dB, tilted) */
+    /** the curve's points: where (in bins) and how high (dB) */
     private val x = DoubleArray(SIZE / 2 + 1)
     private val y = DoubleArray(SIZE / 2 + 1)
+    /** the points that are clear single tones, the lowest first */
+    private val tones = IntArray(SIZE / 4)
+    private var toneCount = 0
     private var rate = 0
-    private val tiltAt = DoubleArray(SIZE / 2 + 1)
 
     fun analyse(left: FloatArray, right: FloatArray, sampleRate: Int) {
-        val binHz = sampleRate.toDouble() / SIZE
-        if (sampleRate != rate) {
-            rate = sampleRate
-            for (k in tiltAt.indices) tiltAt[k] = tiltDb(maxOf(k, 1) * binHz)
-        }
+        rate = sampleRate
         // left as the real part and right as the imaginary one: one transform gives both channels' power
         for (i in 0 until SIZE) { re[i] = left[i] * window[i]; im[i] = right[i] * window[i] }
         fft.run(re, im)
@@ -250,35 +249,47 @@ class Spectrum(private val tilt: Double = TILT) {
             val m = (SIZE - k) % SIZE
             power[k] = (re[k] * re[k] + im[k] * im[k] + re[m] * re[m] + im[m] * im[m]) * 0.25 * scale
         }
-        for (k in power.indices) { x[k] = k.toDouble(); y[k] = db(power[k]) + tiltAt[k] }
+        for (k in power.indices) { x[k] = k.toDouble(); y[k] = db(power[k]) }
         for (k in power.indices) sum[k + 1] = sum[k] + power[k]
+        toneCount = 0
         for (k in 2..power.size - 3) {
             val p = power[k]
             if (p < 1e-10 || p <= power[k - 1] || p < power[k + 1] || power[k - 2] * 16 > p || power[k + 2] * 16 > p) continue
+            if (toneCount < tones.size) tones[toneCount++] = k
             val up = power[k + 1] >= power[k - 1]
             val ratio = sqrt((if (up) power[k + 1] else power[k - 1]) / p)
             val d = ((2 * ratio - 1) / (ratio + 1)).coerceIn(0.0, 0.5)
             if (d < 1e-6) continue
             x[k] = if (up) k + d else k - d
-            y[k] = db(p) + 20 * log10(PI * d * (1 - d * d) / sin(PI * d)) + tiltDb(x[k] * binHz)
+            y[k] = db(p) + 20 * log10(PI * d * (1 - d * d) / sin(PI * d))
         }
     }
 
     private fun db(p: Double) = if (p > 1e-30) 10 * log10(p) else -300.0
 
-    fun tiltDb(hz: Double): Double = tilt * ln(hz / 1000.0) / ln(2.0)
-
-    /** The level of bin [k] as the curve has it (dB, tilted). */
+    /** The level of bin [k] as the curve has it (dB). */
     fun binDb(k: Int): Double = y[k]
 
+    /** The level of all the sound between [fromHz] and [toHz], in dB against a full-scale sine. */
+    fun bandDb(fromHz: Double, toHz: Double): Double {
+        val binHz = rate.toDouble() / SIZE
+        return db(band(fromHz / binHz, toHz / binHz))
+    }
+
+    /** The power from [lo] to [hi] bins: the window spreads a sine over [NOISE_BINS] bins' worth, taken out here. */
+    private fun band(lo: Double, hi: Double): Double = maxOf(0.0, powerBefore(hi) - powerBefore(lo)) / NOISE_BINS
+
     /**
-     * One value per column, the columns spaced evenly on a logarithmic scale from [fromHz] to [toHz]: the largest point of the
-     * curve inside the column's span, and where columns are narrower than the bins, a smooth line between them that never
-     * overshoots. Columns above half the sample rate are NaN: there is nothing there.
+     * One value per column, the columns spaced evenly on a logarithmic scale from [fromHz] to [toHz]; columns above half the sample
+     * rate are NaN: there is nothing there.
      *
-     * With an [average], a column is instead the mean power of the bins within half that much of an octave either side of its
-     * middle (bins cut by an edge count in part, so nothing steps). Where that stretch is narrower than a bin the line stays as
-     * above, and between one and two bins it passes from one to the other.
+     * A column is the power in the third octave round its middle, as far as [average] lets it: with less averaging it is the mean
+     * power of the bins within that much of an octave (and never less than the column's own width; bins cut by an edge count in
+     * part, so nothing steps), counted up to a third octave's width and never above the third octave itself. So noise and music
+     * keep their height and only gain detail. The stretch is never under [LEAST_BINS] bins, the width of the window's own lobe:
+     * nothing finer is real, and fewer bins would read noise low. A clear single tone is at least as high as its own curve (a
+     * smooth line between the bins that never overshoots) within a bin of it, fading out by two: it reads true also where a third
+     * octave is narrower than the lobe.
      */
     fun columns(out: FloatArray, fromHz: Double = LOW_HZ, toHz: Double = HIGH_HZ, average: SpectrumAverage = SpectrumAverage.OFF) {
         val last = SIZE / 2
@@ -287,30 +298,38 @@ class Spectrum(private val tilt: Double = TILT) {
         val half = 2.0.pow(average.octaves / 2)
         val middle = sqrt(step)
         var f = fromHz
+        var tone = 0
         for (j in out.indices) {
             val a = f / binHz
-            val centre = f * middle
+            val c = f * middle / binHz
             f *= step
             var b = f / binHz
             if (rate <= 0 || a >= last) { out[j] = Float.NaN; continue }
             if (b > last) b = last.toDouble()
-            // how many bins the average takes in
-            val wide = centre / binHz * (half - 1 / half)
-            var v = 0.0
-            if (wide < 2) {
-                v = maxOf(at(a), at(b))
-                var k = maxOf(0, a.toInt() - 1)
-                while (k <= last && x[k] <= b) { if (x[k] >= a && y[k] > v) v = y[k]; k++ }
+            var v = band(c / SIXTH_UP, c * SIXTH_UP)
+            if (average != SpectrumAverage.THIRD) {
+                var lo = minOf(c / half, a)
+                var hi = maxOf(c * half, b)
+                if (hi - lo < LEAST_BINS) { lo = c - LEAST_BINS / 2; hi = c + LEAST_BINS / 2 }
+                hi = minOf(hi, last + 0.5)
+                lo = maxOf(lo, -0.5)
+                val mean = maxOf(0.0, powerBefore(hi) - powerBefore(lo)) / maxOf(hi - lo, 1e-9)
+                v = minOf(mean * (c * (SIXTH_UP - 1 / SIXTH_UP)) / NOISE_BINS, v)
             }
-            if (wide > 1) {
-                val lo = centre / binHz / half
-                val hi = minOf(centre / binHz * half, last + 0.5)
-                val mean = db(maxOf(0.0, powerBefore(hi) - powerBefore(lo)) / maxOf(hi - lo, 1e-9)) + tiltDb(centre)
-                v = if (wide >= 2) mean else v + (mean - v) * (wide - 1)
+            while (tone < toneCount && x[tones[tone]] + 2 < a) tone++
+            var t = tone
+            while (t < toneCount && x[tones[t]] - 2 <= b) {
+                // the column's point nearest the tone
+                val near = x[tones[t]].coerceIn(a, b)
+                val weight = (2 - abs(near - x[tones[t]])).coerceIn(0.0, 1.0)
+                if (weight > 0) v = maxOf(v, weight * power(if (near == x[tones[t]]) y[tones[t]] else at(near)))
+                t++
             }
-            out[j] = v.toFloat()
+            out[j] = db(v).toFloat()
         }
     }
+
+    private fun power(db: Double) = 10.0.pow(db / 10)
 
     /** The power below [t] bins, each bin spread from half a bin under it to half a bin over. */
     private fun powerBefore(t: Double): Double {
@@ -341,7 +360,12 @@ class Spectrum(private val tilt: Double = TILT) {
 
     companion object {
         const val SIZE = 8192
-        const val TILT = 4.5
+        /** the Hann window's noise bandwidth, in bins */
+        const val NOISE_BINS = 1.5
+        /** the Hann window's main lobe: no stretch is averaged over fewer bins */
+        const val LEAST_BINS = 4.0
+        /** a sixth of an octave up: half of the third the levels are of */
+        private val SIXTH_UP = 2.0.pow(1.0 / 6)
         /** the graph's frequencies */
         const val LOW_HZ = 10.0
         const val HIGH_HZ = 30_000.0

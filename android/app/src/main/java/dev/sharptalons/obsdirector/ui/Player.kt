@@ -82,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -903,38 +904,45 @@ internal fun seekTo(m: PageModel, t: Long) {
 /** Previous clip, back 5 s, Play/Pause (exactly centred), forward 5 s, next clip. Previous/next are dimmed at the ends. */
 @Composable
 internal fun Keys(m: PageModel, context: android.content.Context, modifier: Modifier, big: Boolean, onDark: Boolean = false, tight: Boolean = false,
-                  edged: Boolean = false) {
+                  edged: Boolean = false,
+                  /** the low panel over the full-screen spectrum: everything two thirds as tall, each key still 48 to touch */
+                  low: Boolean = false) {
     val ink = if (onDark) Color.White else T.text
-    val round = if (tight) 48.dp else 56.dp
+    val round = if (tight || low) 48.dp else 56.dp
+    val icon = if (low) 20.dp else 30.dp
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            RoundKey(Icons.Outlined.SkipPrevious, "Previous clip", size = round, edged = edged, enabled = m.prev != null, fill = null, ink = ink) {
+            RoundKey(Icons.Outlined.SkipPrevious, "Previous clip", size = round, icon = icon, edged = edged, enabled = m.prev != null, fill = null, ink = ink) {
                 val prev = m.prev
                 if (prev == null) return@RoundKey
                 if (PlayerTimes.previousRestarts(m.posMs)) seekTo(m, 0) else playOther(m, prev, context)
             }
-            RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", size = round, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs - 5000).coerceAtLeast(0)) }
+            RoundKey(Icons.Outlined.Replay5, "Back 5 seconds", size = round, icon = icon, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs - 5000).coerceAtLeast(0)) }
         }
         val playLabel = when { m.ended -> "Play again"; m.playing -> "Pause"; else -> "Play" }
-        Box(Modifier.padding(horizontal = 6.dp).size(width = if (big) 104.dp else if (tight) 72.dp else 96.dp, height = if (big) 76.dp else if (tight) 60.dp else 68.dp).clip(RoundedCornerShape(30.dp)).background(T.primary)
+        val wide = if (low) (if (tight) 56.dp else 64.dp) else if (big) 104.dp else if (tight) 72.dp else 96.dp
+        val high = if (low) 48.dp else if (big) 76.dp else if (tight) 60.dp else 68.dp
+        Box(Modifier.padding(horizontal = if (low) 4.dp else 6.dp).size(width = wide, height = high).clip(RoundedCornerShape(30.dp))
             .clickable(enabled = !m.loading, role = Role.Button) { if (m.video) VideoNow.toggle() else ClipPlayer.toggle() }
             .semantics { contentDescription = playLabel }, contentAlignment = Alignment.Center) {
-            Icon(when { m.ended -> Icons.Outlined.Replay; m.playing -> Icons.Outlined.Pause; else -> Icons.Filled.PlayArrow }, null, tint = T.onPrimary, modifier = Modifier.size(38.dp))
+            Box(Modifier.size(width = wide, height = if (low) 45.dp else high).clip(RoundedCornerShape(30.dp)).background(T.primary), contentAlignment = Alignment.Center) {
+                Icon(when { m.ended -> Icons.Outlined.Replay; m.playing -> Icons.Outlined.Pause; else -> Icons.Filled.PlayArrow }, null, tint = T.onPrimary, modifier = Modifier.size(if (low) 26.dp else 38.dp))
+            }
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            RoundKey(Icons.Outlined.Forward5, "Forward 5 seconds", size = round, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs + 5000).coerceAtMost(m.lenMs)) }
-            RoundKey(Icons.Outlined.SkipNext, "Next clip", size = round, edged = edged, enabled = m.next != null, fill = null, ink = ink) { m.next?.let { playOther(m, it, context) } }
+            RoundKey(Icons.Outlined.Forward5, "Forward 5 seconds", size = round, icon = icon, edged = edged, fill = if (onDark) null else T.raised, ink = ink) { seekTo(m, (m.posMs + 5000).coerceAtMost(m.lenMs)) }
+            RoundKey(Icons.Outlined.SkipNext, "Next clip", size = round, icon = icon, edged = edged, enabled = m.next != null, fill = null, ink = ink) { m.next?.let { playOther(m, it, context) } }
         }
     }
 }
 
 @Composable
-private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, fill: Color?, ink: Color, size: Dp = 56.dp, edged: Boolean = false, onClick: () -> Unit) {
+private fun RoundKey(glyph: ImageVector, label: String, enabled: Boolean = true, fill: Color?, ink: Color, size: Dp = 56.dp, edged: Boolean = false, icon: Dp = 30.dp, onClick: () -> Unit) {
     Box(Modifier.size(size).clip(CircleShape).then(if (fill != null) Modifier.background(fill) else Modifier)
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label; if (!enabled) disabled() },
         contentAlignment = Alignment.Center) {
         val tint = if (enabled) ink else ink.copy(alpha = 0.3f)
-        if (edged) EdgedIcon(icon, tint, Modifier.size(30.dp)) else Icon(icon, null, tint = tint, modifier = Modifier.size(30.dp))
+        if (edged) EdgedIcon(glyph, tint, Modifier.size(icon)) else Icon(glyph, null, tint = tint, modifier = Modifier.size(icon))
     }
 }
 
@@ -947,7 +955,9 @@ private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, 
 @Composable
 internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?, height: Dp, title: String, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit,
                           modifier: Modifier = Modifier, light: Boolean = false, unplayed: Color? = null, edged: Boolean = false,
-                          obs: List<Pair<Long, Long>> = emptyList()) {
+                          obs: List<Pair<Long, Long>> = emptyList(),
+                          /** how much of [height] the bars are drawn in, in its middle; the rest is only touched */
+                          drawn: Dp = height) {
     val len by rememberUpdatedState(lenMs.coerceAtLeast(1))
     val scrubber by rememberUpdatedState(onScrub)
     val seeker by rememberUpdatedState(onSeek)
@@ -982,6 +992,8 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
                 }
             }) {
             val px = (atMs / len.toFloat() * size.width).coerceIn(0f, size.width)
+            val shrink = drawn / height
+            inset(0f, (size.height - drawn.toPx()).coerceAtLeast(0f) / 2) {
             val mid = size.height / 2
             val b = bars
             if (b == null) {
@@ -990,7 +1002,7 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
                 drawRoundRect(played, Offset(0f, mid - h / 2), Size(px, h), CornerRadius(h / 2))
             } else {
                 val left = measure.left(size.width, b.size)
-                val top = 10.dp.toPx()
+                val top = 10.dp.toPx() * shrink
                 for (k in b.indices) {
                     val x = left + k * measure.pitch
                     val high = b[k].coerceIn(0.06f, 1f) * (size.height - top)
@@ -1002,11 +1014,12 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
             val lw = 3.dp.toPx()
             if (edged) {
                 val dark = Color.Black.copy(alpha = FullPanel.BAR_EDGE)
-                drawRect(dark, Offset(px - lw / 2 - 1.dp.toPx(), 6.dp.toPx()), Size(lw + 2.dp.toPx(), size.height - 6.dp.toPx()))
-                drawCircle(dark, 8.dp.toPx(), Offset(px, 7.dp.toPx()))
+                drawRect(dark, Offset(px - lw / 2 - 1.dp.toPx(), 6.dp.toPx() * shrink), Size(lw + 2.dp.toPx(), size.height - 6.dp.toPx() * shrink))
+                drawCircle(dark, 8.dp.toPx() * shrink, Offset(px, 7.dp.toPx() * shrink))
             }
-            drawRect(Color.White, Offset(px - lw / 2, 6.dp.toPx()), Size(lw, size.height - 6.dp.toPx()))
-            drawCircle(Color.White, 7.dp.toPx(), Offset(px, 7.dp.toPx()))
+            drawRect(Color.White, Offset(px - lw / 2, 6.dp.toPx() * shrink), Size(lw, size.height - 6.dp.toPx() * shrink))
+            drawCircle(Color.White, 7.dp.toPx() * shrink, Offset(px, 7.dp.toPx() * shrink))
+            }
         }
         // the time over the line while the finger is down
         if (dragging) {

@@ -563,7 +563,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 s.obs != null -> obsView(s.obs, jobs[s.obs.file], syncs[s.obs.file], syncPaused, connected, s.obs.file in savedHere, 0)
                                     .takeIf { s.obs.live || it.action == ObsAction.STOP || it.action == ObsAction.RETRY }?.let { it.line to if (s.obs.live) T.negative else it.lineColor }
                                 // a kept session with clips stays until it is deleted: its line says where its sound is
-                                s.clips.isNotEmpty() || s.files.isNotEmpty() -> "Sound on this phone" to T.text2
+                                s.clips.isNotEmpty() || s.files.isNotEmpty() -> keptSoundWords(s) to T.text2
                                 else -> keptUntilWords(s.at, settings.keepDays) to T.warning
                             }
                             // stuck at the top with its date's heading gone: it says the date itself
@@ -588,8 +588,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                         is Line.Strip -> item(line.key) {
                             val s = line.s
                             val len = s.lengthMs.coerceAtLeast(1)
-                            BoxPart(line.hue) { CardPart(ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
-                                shares(s.clips.mapNotNull { s.place(it) }, len), s.title, len, s.kept?.let(::swappedStretches).orEmpty()) { setOpen(s.id, true) } } }
+                            val peaks = rememberSessionPeaks(s, all, s.obs?.file in savedHere)
+                            val words = sessionWaveWords(s, peaks)
+                            BoxPart(line.hue) { CardPart(ends = true) { FoldedStrip(peaks,
+                                shares(s.clips.mapNotNull { s.place(it) }, len), s.title, len, s.kept?.let(::swappedStretches).orEmpty(), words) { setOpen(s.id, true) } } }
                         }
                         is Line.Sound -> item(line.key) {
                             val s = line.s
@@ -601,7 +603,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 else SessionSound(here = s.kept?.segments?.isNotEmpty() == true, line = if (s.live) "" else "No sound was saved for this session")
                             val clips = s.clips.filter { s.place(it) != null }
                             val tone = DayTones.of(line.hue)
-                            BoxPart(line.hue) { CardPart { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { s.place(it)!! }, clips.map { it.n },
+                            val peaks = rememberSessionPeaks(s, all, s.obs?.file in savedHere)
+                            val words = sessionWaveWords(s, peaks)
+                            BoxPart(line.hue) { CardPart { OpenSound(peaks, s.lengthMs, clips.map { s.place(it)!! }, clips.map { it.n },
                                 headMs = if (playing) playbackNow.value.posMs else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
                                 onSeek = { ms ->
                                     when {
@@ -622,7 +626,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                         s.obs != null -> ListDo.playObs(s.obs.file, 0)
                                         else -> { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(s.kept!!, s.lengthMs, from) }
                                     }
-                                }, tone = tone, obs = s.kept?.let(::swappedStretches).orEmpty()) } }
+                                }, tone = tone, obs = s.kept?.let(::swappedStretches).orEmpty(), words = words) } }
                         }
                         is Line.SyncLine -> item(line.key) {
                             val r = line.s.kept!!
@@ -823,7 +827,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             onOpenClip = { entry, clip -> keptMenu = null; info = "$entry|$clip" }, onClipList = { listFor = it },
             onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
             onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })
-        else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(s.at, settings.keepDays) else "Sound on this phone"),
+        else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(s.at, settings.keepDays) else keptSoundWords(s)),
             hasSound = k.segments.isNotEmpty(),
             onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
             onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })

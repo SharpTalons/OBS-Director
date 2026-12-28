@@ -125,6 +125,7 @@ import dev.sharptalons.obsdirector.audio.ClipPlaylist
 import androidx.media3.common.C
 import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.core.Outlines
+import dev.sharptalons.obsdirector.core.Wave
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipRepair
@@ -282,6 +283,23 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
         }
         value?.let { synchronized(sessionPeaks) { sessionPeaks[key] = it } }
     }.value
+}
+
+/** The words in place of session [s]'s waveform (null: [peaks] is drawn). The one still going on has none. */
+@Composable
+internal fun sessionWaveWords(s: ListSession, peaks: FloatArray?): String? {
+    if (s.live) return null
+    // (nothing of no length is ever made)
+    if (s.lengthMs <= 0) return Wave.NONE.words
+    val key = s.obs?.let { Outlines.obsKey(it.file) } ?: Outlines.keptKey(s.id)
+    return waveWords(key, peaks)
+}
+
+/** The card's line for a session with its own sound: here, or, once it was looked for in vain, not (as its waveform's place says). */
+@Composable
+internal fun keptSoundWords(s: ListSession): String {
+    val made by Outlines.version.collectAsState()
+    return remember(made, s.id) { if (Outlines.state(Outlines.keptKey(s.id)) == Wave.NONE) Wave.NONE.words!! else "Sound on this phone" }
 }
 
 /** "Kept until Monday 11 January" (null when kept until it is deleted). */
@@ -522,15 +540,16 @@ internal fun CardPart(sides: Dp = CARD_INSET, ends: Boolean = false, content: @C
 /** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */
 @Composable
 internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<Float>>, title: String, lengthMs: Long = 0,
-                        obs: List<Pair<Long, Long>> = emptyList(), onOpen: () -> Unit) {
+                        obs: List<Pair<Long, Long>> = emptyList(), words: String? = null, onOpen: () -> Unit) {
     // 48 dp to touch, the sound drawn 36 dp high in it
-    Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(48.dp).clickable(role = Role.Button, onClickLabel = "Open", onClick = onOpen)
-        .semantics { contentDescription = "The sound of $title" + (swappedWords(obs)?.let { ". $it" } ?: "") }.padding(vertical = 6.dp)
+    Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).heightIn(min = 48.dp).then(if (words == null) Modifier.height(48.dp) else Modifier).clickable(role = Role.Button, onClickLabel = "Open", onClick = onOpen)
+        .semantics { contentDescription = "The sound of $title" + (words?.let { ". $it" } ?: "") + (swappedWords(obs)?.let { ". $it" } ?: "") }.padding(vertical = 6.dp)
         .clip(RoundedCornerShape(10.dp)).background(SoundGround).obsMarks(shares(obs, lengthMs))) {
         if (lit.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
             lit.forEach { r -> val x0 = r.start * size.width; drawRect(T.litStretch, Offset(x0, 0f), Size(maxOf(4.dp.toPx(), r.endInclusive * size.width - x0), size.height)) }
         }
-        SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp), lit = lit)
+        if (words != null) WaveWords(words, Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal = 4.dp))
+        else SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 6.dp), lit = lit)
     }
 }
 
@@ -542,7 +561,7 @@ internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<
 @Composable
 internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?, playing: Boolean,
                        sound: SessionSound, said: String?, onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, onPlay: () -> Unit, tone: DayTone,
-                       obs: List<Pair<Long, Long>> = emptyList()) {
+                       obs: List<Pair<Long, Long>> = emptyList(), words: String? = null) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.padding(bottom = 0.dp)) {
@@ -563,7 +582,7 @@ internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long
                         contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Headphones, null, tint = T.muted, modifier = Modifier.size(24.dp)) }
                 }
             }
-            Box(Modifier.weight(1f)) { SessionWave(peaks, lengthMs, spans, numbers, headMs, onSeek, onNumber, height = 56.dp, tone = tone, obs = obs) }
+            Box(Modifier.weight(1f)) { SessionWave(peaks, lengthMs, spans, numbers, headMs, onSeek, onNumber, height = 56.dp, tone = tone, obs = obs, words = words) }
         }
         if (obs.isNotEmpty()) ObsLegend(Modifier.padding(start = 66.dp, top = 4.dp))
         val line = when {
@@ -584,7 +603,8 @@ internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long
  */
 @Composable
 internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?,
-                         onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, height: Dp = 48.dp, tone: DayTone, obs: List<Pair<Long, Long>> = emptyList()) {
+                         onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, height: Dp = 48.dp, tone: DayTone, obs: List<Pair<Long, Long>> = emptyList(),
+                         words: String? = null) {
     val seek by rememberUpdatedState(onSeek)
     val len by rememberUpdatedState(lengthMs.coerceAtLeast(1))
     var scrub by remember { mutableStateOf<Float?>(null) } // a share of the width, while dragging
@@ -620,9 +640,9 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
                 }
             }
             val lit = spans.map { (a, b) -> (a.toFloat() / len)..(b.toFloat() / len) }
-            Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(12.dp)).background(SoundGround).testTag("sessionWave")
+            Box((if (words == null) Modifier.height(height) else Modifier.heightIn(min = height)).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SoundGround).testTag("sessionWave")
                 .semantics {
-                    contentDescription = "The session's sound" + (swappedWords(obs)?.let { ". $it" } ?: "")
+                    contentDescription = "The session's sound" + (words?.let { ". $it" } ?: "") + (swappedWords(obs)?.let { ". $it" } ?: "")
                     stateDescription = headMs?.let { clipLength(it) + " of " + clipLength(len) } ?: clipLength(len)
                     progressBarRangeInfo = ProgressBarRangeInfo((headMs ?: 0L).toFloat() / len, 0f..1f)
                     setProgress { v -> seek((v.coerceIn(0f, 1f) * len).toLong()); true }
@@ -642,7 +662,8 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
                         drawRoundRect(hl, Offset(x0, 0f), Size(x1 - x0, size.height), CornerRadius(6.dp.toPx()))
                     }
                 }
-                SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 6.dp), lit = lit)
+                if (words != null) WaveWords(words, Modifier.fillMaxWidth().align(Alignment.Center).padding(horizontal = 4.dp, vertical = 4.dp))
+                else SoundBars(peaks, Modifier.fillMaxSize().padding(horizontal = 2.dp, vertical = 6.dp), lit = lit)
                 val line = scrub ?: headMs?.let { it.toFloat() / len }
                 if (line != null) Canvas(Modifier.fillMaxSize()) {
                     val x = line.coerceIn(0f, 1f) * size.width
@@ -806,15 +827,24 @@ internal fun stepIcon(s: VideoStep): ImageVector = when (s) {
 @Composable
 private fun ClipThumb(x: ListClip, video: PhoneVideo?, playing: Boolean, loading: Boolean, tone: DayTone, onClick: () -> Unit) {
     val label = x.c.shortName()
+    // (a clip still being recorded has its bars from the loudness alone)
+    val words = if (video != null || x.r.live) null else waveWords(Outlines.clipKey(x.c.id), rememberClipPeaks(x.r, x.c))
     // 104×66, taller only when large text needs the room for its number and length
-    Box(Modifier.width(104.dp).heightIn(min = 66.dp).clip(RoundedCornerShape(14.dp)).background(if (video != null) Color.Black else SoundGround)
+    Box(Modifier.width(if (words != null && bigText()) 180.dp else 104.dp).heightIn(min = 66.dp).clip(RoundedCornerShape(14.dp)).background(if (video != null) Color.Black else SoundGround)
         .clickable(role = Role.Button, onClick = onClick)
-        .semantics { contentDescription = (if (playing) "Stop " else if (video != null) "Play the video of " else "Play ") + label }, contentAlignment = Alignment.Center) {
+        .semantics { contentDescription = (if (playing) "Stop " else if (video != null) "Play the video of " else "Play ") + label + (words?.let { ". $it" } ?: "") },
+        contentAlignment = Alignment.Center) {
         if (video != null) {
             val frame = rememberFrame(video.path, video.savedAt)
             // the frame fills the box, cropped from the middle; it never sets the box's height (a tall phone video would stretch the row)
             if (frame != null) Image(frame, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-        } else SoundBars(rememberClipPeaks(x.r, x.c), Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp))
+        } else {
+            val peaks = rememberClipPeaks(x.r, x.c)
+            // (room above and below for the number and the length)
+            val grown = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            if (words != null) WaveWords(words, Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 25.dp * grown, bottom = 22.dp * grown))
+            else SoundBars(peaks, Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 10.dp))
+        }
         when {
             loading -> CircularProgressIndicator(Modifier.size(24.dp), color = T.primary, strokeWidth = 2.5.dp)
             playing -> Box(Modifier.size(32.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {

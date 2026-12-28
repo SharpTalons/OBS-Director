@@ -131,4 +131,25 @@ class OutlinesTest {
         assertEquals(250, again.size)
         assertTrue("took $ms ms", ms < 150)
     }
+
+    // ---- every session's own waveform (the card of every kept session draws it)
+
+    private fun kept(envelope: List<Float> = emptyList(), piece: String = "a.aac") =
+        session(envelope = envelope).copy(segments = listOf(AudioSeg(piece, 0, 600_000)))
+
+    @Test fun aSessionObsRecordedGetsItsOwnWaveformToo() {
+        val store = OutlineStore(dir)
+        pass(store, listOf(kept()))
+        val o = store[Outlines.keptKey("session-1")]
+        assertNotNull("the session's card draws this", o)
+        assertTrue(o!!.peaks.any { it > 0f })
+    }
+
+    @Test fun afterASwapTheSessionsWaveformIsMadeFromItsNewFile() {
+        val store = OutlineStore(dir)
+        pass(store, listOf(kept()))
+        val before = store[Outlines.keptKey("session-1")]?.stamp
+        pass(store, listOf(kept(piece = "swapped.m4a")))
+        assertTrue(before != null && before != store[Outlines.keptKey("session-1")]!!.stamp)
+    }
 }

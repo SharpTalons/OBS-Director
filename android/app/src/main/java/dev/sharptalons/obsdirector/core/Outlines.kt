@@ -1,8 +1,8 @@
 package dev.sharptalons.obsdirector.core
 
 import android.content.Context
-import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.ui.fileEnvelope
 import dev.sharptalons.obsdirector.ui.roughPeaks
@@ -37,6 +37,21 @@ class Outline(val stamp: String, val sound: Boolean, val fromMs: Long, val toMs:
     internal companion object { const val UNKNOWN = 255 }
 }
 
+/** What stands where a waveform goes: the waveform, or the words for why there isn't one. */
+enum class Wave(val words: String?) {
+    SHOWN(null), MAKING("Making the waveform\u2026"), NONE("No sound on this phone"), FAILED("Couldn't read its sound");
+
+    companion object {
+        /** For outline [o] (null: not made yet); [unreadable]: reading its sound failed in this run of the app. */
+        fun of(o: Outline?, unreadable: Boolean): Wave = when {
+            // (nothing but silence is a waveform: a thin line)
+            o != null && o.peaks.any { it >= 0f } -> SHOWN
+            o == null || !o.done -> if (unreadable) FAILED else MAKING
+            else -> NONE
+        }
+    }
+}
+
 /** The outlines as files in filesDir/waveforms, one each, and all of them in memory once [load] has read them. */
 class OutlineStore(private val dir: File?) {
     private val all = java.util.concurrent.ConcurrentHashMap<String, Outline>()
@@ -44,6 +59,11 @@ class OutlineStore(private val dir: File?) {
     operator fun get(key: String): Outline? = all[key]
     /** what a read failed for in this run of the app ("key stamp"): tried again at the next start */
     internal val failed: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** the outlines whose sound couldn't be read in this run of the app */
+    internal val unreadable: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    fun state(key: String): Wave = Wave.of(all[key], key in unreadable)
 
     /** A damaged file is left out, so it is made again. */
     fun load() {
@@ -206,7 +226,11 @@ object Outlines {
 
     /** One outline that should be there. [loud] costs nothing; [sound] reads the audio; [sig]: what audio there is to read. */
     class Want(val key: String, val stamp: String, val fromMs: Long, val toMs: Long,
-               val loud: () -> FloatArray?, val sound: () -> Read?, val sig: () -> String, val whole: Boolean = false, val name: String = "")
+               val loud: () -> FloatArray?, val sound: () -> Read?, val sig: () -> String, val whole: Boolean = false, val name: String = "",
+               /** when the sound was made, for the newest first */
+               val at: Long = 0,
+               /** whether any file on this phone holds some of it */
+               val has: () -> Boolean = { true })
 
     /** What reading the sound gave. */
     class Read(val peaks: FloatArray?, val failed: Boolean)
@@ -224,10 +248,11 @@ object Outlines {
                 if (c.fromOwn) null else mended(c, envelope(r)).takeIf { it.size * 100L >= c.endMs - 1000 }?.let { roughPeaks(it, c.startMs, c.endMs) }?.let(::gaps)
             },
             sound = {
-                val p = clipSound(r, c)?.takeIf { p -> p.any { it > 0f } }
+                // (all zeros that were decoded is real silence: drawn as a thin line)
+                val p = clipSound(r, c)?.takeIf { p -> p.isNotEmpty() }
                 // nothing from files that are there: the decoder's doing, not silence
                 Read(p, p == null && clipSig(r, c).isNotEmpty())
-            }, sig = { clipSig(r, c) })
+            }, sig = { clipSig(r, c) }, at = r.startedAt + c.startMs, has = { r.live || clipSig(r, c).isNotEmpty() })
         for (o in obs) {
             if (o.live) continue
             val of = recs.filter { stretches(it, o.file).isNotEmpty() }
@@ -242,10 +267,11 @@ object Outlines {
             })?.let(::measured)
             out += Want(obsKey(o.file), stamp, 0, o.durationMs, loud = { loud() },
                 sound = { merge(o.durationMs, loud(), pieces(o, of)).let { m -> files = m; Read(m.values.takeIf { m.known > 0 } ?: m.values, m.failed) } },
-                sig = { "" }, whole = true, name = o.file)
+                sig = { "" }, whole = true, name = o.file, at = o.startedAt, has = { pieces(o, of).isNotEmpty() })
         }
         for (r in recs) {
-            if (!r.session || r.live || r.obs.isNotEmpty()) continue
+            // every session's card draws its own, whether OBS recorded it or not
+            if (!r.session || r.live) continue
             val length = r.durationMs.takeIf { it > 0 } ?: r.segments.maxOfOrNull { it.endMs } ?: continue
             // the session as a recording of its own, in its own time
             val own = r.copy(session = true, obs = listOf(ObsSpan(r.file, 0, length, 0)))
@@ -253,23 +279,32 @@ object Outlines {
             fun loud(): FloatArray? = envelope(r).takeIf { it.isNotEmpty() }?.let { e ->
                 measured(FloatArray((length / 100).toInt()) { e.getOrElse(it) { 0f } })
             }
-            out += Want(keptKey(r.file), "$length|${r.envelope.size}|" + sig(self, listOf(own)), 0, length, loud = { loud() },
+            // (the pieces' names too: a session given OBS's sound has a new file)
+            out += Want(keptKey(r.file), "$length|${r.envelope.size}|${r.segments.joinToString { it.name }.hashCode()}|" + sig(self, listOf(own)), 0, length, loud = { loud() },
                 sound = { merge(length, loud(), pieces(self, listOf(own))).let { Read(it.values, it.failed) } },
-                sig = { "" }, whole = true, name = r.file)
+                sig = { "" }, whole = true, name = r.file, at = r.startedAt, has = { pieces(self, listOf(own)).isNotEmpty() })
         }
         return out
     }
 
     /**
      * Makes what of [wants] isn't in [store] as it should be: first all that loudness gives, then, while [may] says so, from the
-     * sound. [first]: what is on screen. [made] is told after each stretch of work that changed something.
+     * sound: what is in [first] (on screen, and it may grow meanwhile) before the rest, then the newest first. [made] is told
+     * after each stretch of work that changed something. Returns how many were read from their sound or found to have none.
      */
-    fun make(store: OutlineStore, wants: List<Want>, may: () -> Boolean, first: Set<String> = emptySet(), made: () -> Unit = {}) {
+    fun make(store: OutlineStore, wants: List<Want>, may: () -> Boolean, first: Set<String> = emptySet(), made: () -> Unit = {}): Int {
         fun current(w: Want): Boolean = store[w.key]?.let { it.stamp == w.stamp && it.bytes.isNotEmpty() && (it.done || "${w.key} ${w.stamp}" in store.failed) } == true
-        val order = wants.sortedByDescending { it.key in first }
         val left = ArrayList<Pair<Want, FloatArray?>>()
         var changed = false
-        for (w in order) {
+        var done = 0
+        for (w in wants.sortedWith(compareByDescending<Want> { it.key in first }.thenByDescending { it.at })) {
+            // no file holds any of it: said so, whatever loudness was kept (a file that comes gives it another stamp)
+            if (!runCatching { w.has() }.getOrDefault(true)) {
+                val none = "${w.stamp}|none"
+                if (store[w.key]?.stamp != none) { store.put(w.key, outline(null, none, false, w.fromMs, w.toMs)); changed = true; done++ }
+                store.unreadable -= w.key
+                continue
+            }
             if (current(w)) continue
             val loud = runCatching { w.loud() }.getOrNull()
             val whole = loud != null && loud.none { it < 0f }
@@ -277,26 +312,33 @@ object Outlines {
             // what is known already is shown meanwhile
             if (loud != null && loud.any { it >= 0f } && (whole || store[w.key]?.stamp != w.stamp)) {
                 store.put(w.key, outline(loud, w.stamp, false, w.fromMs, w.toMs, done = whole)); changed = true
+                if (whole) { store.unreadable -= w.key; done++ }
             }
         }
         if (changed) made()
-        for ((w, loud) in left) {
-            if (!may()) return
+        while (left.isNotEmpty()) {
+            if (!may()) break
+            val (w, loud) = left.removeAt(left.indexOfFirst { it.first.key in first }.coerceAtLeast(0))
             // a clip looked for already with nothing there, and nothing new to look in
             val none = if (w.whole) w.stamp else "${w.stamp}|none:${runCatching { w.sig() }.getOrDefault("")}"
             if (!w.whole && store[w.key]?.let { it.stamp == none && (it.done || "${w.key} ${w.stamp}" in store.failed) } == true) continue
             val result = runCatching { w.sound() }
             result.exceptionOrNull()?.let { AppLog.w("waveforms", "Couldn't read a sound for its waveform: ${it.message}") }
             val read = result.getOrNull()
-            if (read == null || read.failed) store.failed += "${w.key} ${w.stamp}"
-            if (read == null) continue
+            val failed = read == null || read.failed
+            if (failed) store.failed += "${w.key} ${w.stamp}"
             // no sound for a clip some of whose loudness is known: what is known stays
-            val partly = !w.whole && read.peaks == null && loud != null && loud.any { it >= 0f }
-            val empty = !w.whole && read.peaks == null && !partly
-            store.put(w.key, outline(if (partly) loud else read.peaks, if (empty) none else w.stamp, !partly, w.fromMs, w.toMs, done = !read.failed))
-            if (w.whole) say(w.name, read)
+            val partly = !w.whole && read?.peaks == null && loud != null && loud.any { it >= 0f }
+            val empty = !w.whole && read?.peaks == null && !partly
+            if (read != null) store.put(w.key, outline(if (partly) loud else read.peaks, if (empty) none else w.stamp, !partly, w.fromMs, w.toMs, done = !failed))
+            // the read gave up altogether: nothing is kept but that it was tried
+            else if (store[w.key]?.peaks?.any { it >= 0f } != true) store.put(w.key, outline(null, w.stamp, false, w.fromMs, w.toMs, done = false))
+            if (failed && store[w.key]?.peaks?.any { it >= 0f } != true) store.unreadable += w.key else store.unreadable -= w.key
+            if (w.whole && read != null) say(w.name, read)
+            done++
             made()
         }
+        return done
     }
 
     /** One line for a recording whose waveform is left incomplete. */
@@ -316,22 +358,24 @@ object Outlines {
     /** goes up when outlines arrive */
     val version: StateFlow<Int> get() = versionState
     operator fun get(key: String): Outline? = store[key]
+    fun state(key: String): Wave = store.state(key)
 
     private val wanted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val again = Channel<Unit>(Channel.CONFLATED)
-    private var power: PowerManager? = null
 
     /** A screen shows [key] and has no outline: it goes first. */
     fun want(key: String) { if (wanted.add(key)) again.trySend(Unit) }
 
-    /** Whether reading sound is allowed now: not while monitoring, exporting or bringing a video, or saving battery. */
-    private fun maySound(): Boolean = !Director.listening.value && Busy.now.value.isEmpty() && PhoneVideos.coming.value.isEmpty() &&
-        !RescueRun.running.value && power?.isPowerSaveMode != true
+    /**
+     * Whether reading sound is allowed now: as for a session's new sound, not while listening live to a recording that is
+     * running nor just after a dropout; nor during an export or a rescue. Battery saver doesn't hold it back.
+     */
+    private fun maySound(): Boolean = !(Director.listening.value && Director.link.value == LinkState.CONNECTED && Director.status.value.recActive) &&
+        SystemClock.elapsedRealtime() - Director.lastDropoutAt >= 10_000 && Busy.now.value.isEmpty() && !RescueRun.running.value
 
     /** [load] at once, then whatever is missing, again as the list changes. */
     fun start(context: Context) {
         val app = context.applicationContext
-        power = app.getSystemService(PowerManager::class.java)
         val kept = OutlineStore(File(app.filesDir, "waveforms"))
         store = kept
         val thread = java.util.concurrent.Executors.newSingleThreadExecutor { run -> Thread(run, "outlines") }
@@ -349,10 +393,17 @@ object Outlines {
             scope.launch { Director.aacJobs.collect { again.trySend(Unit) } }
             while (true) {
                 runCatching { pass(app, kept) }.onFailure { AppLog.e("waveforms", "Making waveforms failed.", it) }
-                // and now and then: monitoring or battery saver may have ended
+                // and now and then: monitoring or an export may have ended
                 withTimeoutOrNull(20_000) { again.receive() }
             }
         }
+    }
+
+    /** One line when some were made: how things stand. */
+    private fun summary(kept: OutlineStore, wants: List<Want>) {
+        val states = wants.groupingBy { kept.state(it.key) }.eachCount()
+        AppLog.i("waveforms", "Waveforms: ${states[Wave.SHOWN] ?: 0} made, ${states[Wave.NONE] ?: 0} with no sound on this phone, " +
+            "${states[Wave.FAILED] ?: 0} couldn't be read" + (states[Wave.MAKING]?.let { ", $it still to make" } ?: "") + ".")
     }
 
     private fun pass(app: Context, kept: OutlineStore) {
@@ -369,6 +420,7 @@ object Outlines {
             clipSig = { r, c -> Director.savedClipAudio(r, c, c.startMs, c.endMs).joinToString { "${it.first.name}:${it.first.length()}" } },
             pieces = { o, all -> pieces(app.filesDir, o, all, aac(o)) { f, ms -> read(f.name) { PeaksCache.read(app, f, ms, screen = obsKey(o.file) in seen || keptKey(o.file) in seen) } } },
             sig = { o, all -> signature(app.filesDir, o, all, aac(o)) })
-        make(kept, wants, ::maySound, seen) { versionState.update { it + 1 } }
+        // (what is on screen is asked for as it goes, so the set itself is given)
+        if (make(kept, wants, ::maySound, wanted) { versionState.update { it + 1 } } > 0) summary(kept, wants)
     }
 }

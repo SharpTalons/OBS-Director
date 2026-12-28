@@ -71,6 +71,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import dev.sharptalons.obsdirector.core.Outline
 import dev.sharptalons.obsdirector.core.Outlines
+import dev.sharptalons.obsdirector.core.Wave
 import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Booth
@@ -170,6 +171,26 @@ internal fun rememberOutline(key: String?): Outline? {
     val kept = remember(key, version) { key?.let { Outlines[it] } }
     if (kept == null && key != null) LaunchedEffect(key) { Outlines.want(key) }
     return kept
+}
+
+/** The words that stand in place of the waveform of [key] (null: draw it). [known]: what would be drawn has sound in it. */
+@Composable
+internal fun waveWords(key: String, known: FloatArray?): String? {
+    val version by Outlines.version.collectAsState()
+    return remember(key, version, known) {
+        val state = Outlines.state(key)
+        // (before the outline is made, the loudness kept while recording is a waveform already)
+        if (state == Wave.MAKING && known?.any { it > 0f } == true) null else state.words
+    }
+}
+
+/** [words] in the waveform's place: quiet, in the middle. */
+@Composable
+internal fun WaveWords(words: String, modifier: Modifier = Modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        Text(words, style = Type.small.copy(color = T.text2), textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics { })
+    }
 }
 
 /**

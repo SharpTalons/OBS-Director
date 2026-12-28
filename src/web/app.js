@@ -4200,11 +4200,32 @@ function structureKey() {
 }
 
 /** Rebuild the screen. Whatever is being typed (text, cursor, focus) carries over. */
+/* A press on a key: the page is rebuilt only after its tap, because a key replaced under the finger gets no click. A press
+ * held for half a second or moved away is no tap. Start clip keeps its own press through a rebuild. */
+let tapDown = null, tapLate = false, tapTimer = 0;
+function tapOver() { clearTimeout(tapTimer); tapDown = null; if (tapLate) render(); }
+addEventListener('pointerdown', (e) => {
+	const key = e.button === 0 && e.isPrimary !== false && e.target.closest && e.target.closest('button, a, summary, label, [role=button]');
+	if (!key || key.closest('[data-hold]')) return;
+	clearTimeout(tapTimer);
+	tapDown = { id: e.pointerId, x: e.clientX, y: e.clientY };
+	tapTimer = setTimeout(tapOver, 500);
+}, true);
+addEventListener('pointermove', (e) => { if (tapDown && e.pointerId === tapDown.id && Math.abs(e.clientX - tapDown.x) + Math.abs(e.clientY - tapDown.y) > 12) tapOver(); }, true);
+addEventListener('pointercancel', () => { if (tapDown) tapOver(); }, true);
+/* the click comes right after; this is for a press let go beside its key */
+addEventListener('pointerup', () => { if (tapDown) { clearTimeout(tapTimer); tapTimer = setTimeout(tapOver, 100); } }, true);
+/* what the tap does may rebuild the page at once; if it didn't, the rebuild that waited comes after it */
+addEventListener('click', () => { tapDown = null; }, true);
+addEventListener('click', () => { if (tapLate) tapOver(); });
 function render() {
 	/* not before the kept waveforms are in (see the start, at the end) */
 	if (!render.ready) return;
 	/* nor under a finger on a slider: once it lets go */
 	if (amountDrag) { if (amountDrag.isConnected) { amountDrag.late = true; return; } amountDrag = null; }
+	/* nor between a finger's down and up on a key, which would lose the tap */
+	if (tapDown) { tapLate = true; return; }
+	tapLate = false;
 	if (view.resumeListen && !view.edit && view.name === 'monitor' && state.link === 'connected') {
 		view.resumeListen = false;
 		audio.start();

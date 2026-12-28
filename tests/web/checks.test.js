@@ -295,7 +295,8 @@ check('Edit audio brings the playhead into view when it plays, and Center playhe
 	for (let i = 0; i < 12; i++) await strip.press('ArrowRight');
 	await until(() => headAt(page), (at) => at >= 0 && at <= 0.85, 'back to the playhead');
 	/* a held mouse is not fought; let go, and the view goes back */
-	const box = await strip.boundingBox();
+	/* (none while the page is being rebuilt) */
+	const box = await until(() => strip.boundingBox(), Boolean, 'the strip');
 	await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
 	await page.mouse.down();
 	await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2, { steps: 4 });
@@ -327,6 +328,35 @@ check('Extract video asks the PC at once, and the clip says it is in the queue',
 	assert.equal(asked.args.file, 'one.mkv');
 	assert.equal(asked.args.clipId, 'c1');
 	await page.getByRole('dialog').getByText(/^(In the queue|Next)/).first().waitFor();
+});
+
+check('a tap is not lost when the page is rebuilt under the finger, and the rebuild comes after it', { recordings: service() }, async (page) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	const row = page.getByRole('button', { name: /^Clip info: Welcome/ });
+	const press = async () => {
+		const box = await until(() => row.boundingBox(), Boolean, 'the row');
+		await page.mouse.move(box.x + 80, box.y + 20);
+		await page.mouse.down();
+		await page.evaluate(() => { window.was = document.querySelector('.sp-open'); render(); });
+		assert.equal(await page.evaluate(() => was.isConnected), true, 'it waits');
+	};
+	const rebuilt = () => until(() => page.evaluate(() => !was.isConnected), Boolean, 'rebuilt');
+	await press();
+	await page.mouse.up();
+	await page.locator('dialog.ci-page').waitFor();
+	await rebuilt();
+	await page.keyboard.press('Escape');
+	await page.locator('dialog.ci-page').waitFor({ state: 'detached' });
+	/* moved away, or held: no tap, and the page doesn't wait for it */
+	await press();
+	await page.mouse.move(5, 500);
+	await rebuilt();
+	await page.mouse.up();
+	await press();
+	await page.clock.runFor(600);
+	await rebuilt();
+	await page.mouse.up();
 });
 
 check('a clip marked while OBS records is saved, in that recording', { pc: (pc) => { pc.rec = { active: true, paused: false, fileTimeMs: 600000, file: 'live.mkv', nextName: '' }; } }, async (page) => {

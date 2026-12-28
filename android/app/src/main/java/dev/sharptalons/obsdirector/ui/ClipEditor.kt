@@ -679,7 +679,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val strip: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundKey(Icons.Outlined.ZoomOut, "Zoom out", enabled = duration <= 0 || aim.last - aim.first < widest.last - widest.first) { zoom(2.0) }
-            Overview(envelope, loudest, duration, view, start, end, head, cuts, Modifier.weight(1f).height(36.dp), onTouch = { touch(it) }) { v ->
+            Overview(envelope, loudest, duration, view, start, end, head, cuts, Modifier.weight(1f).height(36.dp), onTouch = { touch(it) }, obs = swappedStretches(r)) { v ->
                 jump(EditView.clamp(v.first, v.last - v.first, durationNow, view))
             }
             RoundKey(Icons.Outlined.ZoomIn, "Zoom in", enabled = aim.last - aim.first > EditView.MIN_SPAN) { zoom(0.5) }
@@ -1377,7 +1377,7 @@ private fun SoundView(
  */
 @Composable
 private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view: LongRange, start: Long, end: Long, head: Long,
-                     cuts: List<Skip>, modifier: Modifier, onTouch: (Boolean) -> Unit, onChange: (LongRange) -> Unit) {
+                     cuts: List<Skip>, modifier: Modifier, onTouch: (Boolean) -> Unit, obs: List<Pair<Long, Long>> = emptyList(), onChange: (LongRange) -> Unit) {
     val total = maxOf(duration, end, 1L)
     val changer by rememberUpdatedState(onChange)
     val viewNow by rememberUpdatedState(view)
@@ -1412,9 +1412,10 @@ private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view
         val from = view.first + by * span / 2
         onChange(from..(from + span))
     }
-    Canvas(modifier.onSizeChanged { width = it.width }
+    Canvas(modifier.onSizeChanged { width = it.width }.obsMarks(shares(obs, total))
         .semantics {
-            contentDescription = "Whole recording, ${hms(total)}. Showing ${hms(view.first.coerceAtLeast(0))} to ${hms(view.last.coerceAtMost(total))}."
+            contentDescription = "Whole recording, ${hms(total)}. Showing ${hms(view.first.coerceAtLeast(0))} to ${hms(view.last.coerceAtMost(total))}." +
+                (swappedWords(obs)?.let { " $it." } ?: "")
             customActions = listOf(CustomAccessibilityAction("Show earlier") { along(-1); true }, CustomAccessibilityAction("Show later") { along(1); true })
         }
         .pointerInput(Unit) {

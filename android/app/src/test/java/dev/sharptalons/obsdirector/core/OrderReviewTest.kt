@@ -141,7 +141,7 @@ class OrderReviewTest {
 
     @Test fun `a search lists clips outside any recording newest first`() {
         val r = Recording("s", at("2026-03-07 10:00:00"), clips = listOf(Clip("old", 0, 1000, note = "n", createdAt = at("2026-03-07 10:00:00")),
-            Clip("new", 5000, 6000, note = "n", createdAt = at("2026-03-07 11:00:00"))), session = true, live = true)
+            Clip("new", 5000, 6000, note = "n", createdAt = at("2026-03-07 11:00:00"))), session = true)
         val (sessions, loose) = listSessions(listOf(r), emptyList(), emptyMap(), "me")
         for (filter in listOf(ListFilter(), ListFilter(note = true)))
             assertEquals(listOf("new", "old"), listLines(sessions, loose, { true }, filter, { false }, false).filterIsInstance<Line.Row>().map { it.x.c.id })

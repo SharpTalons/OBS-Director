@@ -162,6 +162,10 @@ internal fun playingOf(all: List<Recording>, key: String): Playing {
         return if (runCatching { Director.aacFile(file).exists() }.getOrDefault(true)) Playing(file.substringBeforeLast('.') + ".m4a", "OBS recording, saved on this phone", null, null, file)
             else Playing(file.substringBeforeLast('.'), "OBS recording, heard on this phone", null, null, file)
     }
+    // a session's whole sound
+    if (key.startsWith("session:")) all.firstOrNull { it.file == key.removePrefix("session:") }?.let {
+        return Playing(sessionDateWords(it.startedAt), "Session, saved on this phone", it, null, null)
+    }
     val r = all.firstOrNull { key.startsWith(it.file + ":") }
     val c = r?.clips?.firstOrNull { clipKey(r, it) == key }
     return if (r != null && c != null) Playing(clipTitle(r, c), "${clipClock(r, c)} · ${recordingDay(c.createdAt)}", r, c, null)
@@ -468,6 +472,8 @@ internal class PageModel(
     val loudness: ((Long) -> Float)?,
     /** the moment (entry time) for a time of the seek bar, for the sound's player */
     val momentOf: (Long) -> Long,
+    /** of a session's sound: the stretches of the seek bar that are OBS's */
+    val obsParts: List<Pair<Long, Long>> = emptyList(),
 )
 
 /** The page, over everything: shown while it's wanted and something plays (or is loading), never in Android's small window. */
@@ -560,7 +566,12 @@ private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolea
     val loud = soundOf(r, c, what.aac, from, to)
     return PageModel(key, false, r, c, what.aac, null, null, c != null && videos.values.any { it.clipId == c.id },
         c?.shortName() ?: what.aac?.substringBeforeLast('.') ?: what.title,
-        listOfNotNull(if (c == null) (if (what.aac == null || Director.aacFile(what.aac).exists()) "AAC file" else "Live sound") else if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else "Live sound",
+        listOfNotNull(when {
+            c != null -> soundLabel(r, c)
+            r != null -> soundLabel(r, Clip("session", 0, to))
+            what.aac == null || Director.aacFile(what.aac).exists() -> "AAC file"
+            else -> "Live sound"
+        },
             c?.let { recordingDay(it.createdAt) } ?: "on this phone").joinToString(" · "),
         c?.tags?.firstOrNull()?.let { tagLabel(it) },
         PlayerTimes.kept(if (p.key == key) p.posMs else from, from, to, skips), PlayerTimes.length(from, to, skips).coerceAtLeast(1), soundOn && !p.paused, soundOn && p.ended, isLoading,
@@ -568,7 +579,8 @@ private fun pageModel(p: ClipPlayer.State, item: VideoNow.Item?, soundOn: Boolea
         when { isLoading -> "Loading…"; p.ended -> "Finished · the live mix is back at full level"; p.paused -> "Paused · the live mix is back at full level"
             else -> "Live mix lowered $duck% while this plays" },
         loud?.let { f -> { t: Long -> f(PlayerTimes.moment(t, from, to, skips)) } },
-        { t -> PlayerTimes.moment(t, from, to, skips) })
+        { t -> PlayerTimes.moment(t, from, to, skips) },
+        if (r != null && c == null) swappedStretches(r) else emptyList())
 }
 
 private fun clipKey0(r: Recording?, c: Clip?, path: String) = if (r != null && c != null) clipKey(r, c) else "video:$path"
@@ -589,6 +601,7 @@ private fun rememberLoud(r: Recording?, c: Clip?, aac: String?, fromMs: Long, to
     fun outline() = kept?.let { soundView(it.peaks, it.fromMs, it.toMs) }
     val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope), kept) {
         when {
+            r != null && c == null && aac == null -> roughPeaks(Director.liveEnvelope(r.file) ?: r.envelope, fromMs, end)?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
             r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.let { soundView(it, fromMs, end) }
                 ?: outline()
                 ?: clipRough(r, fromMs, end)?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
@@ -877,7 +890,7 @@ private fun PageControls(m: PageModel, context: android.content.Context, compact
         // the clip's real sound is the seek bar
         SoundSeekBar(m.lenMs, at, m.loudness, if (compact) 56.dp else 72.dp, m.title,
             onScrub = { scrub = it }, onSeek = { scrub = null; seekTo(m, it) },
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp))
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 20.dp), obs = m.obsParts)
         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
             Text(playTime(at), style = Type.monoSmall.copy(fontWeight = FontWeight.Bold, color = if (scrub != null) T.accent else T.text), modifier = Modifier.weight(1f))
             Text(playTime(m.lenMs), style = Type.monoSmall.copy(color = T.text2))
@@ -945,7 +958,8 @@ private fun RoundKey(icon: ImageVector, label: String, enabled: Boolean = true, 
  */
 @Composable
 internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?, height: Dp, title: String, onScrub: (Long?) -> Unit, onSeek: (Long) -> Unit,
-                          modifier: Modifier = Modifier, light: Boolean = false, unplayed: Color? = null, edged: Boolean = false) {
+                          modifier: Modifier = Modifier, light: Boolean = false, unplayed: Color? = null, edged: Boolean = false,
+                          obs: List<Pair<Long, Long>> = emptyList()) {
     val len by rememberUpdatedState(lenMs.coerceAtLeast(1))
     val scrubber by rememberUpdatedState(onScrub)
     val seeker by rememberUpdatedState(onSeek)
@@ -956,9 +970,9 @@ internal fun SoundSeekBar(lenMs: Long, atMs: Long, loudness: ((Long) -> Float)?,
         val bars = remember(loudness, n, lenMs) { loudness?.let { f -> FloatArray(n) { k -> barLoudness(f, lenMs * k / n, lenMs * (k + 1) / n) } } }
         val played = T.primary
         val rest = unplayed ?: if (light) Color.White.copy(alpha = 0.4f) else T.waveform
-        Canvas(Modifier.fillMaxSize()
+        Canvas(Modifier.fillMaxSize().obsMarks(shares(obs, lenMs))
             .semantics {
-                contentDescription = "Position in $title"
+                contentDescription = "Position in $title" + (swappedWords(obs)?.let { ". $it" } ?: "")
                 stateDescription = "${playTime(atMs)} of ${playTime(lenMs)}"
                 progressBarRangeInfo = ProgressBarRangeInfo(atMs.toFloat(), 0f..lenMs.coerceAtLeast(1).toFloat())
                 setProgress { v -> seeker(v.toLong().coerceIn(0, len)); true }

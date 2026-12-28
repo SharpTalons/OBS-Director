@@ -28,6 +28,7 @@ object T {
     val onPrimaryContainer = Color(0xFFD5E3FF)
     val secondaryContainer = Color(0xFF3C4758)
     val onSecondaryContainer = Color(0xFFD8E3F8)
+    val secondary = Color(0xFFBCC7DC)
     val tertiary = Color(0xFFDBBCE1)
     val tertiaryContainer = Color(0xFF573E5F)
     val onTertiaryContainer = Color(0xFFF8D8FE)
@@ -244,7 +245,7 @@ fun DirectorTheme(content: @Composable () -> Unit) {
             onPrimary = T.onPrimary,
             primaryContainer = T.primaryContainer,
             onPrimaryContainer = T.onPrimaryContainer,
-            secondary = Color(0xFFBCC7DC),
+            secondary = T.secondary,
             secondaryContainer = T.secondaryContainer,
             onSecondaryContainer = T.onSecondaryContainer,
             tertiary = T.tertiary,

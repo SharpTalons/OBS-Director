@@ -408,20 +408,27 @@ internal data class ListClip(val r: Recording, val c: Clip, val file: String?, v
     val videoKey: String? get() = (videoFile ?: file)?.let { "$it|${c.id}" }
 }
 
-/** A session of the list: an OBS recording [obs] with its clips, or a session the phone kept with only its sound ([kept]). */
+/**
+ * A card of the list: a session the phone kept ([kept]) with its clips and the OBS recordings it covers ([files]), or an OBS
+ * recording [obs] that no session card holds.
+ */
 internal data class ListSession(val id: String, val at: Long, val title: String, val obs: ObsRecording?, val kept: Recording?, val clips: List<ListClip>,
                                 /** nothing says when it was made: [at] is the earliest thing known about it */
-                                val dateGuessed: Boolean = false) {
-    val live: Boolean get() = obs?.live == true
+                                val dateGuessed: Boolean = false,
+                                val files: List<ObsRecording> = listOfNotNull(obs)) {
+    val live: Boolean get() = obs?.live == true || kept?.live == true
     val lengthMs: Long get() = obs?.durationMs ?: kept?.let { k -> k.durationMs.takeIf { it > 0 } ?: (k.segments.maxOfOrNull { it.endMs } ?: 0L) } ?: 0L
+
+    /** Where clip [x] is in this card's own time (its sound's): a session's, or an OBS recording's. */
+    fun place(x: ListClip): Pair<Long, Long>? = if (kept != null) x.c.startMs to x.c.endMs else x.inFile?.let { it.startMs to it.endMs }
 }
 
 /**
- * A session the phone kept with no OBS recording: its own sound (with its clips under it, if it has any), or, with neither
- * sound nor clips, an empty one. Only those without clips go on the auto-delete day ([ClipStore.pruneOldAudio]). An entry
- * with clips but no sound at all isn't one: its clips stay loose rows.
+ * Whether the session [r] has a card of its own: it has sound of its own, or is going on now, or is an empty one that no OBS
+ * recording covers. Only those without clips or recordings go on the auto-delete day ([ClipStore.pruneOldAudio]). One whose
+ * sound is gone and was recorded goes under its recording, and one with clips but no sound at all keeps them as loose rows.
  */
-internal fun isKeptSession(r: Recording) = r.session && !r.live && r.obs.isEmpty() && (r.segments.isNotEmpty() || r.clips.isEmpty())
+internal fun isKeptSession(r: Recording) = r.session && (r.live || r.segments.isNotEmpty() || (r.obs.isEmpty() && r.clips.isEmpty()))
 
 /** The number the next clip made from [name]'s sound gets, as [dev.sharptalons.obsdirector.core.Director.nextClip] counts them. */
 internal fun nextClipNumber(all: List<Recording>, name: String): Int {
@@ -457,41 +464,70 @@ internal fun videoFile(r: Recording, c: Clip, onPhone: Set<String>, jobs: List<V
 internal data class OnList(val n: Int, val by: String)
 
 /**
- * The list's sessions and the clips no OBS recording holds: each OBS recording in [obs] with its clips from every entry in
- * [all] (in the recording's order, numbered as on the booth list ([booth], by OBS file and clip id) or else by their place),
- * then the kept sessions. [me] names this phone's own clips.
+ * The list's cards and the clips none of them holds: a card for each session in [all] with the clips marked in it, then one for
+ * each OBS recording in [obs] that no session card holds, with its clips from the other entries. A session with one recording
+ * numbers its clips as on the booth list ([booth], by OBS file and clip id); otherwise in its own order. [me] names this
+ * phone's own clips.
  */
 internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: Map<String, Map<String, OnList>>, me: String,
                           now: Long = System.currentTimeMillis(), videos: Set<String> = emptySet()): Pair<List<ListSession>, List<ListClip>> {
-    val inObs = HashSet<String>()
-    val sessions = obs.map { o ->
-        val its = all.flatMap { r ->
+    val inCard = HashSet<String>()
+    val kept = all.filter { isKeptSession(it) }
+    val spanned = all.flatMapTo(HashSet()) { it.obsFiles() }
+    val going = kept.firstOrNull { it.live }
+    val sessions = kept.map { r ->
+        val files = r.obsFiles().map { f -> obs.firstOrNull { it.file == f } ?: recordingOf(r, f) } +
+            // the recording just begun, before the session has noted it
+            obs.filter { r === going && it.live && it.file !in spanned }
+        val one = files.singleOrNull()?.let { booth[it.file] }.orEmpty()
+        val own = r.clips.sortedBy { it.startMs }
+        val taken = own.mapNotNullTo(HashSet()) { one[it.id]?.n }
+        val its = own.mapIndexed { i, c ->
+            val file = r.homeFile(c)
+            val on = file?.let { booth[it]?.get(c.id) }
+            val n = when {
+                files.size > 1 -> i + 1
+                files.isEmpty() -> c.number.takeIf { it > 0 } ?: (i + 1)
+                else -> one[c.id]?.n ?: generateSequence(i + 1) { it + 1 }.first { taken.add(it) }
+            }
+            ListClip(r, c, file, file?.let { r.partIn(it, c) } ?: c, n, on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
+        }
+        its.forEach { inCard += it.id }
+        ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its, r.startGuessed, files)
+    }
+    val held = sessions.flatMapTo(HashSet()) { s -> s.files.map { it.file } }
+    val others = all.filterNot { isKeptSession(it) }
+    val recordings = obs.mapNotNull { o ->
+        val its = others.flatMap { r ->
             val own = r.clips.associateBy { it.id }
             r.forObsFile(o.file).clips.mapNotNull { fc -> own[fc.id]?.let { Triple(r, it, fc) } }
         }
             .sortedBy { it.third.startMs }
             .mapIndexed { i, (r, c, fc) ->
-                inObs += "${r.file}|${c.id}"
+                inCard += "${r.file}|${c.id}"
                 val on = booth[o.file]?.get(c.id)
                 ListClip(r, c, o.file, fc, on?.n ?: (i + 1), on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos))
             }
-        ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its, all.any { it.file == o.file && it.startGuessed })
-    } + all.filter { isKeptSession(it) }.map { r ->
-        // a kept session's clips, numbered as they were made, in its own time
-        val its = r.clips.sortedBy { it.startMs }.mapIndexed { i, c -> ListClip(r, c, null, c, c.number.takeIf { it > 0 } ?: (i + 1), me, videoFile(r, c, videos)) }
-        its.forEach { inObs += it.id }
-        ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its)
+        if (o.file in held && its.isEmpty()) null
+        else ListSession(o.file, o.startedAt, sessionWords(o.startedAt, now = now), o, null, its, all.any { it.file == o.file && it.startGuessed })
     }
-    val loose = all.flatMap { r -> r.clips.filter { "${r.file}|${it.id}" !in inObs }.map { c -> ListClip(r, c, null, null, c.number, me, videoFile(r, c, videos)) } }
-    return sessions to loose
+    val loose = all.flatMap { r -> r.clips.filter { "${r.file}|${it.id}" !in inCard }.map { c -> ListClip(r, c, null, null, c.number, me, videoFile(r, c, videos)) } }
+    return (recordings + sessions) to loose
+}
+
+/** OBS recording [file] as session [r] alone knows it (one taken off the list here isn't in the phone's list of them). */
+private fun recordingOf(r: Recording, file: String): ObsRecording {
+    val spans = r.obsSpans().filter { it.file == file }
+    return ObsRecording(file, spans.minOf { r.startedAt + it.fromMs - it.fileStartMs }, spans.maxOf { it.fileStartMs + it.toMs - it.fromMs }, false,
+        endedAt = spans.maxOf { r.startedAt + it.toMs })
 }
 
 /**
- * When clip [c]'s card says its session began: the start of the OBS recording in [obs] that holds it (not the entry's own,
- * which may be later or on the next day), a kept session's start, or for a clip in neither, when it was made.
+ * When clip [c]'s card says it began: its session's start, else the start of the OBS recording in [obs] that holds it (not the
+ * entry's own, which may be later or on the next day), else when it was made.
  */
 internal fun cardStart(r: Recording, c: Clip, obs: List<ObsRecording>): Long =
-    obs.firstOrNull { o -> r.forObsFile(o.file).clips.any { it.id == c.id } }?.startedAt ?: if (isKeptSession(r)) r.startedAt else c.createdAt
+    if (isKeptSession(r)) r.startedAt else obs.firstOrNull { o -> r.forObsFile(o.file).clips.any { it.id == c.id } }?.startedAt ?: c.createdAt
 
 /** What a search or the chips ask for: words, Starred, Has a video, Has a note, one tag. [on] when anything but All is chosen. */
 internal data class ListFilter(val query: String = "", val starred: Boolean = false, val video: Boolean = false, val note: Boolean = false, val tag: String? = null) {
@@ -557,8 +593,10 @@ internal sealed class Line(val key: String) {
     class Strip(val s: ListSession) : Line("strip-${s.id}")
     /** an open session's Play and sound with the clips' numbers */
     class Sound(val s: ListSession) : Line("sound-${s.id}")
-    /** an open session's clip list line */
-    class SendLine(val s: ListSession) : Line("send-${s.id}")
+    /** an open session's line about OBS's sound */
+    class SyncLine(val s: ListSession) : Line("sync-${s.id}")
+    /** an open session's clip list line, one for each recording ([file]) */
+    class SendLine(val s: ListSession, val file: String) : Line("send-${s.id}" + if (s.files.size > 1) "|$file" else "")
     /** a clip in its card ([s] its session, null in a card of loose clips); [last] the card's last clip (no hairline under it) */
     class Row(val x: ListClip, val s: ListSession?, val last: Boolean = false) : Line("clip-" + (s?.id ?: "") + "|" + x.id)
     /** an open session without clips: what to do (and, for a kept session, Make a clip from the sound) */
@@ -638,7 +676,8 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
                        controller: Boolean, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
                        recorded: List<RecTimes> = emptyList()): List<Line> {
     // from every recording known, whatever the search shows
-    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) } })
+    val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) }
+        ?: s.files.takeIf { it.isNotEmpty() }?.let { RecTimes(s.id, s.at, s.lengthMs, s.live) } })
     fun rows(xs: List<ListClip>, s: ListSession?) = xs.mapIndexed { i, x -> Line.Row(x, s, last = i == xs.lastIndex) }
     if (filter.on) {
         val all = sessions.flatMap { s -> s.clips.map { it to s } } + loose.map { it to null }
@@ -649,7 +688,7 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             val at = s?.at ?: list.maxOf { it.first.c.createdAt }
             val of = s?.clips?.size ?: loose.count { date(it.c.createdAt) == date(at) }
             // a session's in its own order; loose ones newest first, as the whole list has them
-            val xs = (if (s == null) list.sortedByDescending { (x, _) -> x.c.createdAt } else list.sortedBy { (x, _) -> x.inFile?.startMs ?: x.c.createdAt })
+            val xs = (if (s == null) list.sortedByDescending { (x, _) -> x.c.createdAt } else list.sortedBy { (x, _) -> s.place(x)?.first ?: x.c.createdAt })
                 .map { it.first }
             Card(at, s != null, xs.size, listOf(Line.Match(s, at, list.size, of, list.count { hasVideo(it.first) }, id)) + rows(xs, s) + Line.Foot("match-$id"), s?.let { days[it.id] } ?: at)
         }.sortedByDescending { it.at }
@@ -678,10 +717,12 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
         if (!o) lines += Line.Strip(s)
         else {
             lines += Line.Sound(s)
-            if (s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sent)) lines += Line.SendLine(s)
+            if (s.kept != null && s.files.isNotEmpty()) lines += Line.SyncLine(s)
+            s.files.filter { f -> (if (s.obs != null) s.clips.isNotEmpty() else s.clips.any { it.file == f.file }) || f.file in sent }
+                .forEach { lines += Line.SendLine(s, it.file) }
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
             lines += rows(s.clips, s)
-            if (!controller && s.obs != null && s.clips.isNotEmpty()) lines += Line.OnlyController(s)
+            if (!controller && s.clips.any { it.file != null }) lines += Line.OnlyController(s)
         }
         lines += Line.Foot(s.id)
         lines += Line.End(s)

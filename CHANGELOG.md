@@ -5,6 +5,16 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: a thin line under a session’s waveform shows which parts are OBS’s sound, with an **OBS sound** legend.
+
+### Changed
+- Phone: every session keeps its own card on **Recordings**, with its sync line and everything a recording had.
+- Phone: **Clip info** says whose sound a clip has, with **Sync**, in place of the repair row.
+
+### Fixed
+- Phone: sessions that vanished behind their synced recording are listed again.
+
 ## [0.43.0] - 2026-12-28
 
 ### Added

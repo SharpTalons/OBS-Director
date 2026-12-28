@@ -305,7 +305,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
             if (loading) StudioBusy("Getting the clip's sound…")
             else if (sound == null) StudioNote("This clip's sound isn't on this phone. Photos, words and music still play, and the video is made without it.",
                 action = if (obsFile != null && link == LinkState.CONNECTED && src.id == c.id) "Get it from the PC" else null) {
-                RepairWish.add(clipKey(r, c)); SyncManager.want(obsFile!!, true)
+                SyncManager.want(obsFile!!, true)
                 Director.toast("Asking the PC for the recording's sound. The clip's page shows how it goes.")
             }
         },

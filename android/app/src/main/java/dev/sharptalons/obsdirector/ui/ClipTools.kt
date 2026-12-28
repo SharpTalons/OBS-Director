@@ -102,6 +102,12 @@ internal suspend fun shareClipAudio(context: Context, r: Recording, c: Clip) {
     dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share or save this clip", clip = clipKey(r, c), cut = SavedClips.cutOf(c))
 }
 
+/** Shares a session's whole sound, [lengthMs] long, as it is now. */
+internal suspend fun shareSessionSound(context: Context, r: Recording, lengthMs: Long) {
+    val out = cutClipAudio(context, r, Clip("session", 0, lengthMs, note = "Whole session", createdAt = r.startedAt)) ?: return
+    dev.sharptalons.obsdirector.core.ShareOut.open(context, out, "audio/mp4", "Share sound")
+}
+
 /** Cuts each of [clips] as it is now and opens the share sheet with them all (Recordings › Select › Share). */
 internal suspend fun shareClipsAudio(context: Context, clips: List<Pair<Recording, Clip>>) {
     val made = clips.mapNotNull { (r, c) -> cutClipAudio(context, r, c, quiet = clips.size > 1)?.let { it to (r to c) } }

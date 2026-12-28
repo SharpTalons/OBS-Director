@@ -30,12 +30,9 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.HourglassTop
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -74,7 +71,6 @@ import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Busy
 import dev.sharptalons.obsdirector.core.Clip
-import dev.sharptalons.obsdirector.core.ClipRepair
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.LinkState
@@ -83,32 +79,17 @@ import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.StudioProjects
 import dev.sharptalons.obsdirector.core.isOfClip
-import dev.sharptalons.obsdirector.core.RepairManager
 import dev.sharptalons.obsdirector.core.ShareOut
-import dev.sharptalons.obsdirector.core.Sync
 import dev.sharptalons.obsdirector.core.SyncManager
 import dev.sharptalons.obsdirector.core.VideoEdit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Clips that asked "Sync its audio to repair": once their OBS recording's sound is on the phone,
- * the repair follows by itself, so one press takes it all the way to Repaired.
- */
-object RepairWish {
-    private val state = MutableStateFlow<Set<String>>(emptySet())
-    val wished: StateFlow<Set<String>> get() = state
-    fun add(key: String) { state.value = state.value + key }
-    fun done(key: String) { state.value = state.value - key }
-}
-
-/**
  * The clip info page (0.30, picture 7), dark like the players: Back with the session and day, and the star; the clip's
  * picture (its video's frame, or its real sound on deep blue) that plays it when tapped; Play video and Play audio; its name,
- * times and tags; the video card, the only place that speaks of its video; then plain rows: the sound's repair, the booth
+ * times and tags; the video card, the only place that speaks of its video; then plain rows: whose sound it is, the booth
  * list, Delete clip. Edit note, Edit audio, Send to Clip Studio and Share sit in the bar pinned along the foot. Edit note
  * opens the one note sheet over it and comes back here; Edit audio and Clip Studio open over it, so closing them comes back here too
  * ([editBack]: Edit audio's Save or Cancel asks Recordings to bring this page back, for a page that was closed meanwhile).
@@ -217,9 +198,9 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                     }
                 }, onAgain = { pv?.request() }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else onQueue() })
             }
-            // plain rows: the sound's repair, the booth list, Delete clip
+            // plain rows: whose sound it is, the booth list, Delete clip
             Column {
-                if (!silent) SyncRepairRow(r, c)
+                if (!silent) rememberSwapLine(r, c)?.let { line -> SwapRow(line) { swapDo(r, it, c) } }
                 ClipBoothRow(r, c)
                 ActionRow("Delete clip", Icons.Outlined.DeleteOutline, danger = true, chevron = false, line = false, onClick = onDelete)
             }
@@ -299,67 +280,6 @@ internal fun RowGroup(content: @Composable () -> Unit) {
 }
 
 /**
- * Sync its audio to repair: shown when the clip had dropouts, or once a sync or repair for it has
- * started. One press brings the OBS recording's sound to the phone and repairs the clip from it,
- * and the row says how far it has come: waiting, loading, checking, ready, repairing, finished, or
- * what went wrong, with Try again.
- */
-@Composable
-private fun SyncRepairRow(r: Recording, c: Clip) {
-    val syncs by SyncManager.syncs.collectAsState()
-    val link by Director.link.collectAsState()
-    val wished by RepairWish.wished.collectAsState()
-    val key = clipKey(r, c)
-    val spans = r.obs.filter { it.fromMs < c.endMs && it.toMs > c.startMs }
-    val obsFile = spans.firstOrNull()?.file
-    val sync = obsFile?.let { syncs[it] }
-    val drops = ClipRepair.dropoutMs(c, r)
-    val repaired = c.audioSource == "obs" && c.repairedFile.isNotEmpty()
-    val repairing = c.audioSource == "obs" && !repaired
-    val connected = link == LinkState.CONNECTED
-    val started = key in wished || (sync != null && sync.state != Sync.NONE)
-    if (spans.isEmpty() || (drops == 0L && !repaired && !repairing && !started)) return
-    val ready = sync?.state == Sync.SYNCED && sync.trackMatchesLive && spans.none { it.alignFailed }
-    // asked for, and the sound is here: the repair follows by itself
-    LaunchedEffect(ready, key in wished) {
-        if (ready && key in wished && !repaired && !repairing) { RepairManager.choose(r.file, c.id, "obs"); RepairWish.done(key) }
-    }
-    val dropText = if (drops > 0) "${secondsText(drops)} of dropouts" else "The phone's own sound"
-    fun want() { if (obsFile != null) { RepairWish.add(key); SyncManager.want(obsFile, true) } }
-    when {
-        repaired -> ActionRow("Full quality sound", Icons.Outlined.GraphicEq, tone = Tints.ok, sub = "Repaired from the OBS recording's sound",
-            trailing = "Undo", buttonName = "Undo the repair") {
-            RepairManager.choose(r.file, c.id, "live"); Director.toast("This clip plays the phone's own sound again.")
-        }
-        repairing -> ActionRow("Repairing the sound…", Icons.Outlined.Restore, tone = Tints.blue, working = true, sub = "From the OBS recording")
-        sync == null || sync.state == Sync.NONE -> ActionRow("Live sound", Icons.Outlined.GraphicEq, tone = Tints.amber,
-            sub = "$dropText. Sync its audio to repair any gaps" + (if (connected) "" else " once you connect"), trailing = "Sync",
-            buttonName = "Sync its audio to repair") { want() }
-        sync.state == Sync.WANTED -> ActionRow("Waiting to sync", Icons.Outlined.HourglassTop, tone = Tints.amber, working = connected,
-            sub = if (connected) "Asking the PC for the recording's sound" else "Starts when this phone connects to the PC")
-        sync.state == Sync.WAITING_PC -> ActionRow("Waiting for the PC", Icons.Outlined.HourglassTop, tone = Tints.amber, working = true,
-            sub = "The PC is making a copy of the recording's sound")
-        sync.state == Sync.FETCHING -> {
-            val f = if (sync.bytesTotal > 0) sync.bytesDone.toFloat() / sync.bytesTotal else 0f
-            ActionRow("Loading the sound · ${(f * 100).toInt()}%", Icons.Outlined.FileDownload, tone = Tints.blue, progress = f,
-                sub = if (connected) "Coming from the PC" else "Paused until this phone connects again")
-        }
-        sync.state == Sync.VERIFYING -> ActionRow("Checking the sound", Icons.Outlined.HourglassTop, tone = Tints.blue, working = true, sub = "Almost there")
-        sync.state == Sync.FAILED || sync.state == Sync.GONE -> ActionRow("Couldn't sync the sound", Icons.Outlined.ErrorOutline, tone = Tints.rec,
-            sub = if (sync.state == Sync.GONE) "The PC no longer has this recording's sound" else "Something went wrong", trailing = "Try again") {
-            obsFile?.let { RepairWish.add(key); SyncManager.retry(it) }
-        }
-        !sync.trackMatchesLive -> ActionRow("Can't repair this clip", Icons.Outlined.ErrorOutline, tone = Tint(T.surfaceHigh, T.text2),
-            sub = "The synced copy is track ${sync.track}, not the mix you hear")
-        spans.any { it.alignFailed } -> ActionRow("Can't repair this clip", Icons.Outlined.ErrorOutline, tone = Tint(T.surfaceHigh, T.text2),
-            sub = "The OBS copy couldn't be lined up with this clip")
-        else -> ActionRow("Ready to repair", Icons.Outlined.Restore, tone = Tints.ok, sub = "$dropText. The recording's sound is on this phone", trailing = "Repair") {
-            RepairManager.choose(r.file, c.id, "obs")
-        }
-    }
-}
-
-/**
  * One plain row of the clip page, over a hairline: its icon, its whole name and a line under it when it helps, and on the
  * right a real button ([trailing], doing [onClick]; [buttonName] its whole name for TalkBack), a word about its state (a
  * [trailing] without [onClick]), a spinner while it works, a bar when it knows how far, or an arrow when the row opens
@@ -416,5 +336,3 @@ internal fun ShareWhatBody(name: String, onVideo: () -> Unit, onAudio: () -> Uni
         }
     }
 }
-
-private fun secondsText(ms: Long): String = if (ms < 1000) "$ms ms" else if (ms < 10_000) "%.1f s".format(ms / 1000.0) else "${ms / 1000} s"

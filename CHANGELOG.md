@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.44.0] - 2026-12-28
+
 ### Added
 - Phone: a thin line under a session’s waveform shows which parts are OBS’s sound, with an **OBS sound** legend.
 - Phone: **Settings › Spectrum**: an **Averaging** slider (1/3 octave to Off) and a live example picture.

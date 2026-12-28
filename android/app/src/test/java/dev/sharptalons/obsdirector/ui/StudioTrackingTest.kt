@@ -149,3 +149,35 @@ class StudioTrackingTest {
         assertTrue(t.ready(parts) {})
     }
 }
+
+/** A person chosen by a tap: the stretch is looked through again for them, and a video waits for that too. */
+class StudioTrackingChosenTest {
+    private val parts = listOf(dev.sharptalons.obsdirector.core.VideoPart("/a.mp4", 0, 2_000, 0))
+
+    @Test fun aChosenPersonIsLookedForAgainOnceAndAVideoWaits() = runBlocking {
+        val asked = ArrayList<List<LongRange>>()
+        val gate = CompletableDeferred<Unit>()
+        val f = object : PeopleFinder {
+            override val available = true
+            override fun size(path: String) = 1920 to 1080
+            override suspend fun kept(context: Context, path: String) = SubjectFinder.Found(emptyList(), emptyList())
+            override suspend fun find(context: Context, path: String, need: List<LongRange>, progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit) =
+                SubjectFinder.Found(listOf(Look(0, listOf(Box(0.4, 0.2, 0.2, 0.6)))), need)
+            override suspend fun again(context: Context, path: String, need: List<LongRange>, tap: dev.sharptalons.obsdirector.core.FollowTap,
+                                       progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit): SubjectFinder.Found {
+                asked += need; gate.await()
+                return find(context, path, need, progress, partial)
+            }
+        }
+        val t = StudioTracking(android.content.ContextWrapper(null), CoroutineScope(Dispatchers.Unconfined), f)
+        val tap = listOf(dev.sharptalons.obsdirector.core.FollowTap("/a.mp4", 0, 0, 0.5, 0.5))
+        val ready = async(Dispatchers.Unconfined) { t.ready(parts, tap) {} }
+        val end = System.currentTimeMillis() + 5_000
+        while (asked.isEmpty()) { check(System.currentTimeMillis() < end); Thread.sleep(5) }
+        assertFalse(ready.isCompleted)
+        gate.complete(Unit)
+        assertTrue(ready.await())
+        t.find(parts, tap) {}
+        assertEquals("once", 1, asked.size)
+    }
+}

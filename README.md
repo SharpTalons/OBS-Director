@@ -154,6 +154,6 @@ See [SECURITY.md](SECURITY.md) for how the connection is protected and how to re
 
 - The OBS plugin (`src/`, `cmake/`, `data/`) links against libobs and is licensed under the GNU GPL v2 or later.
 - The Android app (`android/`) is under the MIT licence in [LICENSE](LICENSE).
-- Subject tracking uses MediaPipe Tasks Vision and the EfficientDet-Lite0 model, under the Apache License 2.0 (see [docs/licenses/MediaPipe-Apache-2.0.txt](docs/licenses/MediaPipe-Apache-2.0.txt)).
+- Subject tracking uses MediaPipe Tasks Vision, the EfficientDet-Lite0 model and the BlazeFace (short range) model, under the Apache License 2.0 (see [docs/licenses/MediaPipe-Apache-2.0.txt](docs/licenses/MediaPipe-Apache-2.0.txt)).
 - The app bundles the Roboto Flex font, under the SIL Open Font License 1.1 (see [docs/licenses/RobotoFlex-OFL.txt](docs/licenses/RobotoFlex-OFL.txt)).
 - "OBS" and "OBS Studio" are trademarks of the OBS Project; this project is not affiliated with it.

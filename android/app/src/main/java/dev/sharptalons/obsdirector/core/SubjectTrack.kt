@@ -11,17 +11,29 @@ import kotlin.math.min
  * Subject tracking, the maths only: which of the people found is the one to follow, and where the
  * crop goes so that they stay in frame when the canvas is filled. No Android in here.
  *
- * The browser version (src/web/track.js) does the same sums with the same numbers: change both.
+ * The browser version (src/web/track.js) is behind this one: the phone links people by what they look like and by the
+ * camera's movement, the browser does not yet. The crop's path is still the same sums with the same numbers.
  */
 object SubjectTrack {
-    /** A person found, in fractions (0..1) of the picture, from its top left. */
-    data class Box(val x: Double, val y: Double, val w: Double, val h: Double, val score: Double = 1.0) {
+    /**
+     * A person found, in fractions (0..1) of the picture, from its top left. [sig] is what they look like; [tracked]: not a
+     * find of the detector's but where the picture itself says they went. [head]: across the picture where their face is,
+     * known for someone so near that their box is wider than an upright crop.
+     */
+    data class Box(val x: Double, val y: Double, val w: Double, val h: Double, val score: Double = 1.0, val sig: Signature? = null, val tracked: Boolean = false, val head: Double? = null) {
         val cx get() = x + w / 2
         val cy get() = y + h / 2
     }
 
-    /** One look at the video: everyone found at [t] ms. */
-    data class Look(val t: Long, val boxes: List<Box>)
+    /** The camera since the last look: a point p of the picture went to (p - ½) · [s] + ½ + ([dx], [dy]). */
+    data class Motion(val dx: Double, val dy: Double, val s: Double)
+
+    /**
+     * One look at the video: everyone found at [t] ms. [cut]: the picture cut just before it; null in looks that say nothing
+     * about the picture, and then a cut is told from the people. [faded]: this look is where a cross-fade was noticed to be
+     * over, and the picture changed at that earlier time.
+     */
+    data class Look(val t: Long, val boxes: List<Box>, val cut: Boolean? = null, val motion: Motion? = null, val faded: Long? = null)
 
     /** The person the user touched: at [t] ms, at ([x], [y]) of the picture. */
     data class Tap(val t: Long, val x: Double, val y: Double)
@@ -34,7 +46,28 @@ object SubjectTrack {
     const val GATE = 0.8               // how far (in their own heights) a person may be from where expected
     const val GATE_PER_S = 0.6         // ... and how much further for each second unseen
     const val SIZE_GATE = 2.0          // the same person's height changes less than this
-    const val START_MS = 1000L         // the subject is picked over the first second
+    const val STEP_GATE = 0.3          // between looks close in time: this far, in heights
+    const val STEP_GATE_PER_S = 1.5    // ... and this much more for each second between them
+    const val START_MS = 1000L         // whoever is there in the first second counts for more
+    const val START_SCORE = 0.4        // a find this sure starts someone; a weaker one only goes on with them
+    // looking alike (Signature.like)
+    const val UNTOLD = 0.55            // one of the two can't be told
+    const val UNLIKE = 0.5             // below this a find is not the one being followed, unless it covers them
+    const val NEAR_LIKE = 0.6          // enough for going on where they left off
+    const val SAME_LIKE = 0.8          // enough for the same person anywhere
+    const val TAPPED_LIKE = 0.78       // ... when a tap chose them
+    const val SOME_LIKE = 0.65         // enough in a new shot when nothing else is better
+    const val MARGIN_LIKE = 0.03       // this much more like somebody else: it is somebody else
+    const val PROMINENT = 0.03         // how much being large and central counts beside looking alike
+    const val SHOT_LIKE = 0.78         // enough for coming back within the same shot
+    const val WEAK_OVER = 0.5          // how much a weak find must cover where they are expected (intersection over union)
+    const val WEAK_SIZE = 1.3          // ... and how like in height; also what "the same size" is
+    const val FAR_MORE = 3.0           // this much more of the video (size and time together) is far more substantial
+    const val ABOUT_LIKE = 0.1         // about as good a match
+    const val SAME_PLACE = 0.3         // in heights
+    const val NEXT_MS = 1200L          // about a second
+    const val SHARED_MS = 300L         // one person can't be two for longer than this
+    const val KEPT_LOOKS = 12
     // a picture cut: nothing is near anything that was there before
     const val CUT_NEAR = 0.7           // in heights
     const val CUT_NEAR_MIN = 0.15      // in picture heights
@@ -52,11 +85,6 @@ object SubjectTrack {
 
     // --- who ---
 
-    private class Walker(var box: Box, var t: Long, val born: Long) {
-        var vx = 0.0
-        var vy = 0.0
-    }
-
     private fun iou(a: Box, b: Box): Double {
         val w = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
         val h = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
@@ -72,14 +100,36 @@ object SubjectTrack {
     private fun near(a: Box, b: Box, aspect: Double) =
         ratio(a, b) < CUT_SIZE && (iou(a, b) > 0.05 || apart(a, b, aspect) < max(CUT_NEAR * max(a.h, b.h), CUT_NEAR_MIN))
 
-    /** The looks split where the picture cuts: all of this look and the next are away from all just before. */
+    /** [b] where the camera's movement takes it. */
+    fun moved(b: Box, m: Motion): Box = b.copy(x = (b.cx - 0.5) * m.s + 0.5 + m.dx - b.w * m.s / 2, y = (b.cy - 0.5) * m.s + 0.5 + m.dy - b.h * m.s / 2, w = b.w * m.s, h = b.h * m.s,
+        head = b.head?.let { (it - 0.5) * m.s + 0.5 + m.dx })
+
+    /**
+     * How alike two looks are. Looks that never had signatures (made without the picture) are all alike; one that can't be
+     * told beside one that can is neither.
+     */
+    private fun like(a: Signature?, b: Signature?): Double = if (a == null) { if (b == null) 1.0 else UNTOLD } else if (b == null) UNTOLD else a.like(b)
+
+    /**
+     * The looks split where the picture cuts. Each look says whether it did; in looks that don't say, it is where all of this
+     * look and the next are away from all just before.
+     */
     private fun shots(looks: List<Look>, aspect: Double): List<List<Look>> {
         val out = ArrayList<List<Look>>()
         var from = 0
         val before = ArrayList<Look>() // the last second's looks with someone in them
+        val fades = looks.mapNotNull { it.faded }.sorted()
+        var fade = 0
         for (i in looks.indices) {
             val l = looks[i]
-            if (l.boxes.isEmpty()) continue
+            var faded = false
+            while (fade < fades.size && l.t >= fades[fade]) { fade++; faded = true }
+            if ((l.cut == true || faded) && i > from) {
+                out += looks.subList(from, i)
+                from = i
+                before.clear()
+            }
+            if (l.boxes.isEmpty() || l.cut != null) continue
             before.removeAll { l.t - it.t > START_MS }
             val old = before.flatMap { it.boxes }
             fun jumped(x: Look) = x.boxes.none { b -> old.any { near(it, b, aspect) } }
@@ -97,125 +147,285 @@ object SubjectTrack {
 
     private fun prominence(b: Box) = b.w * b.h * (1 - abs(b.cx - 0.5))
 
-    /**
-     * Follows one person through [looks] (in either direction of time). Everyone is linked at once,
-     * so someone crossing keeps their own track and doesn't take over the subject's.
-     * [start] picks the subject in the first look; null picks the biggest, most central one.
-     */
-    private fun follow(looks: List<Look>, aspect: Double, start: Box?): List<Pair<Long, Box>> {
+    /** One person followed from look to look without a break, in one shot. */
+    private class Piece(val shot: Int) {
+        val seen = ArrayList<Pair<Long, Box>>()
+        var finds = 0
+        var weight = 0.0
+        var look: Signature? = null
+        private var told = 0
+        val from get() = seen.first().first
+        val to get() = seen.last().first
+
+        fun add(t: Long, b: Box) {
+            seen += t to b
+            if (b.tracked) return
+            finds++
+            weight += prominence(b) * b.score
+            val s = b.sig ?: return
+            told++
+            look = look?.mix(s, max(1.0 / told, 0.03)) ?: s
+        }
+    }
+
+    private class Walker(var box: Box, var t: Long, val piece: Piece) {
+        var vx = 0.0
+        var vy = 0.0
+    }
+
+    /** Everyone of one shot linked from look to look, so someone crossing keeps their own track. */
+    private fun pieces(looks: List<Look>, aspect: Double, shot: Int): List<Piece> {
         val walkers = ArrayList<Walker>()
-        // for each look, who was matched to what
-        val matched = ArrayList<List<Pair<Walker, Box>>>(looks.size)
+        val out = ArrayList<Piece>()
         for (l in looks) {
-            walkers.removeAll { abs(l.t - it.t) > LOST_MS }
-            val pairs = ArrayList<Triple<Double, Int, Int>>()
-            for ((wi, p) in walkers.withIndex()) {
-                val dt = abs(l.t - p.t) / 1000.0
-                val ahead = min(dt, 1.0)
-                val want = p.box.copy(x = p.box.x + p.vx * ahead, y = p.box.y + p.vy * ahead)
-                for ((bi, b) in l.boxes.withIndex()) {
-                    val d = apart(want, b, aspect) / max(p.box.h, 0.1)
-                    if (d > GATE + GATE_PER_S * dt || ratio(p.box, b) > SIZE_GATE) continue
-                    pairs += Triple(d + abs(ln(b.h / p.box.h)) + (1 - iou(want, b)), wi, bi)
-                }
-            }
-            pairs.sortWith(compareBy({ it.first }, { it.second }, { it.third }))
-            val usedW = HashSet<Int>()
+            walkers.removeAll { l.t - it.t > LOST_MS }
+            l.motion?.let { m -> walkers.forEach { it.box = moved(it.box, m) } }
+            val usedW = HashSet<Walker>()
             val usedB = HashSet<Int>()
-            val now = ArrayList<Pair<Walker, Box>>()
-            for ((_, wi, bi) in pairs) {
-                if (wi in usedW || bi in usedB) continue
-                usedW += wi
-                usedB += bi
-                val p = walkers[wi]
-                val b = l.boxes[bi]
-                val dt = abs(l.t - p.t) / 1000.0
-                if (dt > 0) {
-                    p.vx = 0.5 * p.vx + 0.5 * (b.cx - p.box.cx) / dt
-                    p.vy = 0.5 * p.vy + 0.5 * (b.cy - p.box.cy) / dt
-                }
-                p.box = b
-                p.t = l.t
-                now += p to b
-            }
-            for ((bi, b) in l.boxes.withIndex()) if (bi !in usedB) {
-                val p = Walker(b, l.t, l.t)
-                walkers += p
-                now += p to b
-            }
-            matched += now
-        }
-
-        val first = looks.indexOfFirst { it.boxes.isNotEmpty() }
-        if (first < 0) return emptyList()
-        var who: Walker = if (start != null) {
-            matched[first].first { it.second === start }.first
-        } else {
-            val sum = LinkedHashMap<Walker, Double>()
-            var i = first
-            while (i < looks.size && abs(looks[i].t - looks[first].t) <= START_MS) {
-                for ((p, b) in matched[i]) sum[p] = (sum[p] ?: 0.0) + prominence(b)
-                i++
-            }
-            sum.entries.maxByOrNull { it.value }!!.key
-        }
-
-        // if the chosen one only appears a little later in that second, the track starts there
-        val out = ArrayList<Pair<Long, Box>>()
-        var last: Box? = null
-        var lastT = 0L
-        for (i in first until looks.size) {
-            val t = looks[i].t
-            var mine = matched[i].firstOrNull { it.first === who }?.second
-            val had = last
-            if (mine == null && had != null) {
-                val gap = abs(t - lastT)
-                val best = matched[i]
-                    // within the loss, only someone who has just appeared can be the subject again
-                    .filter { (p, b) ->
-                        ratio(had, b) <= SIZE_GATE && (gap > LOST_MS ||
-                            (abs(p.born - lastT) > 0 && abs(p.born - looks[first].t) > abs(lastT - looks[first].t) &&
-                                apart(had, b, aspect) / max(had.h, 0.1) <= 1.5 + gap / 1000.0))
+            // the detector's finds are linked first; where the picture says someone went only fills in for them
+            for (tracked in listOf(false, true)) {
+                val pairs = ArrayList<Triple<Double, Int, Int>>()
+                for ((wi, p) in walkers.withIndex()) {
+                    if (p in usedW) continue
+                    val dt = (l.t - p.t) / 1000.0
+                    val ahead = min(dt, 1.0)
+                    val want = p.box.copy(x = p.box.x + p.vx * ahead, y = p.box.y + p.vy * ahead)
+                    for ((bi, b) in l.boxes.withIndex()) {
+                        if (b.tracked != tracked || bi in usedB) continue
+                        val d = apart(want, b, aspect) / max(p.box.h, 0.1)
+                        // (from one look to the next, nobody gets as far as after a loss)
+                        if (d > min(GATE + GATE_PER_S * dt, STEP_GATE + STEP_GATE_PER_S * dt) || ratio(p.box, b) > SIZE_GATE) continue
+                        val alike = like(p.piece.look, b.sig)
+                        val over = iou(want, b)
+                        if (alike < UNLIKE && over < 0.5) continue
+                        // a weak find only goes on with someone when it is truly where they are expected, and their size
+                        if (!b.tracked && b.score < START_SCORE && (over < WEAK_OVER || ratio(p.box, b) > WEAK_SIZE)) continue
+                        pairs += Triple(d + abs(ln(b.h / p.box.h)) + (1 - over) + 1.5 * (1 - alike) + 0.5 * (1 - b.score), wi, bi)
                     }
-                    .minByOrNull { (_, b) -> apart(had, b, aspect) / max(had.h, 0.1) + abs(ln(b.h / had.h)) }
-                if (best != null) {
-                    who = best.first
-                    mine = best.second
+                }
+                pairs.sortWith(compareBy({ it.first }, { it.second }, { it.third }))
+                for ((_, wi, bi) in pairs) {
+                    val p = walkers[wi]
+                    if (p in usedW || bi in usedB) continue
+                    usedW += p
+                    usedB += bi
+                    val b = l.boxes[bi]
+                    val dt = (l.t - p.t) / 1000.0
+                    if (dt > 0) {
+                        p.vx = 0.5 * p.vx + 0.5 * (b.cx - p.box.cx) / dt
+                        p.vy = 0.5 * p.vy + 0.5 * (b.cy - p.box.cy) / dt
+                    }
+                    p.box = b
+                    // (only the detector keeps someone: the picture alone can't for longer than a loss)
+                    if (!b.tracked) p.t = l.t
+                    p.piece.add(l.t, b)
                 }
             }
-            if (mine != null) {
-                out += t to mine
-                last = mine
-                lastT = t
+            for ((bi, b) in l.boxes.withIndex()) if (bi !in usedB && !b.tracked && b.score >= START_SCORE) {
+                val piece = Piece(shot)
+                piece.add(l.t, b)
+                out += piece
+                walkers += Walker(b, l.t, piece)
             }
         }
         return out
     }
 
+    /** The pieces that are the one person, growing from a first one: by going on where one ends, and by looking alike. */
+    private class Chosen(private val all: List<Piece>, private val byShot: Map<Int, List<Piece>>, private val aspect: Double) {
+        val taken = java.util.TreeMap<Long, Piece>()
+        private var seed: Piece? = null
+        /** how alike each was when it was taken, and the look it added */
+        private val took = HashMap<Piece, Pair<Double, Signature?>>()
+        private val looks = ArrayList<Signature?>()
+        /** what people seen beside them look like: certainly somebody else */
+        private val others = ArrayList<Signature>()
+
+        fun free(p: Piece): Boolean {
+            val a = taken.floorEntry(p.from)?.value
+            if (a != null && min(a.to, p.to) - p.from > SHARED_MS) return false
+            var e = taken.higherEntry(p.from)
+            while (e != null && e.key <= p.to) {
+                if (min(e.value.to, p.to) - e.key > SHARED_MS) return false
+                e = taken.higherEntry(e.key)
+            }
+            return taken[p.from] == null
+        }
+
+        /** How alike [p] looks to the person, as they have been seen so far. */
+        fun alike(p: Piece): Double = if (looks.isEmpty()) like(null, p.look) else looks.maxOf { like(it, p.look) }
+
+        /** Whether [p] is more like somebody else than like them. */
+        fun another(p: Piece): Boolean {
+            val s = p.look ?: return false
+            return !goesOn(p) && others.isNotEmpty() && others.maxOf { it.like(s) } > alike(p) + MARGIN_LIKE
+        }
+
+        /**
+         * Whether [p] starts where one of theirs ends (or ends where it starts): the same place and size, within a second, in
+         * the same shot. With the camera moving the place wouldn't be the same, so this only holds while it is still.
+         */
+        private fun goesOn(p: Piece): Boolean {
+            fun same(a: Pair<Long, Box>, b: Pair<Long, Box>) = b.first - a.first in -SHARED_MS..NEXT_MS &&
+                ratio(a.second, b.second) < WEAK_SIZE && apart(a.second, b.second, aspect) < SAME_PLACE * a.second.h
+            return taken.values.any { c -> c !== p && c.shot == p.shot && (p.from > c.from && same(c.seen.last(), p.seen.first()) || p.to < c.to && same(p.seen.last(), c.seen.first())) }
+        }
+
+        /**
+         * Where [p] is kept out only by pieces that account for far less of the video, and matches about as well as they did,
+         * they are let go for it.
+         */
+        private fun displaces(p: Piece, alike: Double) {
+            val inTheWay = taken.values.filter { min(it.to, p.to) - max(it.from, p.from) > SHARED_MS || it.from == p.from }
+            if (inTheWay.isEmpty() || inTheWay.any { it === seed } || p.weight < FAR_MORE * inTheWay.maxOf { it.weight }) return
+            if (alike < inTheWay.maxOf { took.getValue(it).first } - ABOUT_LIKE) return
+            for (c in inTheWay) {
+                taken.remove(c.from)
+                took.remove(c)?.second?.let { s -> looks.removeAll { it === s } }
+            }
+        }
+
+        /** Whoever is beside [p] at the same moment, and apart from them. */
+        private fun learnOthers(p: Piece) {
+            for (q in byShot[p.shot].orEmpty()) {
+                val s = q.look ?: continue
+                if (q === p || q.finds < 3 || others.size >= KEPT_LOOKS || min(p.to, q.to) - max(p.from, q.from) <= SHARED_MS) continue
+                // a scrap taken for them says nothing against somebody who is in far more of the video
+                if (p !== seed && q.weight > FAR_MORE * p.weight) continue
+                // somebody who looks just like them can't be told apart by looks
+                if (p.look?.let { it.like(s) >= SAME_LIKE } == true) continue
+                val mine = p.seen.associate { it }
+                if (q.seen.count { (t, b) -> mine[t]?.let { iou(it, b) < 0.1 } == true } >= 3 && others.none { it.like(s) > 0.9 }) others += s
+            }
+        }
+
+        fun take(first: Piece) {
+            val queue = ArrayDeque<Piece>()
+            fun put(p: Piece) {
+                if (seed == null) seed = p
+                val before = alike(p)
+                var added: Signature? = null
+                taken[p.from] = p
+                learnOthers(p)
+                // a few different looks of them are kept: from the front, the side, another camera
+                val s = p.look
+                if ((s != null && p.finds >= 3 || looks.isEmpty()) && looks.size < KEPT_LOOKS && looks.none { like(it, s) > 0.9 }) { looks += s; added = s }
+                took[p] = before to added
+                queue += p
+            }
+            put(first)
+            while (queue.isNotEmpty()) {
+                val c = queue.removeFirst()
+                // who goes on where this one ends, and who came before it starts
+                for (after in listOf(true, false)) {
+                    val best = byShot[c.shot].orEmpty().mapNotNull { p ->
+                        val gap = if (after) p.from - c.to else c.from - p.to
+                        if (gap < -SHARED_MS || gap > LOST_MS || (if (after) p.from <= c.from else p.to >= c.to) || !free(p)) return@mapNotNull null
+                        val here = if (after) c.seen.last().second else c.seen.first().second
+                        val there = if (after) p.seen.first().second else p.seen.last().second
+                        val d = apart(here, there, aspect) / max(here.h, 0.1)
+                        val a = alike(p)
+                        if (d > 1.5 + max(0L, gap) / 1000.0 || ratio(here, there) > SIZE_GATE || a < NEAR_LIKE || another(p)) null else p to d + 2 * (1 - a)
+                    }.minByOrNull { it.second } ?: continue
+                    put(best.first)
+                }
+            }
+        }
+
+        /** Takes in every piece that looks like the person, the most alike first. */
+        fun gather(least: Double) {
+            // among those about as alike, the one large and in the middle before a figure at the back
+            val most = byShot.mapValues { (_, v) -> v.filter { it.finds >= 3 }.maxOfOrNull { it.weight / it.finds } ?: 0.0 }
+            repeat(2) {
+                for ((p, a) in all.filter { (it.finds >= 3 || it.look == null) && it !in took }.map { it to alike(it) }.sortedByDescending { it.second + PROMINENT * it.first.weight / it.first.finds / max(1e-9, most.getValue(it.first.shot)) }) {
+                    if (a < least || p in took) continue
+                    if (!free(p) && !another(p)) displaces(p, a)
+                    if (free(p) && !another(p)) take(p)
+                }
+            }
+        }
+
+        fun of(shot: Int) = taken.values.filter { it.shot == shot }
+    }
+
     /**
-     * The subject in each shot of a video [durationMs] long whose picture is [aspect] (width/height).
-     * With [tap], the person there is followed both ways within that shot.
+     * The subject in each shot of a video [durationMs] long whose picture is [aspect] (width/height). Who it is: the person
+     * at [tap], else whoever is there the most and the largest. They are then found again by what they look like, in every
+     * shot and after every loss. In a shot where nobody is like them it is the most prominent one, unless a tap chose.
      */
     fun subject(looks: List<Look>, aspect: Double, durationMs: Long, tap: Tap? = null): List<Shot> {
         val parts = shots(looks.sortedBy { it.t }, aspect)
         val starts = parts.mapIndexed { i, p -> if (i == 0) 0L else (parts[i - 1].last().t + p.first().t) / 2 }
-        return parts.mapIndexed { i, part ->
-            val from = starts[i]
-            val to = if (i + 1 < parts.size) starts[i + 1] else max(durationMs, from)
-            var seen: List<Pair<Long, Box>>? = null
-            if (tap != null && tap.t >= from && (tap.t < to || i == parts.lastIndex)) {
-                val at = part.indices.filter { part[it].boxes.isNotEmpty() }.minByOrNull { abs(part[it].t - tap.t) }
-                if (at != null) {
-                    val boxes = part[at].boxes
-                    val inside = boxes.filter { tap.x >= it.x && tap.x <= it.x + it.w && tap.y >= it.y && tap.y <= it.y + it.h }
-                    val chosen = inside.minByOrNull { it.w * it.h }
-                        ?: boxes.minByOrNull { hypot((it.cx - tap.x) * aspect, it.cy - tap.y) }!!
-                    val on = follow(part.subList(at, part.size), aspect, chosen)
-                    val back = follow(part.subList(0, at + 1).asReversed(), aspect, chosen)
-                    seen = back.asReversed().filter { it.first < part[at].t } + on
-                }
+        val byShot = parts.indices.associateWith { pieces(parts[it], aspect, it) }
+        val all = byShot.values.flatten()
+        val chosen = Chosen(all, byShot, aspect)
+
+        var first: Piece? = null
+        if (tap != null) {
+            val shot = (parts.indices.lastOrNull { tap.t >= starts[it] } ?: 0)
+            val part = parts[shot]
+            val at = part.indices.filter { i -> part[i].boxes.any { !it.tracked } }.minByOrNull { abs(part[it].t - tap.t) }
+            if (at != null) {
+                val there = byShot.getValue(shot).mapNotNull { p -> p.seen.firstOrNull { it.first == part[at].t }?.let { p to it.second } }
+                val inside = there.filter { (_, b) -> tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h }
+                first = (inside.minByOrNull { it.second.w * it.second.h } ?: there.minByOrNull { hypot((it.second.cx - tap.x) * aspect, it.second.cy - tap.y) })?.first
             }
-            Shot(from, to, seen ?: follow(part, aspect, null))
+        } else first = mostSeen(all, looks.firstOrNull { it.boxes.isNotEmpty() }?.t ?: 0L)
+
+        if (first != null) {
+            chosen.take(first)
+            chosen.gather(if (tap == null) SAME_LIKE else TAPPED_LIKE)
+        }
+        // shots with nobody of theirs yet, and stretches of a shot without them
+        for (i in parts.indices) {
+            val here = byShot.getValue(i)
+            val most = here.filter { chosen.free(it) }.maxOfOrNull { it.weight } ?: continue
+            val substantial = here.filter { it.weight >= 0.25 * most && it.finds >= 3 }
+            // nobody else of any size is there while they are
+            fun only(p: Piece) = substantial.none { q -> q !== p && q.weight >= 0.4 * p.weight && min(p.to, q.to) - max(p.from, q.from) > SHARED_MS }
+            if (chosen.of(i).isEmpty()) {
+                val alike = here.filter { chosen.free(it) && !chosen.another(it) }.map { it to chosen.alike(it) }.filter { it.second >= (if (tap == null) SOME_LIKE else TAPPED_LIKE) }.maxByOrNull { it.second }?.first
+                val pick = alike ?: substantial.filter { chosen.free(it) && !chosen.another(it) && only(it) && chosen.alike(it) >= SOME_LIKE }.maxByOrNull { it.weight }
+                    ?: if (tap == null) here.filter { chosen.free(it) }.maxByOrNull { it.weight } else null
+                if (pick != null) chosen.take(pick)
+            }
+            // the same camera and light: what they looked like earlier in this shot, or nobody else being there, is enough
+            for (p in here.sortedByDescending { it.weight }) {
+                val theirs = chosen.of(i)
+                if (theirs.isEmpty()) break
+                if (p.finds < 3 || !chosen.free(p) || chosen.another(p)) continue
+                val local = theirs.maxOf { like(it.look, p.look) }
+                if (local >= SHOT_LIKE || (local >= SOME_LIKE && only(p))) chosen.take(p)
+            }
+        }
+
+        return parts.indices.map { i ->
+            val to = if (i + 1 < parts.size) starts[i + 1] else max(durationMs, starts[i])
+            val seen = chosen.of(i).flatMap { it.seen }.sortedWith(compareBy({ it.first }, { it.second.tracked })).distinctBy { it.first }
+            Shot(starts[i], to, headed(seen))
+        }
+    }
+
+    /** Between looks that found the face, it is where it last sat in the box: turned away, or not looked for, they keep their place. */
+    private fun headed(seen: List<Pair<Long, Box>>): List<Pair<Long, Box>> {
+        val out = ArrayList(seen)
+        for (order in listOf(out.indices.toList(), out.indices.reversed().toList())) {
+            var at: Pair<Long, Double>? = null // when, and where in the box
+            for (i in order) {
+                val (t, b) = out[i]
+                if (b.head != null) at = t to (b.head - b.cx) / b.w
+                else at?.takeIf { abs(t - it.first) <= LOST_MS }?.let { out[i] = t to b.copy(head = b.cx + it.second * b.w) }
+            }
+        }
+        return out
+    }
+
+    /** Where to begin without a tap: whoever, with all who look like them, is the most seen; more so when there at the start. */
+    private fun mostSeen(all: List<Piece>, start: Long): Piece? {
+        val best = all.sortedByDescending { it.weight }.take(40)
+        return best.maxByOrNull { p ->
+            val theirs = all.sumOf { q -> if (q !== p && (q.to <= p.from || q.from >= p.to) && like(p.look, q.look) >= SAME_LIKE && p.look != null) q.weight else 0.0 }
+            (p.weight + theirs) * if (p.from - start <= START_MS) 1.5 else 1.0
         }
     }
 
@@ -356,8 +566,9 @@ object SubjectTrack {
 
         // where the middle may be with this box in the picture: head and shoulders inside, with room
         fun bounds(b: Box, out: DoubleArray) {
-            val from = if (across) b.x + 0.2 * b.w else b.y
-            val to = if (across) b.x + 0.8 * b.w else b.y + b.h / 3
+            val head = b.head.takeIf { across }
+            val from = if (head != null) head - 0.2 * b.w else if (across) b.x + 0.2 * b.w else b.y
+            val to = if (head != null) head + 0.2 * b.w else if (across) b.x + 0.8 * b.w else b.y + b.h / 3
             var lo = to + MARGIN * size - size / 2
             var hi = from - MARGIN * size + size / 2
             if (lo > hi) {
@@ -378,7 +589,8 @@ object SubjectTrack {
             if (t <= ta || at + 1 >= seen.size) return a
             val (tb, b) = seen[at + 1]
             val f = (t - ta).toDouble() / (tb - ta)
-            return Box(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.w + (b.w - a.w) * f, a.h + (b.h - a.h) * f, a.score)
+            val head = if (a.head == null && b.head == null) null else (a.head ?: a.cx).let { it + ((b.head ?: b.cx) - it) * f }
+            return Box(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.w + (b.w - a.w) * f, a.h + (b.h - a.h) * f, a.score, head = head)
         }
         val hardLo = DoubleArray(n) { low }
         val hardHi = DoubleArray(n) { high }
@@ -406,7 +618,7 @@ object SubjectTrack {
                 }
                 k++
             }
-            aim[i] = (if (across) b.cx else b.cy).coerceIn(low, high).coerceIn(lo, hi)
+            aim[i] = (if (across) b.head ?: b.cx else b.cy).coerceIn(low, high).coerceIn(lo, hi)
             softLo[i] = max(lo, aim[i] - DEAD * size)
             softHi[i] = min(hi, aim[i] + DEAD * size)
         }

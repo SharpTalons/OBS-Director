@@ -30,6 +30,8 @@ internal interface PeopleFinder {
     fun size(path: String): Pair<Int, Int>
     suspend fun kept(context: Context, path: String): SubjectFinder.Found
     suspend fun find(context: Context, path: String, need: List<LongRange>, progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit): SubjectFinder.Found
+    /** Looks through [need] again for the person chosen by [tap]; null where there is no such second look. */
+    suspend fun again(context: Context, path: String, need: List<LongRange>, tap: FollowTap, progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit): SubjectFinder.Found? = null
 }
 
 internal object OnPhoneFinder : PeopleFinder {
@@ -38,6 +40,8 @@ internal object OnPhoneFinder : PeopleFinder {
     override suspend fun kept(context: Context, path: String) = SubjectFinder.kept(context, path)
     override suspend fun find(context: Context, path: String, need: List<LongRange>, progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit) =
         SubjectFinder.find(context, path, need, progress, partial)
+    override suspend fun again(context: Context, path: String, need: List<LongRange>, tap: FollowTap, progress: (Float) -> Unit, partial: (SubjectFinder.Found) -> Unit) =
+        SubjectFinder.again(context, path, need, tap, progress, partial)
 }
 
 /** The finder studios use (pictures and checks can stand one in, as the detector runs only on a phone). */
@@ -55,6 +59,9 @@ internal class StudioTracking(private val context: Context, private val scope: C
         private set
     private var job: Job? = null
     private var wanted: Map<String, List<LongRange>> = emptyMap()
+    /** the chosen people: those asked for, and those the stretches have been looked through for */
+    private var chosen: List<FollowTap> = emptyList()
+    private var looked: Set<Pair<FollowTap, List<LongRange>>> = emptySet()
     private var failed = false
     /** counts the findings: only the latest writes what it finds and how far it is */
     private var run = 0
@@ -70,16 +77,22 @@ internal class StudioTracking(private val context: Context, private val scope: C
     }
 
     /**
-     * Looks through what the [parts] use and isn't known yet. [off] is told why when that can't be done, or when there is
-     * nobody to follow at all.
+     * Looks through what the [parts] use and isn't known yet, and then again for each person chosen by a tap ([follows]),
+     * from that part on. [off] is told why when that can't be done, or when there is nobody to follow at all.
      */
-    fun find(parts: List<VideoPart>, off: (String) -> Unit) {
+    fun find(parts: List<VideoPart>, follows: List<FollowTap> = emptyList(), off: (String) -> Unit) {
         val need = SubjectPlan.needs(parts)
-        if (job?.isActive == true && need == wanted) return
-        if (job?.isActive != true && SubjectPlan.ready(parts, known)) { failed = false; if (!SubjectPlan.anyone(parts, known)) off(NOBODY); return }
+        // each chosen person with the stretches they are wanted in
+        val rounds = follows.mapNotNull { f ->
+            val there = need[f.path].orEmpty().mapNotNull { r -> (maxOf(r.first, f.fromMs)..r.last).takeIf { it.first < it.last } }
+            if (there.isEmpty()) null else f to there
+        }
+        if (job?.isActive == true && need == wanted && follows == chosen) return
+        if (job?.isActive != true && SubjectPlan.ready(parts, known) && looked.containsAll(rounds)) { failed = false; if (!SubjectPlan.anyone(parts, known)) off(NOBODY); return }
         val mine = ++run
         job?.cancel()
         wanted = need
+        chosen = follows
         failed = false
         job = scope.launch {
             try {
@@ -99,6 +112,16 @@ internal class StudioTracking(private val context: Context, private val scope: C
                             { f -> this@launch.launch { take(f) } }))
                     }
                     before += share
+                }
+                for (round in rounds) {
+                    val (tap, there) = round
+                    val k = known[tap.path] ?: continue
+                    if (round in looked || !finder.available) continue
+                    progress = 0
+                    finder.again(context, tap.path, there, tap, { done -> this@launch.launch { if (mine == run && progress != null) progress = (done * 100).toInt().coerceIn(0, 100) } },
+                        { f -> this@launch.launch { if (mine == run) known = known + (tap.path to SubjectPlan.Known(k.w, k.h, f.looks, f.covered)) } })
+                        ?.let { f -> if (mine == run) known = known + (tap.path to SubjectPlan.Known(k.w, k.h, f.looks, f.covered)) }
+                    looked = looked + round
                 }
                 if (!SubjectPlan.anyone(parts, known)) off(NOBODY)
             } catch (e: CancellationException) {
@@ -122,8 +145,8 @@ internal class StudioTracking(private val context: Context, private val scope: C
     }
 
     /** Waits until everything the [parts] use is looked through, for a video to be made; false when it can't be, or was stopped. */
-    suspend fun ready(parts: List<VideoPart>, off: (String) -> Unit): Boolean {
-        find(parts, off)
+    suspend fun ready(parts: List<VideoPart>, follows: List<FollowTap> = emptyList(), off: (String) -> Unit): Boolean {
+        find(parts, follows, off)
         job?.join()
         return !failed && SubjectPlan.ready(parts, known)
     }

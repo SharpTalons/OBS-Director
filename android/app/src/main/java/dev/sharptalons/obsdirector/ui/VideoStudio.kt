@@ -291,7 +291,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
             val fixed = proj.parts.map { if (it.path == v.path) it.copy(path = orig) else it }
             // with Track subject, the looking finishes first
             val tracking = ui.tracking
-            if (ui.canvasTracked(proj) != null && tracking != null && !tracking.ready(proj.parts) { ed.trackOff(); Director.toast(it) }) {
+            if (ui.canvasTracked(proj) != null && tracking != null && !tracking.ready(proj.parts, proj.follows) { ed.trackOff(); Director.toast(it) }) {
                 // (nothing to say when Stop was pressed)
                 if (progress != null) { progress = null; tracking.stoppedWhy(ed.project.track)?.let(Director::toast) }
                 return@launch

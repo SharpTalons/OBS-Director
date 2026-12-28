@@ -16,6 +16,7 @@ import androidx.media3.effect.MatrixTransformation
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.facedetector.FaceDetector
 import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import dev.sharptalons.obsdirector.core.SubjectTrack.Box
 import dev.sharptalons.obsdirector.core.SubjectTrack.Look
@@ -37,16 +38,20 @@ import kotlin.math.roundToInt
 
 /**
  * Finds the people in a video, on the phone: MediaPipe's object detector with the EfficientDet-Lite0
- * model that comes in the app. Nothing is sent anywhere (the manifest takes away the way the library
- * would report its own use). About five looks a second, kept on disk so a stretch of a file is done once.
- * [SubjectLooker] says what of each picture the detector sees.
+ * model that comes in the app, and its small face detector for someone very near. Nothing is sent anywhere (the manifest
+ * takes away the way the library would report its own use). About ten looks a second (five on a phone that can't keep up
+ * with that), kept on disk so a stretch of a file is done once. [SubjectLooker] says what of each picture the detectors see.
  */
 object SubjectFinder {
     private const val MODEL = "efficientdet_lite0_int8.tflite"
+    private const val FACES = "blaze_face_short_range.tflite"
+    /** how far apart looks are at most; [QUICK_MS] apart where the phone keeps up */
     const val EVERY_MS = 200L
+    private const val QUICK_MS = 100L
     const val LONG_SIDE = 640
-    private const val MIN_SCORE = 0.35f
-    private const val MAX_FOUND = 8
+    /** finds this weak only go on with somebody already followed ([SubjectTrack.START_SCORE] starts someone) */
+    internal const val MIN_SCORE = 0.12f
+    internal const val MAX_FOUND = 25
 
     /** False where the detector's native code can't be loaded; the rest of the app is unaffected. */
     val available: Boolean by lazy { runCatching { System.loadLibrary("mediapipe_tasks_jni") }.isSuccess }
@@ -120,46 +125,71 @@ object SubjectFinder {
      * to do, [partial] what is known every so often. Throws if the video or the detector can't be opened.
      */
     suspend fun find(context: Context, source: String, need: List<LongRange>, progress: (Float) -> Unit = {},
-                     partial: (Found) -> Unit = {}): Found = one.withLock {
+                     partial: (Found) -> Unit = {}): Found = look(context, source, need, null, progress, partial)
+
+    /**
+     * Looks through the stretches [need] again for the person chosen by [tap], so that they are followed closely there and
+     * not only seen at the full looks. What is found is added to the looks kept; a stretch is done once for each person.
+     */
+    suspend fun again(context: Context, source: String, need: List<LongRange>, tap: FollowTap, progress: (Float) -> Unit = {},
+                      partial: (Found) -> Unit = {}): Found = look(context, source, need, tap, progress, partial)
+
+    private suspend fun look(context: Context, source: String, need: List<LongRange>, tap: FollowTap?, progress: (Float) -> Unit,
+                             partial: (Found) -> Unit): Found = one.withLock {
         withContext(Dispatchers.Default) {
             val (extractor, kept) = open(context, source)
             try {
-                val todo = missing(need, kept.covered)
+                // what they look like, from the look the tap was made on
+                val person = tap?.let { kept.person(it) }
+                val who = tap?.let { "${it.atMs},${it.x},${it.y}" }
+                val todo = if (who != null && person == null) emptyList() else missing(need, if (who == null) kept.covered else kept.coveredFor(who))
                 if (todo.isNotEmpty()) {
                     check(available) { "Subject tracking can't run on this phone" }
                     val all = todo.sumOf { it.last - it.first }.coerceAtLeast(1)
                     var doneMs = 0L
                     val format = extractor.getTrackFormat((0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
-                    detector(context).use { d ->
+                    detector(context).use { d -> faces(context).use { f ->
+                        // the time a look takes, evened out: whether the phone keeps up with the quick rate
+                        var takes = 0.0
+                        val apart = java.util.concurrent.atomic.AtomicLong(QUICK_MS)
                         for (stretch in todo) {
                             var bitmap: Bitmap? = null
                             var looker: SubjectLooker? = null
                             var told = stretch.first
+                            var pixels = IntArray(0)
                             // the decoder works on the next pictures while the detector looks at this one
                             val pictures = Channel<Pair<Long, Bitmap>>(2, onUndeliveredElement = { it.second.recycle() })
                             val decoding = launch(Dispatchers.IO) {
                                 runCatching {
-                                    decode(extractor, format, stretch) { t, small -> pictures.trySendBlocking(t to small.copy(Bitmap.Config.ARGB_8888, false)).getOrThrow() }
+                                    decode(extractor, format, stretch, apart::get) { t, small -> pictures.trySendBlocking(t to small.copy(Bitmap.Config.ARGB_8888, false)).getOrThrow() }
                                 }.fold({ pictures.close() }, { pictures.close(it) })
                             }
                             try { for ((t, picture) in pictures) {
                                 coroutineContext.ensureActive()
                                 bitmap = picture
-                                val l = looker ?: SubjectLooker(picture.width, picture.height) { part -> look(d, bitmap!!, part) }.also { looker = it }
-                                try { kept.add(l.look(t, thumb(picture))) } catch (e: Throwable) { picture.recycle(); throw e }
+                                val l = looker ?: SubjectLooker(picture.width, picture.height, person, { part -> faceIn(f, bitmap!!, part) }) { part -> look(d, bitmap!!, part) }.also { looker = it }
+                                try {
+                                    val began = System.nanoTime()
+                                    if (pixels.size != picture.width * picture.height) pixels = IntArray(picture.width * picture.height)
+                                    picture.getPixels(pixels, 0, picture.width, 0, 0, picture.width, picture.height)
+                                    val seen = l.look(t, thumb(picture), Picture(picture.width, picture.height, pixels))
+                                    if (who == null) kept.add(seen) else kept.addTo(seen)
+                                    takes = 0.95 * takes + 0.05 * (System.nanoTime() - began) / 1e6
+                                    apart.set(if (takes > QUICK_MS) EVERY_MS else QUICK_MS)
+                                } catch (e: Throwable) { picture.recycle(); throw e }
                                 progress(((doneMs + t - stretch.first).toFloat() / all).coerceIn(0f, 1f))
-                                if (t - told >= TELL_MS) { kept.cover(stretch.first, t); told = t; partial(kept.found()) }
+                                if (t - told >= TELL_MS) { kept.cover(stretch.first, t, who); told = t; partial(kept.found()) }
                                 picture.recycle()
                             } } finally {
                                 // stopped or failed: the decoder is let go before the file is
                                 pictures.cancel()
                                 withContext(NonCancellable) { decoding.join() }
                             }
-                            kept.cover(stretch.first, stretch.last)
+                            kept.cover(stretch.first, stretch.last, who)
                             doneMs += stretch.last - stretch.first
                             partial(kept.found())
                         }
-                    }
+                    } }
                 }
                 progress(1f)
                 kept.found()
@@ -203,21 +233,25 @@ object SubjectFinder {
     }
 
     internal fun key(source: String, bytes: Long, lengthMs: Long): String =
-        MessageDigest.getInstance("SHA-1").digest("v1|$source|$bytes|$lengthMs".toByteArray())
+        MessageDigest.getInstance("SHA-1").digest("v2|$source|$bytes|$lengthMs".toByteArray())
             .joinToString("") { "%02x".format(it) }
 
     /**
-     * A file's looks on disk, a line each, added to as they are made: "t;x,y,w,h,score;…", and "c from to" for a stretch
-     * that is wholly looked at.
+     * A file's looks on disk, a line each ([LookLines]), added to as they are made (a later line for a time takes the earlier
+     * one's place), "c from to" for a stretch that is wholly looked at, and "p who from to" for one looked at again for a
+     * chosen person.
      */
     internal class Kept(private val file: File) {
         private val looks = java.util.TreeMap<Long, Look>()
         var covered: List<LongRange> = emptyList()
             private set
+        private val again = HashMap<String, List<LongRange>>()
+
+        fun coveredFor(who: String): List<LongRange> = again[who].orEmpty()
 
         /** Reads the file, which counts as using it. [repair]: a line cut short is taken out of it too (only under the mutex). */
         fun read(repair: Boolean = true) {
-            looks.clear(); covered = emptyList()
+            looks.clear(); covered = emptyList(); again.clear()
             if (!file.exists()) return
             file.setLastModified(System.currentTimeMillis())
             val text = file.readText()
@@ -226,7 +260,8 @@ object SubjectFinder {
             val stretches = ArrayList<LongRange>()
             for (line in whole.split('\n')) {
                 if (line.startsWith("c ")) line.split(' ').let { p -> runCatching { stretches += p[1].toLong()..p[2].toLong() } }
-                else parse(line)?.let { looks[it.t] = it }
+                else if (line.startsWith("p ")) line.split(' ').let { p -> runCatching { again[p[1]] = joined(coveredFor(p[1]) + listOf(p[2].toLong()..p[3].toLong())) } }
+                else LookLines.read(line)?.let { looks[it.t] = it }
             }
             covered = joined(stretches)
             if (repair && whole.length != text.length) file.writeText(whole)
@@ -234,13 +269,12 @@ object SubjectFinder {
 
         fun found() = Found(ArrayList(looks.values), covered)
 
-        private fun parse(line: String): Look? = runCatching {
-            val parts = line.split(';')
-            Look(parts[0].toLong(), parts.drop(1).map { p ->
-                val n = p.split(',').map { it.toDouble() }
-                Box(n[0], n[1], n[2], n[3], n[4])
-            })
-        }.getOrNull()
+        /** What the person [tap] chose looks like, from the find under the finger at that look; null when none says. */
+        fun person(tap: FollowTap): Signature? {
+            val look = looks.floorEntry(tap.atMs + QUICK_MS)?.value ?: return null
+            return look.boxes.filter { it.sig != null && tap.x >= it.x && tap.x <= it.x + it.w && tap.y >= it.y && tap.y <= it.y + it.h }
+                .minByOrNull { it.w * it.h }?.sig
+        }
 
         private fun write(line: String) {
             file.parentFile?.mkdirs()
@@ -249,12 +283,27 @@ object SubjectFinder {
 
         fun add(l: Look) {
             looks[l.t] = l
-            write(l.t.toString() + l.boxes.joinToString("") { ";${it.x},${it.y},${it.w},${it.h},${it.score}" })
+            write(LookLines.write(l))
         }
 
-        fun cover(from: Long, to: Long) {
-            covered = joined(covered + listOf(from..to))
-            write("c $from $to")
+        /** What a second look found at a time joins the look kept of it: its finds that weren't there. */
+        fun addTo(l: Look) {
+            val near = listOfNotNull(looks.floorEntry(l.t), looks.ceilingEntry(l.t)).minByOrNull { kotlin.math.abs(it.key - l.t) }?.value
+            if (near == null || kotlin.math.abs(near.t - l.t) >= QUICK_MS) { add(l.copy(cut = null, motion = null, faded = null)); return }
+            // (the detector's find of someone takes the place of where the picture alone said they were)
+            val boxes = SubjectLooker.merge(near.boxes.filterNot { it.tracked } + l.boxes.filterNot { it.tracked })
+            val guessed = (near.boxes + l.boxes).filter { g -> g.tracked && boxes.none { SubjectLooker.merge(listOf(it, g)).size == 1 } }.take(1)
+            add(near.copy(boxes = boxes + guessed))
+        }
+
+        fun cover(from: Long, to: Long, who: String? = null) {
+            if (who == null) {
+                covered = joined(covered + listOf(from..to))
+                write("c $from $to")
+            } else {
+                again[who] = joined(coveredFor(who) + listOf(from..to))
+                write("p $who $from $to")
+            }
         }
     }
 
@@ -270,6 +319,30 @@ object SubjectFinder {
             .setMaxResults(MAX_FOUND)
             .build(),
     )
+
+    private fun faces(context: Context): FaceDetector = FaceDetector.createFromOptions(
+        context,
+        FaceDetector.FaceDetectorOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetPath(FACES).build())
+            .setRunningMode(RunningMode.IMAGE)
+            .setMinDetectionConfidence(0.5f)
+            .build(),
+    )
+
+    /** The faces in one part of [picture], in pixels of the part. */
+    private fun faceIn(d: FaceDetector, picture: Bitmap, part: IntArray): List<Box> {
+        val image = BitmapImageBuilder(Bitmap.createBitmap(picture, part[0], part[1], part[2], part[3]).let { cut ->
+            handed(cut === picture, cut, { it.copy(Bitmap.Config.ARGB_8888, false) }) { it }
+        }).build()
+        return try {
+            d.detect(image).detections().map {
+                val b = it.boundingBox()
+                Box(part[0] + b.left.toDouble(), part[1] + b.top.toDouble(), b.width().toDouble(), b.height().toDouble(), it.categories().first().score().toDouble())
+            }
+        } finally {
+            image.close()
+        }
+    }
 
     /** The people in one part of [picture] (left, top, width, height), in pixels of the part. */
     private fun look(d: ObjectDetector, picture: Bitmap, part: IntArray): List<Box> {
@@ -297,12 +370,12 @@ object SubjectFinder {
 
     /**
      * Plays the video through the phone's decoder as fast as it goes and hands over a small picture
-     * every [EVERY_MS] of [stretch]. Much quicker than asking for single frames, each of which decodes
+     * every [apart] ms of [stretch]. Much quicker than asking for single frames, each of which decodes
      * again from the last key frame. Frames no other frame is made from, and that no look is due at,
      * aren't decoded at all.
      */
-    private inline fun decode(extractor: MediaExtractor, format: MediaFormat, stretch: LongRange, give: (Long, Bitmap) -> Unit) {
-        var due = (stretch.first + EVERY_MS - 1) / EVERY_MS * EVERY_MS
+    private inline fun decode(extractor: MediaExtractor, format: MediaFormat, stretch: LongRange, apart: () -> Long, give: (Long, Bitmap) -> Unit) {
+        var due = (stretch.first + QUICK_MS - 1) / QUICK_MS * QUICK_MS
         extractor.seekTo(due * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         val avc = format.getString(MediaFormat.KEY_MIME) == MediaFormat.MIMETYPE_VIDEO_AVC
         val head = java.nio.ByteBuffer.allocate(64)
@@ -368,7 +441,8 @@ object SubjectFinder {
                 codec.releaseOutputBuffer(o, false)
                 got?.let {
                     give(t, it)
-                    due = (t / EVERY_MS + 1) * EVERY_MS
+                    val step = apart()
+                    due = (t / step + 1) * step
                 }
                 if (end || t >= stretch.last) break
             }

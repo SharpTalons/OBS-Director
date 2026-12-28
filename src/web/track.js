@@ -62,7 +62,7 @@ const N = Object.freeze({
 
 /* ------------------------------------------------------------------ choosing the subject */
 
-/* A line for line port of core/SubjectTrack.kt, so both cut alike: change both. */
+/* A port of core/SubjectTrack.kt as it was. The phone app is ahead now (it knows people by their looks and takes out the camera's movement); the path's sums are still the same. */
 
 const cx = (b) => b.x + b.w / 2;
 const cy = (b) => b.y + b.h / 2;
@@ -466,7 +466,7 @@ function merge(boxes) {
 /* ------------------------------------------------------------------ what the detector is run on */
 
 /*
- * As the phone app's core/SubjectLooker.kt, so both look alike: change both. A full look is the whole picture and, for people
+ * As the phone app's core/SubjectLooker.kt was; the phone is ahead now. A full look is the whole picture and, for people
  * far off, two square halves of it. Once somebody is followed, most looks are one run on a square round where they were: a
  * full look is made only in the first second, about once a second, at a hard cut of the picture, and at once when the single
  * run doesn't find them. Boxes here are in pixels of the [w] x [h] picture.

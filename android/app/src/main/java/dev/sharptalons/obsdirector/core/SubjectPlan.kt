@@ -72,14 +72,16 @@ object SubjectPlan {
         val aspect = k.w.toDouble() / k.h
         val length = max(k.covered.maxOfOrNull { it.last } ?: 0L, k.looks.maxOfOrNull { it.t } ?: 0L)
         var shots = SubjectTrack.subject(k.looks, aspect, length)
-        for (f in follows) {
-            val i = shots.indices.firstOrNull { f.atMs >= shots[it].fromMs && (f.atMs < shots[it].toMs || it == shots.lastIndex) } ?: continue
-            val theirs = SubjectTrack.subject(k.looks, aspect, length, SubjectTrack.Tap(f.atMs, f.x, f.y)).getOrNull(i)?.seen ?: continue
-            val shot = shots[i]
-            // the person before is left a moment early and the new one taken a moment late: the crop goes over, it doesn't jump
-            val half = if (f.fromMs - shot.fromMs < GLIDE_HALF) 0 else GLIDE_HALF
-            val seen = shot.seen.filter { it.first < f.fromMs - half } + theirs.filter { it.first >= f.fromMs + half }
-            shots = shots.mapIndexed { n, s -> if (n == i) s.copy(seen = seen) else s }
+        for (f in follows.sortedBy { it.fromMs }) {
+            // the chosen person, found again by what they look like through the whole file, from this part's start on
+            val theirs = SubjectTrack.subject(k.looks, aspect, length, SubjectTrack.Tap(f.atMs, f.x, f.y))
+            shots = shots.mapIndexed { n, shot ->
+                val there = theirs.getOrNull(n)?.seen ?: return@mapIndexed shot
+                if (f.fromMs >= shot.toMs && n != shots.lastIndex) return@mapIndexed shot
+                // the person before is left a moment early and the new one taken a moment late: the crop goes over, it doesn't jump
+                val half = if (f.fromMs - shot.fromMs < GLIDE_HALF) 0 else GLIDE_HALF
+                shot.copy(seen = shot.seen.filter { it.first < f.fromMs - half } + there.filter { it.first >= f.fromMs + half })
+            }
         }
         val path = SubjectTrack.path(shots, k.w, k.h, canvas)
         val lost = path.lost.flatMap { l -> k.covered.mapNotNull { c -> (max(l.first, c.first)..min(l.last, c.last)).takeIf { it.last - it.first > 200 } } }

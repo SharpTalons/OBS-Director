@@ -6231,8 +6231,8 @@ function deleteSessionWords(card) {
 	const stays = !recordingsCount ? 'OBS wasn’t recording, so there is no other copy.' : recordingsCount === 1 ? 'The recording stays on the PC.' : 'The ' + recordingsCount + ' recordings stay on the PC.';
 	if (!sound && !n) return 'It has no clips and no sound, so nothing else is lost.' + (recordingsCount ? ' ' + stays : '');
 	const goes = !sound ? 'Its ' + (n === 1 ? '1 clip is' : n + ' clips are') + ' deleted from this browser.'
-		: !n ? 'Its ' + minutes + ' minutes of sound are deleted from this browser.'
-			: 'Its ' + minutes + ' minutes of sound and its ' + (n === 1 ? '1 clip are' : n + ' clips are') + ' deleted from this browser.';
+		: !n ? 'Its ' + (minutes === 1 ? '1 minute of sound is' : minutes + ' minutes of sound are') + ' deleted from this browser.'
+			: 'Its ' + minutes + (minutes === 1 ? ' minute' : ' minutes') + ' of sound and its ' + (n === 1 ? '1 clip' : n + ' clips') + ' are deleted from this browser.';
 	return goes + ' ' + stays;
 }
 /** Asks, then takes a session off with its sound and clips, with Undo; its recordings don't come up as cards by themselves. */

@@ -137,8 +137,8 @@ internal fun deleteSessionWords(r: Recording, recordings: Int): String {
     val goes = when {
         r.segments.isEmpty() && r.clips.isEmpty() -> return "It has no clips and no sound, so nothing else is lost." + if (recordings > 0) " $stays" else ""
         r.segments.isEmpty() -> "Its ${if (r.clips.size == 1) "1 clip is" else "${r.clips.size} clips are"} deleted from this phone."
-        r.clips.isEmpty() -> "Its $minutes minutes of sound are deleted from this phone."
-        else -> "Its $minutes minutes of sound and its ${if (r.clips.size == 1) "1 clip are" else "${r.clips.size} clips are"} deleted from this phone."
+        r.clips.isEmpty() -> "Its ${if (minutes == 1L) "1 minute of sound is" else "$minutes minutes of sound are"} deleted from this phone."
+        else -> "Its $minutes ${if (minutes == 1L) "minute" else "minutes"} of sound and its ${if (r.clips.size == 1) "1 clip" else "${r.clips.size} clips"} are deleted from this phone."
     }
     return "$goes $stays"
 }

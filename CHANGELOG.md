@@ -38,6 +38,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
   synced again.
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
 - Browser: at large text, the lines of a question’s title no longer run into each other.
+- Phone and browser: deleting a session of one minute says “1 minute”.
 
 ## [0.44.0] - 2026-12-28
 

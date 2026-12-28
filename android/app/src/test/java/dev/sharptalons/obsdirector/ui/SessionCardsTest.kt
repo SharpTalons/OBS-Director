@@ -154,5 +154,8 @@ class SessionCardsTest {
         assertEquals("Its 196 minutes of sound and its 2 clips are deleted from this phone. The recording stays on the PC.", deleteSessionWords(one, 1))
         assertEquals("Its 196 minutes of sound are deleted from this phone. The 2 recordings stay on the PC.", deleteSessionWords(one.copy(clips = emptyList()), 2))
         assertEquals("Its 196 minutes of sound and its 2 clips are deleted from this phone. OBS wasn't recording, so there is no other copy.", deleteSessionWords(one, 0))
+        val short = one.copy(durationMs = 40_000)
+        assertEquals("Its 1 minute of sound and its 2 clips are deleted from this phone. The recording stays on the PC.", deleteSessionWords(short, 1))
+        assertEquals("Its 1 minute of sound is deleted from this phone. The recording stays on the PC.", deleteSessionWords(short.copy(clips = emptyList()), 1))
     }
 }

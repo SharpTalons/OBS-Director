@@ -360,7 +360,7 @@ check('a session whose sound is all OBS’s keeps its card, Play and delete word
 	await page.evaluate(() => player.stop());
 	await page.getByRole('button', { name: /^More about/ }).click();
 	await page.getByRole('dialog').getByRole('button', { name: 'Delete this session' }).click();
-	const ask = page.getByRole('dialog').filter({ hasText: 'Its 1 minutes of sound are deleted from this browser.' });
+	const ask = page.getByRole('dialog').filter({ hasText: 'Its 1 minute of sound is deleted from this browser.' });
 	await ask.getByRole('button', { name: 'Delete', exact: true }).click();
 	await until(() => cards(page).count(), (n) => n === 0, 'gone');
 	assert.ok(await copyHere(page), 'the copy waits for Undo');

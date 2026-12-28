@@ -45,15 +45,22 @@ internal interface SwapHost {
  */
 internal class Swapper(private val host: SwapHost) {
 
+    /**
+     * The note of one session's switch: what it was [before], the Clip Studio projects to be [moving] and by which [fills],
+     * and on how many passes finishing it has failed.
+     */
     @Serializable
-    private data class Journal(val session: String, val file: String, val before: Recording, val projects: List<StudioProject> = emptyList())
+    private data class Journal(val session: String, val file: String, val before: Recording, val fills: List<SwapPlan.Fill> = emptyList(),
+                               val moving: List<String> = emptyList(), val failures: Int = 0)
 
     /** A build that failed: kept on disk, as making it again takes long and would most likely end the same way. */
     @Serializable
     private data class Broke(val version: String, val signature: Int, val files: List<String>, val why: String)
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val journal get() = File(host.dir, "swap.json")
+    private fun journal(session: String) = File(host.dir, "swap-note-$session.json")
+    private fun journals() = host.dir.listFiles().orEmpty().filter { it.name.startsWith("swap-note-") && it.name.endsWith(".json") }
+    private fun read(note: File) = runCatching { json.decodeFromString<Journal>(note.readText()) }.getOrNull()
     private val brokenFile get() = File(host.dir, "swap-failed.json")
     /** what would have changed nothing, by session: not looked at again until something of it changes */
     private val tried = HashMap<String, Int>()
@@ -66,6 +73,8 @@ internal class Swapper(private val host: SwapHost) {
     companion object {
         /** room kept free beyond the new file */
         const val ROOM_BYTES = 200L * 1024 * 1024
+        /** passes a note may fail to be finished on before it is put aside */
+        const val MOST_FINISHES = 5
         private val SWAP_NAME = Regex("^(.+)-\\d{10,}\\.m4a$")
 
         /** Whether [name] is a session's new sound, not one of the pieces saved while it ran. */
@@ -96,18 +105,10 @@ internal class Swapper(private val host: SwapHost) {
     suspend fun pass() {
         // while the list can't be trusted nothing is built from it, and nothing cleared away
         if (!ClipStore.loadedOk) return
-        val clear = try {
-            resume()
-        } catch (e: Exception) {
-            // never for ever: the note is put aside, and the old pieces it named stay
-            AppLog.e("swap", "Finishing a session's new sound failed.\n" + e.stackTraceToString().trimEnd())
-            SafeWrite.setAside(journal)
-            journal.delete()
-            true
-        }
-        if (!clear) return
+        if (!resume()) return
         for (r in ClipStore.recordings.value) {
-            if (!r.session) continue
+            // a session whose switch is still being finished waits for that
+            if (!r.session || journal(r.file).isFile) continue
             if (SessionSwap.retries.remove(r.file)) {
                 tried.remove(r.file)
                 if (broken.remove(r.file) != null) keepBroken()
@@ -120,8 +121,8 @@ internal class Swapper(private val host: SwapHost) {
             } catch (e: OutOfMemoryError) {
                 crashed(r.file, e)
             }
-            // one is switched but not finished: nothing else is started over its note
-            if (journal.isFile) break
+            // the list naming a new sound isn't on storage: no other is started
+            if (journal(r.file).isFile && !ClipStore.isWritten()) break
         }
     }
 
@@ -153,9 +154,16 @@ internal class Swapper(private val host: SwapHost) {
     }
 
     private fun crashed(session: String, e: Throwable) {
-        AppLog.e("swap", "$session: making its new sound failed. The session stays as it was.\n" + e.stackTraceToString().trimEnd())
-        ClipStore.sessionsDir.listFiles().orEmpty().filter { it.name.startsWith("$session-") && it.name.endsWith(".part") }.forEach { it.delete() }
+        AppLog.e("swap", "$session: making its new sound failed.\n" + e.stackTraceToString().trimEnd())
         val r = recording(session) ?: return say(session, null)
+        // after the switch it has its new sound: nothing failed to be built, and the note is finished on a later pass
+        read(journal(session))?.let { note ->
+            if (r.segments.any { it.name == note.file }) {
+                keepNote(note.copy(failures = note.failures + 1))
+                return say(session, null)
+            }
+        }
+        ClipStore.sessionsDir.listFiles().orEmpty().filter { it.name.startsWith("$session-") && it.name.endsWith(".part") }.forEach { it.delete() }
         failed(r, if (e is OutOfMemoryError) "This phone ran out of memory." else "Something went wrong while making the new sound.")
     }
 
@@ -288,8 +296,8 @@ internal class Swapper(private val host: SwapHost) {
         val file = File(ClipStore.sessionsDir, name)
         val now = recording(session) ?: run { file.delete(); return say(session, null) }
         StudioProjects.flush()
-        val note = Journal(session, name, now.copy(envelope = emptyList()), SwapProjects.moved(StudioProjects.all(), now, plan))
-        if (!SafeWrite.text(journal, json.encodeToString(note))) { file.delete(); return say(session, null) }
+        val note = Journal(session, name, now.copy(envelope = emptyList()), plan.fills, SwapProjects.moved(StudioProjects.all(), now, plan).map { it.key })
+        if (!keepNote(note)) { file.delete(); return say(session, null) }
         host.step("noted")
         var done = false
         ClipStore.update(session) { x ->
@@ -297,31 +305,42 @@ internal class Swapper(private val host: SwapHost) {
             if (x.live || x.obs != planned.obs || x.segments != planned.segments || x.durationMs != planned.durationMs) x
             else SwapPlan.apply(x, plan, AudioSeg(name, 0, plan.durationMs), envelope).also { done = true }
         }
-        if (!done) { file.delete(); journal.delete(); return say(session, null) }
+        if (!done) { file.delete(); journal(session).delete(); return say(session, null) }
         host.step("switched")
         // not on storage: the old sound stays, and the next pass or start sees to the rest
         if (!ClipStore.stored()) return say(session, null)
         finish(note)
     }
 
+    private fun keepNote(note: Journal) = SafeWrite.text(journal(note.session), json.encodeToString(note))
+
     /**
-     * After a stop: finishes what was switched, and clears what wasn't. False: a switched session can't be finished yet (the
-     * list naming its new sound isn't on storage, or that sound isn't there), so everything is left for the next pass.
+     * After a stop: finishes what was switched, and clears what wasn't. A note that can't be finished yet is left, and only
+     * its own session waits. False: the list naming a new sound can't be written, so nothing else is to be started.
      */
     private suspend fun resume(): Boolean {
         val dir = ClipStore.sessionsDir
         fun allThere(pieces: List<AudioSeg>) = pieces.isNotEmpty() && pieces.all { File(dir, it.name).isFile }
-        if (journal.isFile) {
-            val note = runCatching { json.decodeFromString<Journal>(journal.readText()) }.getOrNull()
-            val r = note?.let { recording(it.session) }
-            if (note == null) SafeWrite.setAside(journal).also { journal.delete() }
-            else if (r?.segments?.any { it.name == note.file } == true) {
-                if (!ClipStore.stored() || !File(dir, note.file).isFile) return false
-                finish(note)
+        for (kept in journals()) {
+            val note = read(kept)
+            if (note == null) { SafeWrite.setAside(kept); kept.delete(); continue }
+            val r = recording(note.session)
+            if (r?.segments?.any { it.name == note.file } == true) {
+                if (!ClipStore.stored()) return false
+                // not under the feet of someone working in it
+                if (File(dir, note.file).isFile && !host.busyWith(r)) {
+                    try {
+                        finish(note)
+                    } catch (e: Exception) {
+                        crashed(note.session, e)
+                    } catch (e: OutOfMemoryError) {
+                        crashed(note.session, e)
+                    }
+                }
             } else {
                 // the new sound goes only where the session has all its own, or the person deleted the session
                 if (if (r != null) allThere(r.segments) else note.session in ClipStore.deleted.entries) File(dir, note.file).delete()
-                journal.delete()
+                kept.delete()
             }
         }
         // what a stop left behind half made. A new sound nothing names goes only where the session has all its own
@@ -336,22 +355,51 @@ internal class Swapper(private val host: SwapHost) {
         return true
     }
 
-    /** The new sound is in the list, and the list is on storage: everything that follows from it. Safe to do twice. */
+    /**
+     * Moves the project [key] onto the new sound, as it is now (with whatever the person has done to it since), once: one
+     * marked as moved, or opened since and so at its clip's new times already, stays.
+     */
+    private fun moveProject(key: String, note: Journal, now: Recording) {
+        val p = StudioProjects.load(key)?.takeIf { it.movedTo != note.file } ?: return
+        val id = p.clip.ifEmpty { p.key }.split('|').getOrNull(1)
+        val clip = now.clips.firstOrNull { it.id == id }
+        val was = note.before.clips.firstOrNull { it.id == id }
+        fun at(c: Clip) = p.clipStart == c.startMs && p.clipEnd == c.endMs
+        if (clip != null && at(clip) && (was == null || !at(was))) return
+        StudioProjects.save(SwapProjects.moved(p, SwapPlan.Plan(emptyList(), note.fills, 0, emptyList(), emptyList())).copy(movedTo = note.file))
+    }
+
+    /**
+     * The new sound is in the list, and the list is on storage: everything that follows from it. Each part is done whether
+     * or not another fails, and all are safe to do twice. A failure is thrown at the end, so the note is kept and tried
+     * again; after [MOST_FINISHES] passes it is put aside.
+     */
     private suspend fun finish(note: Journal) {
         val now = recording(note.session) ?: return
-        moved(note.before, now, host)
-        Moved.save()
-        note.projects.forEach { p -> if (StudioProjects.exists(p.key)) StudioProjects.save(p) }
-        StudioProjects.flush()
-        host.switched(note.before, now)
+        var fault: Throwable? = null
+        suspend fun part(work: suspend () -> Unit) {
+            try { work() } catch (e: Exception) { fault = e } catch (e: OutOfMemoryError) { fault = e }
+        }
+        part { moved(note.before, now, host) }
+        part { Moved.save() }
+        note.moving.forEach { key -> part { moveProject(key, note, now) } }
+        part { StudioProjects.flush() }
+        part { host.switched(note.before, now) }
         host.step("followed")
         // the old pieces, unless anything still names one
-        val named = ClipStore.recordings.value.flatMap { r -> r.audioSegments().map { it.name } }.toSet()
-        for (s in note.before.segments) if (s.name !in named) File(ClipStore.sessionsDir, s.name).delete()
+        part {
+            val named = ClipStore.recordings.value.flatMap { r -> r.audioSegments().map { it.name } }.toSet()
+            for (s in note.before.segments) if (s.name !in named) File(ClipStore.sessionsDir, s.name).delete()
+        }
         host.step("cleared")
-        host.cutClips(now)
-        release(now.obsFiles())
-        journal.delete()
+        part { host.cutClips(now) }
+        part { release(now.obsFiles()) }
+        fault?.let {
+            if (note.failures + 1 < MOST_FINISHES) throw it
+            AppLog.w("swap", "${note.session}: some of what follows its new sound can't be done. The note is put aside.")
+            SafeWrite.setAside(journal(note.session))
+        }
+        journal(note.session).delete()
         say(note.session, null)
         AppLog.i("swap", "${note.session} has OBS's sound now (${now.durationMs / 1000} s).")
         // anything that stayed the phone's is said
@@ -370,8 +418,11 @@ internal class Swapper(private val host: SwapHost) {
             if (parts.none { it.second.swapped }) continue
             // a part still to be swapped: it has the phone's sound, and is long enough to line up
             if (parts.any { (r, p) -> !p.swapped && (r.live || p.toMs - p.fromMs >= SwapLineUp.SHORTEST_MS && sound(r).has(p.fromMs, p.toMs)) }) continue
-            // a clip with no sound of its own takes it from the copy first
-            val silent = parts.map { it.first }.distinct().flatMap { r -> r.clips.filter { r.partIn(file, it) != null && segmentsOf(r).isEmpty() }.map { r to it } }
+            // a clip where its session has no sound takes its own from the copy first
+            val silent = parts.map { it.first }.distinct().flatMap { r ->
+                val sound = sound(r)
+                r.clips.filter { r.partIn(file, it) != null && !sound.has(it.startMs, it.endMs) }.map { r to it }
+            }
             if (silent.any { (r, c) -> !host.soundFor(r, c) }) continue
             host.takeIn(file)
         }

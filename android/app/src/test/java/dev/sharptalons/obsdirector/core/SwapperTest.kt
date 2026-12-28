@@ -31,6 +31,13 @@ class SwapperTest {
         override fun mayWork() = quiet()
         override fun pause(ms: Long) { paused += ms }
         override fun working(percent: Int?) { worked += percent }
+        var following: (Recording) -> Unit = {}
+        override fun switched(before: Recording, after: Recording) = following(after)
+        val cut = ArrayList<String>()
+        override fun cutClips(rec: Recording) { cut += rec.file }
+        var takes = true
+        val asked = ArrayList<String>()
+        override suspend fun soundFor(rec: Recording, c: Clip): Boolean { asked += c.id; return takes }
         var killAt = ""
         var at: Map<String, () -> Unit> = emptyMap()
         val steps = ArrayList<String>()
@@ -278,7 +285,7 @@ class SwapperTest {
             assertTrue(step, after.obs.single().swapped)
             assertEquals(step, setOf(after.segments.single().name), sounds())
             assertTrue(step, host.synced.getValue("a.mkv").takenIn)
-            assertFalse(step, File(dir, "swap.json").exists())
+            assertEquals(step, emptyList<String>(), notes())
         }
     }
 
@@ -394,7 +401,7 @@ class SwapperTest {
         assertEquals(setOf(now().segments.single().name), sounds())
         assertTrue(now().segments.single().name in onStorage())
         assertTrue(host.synced.getValue("a.mkv").takenIn)
-        assertFalse(File(dir, "swap.json").exists())
+        assertEquals(emptyList<String>(), notes())
     }
 
     @Test fun whileTheListIsNotOnStorageNoOtherSessionIsStarted() {
@@ -534,5 +541,92 @@ class SwapperTest {
         val after = host.worked.drop(during.single().size)
         assertTrue("not taken up again", after.firstOrNull() != null)
         assertTrue(now().obs.single().swapped)
+    }
+
+    private fun notes() = dir.list()!!.filter { it.startsWith("swap") && it != "swap-failed.json" }
+
+    @Test fun aThrowAfterTheSwitchIsNotAFailedBuild() {
+        val m = simple()
+        val host = Host()
+        keep(m.session())
+        val old = now().segments.map { it.name }
+        host.sync("a.mkv", m.copy("a.mkv"))
+        var once = true
+        host.at = mapOf("switched" to { if (once) { once = false; throw IllegalStateException("x") } })
+        pass(host)
+        assertNull(state())
+        assertFalse(File(dir, "swap-failed.json").exists())
+        assertTrue(old.all { File(ClipStore.sessionsDir, it).isFile })
+        pass(host)
+        assertEquals(setOf(now().segments.single().name), sounds())
+        assertEquals(listOf("session-1"), host.cut)
+        assertEquals(emptyList<String>(), notes())
+    }
+
+    @Test fun aNoteThatKeepsFailingDoesWhatItCanAndHoldsNobodyElseUp() {
+        val one = Morning(dir, listOf(0L..89_999L), mapOf("a.mkv" to listOf(10_000L..79_999L)), name = "session-1")
+        val two = Morning(dir, listOf(100_000L..189_999L), mapOf("b.mkv" to listOf(110_000L..179_999L)), name = "session-2")
+        val host = Host()
+        keep(one.session())
+        keep(two.session()) // the newest: first
+        host.sync("a.mkv", one.copy("a.mkv"))
+        host.sync("b.mkv", two.copy("b.mkv"))
+        var failures = 0
+        host.following = { if (it.file == "session-2") { failures++; throw IllegalStateException("x") } }
+        pass(host)
+        pass(host)
+        assertTrue(now("session-1").obs.single().swapped)
+        assertEquals(1, notes().size)
+        assertNull(state("session-2"))
+        assertTrue("session-2" in host.cut) // the other parts are done all the same
+        repeat(10) { pass(host) }
+        assertEquals(Swapper.MOST_FINISHES, failures)
+        assertEquals(emptyList<String>(), notes())
+        assertEquals(2, sounds().size)
+    }
+
+    private fun dropped(): Pair<Host, StudioProject> {
+        val m = Morning(dir, listOf(0L..59_999L, 100_000L..159_999L), mapOf("a.mkv" to listOf(10_000L..199_999L)))
+        val host = Host()
+        keep(m.session().copy(clips = listOf(Clip("x", 80_000, 90_000))))
+        val p = StudioProject("session-1|x|1", StudioProject.SOUND, 80_000, 90_000, parts = listOf(VideoPart("", 80_000, 90_000, 80_000)))
+        StudioProjects.save(p)
+        host.sync("a.mkv", m.copy("a.mkv"))
+        return host to p
+    }
+
+    @Test fun aProjectEditedBeforeTheNoteIsFinishedKeepsTheEditAndMovesOnce() {
+        for (step in listOf("switched", "followed")) {
+            start()
+            val (host, p) = dropped()
+            host.killAt = step
+            runCatching { pass(host) }
+            SafeWrite.flush()
+            val word = WordBlock("w", "text", "mine", fromMs = 1_000, toMs = 2_000)
+            StudioProjects.change(p.key) { copy(words = listOf(word)) }
+            pass(host)
+            val after = StudioProjects.load(p.key)!!
+            assertEquals(step, listOf(word), after.words)
+            assertEquals(step, 120_000.0, after.clipStart.toDouble(), 2.0)
+            assertEquals(step, 120_000.0, after.parts.single().fromMs.toDouble(), 2.0)
+        }
+    }
+
+    @Test fun aClipWhereTheSessionHasNoSoundTakesItFromTheCopyFirst() {
+        val wall = mapOf("a.mkv" to listOf(10_000L..199_999L))
+        val one = Morning(dir, listOf(0L..89_999L), wall, name = "session-1")
+        val two = Morning(dir, listOf(100_000L..219_999L), wall, name = "session-2")
+        val host = Host()
+        host.takes = false
+        keep(one.session())
+        // its second minute, where the recording was, is gone; the clip is there
+        keep(two.session().let { r -> r.copy(obs = r.obs.map { it.copy(fromMs = 60_000, toMs = 100_000, fileStartMs = it.fileStartMs + 60_000) },
+            clips = listOf(Clip("gone", 70_000, 80_000))) })
+        File(ClipStore.sessionsDir, "session-2-001.aac").delete()
+        host.sync("a.mkv", one.copy("a.mkv"))
+        pass(host)
+        assertTrue(now("session-1").obs.single().swapped)
+        assertEquals(listOf("gone"), host.asked)
+        assertFalse(host.synced.getValue("a.mkv").takenIn)
     }
 }

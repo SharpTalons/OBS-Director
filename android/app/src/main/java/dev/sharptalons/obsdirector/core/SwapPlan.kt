@@ -27,6 +27,7 @@ object SwapPlan {
     }
 
     /** Old session time [fromMs]..[toMs] (a moment, or next to nothing) becomes [lengthMs] of OBS's sound. */
+    @kotlinx.serialization.Serializable
     data class Fill(val fromMs: Long, val toMs: Long, val lengthMs: Long, val file: String) {
         val added: Long get() = lengthMs - (toMs - fromMs)
     }

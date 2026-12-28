@@ -93,6 +93,8 @@ data class StudioProject(
     val track: Boolean = false,
     /** the people chosen by a tap instead of the one picked */
     val follows: List<FollowTap> = emptyList(),
+    /** the session's new sound its times have been moved onto ([SessionSwap]), so they aren't moved twice */
+    val movedTo: String = "",
 ) {
     /** there is something of the person's in it: it belongs in the list. One never changed isn't listed (nor deleted). */
     val holdsWork: Boolean get() = dirty || updatedAt > 0 || shots.isNotEmpty() || photos.isNotEmpty() || music != null ||

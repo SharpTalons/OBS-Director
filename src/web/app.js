@@ -8999,10 +8999,11 @@ addEventListener('resize', () => { if (view.edit && view.edit.paint) requestAnim
  */
 const Studio = {
 	shapes: {
-		tall: { label: '9:16', hint: 'Status, Stories, Reels and Shorts', full: [1080, 1920, 8e6], small: [720, 1280, 1.5e6] },
-		square: { label: '1:1', hint: 'A post in a feed or a group chat', full: [1080, 1080, 6e6], small: [720, 720, 1.1e6] },
-		wide: { label: '16:9', hint: 'YouTube, a TV or a computer screen', full: [1920, 1080, 8e6], small: [1280, 720, 1.5e6] },
-		classic: { label: '4:3', hint: 'An older TV or a projector screen', full: [1440, 1080, 7e6], small: [960, 720, 1.3e6] },
+		tall: { label: '9:16', hint: 'Upright, for Status, Reels, Stories and Shorts.', full: [1080, 1920, 8e6], small: [720, 1280, 1.5e6] },
+		portrait: { label: '3:4', hint: 'Upright, for feed posts.', full: [1080, 1440, 7e6], small: [720, 960, 1.3e6] },
+		square: { label: '1:1', hint: 'Square, for feeds.', full: [1080, 1080, 6e6], small: [720, 720, 1.1e6] },
+		classic: { label: '4:3', hint: 'Classic, for slides and older screens.', full: [1440, 1080, 7e6], small: [960, 720, 1.3e6] },
+		wide: { label: '16:9', hint: 'Wide, for YouTube and screens.', full: [1920, 1080, 8e6], small: [1280, 720, 1.5e6] },
 	},
 	/* the layers, top to bottom as a new project has them; the same for a clip's sound and for its video */
 	layers: {
@@ -10028,7 +10029,7 @@ function clipStudio(r, c, o, saved, cat) {
 	/** Starts, restarts or stops the looking to match the project; gives the promise of it. */
 	function trackSync() {
 		if (!tracked() || !dlg.isConnected) { if (looking) stopLooking(); return Promise.resolve(false); }
-		const want = JSON.stringify(E.p.parts.map((p) => [p.fromMs, p.toMs]));
+		const want = JSON.stringify([E.p.parts.map((p) => [p.fromMs, p.toMs]), E.p.follows]);
 		if (looking && looking.want === want) return looking.done;
 		stopLooking();
 		if (!E.p.parts.length || !S.vlen) return Promise.resolve(false);
@@ -10041,7 +10042,8 @@ function clipStudio(r, c, o, saved, cat) {
 				const need = SubjectTrack.needs(E.p.parts);
 				let shown = 0;
 				const know = (looks, covered) => { S.known = { looks: looks.slice(), covered, width: vid.videoWidth, height: vid.videoHeight }; };
-				const got = await SubjectTrack.find({ url: o.src, name: o.file + '|' + c.id + '|' + o.job.id, size: (o.job.video && o.job.video.bytes) || 0 }, {
+				const source = { url: o.src, name: o.file + '|' + c.id + '|' + o.job.id, size: (o.job.video && o.job.video.bytes) || 0 };
+				const how = {
 					need, signal: abort.signal,
 					onProgress: (f, looks, covered) => {
 						if (looking !== mine) return;
@@ -10050,7 +10052,16 @@ function clipStudio(r, c, o, saved, cat) {
 						if (performance.now() - shown > 1000) { shown = performance.now(); know(looks, covered); paintPicture(); }
 						paintFinding();
 					},
-				});
+				};
+				let got = await SubjectTrack.find(source, how);
+				/* each person chosen by a tap is looked for again from their part on, so that they are followed closely */
+				for (const tap of E.p.follows) {
+					const there = need.map(([a, b]) => [Math.max(a, tap.fromMs), b]).filter(([a, b]) => a < b);
+					if (looking !== mine || !got.done || !there.length) continue;
+					const covered = got.covered;
+					const again = await SubjectTrack.find(source, Object.assign({}, how, { need: there, tap, onProgress: (f, looks) => how.onProgress(f, looks, covered) }));
+					got = Object.assign({}, again, { covered });
+				}
 				if (looking !== mine) return false;
 				know(got.looks, got.covered);
 				S.finding = null;
@@ -10724,7 +10735,7 @@ function clipStudio(r, c, o, saved, cat) {
 		return h('div.ex-tools.cs-slider', { role: 'group', 'aria-label': label }, edKey('Done', 'chevDown', () => { commit(); S.slider = null; paint(); }, { key: 'slider-done', name: 'Done with ' + label.toLowerCase() }), h('span.cs-range-l', label), range, out);
 	}
 	const shapeIcon = (ratio) => { const w = ratio >= 1 ? 18 : 18 * ratio, hh = ratio >= 1 ? 18 / ratio : 18; const el = h('span.cs-shape', { style: { width: w + 'px', height: hh + 'px', margin: (22 - hh) / 2 + 'px 0' } }); return el; };
-	const shapeKey = (id, label, ratio) => { const k = edKey(label, 'aspect', () => edit((p) => Object.assign({}, p, { shape: id })), { on: (E.p.shape || null) === id, key: 'shape-' + (id || 'film'), name: label === 'As filmed' ? 'As filmed: the video’s own shape' : 'Shape ' + label }); k.firstChild.replaceWith(shapeIcon(ratio)); return k; };
+	const shapeKey = (id, label, ratio) => { const k = edKey(label, 'aspect', () => edit((p) => Object.assign({}, p, { shape: id })), { on: (E.p.shape || null) === id, key: 'shape-' + (id || 'film'), name: label === 'As filmed' ? 'As filmed: the video’s own shape' : 'Shape ' + label, hint: id ? Studio.shapes[id].hint : '' }); k.firstChild.replaceWith(shapeIcon(ratio)); return k; };
 	const betweenKey = () => edKey({ dissolve: 'Dissolve', fade: 'Fade', cut: 'Cut' }[E.p.between], 'between', () => edit((p) => Object.assign({}, p, { between: { dissolve: 'fade', fade: 'cut', cut: 'dissolve' }[p.between] })), { on: E.p.between !== 'cut', key: 'between', name: 'Between photos: ' + E.p.between + '. Tap for the next' });
 	const zoomKey = () => edKey('Slow zoom', 'search', () => edit((p) => Object.assign({}, p, { zoom: !p.zoom })), { on: E.p.zoom, key: 'slow-zoom' });
 	const fillKey = () => edKey(E.p.fill ? 'Fill' : 'Fit', 'aspect', () => edit((p) => Object.assign({}, p, { fill: !p.fill })), { on: !!E.p.fill, key: 'fill', name: E.p.fill ? 'Fill the frame (tap to fit the whole picture)' : 'Fit the whole picture (tap to fill the frame)' });
@@ -10781,7 +10792,9 @@ function clipStudio(r, c, o, saved, cat) {
 				VIDEO: [h('span.cs-note', 'The video itself: choose a part on it to cut')], VIDEO_SOUND: [edKey('Volume', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'l-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'l-edit-audio' })] }[lay.kind];
 			row = [done(), ...what];
 		} else row = {
-			canvas: () => [...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []), shapeKey('tall', '9:16', 9 / 16), shapeKey('square', '1:1', 1), shapeKey('wide', '16:9', 16 / 9), shapeKey('classic', '4:3', 4 / 3), fillKey(), ...(video ? [trackKey()] : [])],
+			/* what isn't a shape comes first, then a thin line, then the shapes from the most upright to the widest */
+			canvas: () => [fillKey(), ...(video ? [trackKey()] : []), h('span.cs-line', { 'aria-hidden': 'true' }), ...(video ? [shapeKey(null, 'As filmed', S.vratio || 16 / 9)] : []),
+				...Object.entries(Studio.shapes).map(([id, x]) => shapeKey(id, x.label, x.full[0] / x.full[1]))],
 			trim: () => [edKey('Split', 'split', split, { key: 'split', name: 'Split at the line' }), edKey('Cut before', 'cutBefore', cutBefore, { key: 'cut-before', name: 'Cut before the line' }), edKey('Cut after', 'cutAfter', cutAfter, { key: 'cut-after', name: 'Cut after the line' }),
 				edKey('Cut out', 'cut', () => { stopPlay(); S.mark = S.t; S.sel = null; paint(); }, { main: true, key: 'cut-out', name: 'Cut out: marks the line, then move it to where the cut ends' }),
 				isCut() ? edKey('Bring back cuts', 'restore', bringBack, { key: 'bring-back' }) : null],
@@ -10790,12 +10803,15 @@ function clipStudio(r, c, o, saved, cat) {
 				edKey('Clip sound', 'volume', () => { S.slider = 'sound-vol'; paint(); }, { key: 'sound-volume', name: 'Clip sound volume' }), edKey('Edit audio', 'cut', editAudio, { key: 'edit-audio', name: 'Edit audio: the clip’s own ends and cut-outs' })],
 			words: () => [edKey('Title', 'text', () => newWords('title'), { main: true, key: 'add-title' }), edKey('Lower third', 'list', () => newWords('lower'), { key: 'add-lower' }), edKey('Text', 'edit', () => newWords('text'), { key: 'add-text' })],
 		}[S.tab]();
-		/* the video's Canvas tab has seven keys: they share the width, so Track subject is in sight; with large text or on a
-		   narrow screen there isn't room for that, and the row scrolls. As the phone app */
-		const shapes = video && S.tab === 'canvas';
-		const bar = edTools(row, { label: 'Tools', fit: shapes && innerWidth >= 360 && parseFloat(getComputedStyle(document.documentElement).fontSize) <= 20 });
-		if (S.tab === 'canvas') bar.classList.add('cs-shapes');
+		/* the Canvas tab's keys share the width only where each has room for its name (a video has eight of them). Elsewhere the
+		   row scrolls, opened at its start, where the keys that aren't a shape and the line are. As the phone app */
+		const shapes = S.tab === 'canvas' && Array.isArray(row) && row.some((x) => x && x.classList.contains('cs-line'));
+		const bar = edTools(row, { label: 'Tools', fit: shapes && innerWidth >= 600 && parseFloat(getComputedStyle(document.documentElement).fontSize) <= 20 });
+		if (shapes) bar.classList.add('cs-shapes');
+		/* drawn again after a choice, the row stays where it was scrolled to */
+		const at = shapes && toolsHost.querySelector('.cs-shapes') ? toolsHost.querySelector('.cs-shapes').scrollLeft : 0;
 		toolsHost.replaceChildren(bar);
+		if (at) bar.scrollLeft = at;
 	}
 	function paintTabs() { const t = edTabs(Studio.cats, S.tab, (id) => { S.tab = id; S.sel = null; S.slider = null; S.mark = null; paint(); }); t.setAttribute('aria-label', 'Categories'); tabsHost.replaceChildren(t); rovingTabs(tabsHost); }
 

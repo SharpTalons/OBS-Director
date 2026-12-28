@@ -14,6 +14,7 @@
     <file compression-algorithm="best" threshold="1">track/vision_wasm_internal.js</file>
     <file compression-algorithm="best" threshold="1">track/vision_wasm_internal.wasm</file>
     <file compression-algorithm="best" threshold="1">track/efficientdet_lite0_int8.tflite</file>
+    <file compression-algorithm="best" threshold="1">track/blaze_face_short_range.tflite</file>
     <file>fonts/roboto-flex-regular.ttf</file>
     <file>fonts/roboto-flex-medium.ttf</file>
     <file>fonts/roboto-flex-semibold.ttf</file>

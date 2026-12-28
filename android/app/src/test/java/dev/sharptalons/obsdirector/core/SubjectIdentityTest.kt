@@ -240,6 +240,14 @@ class SubjectIdentityTest {
         }
     }
 
+    @Test fun aFaceIsReportedInPixelsOfThePartItWasLookedForIn() {
+        val near = Box(w * 0.5, h * 0.1, w * 0.35, h * 0.85, 0.9)
+        val face = Box(w * 0.55, h * 0.15, w * 0.06, h * 0.15, 0.9)
+        val looker = SubjectLooker(w, h, null, { part -> seen(listOf(face), part) }) { part -> seen(listOf(near), part) }
+        val b = looker.look(0, thumb(), picture(near to red)).boxes.single()
+        assertEquals(face.cx / w, b.head!!, 0.01)
+    }
+
     @Test fun thePersonChosenIsTheOneLookedRound() {
         val large = Box(60.0, 60.0, 80.0, 250.0, 0.9)
         val small = Box(480.0, 120.0, 40.0, 110.0, 0.9)

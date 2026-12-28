@@ -2358,25 +2358,39 @@ check('Track subject: a sound project has no key, and one kept before has it off
 	await openRow(page, 'Project 1');
 	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
 	assert.equal(await trackKey(page).count(), 0);
+	assert.equal(await studio(page).locator('.cs-shapes').evaluate((bar) => Array.from(bar.children, (k) => (k.matches('.cs-line') ? '|' : k.textContent)).join()), 'Fill,|,9:16,3:4,1:1,4:3,16:9');
 	assert.deepEqual(await page.evaluate(() => { const p = document.querySelector('dialog.studio').studio.p; return [p.track, p.follows]; }), [false, []]);
 });
 
 trackCheck('the Canvas keys have one height, one line of icons and an even gap, also with large text and 320 wide', 'walk.webm', async (page) => {
 	const row = () => page.evaluate(() => {
-		const bar = document.querySelector('dialog.studio .cs-shapes'), keys = Array.from(bar.children), r = keys.map((k) => k.getBoundingClientRect()), round = (v) => Math.round(v * 2) / 2;
+		const bar = document.querySelector('dialog.studio .cs-shapes'), keys = Array.from(bar.querySelectorAll('.ex-key')), r = keys.map((k) => k.getBoundingClientRect()), round = (v) => Math.round(v * 2) / 2;
 		return { fit: bar.classList.contains('fit'), count: keys.length, heights: new Set(r.map((x) => round(x.height))).size, icons: new Set(keys.map((k) => { const i = k.firstElementChild.getBoundingClientRect(); return Math.round(i.top + i.height / 2); })).size, labels: new Set(keys.map((k) => round(k.lastElementChild.getBoundingClientRect().top))).size,
-			gaps: new Set(r.slice(1).map((x, i) => round(x.left - r[i].right))).size, cut: r.some((x, i) => keys[i].scrollHeight > x.height + 1), over: bar.scrollWidth > bar.clientWidth + 1, page: document.documentElement.scrollWidth > innerWidth };
+			gaps: new Set(r.slice(1).flatMap((x, i) => (keys[i].nextElementSibling === keys[i + 1] ? [round(x.left - r[i].right)] : []))).size, cut: r.some((x, i) => keys[i].scrollHeight > x.height + 1), over: bar.scrollWidth > bar.clientWidth + 1, page: document.documentElement.scrollWidth > innerWidth };
 	});
-	const even = { count: 7, heights: 1, icons: 1, labels: 1, gaps: 1, cut: false, page: false };
+	const even = { count: 8, heights: 1, icons: 1, labels: 1, gaps: 1, cut: false, page: false };
 	const redraw = async () => { await studio(page).getByRole('tab', { name: 'Trim' }).click(); await studio(page).getByRole('tab', { name: 'Canvas' }).click(); };
-	for (const [width, font, fit] of [[390, '', true], [360, '', true], [320, '', false], [390, '32px', false], [320, '32px', false]]) {
+	for (const [width, font, fit] of [[1280, '', true], [640, '', true], [390, '', false], [320, '', false], [640, '32px', false], [320, '32px', false]]) {
 		await page.setViewportSize({ width, height: 760 });
 		await page.evaluate((f) => { document.documentElement.style.fontSize = f; }, font);
 		await redraw();
 		const got = await row();
 		assert.deepEqual(got, Object.assign({ fit, over: !fit }, even), width + ' ' + font);
+		/* what isn't a shape is first, then the line, and both are in sight as the row opens */
+		const order = await page.evaluate(() => { const bar = document.querySelector('dialog.studio .cs-shapes'), line = bar.querySelector('.cs-line'), box = line.getBoundingClientRect(), of = getComputedStyle(line);
+			return { names: Array.from(bar.children, (k) => (k === line ? '|' : k.lastElementChild.textContent)).join(), hidden: line.getAttribute('aria-hidden'), size: [box.width, box.height], left: box.left >= 0 && box.right <= innerWidth, scrolled: bar.scrollLeft }; });
+		if (width >= 390 && !font) assert.ok(order.left, 'the line is in sight at ' + width);
+		assert.deepEqual([order.names, order.hidden, order.size, order.scrolled], ['Fill,Track subject,|,As filmed,9:16,3:4,1:1,4:3,16:9', 'true', [1, 32], 0], width + ' ' + font);
 		if (!fit) { await trackKey(page).scrollIntoViewIfNeeded(); await trackKey(page).click({ trial: true }); }
 	}
+	/* a choice further along leaves the row where it was */
+	await page.setViewportSize({ width: 320, height: 760 });
+	await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+	await redraw();
+	await shape(page, '16:9');
+	assert.ok(await page.evaluate(() => document.querySelector('dialog.studio .cs-shapes').scrollLeft > 0));
+	await shape(page, '3:4');
+	assert.deepEqual(await page.evaluate(() => { const p = document.querySelector('dialog.studio').studio; return [p.p.shape, Studio.size(p.p.shape, false), Studio.size(p.p.shape, true)]; }), ['portrait', { w: 1080, h: 1440, bitrate: 7e6 }, { w: 720, h: 960, bitrate: 1.3e6 }]);
 });
 
 trackCheck('the looking shows how far it is, and Stop turns it off', 'walk.webm', async (page) => {
@@ -2496,10 +2510,14 @@ trackCheck('a tap on another person follows them; a tap on nobody does what it d
 	const canvas = studio(page).locator('.cs-canvas'), box = await canvas.boundingBox();
 	const middle = () => page.evaluate(() => SubjectTrack.planTrack(document.querySelector('dialog.studio').studio.S.known, 4, 3, document.querySelector('dialog.studio').studio.p.follows).path.at(3000).x);
 	const before = await middle(), steps = (await tracking(page)).undo;
+	/* the one tapped is then looked for again, from their part on */
+	await page.evaluate(() => { const find = SubjectTrack.find; window.again = []; SubjectTrack.find = async (source, how) => { const got = await find(source, how); if (how.tap) window.again.push({ from: how.need[0][0], runs: got.runs, done: got.done }); return got; }; });
 	await canvas.click({ position: { x: box.width * 0.92, y: box.height * 0.48 } });
 	await page.getByText('Following this person').first().waitFor();
 	assert.deepEqual(await tracking(page).then((t) => [t.follows, t.undo]), [1, steps + 1]);
 	assert.ok((await middle()) > before + 0.05, 'the crop goes over to them');
+	const again = await until(() => page.evaluate(() => window.again), (a) => a.length > 0, 'looked for again');
+	assert.ok(again[0].done && again[0].runs > 0, JSON.stringify(again));
 	/* and an empty part of the picture plays, as before */
 	await canvas.click({ position: { x: box.width * 0.05, y: box.height * 0.05 } });
 	await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.S.playing), Boolean, 'plays');

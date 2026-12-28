@@ -54,12 +54,14 @@ const PageFile kFiles[] = {
 	{"/icon.svg", ":/web/icon.svg", "image/svg+xml"},
 	{"/apple-touch-icon.png", ":/web/apple-touch-icon.png", "image/png"},
 	{"/tap.wav", ":/web/tap.wav", "audio/wav"},
-	/* subject tracking (MediaPipe Tasks Vision and EfficientDet-Lite0, Apache 2.0), fetched only when used */
+	/* subject tracking (MediaPipe Tasks Vision, EfficientDet-Lite0 and BlazeFace, Apache 2.0), fetched only when used */
 	{"/track.js", ":/web/track.js", "text/javascript; charset=utf-8"},
 	{"/track/vision_bundle.js", ":/web/track/vision_bundle.js", "text/javascript; charset=utf-8"},
 	{"/track/vision_wasm_internal.js", ":/web/track/vision_wasm_internal.js", "text/javascript; charset=utf-8"},
 	{"/track/vision_wasm_internal.wasm", ":/web/track/vision_wasm_internal.wasm", "application/wasm"},
 	{"/track/efficientdet_lite0_int8.tflite", ":/web/track/efficientdet_lite0_int8.tflite",
+	 "application/octet-stream"},
+	{"/track/blaze_face_short_range.tflite", ":/web/track/blaze_face_short_range.tflite",
 	 "application/octet-stream"},
 	{"/fonts/roboto-flex-regular.ttf", ":/web/fonts/roboto-flex-regular.ttf", "font/ttf"},
 	{"/fonts/roboto-flex-medium.ttf", ":/web/fonts/roboto-flex-medium.ttf", "font/ttf"},

@@ -13,6 +13,7 @@ import android.net.Uri
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.MatrixTransformation
+import com.google.mediapipe.tasks.components.containers.Detection
 import com.google.mediapipe.framework.image.BitmapImageBuilder
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -233,7 +234,7 @@ object SubjectFinder {
     }
 
     internal fun key(source: String, bytes: Long, lengthMs: Long): String =
-        MessageDigest.getInstance("SHA-1").digest("v2|$source|$bytes|$lengthMs".toByteArray())
+        MessageDigest.getInstance("SHA-1").digest("v3|$source|$bytes|$lengthMs".toByteArray())
             .joinToString("") { "%02x".format(it) }
 
     /**
@@ -329,16 +330,19 @@ object SubjectFinder {
             .build(),
     )
 
+    /** What a detector saw in a part, in pixels of the part: [SubjectLooker] puts it in its place in the picture. */
+    private fun boxes(seen: List<Detection>) = seen.map {
+        val b = it.boundingBox()
+        Box(b.left.toDouble(), b.top.toDouble(), b.width().toDouble(), b.height().toDouble(), it.categories().first().score().toDouble())
+    }
+
     /** The faces in one part of [picture], in pixels of the part. */
     private fun faceIn(d: FaceDetector, picture: Bitmap, part: IntArray): List<Box> {
         val image = BitmapImageBuilder(Bitmap.createBitmap(picture, part[0], part[1], part[2], part[3]).let { cut ->
             handed(cut === picture, cut, { it.copy(Bitmap.Config.ARGB_8888, false) }) { it }
         }).build()
         return try {
-            d.detect(image).detections().map {
-                val b = it.boundingBox()
-                Box(part[0] + b.left.toDouble(), part[1] + b.top.toDouble(), b.width().toDouble(), b.height().toDouble(), it.categories().first().score().toDouble())
-            }
+            boxes(d.detect(image).detections())
         } finally {
             image.close()
         }
@@ -351,10 +355,7 @@ object SubjectFinder {
             Bitmap.createBitmap(it, part[0], part[1], part[2], part[3])
         }).build()
         return try {
-            d.detect(image).detections().map {
-                val b = it.boundingBox()
-                Box(b.left.toDouble(), b.top.toDouble(), b.width().toDouble(), b.height().toDouble(), it.categories().first().score().toDouble())
-            }
+            boxes(d.detect(image).detections())
         } finally {
             image.close()
         }

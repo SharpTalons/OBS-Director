@@ -1,15 +1,15 @@
 /*
  * OBS Director: subject tracking for Clip Studio's "Fill" crop. Finds the people in a video (MediaPipe
- * Tasks object detector, on this device only), follows one of them, and works out where the crop goes so
+ * Tasks object and face detectors, on this device only), follows one of them, and works out where the crop goes so
  * that the person's head and shoulders never leave it. The zoom isn't changed, only the crop's place.
  *
- * The maths (chooseSubject, cropPath) is pure, a port of the phone app's core/SubjectTrack.kt with the
- * same numbers. The file is three things, loaded only when first needed: a page script
+ * The rules are a port of the phone app's core/Subject*.kt, with the same numbers. The file is three things, loaded only when first needed: a page script
  * (window.SubjectTrack), its own worker (new Worker('track.js')), and a node module for the checks.
  *
  *   const found = await SubjectTrack.find({ url, name, size }, { onProgress, signal });
  *   const subject = SubjectTrack.chooseSubject(found.looks, { width, height, durationMs, tap: { t, x, y } });  // tap optional
  *   const path = SubjectTrack.cropPath(subject, { width, height, canvasW: 9, canvasH: 16 });
+ *   (find(..., { tap }) looks again for the person a tap chose; follows go to planTrack)
  *   path.at(ms) -> { x, y }   the crop's centre, 0..1 of the picture
  *   path.rect(ms) -> { x, y, w, h }
  *   path.lost -> [{ fromMs, toMs }]   where nobody was found for over 2 s
@@ -21,26 +21,58 @@
 /* ------------------------------------------------------------------ the numbers */
 
 const N = Object.freeze({
-	/* the finder */
-	LOOK_MS: 200,        // about 5 looks a second
+	/* the finder: about 10 looks a second, 5 where this device can't keep up with that */
+	LOOK_MS: 200,        // how far apart looks are at most
+	QUICK_MS: 100,       // ... and where the device keeps up
 	MAX_SIDE: 640,       // the pictures looked at are at most this long
-	MIN_SCORE: 0.35,     // the detector's "person" boxes under this are dropped
-	MAX_BOXES: 8,
+	MIN_SCORE: 0.12,     // finds this weak only go on with somebody already followed
+	MAX_BOXES: 25,
 	BIG_H: 0.5,          // unless someone at least this tall...
 	BIG_SCORE: 0.5,      // ...and this sure is found, the two ends are looked at again, larger
 	TILE_SHAPE: 1.3,     // only for a picture at least this long for its width
 	TILE_EDGE: 2,        // a box this close (px) to a tile's inner edge is a person cut in half
+	/* what the detector is run on (as the phone app's core/SubjectLooker.kt) */
+	FULL_EVERY_MS: 1000, // once somebody is followed, the whole picture is looked at again this often
+	WINDOW_EVERY_MS: 200, // ... and the square round them this often; the picture fills in between
+	LOST_AFTER_MS: 500,  // missed this long: every look searches one more part
+	HOLD_MS: 1500,       // how long the picture alone may carry them
+	LEARN: 0.08,         // how fast what they look like is learnt
+	NEAR_TALL: 0.6,      // so near that their face is asked where they are
+	NEAR_WIDE: 0.28,
+	ARM_TALL: 0.4,
+	ARM_WIDE: 0.55,
+	SIGNED: 0.2,         // finds less sure than this are kept without a signature
+	CUT_CHANGE: 28,      // the grey values of a small picture changing this much on average is a picture cut
+	CUT_LEFT: 22,        // ... or this much left over after the camera's movement, with some change of the whole
+	REACH: 0.5,          // a person, in their own heights, can move this far each way between two looks
+	SMALLEST: 160,       // the smallest square (px) looked at
 	/* linking people from look to look */
 	LOST_MS: 2000,       // longer unseen than this is a loss
 	GATE: 0.8,           // how far (in their own heights) a person may be from where expected
 	GATE_PER_S: 0.6,     // ...and how much further for each second unseen
 	SIZE_GATE: 2.0,      // the same person's height changes less than this
-	START_MS: 1000,      // the subject is picked over the first second
-	/* what the detector is run on (as the phone app's core/SubjectLooker.kt) */
-	FULL_EVERY_MS: 1000, // once somebody is followed, the whole picture is looked at again this often
-	CUT_CHANGE: 28,      // the grey values of a small picture changing this much on average is a picture cut
-	REACH: 0.5,          // a person, in their own heights, can move this far each way between two looks
-	SMALLEST: 160,       // the smallest square (px) looked at
+	STEP_GATE: 0.3,      // between looks close in time: this far, in heights
+	STEP_GATE_PER_S: 1.5, // ... and this much more for each second between them
+	START_MS: 1000,      // whoever is there in the first second counts for more
+	START_SCORE: 0.4,    // a find this sure starts someone; a weaker one only goes on with them
+	/* looking alike */
+	UNTOLD: 0.55,        // one of the two can't be told
+	UNLIKE: 0.5,         // below this a find is not the one being followed, unless it covers them
+	NEAR_LIKE: 0.6,      // enough for going on where they left off
+	SAME_LIKE: 0.8,      // enough for the same person anywhere
+	TAPPED_LIKE: 0.78,   // ... when a tap chose them
+	SOME_LIKE: 0.65,     // enough in a new shot when nothing else is better
+	MARGIN_LIKE: 0.03,   // this much more like somebody else: it is somebody else
+	PROMINENT: 0.03,     // how much being large and central counts beside looking alike
+	SHOT_LIKE: 0.78,     // enough for coming back within the same shot
+	WEAK_OVER: 0.5,      // how much a weak find must cover where they are expected (intersection over union)
+	WEAK_SIZE: 1.3,      // ... and how like in height; also what "the same size" is
+	FAR_MORE: 3.0,       // this much more of the video (size and time together) is far more substantial
+	ABOUT_LIKE: 0.1,     // about as good a match
+	SAME_PLACE: 0.3,     // in heights
+	NEXT_MS: 1200,       // about a second
+	SHARED_MS: 300,      // one person can't be two for longer than this
+	KEPT_LOOKS: 12,
 	/* a picture cut: nothing is near anything that was there before */
 	CUT_NEAR: 0.7,       // in heights
 	CUT_NEAR_MIN: 0.15,  // in picture heights
@@ -62,13 +94,16 @@ const N = Object.freeze({
 
 /* ------------------------------------------------------------------ choosing the subject */
 
-/* A port of core/SubjectTrack.kt as it was. The phone app is ahead now (it knows people by their looks and takes out the camera's movement); the path's sums are still the same. */
+/* A port of the phone app's core/SubjectTrack.kt: the same rules and numbers, in the same order. */
 
 const cx = (b) => b.x + b.w / 2;
 const cy = (b) => b.y + b.h / 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 /** The first of [list] with the smallest [of]. */
 const least = (list, of) => { let best = null, m = Infinity; for (const v of list) { const s = of(v); if (s < m) { m = s; best = v; } } return best; };
+/** The first of [list] with the largest [of]. */
+const most = (list, of) => least(list, (v) => -of(v));
+const scoreOf = (b) => (b.score === undefined ? 1 : b.score);
 
 function overlap(a, b) {
 	const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
@@ -84,13 +119,43 @@ const apart = (a, b, aspect) => Math.hypot((cx(a) - cx(b)) * aspect, cy(a) - cy(
 const ratio = (a, b) => Math.max(a.h, b.h) / Math.max(1e-6, Math.min(a.h, b.h));
 const near = (a, b, aspect) => ratio(a, b) < N.CUT_SIZE && (iou(a, b) > 0.05 || apart(a, b, aspect) < Math.max(N.CUT_NEAR * Math.max(a.h, b.h), N.CUT_NEAR_MIN));
 
-/** The looks split where the picture cuts: all of this look and the next are away from all just before. */
+/** [b] where the camera's movement [m] ({ dx, dy, s }) takes it. */
+const moved = (b, m) => Object.assign({}, b, {
+	x: (cx(b) - 0.5) * m.s + 0.5 + m.dx - b.w * m.s / 2, y: (cy(b) - 0.5) * m.s + 0.5 + m.dy - b.h * m.s / 2, w: b.w * m.s, h: b.h * m.s,
+	head: b.head == null ? b.head : (b.head - 0.5) * m.s + 0.5 + m.dx,
+});
+
+/* What a person looks like (a signature): the colours of their head, upper and lower body, a histogram each of 8 hues and 4
+ * greys, kept as the square roots of the shares (0..255). */
+const GREYS = 4, HUES = 8, BINS = HUES + GREYS, SHARE = [0.1, 0.55, 0.35], DOWN = [[0, 0.16], [0.18, 0.48], [0.52, 0.85]];
+
+/** How alike two signatures are, 0..1. */
+function likeSig(a, b) {
+	let sum = 0;
+	for (let i = 0; i < a.length; i++) sum += a[i] * b[i] * SHARE[Math.trunc(i / BINS)];
+	return Math.min(1, sum / (255 * 255));
+}
+/** [a], [share] of the way to [b]. */
+const mixSig = (a, b, share) => Uint8Array.from(a, (v, i) => { const p = v / 255, q = b[i] / 255; return Math.min(255, Math.round(Math.sqrt(p * p * (1 - share) + q * q * share) * 255)); });
+/** Looks made without a picture are all alike; one that can't be told beside one that can is neither. */
+const like = (a, b) => (!a ? (!b ? 1 : N.UNTOLD) : !b ? N.UNTOLD : likeSig(a, b));
+
+/** The looks split where the picture cuts: what each look says, or, where it says nothing, what the people show. */
 function split(looks, aspect) {
 	const out = [];
 	let from = 0, before = []; // the last second's looks with someone in them
+	const fades = looks.filter((l) => l.faded != null).map((l) => l.faded).sort((a, b) => a - b);
+	let fade = 0;
 	for (let i = 0; i < looks.length; i++) {
 		const l = looks[i];
-		if (!l.boxes.length) continue;
+		let faded = false;
+		while (fade < fades.length && l.t >= fades[fade]) { fade++; faded = true; }
+		if ((l.cut === true || faded) && i > from) {
+			out.push(looks.slice(from, i));
+			from = i;
+			before = [];
+		}
+		if (!l.boxes.length || l.cut != null) continue;
 		before = before.filter((b) => l.t - b.t <= N.START_MS);
 		const old = before.flatMap((b) => b.boxes);
 		const jumped = (x) => !x.boxes.some((b) => old.some((o) => near(o, b, aspect)));
@@ -108,87 +173,209 @@ function split(looks, aspect) {
 
 const prominence = (b) => b.w * b.h * (1 - Math.abs(cx(b) - 0.5));
 
-/**
- * Follows one person through [looks] (in either direction of time). Everyone is linked at once, so someone
- * crossing keeps their own track and doesn't take over the subject's. [start] picks the subject in the first
- * look; null picks the biggest, most central one. Returns [[t, box]].
- */
-function follow(looks, aspect, start) {
+/** One person followed from look to look without a break, in one shot. */
+const piece = (shot) => ({ shot, seen: [], finds: 0, weight: 0, look: null, told: 0, from: 0, to: 0 });
+function addPiece(p, t, b) {
+	if (!p.seen.length) p.from = t;
+	p.to = t;
+	p.seen.push([t, b]);
+	if (b.tracked) return;
+	p.finds++;
+	p.weight += prominence(b) * scoreOf(b);
+	if (!b.sig) return;
+	p.told++;
+	p.look = p.look ? mixSig(p.look, b.sig, Math.max(1 / p.told, 0.03)) : b.sig;
+}
+
+/** Everyone of one shot linked from look to look, so someone crossing keeps their own track. */
+function pieces(looks, aspect, shot) {
 	let walkers = [];
-	const matched = []; // for each look, who was matched to what
+	const out = [];
 	for (const l of looks) {
-		walkers = walkers.filter((p) => Math.abs(l.t - p.t) <= N.LOST_MS);
-		const pairs = [];
-		walkers.forEach((p, wi) => {
-			const dt = Math.abs(l.t - p.t) / 1000, ahead = Math.min(dt, 1);
-			const want = { x: p.box.x + p.vx * ahead, y: p.box.y + p.vy * ahead, w: p.box.w, h: p.box.h };
-			l.boxes.forEach((b, bi) => {
-				const d = apart(want, b, aspect) / Math.max(p.box.h, 0.1);
-				if (d > N.GATE + N.GATE_PER_S * dt || ratio(p.box, b) > N.SIZE_GATE) return;
-				pairs.push([d + Math.abs(Math.log(b.h / p.box.h)) + (1 - iou(want, b)), wi, bi]);
+		walkers = walkers.filter((p) => l.t - p.t <= N.LOST_MS);
+		if (l.motion) for (const p of walkers) p.box = moved(p.box, l.motion);
+		const usedW = new Set(), usedB = new Set();
+		/* the detector's finds are linked first; where the picture says someone went only fills in for them */
+		for (const tracked of [false, true]) {
+			const pairs = [];
+			walkers.forEach((p, wi) => {
+				if (usedW.has(p)) return;
+				const dt = (l.t - p.t) / 1000, ahead = Math.min(dt, 1);
+				const want = { x: p.box.x + p.vx * ahead, y: p.box.y + p.vy * ahead, w: p.box.w, h: p.box.h };
+				l.boxes.forEach((b, bi) => {
+					if (!!b.tracked !== tracked || usedB.has(bi)) return;
+					const d = apart(want, b, aspect) / Math.max(p.box.h, 0.1);
+					/* (from one look to the next, nobody gets as far as after a loss) */
+					if (d > Math.min(N.GATE + N.GATE_PER_S * dt, N.STEP_GATE + N.STEP_GATE_PER_S * dt) || ratio(p.box, b) > N.SIZE_GATE) return;
+					const alike = like(p.piece.look, b.sig), over = iou(want, b);
+					if (alike < N.UNLIKE && over < 0.5) return;
+					/* a weak find only goes on with someone when it is truly where they are expected, and their size */
+					if (!b.tracked && scoreOf(b) < N.START_SCORE && (over < N.WEAK_OVER || ratio(p.box, b) > N.WEAK_SIZE)) return;
+					pairs.push([d + Math.abs(Math.log(b.h / p.box.h)) + (1 - over) + 1.5 * (1 - alike) + 0.5 * (1 - scoreOf(b)), wi, bi]);
+				});
 			});
-		});
-		pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
-		const usedW = new Set(), usedB = new Set(), now = [];
-		for (const [, wi, bi] of pairs) {
-			if (usedW.has(wi) || usedB.has(bi)) continue;
-			usedW.add(wi); usedB.add(bi);
-			const p = walkers[wi], b = l.boxes[bi], dt = Math.abs(l.t - p.t) / 1000;
-			if (dt > 0) {
-				p.vx = 0.5 * p.vx + 0.5 * (cx(b) - cx(p.box)) / dt;
-				p.vy = 0.5 * p.vy + 0.5 * (cy(b) - cy(p.box)) / dt;
+			pairs.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]);
+			for (const [, wi, bi] of pairs) {
+				const p = walkers[wi];
+				if (usedW.has(p) || usedB.has(bi)) continue;
+				usedW.add(p); usedB.add(bi);
+				const b = l.boxes[bi], dt = (l.t - p.t) / 1000;
+				if (dt > 0) {
+					p.vx = 0.5 * p.vx + 0.5 * (cx(b) - cx(p.box)) / dt;
+					p.vy = 0.5 * p.vy + 0.5 * (cy(b) - cy(p.box)) / dt;
+				}
+				p.box = b;
+				/* (only the detector keeps someone: the picture alone can't for longer than a loss) */
+				if (!b.tracked) p.t = l.t;
+				addPiece(p.piece, l.t, b);
 			}
-			p.box = b; p.t = l.t;
-			now.push([p, b]);
 		}
 		l.boxes.forEach((b, bi) => {
-			if (usedB.has(bi)) return;
-			const p = { box: b, t: l.t, born: l.t, vx: 0, vy: 0 };
-			walkers.push(p);
-			now.push([p, b]);
+			if (usedB.has(bi) || b.tracked || scoreOf(b) < N.START_SCORE) return;
+			const one = piece(shot);
+			addPiece(one, l.t, b);
+			out.push(one);
+			walkers.push({ box: b, t: l.t, piece: one, vx: 0, vy: 0 });
 		});
-		matched.push(now);
+	}
+	return out;
+}
+
+/** The pieces that are the one person, growing from a first one: by going on where one ends, and by looking alike. */
+function chooser(all, byShot, aspect) {
+	const taken = []; // in order of [from], one for each
+	let seed = null;
+	const took = new Map(); // how alike each was when it was taken, and the look it added
+	const looks = [];
+	const others = []; // what people seen beside them look like: certainly somebody else
+
+	const free = (p) => taken.every((c) => c.from !== p.from && (c.from > p.from
+		? !(c.from <= p.to && Math.min(c.to, p.to) - c.from > N.SHARED_MS)
+		: true)) && !taken.some((c, i) => c.from <= p.from && !(taken[i + 1] && taken[i + 1].from <= p.from) && Math.min(c.to, p.to) - p.from > N.SHARED_MS);
+
+	/** How alike [p] looks to the person, as they have been seen so far. */
+	const alike = (p) => (looks.length ? Math.max(...looks.map((s) => like(s, p.look))) : like(null, p.look));
+
+	/** Whether [p] starts where one of theirs ends (or ends where it starts): the same place and size, within a second. */
+	function goesOn(p) {
+		const same = (a, b) => b[0] - a[0] >= -N.SHARED_MS && b[0] - a[0] <= N.NEXT_MS && ratio(a[1], b[1]) < N.WEAK_SIZE && apart(a[1], b[1], aspect) < N.SAME_PLACE * a[1].h;
+		return taken.some((c) => c !== p && c.shot === p.shot && ((p.from > c.from && same(c.seen[c.seen.length - 1], p.seen[0])) || (p.to < c.to && same(p.seen[p.seen.length - 1], c.seen[0]))));
 	}
 
-	const first = looks.findIndex((l) => l.boxes.length);
-	if (first < 0) return [];
-	const t0 = looks[first].t;
-	let who = null;
-	if (start) who = matched[first].find((m) => m[1] === start)[0];
-	else {
-		const sum = new Map();
-		for (let i = first; i < looks.length && Math.abs(looks[i].t - t0) <= N.START_MS; i++)
-			for (const [p, b] of matched[i]) sum.set(p, (sum.get(p) || 0) + prominence(b));
-		who = least(sum.keys(), (p) => -sum.get(p));
-	}
+	/** Whether [p] is more like somebody else than like them. */
+	const another = (p) => !!p.look && !goesOn(p) && others.length > 0 && Math.max(...others.map((s) => likeSig(s, p.look))) > alike(p) + N.MARGIN_LIKE;
 
-	/* if the chosen one only appears a little later in that second, the track starts there */
-	const out = [];
-	let last = null, lastT = 0;
-	for (let i = first; i < looks.length; i++) {
-		const t = looks[i].t;
-		let mine = (matched[i].find((m) => m[0] === who) || [])[1];
-		if (!mine && last) {
-			const gap = Math.abs(t - lastT);
-			/* within the loss, only someone who has just appeared can be the subject again */
-			const best = least(matched[i].filter(([p, b]) => ratio(last, b) <= N.SIZE_GATE && (gap > N.LOST_MS ||
-				(Math.abs(p.born - lastT) > 0 && Math.abs(p.born - t0) > Math.abs(lastT - t0) && apart(last, b, aspect) / Math.max(last.h, 0.1) <= 1.5 + gap / 1000))),
-				([, b]) => apart(last, b, aspect) / Math.max(last.h, 0.1) + Math.abs(Math.log(b.h / last.h)));
-			if (best) [who, mine] = best;
+	/** Where [p] is kept out only by pieces that account for far less of the video, they are let go for it. */
+	function displaces(p, a) {
+		const inTheWay = taken.filter((c) => Math.min(c.to, p.to) - Math.max(c.from, p.from) > N.SHARED_MS || c.from === p.from);
+		if (!inTheWay.length || inTheWay.includes(seed) || p.weight < N.FAR_MORE * Math.max(...inTheWay.map((c) => c.weight))) return;
+		if (a < Math.max(...inTheWay.map((c) => took.get(c)[0])) - N.ABOUT_LIKE) return;
+		for (const c of inTheWay) {
+			taken.splice(taken.indexOf(c), 1);
+			const added = took.get(c)[1];
+			took.delete(c);
+			if (added) for (let i = looks.length - 1; i >= 0; i--) if (looks[i] === added) looks.splice(i, 1);
 		}
-		if (mine) {
-			out.push([t, mine]);
-			last = mine;
-			lastT = t;
+	}
+
+	/** Whoever is beside [p] at the same moment, and apart from them. */
+	function learnOthers(p) {
+		for (const q of byShot[p.shot] || []) {
+			const s = q.look;
+			if (!s) continue;
+			if (q === p || q.finds < 3 || others.length >= N.KEPT_LOOKS || Math.min(p.to, q.to) - Math.max(p.from, q.from) <= N.SHARED_MS) continue;
+			/* a scrap taken for them says nothing against somebody who is in far more of the video */
+			if (p !== seed && q.weight > N.FAR_MORE * p.weight) continue;
+			/* somebody who looks just like them can't be told apart by looks */
+			if (p.look && likeSig(p.look, s) >= N.SAME_LIKE) continue;
+			const mine = new Map(p.seen);
+			if (q.seen.filter(([t, b]) => mine.has(t) && iou(mine.get(t), b) < 0.1).length >= 3 && !others.some((o) => likeSig(o, s) > 0.9)) others.push(s);
+		}
+	}
+
+	function take(first) {
+		const queue = [];
+		const put = (p) => {
+			if (!seed) seed = p;
+			const before = alike(p);
+			let added = null;
+			let at = 0;
+			while (at < taken.length && taken[at].from < p.from) at++;
+			taken.splice(at, taken[at] && taken[at].from === p.from ? 1 : 0, p);
+			learnOthers(p);
+			/* a few different looks of them are kept: from the front, the side, another camera */
+			const s = p.look;
+			if (((s && p.finds >= 3) || !looks.length) && looks.length < N.KEPT_LOOKS && !looks.some((o) => like(o, s) > 0.9)) { looks.push(s); added = s; }
+			took.set(p, [before, added]);
+			queue.push(p);
+		};
+		put(first);
+		while (queue.length) {
+			const c = queue.shift();
+			/* who goes on where this one ends, and who came before it starts */
+			for (const after of [true, false]) {
+				let best = null, m = Infinity;
+				for (const p of byShot[c.shot] || []) {
+					const gap = after ? p.from - c.to : c.from - p.to;
+					if (gap < -N.SHARED_MS || gap > N.LOST_MS || (after ? p.from <= c.from : p.to >= c.to) || !free(p)) continue;
+					const here = (after ? c.seen[c.seen.length - 1] : c.seen[0])[1], there = (after ? p.seen[0] : p.seen[p.seen.length - 1])[1];
+					const d = apart(here, there, aspect) / Math.max(here.h, 0.1), a = alike(p);
+					if (d > 1.5 + Math.max(0, gap) / 1000 || ratio(here, there) > N.SIZE_GATE || a < N.NEAR_LIKE || another(p)) continue;
+					if (d + 2 * (1 - a) < m) { m = d + 2 * (1 - a); best = p; }
+				}
+				if (best) put(best);
+			}
+		}
+	}
+
+	/** Takes in every piece that looks like the person, the most alike first. */
+	function gather(atLeast) {
+		/* among those about as alike, the one large and in the middle before a figure at the back */
+		const top = byShot.map((v) => v.filter((p) => p.finds >= 3).reduce((m, p) => Math.max(m, p.weight / p.finds), 0));
+		for (let round = 0; round < 2; round++) {
+			const list = all.filter((p) => (p.finds >= 3 || !p.look) && !took.has(p)).map((p) => [p, alike(p)])
+				.map(([p, a]) => [p, a, a + N.PROMINENT * p.weight / p.finds / Math.max(1e-9, top[p.shot])])
+				.sort((a, b) => b[2] - a[2]);
+			for (const [p, a] of list) {
+				if (a < atLeast || took.has(p)) continue;
+				if (!free(p) && !another(p)) displaces(p, a);
+				if (free(p) && !another(p)) take(p);
+			}
+		}
+	}
+
+	return { free, alike, another, take, gather, of: (shot) => taken.filter((p) => p.shot === shot) };
+}
+
+/** Where to begin without a tap: whoever, with all who look like them, is the most seen; more so when there at the start. */
+function mostSeen(all, start) {
+	const best = all.slice().sort((a, b) => b.weight - a.weight).slice(0, 40);
+	return most(best, (p) => {
+		const theirs = all.reduce((sum, q) => sum + (q !== p && (q.to <= p.from || q.from >= p.to) && p.look && like(p.look, q.look) >= N.SAME_LIKE ? q.weight : 0), 0);
+		return (p.weight + theirs) * (p.from - start <= N.START_MS ? 1.5 : 1);
+	});
+}
+
+/** Between looks that found the face, it is where it last sat in the box: turned away, or not looked for, they keep their place. */
+function headed(seen) {
+	const out = seen.slice();
+	for (const back of [false, true]) {
+		let at = null; // [when, where in the box]
+		for (let n = 0; n < out.length; n++) {
+			const i = back ? out.length - 1 - n : n, [t, b] = out[i];
+			if (b.head != null) at = [t, (b.head - cx(b)) / b.w];
+			else if (at && Math.abs(t - at[0]) <= N.LOST_MS) out[i] = [t, Object.assign({}, b, { head: cx(b) + at[1] * b.w })];
 		}
 	}
 	return out;
 }
 
 /**
- * The person to follow in each shot (between two picture cuts). [looks]: [{ t, boxes: [{ x, y, w, h, score }] }].
- * [width], [height]: the picture's size; [durationMs]: the video's length; [tap]: { t, x, y } the person tapped,
- * followed both ways within that shot, else the biggest and most central of the first second.
+ * The person to follow in each shot (between two picture cuts). [looks]: [{ t, boxes: [{ x, y, w, h, score, sig?,
+ * tracked?, head? }], cut?, motion?, faded? }], in fractions of the picture. [width], [height]: the picture's size;
+ * [durationMs]: the video's length. Who it is: the person at [tap] ({ t, x, y }), else whoever is there the most and the
+ * largest. They are then found again by what they look like, in every shot and after every loss. In a shot where nobody
+ * is like them it is the most prominent one, unless a tap chose.
  * Returns { durationMs, shots: [{ fromMs, toMs, seen: [[t, box]] }] }.
  */
 function chooseSubject(looks, { width = 16, height = 9, durationMs, tap = null } = {}) {
@@ -197,21 +384,58 @@ function chooseSubject(looks, { width = 16, height = 9, durationMs, tap = null }
 	const end = durationMs === undefined ? (sorted.length ? sorted[sorted.length - 1].t : 0) : durationMs;
 	const parts = split(sorted, aspect);
 	const starts = parts.map((p, i) => (i ? Math.trunc((parts[i - 1][parts[i - 1].length - 1].t + p[0].t) / 2) : 0));
-	const shots = parts.map((part, i) => {
-		const from = starts[i], to = i + 1 < parts.length ? starts[i + 1] : Math.max(end, from);
-		let seen = null;
-		if (tap && tap.t >= from && (tap.t < to || i === parts.length - 1)) {
-			const found = least(part.map((l, at) => at).filter((at) => part[at].boxes.length), (at) => Math.abs(part[at].t - tap.t));
-			if (found !== null) {
-				const boxes = part[found].boxes;
-				const inside = boxes.filter((b) => tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h);
-				const chosen = least(inside, (b) => b.w * b.h) || least(boxes, (b) => Math.hypot((cx(b) - tap.x) * aspect, cy(b) - tap.y));
-				const on = follow(part.slice(found), aspect, chosen);
-				const back = follow(part.slice(0, found + 1).reverse(), aspect, chosen);
-				seen = back.reverse().filter((s) => s[0] < part[found].t).concat(on);
-			}
+	const byShot = parts.map((p, i) => pieces(p, aspect, i));
+	const all = byShot.flat();
+	const chosen = chooser(all, byShot, aspect);
+
+	let first = null;
+	if (tap) {
+		let shot = 0;
+		starts.forEach((from, i) => { if (tap.t >= from) shot = i; });
+		const part = parts[shot];
+		const at = least(part.map((l, i) => i).filter((i) => part[i].boxes.some((b) => !b.tracked)), (i) => Math.abs(part[i].t - tap.t));
+		if (at !== null) {
+			const there = byShot[shot].map((p) => [p, p.seen.find((s) => s[0] === part[at].t)]).filter((x) => x[1]).map(([p, s]) => [p, s[1]]);
+			const inside = there.filter(([, b]) => tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h);
+			first = (least(inside, ([, b]) => b.w * b.h) || least(there, ([, b]) => Math.hypot((cx(b) - tap.x) * aspect, cy(b) - tap.y)) || [null])[0];
 		}
-		return { fromMs: from, toMs: to, seen: seen || follow(part, aspect, null) };
+	} else {
+		const someone = sorted.find((l) => l.boxes.length);
+		first = mostSeen(all, someone ? someone.t : 0);
+	}
+
+	if (first) {
+		chosen.take(first);
+		chosen.gather(tap ? N.TAPPED_LIKE : N.SAME_LIKE);
+	}
+	/* shots with nobody of theirs yet, and stretches of a shot without them */
+	for (let i = 0; i < parts.length; i++) {
+		const here = byShot[i], open = here.filter((p) => chosen.free(p));
+		if (!open.length) continue;
+		const top = Math.max(...open.map((p) => p.weight));
+		const substantial = here.filter((p) => p.weight >= 0.25 * top && p.finds >= 3);
+		/* nobody else of any size is there while they are */
+		const only = (p) => !substantial.some((q) => q !== p && q.weight >= 0.4 * p.weight && Math.min(p.to, q.to) - Math.max(p.from, q.from) > N.SHARED_MS);
+		if (!chosen.of(i).length) {
+			const alike = most(here.filter((p) => chosen.free(p) && !chosen.another(p)).map((p) => [p, chosen.alike(p)]).filter((x) => x[1] >= (tap ? N.TAPPED_LIKE : N.SOME_LIKE)), (x) => x[1]);
+			const pick = (alike && alike[0]) || most(substantial.filter((p) => chosen.free(p) && !chosen.another(p) && only(p) && chosen.alike(p) >= N.SOME_LIKE), (p) => p.weight)
+				|| (tap ? null : most(here.filter((p) => chosen.free(p)), (p) => p.weight));
+			if (pick) chosen.take(pick);
+		}
+		/* the same camera and light: what they looked like earlier in this shot, or nobody else being there, is enough */
+		for (const p of here.slice().sort((a, b) => b.weight - a.weight)) {
+			const theirs = chosen.of(i);
+			if (!theirs.length) break;
+			if (p.finds < 3 || !chosen.free(p) || chosen.another(p)) continue;
+			const local = Math.max(...theirs.map((c) => like(c.look, p.look)));
+			if (local >= N.SHOT_LIKE || (local >= N.SOME_LIKE && only(p))) chosen.take(p);
+		}
+	}
+
+	const shots = parts.map((part, i) => {
+		const to = i + 1 < parts.length ? starts[i + 1] : Math.max(end, starts[i]);
+		const every = chosen.of(i).flatMap((p) => p.seen).sort((a, b) => a[0] - b[0] || !!a[1].tracked - !!b[1].tracked);
+		return { fromMs: starts[i], toMs: to, seen: headed(every.filter((s, n) => !n || s[0] !== every[n - 1][0])) };
 	});
 	return { durationMs: end, shots };
 }
@@ -278,7 +502,9 @@ function through(seen, times, size, across) {
 
 	/* where the middle may be with this box in the picture: head and shoulders inside, with room */
 	const bounds = (b) => {
-		const from = across ? b.x + 0.2 * b.w : b.y, to = across ? b.x + 0.8 * b.w : b.y + b.h / 3;
+		const head = across ? b.head : null;
+		const from = head != null ? head - 0.2 * b.w : across ? b.x + 0.2 * b.w : b.y;
+		const to = head != null ? head + 0.2 * b.w : across ? b.x + 0.8 * b.w : b.y + b.h / 3;
 		let lo = to + N.MARGIN * size - size / 2, hi = from - N.MARGIN * size + size / 2;
 		if (lo > hi) lo = hi = across ? (from + to) / 2 : hi; // too big for the crop: the middle across, the top of the head downwards
 		return [clamp(lo, low, high), clamp(hi, low, high)];
@@ -292,7 +518,8 @@ function through(seen, times, size, across) {
 		if (t <= ta || at + 1 >= seen.length) return a;
 		const [tb, b] = seen[at + 1];
 		const f = (t - ta) / (tb - ta);
-		return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f, h: a.h + (b.h - a.h) * f };
+		const from = a.head != null ? a.head : cx(a), head = a.head == null && b.head == null ? null : from + ((b.head != null ? b.head : cx(b)) - from) * f;
+		return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, w: a.w + (b.w - a.w) * f, h: a.h + (b.h - a.h) * f, head };
 	};
 	const hardLo = new Float64Array(n).fill(low), hardHi = new Float64Array(n).fill(high);
 	const softLo = new Float64Array(n), softHi = new Float64Array(n), aim = new Float64Array(n);
@@ -312,7 +539,7 @@ function through(seen, times, size, across) {
 				limit(i, two);
 			}
 		}
-		aim[i] = clamp(clamp(across ? cx(b) : cy(b), low, high), lo, hi);
+		aim[i] = clamp(clamp(across ? (b.head != null ? b.head : cx(b)) : cy(b), low, high), lo, hi);
 		softLo[i] = Math.max(lo, aim[i] - N.DEAD * size);
 		softHi[i] = Math.min(hi, aim[i] + N.DEAD * size);
 	}
@@ -454,48 +681,278 @@ function cropPath(subject, { width, height, canvasW, canvasH }) {
 	return { cropW: crop.w, cropH: crop.h, at, rect, lost, cuts: parts.slice(1).map((p) => p.fromMs) };
 }
 
-/** The boxes of one look, from the whole picture and its tiles, each person once. */
+/** One box a person, the surest first: a second box mostly inside one of about its height is a part of them. */
 function merge(boxes) {
 	const kept = [];
 	for (const b of boxes.slice().sort((p, q) => q.score - p.score)) {
-		if (!kept.some((k) => iou(k, b) > 0.5 || (overlap(k, b) / Math.min(k.w * k.h, b.w * b.h) > 0.8 && ratio(k, b) < 1.3))) kept.push(b);
+		if (!kept.some((k) => iou(k, b) > 0.5 || (overlap(k, b) / Math.min(k.w * k.h, b.w * b.h) > 0.65 && Math.max(k.h, b.h) < 1.3 * Math.min(k.h, b.h)))) kept.push(b);
 	}
 	return kept;
 }
 
-/* ------------------------------------------------------------------ what the detector is run on */
+/* ------------------------------------------------------------------ what the picture itself says */
 
-/*
- * As the phone app's core/SubjectLooker.kt was; the phone is ahead now. A full look is the whole picture and, for people
- * far off, two square halves of it. Once somebody is followed, most looks are one run on a square round where they were: a
- * full look is made only in the first second, about once a second, at a hard cut of the picture, and at once when the single
- * run doesn't find them. Boxes here are in pixels of the [w] x [h] picture.
- *
- * In three steps, so two pictures can be on their way at once: [plan] as a picture is taken, [run] where the detector is,
- * [take] with the answers in the pictures' order. Step by step, in turn, it does just what the phone does.
- */
-const looker = (w, h) => ({ w, h, started: -1, fullAt: 0, lookedAt: 0, before: null, them: null, seenAt: 0, epoch: 0 });
+/* A port of the phone app's core/SubjectPicture.kt. A picture is { w, h, d: its RGBA bytes }. */
 
-const hardCut = (a, b) => a.length === b.length && a.length > 0 && a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length > N.CUT_CHANGE;
-
-/** What to do with the picture at [t] ms; [thumb]: it as a few grey values (0..255), to tell when it cuts. */
-function plan(l, t, thumb) {
-	if (l.started < 0 || t < l.lookedAt) { l.started = t; l.them = null; l.epoch++; }
-	const cut = !!l.before && hardCut(l.before, thumb);
-	l.before = thumb;
-	l.lookedAt = t;
-	/* gone at a cut, or too long to be where they were */
-	if (cut || (l.them && t - l.seenAt > N.LOST_MS)) { l.them = null; l.epoch++; }
-	const due = cut || t - l.started <= N.START_MS || t - l.fullAt >= N.FULL_EVERY_MS;
-	if (due) l.fullAt = t;
-	return { t, due, them: l.them, seenAt: l.seenAt, epoch: l.epoch, w: l.w, h: l.h };
+/** One pixel into the histogram: as much as it has colour, to the two hues next to it; the rest, to the two greys. */
+function count(r, g, b, into) {
+	const hi = Math.max(r, g, b), lo = Math.min(r, g, b), d = hi - lo;
+	const colour = hi === 0 ? 0 : clamp((d / hi - 0.1) / 0.25, 0, 1) * clamp((hi - 25) / 35, 0, 1);
+	if (colour > 0) {
+		const hue = (hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4) / 6;
+		const at = hue * HUES - 0.5, i = Math.floor(at), f = at - i;
+		into[(i + HUES) % HUES] += colour * (1 - f);
+		into[(i + 1 + HUES) % HUES] += colour * f;
+	}
+	const light = clamp(hi / 256 * GREYS - 0.5, 0, GREYS - 1), i = Math.trunc(light), f = light - i;
+	into[HUES + i] += (1 - colour) * (1 - f);
+	into[HUES + Math.min(i + 1, GREYS - 1)] += (1 - colour) * f;
 }
+
+/** The signature of who is in [box] (pixels of [p]); null when too little of them is in the picture to tell. */
+function signature(p, box) {
+	const out = new Uint8Array(3 * BINS), middle = box.head == null ? 0 : box.head - cx(box);
+	for (let part = 0; part < 3; part++) {
+		const x0 = box.x + 0.28 * box.w + middle, x1 = box.x + 0.72 * box.w + middle;
+		const y0 = box.y + DOWN[part][0] * box.h, y1 = box.y + DOWN[part][1] * box.h;
+		const counts = new Float64Array(BINS);
+		let n = 0;
+		for (let j = 0; j < 16; j++) for (let i = 0; i < 12; i++) {
+			const x = Math.trunc(x0 + (x1 - x0) * (i + 0.5) / 12), y = Math.trunc(y0 + (y1 - y0) * (j + 0.5) / 16);
+			if (x < 0 || y < 0 || x >= p.w || y >= p.h) continue;
+			const at = 4 * (y * p.w + x);
+			count(p.d[at], p.d[at + 1], p.d[at + 2], counts);
+			n++;
+		}
+		if (n < 20) return null;
+		for (let k = 0; k < BINS; k++) out[part * BINS + k] = Math.min(255, Math.round(Math.sqrt(counts[k] / n) * 255));
+	}
+	return out;
+}
+
+const grey = (d, at) => Math.trunc((d[at] * 3 + d[at + 1] * 6 + d[at + 2]) / 10);
+/** The picture as 32 x 18 grey values, to tell when it cuts. */
+const thumbOf = (p) => Array.from({ length: 32 * 18 }, (_, i) => grey(p.d, 4 * (Math.trunc((Math.trunc(i / 32) * 2 + 1) * p.h / 36) * p.w + Math.trunc((i % 32 * 2 + 1) * p.w / 64))));
+const change = (a, b) => (a.length !== b.length || !a.length ? 0 : Math.trunc(a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length));
+
+/**
+ * Tells a cross-fade, which changes too little from look to look to be a cut: a second and a half on, the picture is a
+ * different one, and every picture in between was a mix of the two, more of the new one each time.
+ */
+function fadeWatch() {
+	const SPAN_MS = 1600, LEAST = 18, DIFFERENT = 0.6, OFF_MIX = 0.3;
+	let kept = [], quietUntil = 0;
+	/** The correlation of two pictures. */
+	const alike = (a, b) => {
+		const mean = (v) => v.reduce((s, x) => s + x, 0) / v.length, ma = mean(a), mb = mean(b);
+		let ab = 0, aa = 0, bb = 0;
+		for (let i = 0; i < a.length; i++) { const x = a[i] - ma, y = b[i] - mb; ab += x * y; aa += x * x; bb += y * y; }
+		return aa * bb < 1 ? 1 : ab / Math.sqrt(aa * bb);
+	};
+	return {
+		forget() { kept = []; quietUntil = 0; },
+		/** A hard cut at [t]: nothing before it is part of a fade. */
+		cut(t) { kept = []; quietUntil = t; },
+		/** When the picture changed, once a fade is seen to have happened; else null. */
+		look(t, thumb) {
+			kept.push([t, thumb]);
+			while (kept.length > 1 && kept[1][0] <= t - SPAN_MS) kept.shift();
+			const [t0, from] = kept[0];
+			if (t - t0 < SPAN_MS || t - t0 > SPAN_MS + 300 || t < quietUntil || from.length !== thumb.length) return null;
+			const way = thumb.map((v, i) => v - from[i]);
+			const length = way.reduce((s, v) => s + v * v, 0);
+			if (way.reduce((s, v) => s + Math.abs(v), 0) / way.length <= LEAST || alike(from, thumb) >= DIFFERENT) return null;
+			let last = -0.1, first = null;
+			for (let quarter = 1; quarter <= 3; quarter++) {
+				const at = t0 + Math.trunc((t - t0) * quarter / 4), mid = least(kept, (k) => Math.abs(k[0] - at))[1];
+				let dot = 0;
+				for (let i = 0; i < mid.length; i++) dot += (mid[i] - from[i]) * way[i];
+				const share = dot / length; // of the new picture in this one
+				let left = 0;
+				for (let i = 0; i < mid.length; i++) { const v = mid[i] - from[i] - share * way[i]; left += v * v; }
+				if (Math.sqrt(left / length) > OFF_MIX || share < last || share > 1.1) return null;
+				last = share;
+				if (first === null) first = share;
+			}
+			if (last - first <= 0.25) return null;
+			/* the middle of it: from here on there is more of the new picture than of the old */
+			const middle = kept.find(([, p]) => p.reduce((s, v, i) => s + (v - from[i]) * way[i], 0) >= length / 2)[0];
+			quietUntil = t + SPAN_MS;
+			return middle;
+		},
+	};
+}
+
+/** How the whole picture moved from one look to the next (the camera's pan and zoom), and how unlike they still are. */
+function pictureMotion() {
+	const BLOCK = 12, REACH = 8;
+	let before = null, bw = 0, bh = 0;
+	const small = (p) => {
+		const gw = 96, gh = clamp(Math.trunc(gw * p.h / p.w), 24, 192);
+		bw = gw; bh = gh;
+		const out = new Int32Array(gw * gh);
+		for (let i = 0; i < out.length; i++) {
+			const col = i % gw, row = Math.trunc(i / gw);
+			const x0 = Math.trunc(col * p.w / gw), y0 = Math.trunc(row * p.h / gh);
+			const x1 = Math.max(x0 + 1, Math.trunc((col + 1) * p.w / gw)), y1 = Math.max(y0 + 1, Math.trunc((row + 1) * p.h / gh));
+			let sum = 0, n = 0;
+			for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { sum += grey(p.d, 4 * (y * p.w + x)); n++; }
+			out[i] = Math.trunc(sum / n);
+		}
+		return out;
+	};
+	const median = (v) => v.sort((a, b) => a - b)[v.length >> 1];
+	const still = () => ({ dx: 0, dy: 0, s: 1 });
+	return {
+		/** Blocks of the last picture are looked for in this one; the middle of their ways is the camera's. */
+		step(p) {
+			const was = before, w0 = bw, h0 = bh, now = small(p);
+			before = now;
+			if (!was || w0 !== bw || h0 !== bh) return { motion: still(), left: 0 };
+			const found = []; // [middle x, middle y, moved x, moved y]
+			let left = 0, blocks = 0;
+			for (let by = 0; by < 4; by++) for (let bx = 0; bx < 6; bx++) {
+				const x = REACH + Math.trunc(bx * (bw - 2 * REACH - BLOCK) / 5), y = REACH + Math.trunc(by * (bh - 2 * REACH - BLOCK) / 3);
+				if (y < 0 || y + BLOCK > bh) continue;
+				const off = (dx, dy) => {
+					let s = 0;
+					for (let j = 0; j < BLOCK; j++) for (let i = 0; i < BLOCK; i++) s += Math.abs(was[(y + j) * bw + x + i] - now[(y + dy + j) * bw + x + dx + i]);
+					return s;
+				};
+				let best = off(0, 0), mx = 0, my = 0;
+				for (let dy = -REACH; dy <= REACH; dy++) if (y + dy >= 0 && y + dy + BLOCK <= bh) for (let dx = -REACH; dx <= REACH; dx++) {
+					const s = off(dx, dy);
+					/* a little in favour of standing still, so that a flat wall doesn't wander */
+					if (s + BLOCK * BLOCK < best) { best = s; mx = dx; my = dy; }
+				}
+				left += Math.trunc(best / (BLOCK * BLOCK));
+				blocks++;
+				let mean = 0;
+				for (let j = 0; j < BLOCK; j++) for (let i = 0; i < BLOCK; i++) mean += was[(y + j) * bw + x + i];
+				mean = Math.trunc(mean / (BLOCK * BLOCK));
+				let spread = 0;
+				for (let j = 0; j < BLOCK; j++) for (let i = 0; i < BLOCK; i++) spread += Math.abs(was[(y + j) * bw + x + i] - mean);
+				if (Math.trunc(spread / (BLOCK * BLOCK)) >= 5) found.push([x + BLOCK / 2, y + BLOCK / 2, mx, my]);
+			}
+			const rest = blocks === 0 ? 0 : Math.trunc(left / blocks);
+			if (found.length < 6) return { motion: still(), left: rest };
+			const dx = median(found.map((f) => f[2])), dy = median(found.map((f) => f[3]));
+			/* zoomed: blocks further out move further */
+			const slopes = found.filter((f) => Math.abs(f[0] - bw / 2) >= bw / 6).map((f) => (f[2] - dx) / (f[0] - bw / 2));
+			const s = slopes.length < 4 ? 1 : clamp(1 + median(slopes), 0.85, 1.18);
+			return { motion: { dx: dx / bw, dy: dy / bh, s }, left: rest };
+		},
+	};
+}
+
+/**
+ * Follows the followed person in the picture itself between the detector's finds: a template of their head and body,
+ * looked for round where they were. It only answers when one place clearly fits best.
+ */
+function patchTracker() {
+	const G = 20, R = 7, SCALES = [1, 0.94, 1.06], SURE = 0.7, SHARP = 0.08;
+	let template = null;
+	/** A side x side grid of brightness and two colour differences, a step of (sx, sy) pixels from (x, y). */
+	const patch = (p, x, y, sx, sy, side) => {
+		const out = new Float32Array(3 * side * side);
+		for (let j = 0; j < side; j++) {
+			const row = clamp(Math.trunc(y + (j + 0.5) * sy), 0, p.h - 1);
+			for (let i = 0; i < side; i++) {
+				const at = 4 * (row * p.w + clamp(Math.trunc(x + (i + 0.5) * sx), 0, p.w - 1));
+				const luma = grey(p.d, at);
+				out[j * side + i] = luma;
+				out[side * side + j * side + i] = p.d[at + 2] - luma;
+				out[2 * side * side + j * side + i] = p.d[at] - luma;
+			}
+		}
+		return out;
+	};
+	/** Each channel about its own middle, the whole of length one. */
+	const normalise = (t) => {
+		const n = t.length / 3;
+		let all = 0;
+		for (let c = 0; c < 3; c++) {
+			let sum = 0;
+			for (let i = c * n; i < (c + 1) * n; i++) sum += t[i];
+			const mean = sum / n;
+			for (let i = c * n; i < (c + 1) * n; i++) { t[i] -= mean; all += t[i] * t[i]; }
+		}
+		const len = Math.sqrt(all);
+		if (len > 0) for (let i = 0; i < t.length; i++) t[i] /= len;
+		return t;
+	};
+	/** The normalised correlation of t with the part of area (wide across) at (dx, dy). */
+	const fit = (t, area, wide, dx, dy) => {
+		let dot = 0, spread = 0;
+		for (let c = 0; c < 3; c++) {
+			let sum = 0, square = 0, cross = 0;
+			for (let j = 0; j < G; j++) {
+				let a = c * wide * wide + (j + dy) * wide + dx, b = c * G * G + j * G;
+				for (let i = 0; i < G; i++) {
+					const v = area[a++];
+					sum += v;
+					square += v * v;
+					cross += v * t[b++];
+				}
+			}
+			dot += cross;
+			spread += square - sum * sum / (G * G);
+		}
+		return spread < 1 ? -1 : dot / Math.sqrt(spread);
+	};
+	return {
+		forget() { template = null; },
+		/** The detector has them at [box] (pixels). */
+		learn(p, box) {
+			const t = normalise(patch(p, box.x + 0.15 * box.w, box.y, 0.7 * box.w / G, 0.55 * box.h / G, G));
+			template = template ? normalise(t.map((v, i) => 0.5 * template[i] + 0.5 * v)) : t;
+		},
+		/** Where the one last seen at [box] is in [p]: the box moved (and a little resized). Null when unsure. */
+		find(p, box) {
+			if (!template) return null;
+			let best = -1, bestX = 0, bestY = 0, bestScale = 1, rival = -1;
+			const across = 2 * R + 1, scores = new Float64Array(across * across);
+			for (const scale of SCALES) {
+				const sx = 0.7 * box.w * scale / G, sy = 0.55 * box.h * scale / G;
+				const mid = box.x + 0.5 * box.w, top = box.y + 0.275 * box.h * (1 - scale), wide = G + 2 * R;
+				const area = patch(p, mid - 0.5 * wide * sx, top - R * sy, sx, sy, wide);
+				let here = -1, hx = 0, hy = 0;
+				for (let dy = 0; dy < across; dy++) for (let dx = 0; dx < across; dx++) {
+					const v = fit(template, area, wide, dx, dy);
+					scores[dy * across + dx] = v;
+					if (v > here) { here = v; hx = dx; hy = dy; }
+				}
+				let other = -1;
+				for (let dy = 0; dy < across; dy++) for (let dx = 0; dx < across; dx++) if (Math.abs(dx - hx) > Math.trunc(R / 2) || Math.abs(dy - hy) > Math.trunc(R / 2)) other = Math.max(other, scores[dy * across + dx]);
+				/* (a change of size must fit clearly better than none) */
+				if (here > best + (scale === 1 ? 0 : 0.01)) {
+					best = here; rival = other; bestScale = scale;
+					bestX = (hx - R) * sx; bestY = (hy - R) * sy;
+				}
+			}
+			if (best < SURE || best - rival < SHARP) return null;
+			const w = box.w * bestScale, h = box.h * bestScale;
+			return { x: box.x + box.w / 2 + bestX - w / 2, y: box.y + 0.275 * box.h * (1 - bestScale) + bestY, w, h, score: best };
+		},
+	};
+}
+
+/* ------------------------------------------------------------------ what the detector is run on */
 
 /** Two squares [left, top, width, height] at the ends of a long picture: a small person is twice as big in them. */
 function tiles(w, h) {
 	const side = Math.min(w, h);
 	if (Math.max(w, h) < side * N.TILE_SHAPE) return [];
 	return w > h ? [[0, 0, side, side], [w - side, 0, side, side]] : [[0, 0, side, side], [0, h - side, side, side]];
+}
+/** Smaller squares over all of the picture, overlapping: someone tiny or half hidden is larger in them. */
+function close(w, h) {
+	const side = Math.trunc(Math.min(w, h) * 2 / 3), step = Math.trunc(side * 4 / 5);
+	const places = (length) => {
+		const n = Math.trunc((length - side + step - 1) / step) + 1;
+		return n <= 1 ? [0] : Array.from({ length: n }, (_, i) => Math.trunc(i * (length - side) / (n - 1)));
+	};
+	return places(h).flatMap((y) => places(w).map((x) => [x, y, side, side]));
 }
 /** A box ending at a part's inner edge is part of someone; the other looks have them whole. */
 const cutByTile = (b, [left, top, width, height], w, h) => (left > 0 && b.x <= left + N.TILE_EDGE) || (left + width < w && b.x + b.w >= left + width - N.TILE_EDGE) ||
@@ -509,57 +966,169 @@ function lookWindow(b, w, h) {
 	return [clamp(Math.round(cx(b) - side / 2), 0, w - side), clamp(Math.round(cy(b) - side / 2), 0, h - side), side, side];
 }
 
-/** Of [found], who is where [was] was: the nearest of about their size, within reach. */
-function nearest(found, was, t, seenAt, h) {
-	const gate = N.GATE + N.GATE_PER_S * (t - seenAt) / 1000;
-	const fit = found.filter((b) => Math.max(b.h, was.h) / Math.max(1, Math.min(b.h, was.h)) <= N.SIZE_GATE)
-		.map((b) => [b, Math.hypot(cx(b) - cx(was), cy(b) - cy(was)) / Math.max(was.h, 0.1 * h)]).filter((x) => x[1] <= gate);
-	const best = least(fit, (x) => x[1]);
-	return best ? best[0] : null;
-}
+/**
+ * A port of the phone app's core/SubjectLooker.kt, over a [w] x [h] picture. A full look is the whole picture and, for people
+ * far off, two square halves of it: in the first second, about once a second, and at a hard cut. In between, while somebody
+ * is followed, the detector looks at a square round them, and where it misses them the picture itself says where they went.
+ * Once they are lost, every look searches one more part of the picture, until they are found. [detect](part) gives the
+ * people in that part ([left, top, width, height]), in its own pixels, and [face](part) the faces, likewise; [person]: the signature of who was chosen, when somebody was.
+ */
+function looker(w, h, { detect, face = null, person = null }) {
+	let runs = 0, started = -1, fullAt = 0, windowAt = 0, lookedAt = 0, before = null, swept = 0;
+	/* the person followed, in pixels; when the detector last had them, and when they were last placed at all */
+	let them = null, seenAt = 0, heldAt = 0, model = person;
+	const camera = pictureMotion(), fades = fadeWatch(), patch = patchTracker();
 
-/** The detector run as [job] says: [detect](part) gives the people in that part, in its own pixels. */
-function run(job, detect) {
-	const { t, due, them, seenAt, w, h } = job;
-	let runs = 0;
-	const at = (part) => { runs++; return detect(part).map((b) => ({ x: b.x + part[0], y: b.y + part[1], w: b.w, h: b.h, score: b.score })); };
-	const full = () => {
-		let found = at([0, 0, w, h]);
-		/* someone filling much of the frame needs no closer look; a small figure far off does */
-		if (!found.some((b) => b.h >= N.BIG_H * h && b.score >= N.BIG_SCORE))
-			for (const tile of tiles(w, h)) found = found.concat(at(tile).filter((b) => !cutByTile(b, tile, w, h)));
+	const run = (part) => {
+		runs++;
+		return detect(part).map((b) => Object.assign({}, b, { x: b.x + part[0], y: b.y + part[1] }));
+	};
+	const whole = (part) => merge(run(part).filter((b) => !cutByTile(b, part, w, h)));
+	const full = (t) => {
+		fullAt = t;
+		windowAt = t;
+		let found = run([0, 0, w, h]);
+		/* the followed one filling much of the frame needs no closer look; a small figure far off does */
+		const at = them, big = (b) => b.h >= N.BIG_H * h && b.score >= N.BIG_SCORE;
+		const large = at ? at.h >= N.BIG_H * h && found.some((b) => big(b) && Math.hypot(cx(b) - cx(at), cy(b) - cy(at)) < at.h / 2) : found.some(big);
+		if (!large) for (const tile of tiles(w, h)) found = found.concat(run(tile).filter((b) => !cutByTile(b, tile, w, h)));
 		return merge(found);
 	};
-	if (!due && them) {
-		const part = lookWindow(them, w, h), found = merge(at(part).filter((b) => !cutByTile(b, part, w, h)));
-		const again = nearest(found, them, t, seenAt, h);
-		if (again) return { found, again, full: false, runs };
-		return { found: full(), full: true, runs };
+	/** Lost: one part of the picture a look, round and round, each closer than the whole. */
+	const sweep = () => {
+		const parts = [[0, 0, w, h]].concat(tiles(w, h), close(w, h));
+		return whole(parts[swept++ % parts.length]);
+	};
+
+	const signed = (found, picture) => (!picture ? found : found.map((b) => (b.sig ? b : Object.assign({}, b, { sig: signature(picture, b) }))));
+	/** A box this near is wider than an upright crop, and its middle may be an arm: their face says where they are. */
+	const faced = (found) => (!face ? found : found.map((b) => {
+		if (!(b.h >= N.NEAR_TALL * h && b.w >= N.NEAR_WIDE * w) && !(b.h >= N.ARM_TALL * h && b.w >= N.ARM_WIDE * b.h && b.score >= N.START_SCORE)) return b;
+		const left = clamp(Math.trunc(b.x), 0, w - 2), top = clamp(Math.trunc(b.y), 0, h - 2);
+		const part = [left, top, clamp(Math.trunc(b.w), 2, w - left), clamp(Math.trunc(b.h * 0.75), 2, h - top)];
+		const there = most(face(part), (f) => f.score * f.w * f.h);
+		return there ? Object.assign({}, b, { head: part[0] + there.x + there.w / 2 }) : b;
+	}));
+
+	const follow = (b, t, picture) => {
+		them = b; seenAt = t; heldAt = t;
+		if (b.score < N.START_SCORE) return;
+		if (b.sig) {
+			if (!model) model = b.sig;
+			else if (likeSig(model, b.sig) >= N.SOME_LIKE) model = mixSig(model, b.sig, N.LEARN);
+		}
+		if (picture) patch.learn(picture, b);
+	};
+
+	/** Which of [found] is the one followed: near where they were and not unlike them, or, anywhere, clearly like them. */
+	const pick = (found, t) => {
+		const was = them;
+		const alike = (b) => (!model || !b.sig ? null : likeSig(model, b.sig));
+		if (was) {
+			const gate = N.GATE + N.GATE_PER_S * (t - seenAt) / 1000;
+			let best = null, m = Infinity;
+			for (const b of found) {
+				if (Math.max(b.h, was.h) / Math.max(1, Math.min(b.h, was.h)) > N.SIZE_GATE) continue;
+				const d = Math.hypot(cx(b) - cx(was), cy(b) - cy(was)) / Math.max(was.h, 0.1 * h), a = alike(b);
+				if (d > gate || (a !== null && a < N.NEAR_LIKE)) continue;
+				const s = d + (1 - (a === null ? N.UNTOLD : a)) + 0.5 * (1 - b.score);
+				if (s < m) { m = s; best = b; }
+			}
+			if (best) return best;
+		}
+		const same = found.filter((b) => b.score >= N.START_SCORE && alike(b) !== null && alike(b) >= N.SAME_LIKE);
+		return most(same, alike);
+	};
+
+	/** Nobody of theirs: the most prominent is followed, until the path is worked out over the whole. */
+	const begin = (found, t, picture) => {
+		if (them && t - started > N.START_MS) return;
+		const best = most(found.filter((b) => b.score >= N.START_SCORE), (b) => b.w * b.h * (1 - Math.abs((b.x + b.w / 2) / w - 0.5)));
+		if (!best) return;
+		patch.forget();
+		follow(best, t, picture);
+	};
+
+	/**
+	 * The look at [t] ms. [thumb]: the picture as a few grey values, to tell when it cuts; [picture]: the small picture
+	 * itself, without which nobody is known by their looks and nothing is followed between finds.
+	 */
+	function look(t, thumb, picture = null) {
+		if (started < 0 || t < lookedAt) { started = t; them = null; model = person; patch.forget(); fades.forget(); }
+		const shift = picture ? camera.step(picture) : null;
+		const changed = before ? change(before, thumb) : 0;
+		/* two cameras on the same stage are alike on the whole, and unlike block by block */
+		const cut = !!before && t > lookedAt && (changed > N.CUT_CHANGE || (!!shift && shift.left > N.CUT_LEFT && changed > Math.trunc(N.CUT_CHANGE / 3)));
+		before = thumb;
+		lookedAt = t;
+		if (cut) { them = null; patch.forget(); fades.cut(t); }
+		const faded = fades.look(t, thumb);
+		/* gone too long to be where they were */
+		if (them && t - seenAt > N.LOST_MS) { them = null; patch.forget(); }
+		const motion = cut || !shift ? null : shift.motion;
+		if (motion && them) {
+			const at = moved({ x: them.x / w, y: them.y / h, w: them.w / w, h: them.h / h }, motion);
+			them = Object.assign({}, them, { x: at.x * w, y: at.y * h, w: at.w * w, h: at.h * h });
+		}
+
+		const was = them, lost = !was || t - heldAt > N.LOST_AFTER_MS;
+		let found = [], looked = false, searched = false;
+		if (cut || t - started <= N.START_MS || t - fullAt >= N.FULL_EVERY_MS) { found = full(t); looked = true; searched = true; }
+		else if (lost) { found = sweep(); looked = true; }
+		else if (t - windowAt >= N.WINDOW_EVERY_MS) { found = whole(lookWindow(was, w, h)); windowAt = t; looked = true; }
+		found = faced(signed(found, picture));
+		let mine = looked ? pick(found, t) : null;
+
+		let guessed = null;
+		const at = them;
+		if (!mine && at && picture && t - seenAt <= N.HOLD_MS) {
+			const box = patch.find(picture, at);
+			if (box) {
+				them = box; heldAt = t;
+				guessed = Object.assign({}, box, { sig: signature(picture, box), tracked: true, head: at.head == null ? null : cx(box) + (at.head - cx(at)) * box.w / at.w });
+			}
+		}
+		/* the close look missed them and the picture doesn't say: the whole of it, at once */
+		if (!mine && !guessed && looked && !searched && was && !lost) {
+			found = faced(signed(full(t), picture));
+			mine = pick(found, t);
+		}
+		if (mine) follow(mine, t, picture);
+		else if (looked && !person) begin(found, t, picture);
+
+		return { t, boxes: (guessed ? found.concat([guessed]) : found).map((b) => {
+			const x = clamp(b.x / w, 0, 1), y = clamp(b.y / h, 0, 1);
+			const out = { x, y, w: clamp(b.w / w, 0, 1 - x), h: clamp(b.h / h, 0, 1 - y), score: b.score };
+			if (b.sig && (b.tracked || b.score >= N.SIGNED)) out.sig = b.sig;
+			if (b.tracked) out.tracked = true;
+			if (b.head != null) out.head = clamp(b.head / w, 0, 1);
+			return out;
+		}), cut, motion, faded };
 	}
-	/* nobody to follow: the whole picture, once, until the next full look */
-	if (!due) return { found: merge(at([0, 0, w, h])), full: false, runs };
-	return { found: full(), full: true, runs };
+
+	return { look, get runs() { return runs; } };
 }
 
-/** The answer of [job] taken in: who is followed now. Gives the look, in fractions of the picture. */
-function take(l, job, result) {
-	const { t } = job, { w, h } = l;
-	const follow = (b) => { if (job.epoch === l.epoch) { l.them = b; l.seenAt = t; } };
-	if (result.full) {
-		l.fullAt = Math.max(l.fullAt, t);
-		const was = l.them, again = was && job.epoch === l.epoch ? nearest(result.found, was, t, l.seenAt, h) : null;
-		/* in the first second (and with nobody yet) the biggest, most central one, as the path picks them */
-		if (again && t - l.started > N.START_MS) follow(again);
-		else if (!was || t - l.started <= N.START_MS) {
-			const best = least(result.found, (b) => -(b.w * b.h * (1 - Math.abs(cx(b) / w - 0.5))));
-			if (best) follow(best);
-		}
-	} else if (result.again) follow(result.again);
-	const r = (v) => Math.round(v * 10000) / 10000;
-	return { t, boxes: result.found.map((b) => {
-		const x = clamp(b.x / w, 0, 1), y = clamp(b.y / h, 0, 1);
-		return { x: r(x), y: r(y), w: r(clamp(b.w / w, 0, 1 - x)), h: r(clamp(b.h / h, 0, 1 - y)), score: r(b.score) };
-	}) };
+/* ------------------------------------------------------------------ what was found of a video */
+
+/** What the person [tap] ({ atMs, x, y }) chose looks like, from the find under the finger at that look; null when none says. */
+function personOf(looks, tap) {
+	let at = null;
+	for (const l of looks) if (l.t <= tap.atMs + N.QUICK_MS && (!at || l.t > at.t)) at = l;
+	const under = at ? at.boxes.filter((b) => b.sig && tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h) : [];
+	const box = least(under, (b) => b.w * b.h);
+	return box ? box.sig : null;
+}
+
+/** What a second look found at a time joins the look kept of it in [looks]: its finds that weren't there. */
+function secondLook(looks, l) {
+	const at = least(looks.map((x, i) => i), (i) => Math.abs(looks[i].t - l.t));
+	const kept = at === null ? null : looks[at];
+	if (!kept || Math.abs(kept.t - l.t) >= N.QUICK_MS) { looks.push(Object.assign({}, l, { cut: null, motion: null, faded: null })); return; }
+	/* (the detector's find of someone takes the place of where the picture alone said they were) */
+	const real = (b) => !b.tracked, boxes = merge(kept.boxes.filter(real).concat(l.boxes.filter(real)));
+	const guessed = kept.boxes.concat(l.boxes).filter((g) => g.tracked && !boxes.some((b) => merge([b, g]).length === 1)).slice(0, 1);
+	looks[at] = Object.assign({}, kept, { boxes: boxes.concat(guessed) });
 }
 
 /* ------------------------------------------------------------------ stretches of a video */
@@ -604,15 +1173,16 @@ function planTrack(known, canvasW, canvasH, follows = []) {
 	const sorted = looks.slice().sort((a, b) => a.t - b.t), with_ = (tap) => chooseSubject(sorted, { width, height, durationMs, tap });
 	const subject = with_(null);
 	let shots = subject.shots;
-	for (const f of follows) {
-		const i = shots.findIndex((s, n) => f.atMs >= s.fromMs && (f.atMs < s.toMs || n === shots.length - 1));
-		if (i < 0) continue;
-		const theirs = (with_({ t: f.atMs, x: f.x, y: f.y }).shots[i] || {}).seen;
-		if (!theirs) continue;
-		/* the person before is left a moment early and the new one taken a moment late: the crop goes over, it doesn't jump */
-		const shot = shots[i], half = f.fromMs - shot.fromMs < GLIDE_HALF ? 0 : GLIDE_HALF;
-		const seen = shot.seen.filter((x) => x[0] < f.fromMs - half).concat(theirs.filter((x) => x[0] >= f.fromMs + half));
-		shots = shots.map((s, n) => (n === i ? Object.assign({}, s, { seen }) : s));
+	for (const f of follows.slice().sort((a, b) => a.fromMs - b.fromMs)) {
+		/* the chosen person, found again by what they look like through the whole file, from this part's start on */
+		const theirs = with_({ t: f.atMs, x: f.x, y: f.y }).shots;
+		shots = shots.map((shot, n) => {
+			const there = theirs[n] && theirs[n].seen;
+			if (!there || (f.fromMs >= shot.toMs && n !== shots.length - 1)) return shot;
+			/* the person before is left a moment early and the new one taken a moment late: the crop goes over, it doesn't jump */
+			const half = f.fromMs - shot.fromMs < GLIDE_HALF ? 0 : GLIDE_HALF;
+			return Object.assign({}, shot, { seen: shot.seen.filter((x) => x[0] < f.fromMs - half).concat(there.filter((x) => x[0] >= f.fromMs + half)) });
+		});
 	}
 	const path = cropPath({ durationMs, shots }, { width, height, canvasW, canvasH });
 	const lost = [];
@@ -685,6 +1255,7 @@ const FILES = {
 	wasm: 'track/vision_wasm_internal.wasm',
 	library: 'track/vision_bundle.js',
 	model: 'track/efficientdet_lite0_int8.tflite',
+	faces: 'track/blaze_face_short_range.tflite',
 };
 
 /** Can this browser do it? { ok, why }. Plain http is enough: nothing here needs a secure page. */
@@ -696,12 +1267,16 @@ function can() {
 	return ok ? { ok, why: '' } : { ok, why: 'This browser can’t follow a person in a video.' };
 }
 
-/* what has been found is kept per file, in a database of its own */
+/* What has been found is kept per file, in a database of its own. Version 2: looks say what people look like; the ones
+ * of version 1 don't, so they are let go and the video is looked through again. */
 function store(mode, work) {
 	return new Promise((resolve) => {
 		let open;
-		try { open = indexedDB.open('obsdirector-track', 1); } catch { return resolve(null); }
-		open.onupgradeneeded = () => open.result.createObjectStore('files', { keyPath: 'key' });
+		try { open = indexedDB.open('obsdirector-track', 2); } catch { return resolve(null); }
+		open.onupgradeneeded = () => {
+			if (open.result.objectStoreNames.contains('files')) open.result.deleteObjectStore('files');
+			open.result.createObjectStore('files', { keyPath: 'key' });
+		};
 		open.onerror = () => resolve(null);
 		open.onsuccess = () => {
 			const db = open.result;
@@ -744,12 +1319,12 @@ function startWorker(heard) {
 }
 
 /**
- * Plays [video] fast from [from] ms and calls [look](ms) about every 200 ms of it, on the frame then showing;
+ * Plays [video] fast from [from] ms and calls [look](ms) about every [step]() ms of it, on the frame then showing;
  * pauses while [busy](), and plays slower if looks come late. Ends true at the video's end or when stopped,
  * false if this browser stops handing over frames (a hidden tab, say): stepping carries on from there.
  * Looks up to [to] ms, and ends true there too.
  */
-function play(video, from, look, busy, stopped, to = Infinity) {
+function play(video, from, look, busy, stopped, to = Infinity, step = () => N.LOOK_MS) {
 	return new Promise((resolve) => {
 		let next = from, rate = 4, heard = Date.now(), over = false, ask = 0;
 		const done = (all) => {
@@ -769,15 +1344,16 @@ function play(video, from, look, busy, stopped, to = Infinity) {
 			heard = Date.now();
 			const ms = Math.round(meta.mediaTime * 1000);
 			if (ms >= to && next >= to) return done(true);
-			if (ms - next >= N.LOOK_MS && !video.seeking) {
+			if (ms - next >= step() && !video.seeking) {
 				/* a busy machine showed the pictures faster than they came here: back to the moment missed, and slower */
 				rate = Math.max(1, rate / 2);
 				video.playbackRate = rate;
 				video.currentTime = next / 1000;
 			} else if (ms >= next) {
-				rate = ms - next > 100 ? Math.max(1, rate * 0.7) : Math.min(8, rate * 1.05);
+				/* a 60 Hz screen shows a frame every 17 ms: faster than this and looks would be passed over */
+				rate = ms - next > step() / 2 ? Math.max(1, rate * 0.7) : Math.min(step() / 25, rate * 1.05);
 				video.playbackRate = rate;
-				next = (Math.floor(ms / N.LOOK_MS) + 1) * N.LOOK_MS;
+				next = (Math.floor(ms / step()) + 1) * step();
 				look(ms);
 			}
 			ask = video.requestVideoFrameCallback(frame);
@@ -796,34 +1372,28 @@ function play(video, from, look, busy, stopped, to = Infinity) {
 }
 
 /**
- * The people in a video, about 5 looks a second. [source]: { url, name, size }. A second, unseen <video> is
+ * The people in a video, about 10 looks a second (5 where this device can't keep up with that). [source]: { url, name, size }. A second, unseen <video> is
  * played fast through it (stepped, where a browser can't). Kept on this device by name, size and length, so
  * a stretch is done once; stopped with [signal] (an AbortSignal) it answers with what it has (done: false) and
  * carries on from there next time. [need]: the stretches ([from, to] in ms) wanted, else the whole video.
  * A finder that stops answering ([quietMs], while loading [loadMs], of the page being in sight) is a failure.
+ * [tap] ({ atMs, x, y }): looks through [need] again for the person chosen there, so that they are followed closely and not
+ * only seen at the full looks; what is found joins the looks kept, and a stretch is done once for each person.
  * [onProgress](fraction of what is wanted, looks, covered). Returns { looks, covered (the stretches looked
  * through), width, height, durationMs, done, runs (of the detector, this time) }.
  */
-async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, need = null, quietMs = N.QUIET_MS, loadMs = N.LOAD_MS } = {}) {
+async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, need = null, quietMs = N.QUIET_MS, loadMs = N.LOAD_MS, tap = null } = {}) {
 	const able = can();
 	if (!able.ok) throw new Error(able.why);
 	const video = document.createElement('video');
 	video.muted = true; video.playsInline = true; video.preload = 'auto';
 	const workers = [];
-	/* the pictures not yet with a finder; and why there are no finders any more (stopped, or one stopped answering) */
-	const waiting = [];
+	/* why there are no finders any more (stopped, or one stopped answering) */
 	let dead = null, watch = 0, quiet = 0, limit = loadMs;
-	const drain = () => {
-		for (const x of waiting.splice(0)) {
-			x.picture.then((p) => p.close(), () => {});
-			x.go(Promise.reject(new Error(dead)));
-		}
-	};
 	const halt = (why) => {
 		if (dead) return;
 		dead = why;
 		for (const x of workers) x.end();
-		drain();
 	};
 	const onStop = () => halt('Stopped');
 	try {
@@ -835,20 +1405,24 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 		const key = name + '|' + size + '|' + durationMs;
 		const kept = await store('readonly', (s) => s.get(key));
 		const looks = kept ? kept.looks : [];
-		/* one kept before stretches were noted: done is all of it, else from the start to its last look */
-		let covered = !kept ? [] : kept.covered || (kept.done ? [[0, durationMs]] : looks.length ? [[0, looks[looks.length - 1].t + N.LOOK_MS]] : []);
+		let covered = kept ? kept.covered : [];
+		const again = kept && kept.again ? kept.again : {};
+		const person = tap ? personOf(looks, tap) : null, who = tap ? tap.atMs + ',' + tap.x + ',' + tap.y : '';
+		const sofar = () => (tap ? again[who] || [] : covered);
 		const wanted = joined(need ? need.map(([a, b]) => [Math.max(0, a), Math.min(durationMs, b)]) : [[0, durationMs]]);
 		const length = (list) => list.reduce((sum, [a, b]) => sum + b - a, 0);
-		const fraction = () => (length(wanted) ? Math.max(0, 1 - length(missing(wanted, covered)) / length(wanted)) : 1);
+		/* (nobody under the finger at that look: there is no one to look for) */
+		const todo = () => (tap && !person ? [] : missing(wanted, sofar()));
+		const fraction = () => (length(wanted) ? Math.max(0, 1 - length(todo()) / length(wanted)) : 1);
 		let runs = 0;
-		const result = () => ({ looks: looks.sort((a, b) => a.t - b.t), covered, width, height, durationMs, done: !missing(wanted, covered).length, runs });
-		if (!missing(wanted, covered).length) { onProgress(1, looks, covered); return result(); }
-		const keep = () => store('readwrite', (s) => s.put({ key, looks, covered, done: !missing([[0, durationMs]], covered).length, width, height, durationMs }));
+		const result = () => ({ looks: looks.sort((a, b) => a.t - b.t), covered, width, height, durationMs, done: !todo().length, runs });
+		if (!todo().length) { onProgress(1, looks, covered); return result(); }
+		const keep = () => store('readwrite', (s) => s.put({ key, looks, covered, again, width, height, durationMs }));
 		const stopped = () => !!(signal && signal.aborted);
 		if (stopped()) return result();
 
-		/* two look at once where the device has the cores: each has its own copy of the finder */
-		for (let i = (navigator.hardwareConcurrency || 1) >= 4 ? 2 : 1; i > 0; i--) workers.push(startWorker(() => { quiet = 0; }));
+		/* one worker: each look follows from the one before (who is followed, where the picture moved) */
+		workers.push(startWorker(() => { quiet = 0; }));
 		if (signal) signal.addEventListener('abort', onStop);
 		/* counted only while the page is in sight: a hidden one is slowed down, not stuck */
 		let counted = Date.now();
@@ -866,58 +1440,50 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 			throw dead ? new Error(dead) : e;
 		}
 		limit = quietMs;
-		const grey = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(32, 18).getContext('2d', { willReadFrequently: true }) : null;
-		/** the frame as 32 x 18 grey values */
-		const thumb = () => {
-			grey.drawImage(video, 0, 0, 32, 18);
-			const d = grey.getImageData(0, 0, 32, 18).data, out = new Array(32 * 18);
-			for (let i = 0; i < out.length; i++) out[i] = (d[4 * i] * 3 + d[4 * i + 1] * 6 + d[4 * i + 2]) / 10;
-			return out;
-		};
-		for (const [from, to] of missing(wanted, covered)) {
-			const state = looker(w, h);
-			let saved = Date.now(), tail = Promise.resolve(), failed = null, last = -1;
-			const idle = workers.slice();
-			/* pictures are taken ahead, so a finder never waits for one; what to run on a picture is decided only when a finder
-			   takes it, knowing all but the answer the other is still on */
-			const pump = () => {
-				if (dead) return drain();
-				while (idle.length && waiting.length && !failed) {
-					const next = waiting.shift(), worker = idle.shift();
-					const job = plan(state, next.t, next.thumb);
-					next.go(next.picture.then((p) => worker.ask({ picture: p, job }, [p])).then((got) => ({ job, got })).finally(() => { idle.push(worker); setTimeout(pump); }));
-				}
-			};
+		/* the time a look takes, evened out: whether this device keeps up with the quick rate */
+		let takes = 0, apart = N.QUICK_MS;
+		for (const [from, to] of todo()) {
+			const worker = workers[0];
+			await worker.ask({ stretch: { w, h, person } });
+			let saved = Date.now(), tail = Promise.resolve(), failed = null, last = -1, waiting = 0;
 			/* the frame showing now, at [t]: taken at once, looked at in turn */
 			const look = (t) => {
 				if (dead) return;
-				const one = { t, thumb: thumb(), picture: createImageBitmap(video, small) };
-				const answer = new Promise((go) => { one.go = go; });
-				waiting.push(one);
+				waiting++;
+				const picture = createImageBitmap(video, small);
 				tail = tail.then(async () => {
-					const { job, got } = await answer;
-					runs += got.result.runs;
-					const found = take(state, job, got.result);
-					const at = looks.findIndex((x) => x.t === found.t);
-					if (at < 0) looks.push(found); else looks[at] = found;
+					const p = await picture;
+					if (dead) { p.close(); return; }
+					const got = await worker.ask({ picture: p, t }, [p]);
+					waiting--;
+					runs += got.runs;
+					takes = 0.95 * takes + 0.05 * got.ms;
+					apart = takes > N.QUICK_MS ? N.LOOK_MS : N.QUICK_MS;
+					const found = got.look;
+					if (tap) secondLook(looks, found);
+					else {
+						const at = looks.findIndex((x) => x.t === found.t);
+						if (at < 0) looks.push(found); else looks[at] = found;
+					}
 					last = Math.max(last, t);
-					covered = joined(covered.concat([[from, Math.min(to, t + N.LOOK_MS)]]));
+					const stretch = [from, Math.min(to, t + N.LOOK_MS)];
+					if (tap) again[who] = joined((again[who] || []).concat([stretch]));
+					else covered = joined(covered.concat([stretch]));
 					onProgress(Math.min(1, fraction()), looks, covered);
 					if (Date.now() - saved > 10000) { saved = Date.now(); await keep(); }
 				}).catch((e) => { failed = failed || e; });
-				pump();
 			};
-			const busy = () => waiting.length >= 3 * workers.length || !!failed || !!dead;
-			const next = () => (last < 0 ? from : (Math.floor(last / N.LOOK_MS) + 1) * N.LOOK_MS);
+			const busy = () => waiting >= 3 || !!failed || !!dead;
+			const next = () => (last < 0 ? from : (Math.floor(last / apart) + 1) * apart);
 			const seek = async (ms) => { if (video.currentTime !== ms / 1000) await once(video, 'seeked', () => { video.currentTime = ms / 1000; }); };
 			let through = false;
 			if (video.requestVideoFrameCallback) {
 				await seek(from);
-				through = await play(video, from, look, busy, () => stopped() || !!failed || !!dead, to);
+				through = await play(video, from, look, busy, () => stopped() || !!failed || !!dead, to, () => apart);
 				await tail;
 				through = through && !stopped();
 			}
-			for (let at = next(); !through && !failed && !dead && !stopped(); at += N.LOOK_MS) {
+			for (let at = next(); !through && !failed && !dead && !stopped(); at += apart) {
 				if (at >= to) { through = true; break; }
 				await seek(at);
 				look(at);
@@ -926,7 +1492,10 @@ async function find({ url, name, size = 0 }, { onProgress = () => {}, signal, ne
 			}
 			await tail;
 			if (!stopped() && (dead || failed)) throw dead ? new Error(dead) : failed;
-			if (through && !stopped()) covered = joined(covered.concat([[from, to]]));
+			if (through && !stopped()) {
+				if (tap) again[who] = joined((again[who] || []).concat([[from, to]]));
+				else covered = joined(covered.concat([[from, to]]));
+			}
 			await keep();
 			if (stopped()) break;
 		}
@@ -950,36 +1519,50 @@ function work() {
 	const real = self.fetch.bind(self);
 	self.fetch = (what, how) => (new URL(what.url || what, self.location.href).origin === self.location.origin
 		? real(what, how) : Promise.reject(new TypeError('Nothing is sent anywhere')));
-	let detector = null, canvas = null, pen = null;
+	let detector = null, faces = null, canvas = null, pen = null, looking = null, picture = null;
+	const image = ([left, top, width, height]) => pen.getImageData(left, top, width, height);
+	const boxOf = (d) => ({ x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, score: d.categories[0].score });
+	const detect = (part) => detector.detect(image(part)).detections.map(boxOf);
+	/* the faces in one part, in that part's own pixels, as [detect] gives people */
+	const face = (part) => faces.detect(image(part)).detections.map(boxOf);
 	self.onmessage = async (e) => {
 		try {
 			if (e.data.load) {
 				const files = e.data.load;
 				self.importScripts(files.library);
-				detector = await self.Vision.ObjectDetector.createFromOptions({ wasmLoaderPath: files.loader, wasmBinaryPath: files.wasm }, {
+				const where = { wasmLoaderPath: files.loader, wasmBinaryPath: files.wasm };
+				detector = await self.Vision.ObjectDetector.createFromOptions(where, {
 					baseOptions: { modelAssetPath: files.model, delegate: 'CPU' },
 					runningMode: 'IMAGE', categoryAllowlist: ['person'], scoreThreshold: N.MIN_SCORE, maxResults: N.MAX_BOXES,
+				});
+				faces = await self.Vision.FaceDetector.createFromOptions(where, {
+					baseOptions: { modelAssetPath: files.faces, delegate: 'CPU' }, runningMode: 'IMAGE', minDetectionConfidence: 0.5,
 				});
 				self.postMessage({ ready: true });
 				return;
 			}
-			const picture = e.data.picture, w = picture.width, h = picture.height;
+			if (e.data.stretch) {
+				looking = looker(e.data.stretch.w, e.data.stretch.h, { detect, face, person: e.data.stretch.person });
+				self.postMessage({ ready: true });
+				return;
+			}
+			const began = performance.now(), bitmap = e.data.picture, w = bitmap.width, h = bitmap.height;
 			if (!canvas || canvas.width !== w || canvas.height !== h) {
 				canvas = new OffscreenCanvas(w, h);
 				pen = canvas.getContext('2d', { willReadFrequently: true });
 			}
-			pen.drawImage(picture, 0, 0);
-			picture.close();
-			const detect = ([left, top, width, height]) => detector.detect(pen.getImageData(left, top, width, height)).detections
-				.map((d) => ({ x: d.boundingBox.originX, y: d.boundingBox.originY, w: d.boundingBox.width, h: d.boundingBox.height, score: d.categories[0].score }));
-			self.postMessage({ result: run(e.data.job, detect) });
+			pen.drawImage(bitmap, 0, 0);
+			bitmap.close();
+			picture = { w, h, d: pen.getImageData(0, 0, w, h).data };
+			const before = looking.runs, look = looking.look(e.data.t, thumbOf(picture), picture);
+			self.postMessage({ look, runs: looking.runs - before, ms: performance.now() - began });
 		} catch (err) {
 			self.postMessage({ error: 'The person finder failed: ' + (err && err.message || err) });
 		}
 	};
 }
 
-const SubjectTrack = { N, iou, merge, chooseSubject, cropSize, cropPath, can, find, looker, plan, run, take, lookWindow, joined, missing, planTrack, mark, lostSpans, tapped, followed, needs, anyone, subjectAt };
+const SubjectTrack = { N, iou, merge, chooseSubject, cropSize, cropPath, can, find, looker, lookWindow, tiles, close, cutByTile, signature, likeSig, mixSig, fadeWatch, pictureMotion, personOf, secondLook, joined, missing, planTrack, mark, lostSpans, tapped, followed, needs, anyone, subjectAt };
 if (typeof module === 'object' && module.exports) module.exports = SubjectTrack;
 else if (typeof window === 'object') window.SubjectTrack = SubjectTrack;
 else work();

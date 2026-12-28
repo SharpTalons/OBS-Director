@@ -2275,6 +2275,9 @@ html.glass .pj-row { background: var(--glass-faint); }
 /* Clip Studio's Canvas tab: an even gap, one height for all keys (Track subject takes two lines), the icons on one line */
 .ex-tools.cs-shapes { gap: 4px; align-items: stretch; }
 .ex-tools.cs-shapes .ex-key { height: auto; justify-content: flex-start; padding-top: 5px; }
+/* between the keys that aren't a shape and the shapes: only to be seen. 8 px of room each side, with the row's gap */
+.cs-line { flex: none; align-self: center; width: 1px; height: 32px; margin: 0 4px; background: var(--outline); }
+.ex-tools.fit .cs-line { margin: 0 6px; }
 
 /* Clip Studio's bottom bar fits a narrow screen with large text: the labels stop growing where they would push the screen
  * sideways (6.15vw is still their full size from 390 wide up), and their lines are as tall as they are */

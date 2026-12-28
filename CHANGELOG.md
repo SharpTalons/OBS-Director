@@ -5,6 +5,17 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Browser: Clip Studio's Canvas has **3:4**, upright, for feed posts.
+
+### Changed
+- Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
+- Browser: Canvas starts with **Fill/Fit** and **Track subject**, then a line, then the shapes; the row scrolls.
+- Browser: Track subject looks up to twice as often, and looks through videos again that were looked through before.
+
+### Fixed
+- Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
+
 ## [0.44.0] - 2026-12-28
 
 ### Added

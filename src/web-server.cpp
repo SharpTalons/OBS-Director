@@ -59,6 +59,7 @@ const WebFile kFiles[] = {
 	{"/", ":/web/index.html", "text/html; charset=utf-8"},
 	{"/index.html", ":/web/index.html", "text/html; charset=utf-8"},
 	{"/app.js", ":/web/app.js", "text/javascript; charset=utf-8"},
+	{"/swap.js", ":/web/swap.js", "text/javascript; charset=utf-8"},
 	{"/app.css", ":/web/app.css", "text/css; charset=utf-8"},
 	{"/icon.svg", ":/web/icon.svg", "image/svg+xml"},
 	{"/apple-touch-icon.png", ":/web/apple-touch-icon.png", "image/png"},

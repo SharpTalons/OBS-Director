@@ -380,7 +380,8 @@ function mendSpans(spans) {
 	const out = [];
 	for (const x of spans) {
 		const a = out[out.length - 1];
-		if (a && short(a) && a.fileStartMs < 5000 && runsOn(a, x)) {
+		if (a && (a.swapped || x.swapped)) out.push(x);
+		else if (a && short(a) && a.fileStartMs < 5000 && runsOn(a, x)) {
 			/* the old name with the new file's time */
 			out[out.length - 1] = Object.assign({}, x, { fromMs: a.fromMs, fileStartMs: Math.max(0, x.fileStartMs - (x.fromMs - a.fromMs)) });
 		} else if (a && short(x) && runsOn(a, x)) {
@@ -414,6 +415,8 @@ function saveRecordings() {
 	scheduleClipLists();
 	render();
 }
+/** Where a stretch begins in its file: what OBS's clock said, plus how far off the copy of its sound runs (swap.js). */
+const fileStart = (x) => x.fileStartMs + Math.round(x.alignMs || 0);
 /** The OBS recordings an entry covers, in its own timeline. */
 const obsSpans = (r) => (r.session ? r.obs || [] : [{ file: r.file, fromMs: 0, toMs: Infinity, fileStartMs: 0 }]);
 const obsFiles = (r) => [...new Set(obsSpans(r).map((x) => x.file))];
@@ -436,7 +439,7 @@ function homeFile(r, c) {
 }
 /** Where clip [c]'s part in OBS recording [file] begins, in the file's time. */
 const startInFile = (r, c, file) => Math.min(...obsSpans(r).filter((x) => x.file === file && Math.min(c.endMs, x.toMs) > Math.max(c.startMs, x.fromMs))
-	.map((x) => x.fileStartMs + Math.max(c.startMs, x.fromMs) - x.fromMs));
+	.map((x) => fileStart(x) + Math.max(c.startMs, x.fromMs) - x.fromMs));
 /** When clip [c] begins, as it is shown: in the OBS recording it belongs to (from where that takes it up); in none, as clockAt. */
 function clipClock(r, c) {
 	const full = withOpen(r), home = homeFile(full, c);
@@ -451,13 +454,13 @@ function forObsFile(r, file) {
 		const parts = [];
 		for (const x of spans) {
 			const a = Math.max(c.startMs, x.fromMs), b = Math.min(c.endMs, x.toMs);
-			if (b > a) parts.push([x.fileStartMs + a - x.fromMs, x.fileStartMs + b - x.fromMs]);
+			if (b > a) parts.push([fileStart(x) + a - x.fromMs, fileStart(x) + b - x.fromMs]);
 		}
 		if (!parts.length) continue;
 		/* the cut-outs, in the file's times too */
 		const skips = cleanSkips(c).flatMap(([kf, kt]) => spans.map((x) => {
 			const a = Math.max(kf, x.fromMs), b = Math.min(kt, x.toMs);
-			return b > a ? [x.fileStartMs + a - x.fromMs, x.fileStartMs + b - x.fromMs] : null;
+			return b > a ? [fileStart(x) + a - x.fromMs, fileStart(x) + b - x.fromMs] : null;
 		}).filter(Boolean));
 		clips.push(Object.assign({}, c, { startMs: Math.min(...parts.map((p) => p[0])), endMs: Math.max(...parts.map((p) => p[1])), skips }));
 	}
@@ -520,6 +523,7 @@ function beginSession() {
 	for (const r of recordings) r.live = false;
 	recordings.unshift({ file: id, session: true, startedAt: Date.now(), durationMs: 0, live: true, clips: [], obs: [], savedOnPc: null });
 	saveRecordings();
+	sayLive();
 }
 function endSession() {
 	const r = sessionEntry();
@@ -699,7 +703,7 @@ function withGaps(r, file, c) {
 	if (!own) return c;
 	const parts = obsSpans(r).filter((s) => s.file === file).map((s) => {
 		const a = Math.max(own.startMs, s.fromMs), b = Math.min(own.endMs, s.toMs);
-		return b > a ? [s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs] : null;
+		return b > a ? [fileStart(s) + a - s.fromMs, fileStart(s) + b - s.fromMs] : null;
 	}).filter(Boolean).sort((a, b) => a[0] - b[0]);
 	if (!parts.length) return c;
 	let end = parts[0][1];
@@ -712,7 +716,7 @@ const ClipLists = {
 	of: (file, recs = recordings.map(withOpen)) => recs.flatMap((r) => (obsFiles(r).includes(file) ? forObsFile(r, file).clips.map((c) => withGaps(r, file, c)) : [])).sort((a, b) => a.startMs - b.startMs),
 	/** How long the recording is, as far as this browser saw it. */
 	length: (file, recs = recordings.map(withOpen)) => Math.max(0, ...recs.flatMap((r) => obsSpans(r).filter((s) => s.file === file)
-		.map((s) => s.fileStartMs + (Math.min(s.toMs, Math.max(r.durationMs || 0, s.fromMs)) - s.fromMs)))),
+		.map((s) => fileStart(s) + (Math.min(s.toMs, Math.max(r.durationMs || 0, s.fromMs)) - s.fromMs)))),
 	/** Everything about a clip that is in the list: its times, title, tags and cut-outs. */
 	signature: (c) => Math.round(c.startMs) + ',' + Math.round(c.endMs) + ',' + cleanSkips(c).map(([a, b]) => Math.round(a) + '-' + Math.round(b) + ',').join('') +
 		'|' + (c.number || 0) + '|' + ktTrim(c.note) + '|' + (c.tags || []).join(','),
@@ -1210,7 +1214,7 @@ const idb = {
 		});
 	},
 	async aacPut(rec) {
-		Wave.forget('aac:' + rec.file);
+		forgetCopy(rec.file);
 		const db = await this.open();
 		if (!db) return false;
 		return new Promise((res) => {
@@ -1220,8 +1224,10 @@ const idb = {
 			tx.onerror = tx.onabort = () => res(false);
 		});
 	},
+	/** Never while a session's sound is this copy. */
 	async aacDelete(file) {
-		Wave.forget('aac:' + file);
+		if (copyUsed(file)) return;
+		forgetCopy(file);
 		const db = await this.open();
 		if (!db) return;
 		db.transaction('aac', 'readwrite').objectStore('aac').delete(file);
@@ -1246,6 +1252,16 @@ const idb = {
 			const req = db.transaction('audio').objectStore('audio').openCursor();
 			req.onsuccess = (e) => { const c = e.target.result; if (!c) return res(out); const x = c.value; (out[x.file] || (out[x.file] = {}))[x.id] = [x.startMs, x.durMs || 30000]; c.continue(); };
 			req.onerror = () => res(out);
+		});
+	},
+	/** Takes pieces away, by id. */
+	async removePieces(ids) {
+		const db = await this.open();
+		if (!db || !ids.length) return;
+		await new Promise((res) => {
+			const tx = db.transaction('audio', 'readwrite');
+			for (const id of ids) tx.objectStore('audio').delete(id);
+			tx.oncomplete = tx.onerror = tx.onabort = () => res();
 		});
 	},
 	async audioBytes() {
@@ -1520,14 +1536,19 @@ function decodePiece(ctx, seg, behind) {
 	one.going.then(gone, gone);
 	return one.going;
 }
-/**
- * The sound of an .m4a (AAC, as the PC makes it) in pieces of about 30 s that decode by themselves (ADTS), so hours of it
- * are never decoded at once: [{id, startMs, durMs, blob: {size, arrayBuffer}}]. Empty where the file isn't one of these.
- */
-async function aacPieces(file) {
+/** The tables of the copy of [file], read once: {blob, frames: [[at, size]], rate, type, index, channels, primeMs, lengthMs}. */
+const aacKept = new Map();
+async function aacTables(file) {
 	const rec = await idb.aacGet(file);
-	if (!rec) return [];
-	const blob = rec.blob, view = async (from, to) => new DataView(await blob.slice(from, to).arrayBuffer());
+	if (!rec) return null;
+	const key = rec.at + ':' + rec.blob.size, had = aacKept.get(file);
+	if (had && had.key === key) return had.tables;
+	const tables = await readAac(rec.blob);
+	aacKept.set(file, { key, tables });
+	return tables;
+}
+async function readAac(blob) {
+	const view = async (from, to) => new DataView(await blob.slice(from, to).arrayBuffer());
 	const tag = (d, at) => String.fromCharCode(d.getUint8(at), d.getUint8(at + 1), d.getUint8(at + 2), d.getUint8(at + 3));
 	let moov = null;
 	for (let at = 0; at + 8 <= blob.size && !moov;) {
@@ -1537,14 +1558,16 @@ async function aacPieces(file) {
 		if (size < 8) break;
 		at += size;
 	}
-	if (!moov) return [];
+	if (!moov) return null;
 	/* the sound track's tables */
 	const found = {};
 	const walk = (from, to) => {
 		for (let at = from; at + 8 <= to;) {
 			const size = moov.getUint32(at), name = tag(moov, at + 4);
 			if (size < 8) return;
-			if (name === 'trak') { const one = Object.assign({}, found); walk(at + 8, at + size); if (!found.esds) Object.assign(found, one); } else if (name === 'mdia' || name === 'minf' || name === 'stbl') walk(at + 8, at + size);
+			if (name === 'trak') { const one = Object.assign({}, found); walk(at + 8, at + size); if (!found.esds) Object.assign(found, one); } else if (name === 'mdia' || name === 'minf' || name === 'stbl' || name === 'edts') walk(at + 8, at + size);
+			/* the edit list says how much of the start is the encoder's lead, not sound */
+			else if (name === 'elst') found.elst = at + 8;
 			else if (name === 'stsz' || name === 'stsc' || name === 'stco' || name === 'co64') { if (!found.esds || !found[name]) found[name] = at + 8; } else if (name === 'stsd') {
 				for (let i = at + 16; i + 4 < at + size; i++) if (tag(moov, i) === 'esds') {
 					/* the decoder's own settings: descriptor 5, its length in bytes that say "more" */
@@ -1560,10 +1583,15 @@ async function aacPieces(file) {
 	};
 	walk(8, moov.byteLength);
 	const chunks = found.co64 || found.stco;
-	if (!found.esds || !found.stsz || !found.stsc || !chunks) return [];
+	if (!found.esds || !found.stsz || !found.stsc || !chunks) return null;
 	const type = found.esds >> 11, index = (found.esds >> 7) & 15, channels = (found.esds >> 3) & 15;
 	const rate = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350][index];
-	if (!rate) return [];
+	if (!rate) return null;
+	let prime = 0;
+	if (found.elst && moov.getUint32(found.elst + 4) > 0) {
+		const big = moov.getUint8(found.elst) === 1, t = big ? Number(moov.getBigInt64(found.elst + 16)) : moov.getInt32(found.elst + 12);
+		if (t > 0) prime = t;
+	}
 	const one = moov.getUint32(found.stsz + 4), count = moov.getUint32(found.stsz + 8), frames = [];
 	for (let c = 0, run = 0, n = moov.getUint32(chunks + 4); c < n && frames.length < count; c++) {
 		while (run + 1 < moov.getUint32(found.stsc + 4) && moov.getUint32(found.stsc + 8 + 12 * (run + 1)) <= c + 1) run++;
@@ -1574,21 +1602,33 @@ async function aacPieces(file) {
 			at += size;
 		}
 	}
-	const per = Math.round(30 * rate / 1024), ms = 1024000 / rate, out = [];
-	for (let i = 0; i < frames.length; i += per) {
-		const some = frames.slice(i, i + per), size = some.reduce((sum, f) => sum + f[1] + 7, 0);
-		out.push({ id: 'aac:' + file + ':' + i, startMs: Math.round(i * ms), durMs: Math.round(some.length * ms), blob: { size, async arrayBuffer() {
-			const from = some[0][0], last = some[some.length - 1], data = new Uint8Array(await blob.slice(from, last[0] + last[1]).arrayBuffer()), all = new Uint8Array(size);
-			let at = 0;
-			for (const [start, len] of some) {
-				const n = len + 7;
-				all.set([0xff, 0xf1, ((type - 1) << 6) | (index << 2) | (channels >> 2), ((channels & 3) << 6) | (n >> 11), (n >> 3) & 255, ((n & 7) << 5) | 31, 0xfc], at);
-				all.set(data.subarray(start - from, start - from + len), at + 7);
-				at += n;
-			}
-			return all.buffer;
-		} } });
-	}
+	return { blob, frames, rate, type, index, channels, primeMs: prime * 1000 / rate, lengthMs: (frames.length * 1024 - prime) * 1000 / rate };
+}
+/** Frames [first]..[end] of a copy, each with its ADTS header. */
+function adts({ blob, frames, type, index, channels }, first, end) {
+	const some = frames.slice(first, end), size = some.reduce((sum, f) => sum + f[1] + 7, 0);
+	return { size, async arrayBuffer() {
+		if (!some.length) return new ArrayBuffer(0);
+		const from = some[0][0], last = some[some.length - 1], data = new Uint8Array(await blob.slice(from, last[0] + last[1]).arrayBuffer()), all = new Uint8Array(size);
+		let at = 0;
+		for (const [start, len] of some) {
+			const n = len + 7;
+			all.set([0xff, 0xf1, ((type - 1) << 6) | (index << 2) | (channels >> 2), ((channels & 3) << 6) | (n >> 11), (n >> 3) & 255, ((n & 7) << 5) | 31, 0xfc], at);
+			all.set(data.subarray(start - from, start - from + len), at + 7);
+			at += n;
+		}
+		return all.buffer;
+	} };
+}
+/**
+ * The sound of an .m4a (AAC, as the PC makes it) in pieces of about 30 s that decode by themselves (ADTS), so hours of it
+ * are never decoded at once: [{id, startMs, durMs, blob: {size, arrayBuffer}}]. Empty where the file isn't one of these.
+ */
+async function aacPieces(file) {
+	const t = await aacTables(file);
+	if (!t) return [];
+	const per = Math.round(30 * t.rate / 1024), ms = 1024000 / t.rate, out = [];
+	for (let i = 0; i < t.frames.length; i += per) out.push({ id: 'aac:' + file + ':' + i, startMs: Math.round(i * ms), durMs: Math.round(Math.min(per, t.frames.length - i) * ms), blob: adts(t, i, i + per) });
 	return out;
 }
 /** Decoded saved audio for [fromMs, toMs] of a recording: {sampleRate, pieces:[{atMs, buffer, offsetS, durS}]} */
@@ -1602,6 +1642,7 @@ async function savedAudio(file, fromMs, toMs) {
 		audio.endSegment();
 		await Promise.race([stopped, new Promise((res) => setTimeout(res, 1500))]);
 	}
+	if (swappedSpans(file).length) return composedSound(ctx, file, fromMs, toMs);
 	const segs = (await idb.forFile(file)).filter((s) => s.startMs < toMs && s.startMs + (s.durMs || 30000) > fromMs);
 	const pieces = [];
 	/* a few at once: one after another kept Play waiting */
@@ -1617,6 +1658,125 @@ async function savedAudio(file, fromMs, toMs) {
 		});
 	}
 	return pieces.length ? { sampleRate: pieces[0].buffer.sampleRate, pieces } : null;
+}
+
+/* ---------- a session's sound with OBS's in it, put together from the copies and this browser's own pieces (swap.js) ---------- */
+/** The stretches of session [file] whose sound is OBS's copy. */
+function swappedSpans(file) {
+	const r = recordings.find((x) => x.file === file);
+	return r && r.session ? (r.obs || []).filter((x) => x.swapped) : [];
+}
+/** Whether a session's sound is, in part, the copy of [file]: then the copy stays. */
+const copyUsed = (file, recs = recordings) => recs.some((r) => r.session && (r.obs || []).some((x) => x.swapped && x.file === file));
+/** A copy came or went: what was read from it is read again. */
+function forgetCopy(file) {
+	aacKept.delete(file);
+	Wave.forget('aac:' + file);
+	for (const r of recordings) if (copyUsed(file, [r])) Wave.forget(r.file);
+}
+/** {file: length in ms} of the copies of [spans] that are here. */
+async function copyLengths(spans) {
+	const out = {};
+	for (const f of new Set(spans.map((x) => x.file))) { const t = await aacTables(f); if (t) out[f] = t.lengthMs; }
+	return out;
+}
+/** Where there is sound to hear of session [file]: [{startMs, durMs}]. */
+async function soundSpans(file) {
+	const segs = await idb.forFile(file), spans = swappedSpans(file);
+	if (!spans.length) return segs.map((s) => ({ startMs: s.startMs, durMs: s.durMs || 30000 }));
+	return SwapSound.plan(spans, await copyLengths(spans), segs, 0, Infinity).map((p) => ({ startMs: p.fromMs, durMs: p.toMs - p.fromMs }));
+}
+/** What this browser's decoder adds before the sound of a copy, in ms: found once, with a short known sound. */
+let decoderLead = null;
+function decoderLeadMs() {
+	return decoderLead || (decoderLead = (async () => {
+		try {
+			const bytes = Uint8Array.from(atob(SwapSound.CLICK.base64), (c) => c.charCodeAt(0));
+			const got = await new OfflineAudioContext(1, 1, 48000).decodeAudioData(bytes.buffer);
+			return SwapSound.delayOf(got.getChannelData(0)) / 48;
+		} catch { return 0; }
+	})());
+}
+/**
+ * The copy of [file] from [fromMs] to [toMs] of its time, decoded: {buffer, startMs (the copy's time of its first sample)}.
+ * Two frames of lead-in and two after, which a piece decoded by itself needs, and which are never heard.
+ */
+async function copyRange(ctx, file, fromMs, toMs) {
+	const t = await aacTables(file);
+	if (!t) return null;
+	const frame = 1024000 / t.rate;
+	const first = Math.max(0, Math.floor((fromMs + t.primeMs) / frame) - 2), end = Math.min(t.frames.length, Math.ceil((toMs + t.primeMs) / frame) + 2);
+	if (end <= first) return null;
+	const lead = await decoderLeadMs();
+	const buffer = await decodePiece(ctx, { id: 'copy:' + file + ':' + first + ':' + end + ':' + ctx.sampleRate, blob: adts(t, first, end) });
+	return { buffer, startMs: first * frame - t.primeMs - lead };
+}
+/** Half the length of the blend where the sound changes from one source to another. */
+const BLEND_MS = 5;
+/** [savedAudio]'s answer for a session with OBS's sound in it. */
+async function composedSound(ctx, file, fromMs, toMs) {
+	const spans = swappedSpans(file);
+	const parts = SwapSound.plan(spans, await copyLengths(spans), await idb.forFile(file), fromMs, toMs);
+	/* each: [fromMs, toMs] of the session, heard from buffer, whose first sample is at zeroMs */
+	const got = [];
+	for (const p of parts) {
+		if (p.seg) {
+			try {
+				const buffer = await decodePiece(ctx, p.seg);
+				got.push({ fromMs: p.fromMs, toMs: Math.min(p.toMs, p.seg.startMs + buffer.duration * 1000), zeroMs: p.seg.startMs, buffer, from: 'own' });
+			} catch { /* a piece that can't be decoded is skipped */ }
+			continue;
+		}
+		const shift = p.atMs - p.fromMs;
+		for (let a = p.fromMs; a < p.toMs; a += 30000) {
+			const b = Math.min(p.toMs, a + 30000);
+			const c = await copyRange(ctx, p.file, a + shift - BLEND_MS, b + shift + BLEND_MS).catch(() => null);
+			if (c) got.push({ fromMs: a, toMs: b, zeroMs: c.startMs - shift, buffer: c.buffer, from: p.file + ':' + Math.round(shift) });
+		}
+	}
+	const joins = [];
+	for (let i = 1; i < got.length; i++) {
+		const a = got[i - 1], b = got[i], at = b.fromMs;
+		if (a.from === b.from || Math.abs(at - a.toMs) > 50) continue;
+		const lo = Math.max(fromMs, at - BLEND_MS), hi = Math.min(toMs, at + BLEND_MS), rate = ctx.sampleRate, n = Math.round((hi - lo) * rate / 1000);
+		if (n < 2) continue;
+		const buffer = ctx.createBuffer(2, n, rate);
+		for (let ch = 0; ch < 2; ch++) {
+			const out = buffer.getChannelData(ch), of = (x) => x.buffer.getChannelData(Math.min(ch, x.buffer.numberOfChannels - 1));
+			const da = of(a), db = of(b), ia = Math.round((lo - a.zeroMs) * rate / 1000), ib = Math.round((lo - b.zeroMs) * rate / 1000);
+			for (let k = 0; k < n; k++) { const w = k / (n - 1); out[k] = (da[ia + k] || 0) * (1 - w) + (db[ib + k] || 0) * w; }
+		}
+		a.toMs = lo;
+		b.fromMs = hi;
+		joins.push({ fromMs: lo, toMs: hi, zeroMs: lo, buffer });
+	}
+	const pieces = got.concat(joins).filter((x) => x.toMs - x.fromMs > 0.01).sort((a, b) => a.fromMs - b.fromMs)
+		.map((x) => ({ atMs: x.fromMs, buffer: x.buffer, offsetS: (x.fromMs - x.zeroMs) / 1000, durS: (x.toMs - x.fromMs) / 1000 }));
+	return pieces.length ? { sampleRate: pieces[0].buffer.sampleRate, pieces } : null;
+}
+/** What Wave reads of session or copy [file]: the saved pieces; with OBS's sound in the session, 30 s of the whole at a time. */
+async function wavePieces(file) {
+	if (file.startsWith('aac:')) return aacPieces(file.slice(4));
+	if (!swappedSpans(file).length) return idb.forFile(file);
+	const spans = await soundSpans(file), end = Math.max(0, ...spans.map((s) => s.startMs + s.durMs)), out = [];
+	for (let a = 0; a < end; a += 30000) {
+		const b = Math.min(end, a + 30000);
+		if (spans.some((s) => s.startMs < b && s.startMs + s.durMs > a)) out.push({ id: 'whole:' + file + ':' + a, startMs: a, durMs: b - a, composed: file });
+	}
+	return out;
+}
+/** 30 s of a session's sound as one buffer, for its picture. */
+async function wholePiece(ctx, sg) {
+	const rate = ctx.sampleRate, out = ctx.createBuffer(1, Math.max(1, Math.round(sg.durMs * rate / 1000)), rate), to = out.getChannelData(0);
+	const got = await composedSound(ctx, sg.composed, sg.startMs, sg.startMs + sg.durMs);
+	for (const p of got ? got.pieces : []) {
+		const at = Math.round((p.atMs - sg.startMs) * rate / 1000), off = Math.round(p.offsetS * rate), n = Math.round(p.durS * rate);
+		for (let ch = 0; ch < p.buffer.numberOfChannels; ch++) {
+			const d = p.buffer.getChannelData(ch);
+			for (let i = 0; i < n && at + i < to.length; i++) { const v = d[off + i] || 0; if (Math.abs(v) > Math.abs(to[at + i])) to[at + i] = v; }
+		}
+	}
+	return out;
 }
 
 /**
@@ -1657,8 +1817,10 @@ const player = {
 		/* only the newest play goes on after the wait for its sound; a Stop meanwhile ends it too */
 		const turn = this.turn;
 		const got = await savedAudio(file, fromMs, toMs);
+		const onPc = got ? false : await soundOnPc(file, fromMs, toMs);
 		if (turn !== this.turn) return;
-		if (!got) { keeper.pause(); return toast('No audio saved in this browser for that part. Listen in this browser to keep it.'); }
+		if (!got) { keeper.pause(); return toast(onPc ? ON_PC : 'No audio saved in this browser for that part. Listen in this browser to keep it.'); }
+		this.file = file;
 		/* one thing plays at a time: a video gives way */
 		if (watching) watching.leave(true);
 		this.got = got;
@@ -1833,6 +1995,7 @@ const player = {
 		if (this.el) { try { this.el.pause(); } catch { /* fine */ } URL.revokeObjectURL(this.url); this.el = null; this.url = null; }
 		this.stopSources();
 		this.got = null;
+		this.file = null;
 		this.parts = null;
 		this.timeline = null;
 		clearInterval(this.timer);
@@ -1878,8 +2041,13 @@ const keeper = {
 /** The clip's sound, as it is now, as a .wav. null (with a word) when it isn't saved in this browser. */
 async function clipWav(r, c) {
 	const got = await clipSound(r, c);
-	if (!got) { toast('No audio saved in this browser for this clip.'); return null; }
-	const { rate, L, R } = got, n = L.length;
+	if (!got) { toast(await soundOnPc(r.file, c.startMs, c.endMs) ? ON_PC : 'No audio saved in this browser for this clip.'); return null; }
+	const num = r.clips.findIndex((x) => x.id === c.id) + 1;
+	return { name: entryName(r) + ' clip ' + num + '.wav', blob: wavBlob(got.rate, got.L, got.R) };
+}
+/** Two channels as a 16-bit .wav. */
+function wavBlob(rate, L, R) {
+	const n = L.length;
 	const data = new DataView(new ArrayBuffer(44 + n * 4));
 	const str = (o, t) => { for (let i = 0; i < t.length; i++) data.setUint8(o + i, t.charCodeAt(i)); };
 	str(0, 'RIFF'); data.setUint32(4, 36 + n * 4, true); str(8, 'WAVE'); str(12, 'fmt ');
@@ -1890,8 +2058,7 @@ async function clipWav(r, c) {
 		data.setInt16(44 + i * 4, Math.max(-1, Math.min(1, L[i])) * 32767, true);
 		data.setInt16(46 + i * 4, Math.max(-1, Math.min(1, R[i])) * 32767, true);
 	}
-	const num = r.clips.findIndex((x) => x.id === c.id) + 1;
-	return { name: entryName(r) + ' clip ' + num + '.wav', blob: new Blob([data], { type: 'audio/wav' }) };
+	return new Blob([data], { type: 'audio/wav' });
 }
 
 /**
@@ -2393,7 +2560,260 @@ function retrySwap(file) {
 	if (r) for (const x of r.obs || []) delete x.swapFailed;
 	saveRecordings();
 	render();
+	setTimeout(swapPass, 0);
 }
+/*
+ * Lining the copy up moves a clip's times in the recording by some milliseconds (core/Moved.kt). That is no change to the
+ * clip: a sent list, a booth entry or a video made before doesn't look out of date for it. {clip id: [[cut was, cut is]]}
+ */
+const Moved = {
+	MOST_MS: 500,
+	cuts: store.get('movedCuts', {}),
+	record(id, was, now) {
+		const a = was.split(/[,-]/), b = now.split(/[,-]/);
+		if (was === now || a.length !== b.length || !a.every((v, i) => Math.abs(v - b[i]) <= this.MOST_MS)) return;
+		const had = (this.cuts[id] || []).map(([w, n]) => [w, n === was ? now : n]);
+		this.cuts[id] = had.concat([[was, now]]).slice(-6);
+		store.set('movedCuts', this.cuts);
+	},
+	/** Whether signatures [a] and [b] of clip [id] (with one of [titles]) stand for different cuts, beyond such a move. */
+	differs(id, a, b, titles) {
+		if (a === b) return false;
+		return !(this.cuts[id] || []).some(([w, n]) => titles.some((t) => {
+			const x = Queue.signature(w, t || ''), y = Queue.signature(n, t || '');
+			return (x === a && y === b) || (x === b && y === a);
+		}));
+	},
+};
+/** [session] has new stretches: what was sent or asked for with the old times still counts. [change] makes the switch. */
+function keepingSent(session, change) {
+	const files = obsFiles(session);
+	const look = () => files.map((f) => ({ f, clips: ClipLists.of(f), own: recordings.map(withOpen).flatMap((r) => forObsFile(r, f).clips) }));
+	const was = look();
+	if (!change()) return;
+	let settingsChanged = false;
+	look().forEach((now, i) => {
+		const before = was[i], sent = sentList(now.f);
+		for (const [list, old] of [[now.clips, before.clips], [now.own, before.own]]) for (const c of list) {
+			const w = old.find((x) => x.id === c.id);
+			if (!w) continue;
+			Moved.record(c.id, Queue.cut(w), Queue.cut(c));
+			if (Math.abs(w.startMs - c.startMs) > Moved.MOST_MS || Math.abs(w.endMs - c.endMs) > Moved.MOST_MS) continue;
+			if (sent && sent.sigs && sent.sigs[c.id] === ClipLists.signature(w)) { sent.sigs[c.id] = ClipLists.signature(c); settingsChanged = true; }
+			if (booth.sent.get(now.f + ':' + c.id) === boothSig(w)) booth.sent.set(now.f + ':' + c.id, boothSig(c));
+		}
+		if (sentClipLists.get(now.f) === JSON.stringify(ClipLists.signatures(before.clips))) sentClipLists.set(now.f, JSON.stringify(ClipLists.signatures(now.clips)));
+	});
+	if (settingsChanged) saveSettings();
+}
+
+/* ---------- the worker that puts OBS's sound into a session, once it has ended and the copy is here ---------- */
+/** Said where a session's sound is only the copy, and the browser has thrown that away. */
+const ON_PC = 'This sound is on the PC. Sync the recording to hear it here again.';
+/** Whether [fromMs]..[toMs] of session [file] is the sound of a copy that isn't here any more. */
+async function soundOnPc(file, fromMs, toMs) {
+	for (const x of swappedSpans(file)) if (x.fromMs < toMs && x.toMs > fromMs && !(await aacTables(x.file))) return true;
+	return false;
+}
+const TAB = newId();
+/** What other tabs are doing, by key, as {tab, at}: a note older than 30 s is of a tab that has gone. */
+const othersHave = (key) => { const n = store.get(key, null); return !!n && n.tab !== TAB && Date.now() - n.at < 30000; };
+/** The tab holding a live session says so, so no other tab takes it for ended. */
+const sayLive = () => { if (session) store.set('live.' + session.id, { tab: TAB, at: Date.now() }); };
+let swapping = false, swapAgain = false;
+/** One at a time, here and across tabs. */
+async function swapPass() {
+	if (swapping) { swapAgain = true; return; }
+	swapping = true;
+	try {
+		if (navigator.locks) await navigator.locks.request('obsdirector-swap', { ifAvailable: true }, (lock) => (lock ? swapAll() : null));
+		else if (!othersHave('swapping')) await swapAll();
+	} catch (e) {
+		applog.add('W', 'Putting OBS’s sound into a session failed: ' + (e && e.message));
+	} finally {
+		swapping = false;
+		if (swapAgain) { swapAgain = false; setTimeout(swapPass, 0); }
+	}
+}
+/** Whether working now would disturb: someone listens to a live recording, or has a session's sound in hand. */
+const swapWaits = (file) => (state.listening && state.link === 'connected' && !!(state.status && state.status.recActive))
+	|| !!view.edit || !!document.querySelector('dialog.studio') || (!!player.key && player.file === file);
+function saySwap(file, s) {
+	const had = swapStates[file];
+	if (JSON.stringify(had) === JSON.stringify(s)) return;
+	if (s) swapStates[file] = s; else delete swapStates[file];
+	render();
+}
+async function swapAll() {
+	const copies = await idb.aacSizes();
+	for (const file of recordings.filter((r) => r.session && (r.obs || []).length).map((r) => r.file)) {
+		const r = recordings.find((x) => x.file === file);
+		if (!r || (swapStates[file] && swapStates[file].kind === 'room')) continue;
+		if (!r.obs.some((x) => copies[x.file] !== undefined)) { saySwap(file, null); continue; }
+		await dropCovered(r);
+		const segs = await idb.forFile(file), here = {};
+		for (const f of new Set(r.obs.map((x) => x.file))) here[f] = await idb.aacGet(f);
+		/* what has a copy here and this browser's own sound to be lined up with */
+		const todo = r.obs.filter((x) => !x.swapped && here[x.file] && segs.some((s) => s.startMs < x.toMs && s.startMs + (s.durMs || 30000) > x.fromMs));
+		const fresh = todo.filter((x) => !x.swapFailed);
+		if (!fresh.length) { saySwap(file, todo.length ? { kind: 'failed' } : null); continue; }
+		if (r.live || (session && session.id === file) || othersHave('live.' + file)) { saySwap(file, { kind: 'after' }); continue; }
+		/* one go for the whole session: a recording of it on its way is waited for */
+		if (r.obs.some((x) => state.aacJobs[x.file]) || swapWaits(file)) continue;
+		try { await swapOne(r, fresh, segs, here); } catch (e) {
+			applog.add('W', 'Putting OBS’s sound into ' + entryName(r) + ' failed: ' + (e && e.message));
+			swapFailedOn(file, fresh);
+		}
+	}
+}
+/** The session stays as it was; the stretches say they failed, and are tried again only when asked. */
+function swapFailedOn(file, spans) {
+	const r = recordings.find((x) => x.file === file), at = new Set(spans.map((x) => x.file + '|' + x.fromMs));
+	if (!r) return saySwap(file, null);
+	for (const x of r.obs) if (!x.swapped && at.has(x.file + '|' + x.fromMs)) x.swapFailed = true;
+	saveRecordings();
+	saySwap(file, { kind: 'failed' });
+}
+/** sessions looked at with nothing left to take away */
+const dropped = new Set();
+/** Takes away this browser's own pieces that lie wholly where a copy (still here) is the sound. */
+async function dropCovered(r) {
+	const spans = r.obs.filter((x) => x.swapped), key = r.file + JSON.stringify(spans);
+	if (!spans.length || dropped.has(key)) return;
+	const lengths = await copyLengths(spans), gone = SwapSound.removable(spans, lengths, await idb.forFile(r.file));
+	const all = spans.every((x) => lengths[x.file]);
+	if (!gone.length) { if (all) dropped.add(key); return; }
+	/* only once the list naming the copy is on storage */
+	const stored = store.get('recordings', []).find((x) => x.file === r.file);
+	if (!stored || !spans.every((x) => (stored.obs || []).some((y) => y.swapped && y.file === x.file && y.fromMs === x.fromMs))) return;
+	await idb.removePieces(gone.map((s) => s.id));
+	await Wave.forget(r.file);
+	soundSizes.clear();
+}
+const LINE_RATE = 48000;
+/** This browser's own sound and a copy's, mono at 48 kHz, for matching one with the other. */
+function listening(segs) {
+	const ctx = new OfflineAudioContext(1, 1, LINE_RATE), kept = new Map();
+	const piece = async (s) => {
+		if (!kept.has(s.id)) {
+			if (kept.size >= 4) kept.delete(kept.keys().next().value);
+			kept.set(s.id, decodePiece(ctx, s).catch(() => null));
+		}
+		return kept.get(s.id);
+	};
+	const put = (out, buffer, at) => {
+		for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+			const d = buffer.getChannelData(ch), n = buffer.numberOfChannels;
+			for (let i = Math.max(0, -at), end = Math.min(d.length, out.length - at); i < end; i++) out[at + i] = ch ? out[at + i] + d[i] / n : d[i] / n;
+		}
+	};
+	return {
+		/* a hole of more than a quarter second in this browser's own */
+		gapped(a, b) {
+			let at = a;
+			for (const s of segs) if (s.startMs <= at + 250) at = Math.max(at, s.startMs + (s.durMs || 0));
+			return at < b - 250;
+		},
+		async own(from, length) {
+			const out = new Float32Array(Math.round(length * LINE_RATE / 1000));
+			for (const s of segs) {
+				if (s.startMs >= from + length || s.startMs + (s.durMs || 30000) <= from) continue;
+				const buffer = await piece(s);
+				if (buffer) put(out, buffer, Math.round((s.startMs - from) * LINE_RATE / 1000));
+			}
+			return out;
+		},
+		async copy(file, from, length) {
+			const out = new Float32Array(Math.round(length * LINE_RATE / 1000));
+			const c = await copyRange(ctx, file, from, from + length);
+			if (c) put(out, c.buffer, Math.round((c.startMs - from) * LINE_RATE / 1000));
+			return out;
+		},
+	};
+}
+/** Lines up [fresh] stretches of [r], checks the result, and only then switches to it. */
+async function swapOne(r, fresh, segs, copies) {
+	const file = r.file, before = JSON.stringify(r.obs), spans = JSON.parse(before), sound = listening(segs), lengths = await copyLengths(spans);
+	const progress = (pct) => { store.set('swapping', { tab: TAB, at: Date.now() }); saySwap(file, { kind: 'working', pct: Math.round(pct) }); };
+	const wanted = spans.map((x, i) => i).filter((i) => fresh.some((x) => x.file === spans[i].file && x.fromMs === spans[i].fromMs));
+	if (wanted.some((i) => copies[spans[i].file].matchesLive === false)) return swapFailedOn(file, wanted.map((i) => spans[i]).filter((x) => copies[x.file].matchesLive === false));
+	progress(0);
+	const lined = new Map(), short = [], failed = [];
+	for (const [n, i] of wanted.entries()) {
+		const x = spans[i], shift = x.fileStartMs - x.fromMs;
+		if (!lengths[x.file]) { failed.push(x); continue; }
+		const a = Math.max(x.fromMs, -shift), b = Math.min(x.toMs, lengths[x.file] - shift);
+		if (b <= a) continue;
+		const got = await SwapSound.lineUp(a, b, {
+			gapped: sound.gapped,
+			measure: async (from, length, margin) => {
+				const found = await SwapSound.find(await sound.own(from, length), await sound.copy(x.file, from + shift - margin, length + 2 * margin), LINE_RATE, margin);
+				progress(Math.min(89, 90 * (n + (from - a) / (b - a)) / wanted.length));
+				return found && found.alignMs;
+			},
+			quietest: async (ms) => {
+				const e = SwapSound.envelope(await sound.own(ms - 1000, 2000), LINE_RATE / 1000);
+				return ms - 1000 + e.indexOf(Math.min(...e));
+			},
+		});
+		if (got.stretches) {
+			/* what the copy doesn't reach stays the stretch's own */
+			got.stretches[0].fromMs = x.fromMs;
+			got.stretches[got.stretches.length - 1].toMs = x.toMs;
+			lined.set(i, got.stretches);
+		} else if (got.tooShort) short.push(i); else failed.push(x);
+	}
+	if (failed.length) return swapFailedOn(file, failed);
+	/* a few seconds can't be measured: they take the offset of the same file next to them */
+	for (const i of short) {
+		const x = spans[i];
+		const near = spans.map((y, j) => j).filter((j) => spans[j].file === x.file && (lined.has(j) || spans[j].swapped)).sort((a, b) => Math.abs(a - i) - Math.abs(b - i))[0];
+		if (near === undefined) continue;
+		const offset = lined.has(near) ? lined.get(near)[near < i ? lined.get(near).length - 1 : 0].alignMs : spans[near].alignMs || 0;
+		lined.set(i, [{ fromMs: x.fromMs, toMs: x.toMs, alignMs: offset }]);
+	}
+	if (!lined.size) return saySwap(file, null);
+	const next = SwapSound.apply(spans, lined);
+	/* at three places of each new stretch, what will be heard is what this browser heard */
+	for (const [i, parts] of lined) {
+		for (const p of parts) {
+			const x = Object.assign({}, spans[i], { fromMs: p.fromMs, toMs: p.toMs, fileStartMs: spans[i].fileStartMs + p.fromMs - spans[i].fromMs, alignMs: p.alignMs });
+			const held = SwapSound.covered(x, lengths[x.file]);
+			if (!held) continue;
+			const length = Math.min(4000, held[1] - held[0]);
+			for (const at of [held[0], (held[0] + held[1] - length) / 2, held[1] - length]) {
+				if (length < 1000 || sound.gapped(at, at + length)) continue;
+				const own = await sound.own(at, length);
+				if (!SwapSound.audible(own, LINE_RATE)) continue;
+				const copy = await sound.copy(x.file, at + SwapSound.shiftOf(x) - 100, length + 200);
+				const found = SwapSound.audible(copy, LINE_RATE) && await SwapSound.find(own, copy, LINE_RATE, 100);
+				if (!found || Math.abs(found.alignMs) > 10) return swapFailedOn(file, [spans[i]]);
+				progress(95);
+			}
+		}
+	}
+	/* not under the feet of someone working in it: the next look does it */
+	if (swapWaits(file)) return saySwap(file, null);
+	const now = recordings.find((x) => x.file === file);
+	if (!now || now.live || JSON.stringify(now.obs) !== before) return saySwap(file, null);
+	let stored = false;
+	keepingSent(now, () => {
+		now.obs = next;
+		saveRecordings();
+		const kept = store.get('recordings', []).find((x) => x.file === file);
+		stored = !!kept && JSON.stringify(kept.obs) === JSON.stringify(next);
+		/* no room to write it down: the session stays as it was */
+		if (!stored) now.obs = spans;
+		return stored;
+	});
+	if (!stored) return saySwap(file, { kind: 'room', needMb: 1 });
+	recordingChanges++;
+	await Wave.forget(file);
+	soundSizes.clear();
+	await dropCovered(now);
+	saySwap(file, null);
+}
+setInterval(() => { sayLive(); swapPass(); }, 3000);
 /** Asks the PC to take a finished recording's sound out as AAC (.m4a), then copies it into this browser. */
 async function saveAac(file) {
 	if (state.aacJobs[file]) return;
@@ -2507,12 +2927,13 @@ async function downloadAac(file, d) {
 		}
 		if (total && got !== total) throw new Error('incomplete');
 		const blob = new Blob(parts, { type: 'audio/mp4' });
-		if (!(await idb.aacPut({ file, blob, at: Date.now() }))) throw new Error('storage');
+		if (!(await idb.aacPut({ file, blob, at: Date.now(), matchesLive: d.trackMatchesLive }))) throw new Error('storage');
 		aacSizes[file] = blob.size;
 		delete state.aacJobs[file];
 		if (settings.syncWant && file in settings.syncWant) { delete settings.syncWant[file]; saveSettings(); } // done: the mark isn't needed
 		toast(fileBase(file) + '.m4a saved in this browser');
 		syncPending(); // another of the session's recordings may be waiting its turn
+		setTimeout(swapPass, 0);
 	} catch (e) {
 		const cancelled = !state.aacJobs[file];
 		delete state.aacJobs[file];
@@ -3064,7 +3485,7 @@ const Queue = {
 	/** what of a clip a video is cut by, as the plugin writes it into a job's signature */
 	cut: (c) => Math.round(c.startMs) + ',' + Math.round(c.endMs) + ',' + cleanSkips(c).map(([a, b]) => Math.round(a) + '-' + Math.round(b) + ',').join(''),
 	signature: (cut, title) => sha1(cut + ktTrim(title).slice(0, 200)).slice(0, 12),
-	sameCut(j, cut) { return !j.sig || j.sig === this.signature(cut, j.title || ''); },
+	sameCut(j, cut) { return !j.sig || !Moved.differs(j.clipId, j.sig, this.signature(cut, j.title || ''), [j.title]); },
 	/** the job that stands for the clip cut as it is now: waiting, paused or being made */
 	standing(jobs, file, clipId, cut) {
 		return jobs.filter((j) => j.file === file && j.clipId === clipId && !j.kind && this.active(j) && this.sameCut(j, cut)).sort((a, b) => b.created - a.created)[0] || null;
@@ -3277,7 +3698,7 @@ function boothOverlaps(clips) {
 /** A video's state in a few words, and its colour. */
 function videoWords(j, clipSig) {
 	if (!j) return null;
-	if (j.state === 'done' && clipSig && j.sig && j.sig !== clipSig) return ['Changed since the video', 'warn'];
+	if (j.state === 'done' && clipSig && j.sig && Moved.differs(j.clipId, j.sig, clipSig, [j.title])) return ['Changed since the video', 'warn'];
 	if (j.state === 'done') return ['Video ready', 'good'];
 	if (j.state === 'cutting') return ['Cutting ' + Math.floor((j.progress || 0) * 100) + '%', 'note'];
 	if (j.state === 'checking') return ['Checking the video', 'note'];
@@ -3338,7 +3759,7 @@ function boothSection(file) {
 			actions.push(h('button.btn.tonal.small-btn', { type: 'button', onclick: () => boothSet(file, o.other.id, 'hidden', 'Clip ' + o.other.n + ' put aside. Clip ' + c.n + ' stays.') }, 'Keep only this'));
 		}
 		if (c.state === 'official' && videoAskable(v) && !noRetry(v)) {
-			const again = v && v.state === 'done' && v.sig !== c.sig;
+			const again = v && v.state === 'done' && Moved.differs(c.id, v.sig, c.sig, [v.title, c.title]);
 			const label = !controller ? 'Ask for the video' : again || (v && v.state === 'done') ? 'Extract again' : 'Extract video';
 			actions.push(h('button.btn.small-btn' + (controller && (!v || again) ? '.primary' : '.tonal'), { type: 'button',
 				onclick: () => requestVideo({ file, clipId: c.id, fileClip: { id: c.id, startMs: c.from, endMs: c.to, skips: c.skips, note: c.title || '', tags: c.tags, number: c.n } }) }, icon('cut', 16), label));
@@ -4944,7 +5365,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 const deviceSpace = {
 	used: 0, quota: 0, persisted: null,
 	async refresh() {
-		try { this.used = await idb.audioBytes(); } catch { /* fine */ }
+		try { this.used = await idb.audioBytes() + Object.values(await idb.aacSizes()).reduce((a, b) => a + b, 0); } catch { /* fine */ }
 		try {
 			if (navigator.storage && navigator.storage.estimate) { const e = await navigator.storage.estimate(); this.quota = e.quota || 0; if (!this.used) this.used = e.usage || 0; }
 			if (navigator.storage && navigator.storage.persisted) this.persisted = await navigator.storage.persisted();
@@ -5021,11 +5442,37 @@ async function backupAll() {
 			audioOut.push({ id: seg.id, file: seg.file, startMs: seg.startMs, durMs: seg.durMs, mime: seg.mime, data: await toBase64(seg.blob) });
 		}
 	}
+	for (const r of recs) if (swappedSpans(r.file).length) audioOut.push(...await clipPieces(r));
 	const n = recs.reduce((a, r) => a + r.clips.length, 0);
 	if (!n) return toast('There are no clips to back up yet.');
 	const body = JSON.stringify({ app: 'obs-director-backup', version: 1, at: Date.now(), recordings: recs, audio: audioOut });
 	download('OBS Director clips ' + new Date().toISOString().slice(0, 10) + '.json', new Blob([body], { type: 'application/json' }));
 	toast('Backed up ' + n + (n === 1 ? ' clip' : ' clips'));
+}
+
+/** Where OBS's copy is a session's sound, the pieces around its clips aren't saved by themselves: made for the backup, as WAV. */
+async function clipPieces(r) {
+	const ctx = audio.ensure(), spans = swappedSpans(r.file), out = [];
+	const held = SwapSound.copyParts(spans, await copyLengths(spans));
+	const around = [];
+	for (const c of r.clips.slice().sort((x, y) => x.startMs - y.startMs)) {
+		const last = around[around.length - 1], a = c.startMs - 10000, b = c.endMs + 10000;
+		if (last && a <= last[1]) last[1] = Math.max(last[1], b); else around.push([a, b]);
+	}
+	for (const [from, to] of ctx ? around : []) for (const p of held) {
+		const a = Math.round(Math.max(p.fromMs, from)), b = Math.round(Math.min(p.toMs, to));
+		if (b <= a) continue;
+		const got = await composedSound(ctx, r.file, a, b);
+		if (!got) continue;
+		const rate = got.sampleRate, n = Math.round((b - a) * rate / 1000), L = new Float32Array(n), R = new Float32Array(n);
+		for (const q of got.pieces) {
+			const at = Math.round((q.atMs - a) * rate / 1000), off = Math.round(q.offsetS * rate), len = Math.round(q.durS * rate);
+			const l = q.buffer.getChannelData(0), rr = q.buffer.numberOfChannels > 1 ? q.buffer.getChannelData(1) : l;
+			for (let i = 0; i < len && at + i < n; i++) { L[at + i] = l[off + i] || 0; R[at + i] = rr[off + i] || 0; }
+		}
+		out.push({ id: 'backup:' + r.file + ':' + a + ':' + b, file: r.file, startMs: a, durMs: b - a, mime: 'audio/wav', data: await toBase64(wavBlob(rate, L, R)) });
+	}
+	return out;
 }
 
 /** Restores a backup from backupAll: adds the recordings and clips that aren't here, and their sound. */
@@ -5227,7 +5674,15 @@ function deleteAllClips() {
 		for (const [r, clips] of was) r.clips = clips.concat(r.clips).sort((a, b) => a.startMs - b.startMs);
 		recordings = recordings.concat(gone);
 		saveRecordings();
-	}, () => { for (const r of gone) idb.remove(r.file); });
+	}, () => { for (const r of gone) idb.remove(r.file); releaseCopies(gone); });
+}
+/** Sessions [gone] were deleted: a copy that was part of their sound goes with the last of them. */
+function releaseCopies(gone) {
+	for (const file of new Set(gone.flatMap((r) => (r.obs || []).filter((x) => x.swapped).map((x) => x.file)))) {
+		if (copyUsed(file)) continue;
+		idb.aacDelete(file);
+		delete aacSizes[file];
+	}
 }
 const clipCount = () => recordings.reduce((n, r) => n + r.clips.length, 0);
 /** The clips chosen in Select: starred together, or deleted together with Undo. */
@@ -5391,7 +5846,8 @@ function obsState(o) {
 }
 /** Takes an OBS recording off this browser's list (Undo puts it back); its sound saved here goes too, so it asks first. */
 function removeObs(file) {
-	const saved = aacSizes[file] !== undefined;
+	/* a copy that is a session's sound stays, so there is nothing to ask about */
+	const saved = aacSizes[file] !== undefined && !copyUsed(file);
 	if (saved && !removeObs.sure) {
 		view.ask = { title: 'Remove ' + sessionName(file) + ' from the list?', label: 'Remove',
 			body: 'Its sound saved in this browser (' + mb(aacSizes[file]) + ') goes too. The recording stays on the PC, and you can undo for a few seconds.',
@@ -5714,7 +6170,7 @@ function rlVideoInfo(x) {
 	if (!booth.available) return null;
 	boothLoad(x.file);
 	const v = clipVideo(x.r, x.c, x.file, rlVideos), onList = x.on, vfile = v ? v.file : x.file;
-	return { file: x.file, vfile, fileClip: x.fc, onList, v, changed: !!(v && vfile === x.file && v.state === 'done' && onList && v.sig && onList.sig && v.sig !== onList.sig), controller: state.canSendClipList };
+	return { file: x.file, vfile, fileClip: x.fc, onList, v, changed: !!(v && vfile === x.file && v.state === 'done' && onList && v.sig && onList.sig && Moved.differs(v.clipId, v.sig, onList.sig, [v.title, onList.title])), controller: state.canSendClipList };
 }
 /** A session's clips in its OBS file's order, numbered as the booth list numbers them. */
 function sessionItems(file, all) {
@@ -5725,7 +6181,7 @@ function sessionItems(file, all) {
 }
 /** How loud a session (in its OBS file's times) is from t0 to t1, from this browser's own copy of the mix; null where it has none. */
 function sessionLoud(file, all) {
-	const spans = all.flatMap((r) => obsSpans(r).filter((x) => x.file === file).map((x) => ({ rf: r.file, a: x.fileStartMs, b: x.fileStartMs + x.toMs - x.fromMs, from: x.fromMs })));
+	const spans = all.flatMap((r) => obsSpans(r).filter((x) => x.file === file).map((x) => ({ rf: r.file, a: fileStart(x), b: fileStart(x) + x.toMs - x.fromMs, from: x.fromMs })));
 	const aac = aacSizes[file] !== undefined ? 'aac:' + file : null;
 	const loud = (t0, t1) => {
 		let best = null;
@@ -7096,7 +7552,7 @@ const Wave = {
 			let buf = this.ready.get(key);
 			this.ready.delete(key);
 			try {
-				if (!buf) buf = await decodePiece(ctx, sg, true);
+				if (!buf) buf = sg.composed ? await wholePiece(ctx, sg) : await decodePiece(ctx, sg, true);
 				this.fill(file, sg.startMs, buf);
 				this.done(file, sg.startMs, sg.durMs || 0);
 			} catch { this.failed.set(key, Date.now() + 60000); }
@@ -7113,7 +7569,7 @@ const Wave = {
 	/** The pieces of [file] that touch [from]..[to] are read; false when none of that sound is saved here. */
 	async loadRange(file, from, to) {
 		await this.free();
-		const segs = (await idb.forFile(file)).filter((sg) => sg.startMs < to && sg.startMs + (sg.durMs || 30000) > from);
+		const segs = (await wavePieces(file)).filter((sg) => sg.startMs < to && sg.startMs + (sg.durMs || 30000) > from);
 		/* the piece still being written has its figures as it comes in */
 		const live = audio.segment && audio.segment.file === file ? audio.segment.startMs : Infinity, ctx = this.decoder();
 		for (const sg of segs) if (sg.startMs < live && ctx) await this.readPiece(file, sg, ctx);
@@ -7142,7 +7598,7 @@ const Wave = {
 		try {
 			await this.free();
 			/* "aac:file": the recording's own sound, saved from the PC */
-			const todo = (file.startsWith('aac:') ? await aacPieces(file.slice(4)) : await idb.forFile(file)).filter((sg) => !this.isRead(file, sg));
+			const todo = (await wavePieces(file)).filter((sg) => !this.isRead(file, sg));
 			let shown = performance.now();
 			while (todo.length) {
 				const mid = job.near();
@@ -8352,8 +8808,8 @@ function videoMoment(r, c) {
 	if (!Number.isFinite(j.from) || !Number.isFinite(j.to)) return keptToTime(c, ms);
 	/* in the recording the video was cut from, then back to the entry's time */
 	const extra = (j.margin || 0) * 1000, at = keptToTime({ startMs: Math.max(0, j.from - extra), endMs: j.to + extra, skips: j.skips }, ms);
-	const full = withOpen(r), span = obsSpans(full).find((x) => x.file === w.file && at >= x.fileStartMs && at < x.fileStartMs + x.toMs - x.fromMs);
-	if (span) return span.fromMs + at - span.fileStartMs;
+	const full = withOpen(r), span = obsSpans(full).find((x) => x.file === w.file && at >= fileStart(x) && at < fileStart(x) + x.toMs - x.fromMs);
+	if (span) return span.fromMs + at - fileStart(span);
 	const start = startInFile(full, c, w.file);
 	return Number.isFinite(start) ? c.startMs + at - start : keptToTime(c, ms);
 }
@@ -9362,11 +9818,11 @@ function keptToTime(c, ms) {
 function obsOffset(r, c) {
 	const full = withOpen(r), file = homeFile(full, c);
 	const x = file && spansOf(full, file).find((s) => Math.min(c.endMs, s.toMs) > Math.max(c.startMs, s.fromMs));
-	return x ? x.fileStartMs - x.fromMs : 0;
+	return x ? fileStart(x) - x.fromMs : 0;
 }
 /** A moment of an entry in the OBS recording that holds it: [file, time in the file], or null. */
 function toObsFile(r, ms) {
-	for (const x of obsSpans(withOpen(r))) if (ms >= x.fromMs && ms < x.toMs) return [x.file, x.fileStartMs + ms - x.fromMs];
+	for (const x of obsSpans(withOpen(r))) if (ms >= x.fromMs && ms < x.toMs) return [x.file, fileStart(x) + ms - x.fromMs];
 	return null;
 }
 
@@ -11593,7 +12049,7 @@ function openProjects(r, c) {
 	}
 	/** a new one on the video or the sound: asked only when the clip has both */
 	async function startNew() {
-		const segs = await idb.forFile(r.file).catch(() => []);
+		const segs = await soundSpans(r.file).catch(() => []);
 		const heard = keptMs(c) >= 1000 && segs.some((s) => s.startMs < c.endMs && s.startMs + (s.durMs || 30000) > c.startMs);
 		if (!clipsVideo()) return start('sound');
 		if (!heard) return start('video');
@@ -11710,6 +12166,7 @@ async function openStudio(r, c, cat, { key = r.file + '|' + c.id, name, isNew, d
 	if (document.querySelector('dialog.studio')) return;
 	const pad = 30000, dur = r.durationMs || 0, loadA = Math.max(0, c.startMs - pad), loadB = dur > 0 ? Math.min(dur, c.endMs + pad) : c.endMs + pad;
 	const got = await savedAudio(r.file, loadA, loadB);
+	if ((!got || !got.pieces || !got.pieces.length) && await soundOnPc(r.file, c.startMs, c.endMs)) return toast(ON_PC);
 	if (!got || !got.pieces || !got.pieces.length) return toast('No audio saved in this browser for this clip. Listen in this browser while it is recorded to keep it.');
 	if (keptMs(c) < 1000) return toast('This clip is too short to make a video.');
 	player.stop();
@@ -11973,7 +12430,7 @@ function videoStand(r, c, x) {
 	const extract = () => requestVideo({ file, clipId: c.id, fileClip: x.fileClip, personal: !official });
 	const download = () => askDownload(vfile, c.id, name, number, lenMs);
 	const wish = wishFor(vfile, c.id), coming = fetching.get(key);
-	const outdated = !!(v && vfile === file && v.state === 'done' && x.onList && x.onList.sig && v.sig && v.sig !== x.onList.sig);
+	const outdated = !!(v && vfile === file && v.state === 'done' && x.onList && x.onList.sig && v.sig && Moved.differs(v.clipId, v.sig, x.onList.sig, [v.title, x.onList.title]));
 	const changedSince = !!(wish && wishNext(wish, ownCut(vfile, c.id), allJobs())[0] === 'changed');
 	const later = wish ? 'Downloads when ready · ' + Sizes.label(Sizes.effective(wish.quality, v && v.video)) : null;
 	const whenReady = !controller ? null : later ? 'Change size' : 'Download when ready';
@@ -12211,7 +12668,7 @@ function clipVideoInfo(r, c) {
 	const onList = (booth.lists[file] || []).find((b) => b.id === c.id);
 	const v = clipVideo(r, c, file), vfile = v ? v.file : file;
 	/* the sound was changed after the video was made: the booth list holds the clip's new times */
-	const changed = !!(v && vfile === file && v.state === 'done' && onList && v.sig && onList.sig && v.sig !== onList.sig);
+	const changed = !!(v && vfile === file && v.state === 'done' && onList && v.sig && onList.sig && Moved.differs(v.clipId, v.sig, onList.sig, [v.title, onList.title]));
 	return { file, vfile, fileClip, onList, v, changed, controller: state.canSendClipList };
 }
 
@@ -12263,7 +12720,7 @@ function soundPlace(el, r, c) {
 	const key = r.file + ':' + c.id + ':' + c.startMs + ':' + c.endMs + ':' + JSON.stringify(c.skips || []);
 	const paint = (bytes) => el.replaceChildren(...(bytes ? [h('span', 'Sound · ' + mb(bytes) + ' when shared'), h('span', 'In this browser’s own storage')] : [h('span', 'Sound · not saved in this browser')]));
 	if (soundSizes.has(key)) paint(soundSizes.get(key));
-	idb.forFile(r.file).then((segs) => {
+	soundSpans(r.file).then((segs) => {
 		const here = segs.some((x) => x.startMs < c.endMs && x.startMs + (x.durMs || 30000) > c.startMs);
 		const bytes = here ? wavBytes(c, soundRate()) : 0;
 		/* (a rebuild while the first look was still under way leaves a new, empty element: it is painted too) */
@@ -12902,6 +13359,10 @@ function adoptOtherTab(value) {
 	for (const r of theirs) r.live = false;
 	const mine = session && recordings.find((r) => r.file === session.id);
 	if (mine) { const at = theirs.findIndex((r) => r.file === mine.file); if (at >= 0) theirs[at] = mine; else theirs.unshift(mine); }
+	/* another tab put OBS's sound into a session: its picture is read again */
+	const swapped = (list) => new Map(list.map((r) => [r.file, JSON.stringify((r.obs || []).filter((x) => x.swapped))]));
+	const had = swapped(recordings);
+	for (const [file, spans] of swapped(theirs)) if (had.has(file) && had.get(file) !== spans) { Wave.forget(file); soundSizes.clear(); }
 	recordings = theirs;
 	recordingChanges++;
 	render();

@@ -4,6 +4,7 @@
   <qresource prefix="/web">
     <file>index.html</file>
     <file>app.js</file>
+    <file>swap.js</file>
     <file>app.css</file>
     <file>icon.svg</file>
     <file>apple-touch-icon.png</file>

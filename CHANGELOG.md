@@ -10,6 +10,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: a session’s card, **Clip info** and the player say whose sound it is, with **Sync**, **Cancel** or
   **Try again**; a thin line under the waveform shows OBS’s parts, with an **OBS sound** legend.
 - Browser: **Delete this session** says what goes and what stays on the PC, with Undo.
+- Browser: once an OBS recording’s sound is saved here, it goes into the session itself, as one
+  continuous sound; the browser’s own stays where OBS wasn’t recording.
+- Browser: sound lost in a Wi-Fi drop is filled in from the OBS recording.
 
 ### Changed
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.

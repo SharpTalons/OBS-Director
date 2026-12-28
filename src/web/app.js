@@ -303,7 +303,7 @@ const settings = Object.assign({
 	installHintSeen: false,
 	/** how fast the spectrum in the player falls, in dB a second (Spectrum.FALLS) */
 	spectrumFall: 30,
-	/** how much of an octave the spectrum's line is averaged over: a place in Spectrum.AVERAGES (1/12) */
+	/** how wide a band each point of the spectrum covers: a place in Spectrum.AVERAGES (1/12) */
 	spectrumAverage: 2,
 	/** the spectrum's full screen: its controls are slid away to the side */
 	spectrumPanelHidden: false,
@@ -7316,39 +7316,47 @@ function whileShown(el, step) {
 
 /* ---------- the spectrum in the player ----------
  * A real-time analyser of the clip playing, and of nothing else: the live mix never goes through its tap. The phone app
- * draws the same figures, so the two look alike. Our own FFT of 8192 samples (the browser's smoothing is not used), a Hann
- * window, both sides as the average of their power. The level at a frequency is the power in the third octave round it, a
- * full-scale sine reading 0 dB: nothing is tilted, and averaging only decides the detail. 10 Hz to 30 kHz, logarithmic, 90 dB
- * from 0 down. It rises at once and falls at a steady number of dB a second.
+ * draws the same figures, so the two look alike. Our own FFTs (the browser's smoothing is not used), Hann windows, both
+ * sides as the average of their power. Three lengths of the same moment: the long one for low notes, shorter ones higher up.
+ * The level at a frequency is the power in a narrow bell round it, so a note reads its true level at its true pitch, a
+ * full-scale sine 0 dB: nothing is tilted, and averaging only decides how wide the bell is. 10 Hz to 30 kHz, logarithmic,
+ * 90 dB from 0 down. It rises at once and falls at a steady number of dB a second.
  */
 const Spectrum = {
-	SIZE: 8192, LO: 10, HI: 30000, FLOOR: -90,
-	/** the Hann window's noise bandwidth and the width of its main lobe, in bins; a sixth of an octave up, half of a third */
-	NOISE_BINS: 1.5, LEAST_BINS: 4, SIXTH_UP: Math.pow(2, 1 / 6),
+	LO: 10, HI: 30000, FLOOR: -90,
+	/** the three FFT lengths at 44.1 and 48 kHz, longest first; the longest an analyser gives; the least width of the bell, in bins */
+	SIZES: [16384, 8192, 4096], MOST: 32768, LEAST: 2.5,
 	/** dB a second, Very slow to Very fast. The five figures are ours. */
 	FALLS: [[8, 'Very slow'], [16, 'Slow'], [30, 'Medium'], [60, 'Fast'], [120, 'Very fast']],
-	/** how much of an octave each point is averaged over, smoothest first: [octaves (0: not at all), words] */
+	/** how wide a band each point covers, smoothest first: [octaves (0: the narrowest there is), words] */
 	AVERAGES: [[1 / 3, '1/3 octave'], [1 / 6, '1/6 octave'], [1 / 12, '1/12 octave'], [1 / 24, '1/24 octave'], [1 / 48, '1/48 octave'], [0, 'Off']],
 	/** what the sliders stand at while they are slid, before it is saved (null: as saved) */
 	sliding: { average: null, speed: null },
-	/** the power of all the bins before each one; [data]: the power that [columns] is working on */
-	sums: null, data: null,
 
 	/* ----- the maths, with nothing of the page in it ----- */
-	tables: null,
-	setUp() {
-		if (this.tables) return this.tables;
-		const n = this.SIZE, hann = new Float64Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2), rev = new Uint16Array(n);
-		let sum = 0;
-		for (let i = 0; i < n; i++) { hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n); sum += hann[i]; }
+	/** by FFT length, made once each; the weights of the last few pictures asked for, newest first */
+	tables: {}, plans: [],
+	/** The three FFT lengths at [rate], so that they cover about the same time at any rate. */
+	sizes(rate) {
+		const times = rate > 128000 ? 4 : rate > 64000 ? 2 : rate <= 24000 ? 0.5 : 1;
+		return this.SIZES.map((n) => Math.min(this.MOST, n * times));
+	},
+	setUp(n) {
+		if (this.tables[n]) return this.tables[n];
+		const hann = new Float64Array(n), cos = new Float64Array(n / 2), sin = new Float64Array(n / 2), rev = new Uint16Array(n);
+		for (let i = 0; i < n; i++) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n);
 		for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = -Math.sin((2 * Math.PI * i) / n); }
 		for (let i = 1; i < n; i++) rev[i] = (rev[i >> 1] >> 1) | (i & 1 ? n / 2 : 0);
-		return (this.tables = { hann, sum, cos, sin, rev, re: new Float64Array(n), im: new Float64Array(n) });
+		return (this.tables[n] = { hann, cos, sin, rev, re: new Float64Array(n), im: new Float64Array(n) });
 	},
-	/** Adds [share] of the power in each bin of [samples] to [power] (SIZE / 2 + 1 of them): a full-scale sine on a bin is 1. */
-	addPower(samples, power, share = 1) {
-		const { hann, sum, cos, sin, rev, re, im } = this.setUp(), n = this.SIZE;
-		for (let i = 0; i < n; i++) { re[rev[i]] = samples[i] * hann[i]; im[i] = 0; }
+	/**
+	 * The mean of both sides' power in each bin, into [out] (half the FFT's length, and one): a full-scale sine on a bin is 1.
+	 * The FFT is over the last samples of [left] and [right]. One transform does both: one side as its real part, one as its
+	 * imaginary part.
+	 */
+	power(left, right, out) {
+		const n = 2 * (out.length - 1), { hann, cos, sin, rev, re, im } = this.setUp(n), from = left.length - n;
+		for (let i = 0; i < n; i++) { re[rev[i]] = left[from + i] * hann[i]; im[rev[i]] = right[from + i] * hann[i]; }
 		for (let len = 2; len <= n; len *= 2) {
 			const half = len / 2, step = n / len;
 			for (let i = 0; i < n; i += len) for (let j = 0; j < half; j++) {
@@ -7356,97 +7364,80 @@ const Spectrum = {
 				re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
 			}
 		}
-		const k = share * (2 / sum) * (2 / sum);
-		for (let i = 0; i <= n / 2; i++) power[i] += (re[i] * re[i] + im[i] * im[i]) * k;
-		return power;
+		const k = 4 / (n * n);
+		for (let i = 0; i <= n / 2; i++) { const m = i ? n - i : 0; out[i] = (re[i] * re[i] + im[i] * im[i] + re[m] * re[m] + im[m] * im[m]) * k; }
+		return out;
 	},
 	/** Where [f] Hz stands across the picture, 0 at 10 Hz to 1 at 30 kHz. */
 	across(f) { return Math.log(f / this.LO) / Math.log(this.HI / this.LO); },
 	at(x) { return this.LO * Math.pow(this.HI / this.LO, x); },
-	/** The curve's points: where each stands (in bins) and how high (dB); and the points that are clear single tones. */
-	points: null,
 	db(p) { return p > 1e-30 ? 10 * Math.log10(p) : -300; },
-	curve(power, rate) {
-		const top = this.SIZE / 2;
-		const points = this.points || (this.points = { x: new Float64Array(top + 1), y: new Float64Array(top + 1), tones: new Int32Array(this.SIZE / 4), count: 0 });
-		const { x, y, tones } = points;
-		for (let k = 0; k <= top; k++) { x[k] = k; y[k] = this.db(power[k]); }
-		points.count = 0;
-		/* A sine between two bins reads up to 1.4 dB low through the Hann window. The window's shape is known, so a peak and
-		   its larger neighbour say where the sine is and how strong. Only for a peak that stands clear, 12 dB over the bins two
-		   away: noise is left as it is, not raised. */
-		for (let k = 2; k <= top - 2; k++) {
-			const p = power[k];
-			if (p < 1e-10 || p <= power[k - 1] || p < power[k + 1] || power[k - 2] * 16 > p || power[k + 2] * 16 > p) continue;
-			if (points.count < tones.length) tones[points.count++] = k;
-			const up = power[k + 1] >= power[k - 1], ratio = Math.sqrt(power[up ? k + 1 : k - 1] / p);
-			const d = Math.max(0, Math.min(0.5, (2 * ratio - 1) / (ratio + 1)));
-			if (d < 1e-6) continue;
-			x[k] = up ? k + d : k - d;
-			y[k] = this.db(p) + 20 * Math.log10((Math.PI * d * (1 - d * d)) / Math.sin(Math.PI * d));
+	/** How much of the level at [f] Hz each FFT gives: the long one below 250 Hz, the short one above 4 kHz, blended between. */
+	shares(f) {
+		const a = Math.max(0, Math.min(1, Math.log2(f / 250))), d = Math.max(0, Math.min(1, Math.log2(f / 2000)));
+		return [1 - a, a * (1 - d), d];
+	},
+	/** What a full-scale sine adds up to under a bell [w] bins wide, on average over where it lies between two bins. */
+	sineGain(w) {
+		let sum = 0;
+		for (let d = 0; d <= 0.5; d += 0.25) for (let k = -6; k <= 6; k++) {
+			const x = k - d, h = x === 0 ? 1 : Math.abs(x) === 1 ? 0.5 : Math.sin(Math.PI * x) / (Math.PI * x * (1 - x * x));
+			sum += h * h * Math.exp(-Math.PI * (x / w) * (x / w));
 		}
-		return points;
-	},
-	/** The power below [t] bins, each bin spread from half a bin under it to half a bin over. */
-	powerBefore(t) {
-		const top = this.SIZE / 2, u = Math.max(0, Math.min(top + 1, t + 0.5)), k = Math.min(Math.floor(u), top);
-		return this.sums[k] + (u - k) * this.data[k];
-	},
-	/** The power from [lo] to [hi] bins: the window spreads a sine over NOISE_BINS bins' worth, taken out here. */
-	band(lo, hi) { return Math.max(0, this.powerBefore(hi) - this.powerBefore(lo)) / this.NOISE_BINS; },
-	/** The curve at [t] bins: monotone cubic (no overshoot) through the points. */
-	curveAt(t) {
-		const { x, y } = this.points, top = this.SIZE / 2;
-		let k = Math.max(0, Math.min(top - 1, Math.floor(t)));
-		while (k > 0 && x[k] > t) k--;
-		while (k < top - 1 && x[k + 1] <= t) k++;
-		const h = x[k + 1] - x[k], s = Math.max(0, Math.min(1, (t - x[k]) / h)), s2 = s * s, s3 = s2 * s;
-		return (2 * s3 - 3 * s2 + 1) * y[k] + (s3 - 2 * s2 + s) * h * this.slope(k) + (-2 * s3 + 3 * s2) * y[k + 1] + (s3 - s2) * h * this.slope(k + 1);
-	},
-	slope(k) {
-		const { x, y } = this.points;
-		if (k <= 0 || k >= this.SIZE / 2) return 0;
-		const a = (y[k] - y[k - 1]) / (x[k] - x[k - 1]), b = (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
-		return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
+		return sum / 3;
 	},
 	/**
-	 * [power] as [out.length] columns in dB, spaced evenly on a logarithmic scale; the same figures as the phone app's. A
-	 * column is the power in the third octave round its middle, as far as [octaves] lets it: with less averaging it is the mean
-	 * power of the bins within that much of an octave (never less than the column's own width, nor than LEAST_BINS; a bin cut
-	 * by an edge counts in part), counted up to a third octave's width and never above the third octave itself. So noise and
-	 * music keep their height and only gain detail. A clear single tone is at least as high as its own curve within a bin of
-	 * it, fading out by two. A column above half the sample rate is -Infinity: nothing is there.
+	 * Which bins each column of a picture reads, and how much of each. A column has points enough inside it that no peak
+	 * falls between them: point p of a column is one frequency, and for each FFT the weights from bin[p] on are
+	 * weights[end[p]] to weights[end[p + 1]]. Column j has the points first[j] to first[j + 1].
+	 */
+	planFor(rate, octaves, count) {
+		const plans = this.plans;
+		for (let i = 0; i < plans.length; i++) if (plans[i].rate === rate && plans[i].octaves === octaves && plans[i].count === count) return plans[i];
+		const sizes = this.sizes(rate), across = Math.log2(this.HI / this.LO) / count, spread = 2 ** (octaves / 2) - 2 ** (-octaves / 2);
+		const points = [], first = new Int32Array(count + 1);
+		for (let j = 0; j < count; j++) {
+			const middle = this.at((j + 0.5) / count), /* the longest FFT read here has the narrowest bell */ size = sizes[this.shares(middle).findIndex((x) => x > 0)];
+			const wide = Math.max(octaves, Math.log2(1 + (this.LEAST * rate) / size / middle)), n = Math.max(1, Math.ceil(across / (wide / 8)));
+			for (let q = 0; q < n; q++) { const f = this.at((j + (q + 0.5) / n) / count); if (f < rate / 2) points.push(f); }
+			first[j + 1] = points.length;
+		}
+		const rows = sizes.map((size, i) => {
+			const bin = new Int32Array(points.length), end = new Int32Array(points.length + 1), weights = [];
+			points.forEach((f, p) => {
+				const share = this.shares(f)[i];
+				if (share > 0) {
+					const b = (f * size) / rate, w = Math.max(b * spread, this.LEAST), k = share / this.sineGain(w);
+					bin[p] = Math.max(0, Math.ceil(b - 2 * w));
+					for (let at = bin[p]; at <= Math.min(size / 2, Math.floor(b + 2 * w)); at++) weights.push(k * Math.exp(-Math.PI * ((at - b) / w) ** 2));
+				}
+				end[p + 1] = weights.length;
+			});
+			return { bin, end, weights: Float32Array.from(weights) };
+		});
+		const plan = { rate, octaves, count, first, rows };
+		plans.unshift(plan);
+		if (plans.length > 8) plans.pop();
+		return plan;
+	},
+	/**
+	 * [power] (of the three FFTs, as [sizes] has them) as [out.length] columns in dB, spaced evenly on a logarithmic scale;
+	 * the same figures as the phone app's. A column is the highest of its points. A column above half the sample rate is
+	 * -Infinity: nothing is there.
 	 */
 	columns(power, rate, out, octaves = 0) {
-		const wide = rate / this.SIZE, last = this.SIZE / 2, n = out.length, up = this.SIXTH_UP;
-		const { x, y, tones, count } = this.curve(power, rate);
-		const sums = this.sums || (this.sums = new Float64Array(last + 2));
-		for (let k = 0; k <= last; k++) sums[k + 1] = sums[k] + power[k];
-		this.data = power;
-		const step = Math.pow(this.HI / this.LO, 1 / n), half = Math.pow(2, octaves / 2), middle = Math.sqrt(step);
-		let f = this.LO, tone = 0;
-		for (let j = 0; j < n; j++) {
-			const a = f / wide, c = (f * middle) / wide;
-			f *= step;
-			let b = f / wide;
-			if (a >= last) { out[j] = -Infinity; continue; }
-			if (b > last) b = last;
-			let v = this.band(c / up, c * up);
-			if (octaves !== this.AVERAGES[0][0]) {
-				let lo = Math.min(c / half, a), hi = Math.max(c * half, b);
-				if (hi - lo < this.LEAST_BINS) { lo = c - this.LEAST_BINS / 2; hi = c + this.LEAST_BINS / 2; }
-				hi = Math.min(hi, last + 0.5);
-				lo = Math.max(lo, -0.5);
-				const mean = Math.max(0, this.powerBefore(hi) - this.powerBefore(lo)) / Math.max(hi - lo, 1e-9);
-				v = Math.min((mean * (c * (up - 1 / up))) / this.NOISE_BINS, v);
+		const { first, rows } = this.planFor(rate, octaves, out.length);
+		for (let j = 0; j < out.length; j++) {
+			let most = -1;
+			for (let p = first[j]; p < first[j + 1]; p++) {
+				let v = 0;
+				for (let i = 0; i < rows.length; i++) {
+					const { bin, end, weights } = rows[i], bins = power[i];
+					for (let q = end[p], k = bin[p]; q < end[p + 1]; q++, k++) v += weights[q] * bins[k];
+				}
+				if (v > most) most = v;
 			}
-			while (tone < count && x[tones[tone]] + 2 < a) tone++;
-			for (let t = tone; t < count && x[tones[t]] - 2 <= b; t++) {
-				/* the column's point nearest the tone */
-				const at = x[tones[t]], near = Math.max(a, Math.min(b, at)), weight = Math.max(0, Math.min(1, 2 - Math.abs(near - at)));
-				if (weight > 0) v = Math.max(v, weight * Math.pow(10, (near === at ? y[tones[t]] : this.curveAt(near)) / 10));
-			}
-			out[j] = this.db(v);
+			out[j] = most < 0 ? -Infinity : this.db(most);
 		}
 		return out;
 	},
@@ -7457,7 +7448,7 @@ const Spectrum = {
 	},
 
 	/* ----- the tap and the picture ----- */
-	ctx: null, input: null, sides: null, samples: null, power: null, levels: null, heard: null, canvas: null, last: 0, drawn: '', area: null,
+	ctx: null, input: null, sides: null, samples: null, powers: null, rate: 0, levels: null, heard: null, canvas: null, last: 0, drawn: '', area: null,
 	/* the sound is analysed at most 30 times a second; [held]: the levels as at the last time, [heldAt], which they fall from */
 	held: null, heldAt: 0, due: 0,
 	/** The node the clip's sound is connected to, beside its way to the speakers; it leads nowhere. null: not possible here. */
@@ -7472,7 +7463,7 @@ const Spectrum = {
 			input.connect(split);
 			this.sides = [0, 1].map((side) => {
 				const a = ctx.createAnalyser();
-				a.fftSize = this.SIZE; a.smoothingTimeConstant = 0;
+				a.fftSize = this.sizes(ctx.sampleRate)[0]; a.smoothingTimeConstant = 0;
 				if (!a.getFloatTimeDomainData) throw new Error('no samples');
 				split.connect(a, side);
 				return a;
@@ -7516,10 +7507,17 @@ const Spectrum = {
 		const fallBy = this.sliding.speed ?? settings.spectrumFall, octaves = this.AVERAGES[this.sliding.average ?? settings.spectrumAverage][0];
 		if (analyse) {
 			this.due = Math.max(this.due, now - 2) + 1000 / 30;
-			if (!this.power) { this.power = new Float64Array(this.SIZE / 2 + 1); this.samples = new Float32Array(this.SIZE); }
-			this.power.fill(0);
-			for (const a of this.sides) { a.getFloatTimeDomainData(this.samples); this.addPower(this.samples, this.power, 0.5); }
-			this.columns(this.power, this.ctx.sampleRate, this.heard, octaves);
+			const rate = this.ctx.sampleRate;
+			if (!this.powers || this.rate !== rate) {
+				const sizes = this.sizes((this.rate = rate));
+				this.powers = sizes.map((n) => new Float64Array(n / 2 + 1));
+				this.samples = [new Float32Array(sizes[0]), new Float32Array(sizes[0])];
+			}
+			const [left, right] = this.samples;
+			this.sides[0].getFloatTimeDomainData(left);
+			this.sides[1].getFloatTimeDomainData(right);
+			for (let i = 0; i < this.powers.length; i++) this.power(left, right, this.powers[i]);
+			this.columns(this.powers, rate, this.heard, octaves);
 		}
 		/* drawn every frame all the same: between two analyses the levels go on falling by the clock, down to what was last heard */
 		if (analyse) {
@@ -13328,7 +13326,7 @@ const SpecPreview = {
 				for (let k = 0; k < to.length; k++) to[k] = this.sound[(end - to.length + k + n) % n];
 			} };
 			this.spec = Object.assign(Object.create(Spectrum), { canvas, ctx: { state: 'running', sampleRate: this.RATE }, input: {}, sides: [side, side],
-				levels: null, heard: null, held: null, power: null, samples: null, sums: null, data: null, points: null, last: 0, due: 0, drawn: '' });
+				levels: null, heard: null, held: null, powers: null, samples: null, rate: 0, last: 0, due: 0, drawn: '' });
 			this.el = h('div.se-preview', canvas, h('span', { 'aria-hidden': 'true' }, 'Example'));
 			if (window.IntersectionObserver) new IntersectionObserver((all) => { this.seen = all[all.length - 1].isIntersecting; }).observe(this.el);
 		}
@@ -13370,7 +13368,7 @@ function settingsPages() {
 		/* both are read every frame, so they work at once on what is playing */
 		{ group: 'Sound', id: 'spectrum', title: 'Spectrum', icon: 'peak', summary: 'Averaging ' + average.toLowerCase() + ' · speed ' + speed.toLowerCase(), items: [
 			{ kind: 'preview', id: 'preview' },
-			{ kind: 'slider', id: 'spectrumAverage', label: 'Averaging', sub: 'Over how much of an octave the line is averaged. Levels are per 1/3 octave. A full-level tone reads 0 dB.', steps: [0, 1, 2, 3, 4, 5], say: (v) => Spectrum.AVERAGES[v][1],
+			{ kind: 'slider', id: 'spectrumAverage', label: 'Averaging', sub: 'How wide a band each point of the line covers. A clear note shows its true level at every step. A full-level tone reads 0 dB.', steps: [0, 1, 2, 3, 4, 5], say: (v) => Spectrum.AVERAGES[v][1],
 				ends: ['Smoother', 'More detail'], words: 'spectrum smoothing octave analyser analyzer graph rta', live: (v) => { Spectrum.sliding.average = v; }, set: (v) => { Spectrum.sliding.average = null; setSetting('spectrumAverage', v); } },
 			{ kind: 'slider', id: 'spectrumFall', label: 'Speed', sub: 'How fast the line falls back', steps: Spectrum.FALLS.map((f) => f[0]), say: (v) => Spectrum.FALLS.find((f) => f[0] === v)[1],
 				ends: ['Very slow', 'Very fast'], words: 'spectrum smoothing fall analyser analyzer graph rta', live: (v) => { Spectrum.sliding.speed = v; }, set: (v) => { Spectrum.sliding.speed = null; setSetting('spectrumFall', v); } },

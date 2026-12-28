@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** The graph's dB numbers are true: each point is the power in the third octave round it, a full-scale sine being 0 dB. */
+/** The graph's dB numbers are true: a tone reads its own level at its own pitch, noise the power in the band, a full-scale sine being 0 dB. */
 class SpectrumLevelTest {
     private val n = Spectrum.SIZE
     private val columns = 500
@@ -26,27 +26,47 @@ class SpectrumLevelTest {
     private fun drawn(s: Spectrum, average: SpectrumAverage, count: Int = columns) = FloatArray(count).also { s.columns(it, average = average) }
     private fun db(p: Double) = 10 * log10(p)
 
-    @Test fun aSineReadsItsTrueLevelAtEveryAveragingStepAndNeverAboveIt() {
-        var low = 0.0; var high = 0.0
+    /** The highest column of a sine at [hz] and [amp]: how far its level (dB) and its place (semitones) are off. */
+    private fun errors(s: Spectrum, average: SpectrumAverage, out: FloatArray, hz: Double, amp: Double): Pair<Double, Double> {
+        s.columns(out, average = average)
+        var top = 0
+        for (j in out.indices) if (!out[j].isNaN() && out[j] > out[top]) top = j
+        return out[top] - db(amp * amp) to 12 * ln(columnHz(top + 0.5, out.size) / hz) / ln(2.0)
+    }
+
+    private fun sines(frequencies: List<Double>, what: String) {
+        val amp = 10.0.pow(-24.0 / 20)
+        var level = 0.0; var place = 0.0
         val bad = ArrayList<String>()
         for (rate in rates) {
-            val binHz = rate.toDouble() / n
             val s = Spectrum()
-            for (nominal in listOf(31.0, 50.0, 63.0, 100.0, 440.0, 1_000.0, 5_000.0, 10_000.0, 16_000.0)) {
-                val k = (nominal / binHz).roundToInt()
-                for (hz in listOf(nominal, k * binHz, (k + 0.25) * binHz, (k + 0.5) * binHz)) for (amp in listOf(1.0, 0.1)) {
-                    val t = tone(hz, rate, amp)
-                    s.analyse(t, t, rate)
+            for (hz in frequencies) {
+                val t = tone(hz, rate, amp, 0.7)
+                s.analyse(t, t, rate)
+                for (count in listOf(400, 1024)) {
+                    val out = FloatArray(count)
+                    // half a column, and a twentieth of a semitone
+                    val near = 6 * ln(Spectrum.HIGH_HZ / Spectrum.LOW_HZ) / ln(2.0) / count + 0.05
                     for (average in SpectrumAverage.entries) {
-                        val off = drawn(s, average).filter { !it.isNaN() }.max() - db(amp * amp)
-                        low = minOf(low, off); high = maxOf(high, off)
-                        if (abs(off) > 0.5) bad += "%.1f at %d, %s: %.2f".format(hz, rate, average.label, off)
+                        val (off, semitones) = errors(s, average, out, hz, amp)
+                        if (abs(off) > abs(level)) level = off
+                        if (abs(semitones) > abs(place)) place = semitones
+                        if (abs(off) > 0.1 || abs(semitones) > near)
+                            bad += "%.1f at %d, %d columns, %s: %.2f dB, %.2f semitones".format(hz, rate, count, average.label, off, semitones)
                     }
                 }
             }
         }
-        println("SPECTRUM sine error %.2f to %+.2f dB".format(low, high))
+        println("SPECTRUM $what: worst level error %+.3f dB, worst pitch error %+.3f semitones".format(level, place))
         assertTrue("${bad.size}: ${bad.take(12)}", bad.isEmpty())
+    }
+
+    @Test fun aSineReadsItsTrueLevelAtItsTruePitchAtEveryStep() =
+        sines(listOf(31.5, 41.2, 55.0, 82.4, 110.0, 220.0, 331.0, 440.0, 650.0, 1_000.0, 1_777.0, 2_637.0, 5_000.0, 9_999.0, 15_000.0), "sines")
+
+    @Test fun aSineNeitherDipsNorBumpsWhereTwoWindowsMeet() {
+        fun sweep(from: Double) = (0..48).map { from * 2.0.pow(it / 48.0) }
+        sines(sweep(250.0) + sweep(2_000.0), "cross-overs")
     }
 
     @Test fun twoTonesAnOctaveApartBothReadTrue() {
@@ -56,7 +76,7 @@ class SpectrumLevelTest {
             val s = Spectrum()
             s.analyse(both, both, rate)
             val c = drawn(s, average)
-            // where the two plateaus of a third octave meet nothing is added: each still reads its own level
+            // neither adds to the other: each still reads its own level
             for (hz in listOf(f, f * 2)) assertEquals("$hz at $rate, ${average.label}", db(0.16), (columnOf(hz / 1.06)..columnOf(hz * 1.06)).maxOf { c[it] }.toDouble(), 0.6)
         }
     }
@@ -77,12 +97,12 @@ class SpectrumLevelTest {
         return FloatArray(size) { (re[it] * rms / got).toFloat() }
     }
 
-    /** The long power mean of the drawn columns over pieces of [sound]. */
-    private fun mean(sound: FloatArray, rate: Int, average: SpectrumAverage, frames: Int = 500): DoubleArray {
+    /** The drawn columns' mean power over [frames] pieces of [sound], less the level the band should hold, at each of [at]. */
+    private fun noiseErrors(sound: FloatArray, rate: Int, average: SpectrumAverage, count: Int, want: (Double) -> Double, at: List<Double>, frames: Int = 200): List<Double> {
         val s = Spectrum()
         val l = FloatArray(n)
-        val out = FloatArray(columns)
-        val sum = DoubleArray(columns)
+        val out = FloatArray(count)
+        val sum = DoubleArray(count)
         repeat(frames) { f ->
             val from = (f * 7919L * 13 % (sound.size - n)).toInt()
             sound.copyInto(l, 0, from, from + n)
@@ -90,53 +110,51 @@ class SpectrumLevelTest {
             s.columns(out, average = average)
             for (j in out.indices) sum[j] += 10.0.pow(out[j] / 10.0)
         }
-        return DoubleArray(columns) { db(sum[it] / frames) }
-    }
-
-    @Test fun pinkNoiseReadsItsThirdOctaveLevelAtEveryAveragingStep() {
-        val rms = 10.0.pow(-14.0 / 20)
-        for (rate in rates) {
-            val sound = pink(rate, rms)
-            // the level against a full-scale sine, whose mean square is a half
-            val want = db(2 * rms * rms * ln(2.0.pow(1.0 / 3)) / ln(HIGH / LOW))
-            val range = columnOf(50.0)..columnOf(16_000.0)
-            val third = mean(sound, rate, SpectrumAverage.THIRD)
-            for (average in SpectrumAverage.entries) {
-                val c = mean(sound, rate, average)
-                val levels = range.map { c[it] }
-                val middle = levels.average()
-                val off = range.maxOf { abs(c[it] - third[it]) }
-                println("SPECTRUM pink %d %-11s want %.1f, reads %.1f to %.1f (mean %.1f), most from 1/3: %.1f".format(rate, average.label, want, levels.min(), levels.max(), middle, off))
-                if (average != SpectrumAverage.OFF) {
-                    assertTrue("$average at $rate is flat", levels.max() - levels.min() <= 3.0 && levels.all { abs(it - middle) <= 1.5 })
-                    assertTrue("$average at $rate against 1/3", off <= 1.5)
-                } else {
-                    assertTrue("Off at $rate is flat", levels.all { abs(it - middle) <= 2.0 })
-                    assertEquals("Off at $rate on average", want, middle, 2.5)
-                }
-                if (average == SpectrumAverage.THIRD) assertTrue("$average at $rate: ${levels.min()}..${levels.max()} for $want", levels.all { abs(it - want) <= 1.0 })
-            }
+        return at.map { hz ->
+            val j = (count * ln(hz / Spectrum.LOW_HZ) / ln(Spectrum.HIGH_HZ / Spectrum.LOW_HZ)).toInt()
+            db(sum[j] / frames) - want(columnHz(j + 0.5, count))
         }
     }
 
-    @Test fun theTenOctavesAddUpToTheWholeSound() {
-        val random = java.util.Random(31)
-        val white = FloatArray(n) { (random.nextGaussian() * 0.2).toFloat() }
-        val music = FloatArray(n).also { ExampleSound().read(1_200_000_000, it, FloatArray(n)) }
-        for (sound in listOf(white to 48_000, music to 44_100)) {
-            val (l, rate) = sound
-            val s = Spectrum()
-            s.analyse(l, l, rate)
-            var all = 0.0
-            for (i in 0 until 10) {
-                val centre = 31.25 * 2.0.pow(i)
-                all += 10.0.pow(s.bandDb(centre / sqrt(2.0), centre * sqrt(2.0)) / 10)
+    @Test fun pinkAndWhiteNoiseReadThePowerInTheBand() {
+        val rms = 10.0.pow(-14.0 / 20)
+        val at = listOf(200.0, 500.0, 1_000.0, 3_000.0, 8_000.0)
+        var worst = 0.0
+        for (rate in rates) {
+            val pink = pink(rate, rms)
+            val random = java.util.Random(31)
+            val white = FloatArray(1 shl 21) { (random.nextGaussian() * rms).toFloat() }
+            for (average in listOf(SpectrumAverage.THIRD, SpectrumAverage.SIXTH, SpectrumAverage.TWELFTH)) {
+                val k = 2.0.pow(average.octaves / 2) - 2.0.pow(-average.octaves / 2)
+                // against a full-scale sine, whose mean square is a half. Pink: the same in every octave; white: in every hertz
+                val wants = listOf<Pair<String, Pair<FloatArray, (Double) -> Double>>>(
+                    "pink" to (pink to { _ -> db(2 * rms * rms * k / ln(HIGH / LOW)) }),
+                    "white" to (white to { hz -> db(2 * rms * rms * hz * k / (rate / 2.0)) }),
+                )
+                for ((name, pair) in wants) for (count in listOf(400, 1024)) {
+                    val off = noiseErrors(pair.first, rate, average, count, pair.second, at)
+                    worst = maxOf(worst, off.maxOf { abs(it) })
+                    assertTrue("$name $rate ${average.label} $count columns: $off", off.all { abs(it) <= 1.0 })
+                }
             }
-            // of the very frames analysed, weighted by the window as the transform sees them
-            var square = 0.0; var weight = 0.0
-            for (i in 0 until n) { val w = (0.5 - 0.5 * cos(2 * PI * i / n)).pow(2); square += w * l[i] * l[i]; weight += w }
-            println("SPECTRUM octaves %.2f dB, RMS %.2f".format(db(all), db(2 * square / weight)))
-            assertEquals(db(2 * square / weight), db(all), 1.0)
+        }
+        println("SPECTRUM noise: worst %.2f dB from the band's true power".format(worst))
+    }
+
+    @Test fun oneAnalysisTakesLittleTime() {
+        val random = java.util.Random(2)
+        val l = FloatArray(n) { (random.nextGaussian() * 0.1).toFloat() }
+        val out = FloatArray(1024)
+        for (average in listOf(SpectrumAverage.THIRD, SpectrumAverage.TWELFTH, SpectrumAverage.OFF)) {
+            val s = Spectrum()
+            val built = System.nanoTime()
+            s.analyse(l, l, 48_000)
+            s.columns(out, average = average)
+            val first = System.nanoTime() - built
+            repeat(100) { s.analyse(l, l, 48_000); s.columns(out, average = average) }
+            val from = System.nanoTime()
+            repeat(200) { s.analyse(l, l, 48_000); s.columns(out, average = average) }
+            println("SPECTRUM %-11s 1024 columns: %.2f ms an analysis (the first, with its weights, %.0f ms)".format(average.label, (System.nanoTime() - from) / 200e6, first / 1e6))
         }
     }
 

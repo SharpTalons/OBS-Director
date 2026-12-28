@@ -3173,6 +3173,13 @@ for (const key of ['Enter', ' ']) {
 	});
 }
 
+check('Clip that is as long as was set on a slow computer too: its end is the moment of the press', { pc: rolling }, async (page) => {
+	await ready(page);
+	await page.evaluate(() => { let at = heardMs(); heardMs = () => (at += 10); });
+	await page.getByRole('button', { name: /^Clip that, last 30 s/ }).evaluate((b) => b.click());
+	assert.deepEqual(await made(page), [30000]);
+});
+
 check('a screen reader has Clip that as a key of its own, and Stage mode’s key takes the hold', { pc: rolling }, async (page) => {
 	await ready(page);
 	await page.getByRole('button', { name: /^Clip that, last 30 s/ }).evaluate((b) => b.click());

@@ -2501,11 +2501,11 @@ function startClip(at = heardMs()) {
 }
 function runningClipMs() { return state.clipStart === null ? 0 : heardMs() - state.clipStart; }
 let noteTimer = 0; // the note field after a clip stays a minute
-function endClip(why = '', auto = false) {
+function endClip(why = '', auto = false, now = heardMs()) {
 	const start = state.clipStart;
 	const r = sessionEntry();
 	if (start === null || !r) return;
-	const end = Math.max(start + 1000, heardMs());
+	const end = Math.max(start + 1000, now);
 	const n = state.clipName || nextClip();
 	state.clipStart = null;
 	state.clipName = null;
@@ -2543,7 +2543,7 @@ function clipLast() {
 	if (state.noteFor) skipNote();
 	state.clipStart = Math.max(0, now - settings.clipLastSec * 1000);
 	state.clipName = nextClip();
-	endClip(' · the last ' + clipLength(now - state.clipStart));
+	endClip(' · the last ' + clipLength(now - state.clipStart), false, now);
 	render();
 }
 const canClipLast = () => canClip() && state.clipStart === null && heardMs() >= 2000 && (!state.heard || keptSince(Math.max(0, heardMs() - settings.clipLastSec * 1000)));

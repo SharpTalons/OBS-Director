@@ -3313,7 +3313,11 @@ check('Save as copy asks for a name: filled in and all chosen, not empty, Enter 
 	const got = await page.evaluate((id) => { const r = recordings[0], c = r.clips.find((x) => x.id === id); return [shortName(c), clipName(c, r), boothClipJson(c).title, Exporter.nameOf(c, 0), copyName(c)]; }, copy.id);
 	assert.deepEqual(got, ['The long part', 'The long part', 'The long part', 'The long part', 'The long part copy']);
 	await page.getByRole('button', { name: 'Close the editor' }).click();
+	/* the clip's page opens again under it, a moment later, and closes with Escape */
+	const info = page.locator('dialog.ci-page[open]');
+	await info.waitFor();
 	await page.keyboard.press('Escape');
+	await info.waitFor({ state: 'detached' });
 	await page.getByRole('searchbox').fill('long part');
 	await page.getByText('1 of 3 clips', { exact: true }).waitFor();
 });

@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-28
+
 ### Changed
 - Phone and browser: a session with several OBS recordings has one clip list line, not one for each. **Send** sends every list
   that needs it, and **Clip list** shows the recordings, each with its own list.

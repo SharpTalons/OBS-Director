@@ -3637,6 +3637,24 @@ function queuePlace(j) {
 /** What is said of a video just asked for: [already] when it was on the queue before. */
 const askedWords = (already) => (streamHolds() ? 'OBS is streaming. The PC extracts this video when the stream ends.' : already || pcAppWords() ? "It's in the queue." : 'The PC is extracting the video.');
 /**
+ * The PC cuts a clip on the booth list by the list's times. So the controller's clip [c], changed here and not sent yet, goes
+ * onto the list before its video is asked for. Answers the command that failed, or {ok: true}.
+ */
+async function listOwnCut(file, c) {
+	if (!booth.lists[file]) {
+		const got = await command('list.get', { file });
+		if (!got.ok) return got;
+		putBoothList(got.data);
+	}
+	const on = (booth.lists[file] || []).find((b) => b.id === c.id);
+	if (!on || Queue.sameCut({ clipId: c.id, sig: Queue.signature(Queue.cut({ startMs: on.from, endMs: on.to, skips: on.skips }), '') }, Queue.cut(c))) return { ok: true };
+	const res = await command('list.suggest', { file, clip: boothClipJson(c) });
+	if (!res.ok) return res;
+	if (!res.data || !Array.isArray(res.data.clips)) return { ok: false, error: 'failed' };
+	putBoothList(res.data);
+	return res;
+}
+/**
  * Extract video using clip (or, for a listener, Ask for the video), at once: the video of a clip on the booth list ([clipId]), or
  * of this browser's own clip that isn't on it ([personal]); [fileClip] is the clip in file times either way. One video is one
  * job: a second tap sends nothing.
@@ -3645,9 +3663,14 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 	view.queueOpen = false;
 	if (state.link !== 'connected') return toast('Connect to the PC first.');
 	const key = file + '|' + clipId;
+	/* this browser's own clip is taken as it is here; the controller's is cut that way too, whatever the list still says */
+	const own = ClipLists.of(file).find((c) => c.id === clipId);
+	if (own) fileClip = own;
+	const mine = !!own && state.canSendClipList;
 	const onList = (booth.lists[file] || []).find((b) => b.id === clipId);
-	const cut = !personal && onList ? Queue.cut({ startMs: onList.from, endMs: onList.to, skips: onList.skips }) : Queue.cut(fileClip);
-	const title = !personal && onList ? onList.title || '' : ktTrim(clipLabel(fileClip));
+	const byList = !personal && !mine && onList;
+	const cut = byList ? Queue.cut({ startMs: onList.from, endMs: onList.to, skips: onList.skips }) : Queue.cut(fileClip);
+	const title = byList ? onList.title || '' : ktTrim(clipLabel(fileClip));
 	/* a listener's request waits for the controller: one is enough */
 	if (booth.requests.some((q) => q.file === file && q.clip.id === clipId)) return toast('Asked already. Waiting for the controller.');
 	if (booth.sending && booth.sending.has(key)) return;
@@ -3655,7 +3678,6 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 	booth.sending = booth.sending || new Set();
 	booth.sending.add(key);
 	booth.pending.set(key, { id: 'asked:' + key, file, clipId, n: fileClip.number || 0, title, by: settings.deviceName, sig: Queue.signature(cut, title), state: 'waiting', progress: 0, created: Date.now() });
-	wishAskedAgain(file, clipId, cut);
 	render();
 	const done = (words) => { booth.sending.delete(key); booth.pending.delete(key); if (words) toast(words); render(); };
 	/* a PC app that doesn't see to it itself: its own list is read first, for a job already asked for */
@@ -3665,6 +3687,12 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 		if (jobs) booth.jobs = jobs;
 		if (!jobs || Queue.standing(jobs, file, clipId, cut)) return done(!jobs ? (res.error === 'not_connected' || res.error === 'disconnected' ? 'Connect to the PC first.' : "Couldn't see the PC's queue. Try again.") : 'Already in the queue.');
 	}
+	if (mine && booth.available) {
+		const res = await listOwnCut(file, own);
+		/* never cut by the old times without a word */
+		if (!res.ok) return done(leftOnPurpose(res) ? null : boothWords(res.error));
+	}
+	wishAskedAgain(file, clipId, cut);
 	/* "now" for a PC from before 0.37, which would else wait for the service to end */
 	const args = { file, clipId, when: 'now' };
 	if (personal) args.clip = boothClipJson(fileClip);
@@ -6450,10 +6478,11 @@ function clipItemRow(x, q) {
 		if (old) soundBars(22, clipLoud(r, c, 22), 'sp-tbars', old, waveState(r.file, c.startMs, c.endMs)); // drawn into its own place, again as the sound comes
 		rlLoad(r.file);
 	}, [r.file]);
-	/* at most one button: Download, or Try again */
-	const btn = !selecting && s && (s.act === 'download' || (s.step === 'failed' && s.act === 'again')) ? (s.act === 'download'
-		? h('button.sp-rbtn.round-dl', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': s.full, title: s.full, onclick: s.fn }, icon('down', 22))
-		: h('button.sp-rbtn.tonal', { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': 'Try again: ' + s.full, onclick: s.fn }, 'Try again')) : null;
+	/* at most one button: Download, Update, or Try again */
+	const rbtn = (cls, label, ...body) => h('button.sp-rbtn' + cls, { type: 'button', 'data-key': 'row-act:' + cssId(c.id), 'aria-label': label, title: label, onclick: s.fn }, body);
+	const btn = selecting || !s ? null : s.act === 'download' ? rbtn('.round-dl', s.full, icon('down', 22))
+		: s.act === 'update' ? rbtn('.warn', s.full, 'Update')
+			: s.step === 'failed' && s.act === 'again' ? rbtn('.tonal', 'Try again: ' + s.full, 'Try again') : null;
 	const flash = spFlash && spFlash.id === c.id && Date.now() < spFlash.until;
 	const later = s && s.hasWish && (s.step === 'waiting' || s.step === 'extracting') ? s.note : null;
 	const state = !s ? null : s.step === 'extracting' ? queuePill(s.short, s.extracted, later) : s.step === 'waiting' ? queuePill(s.short, null, later)
@@ -12673,7 +12702,7 @@ const queueLine = (q) => (q.off ? "The PC app isn't running. It starts it once i
 		: q.ahead === 1 ? '1 video is ahead of it.' : q.ahead + ' videos are ahead of it.');
 /**
  * The one state of a clip's video, the first that fits, as the phone's card: coming to this device; changed since asked; didn't
- * work; extracting; in the queue; ready on the PC; none yet. [title] and [line], at most one button ([button], [full] for a
+ * work; extracting; in the queue; ready on the PC (or made before the sound was edited); none yet. [title] and [line], at most one button ([button], [full] for a
  * screen reader, [fn]), a quiet second one, the size it downloads in when ready ([note]), the two-part bar and [short], the
  * row's one line. A browser can't know a download finished, so there is no "on this device" state.
  */
@@ -12687,7 +12716,9 @@ function videoStand(r, c, x) {
 	const extract = () => requestVideo({ file, clipId: c.id, fileClip: x.fileClip, personal: !official });
 	const download = () => askDownload(vfile, c.id, name, number, lenMs);
 	const wish = wishFor(vfile, c.id), coming = fetching.get(key);
-	const outdated = !!(v && vfile === file && v.state === 'done' && x.onList && x.onList.sig && v.sig && Moved.differs(v.clipId, v.sig, x.onList.sig, [v.title, x.onList.title]));
+	/* made of other times than the list holds, or than the clip has here (a change not sent yet) */
+	const outdated = !!(v && vfile === file && v.state === 'done' && ((x.onList && x.onList.sig && v.sig && Moved.differs(v.clipId, v.sig, x.onList.sig, [v.title, x.onList.title]))
+		|| (!Queue.sameCut(v, Queue.cut(x.fileClip)) && !Queue.sameCut(v, ownCut(file, c.id) || Queue.cut(x.fileClip)))));
 	const changedSince = !!(wish && wishNext(wish, ownCut(vfile, c.id), allJobs())[0] === 'changed');
 	const later = wish ? 'Downloads when ready · ' + Sizes.label(Sizes.effective(wish.quality, v && v.video)) : null;
 	const whenReady = !controller ? null : later ? 'Change size' : 'Download when ready';
@@ -12697,12 +12728,12 @@ function videoStand(r, c, x) {
 	const asked = !controller && booth.requests.some((q) => q.file === file && q.clip.id === c.id);
 	const pct = v ? Math.floor(Math.min(1, Math.max(0, v.progress || 0)) * 100) + '%' : '';
 	const gap = v && v.state === 'done' ? null : notRecordedWords(withOpen(r), c, file);
-	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? lackSentence(v) : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, note: null, again: false, details: null, quiet: false }, o);
+	const b = (o) => Object.assign({ warn: v && v.state === 'done' ? lackSentence(v) : gap, short2: missingWords(v), tone: 'none', ic: 'pc', extracted: 0, toDevice: 0, extractedLabel: 'Extracted', act: null, button: null, full: null, fn: null, note: null, details: null, quiet: false }, o);
 	const ready = () => ({ act: 'whenReady', button: whenReady, full: whenReadyFull, fn: download });
 	let s;
 	if (coming) s = b({ step: 'downloading', tone: 'busy', ic: 'down', title: 'Downloading to this device', line: coming, extracted: 1, short: 'Downloading' });
 	else if (asked && !running && !pending) s = b({ step: 'waiting', tone: 'wait', ic: 'clock', title: 'Asked. Waiting for the controller', line: 'The video is made once the controller says yes.', extractedLabel: 'Extracting', short: 'Asked' });
-	else if (changedSince) s = b({ step: 'changed', tone: 'warn', ic: 'alert', title: 'You changed this clip after asking', line: 'The video asked for has the old start and end, so it won’t come by itself.',
+	else if (changedSince && !outdated) s = b({ step: 'changed', tone: 'warn', ic: 'alert', title: 'You changed this clip after asking', line: 'The video asked for has the old start and end, so it won’t come by itself.',
 		act: controller ? 'again' : null, button: controller ? 'Extract again' : null, full: 'Extract video again', fn: extract, short: 'Changed since asked' });
 	else if (failed) {
 		const why = failure(v.error || '', v.errorCode || '', v.state === 'missing', x.fileClip.startMs);
@@ -12715,8 +12746,10 @@ function videoStand(r, c, x) {
 		const q = queuePlace(v) || { words: 'In the queue', ahead: 0, after: false };
 		s = b({ step: 'waiting', tone: 'wait', ic: 'clock', title: q.words, line: queueLine(q), ...(whenReady ? ready() : {}), quiet: !!later, note: later, extractedLabel: 'Extracting', short: q.words });
 	} else if (wish && !(v && v.state === 'done')) s = b({ step: 'coming', ic: 'down', title: later, line: 'You don’t need to do anything but keep this page open.', ...(whenReady ? ready() : {}), quiet: true, short: 'Downloads when ready' });
-	else if (v && v.state === 'done') s = b({ step: 'ready', tone: 'ok', ic: 'check', title: 'Ready on the PC', line: !controller ? 'Only the controller can bring it to a device' : outdated ? 'The sound changed since the video was made' : 'Download extracted video to this device',
-		act: controller ? 'download' : null, button: controller ? 'Download' : null, full: 'Download extracted video to this device', fn: download, again: controller && outdated, extracted: 1, short: 'Ready on the PC' });
+	else if (outdated) s = b({ step: 'outdated', tone: 'warn', ic: 'alert', title: 'Doesn’t match the sound', line: controller ? 'The sound was edited after this video was made' : 'Only the controller can update it',
+		act: controller ? 'update' : null, button: controller ? 'Update' : null, full: 'Update the video', fn: extract, extracted: 1, short: 'Doesn’t match the sound' });
+	else if (v && v.state === 'done') s = b({ step: 'ready', tone: 'ok', ic: 'check', title: 'Ready on the PC', line: !controller ? 'Only the controller can bring it to a device' : 'Download extracted video to this device',
+		act: controller ? 'download' : null, button: controller ? 'Download' : null, full: 'Download extracted video to this device', fn: download, extracted: 1, short: 'Ready on the PC' });
 	else s = b({ step: 'none', title: 'No video yet', line: controller ? 'The PC cuts it from the OBS recording' : 'Only the booth can extract it', act: controller ? 'extract' : 'ask',
 		button: controller ? 'Extract video' : 'Ask the booth', full: controller ? 'Extract video using clip' : 'Ask the booth for the video', fn: extract, short: 'No video yet' });
 	if (!s.button) s.act = null;
@@ -12731,7 +12764,7 @@ function videoStand(r, c, x) {
 /** The video card on Clip info: the only place that speaks of the video. */
 function videoCard(s) {
 	if (!s) return null;
-	const wide = s.button && !s.quiet && (s.act === 'whenReady' || s.step === 'failed');
+	const wide = s.button && !s.quiet && (s.act === 'whenReady' || s.step === 'failed' || s.step === 'outdated');
 	const main = s.button && !s.quiet ? h('button.cp-btn.' + (s.tone === 'warn' ? 'warn' : s.step === 'failed' || s.act === 'ask' ? 'tonal' : 'main'), { type: 'button', 'data-key': 'ci-act', 'aria-label': s.full.startsWith(s.button) ? s.full : s.button + ': ' + s.full, onclick: s.fn }, s.button) : null;
 	const key = (label, full, fn, k) => h('button.cp-btn.text', { type: 'button', 'data-key': k, 'aria-label': full, onclick: fn }, label);
 	const part = (v, label) => h('div.ci-part' + (v >= 1 ? '.full' : ''), h('div.ci-bar', h('i', { style: { width: Math.round(Math.min(1, v) * 100) + '%' } })), h('span', label));
@@ -12744,7 +12777,7 @@ function videoCard(s) {
 		s.quiet && s.button ? h('div.ci-quiet', key(s.button, s.full, s.fn, 'ci-act')) : null,
 		s.step !== 'coming' && s.step !== 'failed' ? h('div.ci-parts', { role: 'img', 'aria-label': s.extractedLabel + ' ' + Math.round(s.extracted * 100) + '%, to this device ' + Math.round(s.toDevice * 100) + '%' },
 			part(s.extracted, s.extractedLabel), part(s.toDevice, 'To this device')) : null,
-		s.again ? h('div.ci-quiet', key('Extract video again', 'Extract video again', s.extract, 'ci-again')) : null,
+		s.act === 'update' ? h('div.ci-quiet', key('Download as it is', 'Download as it is', s.download, 'ci-old')) : null,
 		s.details ? h('div.ci-quiet', key('Details', 'Details of what went wrong', () => { view.details = s.details; render(); }, 'ci-details')) : null);
 }
 
@@ -12763,7 +12796,8 @@ function clipMenu(x, file) {
 		acts.push(item('In the queue', 'clock', () => { view.queueOpen = true; }));
 		if (s.act === 'whenReady') acts.push(item(s.full, 'down', s.fn));
 	} else if (s && s.act) acts.push(item(s.full, s.act === 'download' || s.act === 'whenReady' ? 'down' : 'pc', s.fn));
-	if (s && s.done && vi.controller && !queued) acts.push(item('Extract video again', 'pc', s.extract));
+	if (s && s.act === 'update') acts.push(item('Download as it is', 'down', s.download));
+	else if (s && s.done && vi.controller && !queued) acts.push(item('Extract video again', 'pc', s.extract));
 	const md = box({ cls: '.sp-menu', id: 'sp-menu-title', title: shortName(c), sub: clipLength(keptMs(c)) + ' · ' + (x.fc ? tc(x.fc.startMs) : clockAt(r, c.startMs)), onClose: shut,
 		body: h('div.sp-menu-list',
 			item('Play audio', 'play', () => player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)),

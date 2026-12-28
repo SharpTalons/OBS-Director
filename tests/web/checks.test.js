@@ -32,7 +32,7 @@ const session = (id, startedAt, minutes, obs, clips = []) => ({
 
 /** One check: a page with [recordings] kept from before, and a PC; [first]: a browser that never opened it. */
 const checks = [];
-function check(name, { recordings = [], first = false, pc: setup = () => {} }, body) {
+function check(name, { recordings = [], first = false, settings = {}, moved = {}, pc: setup = () => {} }, body) {
 	checks.push([name, async () => {
 		const context = await browser.newContext({ viewport: { width: 412, height: 900 }, timezoneId: 'Europe/London', locale: 'en-GB', reducedMotion: 'reduce' });
 		const pc = new Pc(), errors = [];
@@ -43,11 +43,12 @@ function check(name, { recordings = [], first = false, pc: setup = () => {} }, b
 			page.setDefaultTimeout(10000);
 			page.on('pageerror', (e) => errors.push(String(e.stack || e)));
 			await page.clock.install({ time: NOW });
-			if (!first) await page.addInitScript((kept) => {
+			if (!first) await page.addInitScript(({ recordings: kept, settings, moved }) => {
 				if (localStorage.getItem('obsdirector.settings')) return;
-				localStorage.setItem('obsdirector.settings', JSON.stringify({ nameChosen: true, deviceName: 'Check', walkthroughSeen: true, pcClipLists: true }));
+				localStorage.setItem('obsdirector.settings', JSON.stringify(Object.assign({ nameChosen: true, deviceName: 'Check', walkthroughSeen: true, pcClipLists: true }, settings)));
 				localStorage.setItem('obsdirector.recordings', JSON.stringify(kept));
-			}, recordings);
+				localStorage.setItem('obsdirector.movedCuts', JSON.stringify(moved));
+			}, { recordings, settings, moved });
 			await page.goto(`http://${HOST}/`);
 			await body(page, pc);
 			assert.deepEqual(errors, [], 'errors on the page');
@@ -339,6 +340,111 @@ check('a clip marked while OBS records is saved, in that recording', { pc: (pc) 
 	await tab(page, 'Recordings');
 	await until(() => rows(page).count(), (n) => n === 1, 'the clip on Recordings');
 	await page.getByRole('button', { name: /live/ }).first().waitFor();
+});
+
+/* ---------------- a video made before the sound was edited ---------------- */
+
+/** what the plugin calls a video's cut: the times, then the title */
+const sigOf = (from, to, title = 'Welcome') => require('crypto').createHash('sha1').update(from + ',' + to + ',' + title).digest('hex').slice(0, 12);
+/** The list holds Welcome from [from]; the video (if [made]) was cut so. The PC takes a suggestion, or refuses with [refuse]. */
+const onPc = ({ from = 5 * MIN, made = true, refuse } = {}) => (pc) => {
+	const on = (f, t) => ({ id: 'c1', from: f, to: t, skips: [], title: 'Welcome', tags: [], state: 'official', n: 1, sig: sigOf(f, t) });
+	pc.lists['one.mkv'] = [on(from, 7 * MIN)];
+	if (made) pc.jobs = [{ id: 'old', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', progress: 1, created: 1, sig: sigOf(from, 7 * MIN), output: 'C:\\Videos\\Welcome.mp4', video: { w: 1920, h: 1080, bytes: 398458880 } }];
+	pc.on['list.suggest'] = ({ file, clip }) => (refuse ? { refused: refuse } : { file, clips: pc.lists[file] = [on(clip.from, clip.to)] });
+	pc.on['video.request'] = ({ file, clipId }) => {
+		const c = pc.lists[file][0], job = { id: 'new', file, clipId, n: 1, title: 'Welcome', state: 'waiting', progress: 0, created: Date.now(), sig: sigOf(c.from, c.to) };
+		pc.jobs = pc.jobs.concat(job);
+		return { state: 'queued', already: false, job };
+	};
+};
+/** Welcome now starts 30 s later here, and the list is sent by hand only, so the PC still has the old start */
+const edited = (setup) => ({ recordings: [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', 5.5, 7, 'Welcome']])], settings: { pcClipLists: false }, pc: setup });
+/** Clip info's video card, once the list and the videos have come */
+async function videoCardOf(page) {
+	await connected(page);
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	return page.getByRole('region', { name: 'Video', exact: true });
+}
+const videoAsks = (pc) => pc.got.filter((m) => m.type === 'cmd' && (m.cmd === 'list.suggest' || m.cmd === 'video.request')).map((m) => m.cmd);
+
+check('a video made before the sound was edited: Update sends the new times, then asks for it', edited(onPc()), async (page, pc) => {
+	const card = await videoCardOf(page);
+	await card.getByText('Doesn’t match the sound', { exact: true }).waitFor();
+	await card.getByText('The sound was edited after this video was made', { exact: true }).waitFor();
+	assert.match(await card.getAttribute('class'), /tone-warn/);
+	assert.equal(await card.getByRole('button', { name: 'Extract video again' }).count(), 0);
+	assert.equal(await card.getByRole('button', { name: 'Download as it is' }).count(), 1);
+	await card.getByRole('button', { name: 'Update the video' }).click();
+	const asked = await until(() => pc.commands('video.request')[0], Boolean, 'the request');
+	assert.deepEqual(videoAsks(pc), ['list.suggest', 'video.request']);
+	const sent = pc.commands('list.suggest')[0].args;
+	assert.deepEqual([sent.file, sent.clip.id, sent.clip.from, sent.clip.to], ['one.mkv', 'c1', 5.5 * MIN, 7 * MIN]);
+	assert.equal(asked.args.clipId, 'c1');
+	assert.equal(await page.locator('dialog.studio').count(), 0, 'no other page');
+	await card.getByText(/^(In the queue|Next)/).first().waitFor();
+	pc.jobs[1].state = 'done';
+	pc.event('video.jobs', { jobs: pc.jobs });
+	await card.getByText('Ready on the PC', { exact: true }).first().waitFor();
+	assert.equal(await card.getByRole('button', { name: /^Download/ }).count(), 1);
+});
+
+check('Extract video sends a clip’s new times first too', edited(onPc({ made: false })), async (page, pc) => {
+	const card = await videoCardOf(page);
+	await card.getByRole('button', { name: /^Extract video/ }).click();
+	await until(() => pc.commands('video.request')[0], Boolean, 'the request');
+	assert.deepEqual(videoAsks(pc), ['list.suggest', 'video.request']);
+});
+
+for (const [name, from, moved] of [['has the same times', 5, {}], ['was only lined up', 5 + 100 / MIN, { c1: [[5 * MIN + ',' + 7 * MIN + ',', 5 * MIN + 100 + ',' + 7 * MIN + ',']] }]]) {
+	check('a clip that ' + name + ' is not sent before its video is asked for', {
+		recordings: [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', from, 7, 'Welcome']])], settings: { pcClipLists: false }, pc: onPc(), moved,
+	}, async (page, pc) => {
+		const card = await videoCardOf(page);
+		await card.getByText('Ready on the PC', { exact: true }).first().waitFor();
+		await page.evaluate(() => requestVideo({ file: 'one.mkv', clipId: 'c1', fileClip: ClipLists.of('one.mkv')[0] }));
+		await until(() => pc.commands('video.request')[0], Boolean, 'the request');
+		assert.deepEqual(videoAsks(pc), ['video.request']);
+	});
+}
+
+check('new times the PC refuses are said, and no video is asked for', edited(onPc({ refuse: 'bad_times' })), async (page, pc) => {
+	const card = await videoCardOf(page);
+	await card.getByRole('button', { name: 'Update the video' }).click();
+	await page.getByText('The clip is too short or too long for a video.', { exact: true }).waitFor();
+	await card.getByRole('button', { name: 'Update the video' }).waitFor();
+	assert.deepEqual(videoAsks(pc), ['list.suggest']);
+});
+
+check('“Download as it is” offers the old video and changes nothing', edited(onPc()), async (page, pc) => {
+	const card = await videoCardOf(page);
+	await card.getByRole('button', { name: 'Download as it is' }).click();
+	await page.getByRole('dialog', { name: 'Download to this device' }).waitFor();
+	assert.deepEqual(videoAsks(pc), []);
+});
+
+check('the row’s button and menu update the video too', edited(onPc()), async (page, pc) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome.*Doesn’t match the sound/ }).waitFor();
+	await page.getByRole('button', { name: /^More for / }).click();
+	const menu = page.getByRole('dialog');
+	await menu.getByRole('button', { name: 'Download as it is' }).waitFor();
+	assert.equal(await menu.getByRole('button', { name: 'Extract video again' }).count(), 0);
+	assert.equal(await menu.getByRole('button', { name: 'Update the video' }).count(), 1);
+	await page.keyboard.press('Escape');
+	await menu.waitFor({ state: 'detached' });
+	await page.getByRole('button', { name: 'Update the video' }).click();
+	await until(() => pc.commands('video.request')[0], Boolean, 'the request');
+	assert.deepEqual(videoAsks(pc), ['list.suggest', 'video.request']);
+});
+
+check('others see that the video doesn’t match, with no key to update it', edited((pc) => { onPc()(pc); pc.welcome = { canSendClipList: false }; }), async (page) => {
+	const card = await videoCardOf(page);
+	await card.getByText('Doesn’t match the sound', { exact: true }).waitFor();
+	await card.getByText('Only the controller can update it', { exact: true }).waitFor();
+	assert.equal(await card.getByRole('button').count(), 0);
 });
 
 /* ---------------- dates and rings ---------------- */

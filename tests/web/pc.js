@@ -65,7 +65,9 @@ class Pc {
 		if (m.type === 'ping') return this.send({ type: 'pong', t: m.t });
 		if (m.type !== 'cmd') return;
 		const how = this.on[m.cmd];
-		ws.send(JSON.stringify({ type: 'result', id: m.id, ok: true, data: how ? how(m.args) : {} }));
+		const data = how ? how(m.args) : {};
+		/* {refused: code}: the PC says no */
+		ws.send(JSON.stringify(data && data.refused ? { type: 'result', id: m.id, ok: false, error: data.refused } : { type: 'result', id: m.id, ok: true, data }));
 	}
 	allow() {
 		this.send(Object.assign({ type: 'welcome', pc: 'BOOTH-PC', plugin: '0.0.0', obs: '33.0.0', canControl: true, canSendClipList: true, hasController: true, cutter: true, videoApproval: false }, this.welcome));

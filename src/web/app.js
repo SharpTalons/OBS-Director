@@ -1260,6 +1260,7 @@ const idb = {
 	async removePieces(ids) {
 		const db = await this.open();
 		if (!db || !ids.length) return;
+		for (const kept of Object.values(soundKept)) for (const id of ids) delete kept[id];
 		await new Promise((res) => {
 			const tx = db.transaction('audio', 'readwrite');
 			for (const id of ids) tx.objectStore('audio').delete(id);
@@ -1547,6 +1548,7 @@ async function aacTables(file) {
 	if (had && had.key === key) return had.tables;
 	const tables = await readAac(rec.blob);
 	aacKept.set(file, { key, tables });
+	if (tables) copyMs[file] = tables.lengthMs;
 	return tables;
 }
 async function readAac(blob) {
@@ -1633,17 +1635,20 @@ async function aacPieces(file) {
 	for (let i = 0; i < t.frames.length; i += per) out.push({ id: 'aac:' + file + ':' + i, startMs: Math.round(i * ms), durMs: Math.round(Math.min(per, t.frames.length - i) * ms), blob: adts(t, i, i + per) });
 	return out;
 }
-/** Decoded saved audio for [fromMs, toMs] of a recording: {sampleRate, pieces:[{atMs, buffer, offsetS, durS}]} */
-async function savedAudio(file, fromMs, toMs) {
-	const ctx = audio.ensure();
-	if (!ctx) return null;
-	/* the piece being written holds part of it: finish it now (the next starts with the next sound) */
+/** The piece being written holds part of what is wanted up to [toMs]: finishes it now (the next starts with the next sound). */
+async function finishPiece(file, toMs) {
 	const seg = audio.segment;
 	if (seg && seg.file === file && toMs > seg.startMs) {
 		const stopped = new Promise((res) => seg.rec.addEventListener('stop', () => setTimeout(res, 50), { once: true }));
 		audio.endSegment();
 		await Promise.race([stopped, new Promise((res) => setTimeout(res, 1500))]);
 	}
+}
+/** Decoded saved audio for [fromMs, toMs] of a recording: {sampleRate, pieces:[{atMs, buffer, offsetS, durS}]} */
+async function savedAudio(file, fromMs, toMs) {
+	const ctx = audio.ensure();
+	if (!ctx) return null;
+	await finishPiece(file, toMs);
 	if (swappedSpans(file).length) return composedSound(ctx, file, fromMs, toMs);
 	const segs = (await idb.forFile(file)).filter((s) => s.startMs < toMs && s.startMs + (s.durMs || 30000) > fromMs);
 	const pieces = [];
@@ -1771,7 +1776,8 @@ async function wavePieces(file) {
 async function wholePiece(ctx, sg) {
 	const rate = ctx.sampleRate, out = ctx.createBuffer(1, Math.max(1, Math.round(sg.durMs * rate / 1000)), rate), to = out.getChannelData(0);
 	const got = await composedSound(ctx, sg.composed, sg.startMs, sg.startMs + sg.durMs);
-	for (const p of got ? got.pieces : []) {
+	if (!got) throw new Error('unreadable');
+	for (const p of got.pieces) {
 		const at = Math.round((p.atMs - sg.startMs) * rate / 1000), off = Math.round(p.offsetS * rate), n = Math.round(p.durS * rate);
 		for (let ch = 0; ch < p.buffer.numberOfChannels; ch++) {
 			const d = p.buffer.getChannelData(ch);
@@ -1781,6 +1787,11 @@ async function wholePiece(ctx, sg) {
 	return out;
 }
 
+/**
+ * A play longer than this is decoded a stretch at a time, a minute or so ahead, so hours of sound are never held at once
+ * (decoded, they are about 1.4 GB an hour).
+ */
+const LONG_PLAY_MS = 15 * 60000, STRETCH_MS = 30000;
 /**
  * Plays saved audio: a clip, a stretch of the trimmer, or an AAC file. It can pause and move to any
  * point ([seek]); the live mix is lowered only while it sounds.
@@ -1796,6 +1807,14 @@ const player = {
 	pausedAt: 0,
 	got: null,
 	turn: 0,
+	/** how much is decoded ahead of a long play, ms */
+	AHEAD: 60000,
+	/** goes up each time what is scheduled is thrown away; the session time scheduled up to */
+	round: 0,
+	feeding: -1,
+	upTo: 0,
+	/** a long play whose first stretch is still being decoded: its clock hasn't started */
+	starting: false,
 	/** paused by something outside the page, which may let it go on again */
 	outside: false,
 	/** the silent element that plays beside the decoded sound, see [keeper] */
@@ -1818,7 +1837,11 @@ const player = {
 		if (!startPaused) keeper.play(this.holder);
 		/* only the newest play goes on after the wait for its sound; a Stop meanwhile ends it too */
 		const turn = this.turn;
-		const got = await savedAudio(file, fromMs, toMs);
+		let got;
+		if (toMs - fromMs - (skips || []).reduce((sum, [a, b]) => sum + Math.max(0, b - a), 0) > LONG_PLAY_MS) {
+			await finishPiece(file, toMs);
+			got = audio.ensure() && (await soundSpans(file)).some((x) => x.startMs < toMs && x.startMs + x.durMs > fromMs) ? { long: true, pieces: [] } : null;
+		} else got = await savedAudio(file, fromMs, toMs);
 		const onPc = got ? false : await soundOnPc(file, fromMs, toMs);
 		if (turn !== this.turn) return;
 		if (!got) { keeper.pause(); return toast(onPc ? ON_PC : 'No audio saved in this browser for that part. Listen in this browser to keep it.'); }
@@ -1835,7 +1858,7 @@ const player = {
 			audio.duck(true);
 		}
 		/* the bars and times update in place (see tick); this only notices the end */
-		this.timer = setInterval(() => { if (!this.paused && (!audio.ctx || audio.ctx.currentTime >= this.endAt)) this.finish(); }, 250);
+		this.timer = setInterval(() => { if (this.paused) return; if (!audio.ctx || (!this.starting && audio.ctx.currentTime >= this.endAt)) this.finish(); else this.feed(); }, 250);
 		render();
 	},
 	/** The clip's own way to the speakers: the saved sound joins the output here, and the spectrum listens here. */
@@ -1886,24 +1909,71 @@ const player = {
 		for (const [a, b] of this.parts || [[this.fromMs, this.toMs]]) {
 			if (b <= ms) continue;
 			const from = Math.max(a, ms);
-			for (const p of this.got.pieces) {
-				const x = Math.max(from, p.atMs), y = Math.min(b, p.atMs + p.durS * 1000);
-				if (y <= x) continue;
-				const src = ctx.createBufferSource();
-				src.buffer = p.buffer;
-				src.connect(this.wire());
-				src.start(when + (x - from) / 1000, p.offsetS + (x - p.atMs) / 1000, (y - x) / 1000);
-				this.sources.push(src);
-			}
 			this.timeline.push([when, from, b]);
 			when += (b - from) / 1000;
 		}
 		this.startedAt = t0;
 		this.base = ms;
 		this.endAt = when;
+		this.upTo = ms;
+		this.starting = !!this.got.long;
+		if (this.got.long) this.feed(); else this.schedule(this.got.pieces, ms, this.toMs);
+	},
+	/** Each of [pieces] between [lo] and [hi] of the session, at its place on [timeline]. */
+	schedule(pieces, lo, hi) {
+		const ctx = audio.ctx;
+		for (const [when, from, to] of this.timeline) {
+			for (const p of pieces) {
+				const x = Math.max(from, lo, p.atMs), y = Math.min(to, hi, p.atMs + p.durS * 1000);
+				if (y <= x) continue;
+				let at = when + (x - from) / 1000, offset = p.offsetS + (x - p.atMs) / 1000, dur = (y - x) / 1000;
+				/* decoded too late for its start: what is past is left out, so the rest stays in its place */
+				const late = this.got.long ? ctx.currentTime - at : 0;
+				if (late > 0) { at += late; offset += late; dur -= late; }
+				if (dur <= 0) continue;
+				const src = ctx.createBufferSource();
+				src.buffer = p.buffer;
+				src.connect(this.wire());
+				src.start(at, offset, dur);
+				/* what has played is let go of, and more is decoded (a page in the background may run its timers late) */
+				src.onended = () => { const i = this.sources.indexOf(src); if (i >= 0) this.sources.splice(i, 1); this.feed(); };
+				this.sources.push(src);
+			}
+		}
+	},
+	/** How much of what is still to play lies before session time [ms]. */
+	aheadTo(ms) {
+		const pos = this.posMs();
+		return (this.timeline || []).reduce((sum, [, from, to]) => sum + Math.max(0, Math.min(to, ms) - Math.max(from, pos)), 0);
+	},
+	/** A long play: decodes and schedules stretches until enough lies ahead. */
+	async feed() {
+		const round = this.round;
+		if (!this.got || !this.got.long || this.paused || this.feeding === round) return;
+		this.feeding = round;
+		try {
+			while (round === this.round && !this.paused && this.upTo < this.toMs && this.aheadTo(this.upTo) < this.AHEAD) {
+				const a = this.upTo, b = Math.min(this.toMs, a + STRETCH_MS);
+				/* with OBS's sound in the session, a little either side, so a change of source at the border is blended */
+				const margin = swappedSpans(this.file).length ? 2 * BLEND_MS : 0;
+				const got = await savedAudio(this.file, a - margin, b + margin).catch((e) => { applog.add('W', 'A stretch of the sound couldn’t be read: ' + (e && e.message)); return null; });
+				if (round !== this.round) return;
+				/* the first is here: the clock starts now, so none of it is missed */
+				if (this.starting) {
+					const wait = audio.ctx.currentTime + 0.05 - this.startedAt;
+					for (const x of this.timeline) x[0] += wait;
+					this.startedAt += wait;
+					this.endAt += wait;
+					this.starting = false;
+				}
+				if (got) this.schedule(got.pieces, a, b);
+				this.upTo = b;
+			}
+		} finally { if (this.feeding === round) this.feeding = -1; }
 	},
 	stopSources() {
-		for (const s of this.sources) { try { s.stop(); } catch { /* done */ } }
+		this.round++;
+		for (const s of this.sources) { s.onended = null; try { s.stop(); } catch { /* done */ } }
 		this.sources = [];
 	},
 	/** An OBS recording's AAC file saved in this browser. Too long to decode at once, so it streams from an <audio>. */
@@ -1941,6 +2011,7 @@ const player = {
 		if (this.paused) return this.pausedAt;
 		if (this.el) return this.el.currentTime * 1000;
 		if (!audio.ctx) return 0;
+		if (this.starting) return this.base;
 		/* where the sound is now, the cut-outs jumped */
 		const now = audio.ctx.currentTime;
 		for (const [at, from, to] of this.timeline || []) if (now < at + (to - from) / 1000) return Math.max(from, from + (now - at) * 1000);
@@ -2538,16 +2609,42 @@ function obsClips(file) {
 let aacSizes = {};
 /** Whether [aacSizes] has been read: till then a copy isn't said to be missing. */
 let aacLoaded = false;
-idb.aacSizes().then((x) => { aacSizes = x; aacLoaded = true; render(); });
+idb.aacSizes().then((x) => {
+	aacSizes = x;
+	aacLoaded = true;
+	render();
+	/* how long the copies in the sessions are */
+	copyLengths(recordings.flatMap((r) => swappedSpans(r.file))).then(() => { render(); pruneCopies(settings.keepDays); }).catch(() => {});
+});
 /** The sound this browser kept for each session: {file: {piece's id: [startMs, durMs]}}. */
 let soundKept = {};
 idb.soundSpans().then((x) => {
 	for (const f of Object.keys(soundKept)) x[f] = Object.assign(x[f] || {}, soundKept[f]);
 	soundKept = x;
+	soundLoaded = true;
 	render();
 });
-const soundMs = (file) => Object.values(soundKept[file] || {}).reduce((sum, [, ms]) => sum + ms, 0);
-const soundEnd = (file) => Math.max(0, ...Object.values(soundKept[file] || {}).map(([at, ms]) => at + ms));
+/** Whether [soundKept] has been read. */
+let soundLoaded = false;
+/** How long each copy read so far is, by file, in ms. */
+const copyMs = {};
+/**
+ * Where session [file] has sound in this browser, in order, without reading anything: its own pieces, and OBS's copy
+ * where that is the sound and still here (swap.js's plan, as playing uses it): [{startMs, durMs}].
+ */
+function soundRuns(file) {
+	const segs = Object.values(soundKept[file] || {}).map(([startMs, durMs]) => ({ startMs, durMs }));
+	const spans = swappedSpans(file).filter(swappedHere);
+	if (!spans.length) return segs.sort((a, b) => a.startMs - b.startMs);
+	/* a copy not read yet is taken to reach as far as its stretches */
+	const lengths = {};
+	for (const x of spans) lengths[x.file] = copyMs[x.file] || Number.MAX_SAFE_INTEGER;
+	return SwapSound.plan(spans, lengths, segs, 0, Infinity).map((p) => ({ startMs: p.fromMs, durMs: p.toMs - p.fromMs }));
+}
+const soundMs = (file) => soundRuns(file).reduce((sum, x) => sum + x.durMs, 0);
+const soundEnd = (file) => Math.max(0, ...soundRuns(file).map((x) => x.startMs + x.durMs));
+/** Whether session [file] has sound of its own to speak of: here, or OBS's copy in it, which Sync brings back. */
+const soundHeld = (file) => soundMs(file) > 0 || swappedSpans(file).length > 0;
 const aacCopies = {};
 /*
  * OBS's sound in the session itself: once a recording's sound is here, it takes the place of this browser's own in the parts
@@ -2638,8 +2735,10 @@ async function swapPass() {
 		if (swapAgain) { swapAgain = false; setTimeout(swapPass, 0); }
 	}
 }
+/** Whether someone listens to a recording as it runs. */
+function listeningLive() { return state.listening && state.link === 'connected' && !!(state.status && state.status.recActive); }
 /** Whether working now would disturb: someone listens to a live recording, or has a session's sound in hand. */
-const swapWaits = (file) => (state.listening && state.link === 'connected' && !!(state.status && state.status.recActive))
+const swapWaits = (file) => listeningLive()
 	|| !!view.edit || !!document.querySelector('dialog.studio') || (!!player.key && player.file === file);
 function saySwap(file, s) {
 	const had = swapStates[file];
@@ -5684,11 +5783,34 @@ function deleteAllClips() {
 }
 /** Sessions [gone] were deleted: a copy that was part of their sound goes with the last of them. */
 function releaseCopies(gone) {
-	for (const file of new Set(gone.flatMap((r) => (r.obs || []).filter((x) => x.swapped).map((x) => x.file)))) {
-		if (copyUsed(file)) continue;
-		idb.aacDelete(file);
-		delete aacSizes[file];
+	for (const file of new Set(gone.flatMap((r) => (r.obs || []).filter((x) => x.swapped).map((x) => x.file)))) dropCopy(file);
+}
+/** Deletes the saved copy of [file], unless a session's sound is that copy. */
+function dropCopy(file) {
+	if (copyUsed(file)) return;
+	idb.aacDelete(file);
+	delete aacSizes[file];
+}
+/**
+ * Keeping sound for [days] days: a session with no clips whose sound is OBS's copy lets it go, as its own pieces go (see
+ * idb.prune), once both it and the copy are older than that. The copy stays while another session uses it.
+ */
+async function pruneCopies(days) {
+	if (!days) return;
+	const cutoff = Date.now() - days * 86400000, gone = [];
+	for (const r of recordings) {
+		if (!r.session || r.live || r.clips.length || (r.startedAt || Infinity) + (r.durationMs || 0) >= cutoff) continue;
+		const files = [...new Set(swappedSpans(r.file).map((x) => x.file))];
+		if (!files.length) continue;
+		/* a copy synced lately stays its days */
+		const recs = await Promise.all(files.map((f) => idb.aacGet(f)));
+		if (recs.every((x) => !x || x.at < cutoff)) gone.push(r);
 	}
+	if (!gone.length) return;
+	const were = gone.map((r) => Object.assign({}, r, { obs: r.obs.map((x) => Object.assign({}, x)) }));
+	for (const r of gone) for (const x of r.obs) { delete x.swapped; delete x.alignMs; }
+	saveRecordings();
+	releaseCopies(were);
 }
 const clipCount = () => recordings.reduce((n, r) => n + r.clips.length, 0);
 /** The clips chosen in Select: starred together, or deleted together with Undo. */
@@ -5901,7 +6023,7 @@ function removeObs(file) {
 		/* its save was wanted (and may have been stopped or skipped meanwhile): it carries on */
 		if (want) syncPending();
 	},
-		saved ? () => { idb.aacDelete(file); delete aacSizes[file]; } : undefined);
+		saved ? () => dropCopy(file) : undefined);
 	return true;
 }
 
@@ -5990,7 +6112,7 @@ function clipSoundLine(r, c) {
 	if (!line) return null;
 	const now = who === 'both' ? 'OBS and browser sound' : 'Browser’s sound';
 	/* without the session's own sound there is nothing for OBS's to go into */
-	const act = soundMs(r.file) ? line.act : undefined;
+	const act = soundHeld(r.file) ? line.act : undefined;
 	if (line.act === 'Sync') return { words: now, act };
 	if (line.words === 'OBS’s sound is on this browser' || spans.every(swappedHere)) return { words: now };
 	return Object.assign({}, line, { act });
@@ -6027,7 +6149,7 @@ function swapRow(line, key, onAct) {
 
 /* ---------- the list's cards (ui/PageLogic.kt listSessions) ---------- */
 /** A session with a card of its own: it has clips, or sound of its own that is a minute long or has a recording with it. */
-const keptSession = (r) => !!r.session && (r.clips.length > 0 || soundMs(r.file) >= 60000 || (soundMs(r.file) > 0 && obsFiles(withOpen(r)).length > 0));
+const keptSession = (r) => !!r.session && (r.clips.length > 0 || soundMs(r.file) >= 60000 || (soundHeld(r.file) && obsFiles(withOpen(r)).length > 0));
 /**
  * The cards: one for each kept session, with the clips marked in it, and one for each OBS recording no session card holds (or
  * that older entries have clips in). {id, r: the session's entry or null, full: with the stretch OBS records now, startedAt,
@@ -6100,7 +6222,8 @@ function cardLoud(card, all) {
 		}
 		return best;
 	};
-	return { loud, files: (soundMs(card.id) ? [card.id] : []).concat([...new Set(spans.map((x) => 'aac:' + x.file))]) };
+	/* a copy that is in the session is pictured with the session */
+	return { loud, files: (soundMs(card.id) ? [card.id] : []).concat([...new Set(spans.filter((x) => !swappedHere(x)).map((x) => 'aac:' + x.file))]) };
 }
 /** What deleting session [card] takes, and what stays. */
 function deleteSessionWords(card) {
@@ -6135,7 +6258,7 @@ function deleteSession(card) {
 			saveSettings();
 			saveRecordings();
 			syncPending();
-		}, () => { idb.remove(r.file); for (const f of gone) { idb.aacDelete(f); delete aacSizes[f]; } });
+		}, () => { idb.remove(r.file); releaseCopies([r]); for (const f of gone) dropCopy(f); });
 	} };
 	render();
 }
@@ -6232,7 +6355,7 @@ function sessionLoud(file, all) {
 }
 /** Reads a recording's sound for the list's pictures (once a picture of it is seen), and repaints the pictures as it comes. */
 function rlLoad(rf) {
-	const may = () => view.name === 'recordings' && !view.edit && !view.fullPlayer && !document.querySelector('dialog.studio');
+	const may = () => view.name === 'recordings' && !listeningLive() && !view.edit && !view.fullPlayer && !document.querySelector('dialog.studio');
 	/* asked for again while it is being read, the list takes the reading back */
 	if (rl.repainting || !may()) return;
 	rl.loading.add(rf);
@@ -6315,14 +6438,14 @@ function clipItemRow(x, q) {
 	const on = nowPlaying() === key, playing = on && !player.paused;
 	const tid = (hasVideo ? 'still:' : 'snd:') + key;
 	const thumb = lazy(h('button.sp-thumb' + (hasVideo ? '.video' : ''), { type: 'button', 'data-key': 'thumb:' + cssId(c.id), tabindex: selecting ? '-1' : undefined,
-		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c) + '. ' + (x.n || '') + ', ' + clipLength(keptMs(c)),
+		'aria-label': (playing ? 'Stop ' : on ? 'Carry on playing ' : 'Play ') + shortName(c) + '. ' + (x.n || '') + ', ' + clipLength(keptMs(c)) + (hasVideo ? '' : waveSaid(waveState(r.file, c.startMs, c.endMs))),
 		onclick: selecting ? pick : () => (playing ? player.stop() : on ? player.toggle() : player.play(key, r.file, c.startMs, c.endMs, c.startMs, c.skips)) },
 	hasVideo ? null : h('div.sp-tbars.flat', { 'aria-hidden': 'true' }),
 	h('span.sp-tnum', { 'aria-hidden': 'true' }, String(x.n || '·')), ' ', h('span.sp-tlen', { 'aria-hidden': 'true' }, clipLength(keptMs(c))),
 	on ? h('span.sp-ton', { 'aria-hidden': 'true' }, icon(playing ? 'stop' : 'play', 22)) : null), tid, (el) => {
 		if (hasVideo) { const u = heroStill(file, x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); el.dataset.still = file + '@' + Math.round(x.fc.startMs + Math.min(3000, keptMs(x.fc) / 3)); if (u) el.style.backgroundImage = 'url("' + u + '")'; return; }
 		const old = el.querySelector('.sp-tbars');
-		if (old) soundBars(22, clipLoud(r, c, 22), 'sp-tbars', old); // drawn into its own place, again as the sound comes
+		if (old) soundBars(22, clipLoud(r, c, 22), 'sp-tbars', old, waveState(r.file, c.startMs, c.endMs)); // drawn into its own place, again as the sound comes
 		rlLoad(r.file);
 	}, [r.file]);
 	/* at most one button: Download, or Try again */
@@ -6374,11 +6497,11 @@ function sessionSound(card, loud) {
 					: h('button.sp-play', { type: 'button', 'data-key': 'sp-play:' + sid, disabled: true, 'aria-label': 'Play the session: no sound in this browser' }, icon('play', 26));
 	const N = 84;
 	const marks = card.r ? swappedStretches(card.full) : [];
-	const wave = h('div.sp-wave', { role: 'slider', tabindex: '0', 'data-key': 'sp-wave:' + sid, 'aria-label': 'The session’s sound. Tap or drag to play from that moment' + (marks.length ? '. ' + swappedWords(marks) : ''),
+	const wave = h('div.sp-wave', { role: 'slider', tabindex: '0', 'data-key': 'sp-wave:' + sid, 'aria-label': 'The session’s sound. Tap or drag to play from that moment' + waveSaid(waveStates(loud.files)) + (marks.length ? '. ' + swappedWords(marks) : ''),
 		'aria-valuemin': '0', 'aria-valuemax': String(Math.round(total / 1000)) },
 	items.map((x) => h('span.sp-lit', { style: { left: (x.s / total * 100) + '%', width: Math.max(0.6, (x.e - x.s) / total * 100) + '%' } })),
 	lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'wave:' + file, (el) => {
-		soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
+		soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el, waveStates(loud.files));
 		for (const rf of loud.files) rlLoad(rf);
 	}, loud.files),
 	obsMarks(marks, total), h('i.sp-line'), h('span.sp-bubble'));
@@ -6548,13 +6671,14 @@ function sessionSection(card, all, found = null, day = card.startedAt) {
 	if (!open) {
 		const total = cardLength(card), N = 72, marks = card.r ? swappedStretches(card.full) : [];
 		const bars = lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'strip:' + file, (el) => {
-			soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
+			soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el, waveStates(loud.files));
 			for (const rf of loud.files) rlLoad(rf);
 		}, loud.files);
 		return h(box, { 'data-sess': sid }, head,
 			h('div.rl-strip', { 'aria-hidden': 'true', onclick: toggle },
 				items.map((x) => h('span.sp-lit', { style: { left: (x.s / total * 100) + '%', width: Math.max(0.6, (x.e - x.s) / total * 100) + '%' } })), bars, obsMarks(marks, total)),
-			marks.length ? h('span.sr', swappedWords(marks)) : null);
+			marks.length ? h('span.sr', swappedWords(marks)) : null,
+			waveStates(loud.files) === 'wave' ? null : h('span.sr', WAVE_WORDS[waveStates(loud.files)]));
 	}
 	const controller = state.canSendClipList;
 	const rows = items.length ? h('div.sp-rows', items.map((x) => clipItemRow(x, '')))
@@ -7582,6 +7706,35 @@ const Wave = {
 	ready: new Map(),
 	/** pieces that couldn't be decoded: "file:startMs" to when they are tried again */
 	failed: new Map(), sweptAt: 0,
+	/** and how long each of those is; copies with nothing in them that can be read; {file: what has been looked at}, as made */
+	bad: new Map(), broken: new Set(), index: null,
+	/** what lacked a waveform at the first look, for the log's one line */
+	lacking: null, logged: false,
+	/** Whether [a]..[b] of [file] has been looked at: read, or found unreadable. */
+	lookedAt(file, a, b) {
+		if (!this.index) {
+			this.index = new Map();
+			for (const [key, ms] of [...this.read, ...this.bad]) {
+				const at = key.lastIndexOf(':'), f = key.slice(0, at), start = Number(key.slice(at + 1));
+				if (!this.index.has(f)) this.index.set(f, []);
+				this.index.get(f).push([start, start + ms]);
+			}
+			for (const [f, list] of this.index) {
+				const joined = [];
+				for (const [x, y] of list.sort((m, n) => m[0] - n[0])) {
+					const last = joined[joined.length - 1];
+					if (last && x - last[1] <= 300) last[1] = Math.max(last[1], y); else joined.push([x, y]);
+				}
+				this.index.set(f, joined);
+			}
+		}
+		return (this.index.get(file) || []).some(([x, y]) => a >= x - 300 && b <= y + 300);
+	},
+	/** Whether there is any figure of [a]..[b] of [file]. */
+	any(file, a, b) {
+		for (let k = Math.floor(a / this.CHUNK); k * this.CHUNK < b; k++) if (this.chunks.has(file + ':' + k)) return true;
+		return false;
+	},
 	/** Holds the reading back until the function returned is called. */
 	hold() {
 		this.held++;
@@ -7610,8 +7763,14 @@ const Wave = {
 			try {
 				if (!buf) buf = sg.composed ? await wholePiece(ctx, sg) : await decodePiece(ctx, sg, true);
 				this.fill(file, sg.startMs, buf);
+				this.bad.delete(key);
 				this.done(file, sg.startMs, sg.durMs || 0);
-			} catch { this.failed.set(key, Date.now() + 60000); }
+			} catch {
+				this.failed.set(key, Date.now() + 60000);
+				this.bad.set(key, sg.durMs || 30000);
+				this.index = null;
+				this.version++;
+			}
 			await new Promise((res) => setTimeout(res, 0)); // let the page breathe between pieces
 			return true;
 		});
@@ -7654,7 +7813,9 @@ const Wave = {
 		try {
 			await this.free();
 			/* "aac:file": the recording's own sound, saved from the PC */
-			const todo = (await wavePieces(file)).filter((sg) => !this.isRead(file, sg));
+			const pieces = await wavePieces(file);
+			if (!pieces.length && file.startsWith('aac:') && aacSizes[file.slice(4)] !== undefined && !this.broken.has(file)) { this.broken.add(file); this.version++; }
+			const todo = pieces.filter((sg) => !this.isRead(file, sg));
 			let shown = performance.now();
 			while (todo.length) {
 				const mid = job.near();
@@ -7681,6 +7842,7 @@ const Wave = {
 	/** A piece of [file] has its figures: kept, so it isn't read again. */
 	done(file, startMs, durMs) {
 		this.read.set(file + ':' + startMs, durMs);
+		this.index = null;
 		this.reads.push({ id: file + '@' + startMs, file, startMs, durMs });
 		this.saveSoon();
 	},
@@ -7709,12 +7871,15 @@ const Wave = {
 			for (let i = 0; i < c.length; i++) c[i] = Math.max(c[i], (x.bytes[i] / 255) ** 2);
 		}
 		this.scales.clear();
+		this.index = null;
 		this.version++;
 	},
 	/** The figures of one recording, or of all, go with its sound. */
 	forget(file) {
 		const mine = (key) => file === undefined || key.startsWith(file + ':');
-		for (const m of [this.chunks, this.read, this.failed, this.ready]) for (const key of [...m.keys()]) if (mine(key)) m.delete(key);
+		this.index = null;
+		if (file === undefined) this.broken.clear(); else this.broken.delete(file);
+		for (const m of [this.chunks, this.read, this.failed, this.ready, this.bad]) for (const key of [...m.keys()]) if (mine(key)) m.delete(key);
 		for (const set of [this.tried, this.dirty]) for (const key of [...set]) if (mine(key)) set.delete(key);
 		this.reads = this.reads.filter((x) => file !== undefined && x.file !== file);
 		if (file === undefined) this.whole.clear(); else this.whole.delete(file);
@@ -7748,24 +7913,38 @@ const Wave = {
 	strained: () => state.stream && audio.dropouts.some((t) => performance.now() - t < 10000),
 	/** Reads what has no figures yet, when idle: what the screen wanted first, then every recording, the newest first. */
 	async sweep() {
-		if (this.sweeping || document.hidden || this.strained()) return;
+		if (this.sweeping || document.hidden || this.strained() || listeningLive()) return;
 		this.sweeping = true;
 		try {
-			const all = recordings.map((r) => r.file).concat(Object.keys(aacSizes).map((f) => 'aac:' + f)), kept = new Set(all);
+			if (!this.lacking && soundLoaded && aacLoaded) this.lacking = new Set(recordings.filter((r) => waveState(r.file) === 'making').map((r) => r.file));
+			/* what a screen asked for first, then the newest first */
+			const all = recordings.slice().sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)).map((r) => r.file).concat(Object.keys(aacSizes).map((f) => 'aac:' + f)), kept = new Set(all);
 			/* a look at everything again now and then: what was missed is found */
 			if (Date.now() - this.sweptAt > 120000) { this.sweptAt = Date.now(); this.whole.clear(); }
 			for (const file of new Set([...this.want].reverse().concat(all))) {
 				/* what a screen is reading comes first */
-				if (this.strained() || document.hidden || this.running.size) break;
+				if (this.strained() || document.hidden || this.running.size || listeningLive()) break;
 				/* one a screen is reading is left to it */
 				if (!kept.has(file) || this.whole.has(file) || this.running.has(file)) continue;
 				const before = this.version;
-				await this.loadAll(file, () => (this.strained() || document.hidden ? null : 0), () => {});
+				await this.loadAll(file, () => (this.strained() || document.hidden || listeningLive() ? null : 0), () => {});
 				const waits = [...this.failed.keys()].some((k) => k.startsWith(file + ':') && this.failed.get(k) > 0 && !this.read.has(k));
 				if (!this.strained() && !document.hidden && !waits) { this.whole.add(file); this.want.delete(file); }
 				if (this.version !== before && (view.name === 'recordings' || view.name === 'monitor') && !document.querySelector('dialog[open]')) render();
 			}
+			/* kept at once: a page closed soon after doesn't make them again */
+			await this.save();
+			this.tell();
 		} catch { /* no sound to read here */ } finally { this.sweeping = false; }
+	},
+	/** One line in the log, once everything has its waveform or can't have one. */
+	tell() {
+		if (this.logged || !this.lacking) return;
+		const states = recordings.filter((r) => !r.live).map((r) => [r.file, waveState(r.file)]);
+		if (states.some(([, s]) => s === 'making')) return;
+		this.logged = true;
+		const count = (is) => states.filter(([f, s]) => s === is && (is !== 'wave' || this.lacking.has(f))).length;
+		if (states.some(([f, s]) => s !== 'wave' || this.lacking.has(f))) applog.add('I', 'Waveforms: ' + count('wave') + ' made, ' + count('none') + ' with no sound, ' + count('unreadable') + ' unreadable');
 	},
 	/** Puts one decoded piece starting at [startMs] into [file]'s 10 ms bins (the loudest sample of each). */
 	fill(file, startMs, buf) {
@@ -7836,6 +8015,29 @@ const Wave = {
 		return out;
 	},
 };
+
+/* ---------- whether a waveform can be drawn (the app's words) ---------- */
+const WAVE_WORDS = { making: 'Making the waveform…', none: 'No sound in this browser', unreadable: 'Couldn’t read its sound' };
+/** What there is to draw of [from]..[to] of [file] (a session, or "aac:recording"): 'wave', or why not, one of [WAVE_WORDS]. */
+function waveState(file, from = 0, to = Infinity) {
+	if (!soundLoaded || !aacLoaded) return 'making';
+	const copy = file.startsWith('aac:') ? file.slice(4) : null;
+	const runs = !copy ? soundRuns(file) : aacSizes[copy] === undefined ? [] : [{ startMs: 0, durMs: copyMs[copy] || Number.MAX_SAFE_INTEGER }];
+	const inside = runs.map((x) => [Math.max(from, x.startMs), Math.min(to, x.startMs + x.durMs)]).filter(([a, b]) => b > a);
+	if (!inside.length) return 'none';
+	if (copy && Wave.broken.has(file)) return 'unreadable';
+	/* being heard now: drawn as it comes in */
+	const live = (session && session.id === file) || (audio.segment && audio.segment.file === file);
+	if (!live && !inside.every(([a, b]) => Wave.lookedAt(file, a, b))) return 'making';
+	return inside.some(([a, b]) => Wave.any(file, a, Math.min(b, a + 24 * 3600000))) ? 'wave' : live ? 'making' : 'unreadable';
+}
+/** The same for a picture made of several [files]. */
+function waveStates(files) {
+	const all = files.map((f) => waveState(f));
+	return ['making', 'wave', 'unreadable'].find((x) => all.includes(x)) || 'none';
+}
+/** ". No sound in this browser" for a screen reader's name; '' where there is a waveform. */
+const waveSaid = (state) => (state === 'wave' ? '' : '. ' + WAVE_WORDS[state]);
 
 /* ---------- the sound's bars ----------
  * The one measure and the one drawing of the sound's bars, everywhere sound is drawn (the app's ui/Bars.kt): 1.5 px wide,
@@ -12352,15 +12554,25 @@ function showOver(dlg, places, refocus) {
 	if (back) { view.pgFocus = null; back.focus({ preventScroll: true }); }
 }
 /** A sound as bars: at(k) gives bar k's loudness (0..1), or null where nothing is known, drawn as a quiet flat line, never made up. */
-function soundBars(n, at, cls, into) {
+function soundBars(n, at, cls, into, state = 'wave') {
+	/* words in place of bars: a blank or flat strip could mean anything */
+	if (state !== 'wave') {
+		const el = into || h('div.' + (cls || 'sound-bars'), { 'aria-hidden': 'true' });
+		el.classList.remove('flat');
+		el.classList.add('said');
+		el.replaceChildren(h('span.wave-say', WAVE_WORDS[state]));
+		el._bars = () => {};
+		return el;
+	}
 	let any = false;
 	for (let k = 0; k < n && !any; k++) any = at(k, n) != null;
 	const el = into || h('div.' + (cls || 'sound-bars'), { 'aria-hidden': 'true' });
 	el.classList.toggle('flat', !any);
-	if (!el.firstElementChild) el.append(h('canvas'));
+	el.classList.remove('said');
+	if (!el.querySelector('canvas')) el.replaceChildren(h('canvas'));
 	/* drawn once it has a size, and again whenever that changes: as many bars as fit, [at](k, of) giving each its height */
 	el._bars = () => {
-		const pen = canvasPen(el.firstChild);
+		const canvas = el.querySelector('canvas'), pen = canvas && canvasPen(canvas);
 		if (!pen) return;
 		const { g, w, h: hh } = pen, m = barMeasure(cls === 'sp-bars'), count = m.count(w), left = m.left(w, count);
 		g.fillStyle = getComputedStyle(el).color;
@@ -12368,6 +12580,8 @@ function soundBars(n, at, cls, into) {
 			const v = at(k, count);
 			/* a recording's stretch with nothing known: a thin dim line, never a bar */
 			if (v == null && cls === 'sp-bars') { g.globalAlpha = 0.45; g.fillRect(left + k * m.pitch, hh / 2 - 0.5, m.pitch, 1); g.globalAlpha = 1; continue; }
+			/* true silence: a thin line */
+			if (v != null && v < 0.002) { g.fillRect(left + k * m.pitch, hh / 2 - 0.5, m.pitch, 1); continue; }
 			soundBar(g, left + k * m.pitch, hh / 2, hh * (v == null ? 0.04 : Math.max(0.06, Math.min(1, v))), m);
 		}
 	};
@@ -12714,7 +12928,10 @@ function heroStill(file, ms) {
 /** The clip's sound as bars, for its picture: the real loudness once it's read, a quiet flat line till then. */
 function heroWave(r, c) {
 	const w = waveFor(r.file, c.startMs, c.endMs), n = 56, span = Math.max(1, c.endMs - c.startMs);
-	return soundBars(n, (k, of) => { const v = w && w.env ? loudAt(w, c.startMs + span * (k + 0.5) / of) : null; return v == null ? null : Math.max(0.08, v * 1.6); }, 'ci-wave');
+	const state = waveState(r.file, c.startMs, c.endMs);
+	return soundBars(n, (k, of) => { const v = w && w.env ? loudAt(w, c.startMs + span * (k + 0.5) / of) : null; return v == null ? null : v < 0.001 ? 0 : Math.max(0.08, v * 1.6); }, 'ci-wave', null,
+		/* read, but not yet taken up for this picture */
+		state === 'wave' && !(w && w.env) ? 'making' : state);
 }
 
 /** What Share and Save make of clip [c]'s sound, in bytes: [clipWav]'s 16-bit stereo .wav of what the clip keeps. */
@@ -12797,7 +13014,7 @@ function clipPageRows(r, c, key, close) {
 	};
 	const canVideo = hasVideo && controller;
 	const still = hasVideo && x.fileClip ? heroStill(x.file, x.fileClip.startMs + Math.min(3000, lenMs / 3)) : null;
-	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': (canVideo ? 'The video, ' : 'The sound, ') + clipLength(lenMs) + '. Play it.',
+	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': (canVideo ? 'The video, ' : 'The sound, ') + clipLength(lenMs) + (hasVideo ? '' : waveSaid(waveState(r.file, c.startMs, c.endMs))) + '. Play it.',
 		onclick: canVideo ? playVideo : playAudio, style: still ? { backgroundImage: 'url("' + still + '")' } : undefined },
 		hasVideo ? null : heroWave(r, c),
 		h('span.ci-pic-play', { 'aria-hidden': 'true' }, icon('play', 30)),

@@ -1022,6 +1022,19 @@ button.ci-row:hover { background: var(--surface); }
 /* where the sound is OBS's: a thin line under the bars, its legend, and the one quiet line about it */
 .obs-mark { position: absolute; bottom: 1px; height: 2.5px; min-width: 2.5px; border-radius: 2px; background: var(--muted); pointer-events: none; }
 .ci-pic .obs-mark { bottom: 4px; }
+/* words in place of a waveform: the box grows to hold them */
+:is(.sp-bars, .sp-tbars, .ci-wave).said { justify-content: center; text-align: center; }
+.wave-say { font-size: 0.8125rem; line-height: 1.25; font-weight: 500; }
+.sp-bars.said { position: static; min-height: inherit; padding: 4px 8px; }
+.sp-wave:has(.said), .rl-wavecol .sp-wave:has(.said), .rl-strip:has(.said) { height: auto; display: grid; align-items: center; }
+.sp-wave:has(.said) { min-height: 48px; }
+.rl-strip:has(.said) { min-height: 36px; }
+/* a clip's small picture: as much as its room takes, and the whole of it is in its name for a screen reader */
+.sp-thumb:has(.said) { height: calc(40px + 2.5rem); }
+.sp-tbars.said { inset: 29px 3px calc(0.975rem + 8px); overflow: hidden; }
+.rl-wavecol .sp-nums { z-index: 1; }
+.sp-tbars .wave-say { font-size: 10px; line-height: 10px; }
+.ci-wave.said { inset: 8px 12px auto; }
 .obs-legend { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: max(10px, .75rem); color: var(--muted); }
 .obs-legend i { width: 20px; height: 3px; border-radius: 2px; background: var(--muted); }
 .swap-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-width: 0; font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted); }

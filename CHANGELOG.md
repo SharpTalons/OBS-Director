@@ -16,6 +16,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: Settings has a Spectrum page with an Averaging slider, a Speed slider and a live example.
 - Browser: Save as copy asks for the copy’s name, and that name shows wherever the clip’s does.
 - Browser: deleting clips that have Clip Studio projects names them first and asks: Delete or Keep.
+- Browser: every session and clip gets its waveform soon after the page opens, or says why there is none.
 
 ### Changed
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
@@ -32,6 +33,9 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: the player shows the spectrum only; the RTA and Waveform switch is gone.
 
 ### Fixed
+- Browser: playing hours of a session no longer needs gigabytes of memory, and starts at once.
+- Browser: a session whose sound is all OBS’s keeps its card and Play; a copy the browser cleared can be
+  synced again.
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
 - Browser: at large text, the lines of a question’s title no longer run into each other.
 

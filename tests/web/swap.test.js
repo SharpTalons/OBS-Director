@@ -66,13 +66,15 @@ const session = (id, obs, clips = []) => ({ file: id, session: true, startedAt: 
 /** OBS's stretch [from]..[to] (ms) of a session whose time t is the mix's M + t, its clock [off] ms out. */
 const obs = (file, from, to, off = 0, M = 2000) => ({ file, fromMs: from, toMs: to, fileStartMs: M + from - off });
 
-function check(name, recordings, body) {
+function check(name, recordings, body, setup = () => {}) {
 	test(name, async () => {
 		const context = await browser.newContext({ viewport: { width: 412, height: 900 }, locale: 'en-GB' });
 		const pc = new Pc(), errors = [];
 		try {
 			pc.answer = 'denied';
+			setup(pc);
 			await pc.attach(context);
+			await context.route(`http://${HOST}/aac/**`, async (route) => { await pc.copyWait; return route.fulfill({ status: 200, body: Buffer.from(COPY, 'base64'), headers: { 'Content-Type': 'audio/mp4' } }); });
 			const page = await context.newPage();
 			page.setDefaultTimeout(20000);
 			page.on('pageerror', (e) => errors.push(String(e.stack || e)));
@@ -86,7 +88,7 @@ function check(name, recordings, body) {
 			await page.addInitScript(() => { window.AudioContext = class extends AudioContext { constructor(o) { super(Object.assign({}, o, { sampleRate: 48000 })); } }; });
 			await page.goto(`http://${HOST}/`);
 			await page.waitForFunction(() => render.ready);
-			await body(page);
+			await body(page, pc);
 			assert.deepEqual(errors, [], 'errors on the page');
 		} finally {
 			await context.close();
@@ -328,4 +330,287 @@ check('a copy shorter than its stretch leaves the stretch as long as it was', [s
 test('a lost connection in the middle of a short stretch: shorter windows are matched either side of it', async () => {
 	const sound = { gapped: (a, b) => a < 20000 && b > 15000, measure: async () => 120, quietest: async (ms) => ms };
 	assert.deepEqual(await S.lineUp(5000, 33000, sound), { stretches: [{ fromMs: 5000, toMs: 33000, alignMs: 120 }] });
+});
+
+/* ---------------- the list and OBS's sound together ---------------- */
+/** A PC that gives the recording's sound when asked, as the real one does. */
+function aacFromPc(pc) {
+	pc.on['recording.aac'] = () => ({ state: 'ready', token: 't', bytes: 0, trackMatchesLive: true });
+}
+const toList = async (page) => { await page.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Recordings/ }).click(); };
+const cards = (page) => page.locator('.rl-card.rl-sess');
+const copyHere = (page) => page.evaluate(() => idb.aacGet('one.mkv').then(Boolean));
+const evict = (page) => page.evaluate(async () => { const db = await idb.open(); await new Promise((ok) => { const tx = db.transaction('aac', 'readwrite'); tx.objectStore('aac').delete('one.mkv'); tx.oncomplete = ok; }); });
+const reopen = async (page) => { await page.reload(); await page.waitForFunction(() => render.ready); await toList(page); };
+/** A session OBS's sound replaced altogether: no piece of this browser's own is left. */
+async function replaced(page) {
+	await keepOwn(page, 'session-a');
+	await putCopy(page, 'one.mkv');
+	await swapped(page);
+	await until(() => pieces(page), (p) => !p.length, 'own pieces go');
+}
+const whole = (clips) => [session('session-a', [obs('one.mkv', 0, 30000, 100)], clips)];
+
+check('a session whose sound is all OBS’s keeps its card, Play and delete words; its copy goes only once Undo has run out', whole(), async (page) => {
+	await replaced(page);
+	await reopen(page);
+	await cards(page).waitFor();
+	await page.getByRole('button', { name: 'Play the session' }).click();
+	await until(() => page.evaluate(() => player.key), (k) => k === 'session:session-a', 'plays');
+	await page.evaluate(() => player.stop());
+	await page.getByRole('button', { name: /^More about/ }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete this session' }).click();
+	const ask = page.getByRole('dialog').filter({ hasText: 'Its 1 minutes of sound are deleted from this browser.' });
+	await ask.getByRole('button', { name: 'Delete', exact: true }).click();
+	await until(() => cards(page).count(), (n) => n === 0, 'gone');
+	assert.ok(await copyHere(page), 'the copy waits for Undo');
+	await page.getByRole('button', { name: 'Undo' }).click();
+	await until(() => cards(page).count(), (n) => n === 1, 'back');
+	assert.ok(await copyHere(page));
+	await page.getByRole('button', { name: /^More about/ }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete this session' }).click();
+	await ask.getByRole('button', { name: 'Delete', exact: true }).click();
+	await until(() => copyHere(page), (v) => !v, 'gone after Undo');
+});
+
+check('with OBS’s copy thrown away and no sound of its own left, the card stays and Sync brings the sound back to its place', whole(), async (page, pc) => {
+	await replaced(page);
+	await evict(page);
+	pc.answer = 'welcome';
+	await reopen(page);
+	await page.getByText('OBS’s sound is on the PC').first().waitFor();
+	await page.locator('.rl-sess .swap-act', { hasText: 'Sync' }).click();
+	await until(() => copyHere(page), Boolean, 'copied again');
+	await page.locator('.rl-sess .swap-words', { hasText: 'OBS’s sound is in' }).waitFor();
+	await exact(page, 6750);
+}, aacFromPc);
+
+check('keeping sound for days: an old session with no clips lets its copy go, one with clips keeps it', [
+	session('session-a', [obs('one.mkv', 0, 30000, 100)]), session('session-b', [obs('two.mkv', 0, 30000, 100)], [{ id: 'c1', startMs: 4000, endMs: 9000, number: 1, note: '' }])].map((r) => Object.assign(r, { startedAt: Date.now() - 90 * 86400000 })), async (page) => {
+	await keepOwn(page, 'session-a');
+	await keepOwn(page, 'session-b');
+	await putCopy(page, 'one.mkv');
+	await putCopy(page, 'two.mkv');
+	await swapped(page, 'session-a');
+	await swapped(page, 'session-b');
+	await page.evaluate(async () => { for (const f of ['one.mkv', 'two.mkv']) { const rec = await idb.aacGet(f); rec.at -= 40 * 86400000; await idb.aacPut(rec); } settings.keepDays = 30; saveSettings(); });
+	await page.reload();
+	await page.waitForFunction(() => render.ready);
+	await until(() => copyHere(page), (v) => !v, 'released');
+	assert.ok(await page.evaluate(() => idb.aacGet('two.mkv').then(Boolean)));
+	assert.ok(!(await entry(page)).obs[0].swapped);
+});
+
+/* ---------------- playing hours of sound ---------------- */
+const LONG = 20 * 60000;
+const long = [Object.assign(session('session-a', []), { durationMs: LONG })];
+/** [LONG] of sound in 30 s pieces, at a low rate to keep the check quick. */
+const keepLong = (page) => page.evaluate(async (ms) => {
+	const x = new Float32Array(8000 * 30).map((_, i) => Math.sin(i / 3) * 0.3), blob = wavBlob(8000, x, x);
+	for (let at = 0; at < ms; at += 30000) await idb.put({ id: 'session-a-' + at, file: 'session-a', startMs: at, durMs: 30000, mime: 'audio/wav', blob, at: Date.now() });
+}, LONG);
+/** Notes what is scheduled, and how much decoded sound the player holds (in seconds). */
+const spy = () => {
+	const start = AudioBufferSourceNode.prototype.start;
+	window.sounds = [];
+	AudioBufferSourceNode.prototype.start = function (when, offset, dur) { window.sounds.push({ when, offset, dur }); return start.call(this, when, offset, dur); };
+	window.held = () => new Set(player.sources.map((s) => s.buffer).concat(((player.got && player.got.pieces) || []).map((p) => p.buffer))).size && [...new Set(player.sources.map((s) => s.buffer).concat(((player.got && player.got.pieces) || []).map((p) => p.buffer)))].reduce((sum, b) => sum + b.duration, 0);
+};
+/** The scheduled sounds follow one another with no hole and no overlap. */
+const gapless = (sounds) => {
+	const sorted = sounds.filter((s) => s.dur > 0).sort((a, b) => a.when - b.when);
+	for (let i = 1; i < sorted.length; i++) assert.ok(Math.abs(sorted[i].when - (sorted[i - 1].when + sorted[i - 1].dur)) < 0.003, 'seam ' + i + ': ' + JSON.stringify(sorted.slice(i - 1, i + 1)));
+	return sorted.reduce((sum, s) => sum + s.dur, 0);
+};
+
+check('a long session plays in stretches: a minute or two held, seeking, pausing, and on to its end', long, async (page) => {
+	await keepLong(page);
+	await page.evaluate(spy);
+	await page.evaluate((ms) => player.play('session:session-a', 'session-a', 0, ms), LONG);
+	await until(() => page.evaluate(() => held()), (s) => s >= 60, 'a minute ahead');
+	assert.ok(await page.evaluate(() => held()) <= 150, 'held ' + await page.evaluate(() => held()));
+	assert.ok(gapless(await page.evaluate(() => sounds)) >= 60);
+	await page.evaluate(() => { sounds.length = 0; player.seek(10 * 60000 + 15000); });
+	await until(() => page.evaluate(() => held()), (s) => s >= 60, 'there');
+	assert.ok(Math.abs(await page.evaluate(() => player.posMs()) - (10 * 60000 + 15000)) < 3000);
+	gapless(await page.evaluate(() => sounds));
+	await page.evaluate(() => player.pause());
+	const at = await page.evaluate(() => player.posMs());
+	assert.equal(await page.evaluate(() => player.sources.length), 0);
+	await page.evaluate(() => { sounds.length = 0; player.resume(); });
+	await until(() => page.evaluate(() => held()), (s) => s >= 60, 'again');
+	assert.ok(await page.evaluate(() => player.posMs()) >= at);
+	await page.evaluate((ms) => player.seek(ms - 2000), LONG);
+	await until(() => page.evaluate(() => player.key), (k) => !k, 'ends');
+});
+
+check('a stretch at a time, the whole of it is scheduled without a seam, however slow the first decode', long, async (page) => {
+	await keepLong(page);
+	await page.evaluate(() => { const d = BaseAudioContext.prototype.decodeAudioData; let first = true; AudioContext.prototype.decodeAudioData = function (...a) { if (!first) return d.apply(this, a); first = false; return new Promise((ok) => setTimeout(ok, 1500)).then(() => d.apply(this, a)); }; });
+	await page.evaluate(spy);
+	await page.evaluate((ms) => { player.AHEAD = ms; return player.play('session:session-a', 'session-a', 0, ms); }, LONG);
+	await until(() => page.evaluate(() => sounds.reduce((sum, s) => sum + s.dur, 0)), (s) => s > LONG / 1000 - 0.1, 'all of it');
+	gapless(await page.evaluate(() => sounds));
+});
+
+/* ---------------- the waveforms ---------------- */
+const NO_SOUND = 'No sound in this browser', MAKING = 'Making the waveform…', UNREADABLE = 'Couldn’t read its sound';
+const clip = (id, from, to) => ({ id, startMs: from, endMs: to, number: 1, note: id });
+const three = [session('session-a', [], [clip('Welcome', 4000, 9000)]), session('session-b', [], [clip('Silent', 4000, 9000)]), session('session-c', [], [clip('Broken', 4000, 9000)])];
+const keepThree = (page) => page.evaluate(async () => {
+	/* nothing is read before the page is opened again */
+	Wave.hold();
+	const x = swapMaster().slice(0, 48000 * 30);
+	await idb.put({ id: 'a0', file: 'session-a', startMs: 0, durMs: 30000, mime: 'audio/wav', blob: wavBlob(48000, x, x), at: Date.now() });
+	await idb.put({ id: 'c0', file: 'session-c', startMs: 0, durMs: 30000, mime: 'audio/wav', blob: new Blob(['not sound at all'], { type: 'audio/wav' }), at: Date.now() });
+});
+const waveLog = (page) => page.evaluate(() => JSON.stringify(applog).match(/Waveforms: [^"]*/g) || []);
+
+check('every clip and session without a waveform gets one made after the page opens, without a tap, and it is kept', three, async (page) => {
+	await keepThree(page);
+	await page.reload();
+	await page.waitForFunction(() => render.ready);
+	await until(() => waveLog(page), (l) => l.some((x) => x === 'Waveforms: 1 made, 1 with no sound, 1 unreadable'), 'one line at the end');
+	assert.ok(await page.evaluate(() => Wave.bar('session-a', 4000, 9000) > 0.02));
+	await toList(page);
+	const card = (id) => page.locator('.rl-sess[data-sess="' + id + '"]');
+	await card('session-b').getByText(NO_SOUND).first().waitFor();
+	await card('session-c').getByText(UNREADABLE).first().waitFor();
+	assert.equal(await card('session-a').locator('.wave-say').count(), 0);
+	assert.match(await card('session-b').locator('.sp-wave').getAttribute('aria-label'), new RegExp(NO_SOUND));
+	assert.match(await card('session-b').locator('.sp-thumb').getAttribute('aria-label'), new RegExp(NO_SOUND));
+	await page.getByRole('button', { name: /^Clip info: Silent/ }).click();
+	await page.locator('dialog.ci-page .ci-pic').getByText(NO_SOUND).waitFor();
+	/* kept: nothing is decoded a second time */
+	await new Promise((r) => setTimeout(r, 2000));
+	await page.addInitScript(() => { const d = BaseAudioContext.prototype.decodeAudioData; window.sizes = []; BaseAudioContext.prototype.decodeAudioData = function (...a) { window.sizes.push(a[0].byteLength); return d.apply(this, a); }; });
+	await reopen(page);
+	await card('session-a').locator('.sp-wave').waitFor();
+	assert.equal(await card('session-a').locator('.wave-say').count(), 0);
+	await new Promise((r) => setTimeout(r, 4000));
+	/* (the small decodes are the app's own taps) */
+	assert.deepEqual(await page.evaluate(() => sizes.filter((n) => n > 100000)), [], 'a kept waveform is not made again');
+});
+
+check('while a waveform is being made it says so', three, async (page) => {
+	await keepThree(page);
+	await page.evaluate(() => { Wave.hold(); Wave.forget('session-a'); });
+	await toList(page);
+	await page.locator('.rl-sess[data-sess="session-a"]').getByText(MAKING).first().waitFor();
+});
+
+check('no waveform is made while a running recording is listened to', three, async (page) => {
+	await page.getByText('Connected to BOOTH-PC', { exact: true }).waitFor();
+	await until(() => page.evaluate(() => !!(state.status && state.status.recActive)), Boolean, 'recording');
+	await page.evaluate(() => { state.listening = true; });
+	await keepThree(page);
+	await page.evaluate(async () => { Wave.held = 0; Wave.waiting.splice(0).forEach((go) => go()); await Wave.sweep(); });
+	assert.equal(await page.evaluate(() => Wave.bar('session-a', 4000, 9000)), null);
+}, (pc) => { pc.answer = 'welcome'; pc.rec.active = true; });
+
+/* ---------------- the whole way through ---------------- */
+/** A picture of the screen as it is, at a phone's and a desktop's width, when SHOTS names a folder for them. */
+async function shot(page, name, top = true) {
+	if (!process.env.SHOTS) return;
+	if (top) await page.evaluate(() => { const m = document.querySelector('.main'); if (m) m.scrollTop = 0; });
+	for (const width of [412, 1280]) {
+		await page.setViewportSize({ width, height: 900 });
+		await page.waitForTimeout(500);
+		await page.screenshot({ path: path.join(process.env.SHOTS, name + '-' + width + '.png') });
+	}
+	await page.setViewportSize({ width: 412, height: 900 });
+}
+/* OBS records one file right through; this browser lost the Wi-Fi from 10 to 15 s */
+const gap = [obs('one.mkv', 0, 10000, 100), obs('one.mkv', 16000, 30000, 100)];
+const through = [
+	Object.assign(session('session-a', gap, [{ id: 'c1', startMs: 8000, endMs: 18000, number: 1, note: 'Welcome' }]), { startedAt: Date.UTC(2026, 11, 27, 10) }),
+	Object.assign(session('session-b', [], [{ id: 'c2', startMs: 4000, endMs: 9000, number: 1, note: 'Notices' }]), { startedAt: Date.UTC(2026, 11, 20, 10) }),
+	Object.assign(session('session-c', [], [{ id: 'c3', startMs: 4000, endMs: 9000, number: 1, note: 'Prayer' }]), { startedAt: Date.UTC(2026, 11, 13, 10) }),
+];
+let letCopy;
+const copyHeld = () => new Promise((ok) => { letCopy = ok; });
+
+check('from Sync on the card to delete and Undo: a session with a Wi-Fi gap gets OBS’s sound', through, async (page, pc) => {
+	await page.getByText('Connected to BOOTH-PC', { exact: true }).waitFor();
+	await keepOwn(page, 'session-a', { holes: [[10000, 15000]] });
+	await page.evaluate(() => idb.put({ id: 'c0', file: 'session-c', startMs: 0, durMs: 30000, mime: 'audio/wav', blob: new Blob(['not sound at all'], { type: 'audio/wav' }), at: Date.now() }));
+	await reopen(page);
+	const card = page.locator('.rl-sess[data-sess="session-a"]');
+	const says = (words) => card.locator('.swap-words', { hasText: words }).waitFor();
+	await says('OBS’s sound is on the PC');
+	for (const [id, words] of [['session-c', UNREADABLE], ['session-b', NO_SOUND]]) {
+		await page.waitForFunction((x) => { const el = document.querySelector('.rl-sess[data-sess="' + x + '"] .sp-wave'); if (el) el.scrollIntoView(); return el; }, id);
+		await page.locator('.rl-sess[data-sess="' + id + '"] .sp-wave').getByText(words).waitFor();
+	}
+	await card.evaluate((el) => el.scrollIntoView());
+	await until(() => page.evaluate(() => Wave.bar('session-a', 2000, 8000)), (v) => v > 0.02, 'the waveform before');
+	assert.equal(await card.locator('.obs-mark').count(), 0);
+	await shot(page, '1-before');
+	await page.evaluate(() => document.querySelector('.rl-sess[data-sess="session-b"]').scrollIntoView());
+	await shot(page, '2-no-sound-and-unreadable', false);
+	/* one being made */
+	await page.evaluate(() => { window.freed = Wave.hold(); Wave.forget('session-a'); render(); });
+	await card.getByText(MAKING).first().waitFor();
+	await shot(page, '3-being-made');
+	await page.evaluate(() => freed());
+	/* the words at their tightest: 320 px, the largest text, Liquid Glass */
+	if (process.env.SHOTS) {
+		const fonts = await page.context().newCDPSession(page);
+		await fonts.send('Page.enable');
+		await fonts.send('Page.setFontSizes', { fontSizes: { standard: 32 } });
+		await page.evaluate(() => { window.freed = Wave.hold(); Wave.forget('session-a'); settings.textSize = 2; settings.look = 'glass'; applyTextSize(); applyLook(); });
+		await page.setViewportSize({ width: 320, height: 900 });
+		for (const [name, id] of [['8-making', 'session-a'], ['9-none', 'session-b'], ['10-unreadable', 'session-c']]) {
+			await page.evaluate((x) => { render(); document.querySelector('.rl-sess[data-sess="' + x + '"] .sp-wave').scrollIntoView({ block: 'center' }); }, id);
+			await page.waitForTimeout(700);
+			await page.screenshot({ path: path.join(process.env.SHOTS, name + '-320-200-glass.png') });
+		}
+		await fonts.send('Page.setFontSizes', { fontSizes: { standard: 16 } });
+		await page.evaluate(() => { freed(); settings.textSize = 2; settings.look = 'auto'; applyTextSize(); applyLook(); render(); });
+		await page.setViewportSize({ width: 412, height: 900 });
+	}
+	/* every word the line says on the way */
+	await page.evaluate(() => {
+		window.said = [];
+		new MutationObserver(() => { for (const el of document.querySelectorAll('.rl-sess[data-sess="session-a"] .swap-words')) { const t = el.textContent.replace(/\d+%/, 'n%'); if (said[said.length - 1] !== t) said.push(t); } }).observe(document.body, { subtree: true, childList: true, characterData: true });
+	});
+	await card.locator('.swap-act', { hasText: 'Sync' }).click();
+	await says(/Waiting for the PC|Getting OBS’s sound/);
+	await shot(page, '4-working');
+	letCopy();
+	await says('OBS’s sound is in');
+	const said = await page.evaluate(() => window.said);
+	assert.ok(said.some((t) => t.startsWith('Putting in OBS’s sound')), JSON.stringify(said));
+	const r = await entry(page);
+	assert.deepEqual(r.obs.map((x) => [x.fromMs, x.toMs, x.swapped]), [[0, 30000, true]], 'the gap is filled');
+	/* the mark, the waveform made anew (with the gap now in it), Play across the borders */
+	assert.equal(await card.locator('.obs-mark').count(), 1);
+	assert.match(await card.locator('.sp-wave').getAttribute('aria-label'), /OBS sound from 0:00:00 to 0:00:30$/);
+	await until(() => page.evaluate(() => Wave.bar('session-a', 11000, 14000)), (v) => v > 0.02, 'the gap in the picture');
+	await until(() => card.locator('.wave-say').count(), (n) => n === 0, 'a waveform again');
+	await shot(page, '5-after');
+	await page.evaluate(spy);
+	await card.getByRole('button', { name: 'Play the session' }).click();
+	await until(() => page.evaluate(() => sounds.filter((s) => s.dur).length), (n) => n > 0, 'playing');
+	assert.ok(Math.abs(gapless(await page.evaluate(() => sounds.filter((s) => s.dur))) - 30) < 0.1);
+	await page.evaluate(() => player.stop());
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	const info = page.locator('dialog.ci-page');
+	await info.locator('.swap-words', { hasText: 'OBS’s sound' }).waitFor();
+	await info.locator('.ci-wave canvas').waitFor();
+	await shot(page, '6-clip-info', false);
+	await info.getByRole('button', { name: /^(Back|Close)$/ }).filter({ visible: true }).click();
+	await page.getByRole('button', { name: /^More about .*27 Dec/ }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete this session' }).click();
+	await shot(page, '7-delete', false);
+	await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+	await until(() => card.count(), (n) => n === 0, 'deleted');
+	await page.getByRole('button', { name: 'Undo' }).click();
+	await says('OBS’s sound is in');
+	assert.ok(await copyHere(page));
+	await exact(page, 12000);
+}, (pc) => {
+	pc.answer = 'welcome';
+	pc.on['recording.aac'] = () => ({ state: 'ready', token: 't', bytes: 0, trackMatchesLive: true });
+	pc.copyWait = copyHeld();
 });

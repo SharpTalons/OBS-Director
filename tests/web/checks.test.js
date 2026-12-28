@@ -584,7 +584,8 @@ check('a session with all of OBS’s sound says so, marks it and has the legend'
 check('OBS’s sound in part says how much, and a copy gone from this browser offers Sync', { recordings: swapped(196, 7), pc: offline }, async (page) => {
 	await keepFor(page, { sound: { a: 70 }, aac: ['one.mkv'] });
 	await swapSays(page, 'OBS’s sound is in for 7 of 196 min', 'Sync');
-	await page.evaluate(() => idb.aacDelete('one.mkv'));
+	/* the browser's own clearing, not the app's delete (which never takes a copy a session uses) */
+	await page.evaluate(async () => { const db = await idb.open(); db.transaction('aac', 'readwrite').objectStore('aac').delete('one.mkv'); });
 	await page.reload();
 	await tab(page, 'Recordings');
 	await swapSays(page, 'OBS’s sound is on the PC', 'Sync');

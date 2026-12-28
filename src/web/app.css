@@ -1019,6 +1019,24 @@ button.ci-row:hover { background: var(--surface); }
 .sp-wave { position: relative; height: 92px; touch-action: pan-y; cursor: pointer; user-select: none; -webkit-user-select: none; }
 .sp-bars { position: absolute; inset: 6px 0; display: flex; align-items: center; gap: 2px; color: var(--lv-session-ink); pointer-events: none; }
 .sp-lit { position: absolute; top: 0; bottom: 0; min-width: 6px; border-radius: 8px; background: var(--sound-lit); pointer-events: none; }
+/* where the sound is OBS's: a thin line under the bars, its legend, and the one quiet line about it */
+.obs-mark { position: absolute; bottom: 1px; height: 2.5px; min-width: 2.5px; border-radius: 2px; background: var(--muted); pointer-events: none; }
+.ci-pic .obs-mark { bottom: 4px; }
+.obs-legend { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: max(10px, .75rem); color: var(--muted); }
+.obs-legend i { width: 20px; height: 3px; border-radius: 2px; background: var(--muted); }
+.swap-line { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; min-width: 0; font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+.swap-line.wrong { color: var(--amber-ink); }
+.swap-words { display: flex; flex: 1 1 11rem; min-width: 0; min-height: 48px; align-items: center; gap: 10px; padding: 4px 0; overflow-wrap: anywhere; }
+.swap-words svg { flex: none; }
+.swap-act { flex: none; margin-left: auto; min-width: 48px; min-height: 48px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: var(--blue-ink); font: inherit; font-weight: 600; cursor: pointer; }
+.swap-act:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -2px; }
+.swap-bar { flex: 1 0 100%; height: 3px; border-radius: 2px; overflow: hidden; background: var(--control); }
+.swap-bar i { display: block; height: 100%; background: var(--blue); }
+.pl-heading .swap-line { margin-top: 2px; }
+.pl-heading .unseen { visibility: hidden; }
+.cl-open:has(.cl-of) { flex-wrap: wrap; }
+.cl-of { flex: 1 0 100%; padding: 0 0 4px 30px; color: var(--muted); font-size: max(10px, .75rem); overflow-wrap: anywhere; }
+.sheet-file { overflow-wrap: anywhere; }
 .sp-line { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--playhead); pointer-events: none; }
 .sp-bubble { position: absolute; top: -32px; transform: translateX(-50%); padding: 2px 10px; border-radius: 12px; background: var(--playhead); color: var(--on-playhead); font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; z-index: 1; }
 .sp-line[hidden], .sp-bubble[hidden] { display: none; }
@@ -1974,8 +1992,8 @@ dialog.box:focus { outline: none; }
 @media (prefers-reduced-motion: reduce) { dialog.box { animation: none; } }
 .box-head { flex: none; display: flex; align-items: flex-start; gap: 8px; padding: 16px 12px 0 24px; }
 .box-titles { flex: 1; min-width: 0; padding-top: 8px; }
-.box-title { margin: 0; font-size: 1.25rem; line-height: 26px; font-weight: 600; overflow-wrap: anywhere; }
-.box-sub { margin-top: 2px; font-size: .875rem; line-height: 20px; color: var(--text-2); overflow-wrap: anywhere; }
+.box-title { margin: 0; font-size: 1.25rem; line-height: 1.3; font-weight: 600; overflow-wrap: anywhere; }
+.box-sub { margin-top: 2px; font-size: .875rem; line-height: 1.43; color: var(--text-2); overflow-wrap: anywhere; }
 .box-x { flex: none; width: 48px; height: 48px; border: 0; border-radius: 24px; background: transparent; color: var(--text-2); display: inline-flex; align-items: center; justify-content: center; }
 .box-x:hover { background: var(--surface-2); }
 .box-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 14px; padding: 14px 24px 4px; }
@@ -2239,6 +2257,9 @@ html:not(.sized) .shell { visibility: hidden; }
 }
 /* large text on a narrow phone: a card's facts and lines wrap instead of being cut */
 .rl-shead .rl-words > :is(b, small) { white-space: normal; overflow-wrap: anywhere; }
+/* large text on a narrow screen: the session's words go under its time, at the header's full width */
+@media (max-width: 400px) { .bigtext .rl-shead > .rl-name { flex-direction: column; align-items: flex-start; gap: 4px; } .bigtext .rl-name > .rl-words { flex: none; width: 100%; }
+	.bigtext .cl-line { flex-wrap: wrap; } .bigtext .cl-open { flex-basis: 100%; } .bigtext .cl-line .cp-btn { margin-left: auto; } }
 
 /* ---------- Clip Studio: a clip's projects ---------- */
 .pj-col { display: flex; flex-direction: column; height: 100%; width: 100%; max-width: 720px; margin: 0 auto; }

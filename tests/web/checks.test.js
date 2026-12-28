@@ -371,10 +371,11 @@ check('each date is headed in full above its recordings, and each recording and 
 		if (fold) for (const chev of await page.locator('.rl-chev.up').all()) await page.evaluate(() => document.querySelector('.rl-chev.up').click());
 		const [sun, sat] = await shape();
 		assert.deepEqual([sun.above, sun.rings, sat.above, sat.colours], [true, [ring], true, 1], JSON.stringify([sun, sat]));
-		assert.deepEqual(sat.rings, [ring, ring, ring]);
+		/* session a's two recordings are one card; the session OBS never recorded has its own */
+		assert.deepEqual(sat.rings, [ring, ring]);
 		assert.ok(sat.gaps.every((g) => g >= 12 && g <= 16), 'gaps ' + sat.gaps);
 		assert.ok([...sun.around, ...sat.around].every(Boolean), 'something joins them');
-		if (!fold) assert.deepEqual(sat.rows, [1, 1, 1], 'each clip once, in its own ring');
+		if (!fold) assert.deepEqual(sat.rows, [2, 1], 'each clip once, in its own ring');
 	}
 });
 
@@ -453,6 +454,186 @@ const keepSound = (page, file, { rate = 48000, seconds = 30, channels = 1, hz = 
 	await idb.put({ id: o.file + ':' + o.at, file: o.file, startMs: o.at, durMs: o.seconds * 1000, mime: 'audio/wav', blob: new Blob([v.buffer], { type: 'audio/wav' }), at: Date.now() });
 }, { file, rate, seconds, channels, hz, right, at });
 const short = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.25, 'Welcome']])];
+/* ---------------- the list goes by session ---------------- */
+
+/** Keeps [seconds] of quiet-rate sound for session [id] and, for [aac] recordings, a saved copy of OBS's; then opens the page again. */
+async function keepFor(page, { sound = {}, aac = [] }) {
+	for (const [id, seconds] of Object.entries(sound)) await keepSound(page, 'session-' + id, { rate: 8000, seconds });
+	const bytes = fs.readFileSync(path.join(__dirname, 'media', 'tone.m4a')).toString('base64');
+	for (const file of aac) await page.evaluate(([f, b64]) => idb.aacPut({ file: f, blob: new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'audio/mp4' }), at: Date.now() }), [file, bytes]);
+	await page.reload();
+	await tab(page, 'Recordings');
+}
+const sessCards = (page) => page.locator('.rl-card.rl-sess');
+const cardNames = (page) => page.locator('.rl-card .rl-name').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label') || b.textContent));
+const offline = (pc) => { pc.answer = 'denied'; };
+
+check('a session OBS never recorded has its own card, with its clips; a minute of sound is enough for one without clips', {
+	recordings: [session('clips', dec(26, 10, 0), 20, [], [['c1', 5, 6, 'Welcome']]), session('long', dec(26, 12, 0), 2, []), session('short', dec(26, 14, 0), 1, []), session('none', dec(26, 16, 0), 30, [])], pc: offline,
+}, async (page) => {
+	await keepFor(page, { sound: { long: 70, short: 20 } });
+	await until(() => sessCards(page).count(), (n) => n === 2, 'two cards');
+	assert.equal(await page.locator('.rl-card.loose').count(), 0, 'no loose card');
+	const names = await cardNames(page);
+	assert.match(names[0], /^12:00, 2:00 · no clips|^12:00, 0:02:00 · no clips/, names[0]);
+	assert.match(names[1], /^10:00, .*1 clip/);
+	assert.deepEqual(await boxes(page), ['26 Dec, 2 recordings · 1 clip']);
+});
+
+check('one session with two recordings is one card, its clips numbered in its order, and each recording has its own keys', {
+	recordings: [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 30], ['two.mkv', 30, 60]], [['c2', 40, 41, 'Second'], ['c1', 5, 6, 'First']])],
+}, async (page, pc) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	await until(() => sessCards(page).count(), (n) => n === 1, 'one card');
+	assert.deepEqual(await page.locator('.sp-tnum').allTextContents(), ['1', '2']);
+	assert.match(await page.locator('.rl-file').textContent(), /one · two/);
+	await page.getByRole('button', { name: /^More about/ }).click();
+	const sheet = page.getByRole('dialog');
+	await sheet.getByRole('button', { name: 'Sync · one', exact: true }).waitFor();
+	for (const name of ['Sync · one', 'Sync · two', 'Clip list · one', 'Clip list · two']) assert.equal(await sheet.getByRole('button', { name, exact: true }).count(), 1, name);
+	await sheet.getByRole('button', { name: 'Sync · two', exact: true }).click();
+	await until(() => pc.commands('recording.aac').map((m) => m.args.file).join(), (f) => f === 'two.mkv', 'asked for the second');
+});
+
+check('Sync on a session with two recordings asks the PC for one, then the other', {
+	recordings: [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 30], ['two.mkv', 30, 60]], [['c1', 5, 6, 'First']])],
+}, async (page, pc) => {
+	await connected(page);
+	await keepFor(page, { sound: { a: 70 } });
+	await until(() => page.evaluate(() => state.link), (l) => l === 'connected', 'connected again');
+	const asked = () => pc.commands('recording.aac').map((m) => m.args.file).join();
+	await swapLineIn(page).getByRole('button', { name: 'Sync' }).click();
+	await until(asked, (f) => f === 'one.mkv', 'the first');
+	await page.clock.runFor(3000);
+	assert.equal(asked(), 'one.mkv', 'not both at once');
+	/* the first is here */
+	await page.evaluate(() => { delete state.aacJobs['one.mkv']; aacSizes['one.mkv'] = 1; delete settings.syncWant['one.mkv']; syncPending(); });
+	await page.clock.runFor(3000);
+	await until(asked, (f) => f === 'one.mkv,two.mkv', 'then the second');
+});
+
+check('a recording a session holds has no card of its own; one older entries hold still has', {
+	recordings: [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', 5, 6, 'Welcome']]),
+		{ file: 'old.mkv', startedAt: dec(20, 10, 0), durationMs: 30 * MIN, live: false, clips: [{ id: 'o1', startMs: MIN, endMs: 2 * MIN, note: 'Old', number: 1, createdAt: dec(20, 10, 5) }], savedOnPc: null }], pc: offline,
+}, async (page) => {
+	await tab(page, 'Recordings');
+	await until(() => sessCards(page).count(), (n) => n === 2, 'two cards');
+	assert.deepEqual(await page.locator('.rl-file').allTextContents(), ['one', 'old']);
+	/* a link by the recording's name or the session's own goes to the session */
+	for (const id of ['one.mkv', 'session-a']) {
+		await page.evaluate(() => { view.closedClips = new Set(['session-a']); render(); });
+		await page.evaluate((x) => openSession(x), id);
+		await page.locator('.rl-sess[data-sess="session-a"] .rl-open').waitFor();
+	}
+});
+
+check('deleting a session says what goes, its recording doesn’t come up by itself, and Undo brings it back', {
+	recordings: [session('a', dec(26, 10, 0), 2, [['one.mkv', 0, 2]], [['c1', 0, 1, 'Welcome']])], pc: offline,
+}, async (page) => {
+	await keepFor(page, { sound: { a: 70 } });
+	const remove = async () => {
+		await page.getByRole('button', { name: /^More about/ }).click();
+		await page.getByRole('dialog').getByRole('button', { name: 'Delete this session' }).click();
+		const ask = page.getByRole('dialog').filter({ hasText: 'Its 2 minutes of sound and its 1 clip are deleted from this browser. The recording stays on the PC.' });
+		await ask.getByRole('button', { name: 'Delete', exact: true }).click();
+		await until(() => page.locator('.rl-card').count(), (n) => n === 0, 'no card at all');
+	};
+	await remove();
+	await page.getByRole('button', { name: 'Undo' }).click();
+	await until(() => sessCards(page).count(), (n) => n === 1, 'back');
+	assert.equal((await kept(page)).length, 1);
+	await remove();
+	await page.clock.runFor(7000);
+	await until(() => page.evaluate(async () => (await idb.forFile('session-a')).length), (n) => n === 0, 'sound gone');
+	await page.reload();
+	await tab(page, 'Recordings');
+	assert.equal(await page.locator('.rl-card').count(), 0);
+});
+
+check('the card’s Play plays the whole session, and its sound is said', {
+	recordings: [session('a', dec(26, 10, 0), 2, [], [['c1', 0, 1, 'Welcome']])], pc: offline,
+}, async (page) => {
+	await keepFor(page, { sound: { a: 70 } });
+	await page.getByRole('button', { name: 'Play the session' }).click();
+	await until(() => page.evaluate(() => player.key), (k) => k === 'session:session-a', 'playing');
+	await page.locator('.mini-open').click();
+	await page.locator('.pl-sub', { hasText: 'Session sound' }).waitFor();
+});
+
+/** A session of [minutes] with one recording, OBS's sound in from 0 to [upTo] minutes. */
+const swapped = (minutes, upTo) => {
+	const r = session('a', dec(26, 10, 0), minutes, [['one.mkv', 0, upTo], ['two.mkv', upTo, minutes]], [['c1', 1, 2, 'In'], ['c2', upTo - 1, upTo + 1, 'Across'], ['c3', upTo + 2, upTo + 3, 'Out']]);
+	Object.assign(r.obs[0], { swapped: true, alignMs: 20 });
+	if (upTo >= minutes) r.obs = [r.obs[0]];
+	return [r];
+};
+const swapLineIn = (page) => page.locator('.rl-sess .swap-line');
+const swapSays = (page, words, act) => until(async () => [await swapLineIn(page).locator('.swap-words').textContent(), (await swapLineIn(page).locator('.swap-act').allTextContents()).join()],
+	(v) => v[0] === words && v[1] === (act || ''), words);
+
+check('a session with all of OBS’s sound says so, marks it and has the legend', { recordings: swapped(10, 10).map((r) => Object.assign(r, { clips: r.clips.slice(0, 1) })), pc: offline }, async (page) => {
+	await keepFor(page, { sound: { a: 70 }, aac: ['one.mkv'] });
+	await swapSays(page, 'OBS’s sound is in');
+	assert.equal(await page.locator('.sp-wave .obs-mark').count(), 1);
+	assert.match(await page.locator('.sp-wave').getAttribute('aria-label'), /OBS sound from 0:00:00 to 0:10:00$/);
+	await page.locator('.obs-legend', { hasText: 'OBS sound' }).waitFor();
+});
+
+check('OBS’s sound in part says how much, and a copy gone from this browser offers Sync', { recordings: swapped(196, 7), pc: offline }, async (page) => {
+	await keepFor(page, { sound: { a: 70 }, aac: ['one.mkv'] });
+	await swapSays(page, 'OBS’s sound is in for 7 of 196 min', 'Sync');
+	await page.evaluate(() => idb.aacDelete('one.mkv'));
+	await page.reload();
+	await tab(page, 'Recordings');
+	await swapSays(page, 'OBS’s sound is on the PC', 'Sync');
+	assert.equal(await page.locator('.obs-mark').count(), 0);
+});
+
+check('each state of the line has its words and button', { recordings: [session('a', dec(26, 10, 0), 10, [['one.mkv', 0, 10]], [['c1', 1, 2, 'Welcome']])] }, async (page, pc) => {
+	await connected(page);
+	await keepFor(page, { sound: { a: 70 } });
+	await until(() => page.evaluate(() => state.link), (l) => l === 'connected', 'connected again');
+	await swapSays(page, 'OBS’s sound is on the PC', 'Sync');
+	await swapLineIn(page).getByRole('button', { name: 'Sync' }).click();
+	await until(() => pc.commands('recording.aac').length, (n) => n === 1, 'asked');
+	await swapSays(page, 'Waiting for the PC', 'Cancel');
+	await page.evaluate(() => { state.aacJobs['one.mkv'] = { stage: 'copying', percent: 50 }; render(); });
+	await swapSays(page, 'Getting OBS’s sound… 60%', 'Cancel');
+	await swapLineIn(page).getByRole('button', { name: 'Cancel' }).click();
+	await swapSays(page, 'OBS’s sound is on the PC', 'Sync');
+	await page.evaluate(() => { failAac('one.mkv', 'error'); });
+	await swapSays(page, 'Couldn’t get OBS’s sound', 'Try again');
+	await page.evaluate(() => { failAac('one.mkv', 'recording_missing'); });
+	await swapSays(page, 'The PC no longer has OBS’s sound', 'Try again');
+	await page.evaluate(() => { syncFailed.clear(); syncGone.clear(); aacSizes['one.mkv'] = 1000; });
+	for (const [swap, words, act] of [[{ kind: 'after' }, 'OBS’s sound goes in when this session ends'], [{ kind: 'working', pct: 40 }, 'Putting in OBS’s sound… 40%'],
+		[{ kind: 'room', needMb: 90 }, 'Not enough room: free 90 MB', 'Try again'], [{ kind: 'failed' }, 'Couldn’t line up OBS’s sound, so it keeps the browser’s', 'Try again'], [null, 'OBS’s sound is on this browser']]) {
+		await page.evaluate((s) => { if (s) swapStates['session-a'] = s; else delete swapStates['session-a']; render(); }, swap);
+		await swapSays(page, words, act);
+	}
+});
+
+check('Clip info says whose sound a clip has', { recordings: swapped(20, 10), pc: offline }, async (page) => {
+	await keepFor(page, { sound: { a: 70 }, aac: ['one.mkv'] });
+	for (const [clip, words, act] of [['In', 'OBS’s sound', 0], ['Across', 'OBS and browser sound', 0], ['Out', 'Browser’s sound', 0]]) {
+		await page.getByRole('button', { name: new RegExp('^Clip info: ' + clip) }).click();
+		const page1 = page.locator('dialog.ci-page');
+		await page1.locator('.swap-words', { hasText: words }).waitFor();
+		assert.equal(await page1.locator('.swap-words').textContent(), words);
+		await page1.getByRole('button', { name: /^(Back|Close)$/ }).filter({ visible: true }).click();
+	}
+});
+
+check('a search keeps the session’s card with the clips that match', { recordings: [session('a', dec(26, 10, 0), 60, [], [['c1', 5, 6, 'Welcome'], ['c2', 20, 25, 'Sermon']])], pc: offline }, async (page) => {
+	await tab(page, 'Recordings');
+	await page.getByRole('searchbox').fill('serm');
+	await page.getByText('1 of 2 clips', { exact: true }).waitFor();
+	assert.equal(await sessCards(page).count(), 1);
+	await page.locator('.rl-sess .rl-name').click();
+	await until(() => rows(page).count(), (n) => n === 2, 'opened');
+});
+
 const video = (pc) => { pc.jobs = [{ id: 'j', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', created: 1, output: 'C:\\Videos\\Service\\Welcome.mp4', video: { w: 1920, h: 1080, bytes: 398458880 } }]; };
 async function clipPage(page) {
 	await tab(page, 'Recordings');

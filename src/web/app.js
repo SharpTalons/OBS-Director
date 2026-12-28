@@ -1168,6 +1168,7 @@ const idb = {
 	},
 	async put(seg) {
 		Wave.whole.delete(seg.file);
+		(soundKept[seg.file] || (soundKept[seg.file] = {}))[seg.id] = [seg.startMs, seg.durMs];
 		const db = await this.open();
 		if (!db) return;
 		await new Promise((res) => {
@@ -1188,6 +1189,7 @@ const idb = {
 	/** Deletes the saved audio of one recording, or of all of them. */
 	async remove(file) {
 		Wave.forget(file);
+		if (file === undefined) soundKept = {}; else delete soundKept[file];
 		const db = await this.open();
 		if (!db) return;
 		const tx = db.transaction('audio', 'readwrite');
@@ -1235,6 +1237,17 @@ const idb = {
 			req.onerror = () => res(out);
 		});
 	},
+	/** {file: {piece's id: [startMs, durMs]}} of the sound kept here, without reading the pieces' sound twice. */
+	async soundSpans() {
+		const db = await this.open();
+		if (!db) return {};
+		return new Promise((res) => {
+			const out = {};
+			const req = db.transaction('audio').objectStore('audio').openCursor();
+			req.onsuccess = (e) => { const c = e.target.result; if (!c) return res(out); const x = c.value; (out[x.file] || (out[x.file] = {}))[x.id] = [x.startMs, x.durMs || 30000]; c.continue(); };
+			req.onerror = () => res(out);
+		});
+	},
 	async audioBytes() {
 		const db = await this.open();
 		if (!db) return 0;
@@ -1255,7 +1268,7 @@ const idb = {
 			if (!c) return;
 			/* older sound goes only from sessions with no clips: a session with clips keeps its whole
 			 * sound until it's deleted by hand */
-			if (c.value.at < cutoff && !neededByClip(c.value)) { c.delete(); Wave.forget(c.value.file); }
+			if (c.value.at < cutoff && !neededByClip(c.value)) { c.delete(); Wave.forget(c.value.file); if (soundKept[c.value.file]) delete soundKept[c.value.file][c.value.id]; }
 			c.continue();
 		};
 	},
@@ -2326,7 +2339,7 @@ function obsRecordings(removedToo = false) {
  * The whole OBS recording as a strip, each clip marked where it falls, so what's covered (and
  * what isn't) shows at a glance; a tap on a mark opens that clip. Times along the bottom.
  */
-function obsTimeline(o, clips) {
+function obsTimeline(o, clips, what = 'recording') {
 	const total = Math.max(1, o.durationMs, ...clips.map((c) => c.endMs));
 	const pct = (ms) => Math.max(0, Math.min(100, (ms / total) * 100));
 	const ownerOf = (c) => recordings.find((r) => r.clips.some((x) => x.id === c.id));
@@ -2335,14 +2348,14 @@ function obsTimeline(o, clips) {
 		const name = r ? clipName(r.clips.find((x) => x.id === c.id), r) : 'Clip';
 		return h('button.tl-mark', {
 			type: 'button', style: { left: pct(c.startMs) + '%', width: 'max(6px, ' + (pct(c.endMs) - pct(c.startMs)) + '%)' },
-			'aria-label': name + ', at ' + clipLength(c.startMs) + ' into the recording, ' + clipLength(c.endMs - c.startMs) + ' long',
+			'aria-label': name + ', at ' + clipLength(c.startMs) + ' into the ' + what + ', ' + clipLength(c.endMs - c.startMs) + ' long',
 			title: name + ' · ' + clipLength(c.startMs),
 			onclick: () => { if (!r) return; view.sheet = { clip: clipKey(r, c) }; view.sheetMode = 'clip'; render(); },
 		});
 	});
 	const covered = clips.reduce((sum, c) => sum + (c.endMs - c.startMs), 0);
 	return h('div.obs-timeline',
-		h('div.row', h('h3.grow.tl-title', 'Clips in this recording'), h('span.small', clipsText(clips.length) + ' · ' + clipLength(covered) + ' clipped')),
+		h('div.row', h('h3.grow.tl-title', 'Clips in this ' + what), h('span.small', clipsText(clips.length) + ' · ' + clipLength(covered) + ' clipped')),
 		h('div.tl-strip', { role: 'group', 'aria-label': 'Where the clips fall in the recording' }, marks),
 		h('div.tl-scale', { 'aria-hidden': 'true' }, h('span', '0:00'), h('span', clipLength(total / 2)), h('span', clipLength(total))));
 }
@@ -2353,7 +2366,18 @@ function obsClips(file) {
 }
 
 let aacSizes = {};
-idb.aacSizes().then((x) => { aacSizes = x; render(); });
+/** Whether [aacSizes] has been read: till then a copy isn't said to be missing. */
+let aacLoaded = false;
+idb.aacSizes().then((x) => { aacSizes = x; aacLoaded = true; render(); });
+/** The sound this browser kept for each session: {file: {piece's id: [startMs, durMs]}}. */
+let soundKept = {};
+idb.soundSpans().then((x) => {
+	for (const f of Object.keys(soundKept)) x[f] = Object.assign(x[f] || {}, soundKept[f]);
+	soundKept = x;
+	render();
+});
+const soundMs = (file) => Object.values(soundKept[file] || {}).reduce((sum, [, ms]) => sum + ms, 0);
+const soundEnd = (file) => Math.max(0, ...Object.values(soundKept[file] || {}).map(([at, ms]) => at + ms));
 const aacCopies = {};
 /*
  * OBS's sound in the session itself: once a recording's sound is here, it takes the place of this browser's own in the parts
@@ -2411,6 +2435,8 @@ async function autoSaveOnce(file) {
  * this browser was away is saved when it connects again.
  */
 const syncFailed = new Set();
+/** Of those, the ones whose recording the PC no longer has. */
+const syncGone = new Set();
 function syncWanted(file) {
 	const w = settings.syncWant || {};
 	return Object.prototype.hasOwnProperty.call(w, file) ? !!w[file] : !!settings.autoSaveAac;
@@ -2421,7 +2447,7 @@ function wantSync(file, on) {
 	const s = state.status || {};
 	const live = state.link === 'connected' && s.recActive && s.file === file;
 	if (!on && state.aacJobs[file]) cancelAac(file);
-	if (on) { syncFailed.delete(file); if (!live && aacSizes[file] === undefined) saveAac(file); }
+	if (on) { syncFailed.delete(file); syncGone.delete(file); if (!live && aacSizes[file] === undefined) saveAac(file); }
 	render();
 }
 /** Saves the marked recordings that aren't here yet: after OBS stops, and after connecting again. */
@@ -2444,6 +2470,7 @@ function cancelAac(file) {
 function failAac(file, error) {
 	delete state.aacJobs[file];
 	if (error !== 'cancelled') syncFailed.add(file);
+	if (error === 'unknown_recording' || error === 'recording_missing') syncGone.add(file);
 	render();
 	if (error === 'cancelled') return;
 	toast({
@@ -2485,6 +2512,7 @@ async function downloadAac(file, d) {
 		delete state.aacJobs[file];
 		if (settings.syncWant && file in settings.syncWant) { delete settings.syncWant[file]; saveSettings(); } // done: the mark isn't needed
 		toast(fileBase(file) + '.m4a saved in this browser');
+		syncPending(); // another of the session's recordings may be waiting its turn
 	} catch (e) {
 		const cancelled = !state.aacJobs[file];
 		delete state.aacJobs[file];
@@ -5351,15 +5379,15 @@ const shortName = (c) => (c.number ? 'Clip ' + c.number + (c.note ? ' – ' + c.
  */
 function obsState(o) {
 	const j = state.aacJobs[o.file], connected = state.link === 'connected';
-	if (o.live) return { action: 'none', line: syncWanted(o.file) ? 'Recording now · saves here when it stops' : 'Recording now', ink: 'rec', pct: 0 };
+	if (o.live) return { action: 'none', line: syncWanted(o.file) ? 'Recording now · syncs when it stops' : 'Recording now', ink: 'rec', pct: 0 };
 	if (j) {
 		const pct = j.stage === 'converting' ? j.percent * 0.2 : 20 + j.percent * 0.8; // getting it ready on the PC, then copying it over
-		return { action: 'stop', line: 'Saving ' + Math.floor(pct) + '%', ink: 'blue', pct };
+		return { action: 'stop', line: 'Getting OBS’s sound… ' + Math.floor(pct) + '%', ink: 'blue', pct };
 	}
 	if (aacSizes[o.file] !== undefined) return { action: 'play', line: 'In this browser · ' + mb(aacSizes[o.file]), ink: 'ok', pct: 0 };
-	if (syncFailed.has(o.file)) return { action: 'retry', line: 'Didn’t save · try again', ink: 'amber', pct: 0, enabled: connected };
-	if (!connected && (settings.syncWant || {})[o.file]) return { action: 'save', line: 'Saves when the PC is back', ink: 'blue', pct: 0, enabled: false };
-	return { action: 'save', line: connected ? 'On the PC' : 'On the PC · connect to save', ink: 'neutral', pct: 0, enabled: connected };
+	if (syncFailed.has(o.file)) return { action: 'retry', line: 'Couldn’t get OBS’s sound', ink: 'amber', pct: 0, enabled: connected };
+	if (!connected && (settings.syncWant || {})[o.file]) return { action: 'save', line: 'Gets OBS’s sound when the PC is back', ink: 'blue', pct: 0, enabled: false };
+	return { action: 'save', line: connected ? 'On the PC' : 'On the PC · connect to sync', ink: 'neutral', pct: 0, enabled: connected };
 }
 /** Takes an OBS recording off this browser's list (Undo puts it back); its sound saved here goes too, so it asks first. */
 function removeObs(file) {
@@ -5392,8 +5420,235 @@ function syncRowFor(file) {
 	const on = syncWanted(file);
 	return h('button.section.sync-row' + (on ? '.on' : ''), { type: 'button', role: 'switch', 'aria-checked': String(on), onclick: () => wantSync(file, !on) },
 		h('span.sync-icon', { 'aria-hidden': 'true' }, icon('sync', 20)),
-		h('span.grow', h('span.auto-title', 'Save sound to this browser'), h('span.auto-sub', on ? 'This recording, as soon as OBS stops it' : 'Off for this recording · the sound stays on the PC')),
+		h('span.grow', h('span.auto-title', 'Sync'), h('span.auto-sub', on ? 'This recording, as soon as OBS stops it' : 'Off for this recording · the sound stays on the PC')),
 		h('span.switch', { 'aria-checked': String(on), 'aria-hidden': 'true' }));
+}
+
+/* ---------- OBS's sound in a session: the one quiet line, a clip's line and the stretches that are OBS's (ui/SwapWords.kt) ---------- */
+const IN_WHEN_ENDED = 'OBS’s sound goes in when this session ends';
+const NO_LINE_UP = 'Couldn’t line up OBS’s sound, so it keeps the browser’s';
+/** A stretch whose OBS copy is in the session and still in this browser. */
+const swappedHere = (x) => !!x.swapped && (!aacLoaded || aacSizes[x.file] !== undefined);
+function sessionLength(r) {
+	const own = session && r.file === session.id ? Math.round(sessionNowMs()) : 0;
+	return r.live ? Math.max(own, r.durationMs || 0) : r.durationMs || Math.max(soundEnd(r.file), 0, ...r.clips.map((c) => c.endMs), ...(r.obs || []).map((x) => x.toMs));
+}
+function inWords(spans, lengthMs) {
+	const inMs = spans.filter(swappedHere).reduce((sum, x) => sum + Math.max(0, Math.min(x.toMs, lengthMs) - x.fromMs), 0);
+	return lengthMs - inMs < 60000 ? 'OBS’s sound is in' : 'OBS’s sound is in for ' + Math.max(1, Math.floor((inMs + 30000) / 60000)) + ' of ' + Math.floor((lengthMs + 30000) / 60000) + ' min';
+}
+/** The recording OBS is making now, while connected. */
+const recordingNow = () => (state.link === 'connected' && state.status && state.status.recActive ? state.status.file : null);
+/** Whether OBS's sound of [file] is on its way here: copying, or asked for. */
+const soundComing = (file) => aacSizes[file] === undefined && !syncFailed.has(file)
+	&& !!(state.aacJobs[file] || (settings.syncWant || {})[file] || (file === recordingNow() && syncWanted(file)));
+/** Session [r]'s line: {words, act: 'Sync' | 'Cancel' | 'Try again', progress: 0..1, wrong}, or null when OBS recorded none of [spans]. */
+function swapLine(r, lengthMs = sessionLength(r), spans = r.obs || []) {
+	if (!r.session || !spans.length) return null;
+	const connected = state.link === 'connected';
+	const waiting = [...new Set(spans.filter((x) => !swappedHere(x)).map((x) => x.file))];
+	const coming = waiting.filter(soundComing);
+	if (coming.length) {
+		if (coming.every((f) => f === recordingNow())) return { words: IN_WHEN_ENDED, act: 'Cancel' };
+		const jobs = coming.map((f) => state.aacJobs[f]).filter(Boolean);
+		const pct = Math.floor(coming.reduce((sum, f) => sum + (state.aacJobs[f] ? obsState({ file: f }).pct : 0), 0) / coming.length);
+		const words = !connected ? 'Gets OBS’s sound when the PC is back'
+			: jobs.every((j) => j.stage === 'converting' && !j.percent) ? 'Waiting for the PC' : 'Getting OBS’s sound… ' + pct + '%';
+		return { words, act: 'Cancel', progress: pct / 100 };
+	}
+	const lost = waiting.find((f) => aacSizes[f] === undefined && syncFailed.has(f));
+	if (lost) return { words: syncGone.has(lost) ? 'The PC no longer has OBS’s sound' : 'Couldn’t get OBS’s sound', act: 'Try again', wrong: true };
+	const swap = waiting.length ? swapStates[r.file] : null;
+	if (swap) {
+		if (swap.kind === 'working') return { words: 'Putting in OBS’s sound… ' + swap.pct + '%', progress: swap.pct / 100 };
+		if (swap.kind === 'room') return { words: 'Not enough room: free ' + swap.needMb + ' MB', act: 'Try again', wrong: true };
+		if (swap.kind === 'failed') return { words: NO_LINE_UP, act: 'Try again', wrong: true };
+		if (swap.kind === 'after') return { words: IN_WHEN_ENDED };
+	}
+	if (!waiting.length) return { words: inWords(spans, lengthMs) };
+	const here = waiting.filter((f) => aacSizes[f] !== undefined);
+	if (spans.some((x) => !swappedHere(x) && x.swapFailed && here.includes(x.file))) return { words: NO_LINE_UP, act: 'Try again', wrong: true };
+	if (here.length === waiting.length) return { words: r.live ? IN_WHEN_ENDED : 'OBS’s sound is on this browser' };
+	if (spans.some(swappedHere)) return { words: inWords(spans, lengthMs), act: 'Sync' };
+	return { words: 'OBS’s sound is on the PC', act: 'Sync' };
+}
+/** What the line's button does, for every recording of session [r] (or of clip [c]'s part of it) that hasn't gone in. */
+function swapDo(r, act, c) {
+	const spans = (r.obs || []).filter((x) => !swappedHere(x) && (!c || (x.fromMs < c.endMs && x.toMs > c.startMs)));
+	if (act === 'Try again') retrySwap(r.file);
+	const files = [...new Set(spans.map((x) => x.file))];
+	if (act === 'Cancel') { for (const file of files.filter(soundComing)) wantSync(file, false); return; }
+	/* the PC makes one at a time: the first is asked for now, the rest are marked and follow it */
+	const todo = files.filter((f) => syncFailed.has(f) || (!state.aacJobs[f] && aacSizes[f] === undefined));
+	for (const f of todo) { syncFailed.delete(f); syncGone.delete(f); settings.syncWant = Object.assign({}, settings.syncWant, { [f]: true }); }
+	saveSettings();
+	if (todo.length && state.link === 'connected' && !files.some((f) => state.aacJobs[f])) wantSync(todo[0], true); else render();
+}
+/** Whose sound clip [c] of session [r] has: 'obs', 'both' or 'browser'. */
+function clipWhose(r, c) {
+	let inMs = 0;
+	for (const [from, to] of keptParts(c.startMs, c.endMs, c.skips)) for (const x of (r.obs || []).filter(swappedHere)) inMs += Math.max(0, Math.min(to, x.toMs) - Math.max(from, x.fromMs));
+	/* under a second is only the seams between two stretches */
+	return inMs <= 0 ? 'browser' : keptMs(c) - inMs < 1000 ? 'obs' : 'both';
+}
+/** The line about clip [c]'s own part of session [r]; null when OBS recorded none of it. */
+function clipSoundLine(r, c) {
+	if (!r.session) return null;
+	const who = clipWhose(r, c);
+	if (who === 'obs') return { words: 'OBS’s sound' };
+	const spans = (r.obs || []).filter((x) => x.fromMs < c.endMs && x.toMs > c.startMs);
+	const line = swapLine(r, sessionLength(r), spans);
+	if (!line) return null;
+	const now = who === 'both' ? 'OBS and browser sound' : 'Browser’s sound';
+	/* without the session's own sound there is nothing for OBS's to go into */
+	const act = soundMs(r.file) ? line.act : undefined;
+	if (line.act === 'Sync') return { words: now, act };
+	if (line.words === 'OBS’s sound is on this browser' || spans.every(swappedHere)) return { words: now };
+	return Object.assign({}, line, { act });
+}
+/** The player's word for clip [c]'s sound. */
+const soundLabel = (r, c) => ({ obs: 'OBS sound', both: 'OBS and browser sound', browser: 'Live sound' })[r.session ? clipWhose(r, c) : 'browser'];
+/** The stretches of session [r] (its own time) that are OBS's sound, ones that meet joined. */
+function swappedStretches(r) {
+	const out = [];
+	for (const x of ((r.session && r.obs) || []).filter(swappedHere).sort((a, b) => a.fromMs - b.fromMs)) {
+		const last = out[out.length - 1];
+		if (last && x.fromMs - last[1] < 1000) last[1] = Math.max(last[1], x.toMs); else out.push([x.fromMs, x.toMs]);
+	}
+	return out;
+}
+const stretchTime = (ms) => Math.floor(ms / 3600000) + ':' + pad2(Math.floor(ms / 60000) % 60) + ':' + pad2(Math.floor(ms / 1000) % 60);
+/** "OBS sound from 0:12:00 to 1:40:10", for a screen reader; '' when none of it is. */
+const swappedWords = (stretches) => (stretches.length ? 'OBS sound ' + stretches.map(([a, b]) => 'from ' + stretchTime(a) + ' to ' + stretchTime(b)).join(' and ') : '');
+/** A thin line under the bars where the sound is OBS's: [stretches] of [lengthMs]. */
+const obsMarks = (stretches, lengthMs) => stretches.map(([a, b]) => h('span.obs-mark', { 'aria-hidden': 'true',
+	style: { left: Math.max(0, Math.min(100, a / lengthMs * 100)) + '%', width: Math.max(0, Math.min(100, b / lengthMs * 100) - Math.max(0, a / lengthMs * 100)) + '%' } }));
+/** Of clip [c], along what it keeps. */
+const clipStretches = (r, c) => swappedStretches(withOpen(r)).map(([a, b]) => [Math.max(a, c.startMs), Math.min(b, c.endMs)]).filter(([a, b]) => b > a)
+	.map(([a, b]) => [timeToKept(c, a), timeToKept(c, b)]).filter(([a, b]) => b > a);
+const obsLegend = () => h('div.obs-legend', h('i', { 'aria-hidden': 'true' }), 'OBS sound');
+/** One quiet line about OBS's sound: its words, and its button when there is something to do. */
+function swapRow(line, key, onAct) {
+	const ic = line.wrong ? 'alert' : /^OBS’s sound( is in|$)/.test(line.words) ? 'check' : line.progress != null ? 'sync' : 'head';
+	return h('div.swap-line' + (line.wrong ? '.wrong' : ''),
+		h('div.swap-words', { role: 'status' }, icon(ic, 20), h('span', line.words)),
+		line.act ? h('button.swap-act', { type: 'button', 'data-key': 'swap:' + key, onclick: () => onAct(line.act) }, line.act) : null,
+		line.progress != null ? h('div.swap-bar', { 'aria-hidden': 'true' }, h('i', { style: { width: Math.round(line.progress * 100) + '%' } })) : null);
+}
+
+/* ---------- the list's cards (ui/PageLogic.kt listSessions) ---------- */
+/** A session with a card of its own: it has clips, or sound of its own that is a minute long or has a recording with it. */
+const keptSession = (r) => !!r.session && (r.clips.length > 0 || soundMs(r.file) >= 60000 || (soundMs(r.file) > 0 && obsFiles(withOpen(r)).length > 0));
+/**
+ * The cards: one for each kept session, with the clips marked in it, and one for each OBS recording no session card holds (or
+ * that older entries have clips in). {id, r: the session's entry or null, full: with the stretch OBS records now, startedAt,
+ * durationMs, live, recording: OBS records it now, files: its OBS recordings, items: its clips as rows, in order}.
+ */
+function listCards() {
+	const all = recordings.map(withOpen), listed = obsRecordings(), known = new Map(obsRecordings(true).map((o) => [o.file, o]));
+	const kept = all.filter(keptSession), others = all.filter((r) => !keptSession(r)), held = new Set();
+	const sessions = kept.map((full) => {
+		const files = obsFiles(full).map((f) => known.get(f)).filter(Boolean);
+		for (const o of files) held.add(o.file);
+		return { id: full.file, r: recordings.find((q) => q.file === full.file), full, startedAt: full.startedAt, durationMs: sessionLength(full), live: full.live,
+			recording: files.some((o) => o.live), files, items: sessionClips(full, files) };
+	});
+	const loose = listed.map((o) => {
+		const items = sessionItems(o.file, others);
+		if (held.has(o.file) && !items.length) return null;
+		return { id: o.file, r: null, full: null, startedAt: o.startedAt, durationMs: o.durationMs || 0, live: o.live, recording: o.live, files: [o], items };
+	}).filter(Boolean);
+	return sessions.concat(loose);
+}
+/** The card holding clip [clipId], else the card with this id (a session's, or an OBS file's), else the one covering that recording. */
+function cardFor(id, clipId, cards = listCards()) {
+	const its = (k) => k.id === id || k.files.some((o) => o.file === id), has = (k) => !!clipId && k.items.some((x) => x.c.id === clipId);
+	/* ids alone can repeat across recordings, so a card that is both wins */
+	return cards.find((k) => its(k) && has(k)) || cards.find(has) || cards.find((k) => k.id === id) || cards.find(its);
+}
+/** A card's length: its longest reach, so no clip falls off its picture. */
+const cardLength = (card) => Math.max(1, card.durationMs || 0, ...card.items.map((x) => x.e));
+/** A session's clips in its own order; with exactly one recording, numbered as the booth list numbers them. */
+function sessionClips(r, files) {
+	const one = files.length === 1 ? booth.lists[files[0].file] || [] : [];
+	const own = r.clips.slice().sort((a, b) => a.startMs - b.startMs), entry = recordings.find((q) => q.file === r.file) || r;
+	const taken = new Set(own.map((c) => (one.find((b) => b.id === c.id) || {}).n).filter(Boolean));
+	return own.map((c, i) => {
+		const file = homeFile(r, c), fc = file ? forObsFile(r, file).clips.find((x) => x.id === c.id) || null : null;
+		const on = file ? (booth.lists[file] || []).find((b) => b.id === c.id) : undefined;
+		let n = files.length > 1 ? i + 1 : files.length ? (one.find((b) => b.id === c.id) || {}).n : c.number || i + 1;
+		if (!n) { n = i + 1; while (taken.has(n)) n++; taken.add(n); }
+		return { r: entry, c, fc, n, by: (on && on.by) || settings.deviceName || 'This browser', on, file, s: c.startMs, e: c.endMs };
+	});
+}
+/** How a card's sound plays, in the card's own time: the session's own, else OBS's copy of a recording of it; null when neither is here. */
+function cardSound(card) {
+	if (card.r && soundMs(card.id) > 0) {
+		const key = 'session:' + card.id, total = cardLength(card);
+		const seek = (ms) => { if (player.key !== key) return player.play(key, card.id, 0, total, ms); player.seek(ms); if (player.paused) player.resume(); };
+		return { key, total, own: true, play: () => player.play(key, card.id, 0, total, 0), seek, at: () => player.posMs() };
+	}
+	const o = card.files.find((x) => aacSizes[x.file] !== undefined);
+	if (!o) return null;
+	const spans = card.r ? obsSpans(card.full).filter((x) => x.file === o.file) : [];
+	const toFile = (ms) => { if (!spans.length) return ms; const x = spans.find((y) => ms < y.toMs) || spans[spans.length - 1]; return x.fileStartMs + Math.max(0, ms - x.fromMs); };
+	const toCard = (ms) => { if (!spans.length) return ms; const x = spans.find((y) => ms < y.fileStartMs + y.toMs - y.fromMs) || spans[spans.length - 1]; return x.fromMs + Math.max(0, ms - x.fileStartMs); };
+	return { key: 'aac:' + o.file, total: cardLength(card), own: false, play: () => player.playAac(o.file), seek: (ms) => playSessionAt(o.file, toFile(ms)), at: () => toCard(player.posMs()) };
+}
+/** How loud a card is from t0 to t1 of its own time: the session's own sound, else OBS's copy where it recorded. */
+function cardLoud(card, all) {
+	if (!card.r) return sessionLoud(card.id, all);
+	const spans = obsSpans(card.full).filter((x) => aacSizes[x.file] !== undefined);
+	const loud = (t0, t1) => {
+		const own = Wave.bar(card.id, t0, t1);
+		if (own != null) return own / Wave.scale(card.id);
+		let best = null;
+		for (const x of spans) {
+			const a = Math.max(t0, x.fromMs), b = Math.min(t1, x.toMs), rf = 'aac:' + x.file;
+			if (b <= a) continue;
+			const v = Wave.bar(rf, x.fileStartMs + a - x.fromMs, x.fileStartMs + b - x.fromMs);
+			if (v != null) best = Math.max(best || 0, v / Wave.scale(rf));
+		}
+		return best;
+	};
+	return { loud, files: (soundMs(card.id) ? [card.id] : []).concat([...new Set(spans.map((x) => 'aac:' + x.file))]) };
+}
+/** What deleting session [card] takes, and what stays. */
+function deleteSessionWords(card) {
+	const r = card.full, recordingsCount = card.files.length, minutes = Math.max(1, Math.floor((card.durationMs + 30000) / 60000)), sound = soundMs(card.id) > 0, n = r.clips.length;
+	const stays = !recordingsCount ? 'OBS wasn’t recording, so there is no other copy.' : recordingsCount === 1 ? 'The recording stays on the PC.' : 'The ' + recordingsCount + ' recordings stay on the PC.';
+	if (!sound && !n) return 'It has no clips and no sound, so nothing else is lost.' + (recordingsCount ? ' ' + stays : '');
+	const goes = !sound ? 'Its ' + (n === 1 ? '1 clip is' : n + ' clips are') + ' deleted from this browser.'
+		: !n ? 'Its ' + minutes + ' minutes of sound are deleted from this browser.'
+			: 'Its ' + minutes + ' minutes of sound and its ' + (n === 1 ? '1 clip are' : n + ' clips are') + ' deleted from this browser.';
+	return goes + ' ' + stays;
+}
+/** Asks, then takes a session off with its sound and clips, with Undo; its recordings don't come up as cards by themselves. */
+function deleteSession(card) {
+	view.ask = { title: 'Delete ' + sessionDate(card.startedAt) + ' now?', label: 'Delete', body: deleteSessionWords(card), run: () => {
+		const r = card.r;
+		if (player.key === 'session:' + r.file || card.files.some((o) => player.key === 'aac:' + o.file) || r.clips.some((c) => player.key === clipKey(r, c))) player.stop();
+		const at = recordings.indexOf(r);
+		recordings = recordings.filter((x) => x !== r);
+		const left = new Set(recordings.map(withOpen).flatMap(obsFiles));
+		const gone = card.files.map((o) => o.file).filter((f) => !left.has(f));
+		for (const f of gone) if (state.aacJobs[f]) cancelAac(f);
+		const hidden = settings.hiddenObs || [], added = gone.filter((f) => !hidden.includes(f)), want = Object.assign({}, settings.syncWant);
+		settings.hiddenObs = hidden.concat(added);
+		for (const f of gone) delete settings.syncWant[f];
+		saveSettings();
+		view.sheet = null;
+		saveRecordings();
+		offerUndo('Session deleted', () => {
+			recordings.splice(Math.min(at, recordings.length), 0, r);
+			settings.hiddenObs = settings.hiddenObs.filter((f) => !added.includes(f));
+			for (const f of gone) if (f in want) settings.syncWant[f] = want[f];
+			saveSettings();
+			saveRecordings();
+			syncPending();
+		}, () => { idb.remove(r.file); for (const f of gone) { idb.aacDelete(f); delete aacSizes[f]; } });
+	} };
+	render();
 }
 
 /**
@@ -5466,7 +5721,7 @@ function sessionItems(file, all) {
 	const boothList = booth.lists[file] || [];
 	return all.flatMap((r) => forObsFile(r, file).clips.map((fc) => [r, r.clips.find((x) => x.id === fc.id), fc])).filter((x) => x[1])
 		.sort((a, b) => a[2].startMs - b[2].startMs)
-		.map(([r, c, fc], i) => { const on = boothList.find((b) => b.id === fc.id); return { r: recordings.find((q) => q.file === r.file) || r, c, fc, n: on ? on.n : c.number || i + 1, by: (on && on.by) || settings.deviceName || 'This browser', on, file }; });
+		.map(([r, c, fc], i) => { const on = boothList.find((b) => b.id === fc.id); return { r: recordings.find((q) => q.file === r.file) || r, c, fc, n: on ? on.n : c.number || i + 1, by: (on && on.by) || settings.deviceName || 'This browser', on, file, s: fc.startMs, e: fc.endMs }; });
 }
 /** How loud a session (in its OBS file's times) is from t0 to t1, from this browser's own copy of the mix; null where it has none. */
 function sessionLoud(file, all) {
@@ -5609,33 +5864,39 @@ function clipItemRow(x, q) {
 			onclick: () => { view.pgFocus = 'more:' + cssId(c.id); view.spMenu = key; render(); } }, icon('moreV', 22)));
 }
 
-/** A session's sound, open: Play (or where its saving stands) and the sound with its clips numbered, as a slider. */
-function sessionSound(o, items, loud) {
-	const file = o.file, sk = 'aac:' + file, sid = cssId(file);
-	const total = Math.max(1, o.durationMs || 0, ...items.map((x) => x.fc.endMs));
-	const st = obsState(o), canPlay = st.action === 'play';
+/** A card's sound, open: Play (or where its sync stands) and the sound with its clips numbered, as a slider. */
+function sessionSound(card, loud) {
+	const file = card.id, sid = cssId(file), items = card.items;
+	const total = cardLength(card);
+	const snd = cardSound(card), canPlay = !!snd, sk = snd && snd.key;
+	/* what there is to say of a recording whose sound isn't here */
+	const o = card.files.find((x) => x.live) || card.files.find((x) => aacSizes[x.file] === undefined);
+	const st = o ? obsState(o) : { action: card.recording ? 'none' : 'gone', pct: 0 };
 	const noSound = st.action === 'none' ? 'OBS is still recording. Its sound can come to this browser once it stops.'
-		: st.action === 'stop' ? 'The sound is still coming to this browser, ' + Math.floor(st.pct) + '%.' : 'The session’s sound isn’t in this browser yet. Save it here first.';
-	const loaded = player.key === sk, sounding = loaded && !player.paused;
-	/* Play's place: Play/Pause once the sound is here, else where its saving stands */
+		: st.action === 'stop' ? 'The sound is still coming to this browser, ' + Math.floor(st.pct) + '%.'
+			: o ? 'The session’s sound isn’t in this browser yet. Sync it first.' : 'This browser kept no sound of this session.';
+	const loaded = !!snd && player.key === sk, sounding = loaded && !player.paused;
+	/* Play's place: Play/Pause once the sound is here, else where its sync stands */
 	const playBtn = canPlay ? h('button.sp-play', { type: 'button', 'data-key': 'sp-play:' + sid, 'aria-label': (sounding ? 'Pause' : 'Play') + ' the session',
-		onclick: () => (sounding ? player.pause() : loaded ? player.resume() : player.playAac(file)) }, icon(sounding ? 'pause' : 'play', 26))
-		: st.action === 'stop' ? h('button.sp-play.ring', { type: 'button', 'data-key': 'sp-play:' + sid, 'aria-label': 'Stop saving the sound, ' + Math.floor(st.pct) + '%', style: { background: 'conic-gradient(var(--blue) 0 ' + st.pct + '%, var(--control) ' + st.pct + '% 100%)' }, onclick: () => cancelAac(file) }, h('span', icon('close', 22)))
-			: st.action === 'save' || st.action === 'retry' ? h('button.sp-play.save', { type: 'button', 'data-key': 'sp-play:' + sid, disabled: !st.enabled, 'aria-label': (st.action === 'retry' ? 'Try saving' : 'Save') + ' the session’s sound in this browser', onclick: () => saveAac(file) }, icon(st.action === 'retry' ? 'sync' : 'down', 24))
-				: h('span.sp-play.live', { role: 'img', 'aria-label': 'Recording now' }, h('i'));
+		onclick: () => (sounding ? player.pause() : loaded ? player.resume() : snd.play()) }, icon(sounding ? 'pause' : 'play', 26))
+		: st.action === 'stop' ? h('button.sp-play.ring', { type: 'button', 'data-key': 'sp-play:' + sid, 'aria-label': 'Cancel the sync, ' + Math.floor(st.pct) + '%', style: { background: 'conic-gradient(var(--blue) 0 ' + st.pct + '%, var(--control) ' + st.pct + '% 100%)' }, onclick: () => wantSync(o.file, false) }, h('span', icon('close', 22)))
+			: st.action === 'save' || st.action === 'retry' ? h('button.sp-play.save', { type: 'button', 'data-key': 'sp-play:' + sid, disabled: !st.enabled, 'aria-label': (st.action === 'retry' ? 'Try again: sync' : 'Sync') + ' the session’s sound', onclick: () => (card.r ? swapDo(card.full, st.action === 'retry' ? 'Try again' : 'Sync') : saveAac(o.file)) }, icon(st.action === 'retry' ? 'sync' : 'down', 24))
+				: st.action === 'none' ? h('span.sp-play.live', { role: 'img', 'aria-label': 'Recording now' }, h('i'))
+					: h('button.sp-play', { type: 'button', 'data-key': 'sp-play:' + sid, disabled: true, 'aria-label': 'Play the session: no sound in this browser' }, icon('play', 26));
 	const N = 84;
-	const wave = h('div.sp-wave', { role: 'slider', tabindex: '0', 'data-key': 'sp-wave:' + sid, 'aria-label': 'The session’s sound. Tap or drag to play from that moment',
+	const marks = card.r ? swappedStretches(card.full) : [];
+	const wave = h('div.sp-wave', { role: 'slider', tabindex: '0', 'data-key': 'sp-wave:' + sid, 'aria-label': 'The session’s sound. Tap or drag to play from that moment' + (marks.length ? '. ' + swappedWords(marks) : ''),
 		'aria-valuemin': '0', 'aria-valuemax': String(Math.round(total / 1000)) },
-	items.map((x) => h('span.sp-lit', { style: { left: (x.fc.startMs / total * 100) + '%', width: Math.max(0.6, (x.fc.endMs - x.fc.startMs) / total * 100) + '%' } })),
+	items.map((x) => h('span.sp-lit', { style: { left: (x.s / total * 100) + '%', width: Math.max(0.6, (x.e - x.s) / total * 100) + '%' } })),
 	lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'wave:' + file, (el) => {
 		soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
 		for (const rf of loud.files) rlLoad(rf);
 	}, loud.files),
-	h('i.sp-line'), h('span.sp-bubble'));
+	obsMarks(marks, total), h('i.sp-line'), h('span.sp-bubble'));
 	const time = h('span.rl-time', { 'aria-hidden': 'true' });
 	let was = '';
 	const place = () => {
-		const dragging = spDrag && spDrag.file === file, ms = dragging ? spDrag.ms : player.key === sk ? player.posMs() : null;
+		const dragging = spDrag && spDrag.file === file, ms = dragging ? spDrag.ms : snd && player.key === sk ? snd.at() : null;
 		/* only what changed is written: the timer runs for every open session */
 		const now = dragging + ':' + (ms == null ? '' : Math.round(ms / 250));
 		if (now === was) return;
@@ -5666,26 +5927,26 @@ function sessionSound(o, items, loud) {
 			window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
 			const ms = spDrag.ms;
 			spDrag = null;
-			if (ev.type === 'pointerup') playSessionAt(file, ms);
+			if (ev.type === 'pointerup') snd.seek(ms);
 			const w = current(); if (w) w._place();
 		};
 		window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
 	});
 	wave.addEventListener('keydown', (e) => {
-		const step = e.shiftKey ? 60000 : 10000, now = player.key === sk ? player.posMs() : 0;
+		const step = e.shiftKey ? 60000 : 10000, now = snd && player.key === sk ? snd.at() : 0;
 		const to = e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? now - step : e.key === 'ArrowRight' || e.key === 'ArrowUp' ? now + step : e.key === 'Home' ? 0 : e.key === 'End' ? total - 5000 : null;
 		if (to === null && e.key !== 'Enter' && e.key !== ' ') return;
 		e.preventDefault();
 		if (!canPlay) return toast(noSound);
-		if (to === null) return sounding ? player.pause() : loaded ? player.resume() : player.playAac(file);
-		playSessionAt(file, Math.max(0, Math.min(total, to)));
+		if (to === null) return sounding ? player.pause() : loaded ? player.resume() : snd.play();
+		snd.seek(Math.max(0, Math.min(total, to)));
 	});
 	/* a number over each clip (closer than 22 px, they share one pill, "3–4"); a tap shows that clip in the list */
 	const nums = h('div.sp-nums');
 	const paintNums = (w) => {
 		const groups = [];
 		for (const x of items) {
-			const px = (x.fc.startMs + x.fc.endMs) / 2 / total * w, g = groups[groups.length - 1];
+			const px = (x.s + x.e) / 2 / total * w, g = groups[groups.length - 1];
 			if (g && px - g.last < 22) { g.list.push(x); g.last = px; } else groups.push({ list: [x], first: px, last: px });
 		}
 		nums.replaceChildren(...groups.map((g) => {
@@ -5697,7 +5958,7 @@ function sessionSound(o, items, loud) {
 	paintNums(spNumsW || Math.max(200, Math.min(innerWidth, 420) - 110));
 	if (window.ResizeObserver) rl.ros.push(new ResizeObserver(() => { const w = nums.clientWidth; if (w && Math.abs(w - spNumsW) > 1) { spNumsW = w; } if (w) { const f = document.activeElement, k = f && nums.contains(f) ? f.dataset.key : null; paintNums(w); if (k) { const b = nums.querySelector('[data-key="' + k + '"]'); if (b) b.focus({ preventScroll: true }); } } }));
 	if (rl.ros.length) rl.ros[rl.ros.length - 1].observe(nums);
-	return h('div.rl-sound', { 'aria-label': 'The session’s sound', role: 'group' }, playBtn, h('div.rl-wavecol', items.length ? nums : h('div.sp-nums'), wave, time));
+	return h('div.rl-sound', { 'aria-label': 'The session’s sound', role: 'group' }, playBtn, h('div.rl-wavecol', items.length ? nums : h('div.sp-nums'), wave, marks.length ? obsLegend() : null, time));
 }
 /** A tap on a number: its clip scrolled into view and flashed. */
 function showClip(id) {
@@ -5741,7 +6002,8 @@ function foldSession(file) {
  * Goes to a session in Recordings, open and at the top, from anywhere (Monitor, a link, coming back
  * from an editor). With [clipId] that clip is shown and flashed too.
  */
-function openSession(file, clipId) {
+function openSession(id, clipId) {
+	const card = cardFor(id, clipId), file = card ? card.id : id;
 	view.name = 'recordings'; view.q = ''; view.tag = null; view.favOnly = false; view.videoOnly = false; view.noteOnly = false;
 	view.selected = null; view.spMenu = null; view.recMenu = false;
 	view.closedClips = view.closedClips || new Set();
@@ -5759,54 +6021,63 @@ const clockMinutes = (at) => pad2(new Date(at).getHours()) + ':' + pad2(new Date
 const timePill = (at, day = at) => h('span.rl-pill' + (new Date(at).toDateString() !== new Date(day).toDateString() ? '.dated' : ''), { 'aria-hidden': 'true' }, h('b', clockMinutes(at)), h('small', { 'data-date': new Date(at).getDate() + ' ' + dateSaid(at, { month: 'short' }) }));
 /**
  * One session in its date's box, as one card: its header (time, length and clips, an exception line, open: the OBS
- * file's name; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
- * matched, of [total]; the header then opens the session.
+ * files' names; ⋮, the chevron), then folded its sound as a strip, or open everything in it. [found]: the clips a search or chip
+ * matched; the header then opens the session.
  */
-function sessionSection(o, items, all, found = false, total = 0, day = o.startedAt) {
-	const file = o.file, sid = cssId(file), open = !found && !view.closedClips.has(file), name = fileBase(file);
-	const st = obsState(o);
-	const videos = booth.available ? items.filter((x) => { const v = clipVideo(x.r, x.c, file, rlVideos); return v && v.state === 'done'; }).length : 0;
-	const facts = [hms(o.durationMs || 0) + (o.live ? ' so far' : ''), found ? items.length + ' of ' + clipsText(total) : items.length ? clipsText(items.length) : 'no clips', videos ? (videos === 1 ? '1 video' : videos + ' videos') : null].filter(Boolean).join(' · ');
-	/* a second line only for an exception: recording now, saving, a save that didn't work */
-	const exc = o.live ? ['Recording now', 'rec'] : st.action === 'stop' ? [st.line, 'blue'] : st.action === 'retry' ? [st.line, 'amber'] : null;
+function sessionSection(card, all, found = null, day = card.startedAt) {
+	const file = card.id, sid = cssId(file), open = !found && !view.closedClips.has(file), items = found || card.items;
+	const names = card.files.map((o) => fileBase(o.file)).join(' · ');
+	const videos = booth.available ? items.filter((x) => { const v = x.file && clipVideo(x.r, x.c, x.file, rlVideos); return v && v.state === 'done'; }).length : 0;
+	const facts = [hms(card.durationMs || 0) + (card.live ? ' so far' : ''), found ? items.length + ' of ' + clipsText(card.items.length) : items.length ? clipsText(items.length) : 'no clips', videos ? (videos === 1 ? '1 video' : videos + ' videos') : null].filter(Boolean).join(' · ');
+	/* a second line only for an exception: recording now, OBS's sound on its way, a sync that didn't work */
+	const line = card.r && card.files.length ? swapLine(card.full, card.durationMs) : null;
+	let exc = null;
+	if (card.recording) exc = ['Recording now', 'rec'];
+	else if (line) { if (!open && (line.wrong || line.progress != null)) exc = [line.words, line.wrong ? 'amber' : 'blue']; } else {
+		const st = card.files.map(obsState).find((x) => x.action === 'stop' || x.action === 'retry');
+		if (st) exc = [st.line, st.action === 'stop' ? 'blue' : 'amber'];
+	}
 	/* a folded card says when the PC's list is behind (the open one has its line) */
-	const behind = !open && !found && (items.length || sentList(file)) && listStateFor(file).kind === 'changed';
+	const behind = !open && !found && card.files.some((o) => (items.some((x) => x.file === o.file) || sentList(o.file)) && listStateFor(o.file).kind === 'changed');
 	const toggle = found ? () => openSession(file) : () => foldSession(file);
 	/* spoken: its date and time, so two sessions of a day don't sound alike */
-	const spoken = sessionDate(o.startedAt);
+	const spoken = sessionDate(card.startedAt);
 	const olderList = state.canSendClipList ? 'The PC has an older list' : 'The booth has an older list';
 	const head = h('div.rl-shead',
-		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(o.startedAt) + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open ? ', ' + name : '') + '. ' + sessionDate(o.startedAt) },
-			timePill(o.startedAt, day), ' ',
+		h('button.rl-name', { type: 'button', 'data-key': 'sess:' + sid, 'aria-expanded': found ? null : String(open), onclick: toggle, 'aria-label': (found ? 'Open the session ' : '') + clockMinutes(card.startedAt) + ', ' + facts + (exc ? ', ' + exc[0] : '') + (behind ? ', ' + olderList : '') + (open && names ? ', ' + names : '') + '. ' + sessionDate(card.startedAt) },
+			timePill(card.startedAt, day), ' ',
 			h('span.rl-words', h('b.rl-title', facts), ' ', exc ? h('small.rl-exc.' + exc[1], { 'aria-live': 'polite' }, exc[0]) : null, ' ',
 				behind ? h('small.rl-exc.amber', olderList) : null, ' ',
-				/* open: the OBS file's own name, to match it with the file on the PC */
-				open ? h('small.rl-file', name) : null)),
+				/* open: the OBS files' own names, to match them with the files on the PC */
+				open && names ? h('small.rl-file', names) : null)),
 		h('button.round.rl-more', { type: 'button', 'data-key': 'sess-more:' + sid, 'aria-label': 'More about ' + spoken, 'aria-haspopup': 'dialog',
-			onclick: () => { view.pgFocus = 'sess-more:' + sid; view.sheet = { obs: file }; view.sheetMode = 'clip'; render(); } }, icon('moreV', 22)),
+			onclick: () => { view.pgFocus = 'sess-more:' + sid; view.sheet = { card: file }; view.sheetMode = 'clip'; render(); } }, icon('moreV', 22)),
 		found ? null : h('button.round.rl-chev' + (open ? '.up' : ''), { type: 'button', 'aria-expanded': String(open), 'aria-label': (open ? 'Fold ' : 'Open ') + spoken, onclick: toggle }, icon('chevDown', 24)));
-	const card = 'section.rl-card.rl-sess';
-	if (found) return h(card + '.found', { 'data-sess': sid }, head, h('div.sp-rows', items.map((x) => clipItemRow(x, (view.q || '').trim().toLowerCase()))));
-	const loud = sessionLoud(file, all);
+	const box = 'section.rl-card.rl-sess';
+	if (found) return h(box + '.found', { 'data-sess': sid }, head, h('div.sp-rows', items.map((x) => clipItemRow(x, (view.q || '').trim().toLowerCase()))));
+	const loud = cardLoud(card, all);
 	if (!open) {
-		const total = Math.max(1, o.durationMs || 0, ...items.map((x) => x.fc.endMs)), N = 72;
+		const total = cardLength(card), N = 72, marks = card.r ? swappedStretches(card.full) : [];
 		const bars = lazy(h('div.sp-bars.flat', { 'aria-hidden': 'true' }), 'strip:' + file, (el) => {
 			soundBars(N, (k, n) => loud.loud(total * k / n, total * (k + 1) / n), 'sp-bars', el);
 			for (const rf of loud.files) rlLoad(rf);
 		}, loud.files);
-		return h(card, { 'data-sess': sid }, head,
+		return h(box, { 'data-sess': sid }, head,
 			h('div.rl-strip', { 'aria-hidden': 'true', onclick: toggle },
-				items.map((x) => h('span.sp-lit', { style: { left: (x.fc.startMs / total * 100) + '%', width: Math.max(0.6, (x.fc.endMs - x.fc.startMs) / total * 100) + '%' } })), bars));
+				items.map((x) => h('span.sp-lit', { style: { left: (x.s / total * 100) + '%', width: Math.max(0.6, (x.e - x.s) / total * 100) + '%' } })), bars, obsMarks(marks, total)),
+			marks.length ? h('span.sr', swappedWords(marks)) : null);
 	}
 	const controller = state.canSendClipList;
 	const rows = items.length ? h('div.sp-rows', items.map((x) => clipItemRow(x, '')))
 		: h('div.sp-empty', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No clips yet'),
-			h('p', o.live ? 'Press Start clip on Monitor at the moment you want, or hold it for 1 second to save the last ' + lastSecWords() + '. The clip shows here.' : 'No clips in this recording. Clips are made on Monitor while it records.'),
-			o.live ? h('button.btn.tonal', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor') : null);
+			h('p', card.recording ? 'Press Start clip on Monitor at the moment you want, or hold it for 1 second to save the last ' + lastSecWords() + '. The clip shows here.'
+				: card.r ? 'No clips in this session. Clips are made on Monitor.' : 'No clips in this recording. Clips are made on Monitor while it records.'),
+			card.recording ? h('button.btn.tonal', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor') : null);
+	const lists = card.files.map((o) => clipListLine(o.file, items.filter((x) => x.file === o.file), card.files.length > 1));
 	const body = h('div.rl-open' + (rl.anim === file ? '.rl-in' : ''),
-		h('div.rl-side', sessionSound(o, items, loud), clipListLine(file, items)),
-		h('div.rl-rows', rows, !controller && items.length ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
-	return h(card + '.open', { 'data-sess': sid }, head, body);
+		h('div.rl-side', sessionSound(card, loud), line ? swapRow(line, sid, (act) => swapDo(card.full, act)) : null, lists),
+		h('div.rl-rows', rows, !controller && items.some((x) => x.file) ? h('div.small.sp-lock', icon('lock', 16), 'Only the controller can get video from the PC') : null));
+	return h(box + '.open', { 'data-sess': sid }, head, body);
 }
 /** "1 clip · not in an OBS recording": a card of clips no OBS recording holds, of one day. */
 function looseCard(rows, of = rows.length) {
@@ -5909,14 +6180,11 @@ function recordingsPage() {
 	rl.ros = [];
 	rl.vids = new Map();
 	const all = recordings.map(withOpen);
-	const obs = obsRecordings(), listed = new Set(obs.map((o) => o.file));
-	/* every clip once, with the OBS recording in the list that holds it (null: none does) */
+	const listed = listCards(), cardOf = new Map();
+	for (const k of listed) for (const x of k.items) cardOf.set(clipKey(x.r, x.c), k);
+	/* every clip once, with the card that holds it (null: none does) */
 	const allClips = [];
-	for (const r of recordings) {
-		const full = withOpen(r), inObs = new Map();
-		for (const f of obsFiles(full)) if (listed.has(f)) for (const c of forObsFile(full, f).clips) if (!inObs.has(c.id)) inObs.set(c.id, f);
-		for (const c of r.clips) allClips.push([r, c, inObs.get(c.id) || null]);
-	}
+	for (const r of recordings) for (const c of r.clips) allClips.push([r, c, cardOf.get(clipKey(r, c)) || null]);
 	const q = (view.q || '').trim().toLowerCase();
 	const tagsInUse = [...new Set(allClips.flatMap(([, c]) => c.tags || []))].sort((a, b) => a.localeCompare(b));
 	const hasVideo = (r, c) => { const x = clipVideoInfo(r, c); return !!(x && x.v && x.v.state === 'done'); };
@@ -5970,18 +6238,20 @@ function recordingsPage() {
 	const atOf = (r, c) => c.createdAt || r.startedAt;
 	const looseRow = ([r, c]) => clipItemRow({ r, c, fc: null, n: c.number, by: settings.deviceName || 'This browser', file: null }, q);
 	const days = boxDays();
-	const hues = dayHues(obs.map((o) => ({ startedAt: days.get(o.file) || o.startedAt })), allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
+	/* a card's date box: its recordings' (the earliest), unless the session itself began on an earlier day */
+	const dayOf = (k) => (k.files.length ? Math.min(k.startedAt, ...k.files.map((o) => days.get(o.file) || o.startedAt)) : k.startedAt);
+	const hues = dayHues(listed.map((k) => ({ startedAt: dayOf(k) })), allClips.filter((x) => !x[2]).map(([r, c]) => atOf(r, c)));
 	/* the cards in the list's order: each date's full date as its heading, its cards under it, each in a ring of that date's colour */
 	const cards = (entries) => {
 		const out = [];
 		let box = null;
-		for (const p of listPlan(entries.sort((a, b) => b.at - a.at).map((e) => (e.o ? Object.assign({}, e, { day: days.get(e.o.file) }) : e)))) {
+		for (const p of listPlan(entries.sort((a, b) => b.at - a.at).map((e) => (e.o ? Object.assign({}, e, { day: dayOf(e.o) }) : e)))) {
 			const day = new Date(p.day).toDateString();
 			if (!box || box.day !== day) { box = { day, at: p.day, sessions: 0, clips: 0, cards: [] }; out.push(box); }
-			const items = p.loose ? p.loose : p.items || sessionItems(p.o.file, all);
+			const items = p.loose ? p.loose : p.items || p.o.items;
 			if (p.o) box.sessions++;
 			box.clips += items.length;
-			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, items, all, !!p.items, p.total, p.day));
+			box.cards.push(p.loose ? looseCard(p.loose.map((e) => looseRow(e.x)), p.of) : sessionSection(p.o, all, p.items, p.day));
 		}
 		return out.map((b) => dayBox(b, hues.get(b.day)));
 	};
@@ -5993,15 +6263,15 @@ function recordingsPage() {
 			h('div.day-head', h('h2', fullDate(b.at)), h('p', facts)),
 			h('div.day-cards', b.cards));
 	};
-	if (!obs.length && !allClips.length) {
+	if (!listed.length && !allClips.length) {
 		out.push(h('section.sp-empty.rl-none', h('span.sp-empty-ic', { 'aria-hidden': 'true' }, icon('cut', 34)), h('b', 'No recordings yet'),
 			h('p', 'Recordings OBS makes while this browser is connected show up here, with the clips marked in them. They stay on the PC. Press Start clip on Monitor to mark one, or hold it for 1 second to save the last ' + lastSecWords() + '.'),
 			h('button.btn.primary', { type: 'button', onclick: () => { view.name = 'monitor'; render(); } }, 'Go to Monitor')));
 	} else if (filtering) {
 		/* the same cards, holding only the clips that match, the words lit */
 		const bySession = new Map();
-		for (const [, c, f] of clips) if (f) { if (!bySession.has(f)) bySession.set(f, new Set()); bySession.get(f).add(c.id); }
-		const found = [...bySession].map(([f, ids]) => { const o = obs.find((x) => x.file === f), every = sessionItems(f, all); return { at: o.startedAt, o, items: every.filter((x) => ids.has(x.c.id)), total: every.length }; });
+		for (const [r, c, k] of clips) if (k) { if (!bySession.has(k)) bySession.set(k, new Set()); bySession.get(k).add(clipKey(r, c)); }
+		const found = [...bySession].map(([k, keys]) => ({ at: k.startedAt, o: k, items: k.items.filter((x) => keys.has(clipKey(x.r, x.c))) }));
 		/* the matching loose clips of one day share one card, saying how many of that day's it holds */
 		const days = new Map();
 		for (const x of clips.filter((x) => !x[2]).sort((a, b) => atOf(b[0], b[1]) - atOf(a[0], a[1]))) {
@@ -6013,8 +6283,8 @@ function recordingsPage() {
 		out.push(h('div.rl-count', { role: 'status' }, clips.length ? clips.length + ' of ' + clipsText(allClips.length) : 'No clips match'),
 			h('div.rl-clear', h('button.btn.text', { type: 'button', onclick: () => { view.q = ''; view.tag = null; view.favOnly = false; view.videoOnly = false; view.noteOnly = false; render(); } }, 'Clear search and filters')));
 	} else {
-		/* newest first: each OBS recording with its clips, and the clips no OBS recording holds (made while OBS wasn't recording) in their own place by time */
-		out.push(...cards(obs.map((o) => ({ at: o.startedAt, o })).concat(clips.filter((x) => !x[2]).map((x) => ({ at: atOf(x[0], x[1]), x })))));
+		/* newest first: each session or recording with its clips, and the clips no card holds in their own place by time */
+		out.push(...cards(listed.map((k) => ({ at: k.startedAt, o: k })).concat(clips.filter((x) => !x[2]).map((x) => ({ at: atOf(x[0], x[1]), x })))));
 	}
 	view.shownClips = rl.shown.slice();
 	/* Select acts only on what is shown: a clip a chip, the search or a fold hides leaves the selection */
@@ -6043,8 +6313,8 @@ function recordingsPage() {
 	const menuFor = view.spMenu && allClips.find(([r, c]) => clipKey(r, c) === view.spMenu);
 	if (view.spMenu && !menuFor) view.spMenu = null;
 	if (menuFor) {
-		const [r, c, f] = menuFor, it = f ? sessionItems(f, all).find((x) => x.c.id === c.id) : null;
-		out.push(clipMenu(it || { r, c, fc: null }, f));
+		const [r, c, k] = menuFor, it = k ? k.items.find((x) => clipKey(x.r, x.c) === view.spMenu) : null;
+		out.push(clipMenu(it || { r, c, fc: null }, it ? it.file : null));
 	}
 	return out;
 }
@@ -6096,7 +6366,7 @@ async function refreshRecordings(pulled) {
 		} else {
 			const closed = view.closedClips || new Set();
 			const asks = [loadLengths(REFRESH_WAIT)];
-			if (booth.available) asks.push(loadVideos(REFRESH_WAIT), ...obsRecordings().filter((o) => !closed.has(o.file)).map(async ({ file }) => {
+			if (booth.available) asks.push(loadVideos(REFRESH_WAIT), ...obsRecordings().filter((o) => !closed.has((cardFor(o.file) || { id: o.file }).id)).map(async ({ file }) => {
 				const res = await command('list.get', { file }, REFRESH_WAIT);
 				if (res.ok && res.data) { putBoothList(res.data); booth.asked.add(file); }
 				return res;
@@ -6195,8 +6465,8 @@ function recordingsMenu(clipCount) {
 
 /** The clips of the session [c] is in, in order: its OBS recording's, else its own session's. */
 function clipSession(r, c) {
-	const full = withOpen(r), home = homeFile(full, c), file = obsRecordings().some((o) => o.file === home) ? home : null;
-	if (file) return { file, list: sessionItems(file, recordings.map(withOpen)).map((x) => [x.r, x.c]) };
+	const card = cardFor(r.file, c.id);
+	if (card && card.items.some((x) => clipKey(x.r, x.c) === clipKey(r, c))) return { file: card.id, list: card.items.map((x) => [x.r, x.c]) };
 	return { file: null, list: r.clips.slice().sort((a, b) => a.startMs - b.startMs).map((x) => [r, x]) };
 }
 const findClip = (key) => { const r = recordings.find((x) => key.startsWith(x.file + ':')); const c = r && r.clips.find((x) => clipKey(r, x) === key); return c ? [r, c] : null; };
@@ -6414,6 +6684,10 @@ const playTime = (ms) => { const t = Math.floor(ms / 1000); return t >= 3600 ? M
 /** What is playing, by the player's key: a clip with its recording, or an AAC file. */
 function playingNow(key) {
 	if (key.startsWith('aac:')) return { title: fileBase(key.slice(4)) + '.m4a', sub: 'OBS recording, saved in this browser', r: null, c: null, aac: key.slice(4) };
+	if (key.startsWith('session:')) {
+		const sess = recordings.find((x) => x.file === key.slice(8));
+		return { title: sess ? sessionDate(sess.startedAt) : 'Playing', sub: 'Session sound', r: null, c: null, aac: null, sess };
+	}
 	const r = recordings.find((x) => key.startsWith(x.file + ':'));
 	const c = r && r.clips.find((x) => clipKey(r, x) === key);
 	return r && c ? { title: clipName(c, r), sub: clipClock(r, c) + ' · ' + dayLabel(cardStart(r, c)), r, c, aac: null } : { title: 'Playing', sub: '', r: null, c: null, aac: null };
@@ -7190,7 +7464,7 @@ function plMedia() {
 	if (!key) return null;
 	const what = playingNow(key), c = what.c;
 	const len = () => Math.max(1, c ? keptMs(c) : player.toMs - player.fromMs);
-	return { kind: 'sound', key, r: what.r, c, aac: what.aac, len,
+	return { kind: 'sound', key, r: what.r, c, aac: what.aac, sess: what.sess, len,
 		at: () => { const p = Math.max(player.fromMs, Math.min(player.toMs, player.posMs())); return Math.min(len(), c ? timeToKept(c, p) : p - player.fromMs); },
 		paused: () => player.paused, ended: () => !!player.ended,
 		seek: (ms) => { ms = Math.max(0, Math.min(len(), ms)); player.seek(c ? (ms >= len() ? c.endMs : keptToTime(c, ms)) : player.fromMs + ms); },
@@ -7236,6 +7510,8 @@ function plSeekBar(m, label, unlit = '--waveform') {
 		if (!p) return;
 		const { g, w: W, h: H } = p, inner = W - PAD * 2, top = LIFT + 4, foot = H - 2, mid = (top + foot) / 2;
 		const px = PAD + Math.min(1, now / len) * inner;
+		const marks = m.c && m.r ? clipStretches(m.r, m.c) : m.sess ? swappedStretches(m.sess) : [];
+		el.setAttribute('aria-label', 'Position in ' + label + (marks.length ? '. ' + swappedWords(marks) : ''));
 		const w = m.r && m.c ? waveFor(m.r.file, m.c.startMs, m.c.endMs) : null;
 		if (!w || !w.env) {
 			const bh = 6, y = mid - bh / 2;
@@ -7251,6 +7527,8 @@ function plSeekBar(m, label, unlit = '--waveform') {
 				soundBar(g, x, mid, a * room, bar);
 			}
 		}
+		g.fillStyle = tokenColour('--muted');
+		for (const [a, b] of marks) roundRect(g, PAD + Math.min(1, a / len) * inner, foot - 2.5, Math.max(2.5, Math.min(1, (b - a) / len) * inner), 2.5, 1.25);
 		g.fillStyle = tokenColour('--text');
 		g.fillRect(px - 1.5, top - 2, 3, foot - top + 2);
 		g.beginPath(); g.arc(px, top - 2, 7, 0, Math.PI * 2); g.fill();
@@ -7372,11 +7650,16 @@ function plBody(m) {
 	pl.pic = v ? null : pic;
 
 	const tag = c && (c.tags || [])[0];
-	const sub = m.aac ? 'OBS sound · saved in this browser' : !r ? '' : m.kind === 'video'
-		? ['Video', watching.j.height ? watching.j.height + 'p' : null, dayLabel(cardStart(r, c))].filter(Boolean).join(' · ') : 'Live sound · ' + dayLabel(cardStart(r, c));
+	/* there under the video too, unseen, so switching moves nothing */
+	const soundLine = r && c ? clipSoundLine(withOpen(r), c) : null;
+	const sub = m.aac ? 'OBS sound · saved in this browser' : m.sess ? 'Session sound' : !r ? '' : m.kind === 'video'
+		? ['Video', watching.j.height ? watching.j.height + 'p' : null, dayLabel(cardStart(r, c))].filter(Boolean).join(' · ')
+		/* where the line under it says whose sound it is, this doesn't say it again */
+		: [soundLine && soundLine.act === 'Sync' ? null : soundLabel(withOpen(r), c), dayLabel(cardStart(r, c))].filter(Boolean).join(' · ');
 	const heading = h('div.pl-heading',
 		h('h2.pl-title#pl-title', { tabindex: '-1' }, title),
-		h('div.pl-subrow', h('span.pl-sub', sub), tag ? h('span.row-tag.pl-tag', tagLabel(tag)) : null));
+		h('div.pl-subrow', h('span.pl-sub', sub), tag ? h('span.row-tag.pl-tag', tagLabel(tag)) : null),
+		soundLine && soundLine.act ? h('div' + (m.kind === 'video' ? '.unseen' : ''), swapRow(soundLine, 'player', (act) => swapDo(withOpen(r), act, c))) : null);
 	const pos = h('b.pl-pos'), length = h('span.pl-len');
 	const statusIc = h('span.pl-status-ic'), statusText = h('span');
 	const status = h('div.pl-status', { role: 'status' }, statusIc, statusText);
@@ -7746,7 +8029,7 @@ function plSync() {
 	pl.hold = 0;
 	if (pl.rta && m.kind !== 'sound') rtaOff();
 	const [prev, next] = plNeighbours(m.r, m.c);
-	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, settings.playerView, player.heardEl].join('|');
+	const sig = [m.kind, m.key, m.c ? clipName(m.c, m.r) + (m.c.tags || []).join() + keptMs(m.c) + JSON.stringify(m.r && clipSoundLine(withOpen(m.r), m.c)) : '', m.r && m.c && plVideo(m.r, m.c) ? 'v' : '', prev && prev.id, next && next.id, !!view.sharing, settings.duckPct, settings.playerView, player.heardEl].join('|');
 	if (!pl.dlg) {
 		const dlg = pl.dlg = h('dialog.pl-page.pl-in', { 'aria-labelledby': 'pl-title' });
 		dlg.addEventListener('animationend', () => dlg.classList.remove('pl-in'), { once: true });
@@ -8653,6 +8936,8 @@ function editorPage() {
 			g.fillStyle = tokenColour(at >= t.start && at <= t.end && !cuts.some((k) => at >= k[0] && at < k[1]) ? '--blue' : '--waveform');
 			soundBar(g, left + i * bar.pitch, H / 2, Math.max(2, t.overBars[i] * H * 0.72), bar);
 		}
+		g.fillStyle = tokenColour('--muted');
+		for (const [a, b] of swappedStretches(withOpen(r))) roundRect(g, x(a), H - 4, Math.max(2.5, x(b) - x(a)), 2.5, 1.25);
 		g.fillStyle = tokenColour('--rec-ink');
 		for (const k of cuts) g.fillRect(x(k[0]), 4, Math.max(2, x(k[1]) - x(k[0])), H - 8);
 		g.fillStyle = tokenColour('--text'); g.globalAlpha = 0.8; g.fillRect(x(t.head) - 0.75, 0, 1.5, H); g.globalAlpha = 1;
@@ -8676,7 +8961,7 @@ function editorPage() {
 		const head = t.head < t.start ? 'before the clip' : t.head > t.end ? 'after the clip' : hms(keptTo(t.head)) + ' into the clip';
 		sound.setAttribute('aria-label', 'Clip editor. Keeps ' + hmsTenth(t.start + off) + ' to ' + hmsTenth(t.end + off) + ', ' + hms(kept) + (cuts.length ? ', ' + cuts.length + ' cut out' : '') +
 			'. Playhead at ' + hmsTenth(t.head + off) + ', ' + head + '. Showing ' + hmsTenth(t.to - t.from) + ' from ' + (t.from < 0 ? '-' : '') + hmsTenth(Math.abs(t.from + off)) + '. Arrow keys move the playhead.');
-		over.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) + '. Arrow keys move it.');
+		over.setAttribute('aria-label', 'Whole recording, ' + hms(total()) + '. Showing ' + hms(Math.max(0, t.from)) + ' to ' + hms(Math.min(total(), t.to)) + '. Arrow keys move it.' + (swappedStretches(withOpen(r)).length ? ' ' + swappedWords(swappedStretches(withOpen(r))) + '.' : ''));
 		/* the big keys look off when they can't be done, and still take the tap to say why */
 		const ok = can();
 		[...panel.querySelectorAll('[data-face=clip] .ea-big')].forEach((b, i) => {
@@ -11896,13 +12181,14 @@ function clipListBox() {
 	return openBox(box({ cls: '.cl-box', id: 'cliplist-title', title: 'Clip list', sub: sessionName(file) + ' · ' + (n === 0 ? 'no clips' : n === 1 ? '1 clip' : n + ' clips'), closeName: 'Close the clip list', onClose: close, body }));
 }
 /** The open session's one line about its clip list: how it stands, and the key for what's to do; else "Clip list". */
-function clipListLine(file, items) {
+function clipListLine(file, items, named = false) {
 	if (!items.length && !sentList(file)) return null;
 	const st = listStateFor(file), sid = cssId(file);
 	const act = st.kind === 'new' || st.kind === 'changed' || st.kind === 'failed';
+	const of = named ? ' · ' + fileBase(file) : '';
 	return h('div.cl-line.' + st.kind,
-		h('button.cl-open', { type: 'button', 'data-key': 'cl-line:' + sid, 'aria-haspopup': 'dialog', 'aria-label': st.words + '. Open the clip list', onclick: () => openClipList(file) }, listWords(st)),
-		st.kind === 'sending' ? null : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-key:' + sid, 'aria-label': act ? st.keyName : 'Open the clip list', onclick: () => (act ? sendClipList(file) : openClipList(file)) }, act ? st.key : 'Clip list'));
+		h('button.cl-open', { type: 'button', 'data-key': 'cl-line:' + sid, 'aria-haspopup': 'dialog', 'aria-label': st.words + of + '. Open the clip list', onclick: () => openClipList(file) }, listWords(st), named ? h('small.cl-of', fileBase(file)) : null),
+		st.kind === 'sending' ? null : h('button.cp-btn.text', { type: 'button', 'data-key': 'cl-key:' + sid, 'aria-label': (act ? st.keyName : 'Open the clip list') + of, onclick: () => (act ? sendClipList(file) : openClipList(file)) }, act ? st.key : 'Clip list'));
 }
 
 /** The player and the clip editor, over every page while they're open. */
@@ -12041,6 +12327,8 @@ function clipPageRows(r, c, key, close) {
 		h('span.ci-len', clipLength(lenMs)));
 	const pill = (label, ic, main, onclick, k) => h('button.ci-pill' + (main ? '.main' : ''), { type: 'button', 'data-key': k, onclick }, icon(ic, 22), label);
 	const on = player.key === key;
+	const ciSound = clipSoundLine(withOpen(r), c), ciMarks = clipStretches(r, c);
+	if (ciMarks.length && !hasVideo) pic.append(...obsMarks(ciMarks, Math.max(1, keptMs(c))), h('span.sr', swappedWords(ciMarks)));
 	const audioLabel = ciLoading === key ? 'Loading…' : on ? (canVideo ? 'Playing…' : 'Playing audio…') : 'Play audio';
 	const edit = () => openNote(key, 'clip', 'cp-edit');
 	const tags = c.tags || [];
@@ -12049,6 +12337,7 @@ function clipPageRows(r, c, key, close) {
 		cuts ? cuts + ' cut out' : null, c.recovered ? 'saved after the page closed' : null].filter(Boolean).join(' · ');
 	return [
 		pic,
+		ciSound ? swapRow(ciSound, 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
 		h('div.ci-pills', canVideo ? [pill('Play video', 'play', true, playVideo, 'ci-video'), pill(audioLabel, 'head', false, playAudio, 'ci-audio')] : pill(audioLabel, 'play', true, playAudio, 'ci-audio')),
 		h('div.ci-text',
 			h('h2.ci-title#sheet-title', name),
@@ -12072,6 +12361,7 @@ async function shareClip(r, c) { view.sharing = true; render(); try { await shar
 /** When clip [c]'s card says its session began: the OBS recording that holds it (not the entry's own start, which may be later or on
  * the next day), else when the clip was made (a clip no OBS recording holds). */
 function cardStart(r, c) {
+	if (keptSession(r)) return r.startedAt;
 	const full = withOpen(r), file = homeFile(full, c);
 	const o = file && obsRecordings().find((x) => x.file === file);
 	return o ? o.startedAt : c.createdAt || r.startedAt;
@@ -12142,39 +12432,49 @@ function recordingSheet() {
 			} }, second: { label: 'Cancel', key: 'del-cancel', run: () => { view.sheetMode = 'clip'; render(); } } };
 		}
 	} else {
-		const o = obsRecordings().find((x) => x.file === view.sheet.obs);
-		if (!o) { view.sheet = null; return null; }
-		const v = obsClips(o.file);
-		title = sessionDate(o.startedAt) + ' · ' + durationText(o.durationMs);
-		sub = clipsText(v.clips.length) + ' · ' + fileBase(o.file);
-		const st = obsState(o);
-		sub += ' · ' + st.line;
-		/* its sound, as in the app: Play once it's here (with Share), Save while it's on the PC, the
-		 * progress while it comes over, and, while OBS still records it, Sync when it stops */
-		const playing = player.key === 'aac:' + o.file;
-		const sound = st.action === 'play'
-			? h('div.row', h('button.btn.primary.big.grow', { type: 'button', onclick: () => { if (playing) player.stop(); else player.playAac(o.file); close(); } }, icon(playing ? 'stop' : 'play', 18), playing ? 'Stop playing' : 'Play'),
-				h('button.btn.outline.big', { type: 'button', onclick: () => shareAacFile(o.file) }, icon('share', 18), 'Share sound'))
-			: st.action === 'stop'
-				? h('div.save-progress', h('div.grow', h('div', st.line), h('div.bar', h('i', { style: { width: st.pct + '%' } }))),
-					h('button.btn.outline', { type: 'button', onclick: () => cancelAac(o.file) }, 'Stop'))
-				: st.action === 'none'
-					? syncRowFor(o.file)
-					: h('button.btn.primary.big', { type: 'button', disabled: !st.enabled, onclick: () => saveAac(o.file) }, icon(st.action === 'retry' ? 'sync' : 'down', 18),
-						st.action === 'retry' ? 'Try saving again' : st.enabled ? 'Save sound to this browser' : 'Connect to save its sound');
+		const card = cardFor(view.sheet.card);
+		if (!card) { view.sheet = null; return null; }
+		const sid = cssId(card.id), several = card.files.length > 1, items = card.items;
+		/* the card's clips on its own time */
+		const timed = items.map((x) => Object.assign({}, x.c, { startMs: x.s, endMs: x.e }));
+		title = sessionDate(card.startedAt) + ' · ' + durationText(card.durationMs);
+		sub = [clipsText(items.length), card.files.map((o) => fileBase(o.file)).join(' · '), !card.r && obsState(card.files[0]).line].filter(Boolean).join(' · ');
+		const snd = card.r ? cardSound(card) : null;
+		const line = card.r && card.files.length ? swapLine(card.full, card.durationMs) : null;
+		/* each recording's own: the booth list, its sound, its clip list */
+		const each = card.files.map((o) => {
+			const of = several ? ' · ' + fileBase(o.file) : '', st = obsState(o), playing = player.key === 'aac:' + o.file;
+			const named = (words) => ({ type: 'button', 'aria-label': words + of });
+			/* its sound, as in the app: Play once it's here (with Share), Sync while it's on the PC, the
+			 * progress while it comes over, and, while OBS still records it, Sync when it stops */
+			const sound = st.action === 'play'
+				? h('div.row', h('button.btn.big.grow' + (card.r ? '.tonal' : '.primary'), Object.assign(named(playing ? 'Stop playing' : card.r ? 'Play OBS’s sound' : 'Play'), { onclick: () => { if (playing) player.stop(); else player.playAac(o.file); close(); } }), icon(playing ? 'stop' : 'play', 18), playing ? 'Stop playing' : card.r ? 'Play OBS’s sound' : 'Play'),
+					h('button.btn.outline.big', Object.assign(named('Share sound'), { onclick: () => shareAacFile(o.file) }), icon('share', 18), 'Share sound'))
+				: st.action === 'stop'
+					? h('div.save-progress', h('div.grow', h('div', st.line), h('div.bar', h('i', { style: { width: st.pct + '%' } }))),
+						h('button.btn.outline', Object.assign(named('Cancel'), { onclick: () => wantSync(o.file, false) }), 'Cancel'))
+					: st.action === 'none'
+						? syncRowFor(o.file)
+						: h('button.btn.big' + (card.r ? '.tonal' : '.primary'), Object.assign(named(st.action === 'retry' ? 'Try again' : st.enabled ? 'Sync' : 'Connect to sync its sound'), { disabled: !st.enabled, onclick: () => saveAac(o.file) }), icon(st.action === 'retry' ? 'sync' : 'down', 18),
+							st.action === 'retry' ? 'Try again' : st.enabled ? 'Sync' : 'Connect to sync its sound');
+			const hasList = items.some((x) => x.file === o.file) || sentList(o.file);
+			return [several ? h('h3.tl-title.sheet-file', fileBase(o.file)) : null,
+				boothSection(o.file),
+				sound,
+				hasList ? h('button.btn.tonal.big', Object.assign(named('Clip list'), { 'data-key': 'obs-list', onclick: () => { view.sheet = null; view.pgFocus = 'sess-more:' + sid; openClipList(o.file); } }), icon('list', 18), 'Clip list') : null];
+		});
+		const first = items.find((x) => !(x.c.note || '').trim());
+		const sounding = !!snd && player.key === snd.key;
 		body = [
-			v.clips.length ? obsTimeline(o, v.clips) : null,
-			boothSection(o.file),
-			sound,
+			timed.length ? obsTimeline({ durationMs: card.durationMs }, timed, card.r ? 'session' : 'recording') : null,
+			snd && snd.own ? h('button.btn.primary.big', { type: 'button', 'data-key': 'sheet-play', onclick: () => { if (sounding) player.stop(); else snd.play(); close(); } }, icon(sounding ? 'stop' : 'play', 18), sounding ? 'Stop playing' : 'Play') : null,
+			line ? swapRow(line, 'sheet', (act) => swapDo(card.full, act)) : null,
+			each,
 			/* naming every clip of the session in one go: the note sheet, from the first without a note */
-			(() => {
-				const first = sessionItems(o.file, recordings.map(withOpen)).find((x) => !(x.c.note || '').trim());
-				return first ? h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.sheet = null; openNote(clipKey(first.r, first.c), 'session', 'sess-more:' + cssId(o.file)); } }, icon('edit', 18), 'Add notes to its clips')) : null;
-			})(),
-			v.clips.length || sentList(o.file) ? h('button.btn.tonal.big', { type: 'button', 'data-key': 'obs-list', onclick: () => { view.sheet = null; view.pgFocus = 'sess-more:' + cssId(o.file); openClipList(o.file); } }, icon('list', 18), 'Clip list') : null,
-			v.clips.length ? null : h('div.small', 'No clips in this recording.'),
-			o.live ? null : h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: () => { if (removeObs(o.file)) close(); } }, icon('trash', 18), 'Remove from list')),
-			h('div.small', { style: { textAlign: 'center' } }, 'The recording itself stays on the PC.')];
+			first ? h('div.row', h('button.btn.tonal', { type: 'button', onclick: () => { view.sheet = null; openNote(clipKey(first.r, first.c), 'session', 'sess-more:' + sid); } }, icon('edit', 18), 'Add notes to its clips')) : null,
+			items.length ? null : h('div.small', card.r ? 'No clips in this session.' : 'No clips in this recording.'),
+			card.live || card.recording ? null : h('div.row.end', h('button.btn.text.danger-text', { type: 'button', onclick: card.r ? () => deleteSession(card) : () => { if (removeObs(card.id)) close(); } }, icon('trash', 18), card.r ? 'Delete this session' : 'Remove from list')),
+			card.files.length ? h('div.small', { style: { textAlign: 'center' } }, several ? 'The recordings stay on the PC.' : 'The recording itself stays on the PC.') : null];
 	}
 	const bare = view.sheet.clip && (view.sheetMode || 'clip') === 'clip';
 	const places = [];

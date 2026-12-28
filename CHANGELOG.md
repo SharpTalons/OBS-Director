@@ -7,11 +7,17 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ### Added
 - Browser: Clip Studio's Canvas has **3:4**, upright, for feed posts.
+- Browser: a session’s card, **Clip info** and the player say whose sound it is, with **Sync**, **Cancel** or
+  **Try again**; a thin line under the waveform shows OBS’s parts, with an **OBS sound** legend.
+- Browser: **Delete this session** says what goes and what stays on the PC, with Undo.
 
 ### Changed
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
 - Browser: Canvas starts with **Fill/Fit** and **Track subject**, then a line, then the shapes; the row scrolls.
 - Browser: Track subject looks up to twice as often, and looks through videos again that were looked through before.
+- Browser: every session has its own card on **Recordings**, with everything a recording had and **Play** for
+  the whole session; a recording a session holds has no card of its own.
+- Browser: **Save sound to this browser** on Recordings is now **Sync**.
 
 ### Fixed
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.

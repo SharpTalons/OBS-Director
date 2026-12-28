@@ -270,11 +270,14 @@ object SubjectFinder {
 
         fun found() = Found(ArrayList(looks.values), covered)
 
-        /** What the person [tap] chose looks like, from the find under the finger at that look; null when none says. */
+        /**
+         * What the person [tap] chose looks like, from the find under the finger at the look nearest the tap that has one (most
+         * looks have only the person followed); null when none within a second says.
+         */
         fun person(tap: FollowTap): Signature? {
-            val look = looks.floorEntry(tap.atMs + QUICK_MS)?.value ?: return null
-            return look.boxes.filter { it.sig != null && tap.x >= it.x && tap.x <= it.x + it.w && tap.y >= it.y && tap.y <= it.y + it.h }
-                .minByOrNull { it.w * it.h }?.sig
+            fun under(l: Look) = l.boxes.filter { it.sig != null && tap.x >= it.x && tap.x <= it.x + it.w && tap.y >= it.y && tap.y <= it.y + it.h }
+            return looks.subMap(tap.atMs - 1000, true, tap.atMs + 1000, true).values.sortedBy { kotlin.math.abs(it.t - tap.atMs) }
+                .firstNotNullOfOrNull { l -> under(l).minByOrNull { it.w * it.h }?.sig }
         }
 
         private fun write(line: String) {

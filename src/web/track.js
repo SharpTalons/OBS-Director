@@ -1111,13 +1111,14 @@ function looker(w, h, { detect, face = null, person = null }) {
 
 /* ------------------------------------------------------------------ what was found of a video */
 
-/** What the person [tap] ({ atMs, x, y }) chose looks like, from the find under the finger at that look; null when none says. */
+/**
+ * What the person [tap] ({ atMs, x, y }) chose looks like, from the find under the finger at the look nearest the tap that has
+ * one (most looks have only the person followed); null when none within a second says.
+ */
 function personOf(looks, tap) {
-	let at = null;
-	for (const l of looks) if (l.t <= tap.atMs + N.QUICK_MS && (!at || l.t > at.t)) at = l;
-	const under = at ? at.boxes.filter((b) => b.sig && tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h) : [];
-	const box = least(under, (b) => b.w * b.h);
-	return box ? box.sig : null;
+	const under = (l) => l.boxes.filter((b) => b.sig && tap.x >= b.x && tap.x <= b.x + b.w && tap.y >= b.y && tap.y <= b.y + b.h);
+	const at = least(looks.filter((l) => Math.abs(l.t - tap.atMs) <= 1000 && under(l).length), (l) => Math.abs(l.t - tap.atMs));
+	return at ? least(under(at), (b) => b.w * b.h).sig : null;
 }
 
 /** What a second look found at a time joins the look kept of it in [looks]: its finds that weren't there. */

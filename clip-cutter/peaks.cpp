@@ -211,6 +211,7 @@ void PeakMaker::tick()
 				return;
 			proc->deleteLater();
 			proc = nullptr;
+			tried.insert(making); /* not again every 2 seconds */
 		});
 		connect(proc.data(), &QProcess::finished, this, [this, recording](int code, QProcess::ExitStatus how) {
 			proc->deleteLater();

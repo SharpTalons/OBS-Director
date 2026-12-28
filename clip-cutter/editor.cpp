@@ -139,6 +139,8 @@ public:
 #endif
 
 namespace {
+/* a read that ends this much before what was asked for came up short */
+constexpr qint64 kShortMs = 500;
 
 /* {name} is one of the Kit's colours, filled in by Kit::sheet() */
 const char *kStyle = R"(
@@ -1575,12 +1577,12 @@ void ClipEditor::loadOutline(qint64 a, qint64 b)
 		timeline->setSoundNote(tr("No sound to show: FFmpeg couldn't be started (%1)").arg(engine->ffmpeg));
 		refresh();
 	});
-	connect(wave, &QProcess::finished, this, [this](int code, QProcess::ExitStatus how) {
+	connect(wave, &QProcess::finished, this, [this, b](int code, QProcess::ExitStatus how) {
 		if (!wave)
 			return;
 		wave->deleteLater();
 		wave = nullptr;
-		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit;
+		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit || outline.endMs() < b - kShortMs;
 		soundDone();
 	});
 	endWithApp(wave);
@@ -1664,7 +1666,8 @@ void ClipEditor::nextPiece()
 			return;
 		more->deleteLater();
 		more = nullptr;
-		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit;
+		soundBroken = soundBroken || code != 0 || how != QProcess::NormalExit ||
+			      piece.endMs() < part.second - kShortMs;
 		addPiece(part.first, part.second, piece.peaks);
 	});
 	endWithApp(more);

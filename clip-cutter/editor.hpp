@@ -341,7 +341,7 @@ private:
 	EditHistory history;
 	Outline outline;
 	QString soundKey;         /* the recording as it was read, for keeping its outline (peaks.hpp) */
-	bool soundBroken = false; /* a read failed: nothing is kept */
+	bool soundBroken = false; /* a read failed or came up short: nothing is kept */
 	qint64 duration = 0;      /* the recording's length, ms; 0 when not known */
 	double fps = 30;
 	int srcW = 1920, srcH = 1080;

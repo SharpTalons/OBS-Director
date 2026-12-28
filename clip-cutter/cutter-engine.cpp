@@ -618,16 +618,20 @@ QString CutterEngine::locateVideo(const QJsonObject &j) const
 		}
 	/* never another job's video, nor one of another size under the same name */
 	const qint64 bytes = status(j.value("id").toString()).value("video").toObject().value("bytes").toInteger();
-	QSet<QString> others;
-	const QDir dir(BoothFiles::jobs());
-	for (const QString &file : dir.entryList({"*.json"}, QDir::Files)) {
-		const QString id = file.chopped(5), theirs = status(id).value("output").toString();
-		if (id != j.value("id").toString() && !theirs.isEmpty())
-			others.insert(BoothFiles::pathKey(theirs));
-	}
+	/* the other jobs are read only once there is a file it could be */
+	auto anothers = [&j, this](const QString &path) {
+		const QDir dir(BoothFiles::jobs());
+		for (const QString &file : dir.entryList({"*.json"}, QDir::Files)) {
+			const QString id = file.chopped(5), theirs = status(id).value("output").toString();
+			if (id != j.value("id").toString() && !theirs.isEmpty() &&
+			    BoothFiles::pathKey(theirs) == BoothFiles::pathKey(path))
+				return true;
+		}
+		return false;
+	};
 	for (const QString &c : std::as_const(candidates))
 		if (!c.isEmpty() && QFileInfo(c).isFile() && (bytes <= 0 || QFileInfo(c).size() == bytes) &&
-		    !others.contains(BoothFiles::pathKey(c)))
+		    !anothers(c))
 			return c;
 	return {};
 }

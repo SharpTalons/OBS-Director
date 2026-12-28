@@ -409,7 +409,7 @@ object RestoreFile {
     fun obsSound(r: Recording, c: Clip, path: (String) -> String?): List<ObsPart> =
         r.obsSpans().filter { minOf(c.endMs, it.toMs) > maxOf(c.startMs, it.fromMs) }.sortedBy { it.fromMs }.mapNotNull { s ->
             val at = path(s.file) ?: return@mapNotNull null
-            ObsPart(at, s.fromMs - s.fileStartMs - Math.round(s.alignMs ?: 0.0),
+            ObsPart(at, s.fromMs - s.obsStartMs,
                 maxOf(c.startMs - dev.sharptalons.obsdirector.audio.ClipAudio.SPARE_MS, s.fromMs),
                 minOf(c.endMs + dev.sharptalons.obsdirector.audio.ClipAudio.SPARE_MS, s.toMs))
         }

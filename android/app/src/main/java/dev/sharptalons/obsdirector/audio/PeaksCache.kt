@@ -65,7 +65,8 @@ object PeaksCache {
     }
 
     private fun keyOf(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long) =
-        "clip:${r.file}|${c.id}|$fromMs-$toMs|${c.repairedFile}|${c.ownFile}" + if (c.fromOwn) "|${c.ownFromMs}" else ""
+        "clip:${r.file}|${c.id}|$fromMs-$toMs|${c.repairedFile}|${c.ownFile}" + (if (c.fromOwn) "|${c.ownFromMs}" else "") +
+            if (r.obs.any { it.swapped }) "|${r.segments.lastOrNull()?.name}" else ""
 
     /** [forClip]'s answer if it is in memory already, to draw in this same frame. */
     fun inMemory(r: dev.sharptalons.obsdirector.core.Recording, c: dev.sharptalons.obsdirector.core.Clip, fromMs: Long, toMs: Long): FloatArray? =

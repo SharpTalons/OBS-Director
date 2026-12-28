@@ -79,7 +79,7 @@ object ClipCopy {
                     repairedAt = original.repairedAt)
             }
         }
-        // said to be OBS's sound only with the file there; RepairManager makes it again where it can
+        // said to be OBS's sound only with the file there; else the clip plays the session's sound
         return if (out.audioSource == "obs" && out.repairedFile.isEmpty()) out.copy(audioSource = "live") else out
     }
 

@@ -58,7 +58,12 @@ object Sync {
     /** The next state of [s] after [e]. Pure, so every path can be tested. */
     fun reduce(s: ObsRecordingSync, e: Event, now: Long = System.currentTimeMillis()): ObsRecordingSync {
         val n = when (e) {
-            Event.Mark -> if (s.state == SYNCED) s else s.copy(state = WANTED, error = "")
+            Event.Mark -> when {
+                // asked for again after its sound went into the sessions: fetched afresh
+                s.takenIn -> ObsRecordingSync(s.file, WANTED)
+                s.state == SYNCED -> s
+                else -> s.copy(state = WANTED, error = "")
+            }
             Event.Unmark -> if (s.state == SYNCED) s else s.copy(state = NONE, error = "")
             is Event.Catalog -> when {
                 s.state == SYNCED -> s

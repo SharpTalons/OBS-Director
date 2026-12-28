@@ -202,7 +202,7 @@ internal fun SoundFromPc(r: Recording, c: Clip) {
     val connected = link == LinkState.CONNECTED
     val files = remember(r, c) { RestoreFile.obsFiles(r, c) }
     var cutFailed by remember(c.id) { mutableStateOf(false) }
-    fun state(f: String) = syncs[f]?.state ?: Sync.NONE
+    fun state(f: String) = syncs[f]?.takeIf { !it.takenIn }?.state ?: Sync.NONE
     val there by produceState(emptyMap<String, Boolean>(), files, syncs) {
         value = withContext(Dispatchers.IO) { files.associateWith { ClipKeeper.obsCopy(it) != null } }
     }

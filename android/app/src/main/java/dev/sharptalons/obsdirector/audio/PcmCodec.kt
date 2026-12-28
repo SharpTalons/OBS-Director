@@ -169,7 +169,7 @@ object PcmCodec {
     }
 
     /**
-     * Writes interleaved stereo 48 kHz sound to an .m4a (AAC-LC, 160 kb/s) a piece at a time, so
+     * Writes interleaved stereo 48 kHz sound to an .m4a (AAC-LC, 160 kb/s unless said) a piece at a time, so
      * a long clip never has to be held in memory whole. [write] as often as needed, then [finish]
      * (which also releases it); after a false from either, the file is no good.
      */
@@ -181,10 +181,10 @@ object PcmCodec {
         private var released = false
 
         companion object {
-            fun open(out: File): Encoder? {
+            fun open(out: File, bitRate: Int = 160_000): Encoder? {
                 val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
                 }
                 val c = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC) }.getOrNull() ?: return null

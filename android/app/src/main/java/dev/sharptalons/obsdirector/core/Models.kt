@@ -135,7 +135,13 @@ data class ObsSpan(
     val alignFailed: Boolean = false,
     /** the session's own sound for this stretch is OBS's now ([SessionSwap]) */
     val swapped: Boolean = false,
-)
+) {
+    /**
+     * The recording's own time at [fromMs]: [fileStartMs] (what OBS said as the sound arrived) put right by [alignMs] once
+     * that is known. Everything that goes between session time and the recording's time uses this.
+     */
+    val obsStartMs: Long get() = fileStartMs + Math.round(alignMs ?: 0.0)
+}
 
 /**
  * [spans] (in session order) with a fault of 0.37.0 and before put right: the first moments of a new recording were saved
@@ -199,6 +205,8 @@ data class Recording(
     val rebuilt: Boolean = false,
     /** nothing says when it was made: [startedAt] is the earliest thing known about it */
     val startGuessed: Boolean = false,
+    /** minutes lost in a Wi-Fi drop that OBS's sound has since filled in: where each begins and how long it is */
+    val swapFills: List<Gap> = emptyList(),
 ) {
     /** The OBS recordings this entry covers, in its own timeline. */
     fun obsSpans(): List<ObsSpan> = if (session) obs else listOf(ObsSpan(file, 0, Long.MAX_VALUE / 4, 0))
@@ -208,12 +216,12 @@ data class Recording(
 
     /** Where session time [ms] is in an OBS recording: its file and the time in it; null outside them. */
     fun toObsFile(ms: Long): Pair<String, Long>? =
-        obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.file to (it.fileStartMs + ms - it.fromMs) }
+        obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.file to (it.obsStartMs + ms - it.fromMs).coerceAtLeast(0) }
 
     /** Time [fileMs] of OBS recording [file] in this entry's own timeline; null when it isn't in it. */
     fun fromObsFile(file: String, fileMs: Long): Long? =
-        obsSpans().firstOrNull { it.file == file && fileMs >= it.fileStartMs && fileMs < it.fileStartMs + (it.toMs - it.fromMs) }
-            ?.let { it.fromMs + fileMs - it.fileStartMs }
+        obsSpans().firstOrNull { it.file == file && fileMs >= it.obsStartMs && fileMs < it.obsStartMs + (it.toMs - it.fromMs) }
+            ?.let { it.fromMs + fileMs - it.obsStartMs }
 
     /** The OBS recording files this entry overlaps, in order. */
     fun obsFiles(): List<String> = obsSpans().map { it.file }.distinct()
@@ -227,13 +235,13 @@ data class Recording(
     private fun part(spans: List<ObsSpan>, c: Clip): Clip? {
         val parts = spans.mapNotNull { s ->
             val a = maxOf(c.startMs, s.fromMs); val b = minOf(c.endMs, s.toMs)
-            if (b > a) (s.fileStartMs + a - s.fromMs) to (s.fileStartMs + b - s.fromMs) else null
+            if (b > a) (s.obsStartMs + a - s.fromMs).coerceAtLeast(0) to (s.obsStartMs + b - s.fromMs).coerceAtLeast(0) else null
         }
         if (parts.isEmpty()) return null
         // the cut-outs, in the file's times too
         val skips = c.cleanSkips().flatMap { k -> spans.mapNotNull { s ->
             val a = maxOf(k.fromMs, s.fromMs); val b = minOf(k.toMs, s.toMs)
-            if (b > a) Skip(s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs) else null
+            if (b > a) Skip((s.obsStartMs + a - s.fromMs).coerceAtLeast(0), (s.obsStartMs + b - s.fromMs).coerceAtLeast(0)) else null
         } }
         return c.copy(startMs = parts.minOf { it.first }, endMs = parts.maxOf { it.second }, skips = skips)
     }

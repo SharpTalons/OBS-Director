@@ -253,7 +253,7 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
     // the sound itself: each entry's loudness through its spans of this file (a star or a note doesn't change it)
     val sources = remember(all, o?.file) {
         if (o == null) emptyList() else all.mapNotNull { rec ->
-            val spans = rec.obsSpans().filter { it.file == o.file }.map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+            val spans = rec.obsSpans().filter { it.file == o.file }.map { Triple(it.fromMs, it.toMs, it.obsStartMs) }
             if (spans.isEmpty()) null else rec.file to (rec.envelope to spans)
         }
     }
@@ -680,7 +680,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
         value = if (video == null) null else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, inFile, x.r, x.c) }.getOrNull() }
     }
     val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
-    val outdated = job?.done == true && sig != null && job.sig.isNotEmpty() && job.sig != sig
+    val outdated = job?.done == true && dev.sharptalons.obsdirector.core.VideoQueue.changed(job, sig)
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,

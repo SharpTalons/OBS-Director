@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -180,6 +181,7 @@ internal fun loadSound(p: StudioProject, clip: Clip): StudioProject {
 @Composable
 private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: () -> Unit) {
     val context = LocalContext.current
+    DisposableEffect(r.file) { dev.sharptalons.obsdirector.core.SessionSwap.hold(r.file); onDispose { dev.sharptalons.obsdirector.core.SessionSwap.release(r.file) } }
     // the booth's shared clips of this recording, to make the video of one of them instead
     val link by Director.link.collectAsState()
     val boothOn by Booth.available.collectAsState()

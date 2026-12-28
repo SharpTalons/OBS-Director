@@ -359,7 +359,9 @@ object ClipStore {
         for (inc in incoming) {
             back(inc.file, inc.clips.flatMap(::names))
             val have = list.firstOrNull { it.file == inc.file }
+            // a list from before minutes were filled in ([SessionSwap]): its moments are later now
             val fresh = inc.clips.filter { c -> names(c).none { it in known } }
+                .let { new -> if (have == null) new else SwapPlan.lacking(have, inc).let { f -> new.map { SwapPlan.later(it, f) } } }
             known += fresh.flatMap(::names)
             if (have == null) {
                 if (emptied(inc, fresh)) continue

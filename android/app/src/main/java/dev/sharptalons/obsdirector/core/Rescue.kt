@@ -36,7 +36,10 @@ object Rescue {
 
     private val PIECE = Regex("^(.+)-(\\d{3,})\\.(aac|m4a)$")
     /** A piece of session sound is "<session>-<number>.aac"; anything else is an older version's one file. */
-    fun piece(name: String): Pair<String, Int> = PIECE.matchEntire(name)?.let { it.groupValues[1] to it.groupValues[2].toInt() }
+    fun piece(name: String): Pair<String, Int> = PIECE.matchEntire(name)?.let {
+        // its new sound with OBS's in it ([SessionSwap]) stands for the session from the start
+        it.groupValues[1] to if (Swapper.isSwapName(name)) 0 else it.groupValues[2].toInt()
+    }
         ?: (name.substringBeforeLast('.') to 0)
 
     private fun isSound(f: File) = f.length() > 0 && (f.name.endsWith(".aac") || f.name.endsWith(".m4a"))
@@ -198,7 +201,11 @@ object Rescue {
                 changed = true
             } else {
                 val ids = have.clips.map { it.id }.toSet()
-                val theirs = inc.clips.associateBy { it.id }
+                // a list from before minutes were filled in: its moments are later now
+                val lacking = SwapPlan.lacking(have, inc)
+                @Suppress("NAME_SHADOWING")
+                val fresh = fresh.map { SwapPlan.later(it, lacking) }
+                val theirs = inc.clips.associateBy { it.id }.mapValues { SwapPlan.later(it.value, lacking) }
                 val renamed = inc.clips.filter { it.was.isNotEmpty() }.associateBy { it.was }
                 val filled = have.clips.map { c ->
                     // the PC has said which clip this is
@@ -588,6 +595,8 @@ object Rescue {
             if (id in gone.entries) return@mapNotNull null
             val have = list.firstOrNull { it.file == id }
             if (have != null && (have.live || !have.session)) return@mapNotNull null
+            // it has its new sound, which is all of it: an old piece still here isn't more of the session
+            if (have != null && have.segments.any { Swapper.isSwapName(it.name) }) return@mapNotNull null
             val last = have?.segments?.maxOfOrNull { piece(it.name).second } ?: -1
             var at = have?.segments?.maxOfOrNull { it.endMs } ?: 0L
             val segments = ArrayList<AudioSeg>()

@@ -327,6 +327,16 @@ object Booth {
         }
     }
 
+    /** Recording [file]'s clips moved by lining up alone ([Moved]): what was offered with the old times isn't offered again. */
+    internal fun moved(file: String, was: List<Clip>, now: List<Clip>) {
+        for (c in now) {
+            val old = was.firstOrNull { it.id == c.id } ?: continue
+            if (!Moved.near(VideoQueue.cut(old), VideoQueue.cut(c))) continue
+            val key = "$file:${c.id}"
+            synchronized(sentSuggest) { if (sentSuggest[key] == sigOf(old)) sentSuggest[key] = sigOf(c) }
+        }
+    }
+
     /** controller: official (accept), dismissed (no), hidden (Keep only the other one), removed */
     fun setState(file: String, id: String, state: String, done: String? = null) = call("list.set",
         mapOf("file" to JsonPrimitive(file), "id" to JsonPrimitive(id), "state" to JsonPrimitive(state)), done) { putList(it) }

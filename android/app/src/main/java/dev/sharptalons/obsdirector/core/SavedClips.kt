@@ -46,6 +46,14 @@ object SavedClips {
         prefs?.edit()?.putString(clip, "$address\n$cut")?.apply()
     }
 
+    /** The clip [clip] is at other times of its session now, its sound the same: its saved file stays up to date. */
+    @Synchronized
+    fun recut(clip: String, was: String, now: String) {
+        val s = state.value[clip]?.takeIf { it.cut == was && was != now } ?: return
+        state.value = state.value + (clip to s.copy(cut = now))
+        prefs?.edit()?.putString(clip, "${s.address}\n$now")?.apply()
+    }
+
     /** The saved files at [from] are at [to] now; false when that couldn't be written down. */
     internal fun moved(context: Context, from: List<String>, to: String): Boolean {
         init(context)

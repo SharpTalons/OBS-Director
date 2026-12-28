@@ -166,6 +166,23 @@ object SyncManager {
         persist()
     }
 
+    /**
+     * Its sound is in its sessions ([SessionSwap]): still synced (the PC hears no different), the copy let go of. That is
+     * noted on disk before the file goes, so it is never taken for lost and fetched again.
+     */
+    fun takeIn(file: String) {
+        synchronized(lock) {
+            val cur = state.value[file]?.takeIf { it.state == Sync.SYNCED } ?: return
+            state.value = state.value + (file to cur.copy(takenIn = true, localPath = ""))
+        }
+        persist()
+        SafeWrite.flush()
+        Director.aacFile(file).delete()
+    }
+
+    /** [of]'s state for a clip that still wants the copy's sound: one that was let go of has to be asked for. */
+    fun stateFor(file: String): String = of(file).let { if (it.takenIn) Sync.NONE else it.state }
+
     // ---------------------------------------------------------------- the PC's catalog
 
     private val timesState = MutableStateFlow<List<dev.sharptalons.obsdirector.ui.RecTimes>>(emptyList())
@@ -219,7 +236,7 @@ object SyncManager {
         for (s in state.value.values) if (s.state == Sync.WANTED && s.file in seen && s.token.isEmpty())
             Director.rpc("recording.sync.want", mapOf("file" to JsonPrimitive(s.file), "want" to JsonPrimitive(true)))?.data()?.let { applyCatalog(it, port) }
         // a synced copy deleted from the phone since: no longer synced
-        for (s in state.value.values) if (s.state == Sync.SYNCED && !Director.aacFile(s.file).exists()) forget(s.file)
+        for (s in state.value.values) if (s.state == Sync.SYNCED && !s.takenIn && !Director.aacFile(s.file).exists()) forget(s.file)
         return true
     }
 

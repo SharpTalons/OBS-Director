@@ -1,6 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
 import kotlin.math.roundToInt
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.material3.SnackbarHostState
 import androidx.activity.compose.BackHandler
@@ -212,6 +213,8 @@ fun ClipEditorHost() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
+    // OBS's sound isn't switched into the session under the editor's feet
+    DisposableEffect(r.file) { dev.sharptalons.obsdirector.core.SessionSwap.hold(r.file); onDispose { dev.sharptalons.obsdirector.core.SessionSwap.release(r.file) } }
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
     var head by remember { mutableLongStateOf(ClipEditing.takeMoment()?.coerceIn(c.startMs, c.endMs) ?: c.startMs) }
@@ -1505,4 +1508,4 @@ internal fun hms(ms: Long): String {
  * the editor does; 0 where OBS wasn't recording (it then counts from the session's start).
  */
 internal fun obsOffset(r: Recording, ms: Long): Long =
-    r.obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.fileStartMs - it.fromMs } ?: 0L
+    r.obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.obsStartMs - it.fromMs } ?: 0L

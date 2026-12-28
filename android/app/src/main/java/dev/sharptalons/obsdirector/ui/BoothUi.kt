@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.sharptalons.obsdirector.core.Moved
 import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.BoothClip
@@ -67,7 +68,7 @@ internal fun BoothClip.asClip() = Clip(id, fromMs, toMs, skips = skips)
 /** A video's state in a few words, with its tone; null for no video. */
 internal fun videoWords(j: VideoJob?, clipSig: String?, app: PcApp? = null): Pair<String, Tint>? = when {
     j == null -> null
-    j.state == "done" && clipSig != null && j.sig.isNotEmpty() && j.sig != clipSig -> "Changed since the video" to Tints.amber
+    j.state == "done" && VideoQueue.changed(j, clipSig) -> "Changed since the video" to Tints.amber
     j.state == "done" -> "Video ready" to Tints.ok
     j.state == "cutting" -> "Cutting ${(j.progress * 100).toInt()}%" to Tints.blue
     j.state == "checking" -> "Checking the video" to Tints.blue
@@ -214,7 +215,7 @@ private fun BoothClipCard(file: String, c: BoothClip, overlaps: List<Overlap>, v
                 BoothButton("Keep only this") { Booth.setState(file, o.other.id, "hidden", "Clip ${o.other.n} put aside. Clip ${c.n} stays.") }
             }
             if (c.state == "official") {
-                val again = video?.done == true && video.sig != c.sig
+                val again = video?.done == true && VideoQueue.changed(video, c.sig)
                 val label = when { !controller -> "Ask for the video"; again -> "Extract again"; video?.done == true -> "Extract again"; else -> "Extract video" }
                 // no key where a new try would only fail the same way
                 if ((video == null || video.done || video.state == "failed" || video.state == "missing") && !sameFailureAgain(video, c.asClip()))
@@ -247,7 +248,8 @@ internal fun ClipBoothRow(r: Recording, c: Clip) {
 
 /** Where a clip on the booth list stands, in a line. */
 internal fun boothPlace(onList: BoothClip, mine: Clip, controller: Boolean): String = when {
-    onList.state == "official" && !onList.edited && (onList.fromMs != mine.startMs || onList.toMs != mine.endMs) -> "The booth changed it"
+    onList.state == "official" && !onList.edited && (onList.fromMs != mine.startMs || onList.toMs != mine.endMs) &&
+        !Moved.same(mine.id, VideoQueue.cut(Clip(mine.id, onList.fromMs, onList.toMs)), VideoQueue.cut(Clip(mine.id, mine.startMs, mine.endMs))) -> "The booth changed it"
     onList.state == "official" -> (if (controller) "On the PC's list as Clip " else "On the booth list as Clip ") + onList.n
     onList.state == "suggested" -> "Suggested to the booth as Clip ${onList.n}. The controller decides."
     onList.state == "dismissed" -> "The controller didn't take it for the booth. It stays here."
@@ -260,7 +262,7 @@ internal class ClipVideo(val file: String, val fileClip: Clip, val job: VideoJob
                          /** the recording it belongs to: a new video is always asked of that one */
                          private val home: Pair<String, Clip> = file to fileClip) {
     /** the clip changed since its video was made */
-    val changed get() = job?.done == true && fileSig != null && job.sig.isNotEmpty() && job.sig != fileSig
+    val changed get() = job?.done == true && VideoQueue.changed(job, fileSig)
     internal var fileSig: String? = null
     fun request() = Booth.requestVideo(home.first, home.second.id, home.second, personal = !official)
 }

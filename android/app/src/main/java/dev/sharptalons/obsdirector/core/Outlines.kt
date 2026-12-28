@@ -176,7 +176,7 @@ object Outlines {
             if (to <= from || !file.isFile) return
             for (s in stretches(r, o.file)) {
                 val a = maxOf(from, s.fromMs); val b = minOf(to, s.toMs)
-                if (b > a) out += Piece(s.fileStartMs + a - s.fromMs, s.fileStartMs + b - s.fromMs, s.fileStartMs + from - s.fromMs) { peaks(file, to - from) }
+                if (b > a) out += Piece(s.obsStartMs + a - s.fromMs, s.obsStartMs + b - s.fromMs, s.obsStartMs + from - s.fromMs) { peaks(file, to - from) }
             }
         }
         for (r in recs) for (s in r.audioSegments()) if (s.endMs < Long.MAX_VALUE / 8) add(r, File(File(dir, "sessions"), s.name), s.startMs, s.endMs)
@@ -216,7 +216,8 @@ object Outlines {
               pieces: (ObsRecording, List<Recording>) -> List<Piece>, sig: (ObsRecording, List<Recording>) -> String): List<Want> {
         val out = ArrayList<Want>()
         for (r in recs) for (c in r.clips) if (c.endMs > c.startMs) out += Want(clipKey(c.id),
-            "${c.startMs}-${c.endMs}|${c.audioSource}|${c.repairedFile}|${c.repairedFromMs}" + if (c.fromOwn) "|${c.ownFile}|${c.ownFromMs}" else "",
+            "${c.startMs}-${c.endMs}|${c.audioSource}|${c.repairedFile}|${c.repairedFromMs}" + (if (c.fromOwn) "|${c.ownFile}|${c.ownFromMs}" else "") +
+                if (r.obs.any { it.swapped }) "|${r.segments.lastOrNull()?.name}" else "",
             c.startMs, c.endMs,
             loud = {
                 // a clip whose place is a guess has only its own copy to go by
@@ -237,7 +238,7 @@ object Outlines {
             } + "|" + sig(o, of)
             var files: Merged? = null
             fun loud(): FloatArray? = fileEnvelope(o.durationMs, of.map { r ->
-                envelope(r) to stretches(r, o.file).map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+                envelope(r) to stretches(r, o.file).map { Triple(it.fromMs, it.toMs, it.obsStartMs) }
             })?.let(::measured)
             out += Want(obsKey(o.file), stamp, 0, o.durationMs, loud = { loud() },
                 sound = { merge(o.durationMs, loud(), pieces(o, of)).let { m -> files = m; Read(m.values.takeIf { m.known > 0 } ?: m.values, m.failed) } },

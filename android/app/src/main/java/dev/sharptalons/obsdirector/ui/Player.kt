@@ -240,7 +240,7 @@ internal object PlayerTimes {
         val ps = parts?.takeIf { p -> p.any { it.fileMs >= 0 } }
         if (ps == null || r == null) return inClip(moment(videoMs, c.startMs, c.endMs, skips))
         val f = fileAt(ps, videoMs) ?: return inClip(moment(videoMs, c.startMs, c.endMs, skips))
-        val s = r.fromObsFile(obsFile, f) ?: r.obsSpans().firstOrNull { same(it.file, obsFile) }?.let { sp -> sp.fromMs + f - sp.fileStartMs }
+        val s = r.fromObsFile(obsFile, f) ?: r.obsSpans().firstOrNull { same(it.file, obsFile) }?.let { sp -> sp.fromMs + f - sp.obsStartMs }
         return inClip(s ?: moment(videoMs, c.startMs, c.endMs, skips))
     }
 
@@ -629,7 +629,7 @@ private fun rememberLoud(r: Recording?, c: Clip?, aac: String?, fromMs: Long, to
 /** The phone's loudness across OBS recording [file] as peaks are (squared); null when none of it is known. */
 private fun fileRough(all: List<Recording>, file: String, lengthMs: Long): FloatArray? {
     val sessions = all.mapNotNull { r ->
-        val spans = r.obsSpans().filter { it.file == file }.map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+        val spans = r.obsSpans().filter { it.file == file }.map { Triple(it.fromMs, it.toMs, it.obsStartMs) }
         if (spans.isEmpty()) null else (Director.liveEnvelope(r.file) ?: r.envelope) to spans
     }
     val env = fileEnvelope(lengthMs, sessions) ?: return null

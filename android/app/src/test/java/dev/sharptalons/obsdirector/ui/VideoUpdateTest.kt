@@ -19,8 +19,13 @@ import dev.sharptalons.obsdirector.core.VideoPart
 import dev.sharptalons.obsdirector.core.VideoQueue
 import dev.sharptalons.obsdirector.core.Wishes
 import dev.sharptalons.obsdirector.core.WordBlock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -38,6 +43,8 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Update: the PC extracts the clip again as it is now, and the new video takes the old one's place by itself. */
 class VideoUpdateTest {
@@ -267,6 +274,95 @@ class VideoUpdateTest {
             val source = File("src/main/java/dev/sharptalons/obsdirector/ui/$name.kt").readText()
             assertTrue(name, source.contains("away = link != LinkState.CONNECTED"))
         }
+    }
+
+    // ---- deleted while it comes ----
+
+    private val realFetcher = PhoneVideos.fetcher
+
+    /**
+     * A download of [done] that hangs until let go. [deaf]: it doesn't hear that it was stopped, as one that has all its bytes.
+     * Runs [meanwhile], lets it end, and gives the files it saved to the folder.
+     */
+    private fun comingWhile(deaf: Boolean, replaces: String = video.key, done: VideoJob = job(), meanwhile: () -> Unit): List<String> {
+        val started = CompletableDeferred<File>(); val go = CompletableDeferred<Unit>(); val ended = CountDownLatch(1)
+        val saved = ArrayList<String>()
+        PhoneVideos.saveCopy = { _, src, _ -> saved += src.name; "content://saved/new" }
+        PhoneVideos.fetcher = { _, _, _, out ->
+            try {
+                out.writeText("new video"); started.complete(out)
+                if (deaf) withContext(NonCancellable) { go.await() } else go.await()
+                true
+            // (as the real one does, a download that is stopped leaves no file)
+            } catch (e: CancellationException) { out.delete(); throw e }
+            finally { if (!deaf || go.isCompleted) ended.countDown() }
+        }
+        try {
+            PhoneVideos.get(file, "c", done, "720", "Choir", 40_000, replaces)
+            val out = runBlocking { withTimeout(5_000) { started.await() } }
+            meanwhile()
+            go.complete(Unit)
+            assertTrue(ended.await(5, TimeUnit.SECONDS))
+            // (what follows the fetch runs on: saved and shown, or its file gone)
+            until { !out.exists() || PhoneVideos.videos.value[video.key]?.path == out.path }
+            Thread.sleep(100)
+        } finally { PhoneVideos.fetcher = realFetcher }
+        return saved
+    }
+
+    private fun nothingCame(saved: List<String>) {
+        assertEquals(emptyList<String>(), saved)
+        assertTrue(PhoneVideos.videos.value.isEmpty())
+        assertEquals(emptyList<String>(), File(dir, "videos").list()!!.filter { it.contains("j2") })
+        assertNull(Director.toast.value)
+    }
+
+    @Test fun `a video deleted while its new one downloads stays deleted`() {
+        for (deaf in listOf(false, true)) {
+            start()
+            PhoneVideos.update(file, "c", video, VideoQueue.cut(now), "Choir", 40_000)
+            nothingCame(comingWhile(deaf) { PhoneVideos.delete(video.key) })
+        }
+    }
+
+    @Test fun `a clip deleted while its video downloads brings none`() {
+        for (deaf in listOf(false, true)) {
+            start()
+            PhoneVideos.forTests(here = emptyList(), waiting = emptyList())
+            PhoneVideos.update(file, "c", video, VideoQueue.cut(now), "Choir", 40_000)
+            nothingCame(comingWhile(deaf) { PhoneVideos.checkWishes(emptyList()) })
+        }
+    }
+
+    @Test fun `a Download pressed by hand goes on, also for a clip only on the booth list`() {
+        PhoneVideos.forTests(here = emptyList(), waiting = emptyList())
+        set(ClipStore, "state", emptyList<Recording>())
+        val saved = comingWhile(deaf = false, replaces = "") { PhoneVideos.checkWishes(emptyList()) }
+        assertEquals(1, saved.size)
+        assertEquals("j2", PhoneVideos.videos.value[video.key]!!.job)
+    }
+
+    @Test fun `a video deleted while the new one is being saved stays deleted`() {
+        val deleted = ArrayList<String>()
+        PhoneVideos.deleteSaved = { synchronized(deleted) { deleted += it } }
+        var gone = false
+        PhoneVideos.saveCopy = { _, _, _ -> PhoneVideos.delete(video.key); gone = true; "content://saved/new" }
+        val out = File(dir, "videos/a c-720-j2.mp4").apply { writeText("new video") }
+        assertFalse(PhoneVideos.arrived(file, "c", job(), "720", "Choir", 40_000, out, video.key, null) { gone })
+        assertTrue(PhoneVideos.videos.value.isEmpty()); assertFalse(out.exists())
+        until { synchronized(deleted) { "content://saved/new" in deleted } }
+    }
+
+    @Test fun `projects stay with the old video when the new one can't be saved`() {
+        val other = video.copy(obsFile = "b.mkv")
+        PhoneVideos.forTests(here = listOf(other), waiting = emptyList())
+        StudioProjects.save(StudioProject("b.mkv|c|p", StudioProject.VIDEO, parts = listOf(VideoPart(old.path, 0, 1000, 5_000)), dirty = true))
+        PhoneVideos.saveCopy = { _, _, _ -> null }
+        val out = File(dir, "videos/a c-720-j2.mp4").apply { writeText("new video") }
+        assertFalse(PhoneVideos.arrived(file, "c", job(), "720", "Choir", 40_000, out, other.key, null))
+        runBlocking { StudioProjects.flush() }
+        assertNotNull(StudioProjects.load("b.mkv|c|p"))
+        assertNull(StudioProjects.load("$file|c|p"))
     }
 
     // ---- arrival ----

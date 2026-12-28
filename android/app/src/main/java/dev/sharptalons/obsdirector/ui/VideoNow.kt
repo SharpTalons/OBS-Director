@@ -113,6 +113,7 @@ object VideoNow {
     /** A MediaPlayer on [i] from [pos]; its callbacks do nothing once another has taken its place. */
     private fun load(i: Item, paused: Boolean) {
         val m = MediaPlayer(); mp = m
+        dev.sharptalons.obsdirector.audio.Reader.waves.hold()
         runCatching {
             holder?.takeIf { it.surface?.isValid == true }?.let { m.setDisplay(it) }
             m.setDataSource(i.v.path)
@@ -125,6 +126,7 @@ object VideoNow {
                 if (t > 0) runCatching { it.seekTo(t) }
                 pos.value = t
                 if (!paused && focus().ask()) { it.start(); playing.value = true }
+                dev.sharptalons.obsdirector.audio.Reader.waves.release()
                 tick()
             }
             // handled here, so MediaPlayer doesn't go on to call it finished
@@ -140,6 +142,7 @@ object VideoNow {
      */
     private fun failed(m: MediaPlayer, why: String) {
         if (mp !== m) return
+        dev.sharptalons.obsdirector.audio.Reader.waves.release()
         AppLog.w("video", "Couldn't play ${itemState.value?.v?.path}: $why")
         Director.toast("Couldn't play the video.")
         ticker?.cancel(); ticker = null
@@ -183,6 +186,7 @@ object VideoNow {
     }
 
     fun close() {
+        dev.sharptalons.obsdirector.audio.Reader.waves.release()
         ticker?.cancel(); ticker = null
         mp?.let { runCatching { it.release() } }; mp = null
         focus?.release(); focus = null

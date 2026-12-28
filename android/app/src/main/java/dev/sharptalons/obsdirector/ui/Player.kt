@@ -1,5 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.runtime.MutableState
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.spring
@@ -318,7 +320,7 @@ private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
     val key = clipKey(r, c)
     val ticket = ClipPlayer.reserve(key)
     playerScope.launch {
-        val pieces = withContext(Dispatchers.IO) { Director.clipAudio(r, c, c.startMs, c.endMs) }
+        val pieces = withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) { Director.clipAudio(r, c, c.startMs, c.endMs) }
         if (!ClipPlayer.isCurrent(ticket)) return@launch
         when {
             pieces.isEmpty() -> { ClipPlayer.cancel(ticket); Director.toast("No audio saved for this part.") }
@@ -491,12 +493,13 @@ private fun PlayerPageHost() {
         onDispose { if (ClipPlayer.holdAtEnd == holdKey) ClipPlayer.holdAtEnd = null }
     }
     val model = pageModel(p, item, soundOn, loading)
-    var last by remember { mutableStateOf<PageModel?>(null) }
-    if (show && model != null) last = model
+    // (kept as it slides away; not a state: writing one here composed the page again every frame, for as long as it showed)
+    val last = remember { arrayOfNulls<PageModel>(1) }
+    if (show && model != null) last[0] = model
     if (!show) graph.levels = null
     val vis = remember { MutableTransitionState(false) }
-    vis.targetState = show && last != null
-    val m = last ?: return
+    vis.targetState = show && last[0] != null
+    val m = last[0] ?: return
     if (!vis.currentState && !vis.targetState) return
     // (Escape comes here too: from the full spectrum it goes back to the page)
     Dialog(onDismissRequest = { if (PlayerUi.fullGraph.value) PlayerUi.fullGraph.value = false else toMini() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -581,27 +584,31 @@ private fun rememberLoud(r: Recording?, c: Clip?, aac: String?, fromMs: Long, to
     val all by ClipStore.recordings.collectAsState()
     // (a length not known yet is taken from the recording)
     val end = if (aac != null && toMs > 86_400_000L) ClipLists.length(all, aac) else toMs
-    val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope)) {
+    // the kept outline draws the first frame; what is read later is measured the same way, so nothing jumps
+    val kept = rememberOutline(if (r != null && c != null) dev.sharptalons.obsdirector.core.Outlines.clipKey(c.id) else aac?.let(dev.sharptalons.obsdirector.core.Outlines::obsKey))
+    fun outline() = kept?.let { soundView(it.peaks, it.fromMs, it.toMs) }
+    val rough = remember(r?.file, c?.id, aac, fromMs, end, if (aac != null) all else System.identityHashCode(r?.envelope), kept) {
         when {
-            r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+            r != null && c != null -> PeaksCache.inMemory(r, c, fromMs, end)?.let { soundView(it, fromMs, end) }
+                ?: outline()
                 ?: clipRough(r, fromMs, end)?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
-            aac != null -> fileRough(all, aac, end)?.let { Loud(it, 0, 100) }
+            aac != null -> fileRough(all, aac, end)?.let { Loud(it, 0, 100) } ?: outline()
             else -> null
         }
     }
     val real by androidx.compose.runtime.produceState<Loud?>(null, r?.file, c?.id, c?.repairedFile, aac, fromMs, end) {
         value = null
-        value = withContext(Dispatchers.Default) {
-            runCatching {
+        value = try {
                 when {
-                    r != null && c != null -> PeaksCache.forClip(context, r, c, fromMs, end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, fromMs, 10) }
+                    // an outline already made from this very sound needs no reading again
+                    r != null && c != null && kept?.sound == true && kept.fromMs == fromMs && kept.toMs == end -> null
+                    r != null && c != null -> soundView(PeaksCache.readClip(context, r, c, fromMs, end), fromMs, end)
                         ?: roughPeaks(RepairManager.envelopeFor(c, Director.liveEnvelope(r.file) ?: r.envelope), fromMs, end)
                             ?.let { Loud(it, fromMs.coerceAtLeast(0) / 100 * 100, 100) }
-                    aac != null && rough == null -> PeaksCache.peaks(context, Director.aacFile(aac), end).takeIf { p -> p.any { it > 0f } }?.let { Loud(it, 0, 10) }
+                    aac != null && rough == null -> soundView(PeaksCache.read(context, Director.aacFile(aac), end), 0, end)
                     else -> null
                 }
-            }.getOrNull()
-        }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
     }
     return real ?: rough
 }
@@ -646,9 +653,11 @@ internal fun PlayerPage(m: PageModel, context: android.content.Context, graph: G
     BoxWithConstraints(Modifier.fillMaxSize().testTag("player-page").graphicsLayer { translationY = drag }.background(T.ground)) {
         val wide = maxWidth >= 600.dp && maxWidth > maxHeight
         val compact = maxHeight < 700.dp
+        // where a finger holds the play place, on the seek bar or the big waveform
+        val scrub = remember(m.key, m.video) { mutableStateOf<Long?>(null) }
         val top = @Composable { PageTop(m, context, swipe) }
-        val picture = @Composable { Picture(m, context, swipe, graph) }
-        val rest = @Composable { PageControls(m, context, compact, onNote = { m.r?.let { r -> m.c?.let { c -> NoteAsk.open(r.file, c.id) } } }, scope = scope) }
+        val picture = @Composable { Picture(m, context, swipe, graph, scrub) }
+        val rest = @Composable { PageControls(m, context, compact, scrub, onNote = { m.r?.let { r -> m.c?.let { c -> NoteAsk.open(r.file, c.id) } } }, scope = scope) }
         if (wide) Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Box(Modifier.weight(1f).fillMaxHeight()) { picture() }
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { top(); rest() }
@@ -657,7 +666,7 @@ internal fun PlayerPage(m: PageModel, context: android.content.Context, graph: G
 }
 
 /**
- * Top, picture and the rest, one under the other in [height]: the picture takes what the others leave, but never less than 120 dp;
+ * Top, picture and the rest, one under the other in [height]: the picture takes what the others leave, but never less than 176 dp (the switch and a graph under it);
  * when even that doesn't fit (very large text) the whole column scrolls, so every control can still be reached.
  */
 @Composable
@@ -671,7 +680,7 @@ private fun FitColumn(height: Dp, modifier: Modifier, top: @Composable () -> Uni
             val tp = t.map { it.measure(loose) }
             val rp = r.map { it.measure(loose) }
             val th = tp.sumOf { it.height }; val rh = rp.sumOf { it.height }
-            val ph = maxOf(120.dp.roundToPx(), h - th - rh)
+            val ph = maxOf(176.dp.roundToPx(), h - th - rh)
             val pp = p.map { it.measure(Constraints.fixed(w, ph)) }
             layout(w, th + ph + rh) {
                 var y = 0
@@ -760,7 +769,7 @@ internal suspend fun switchTo(m: PageModel, video: Boolean, context: android.con
  * a card over the box's foot offers the next clip of the session.
  */
 @Composable
-private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier, graph: GraphMemory) {
+private fun Picture(m: PageModel, context: android.content.Context, modifier: Modifier, graph: GraphMemory, scrub: MutableState<Long?>) {
     val shape = RoundedCornerShape(28.dp)
     val next = m.next
     val r = m.r
@@ -786,12 +795,28 @@ private fun Picture(m: PageModel, context: android.content.Context, modifier: Mo
         val card = maxOf(56.dp, with(LocalDensity.current) { 37.sp.toDp() } + 8.dp)
         // a box too low for the card's two lines under the Full screen key (or for its words inside the graph)
         val low = box < 140.dp || box < card + 64.dp
-        SpectrumGraph(Modifier.aspectRatio(16f / 9f).clip(shape).background(SpectrumColours.ground).border(1.dp, SpectrumColours.edge, shape), graph) { foot, strip, height ->
-            // top left: the foot and the right side carry the numbers
-            OverKey(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.TopStart).padding(if (height < 140.dp) 4.dp else 8.dp)) { PlayerUi.fullGraph.value = true }
+        val wave = Prefs.settings.collectAsState().value.playerWave
+        // 16:9, only never so narrow that Full screen and the switch would meet
+        val shaped = Modifier.size(maxOf(box * 16f / 9f, minOf(maxWidth, 288.dp)), box).clip(shape).background(SpectrumColours.ground)
+        val edge = Modifier.border(1.dp, SpectrumColours.edge, shape)
+        val keys: @Composable BoxScope.(Dp, Dp, Dp) -> Unit = { foot, strip, height ->
+            val pad = if (height < 140.dp) 4.dp else 8.dp
+            // top left, and the switch top right: the foot and the right side carry the numbers
+            OverKey(Icons.Outlined.Fullscreen, "Full screen", Modifier.align(Alignment.TopStart).padding(pad)) { PlayerUi.fullGraph.value = true }
+            PictureSwitch(wave, Modifier.align(Alignment.TopEnd).padding(pad))
             // on the graph, above the frequencies, short of the numbers and under the key
             if (offered && !low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomStart)
-                .padding(start = 8.dp, end = strip, bottom = minOf(foot, height - 60.dp - card).coerceAtLeast(4.dp)), slim = true) { playOther(m, next, context) }
+                .padding(start = 8.dp, end = maxOf(strip, 8.dp), bottom = minOf(foot, height - 60.dp - card).coerceAtLeast(4.dp)), slim = true) { playOther(m, next, context) }
+        }
+        if (wave) Box(shaped.then(edge)) {
+            val head = with(LocalDensity.current) { 56.dp.toPx() }
+            PlayerWave(m, scrub.value, graph, Modifier.fillMaxSize(), onScrub = { scrub.value = it }, onSeek = { scrub.value = null; seekTo(m, it) },
+                top = { head })
+            keys(0.dp, 0.dp, box)
+        } else {
+            val cover = remember { GraphCover() }
+            cover.head = with(LocalDensity.current) { 56.dp.toPx() }
+            SpectrumGraph(shaped.then(edge), graph, cover = cover, over = keys)
         }
         // else one line across the whole place, at its foot, under the key
         if (offered && low) NextCard(next!!, r!!, Modifier.align(Alignment.BottomCenter).offset(y = 8.dp), slim = true, art = false, oneLine = true) { playOther(m, next, context) }
@@ -836,8 +861,8 @@ internal fun playOther(m: PageModel, other: Clip, context: android.content.Conte
 
 /** Everything under the picture: name, seek bar and times, keys, status line, tool row. */
 @Composable
-private fun PageControls(m: PageModel, context: android.content.Context, compact: Boolean, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
-    var scrub by remember(m.key, m.video) { mutableStateOf<Long?>(null) }
+private fun PageControls(m: PageModel, context: android.content.Context, compact: Boolean, scrubbed: MutableState<Long?>, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
+    var scrub by scrubbed
     val at = scrub ?: m.posMs.coerceIn(0, m.lenMs)
     Column(Modifier.fillMaxWidth()) {
         // the name, one line under it, the first tag at the right

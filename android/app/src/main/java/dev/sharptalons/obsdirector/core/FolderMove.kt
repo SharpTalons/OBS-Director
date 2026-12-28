@@ -47,7 +47,7 @@ object FolderMove {
         SavedClips.init(app)
         // which file each video's and clip's saved copy stands for, while they are all still where they were
         val savedAt = synchronized(SavedFiles.lock) {
-            (PhoneVideos.videos.value.values.map { it.savedUri } + SavedClips.saved.value.values.map { it.address }).filter { it.isNotEmpty() }.distinct()
+            (PhoneVideos.savedAddresses() + SavedClips.saved.value.values.map { it.address }).filter { it.isNotEmpty() }.distinct()
                 .mapNotNull { address -> SavedFiles.pathOf(app, address)?.let { File(it).canonicalPath to address } }
                 .groupBy({ it.first }, { it.second })
         }

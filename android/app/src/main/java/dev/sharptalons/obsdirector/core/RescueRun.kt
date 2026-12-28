@@ -30,7 +30,8 @@ object RescueRun {
     fun start(context: Context) {
         folder = context.filesDir
         if (ClipStore.rescue.value.needed) run()
-        else if (ClipStore.rescue.value.healed < HEAL) scope.launch { lock.withLock { runCatching { healOnce(context.filesDir) }.onFailure { AppLog.e("rescue", "Putting the dates right failed.", it) } } }
+        // at every start: a list rebuilt before is put right as far as what is known now allows
+        else scope.launch { lock.withLock { runCatching { healOnce(context.filesDir) }.onFailure { AppLog.e("rescue", "Putting the dates right failed.", it) } } }
         // and again whenever the PC says when its recordings began
         scope.launch {
             SyncManager.times.drop(1).collect {
@@ -56,7 +57,8 @@ object RescueRun {
             val was = ClipStore.recordings.value
             if (was.none { r -> r.rebuilt || r.clips.any { it.rebuilt || it.unplaced } }) return true
             val lengths = SyncManager.times.value.associate { it.file to it.lengthMs }
-            if (ClipStore.swap(was, Rescue.heal(dir, was, ClipStore.deleted, starts(), lengths, pc))) return true
+            if (ClipStore.swap(was, Rescue.heal(dir, was, ClipStore.deleted, starts(), lengths, pc, Prefs.settings.value.hiddenObs,
+                    SyncManager.syncs.value.keys))) return true
         }
         return false
     }
@@ -153,5 +155,9 @@ object RescueRun {
     private const val MOST_FILES = 300
 
     /** A sound file's loudness, one value per 100 ms as the session's is kept. */
-    private fun loudness(file: File): FloatArray? = Rescue.lengthOf(file)?.let { PcmCodec.loudness(file, it) }
+    private fun loudness(file: File): FloatArray? = Rescue.lengthOf(file)?.let { ms ->
+        kotlinx.coroutines.runBlocking {
+            dev.sharptalons.obsdirector.audio.Reader.waves.read("loud:${file.path}|${file.length()}", screen = false) { go -> PcmCodec.loudness(file, ms, go) }
+        }
+    }
 }

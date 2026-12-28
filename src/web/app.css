@@ -958,7 +958,7 @@ dialog.ci-page { padding: 0; width: 100%; height: 100%; max-width: 100%; max-hei
 .ci-pic.video { background-color: var(--media-still); background-image: radial-gradient(120% 90% at 30% 20%, var(--media-still-light), var(--media-still) 70%); }
 .ci-wave { position: absolute; inset: 20% 8%; display: flex; align-items: center; gap: 3px; color: var(--lv-session-ink); }
 .ci-wave canvas, .sp-bars canvas, .sp-tbars canvas { display: block; width: 100%; height: 100%; min-width: 0; }
-.ci-wave.flat canvas, .sp-bars.flat canvas, .sp-tbars.flat canvas { opacity: .45; }
+.ci-wave.flat canvas, .sp-tbars.flat canvas { opacity: .45; }
 .ci-pic-play { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: var(--media-key); color: var(--media-ink); display: grid; place-items: center; }
 .ci-pic:hover .ci-pic-play { background: var(--media-key-hover); }
 .ci-len { position: absolute; right: 12px; bottom: 12px; padding: 3px 9px; border-radius: 10px; background: var(--media-tag); color: var(--media-ink); font-size: 0.875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -1093,23 +1093,20 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-selhead .line-action[hidden] { display: none; }
 .rl-asks { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-top: 8px; padding: 0 16px; border: 0; border-radius: 24px; background: var(--surface); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .rl-asks b { color: var(--blue-ink); font-weight: 600; }
-/* each date: its full date on the page's ground, and under it one ring round its recordings only, in the date's colour: the
-   day is the session, its OBS recordings are its parts, a card each, joined with 2 px between them, the same space between
-   ring and cards on every side. A card's header sticks under the search while its rows scroll, square once stuck (the card's
-   own corners round it at its top, so nothing shows through them) */
+/* each date: its full date on the page's ground, once, and under it its recordings, each with its clips in a ring of its own
+   in the date's colour, the ring whole folded or open, with a clear gap between two. A card's header sticks under the search
+   while its rows scroll, square once stuck (the card's own corners round it at its top, so nothing shows through them), and
+   the ring's sides run on beside it */
 .day-box { margin-top: 28px; }
 .rl-head + .day-box { margin-top: 12px; }
 .day-head { padding: 0 6px 8px; overflow-wrap: break-word; }
 .day-head h2 { margin: 0; font-size: 1.25rem; font-weight: 600; line-height: 1.3; }
 .day-head p { margin: 2px 0 0; color: var(--text-2); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
-.day-ring { position: relative; padding: 8px; border-radius: 28px; background: color-mix(in srgb, var(--day) 22%, var(--ground)); }
-/* the ring, in the date's bright colour; over everything in the box, stuck headers too */
-.day-ring::after { content: ""; position: absolute; inset: 0; z-index: 5; border: 2px solid var(--day-line); border-radius: inherit; pointer-events: none; }
-/* the cards read as one: round at the group's corners only (side by side on a wide window too, so a row's cards are one height) */
-.day-cards { display: flex; flex-wrap: wrap; gap: 2px; border-radius: 20px; overflow: clip; }
+/* side by side on a wide window, so a row's cards are one height */
+.day-cards { display: flex; flex-wrap: wrap; gap: 14px; }
 .day-cards > .rl-card { flex: 1 1 420px; }
 .day-cards > .rl-card.open, .day-cards > .rl-card.found { flex-basis: 100%; }
-.rl-card { min-width: 0; padding: 0 10px 10px; border-radius: 4px; background: var(--surface); overflow: clip; }
+.rl-card { min-width: 0; padding: 0 10px 10px; border: 2px solid var(--day-line); border-radius: 20px; background: var(--surface); overflow: clip; }
 .rl-shead { position: sticky; top: calc(var(--rl-head, 112px) - 20px); z-index: 4; display: flex; align-items: center; gap: 2px; margin: 0 -10px; padding: 4px 4px 4px 10px; background: var(--surface); }
 .rl-shead.stuck { border-bottom: 1px solid var(--rule); }
 .rl-pill { flex: none; min-width: 60px; min-height: 40px; box-sizing: border-box; padding: 3px 9px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--day); color: var(--day-ink); }
@@ -1127,7 +1124,7 @@ html.glass .cp-bar { background: var(--glass-panel); -webkit-backdrop-filter: bl
 .rl-card .sp-rows > .sp-row:last-child { border-bottom: 0; padding-bottom: 0; }
 .rl-card :is(.sp-tnum, .sp-num) { background: var(--day-bright); color: var(--day-on-bright); }
 /* the day's colours, as the phone app's: Sunday blue, Saturday teal, Monday to Friday violet (states keep green, amber and red).
-   The time pill and the box's tint are the day's tone; the ring, the rail and the clip numbers its bright one. Glass too. */
+   The time pill is the day's tone; the rings, the rail and the clip numbers its bright one. Glass too. */
 :root { --day-sun: #3f75c0; --day-sun-bright: #a6c8ff; --day-sun-on: #00315f; --day-sat: #327e90; --day-sat-bright: #7fd6e8; --day-sat-on: #00363f;
 	--day-week: #7c66bf; --day-week-bright: #cdb8ff; --day-week-on: #2a1860; --day-other: #ad5a8a; --day-other-bright: #ffb0d2; --day-other-on: #4a0e30; --day-ink: #ffffff; }
 .day-sun { --day: var(--day-sun); --day-bright: var(--day-sun-bright); --day-on-bright: var(--day-sun-on); }
@@ -1518,6 +1515,28 @@ dialog.pl-page.pl-in { animation: pl-up .3s cubic-bezier(.2, 0, 0, 1); }
 .pl-art-bars path { stroke: var(--on-blue-tint); stroke-width: 1.2; }
 .pl-paused { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; display: none; place-items: center; background: var(--media-key); color: var(--media-ink); pointer-events: none; }
 .pl-pic.paused .pl-paused { display: grid; }
+/* RTA or Waveform, at the box's top right, clear of the levels' numbers */
+.pl-view { position: absolute; top: 8px; right: 40px; z-index: 1; display: flex; padding: 0; border: 1px solid var(--line-strong); border-radius: 25px; background: var(--surface); overflow: hidden; }
+.pl-view-b { min-width: 48px; min-height: 48px; padding: 0 12px; border: 0; background: transparent; color: var(--text); font: inherit; font-size: .875rem; font-weight: 500; cursor: pointer; }
+.pl-view-b[aria-pressed="true"] { background: var(--blue-tint); color: var(--on-blue-tint); }
+.pl-view-b:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -3px; }
+.bigtext .pl-view { flex-direction: column; }
+.bigtext .pl-view-b { padding: 0 8px; }
+/* a box too small for both at its top (very large text on a narrow phone): the switch goes above the pitches, in words that fit */
+.pl-pic.sound { container-type: inline-size; }
+@container (max-width: 260px) {
+	.pl-view, .bigtext .pl-view { flex-direction: row; top: auto; bottom: 18px; right: 4px; }
+	.pl-view-b, .bigtext .pl-view-b { font-size: min(.875rem, 8.5cqw); padding: 0 8px; }
+}
+.pl-wave { position: absolute; inset: 0; cursor: grab; touch-action: none; }
+.pl-wave canvas { display: block; width: 100%; height: 100%; }
+.pl-wave:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -4px; }
+.pl-rta .pl-view { top: max(8px, env(safe-area-inset-top)); right: calc(40px + env(safe-area-inset-right)); background: var(--pl-rta-see); }
+.pl-rta .pl-view-b { color: var(--media-ink); }
+.pl-rta .pl-view-b[aria-pressed="true"] { background: var(--blue-tint); color: var(--on-blue-tint); }
+.pl-rta .pl-wave { top: 72px; bottom: 96px; }
+/* a narrow screen: the switch under the clip's name, so both can be read */
+@media (max-width: 420px) { .pl-rta .pl-view { top: calc(64px + env(safe-area-inset-top)); } .pl-rta .pl-wave { top: 128px; } }
 .pl-full { position: absolute; right: 8px; bottom: 8px; width: 48px; height: 48px; border: 0; border-radius: 24px; display: grid; place-items: center; background: var(--media-key-soft); color: var(--media-ink); cursor: pointer; }
 /* the spectrum's: at the top left, as its numbers run down the right and along the foot */
 .pl-spec-full { left: 8px; right: auto; top: 8px; bottom: auto; }
@@ -1759,48 +1778,48 @@ html.glass .pl-mini .mini-play { background: transparent; color: var(--glass-ink
 .mo-net.ok { color: var(--ok-ink); }
 .mo-net.amber { color: var(--amber-ink); }
 .mo-net.rec { color: var(--rec-ink); }
-/* the clip dock */
-.mo-dock { display: flex; flex-direction: column; gap: 4px; padding: 2px 16px 10px; background: var(--surface); border-radius: 24px 24px 0 0; }
-.mo-dockline { display: flex; align-items: center; gap: 4px; height: auto; min-height: 44px; color: var(--text-2); }
-.mo-dockline > .grow { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* the floating Start clip button, bottom right of the page: nothing behind it, the line beside it only when it has something to say */
+.mo-float-at { position: relative; height: 0; z-index: 6; }
+.mo-float { position: absolute; left: 16px; right: 16px; bottom: 10px; display: flex; align-items: flex-end; justify-content: flex-end; gap: 8px; pointer-events: none; }
+.mo-float > * { pointer-events: auto; }
+.mo-dockline { display: flex; align-items: center; gap: 4px; height: auto; min-height: 48px; min-width: 0; padding: 4px 8px 4px 16px; border-radius: 24px; background: var(--surface-2); color: var(--text-2); box-shadow: 0 4px 16px var(--shadow-bar); }
+.mo-dockline > .grow { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .mo-dockline.amber { color: var(--amber-ink); font-weight: 500; }
-.mo-dockline.amber > .grow { -webkit-line-clamp: 4; }
-.mo-dockkeys { display: flex; gap: 8px; }
-.mo-startclip, .mo-clipthat, .mo-end { min-height: 60px; border: 0; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; touch-action: manipulation; }
-.mo-startclip { flex: 2 1 0; background: var(--blue-tint); color: var(--on-blue-tint); font-size: 1.25rem; font-weight: 600; }
-.mo-clipthat { flex: 1 1 0; background: var(--secondary-tint); color: var(--on-secondary-tint); gap: 6px; padding: 6px 8px; min-width: 0; }
+.mo-dockline.amber > .grow { -webkit-line-clamp: 5; }
+.mo-fab { position: relative; flex: none; min-width: 132px; min-height: 60px; padding: 6px 14px; border: 0; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: var(--blue-tint); color: var(--on-blue-tint); font-size: 1.125rem; font-weight: 600; white-space: nowrap; box-shadow: 0 6px 24px var(--shadow-bar); }
+.mo-fab.running { background: var(--blue); color: var(--on-blue); font-variant-numeric: tabular-nums; }
+.mo-fab:disabled, .mo-fab[aria-disabled="true"] { color: var(--muted); background: var(--surface-2); }
+.mo-fab:disabled { opacity: 1; }
 .mo-ct { display: flex; flex-direction: column; text-align: left; line-height: 1.2; min-width: 0; }
 .mo-ct b { font-weight: 600; }
-.mo-ct small { font-size: .8125rem; }
-.mo-end { flex: 1; background: var(--blue); color: var(--on-blue); font-size: 1.25rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.mo-startclip:disabled, .mo-clipthat:disabled { opacity: .45; }
-/* none of "Start clip", "Clip that" and "last 30 s" breaks: each key is at least as wide as its words */
-.mo-startclip, .mo-clipthat { white-space: nowrap; min-width: max-content; }
-@media (max-width: 380px) {
-	.mo-dock { padding-left: 10px; padding-right: 10px; }
-	.mo-startclip { gap: 6px; font-size: 1.125rem; }
-}
-/* large text, as the app: the two keys share the width, without their icons, and everything sits closer */
-.bigtext .mo-dock { gap: 2px; padding: 0 10px 6px; line-height: 1.15; }
-.bigtext .mo-dockline { min-height: 0; padding: 4px 0; }
-.bigtext .mo-dockkeys button > span[aria-hidden] { display: none !important; }
-.bigtext .mo-startclip, .bigtext .mo-clipthat, .bigtext .mo-end { flex: 1 1 0; min-height: 48px; padding: 4px; font-size: 1.0625rem; line-height: 1.15; }
-.bigtext .mo-ct { text-align: center; line-height: 1.15; }
+.mo-ct small { font-size: .8125rem; font-weight: 500; }
+/* no menu, no selection and no callout on a long press */
+[data-hold] { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.hold-ring { position: absolute; inset: 2px; pointer-events: none; visibility: hidden; }
+.hold-ring svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.hold-ring rect { fill: none; stroke: currentColor; stroke-width: 4; rx: 18px; stroke-dasharray: 100; stroke-dashoffset: 100; }
+.sg-key .hold-ring rect { rx: 38px; }
+.holding .hold-ring { visibility: visible; }
+.holding .hold-ring rect { animation: hold-fill 1s linear var(--held, 0ms) forwards; }
+@keyframes hold-fill { to { stroke-dashoffset: 0; } }
+/* Clip that for a screen reader and the keyboard: seen only while it has the focus */
+.mo-clipthat:not(:focus-visible) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.mo-clipthat:focus-visible { min-height: 48px; padding: 0 16px; border: 0; border-radius: 24px; background: var(--secondary-tint); color: var(--on-secondary-tint); font-weight: 600; }
+.page.monitor-page { padding-bottom: 96px; }
+/* large text: the line stands over the button, each with the width it needs */
+.bigtext .mo-float { flex-direction: column; align-items: flex-end; }
+.bigtext .mo-fab > span[aria-hidden] { display: none; }
+.bigtext .mo-fab { line-height: 1.15; }
+.bigtext .page.monitor-page { padding-bottom: 200px; }
 /* on the narrowest phones the four tabs' names keep apart */
 @media (max-width: 360px) { .bigtext .nav button { font-size: max(10px, 0.625rem); } }
-@media (max-width: 760px) {
-	body[data-view="monitor"] .app > .mo-dock { flex: none; }
-	body.typing[data-view="monitor"] .nav, body.typing .app > .mo-dock { display: none; }
-}
-@media (min-width: 761px) {
-	.monitor-page .mo-dock { position: sticky; bottom: 0; z-index: 5; border-radius: 24px; box-shadow: 0 -8px 16px var(--ground); }
-}
+@media (max-width: 360px) { .mo-float { left: 8px; right: 8px; } .mo-dockline { padding-left: 12px; } }
+@media (max-width: 760px) { body.typing .mo-float-at { display: none; } }
 @media (min-width: 900px) {
 	.page.monitor-page { max-width: 1100px; }
 	.mo-top { display: flex; flex-direction: column; gap: 8px; }
 	.mo-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
 	.mo-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-	.mo-col .mo-dock { position: static; box-shadow: none; }
 	.mo-tiles { margin: 0; padding: 0; }
 }
 /* not connected */
@@ -1924,12 +1943,13 @@ button.se-row:hover { background: var(--sunken); }
 	.se-wide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 32px; align-items: start; }
 	.se-first, .se-body { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 }
-html.glass .mo-switches, html.glass .mo-fact, html.glass .hl-row, html.glass .hl-chart, html.glass .mo-fold, html.glass .mo-dock { background: var(--glass-panel); }
+html.glass .mo-switches, html.glass .mo-fact, html.glass .hl-row, html.glass .hl-chart, html.glass .mo-fold { background: var(--glass-panel); }
+html.glass .mo-dockline, html.glass .mo-fab:disabled, html.glass .mo-fab[aria-disabled="true"] { background: var(--glass-panel-solid); }
 /* a message never covers the clip dock's keys, and a tap goes through it */
 .log-text { width: 100%; resize: none; box-sizing: border-box; font: .75rem ui-monospace, monospace; background: var(--surface-2); color: inherit; border: 0; border-radius: 12px; padding: 12px; }
 .toast { pointer-events: none; }
 .toast-action { pointer-events: auto; min-height: 48px; margin: -12px -8px -12px 8px; padding: 0 12px; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
-@media (max-width: 760px) { body[data-view="monitor"] .toast { bottom: calc(240px + env(safe-area-inset-bottom)); } }
+@media (max-width: 760px) { body[data-view="monitor"] .toast { bottom: calc(176px + env(safe-area-inset-bottom)); } }
 /* Recordings on a computer: the bar for chosen clips sits over the list's centre, not the window's (the rail is beside it) */
 @media (min-width: 761px) {
 	body.selecting .rec-dock { left: calc((100% + 220px) / 2); width: min(560px, calc(100% - 220px - 32px)); }
@@ -2019,10 +2039,7 @@ dialog.box:focus { outline: none; }
 .walk-mark i { width: 14px; height: 14px; border-radius: 7px; background: var(--rec); }
 .walk-switch { width: 52px; height: 32px; border-radius: 16px; background: var(--blue); display: flex; align-items: center; justify-content: flex-end; padding: 4px; box-sizing: border-box; }
 .walk-switch i { width: 24px; height: 24px; border-radius: 12px; background: var(--on-blue); }
-.walk-start { flex: 2; min-height: 52px; border-radius: 16px; background: var(--blue-tint); color: var(--on-blue-tint); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; }
-.walk-that { flex: 1.2; min-height: 52px; border-radius: 16px; background: var(--secondary-tint); color: var(--on-secondary-tint); display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 4px 6px; text-align: center; }
-.walk-that b { display: inline-flex; align-items: center; gap: 4px; font-size: .875rem; }
-.walk-that small { font-size: max(10px, .75rem); }
+.walk-start { margin-left: auto; min-height: 60px; padding: 6px 16px; border-radius: 20px; background: var(--blue-tint); color: var(--on-blue-tint); display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 600; }
 .walk-text { margin: 0; font-size: 1rem; line-height: 1.5; }
 html.glass .walk-dots span.on { background: var(--glass-ink); }
 /* Not connected: the name OBS shows, with Change name */
@@ -2164,7 +2181,6 @@ button.cl-head { cursor: pointer; }
 .cl-note { margin: 0; padding: 4px 16px; color: var(--text-2); font-size: 0.8125rem; }
 .cl-note.warn { color: var(--amber-ink); }
 :is(.q-line, .q-clip, .q-dl, .cl-open, .cl-head, .cl-share, .cl-file .round):focus-visible { outline: 2px solid var(--blue-ink); outline-offset: -2px; }
-html.glass .day-ring { background: color-mix(in srgb, var(--day) 26%, transparent); }
 html.glass .cl-big { background: var(--glass-faint); }
 .vbox .box-main { padding: 0 12px; font-size: 1rem; }
 /* rows pass under a stuck header: on glass it has to be solid */
@@ -2273,3 +2289,23 @@ html.glass .pj-row { background: var(--glass-faint); }
 .cs-finding-row { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .cs-finding-bar { height: 2px; background: var(--surface-2); }
 .cs-finding-bar i { display: block; height: 100%; background: var(--blue-ink); }
+
+/* ---------- Videos ---------- */
+.vd-key { min-height: 56px; }
+.vd-count { min-width: 28px; padding: 2px 8px; border-radius: 14px; background: var(--blue-tint); color: var(--on-blue-tint); font-weight: 600; text-align: center; }
+.vd-go { display: inline-flex; }
+.vd-day h2 { margin: 12px 4px 8px; font-size: 1rem; }
+.vd-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.vd-row { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px 12px; padding: 12px; border-radius: 20px; background: var(--surface); }
+.vd-pic { width: 96px; aspect-ratio: 16 / 9; align-self: start; display: grid; place-items: center; border-radius: 12px; background: var(--surface-2) center / cover; color: var(--muted); }
+.vd-words { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.vd-words small { color: var(--text-2); font-size: .875rem; }
+.vd-pic[style*="url"] svg { display: none; }
+.vd-acts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.vd-acts:empty { display: none; }
+.vd-act { min-height: 48px; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; border: 0; border-radius: 24px; background: var(--surface-2); color: var(--text); font: inherit; font-size: .875rem; font-weight: 500; cursor: pointer; }
+.vd-act:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+@media (max-width: 360px) { .vd-row { grid-template-columns: 72px minmax(0, 1fr); } .vd-pic { width: 72px; } }
+.bigtext .vd-row { grid-template-columns: minmax(0, 1fr); }
+/* the floating button stands over the page, so its glass tint has a solid ground under it */
+html.glass .mo-fab:not(.running):not(:disabled):not([aria-disabled="true"]) { background: linear-gradient(var(--blue-tint), var(--blue-tint)), var(--glass-panel-solid); }

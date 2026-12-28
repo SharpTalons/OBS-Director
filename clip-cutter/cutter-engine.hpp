@@ -69,6 +69,7 @@ struct CutterSettings {
 	bool keepAwake = true;
 	bool shutdownWhenDone = false;
 	bool lowPriority = true;
+	bool phoneMessages = true;    /* a chat message to the desk pops up (the plugin reads it too) */
 	bool startWithWindows = true; /* kept in step with startWhen, for older plugins */
 	/* when this app starts, in the taskbar: "windows" (with Windows), "obs" (when OBS starts; the
 	 * plugin starts it) or "manual" (only when opened, or when OBS needs a video made) */
@@ -153,6 +154,11 @@ public:
 	QString usedEncoder() const { return chosenEncoder; }
 	/* the recording at [path], or where it went (moved by hand, or remuxed by OBS to .mp4) */
 	QString locate(const QString &path) const;
+	/* a finished job's video where it is now: where it was saved, or the same name in the videos
+	 * folder or on another drive letter; empty when it is nowhere to be found */
+	QString locateVideo(const QJsonObject &job) const;
+	/* the drives' roots ("E:/"); tests say otherwise */
+	std::function<QStringList()> drives;
 
 signals:
 	void changed();

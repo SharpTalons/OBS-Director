@@ -422,12 +422,13 @@ object Rescue {
      * taken away, and done again it changes nothing. [starts] and [lengths] are what the PC says of its recordings.
      */
     fun heal(dir: File, list: List<Recording>, gone: Deleted, starts: Map<String, Long>, lengths: Map<String, Long> = emptyMap(),
-             pc: List<Hint> = emptyList()): List<Recording> =
-        settle(dir, apply(dir, settle(dir, list, starts, lengths), pc + hints(dir), gone, starts), starts, lengths)
+             pc: List<Hint> = emptyList(), hidden: Set<String> = emptySet(), known: Set<String> = emptySet()): List<Recording> =
+        settle(dir, apply(dir, settle(dir, list, starts, lengths, hidden, known), pc + hints(dir), gone, starts), starts, lengths, hidden, known)
 
-    /** The dates, then the moves. */
-    private fun settle(dir: File, list: List<Recording>, starts: Map<String, Long>, lengths: Map<String, Long> = emptyMap()): List<Recording> =
-        moved(dir, dated(dir, list, starts), lengths)
+    /** The dates, then the sessions' lost stretches of recording ([Recorded]), then the moves. */
+    private fun settle(dir: File, list: List<Recording>, starts: Map<String, Long>, lengths: Map<String, Long> = emptyMap(),
+                       hidden: Set<String> = emptySet(), known: Set<String> = emptySet()): List<Recording> =
+        moved(dir, Recorded.stretches(dir, dated(dir, list, starts), starts, lengths, hidden, known), lengths)
 
     private fun dated(dir: File, list: List<Recording>, starts: Map<String, Long>): List<Recording> {
         val written by lazy { hints(dir).filter { it.at > 0 }.groupBy { it.file } }
@@ -489,7 +490,8 @@ object Rescue {
                 // the next recording known to have begun: this one had ended by then
                 val next = list.filter { !it.session && !it.startGuessed && it.file != file && it.startedAt > from.startedAt }.minOfOrNull { it.startedAt }
                 out = out.map { r ->
-                    if (r.file != p.s.file) r else r.copy(clips = (r.clips + clip).sortedBy { it.startMs },
+                    // there already (a source had it in both): once
+                    if (r.file != p.s.file) r else r.copy(clips = (if (r.clips.any { it.id == c.id }) r.clips else r.clips + clip).sortedBy { it.startMs },
                         obs = spanned(r, file, clip, from, lengths[file] ?: 0, next?.let { it - r.startedAt }))
                 }
                 left = left - c

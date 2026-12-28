@@ -79,6 +79,17 @@ data class PhoneVideo(
 object PhoneVideos {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var app: Context
+    /** the app's files folder */
+    internal lateinit var root: File
+    /** how a saved copy is deleted (tests have no phone to do it on) */
+    internal var deleteSaved: (String) -> Unit = { SavedFiles.delete(app, it) }
+
+    internal fun forTests(here: List<PhoneVideo>, waiting: List<PhoneVideo>) {
+        videosState.value = here.associateBy { it.key }
+        lost.clear()
+        waiting.forEach { lost[it.key] = it }
+        listRead = true
+    }
 
     private val videosState = MutableStateFlow<Map<String, PhoneVideo>>(emptyMap())
     /** "obs file|clip id" -> its video on this phone */
@@ -98,6 +109,14 @@ object PhoneVideos {
     fun retry() { again.value++ }
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** kept in the list with their working file gone: brought back from the saved copy, never forgotten */
+    private val lost = java.util.concurrent.ConcurrentHashMap<String, PhoneVideo>()
+
+    /** a video file in OBS Director › Videos that nothing in the list knows (after the app was installed again, say) */
+    data class Unlisted(val address: String, val name: String, val bytes: Long, val savedAt: Long)
+    private val unlistedState = MutableStateFlow<List<Unlisted>>(emptyList())
+    val unlisted: StateFlow<List<Unlisted>> get() = unlistedState
 
     /** A video asked to come to this phone by itself once the PC has made it (Send to this phone: when it's ready). */
     @Serializable
@@ -120,19 +139,28 @@ object PhoneVideos {
 
     fun init(context: Context) {
         app = context.applicationContext
+        root = app.filesDir
         val read = runCatching { json.decodeFromString<List<PhoneVideo>>(store().readText()) }
         // a missing list with photos still here isn't "no videos": nothing says what uses them
         listRead = read.isSuccess || !store().exists() && dir().list().isNullOrEmpty()
         if (store().exists() && !read.isSuccess) SafeWrite.setAside(store())
-        videosState.value = read.getOrDefault(emptyList()).filter { File(it.path).exists() }.associateBy { it.key }
+        val (here, gone) = splitVideos(read.getOrDefault(emptyList()))
+        videosState.value = here.associateBy { it.key }
+        lost.clear()
+        gone.forEach { lost[it.key] = it }
         if (wantedStore().exists() && runCatching { json.decodeFromString<List<Wanted>>(wantedStore().readText()) }.isFailure) SafeWrite.setAside(wantedStore())
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
         // a clip deleted (in any way) takes its wish with it; a wish saved before the cut was kept takes the clip's
+        look()
         scope.launch {
-            combine(ClipStore.recordings, wantedState) { recs, wishes -> recs to wishes }.collect { (recs, wishes) ->
+            combine(ClipStore.recordings, wantedState, SyncManager.times, RescueRun.running) { recs, wishes, _, _ -> recs to wishes }.collect { (recs, wishes) ->
                 if (!ClipStore.loadedOk) return@collect
+                // videos whose clip was made again under another id are tied to it first, as the list heals and the PC's word
+                // comes: its wish moves with it, and isn't dropped. Never on a list still being put back together
+                if (!RescueRun.running.value && !ClipStore.rescue.value.needed) retie(recs, SyncManager.times.value.associate { it.file to it.startedAt })
+                if (wishes !== wantedState.value) return@collect
                 for ((key, w) in wishes) {
                     val kept = Wishes.check(w, mineOf(recs, w.obsFile, w.clipId))
                     if (kept == null) forget(key) else if (kept != w) change(key) { kept }
@@ -154,8 +182,87 @@ object PhoneVideos {
         }
     }
 
-    /** Looks again at which videos are still on this phone. */
-    fun look() { videosState.update { all -> all.filterValues { File(it.path).exists() } } }
+    /**
+     * Looks again at which videos are on this phone: one whose working file is gone is copied back from its saved copy, and
+     * video files in OBS Director › Videos that the list doesn't know are listed. Off the main thread.
+     */
+    fun look() {
+        scope.launch {
+            setApartVanished()
+            for (v in lost.values.toList()) bringBack(v)
+            val known = (videosState.value.values + lost.values)
+            val addresses = known.map { SavedFiles.current(it.savedUri) }.toSet()
+            val same = known.map { it.name to it.bytes }.toSet()
+            unlistedState.value = runCatching { SavedFiles.videosThere(app) }.getOrDefault(emptyList())
+                .filter { it.address !in addresses && (it.name to it.bytes) !in same }
+        }
+    }
+
+    @Synchronized
+    private fun setApartVanished() {
+        val vanished = videosState.value.values.filter { !File(it.path).exists() }
+        vanished.forEach { lost[it.key] = it }
+        if (vanished.isNotEmpty()) videosState.update { all -> all - vanished.map { it.key }.toSet() }
+    }
+
+    /** being copied back now, by path */
+    private val copying = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Copying takes a while, so nothing else waits for it: only putting the finished copy in its place is one step with the list. */
+    internal fun bringBack(v: PhoneVideo, room: (Long) -> Boolean = ::roomFor, open: () -> java.io.InputStream? = { SavedFiles.open(app, v.savedUri) }) {
+        // deleted meanwhile: it stays deleted
+        if (v.savedUri.isEmpty() || lost[v.key] !== v || v.key in videosState.value || !room(v.bytes)) return
+        if (!copying.add(v.path)) return
+        try { copyBack(v, { part -> placeBack(v.path, part) }, open) } finally { copying.remove(v.path) }
+    }
+
+    /** The whole copy [part] becomes the working file at [path]; false when the video was deleted, or came anew, meanwhile. */
+    @Synchronized
+    private fun placeBack(path: String, part: File): Boolean {
+        // looked up again: it may have been tied to its clip, or its saved copy moved, while it was copied
+        val v = lost.values.firstOrNull { it.path == path } ?: return false
+        if (v.key in videosState.value || File(path).exists()) return false
+        SafeWrite.replace(part, File(path))
+        // what Clip Studio kept beside it went with it
+        val back = v.copy(original = v.original.takeIf { it.isNotEmpty() && File(it).exists() }.orEmpty(),
+            base = v.base.takeIf { it.isNotEmpty() && File(it).exists() }.orEmpty())
+        lost.remove(v.key)
+        videosState.update { it + (back.key to back) }
+        save()
+        AppLog.i("video", "A video was copied back from its saved copy.")
+        return true
+    }
+
+    private fun roomFor(bytes: Long): Boolean = PhoneStorage.read(app).let { dev.sharptalons.obsdirector.ui.enoughRoom(bytes, it.freeBytes, it.totalBytes) }
+
+    /** See [VideoTies]. The video, its wish and its Clip Studio projects take the clip's id. */
+    @Synchronized
+    private fun retie(recs: List<Recording>, starts: Map<String, Long>) {
+        val all = videosState.value.values + lost.values
+        val ties = VideoTies.find(all, recs, starts, ClipStore.deleted.clips).toMutableMap()
+        // a wish with no video yet is tied by what the clip was
+        for (w in wantedState.value.values) {
+            val key = "${w.obsFile}|${w.clipId}"
+            if (key !in ties && recs.none { r -> r.clips.any { it.id == w.clipId } })
+                recs.flatMap { it.clips }.filter { it.was == w.clipId }.singleOrNull()?.let { ties[key] = it.id }
+        }
+        if (ties.isEmpty()) return
+        for ((key, id) in ties) {
+            val obsFile = key.substringBeforeLast('|')
+            val old = key.substringAfterLast('|')
+            val now = "$obsFile|$id"
+            val entry = recs.firstOrNull { r -> r.clips.any { it.id == id } } ?: continue
+            // the new projects first: a phone switched off half way has both, and it is done again
+            StudioProjects.rekey(key, now, "${entry.file}|$id", old)
+            fun moved(v: PhoneVideo) = v.copy(clipId = id, madeOf = v.madeOf.replace("|$old", "|$id"))
+            videosState.value[key]?.let { v -> videosState.update { it - key + (now to moved(v)) } }
+            lost.remove(key)?.let { lost[now] = moved(it) }
+            wantedState.value[key]?.let { w -> wantedState.update { it - key + (now to w.copy(clipId = id)) } }
+            AppLog.i("video", "A video is tied to its clip again.")
+        }
+        save()
+        saveWanted()
+    }
 
     private fun mineOf(recs: List<Recording>, obsFile: String, clipId: String) = ClipLists.of(recs, obsFile).firstOrNull { it.id == clipId }
         // a video asked for from a recording the clip doesn't belong to (any more): its part there
@@ -229,7 +336,7 @@ object PhoneVideos {
         saveWanted()
     }
 
-    private fun wantedStore() = File(app.filesDir, "videos-wanted.json")
+    private fun wantedStore() = File(root, "videos-wanted.json")
     @Synchronized
     private fun saveWanted() {
         val store = wantedStore()
@@ -250,12 +357,15 @@ object PhoneVideos {
         } finally { m.release() }
     }.getOrDefault(fallback)
 
-    private fun store() = File(app.filesDir, "videos.json")
-    private fun dir() = File(app.filesDir, "videos").apply { mkdirs() }
+    private fun store() = File(root, "videos.json")
+    private fun dir() = File(root, "videos").apply { mkdirs() }
 
     /** written beside the list and renamed over it, so it is never left half written */
     @Synchronized
-    private fun save(): Boolean = SafeWrite.text(store(), json.encodeToString(videosState.value.values.toList()))
+    private fun save(): Boolean {
+        val here = videosState.value
+        return SafeWrite.text(store(), json.encodeToString(here.values + lost.values.filter { it.key !in here }))
+    }
 
     /** Brings the video of [job] (a clip of [obsFile]) to this phone. Only the best copy of a clip is
      *  kept: a better or equal one of the same clip, as it is now, already here means nothing comes. */
@@ -392,23 +502,39 @@ object PhoneVideos {
         synchronized(SavedFiles.lock) {
             val now = v.copy(savedUri = SavedFiles.current(v.savedUri))
             videosState.update { it + (now.key to now) }
+            lost.remove(now.key)
             save()
         }
     }
 
     /** The saved copies at [from] are at [to] now; false when that couldn't be written down. */
     internal fun moved(from: List<String>, to: String): Boolean {
+        lost.values.filter { it.savedUri in from }.forEach { lost[it.key] = it.copy(savedUri = to) }
         videosState.update { all -> all.mapValues { (_, v) -> if (v.savedUri in from) v.copy(savedUri = to) else v } }
         return save()
     }
 
+    /** Where every video's saved copy is, also those whose working file is gone. */
+    internal fun savedAddresses(): List<String> = (videosState.value.values + lost.values).map { it.savedUri }
+
+    /** Deletes a video file the list doesn't know, as asked. */
+    fun deleteUnlisted(address: String) {
+        unlistedState.update { all -> all.filter { it.address != address } }
+        scope.launch { SavedFiles.delete(app, address) }
+    }
+
     /** Deletes a clip's video from the phone, and from OBS Director › Videos. */
+    @Synchronized
     fun delete(key: String) {
-        val v = videosState.value[key] ?: return
-        remove(v, keepFile = false)
+        val v = videosState.value[key] ?: lost[key] ?: return
         videosState.update { it - key }
+        lost.remove(key)
+        remove(v, keepFile = false)
         save()
     }
+
+    /** The clips of every video in the list, whose projects stay. */
+    internal fun clipIds(): Set<String> = (videosState.value.values + lost.values).map { it.clipId }.toSet()
 
     /** Puts a new working copy in place of the clip's video (Clip Studio saves over it). */
     fun replace(key: String, newFile: File, lengthMs: Long) {
@@ -439,7 +565,7 @@ object PhoneVideos {
     /** The photos copied in for videos, and those a video on this phone has over it; empty both when the list wasn't read. */
     fun photoFiles(): Pair<List<File>, Set<String>> =
         if (!listRead) emptyList<File>() to emptySet()
-        else dir().listFiles { f -> f.name.startsWith("photo-") }.orEmpty().toList() to videosState.value.values.flatMap { v -> v.photos.map { it.path } }.toSet()
+        else dir().listFiles { f -> f.name.startsWith("photo-") }.orEmpty().toList() to (videosState.value.values + lost.values).flatMap { v -> v.photos.map { it.path } }.toSet()
 
     private fun remove(v: PhoneVideo, keepFile: Boolean) {
         if (!keepFile) {
@@ -447,7 +573,7 @@ object PhoneVideos {
             scope.launch { deleteFiles(v) { StudioProjects.usedFiles() } }
         }
         // off the main thread: it waits its turn while files are being moved
-        scope.launch { SavedFiles.delete(app, v.savedUri) }
+        scope.launch { deleteSaved(v.savedUri) }
     }
 
     /** A plain GET from the PC's web port into [out], saying how far it is; true when it came whole. */

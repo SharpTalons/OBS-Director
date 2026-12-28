@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -50,7 +51,11 @@ private val GridHz: IntArray = buildList {
 private val LabelHz = intArrayOf(20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000)
 
 /** The last graph drawn, kept while the page is up: going full screen and back carries on from it. */
-internal class GraphMemory { var levels: FloatArray? = null }
+internal class GraphMemory {
+    var levels: FloatArray? = null
+    /** how much of the clip the big waveform shows ([PlayerWave]) */
+    var spanMs by mutableLongStateOf(WAVE_SPAN_MS)
+}
 
 /** What lies over the graph on the full screen, in pixels; read while drawing, so a change only draws again. */
 internal class GraphCover {
@@ -61,6 +66,8 @@ internal class GraphCover {
     /** level numbers between these heights (from the top) aren't drawn */
     var keyTop by mutableFloatStateOf(0f)
     var keyBottom by mutableFloatStateOf(0f)
+    /** level numbers in this much of the top aren't drawn (a key or the switch stands there) */
+    var head by mutableFloatStateOf(0f)
 }
 
 /** The columns being drawn: the analysis works on one array while the other is on screen. */
@@ -153,6 +160,7 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = 
             for (i in 0..LEVEL_STEPS) {
                 if (!scale.levelShown(i, cover.panel, cover.keyTop, cover.keyBottom)) continue
                 val t = dbText[i]
+                if (scale.y(-10f * i) - t.size.height / 2f < cover.head) continue
                 drawText(t, topLeft = Offset(scale.numbersEnd - t.size.width, scale.y(-10f * i) - t.size.height / 2f))
             }
         }

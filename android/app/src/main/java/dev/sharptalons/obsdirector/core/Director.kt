@@ -1008,7 +1008,7 @@ object Director {
      * live session, the piece being written is finished first if it holds any of it, so a clip
      * can be played or shared moments after it is made.
      */
-    suspend fun sessionAudio(r: Recording, fromMs: Long, toMs: Long): List<Pair<File, Long>> = withContext(Dispatchers.IO) {
+    suspend fun sessionAudio(r: Recording, fromMs: Long, toMs: Long): List<Pair<File, Long>> = withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) {
         val cap = capture?.takeIf { it.id == r.file }
         if (cap != null) {
             cap.flush(toMs)
@@ -1070,10 +1070,9 @@ object Director {
     fun playClip(r: Recording, c: Clip, key: String, fromMs: Long, toMs: Long, atMs: Long = fromMs) {
         val player = dev.sharptalons.obsdirector.audio.ClipPlayer
         val ticket = player.reserve(key)
-        scope.launch {
-            val pieces = clipAudio(r, c, fromMs, toMs)
-            withContext(Dispatchers.Main) {
-                if (!player.isCurrent(ticket)) return@withContext
+        // never behind a waveform: the files are found on the play path's own threads
+        dev.sharptalons.obsdirector.audio.PlayPath.start({ player.timing.finding(player.now()); clipAudio(r, c, fromMs, toMs).also { player.timing.found(player.now()) } }) { pieces ->
+                if (!player.isCurrent(ticket)) return@start
                 when {
                     pieces.isEmpty() -> {
                         player.cancel(ticket)
@@ -1082,7 +1081,6 @@ object Director {
                     }
                     !player.play(key, pieces, fromMs, toMs, atMs, ticket, c.cleanSkips().map { it.fromMs to it.toMs }) -> { player.cancel(ticket); toast("Couldn't play this audio.") }
                 }
-            }
         }
     }
 
@@ -1105,13 +1103,14 @@ object Director {
      * own copy of the mix), so starting and stopping the recording never touches them, and
      * starting or ending a clip never touches the recording: nothing is written into it.
      */
-    fun startClip() {
+    /** [fromMs]: where in the session the clip begins, when the finger went down before this call; else now. */
+    fun startClip(fromMs: Long? = null) {
         val s = statusState.value
         if (runningClip.value != null || linkState.value != LinkState.CONNECTED || capture == null || obsClosedState.value) return
         // a note still waiting from the clip before is let go
         if (pendingNote.value != null) skipNote()
         // it starts at your tap; trim it afterwards to take in more (the sound around it is kept)
-        runningClip.value = heardSessionMs().coerceAtLeast(0)
+        runningClip.value = (fromMs ?: heardSessionMs()).coerceAtLeast(0)
         AppLog.i("clip", "Clip started at ${runningClip.value!! / 1000} s of ${capture?.id}.")
         val (name, number) = nextClip()
         runningName = name to number

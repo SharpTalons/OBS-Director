@@ -190,7 +190,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
                 }, "spectrum smoothing analyser analyzer RTA"),
         )),
         Page("clips", "Clips", Icons.Outlined.ContentCut, "Clip that saves $clipThat · " + (if (s.remindMin == 0) "never asks" else "asks after ${s.remindMin} min"), false, listOf(
-            Item.Choice("clipLast", "Clip that saves the last", "One tap, for a moment already gone by", listOf("15 s", "30 s", "1 min"), clipThat, { v ->
+            Item.Choice("clipLast", "Clip that saves the last", "Hold Start clip for 1 second", listOf("15 s", "30 s", "1 min"), clipThat, { v ->
                 set { it.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 }) }
             }, "clip that last seconds"),
             // a clip left running by mistake asks after this long, and again each time after
@@ -547,7 +547,7 @@ private fun HelpDialog(onDone: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 HowStep("1", "Connect", "Open OBS with the plugin on the PC, on the same Wi-Fi. Tap the connect icon at the top and choose the PC. The first time, click Allow on the PC.")
                 HowStep("2", "Listen", "Turn on Listen on Monitor to hear the OBS mix. Choose where it plays in Settings, under Listening.")
-                HowStep("3", "Mark clips", "Tap Start clip when something good happens and End when it's over. Clip that saves the moment just gone by.")
+                HowStep("3", "Mark clips", "Tap Start clip when something good happens and End when it's over. Hold Start clip for 1 second to save the moment just gone by.")
                 HowStep("4", "Use the clips", "Recordings lists each recording with its clips. Play, adjust, add a note, share, or export the list for your editor.")
                 HowStep("5", "Talk to the desk", "The Desk tab is a group chat with the OBS dock and other phones. Alerts, like a full disk, show up there too.")
                 HowStep("6", "Stage mode", "The masks icon at the top shows a big, dim timer and Clip button for use beside a stage.")

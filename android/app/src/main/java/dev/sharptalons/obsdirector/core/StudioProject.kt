@@ -314,6 +314,22 @@ object StudioProjects {
     /** Waits until everything given to [save] so far is on disk (before the app lets go of it). */
     suspend fun flush() { withContext(io) { } }
 
+    /**
+     * The clip of the video [video] ("OBS file|clip id") has another id now ([to], the same with it): its projects, and
+     * those of the clip's sound under the old id [oldId] ([clip]: "recording file|clip id" now), carry on under it.
+     */
+    fun rekey(video: String, to: String, clip: String, oldId: String) = synchronized(lock) {
+        val id = to.substringAfterLast('|')
+        for (p in all()) {
+            val bits = p.key.split('|')
+            if (bits.getOrNull(1) != oldId) continue
+            val key = (listOf(bits[0], id) + bits.drop(2)).joinToString("|")
+            if (exists(key)) continue
+            save(p.copy(key = key, clip = if (p.clip.substringAfterLast('|') == oldId) clip else p.clip))
+            delete(p.key)
+        }
+    }
+
     /** Deletes the project of [key]. Its photos and songs go with the next [prune], so an undo can still use them. */
     fun delete(key: String): Unit = synchronized(lock) {
         val folder = dir ?: return

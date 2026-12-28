@@ -16,6 +16,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QElapsedTimer>
 #include <QHostAddress>
 #include <QHash>
+#include <QSet>
 #include <QJsonObject>
 #include <QList>
 #include <QObject>
@@ -157,6 +158,12 @@ private:
 	void writeUsers();
 	void readUserActions();
 	void inbox(const QJsonObject &note);
+	/* a phone's or browser's message the desk hasn't seen: a note for the OBS Director app, or,
+	 * while that isn't running, OBS's own tray icon */
+	void tellDesk(const QString &id);
+	QSet<QString> notedMessages; /* the app was told of these: it hears when they're read */
+	/* the desk writes, from the dock or from the app */
+	void postDesk(const QString &text);
 	QString submitList(Client &c, const QJsonObject &args, QJsonObject *out);
 	/* Videos for a phone: video.fetch gives a token, GET /video/<token> sends the file (Range works);
 	 * a 720p copy is made first by the PC app when asked for */

@@ -12,12 +12,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,8 +53,8 @@ fun GuideSheet(onDone: () -> Unit) {
     val (title, text) = when (step) {
         0 -> "You're connected" to "The app is linked to OBS Director on $pc. The top of Monitor says so. If it ever says it lost the connection, check the phone's Wi-Fi and that OBS is open there."
         1 -> "Listen to the mix" to "Switch on Listen on Monitor to hear what OBS records, through this phone or your earbuds, and see its level. The live mix is lowered while you play a clip."
-        else -> "Clip the moments" to "Tap Start clip when something worth keeping begins and End when it's over. Missed the start? Clip that saves the last " +
-            clipLength(settings.clipLastSec * 1000L) + ". Trim any clip later."
+        else -> "Clip the moments" to "Tap Start clip when something worth keeping begins and End when it's over. Missed the start? Hold Start clip for 1 second: Clip that saves the last " +
+            (if (settings.clipLastSec < 60) "${settings.clipLastSec} s" else "1 min") + ". Trim any clip later."
     }
     BoxSheet(title, "Step ${step + 1} of 3", onClose = onDone, closeName = "Close the guide",
         main = BoxKey(if (last) "Start" else "Next") { if (last) onDone() else step++ },
@@ -74,7 +73,7 @@ fun GuideSheet(onDone: () -> Unit) {
         }
         // the real thing, drawn small, with the name it has on Monitor
         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.ground).padding(16.dp).semantics(mergeDescendants = true) {
-            contentDescription = when (step) { 0 -> "Drawing of the top of Monitor: $pc, Connected"; 1 -> "Drawing of the Listen switch"; else -> "Drawing of the Start clip and Clip that keys" }
+            contentDescription = when (step) { 0 -> "Drawing of the top of Monitor: $pc, Connected"; 1 -> "Drawing of the Listen switch"; else -> "Drawing of the Start clip button" }
         }, contentAlignment = Alignment.Center) {
             when (step) {
                 0 -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -93,19 +92,11 @@ fun GuideSheet(onDone: () -> Unit) {
                         Box(Modifier.size(24.dp).clip(CircleShape).background(T.onPrimary))
                     }
                 }
-                else -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.weight(2f).heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp)).background(T.primaryContainer).padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-                        Icon(Icons.Outlined.ContentCut, null, tint = T.onPrimaryContainer, modifier = Modifier.size(20.dp))
-                        Text("Start clip", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onPrimaryContainer))
-                    }
-                    Column(Modifier.weight(1.2f).heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp)).background(T.secondaryContainer).padding(horizontal = 8.dp, vertical = 6.dp),
+                else -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    Column(Modifier.widthIn(min = 130.dp).heightIn(min = 64.dp).clip(RoundedCornerShape(24.dp)).background(T.primaryContainer).padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(Icons.Outlined.Replay, null, tint = T.onSecondaryContainer, modifier = Modifier.size(16.dp))
-                            Text("Clip that", style = Type.body.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
-                        }
-                        Text("last ${settings.clipLastSec} s", style = Type.small.copy(color = T.onSecondaryContainer))
+                        Text("Start clip", style = Type.body.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimaryContainer))
+                        Text(holdHint(settings.clipLastSec), style = Type.small.copy(color = T.onPrimaryContainer))
                     }
                 }
             }

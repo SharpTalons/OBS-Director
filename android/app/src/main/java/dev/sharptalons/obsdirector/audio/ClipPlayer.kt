@@ -68,7 +68,12 @@ object ClipPlayer {
     /** The key of a start whose sound is still loading, for a "Loading…" on its button. */
     val loading: StateFlow<String?> get() = loadingState
 
+    /** where the time of a slow play went, for the log */
+    internal val timing = PlayTiming()
+    internal fun now() = android.os.SystemClock.elapsedRealtime()
+
     fun init(context: Context) {
+        Reader.waves.sounding = { state.value.sounding }
         val app = context.applicationContext
         make = { build(app) }
         // the player is made ahead of the first Play, when the app has nothing to do: a moment after it opened, not while it does
@@ -76,15 +81,26 @@ object ClipPlayer {
     }
 
     /** A start is on its way for [key]: anything asked before it is dropped. Call on the main thread. */
-    fun reserve(key: String): Long { latest++; loadingState.value = key; return latest }
+    fun reserve(key: String): Long {
+        latest++; loadingState.value = key
+        // waveform reads wait until the sound is coming out
+        timing.tap(now()); Reader.waves.hold()
+        return latest
+    }
 
     /** The start holding [ticket] is still the latest one asked for. */
     fun isCurrent(ticket: Long) = ticket == latest
 
     /** The start holding [ticket] came to nothing (no sound): it stops showing as loading. */
-    fun cancel(ticket: Long) { if (ticket == latest) loadingState.value = null }
+    fun cancel(ticket: Long) { if (ticket == latest) { loadingState.value = null; Reader.waves.release() } }
 
     private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) return
+            Reader.waves.release()
+            timing.sound(now())?.let { AppLog.i("play", it) }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && state.value.playing) reachedEnd()
         }
@@ -154,7 +170,7 @@ object ClipPlayer {
         }, i, off)
         p.prepare()
         state.value = State(key, fromMs, toMs, list[i].atMs + off, true, true, skips)
-        if (!paused) resume()
+        if (!paused) resume() else { timing.tap(0); Reader.waves.release() }
         return true
     }
 
@@ -255,6 +271,7 @@ object ClipPlayer {
     }
 
     fun stop() {
+        Reader.waves.release()
         latest++
         loadingState.value = null
         release()

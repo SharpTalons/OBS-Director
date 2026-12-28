@@ -46,6 +46,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSystemTrayIcon>
 #include <QUuid>
 #include <QNetworkDatagram>
 #include <QNetworkInterface>
@@ -237,15 +238,7 @@ DirectorServer::DirectorServer(DeskDock *d, QObject *parent)
 
 	updatePresence();
 	/* the desk writes in the chat */
-	connect(dock, &DeskDock::sent, this, [this](const QString &text) {
-		ChatMessage m;
-		m.id = QString::number(QRandomGenerator::global()->generate64(), 16);
-		m.from = tr("Desk");
-		m.text = text;
-		m.at = QDateTime::currentMSecsSinceEpoch();
-		m.seen = true;
-		postChat(m);
-	});
+	connect(dock, &DeskDock::sent, this, &DirectorServer::postDesk);
 	/* the desk has read these: their senders' ticks turn blue */
 	connect(dock, &DeskDock::seen, this,
 		[this](const QStringList &ids) { markSeen(ids, tr("OBS desk"), QString()); });
@@ -1170,6 +1163,7 @@ void DirectorServer::handleCommand(Client &c, int id, const QString &cmd, const 
 		m.text = text;
 		m.at = QDateTime::currentMSecsSinceEpoch();
 		postChat(m);
+		tellDesk(mid);
 		return result(c, id, true, QJsonObject{{"id", mid}, {"at", double(m.at)}});
 	}
 	if (cmd == "desk.seen") {
@@ -1251,6 +1245,50 @@ void DirectorServer::markSeen(const QStringList &ids, const QString &name, const
 	d["desk"] = deviceId.isEmpty();
 	d["at"] = double(now);
 	event("desk.seen", d);
+	/* read in the dock: the app's pop-up for them goes */
+	if (deviceId.isEmpty()) {
+		QJsonArray gone;
+		for (const auto &v : std::as_const(seenIds))
+			if (notedMessages.remove(v.toString()))
+				gone.append(v);
+		if (!gone.isEmpty())
+			inbox(QJsonObject{{"kind", "seen"}, {"id", gone.first()}, {"ids", gone}});
+	}
+}
+
+void DirectorServer::tellDesk(const QString &id)
+{
+	for (const ChatMessage &m : std::as_const(chat)) {
+		if (m.id != id)
+			continue;
+		/* the dock was showing with OBS in front: the desk has seen it there */
+		for (const ChatMessage::Seer &s : m.seenBy)
+			if (s.deviceId.isEmpty())
+				return;
+		const QJsonObject settings =
+			BoothFiles::readJson(QDir(BoothFiles::root()).filePath("cutter/settings.json"));
+		if (!settings.value("phoneMessages").toBool(true))
+			return;
+		if (BoothFiles::cutterState(false).value("running").toBool()) {
+			notedMessages.insert(id);
+			inbox(QJsonObject{{"kind", "message"}, {"id", id}, {"name", m.from}, {"text", m.text}});
+		} else if (auto *tray = static_cast<QSystemTrayIcon *>(obs_frontend_get_system_tray())) {
+			if (tray->isVisible())
+				tray->showMessage(tr("Message from %1").arg(m.from), m.text);
+		}
+		return;
+	}
+}
+
+void DirectorServer::postDesk(const QString &text)
+{
+	ChatMessage m;
+	m.id = QString::number(QRandomGenerator::global()->generate64(), 16);
+	m.from = tr("Desk");
+	m.text = text;
+	m.at = QDateTime::currentMSecsSinceEpoch();
+	m.seen = true;
+	postChat(m);
 }
 
 void DirectorServer::postChat(const ChatMessage &m)
@@ -2072,6 +2110,23 @@ void DirectorServer::readUserActions()
 		const QString act = a.value("action").toString(), id = a.value("id").toString();
 		if (id.isEmpty())
 			continue;
+		if (act == "seen" || act == "reply") {
+			/* from the app's message pop-up; one left from long ago (OBS was closed) is dropped */
+			if (QDateTime::currentMSecsSinceEpoch() - a.value("at").toInteger() > 10 * 60 * 1000)
+				continue;
+			if (act == "seen") {
+				QStringList ids;
+				for (const QJsonValue &v : a.value("ids").toArray()) {
+					ids << v.toString();
+					notedMessages.remove(v.toString()); /* the app knows: no note back */
+				}
+				markSeen(ids, tr("OBS desk"), QString());
+			} else if (const QString text = a.value("text").toString().trimmed().left(1000);
+				   !text.isEmpty()) {
+				postDesk(text);
+			}
+			continue;
+		}
 		if (act == "allow" || act == "deny") {
 			bool handled = false;
 			for (auto it = clients.begin(); it != clients.end(); ++it) {

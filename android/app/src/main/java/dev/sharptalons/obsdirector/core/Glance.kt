@@ -212,6 +212,9 @@ fun dockLine(d: DockIn): DockLine = when {
     else -> DockLine("${d.nextName} starts at your tap", null)
 }
 
+/** [dockLine] for the pill beside Start clip: null when all it would say is that the next clip waits for a tap. */
+fun dockSays(d: DockIn): DockLine? = dockLine(d).takeIf { d.running || d.undoable || d.notePending || d.saved != null || d.lost || !d.connected || d.obsClosed || !d.hasSession || d.noVideo != null }
+
 /** How long after Start clip an End from the same key is ignored: Start and End share the place, so a shaky double tap would save a 1 s clip. */
 const val END_GUARD_MS = 700L
 

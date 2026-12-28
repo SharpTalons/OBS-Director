@@ -69,7 +69,7 @@ private:
 	QVBoxLayout *rowsBox = nullptr;
 	int current = 1;
 	Kit::Toggle *gpu = nullptr, *pauseStreaming = nullptr, *lowPriority = nullptr, *awake = nullptr,
-		    *shutdown = nullptr;
+		    *shutdown = nullptr, *messages = nullptr;
 	Kit::Segmented *textSize = nullptr;
 	QLabel *textSub = nullptr;
 	Kit::Segmented *look = nullptr, *quality = nullptr, *start = nullptr;

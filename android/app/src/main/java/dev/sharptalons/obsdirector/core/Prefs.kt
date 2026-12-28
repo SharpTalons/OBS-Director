@@ -80,6 +80,8 @@ data class Settings(
     val deskPresence: Boolean = true,
     /** the full screen spectrum's controls are put away to the side */
     val spectrumControlsAway: Boolean = false,
+    /** the full player shows the clip's waveform in place of the live spectrum (RTA) */
+    val playerWave: Boolean = false,
 )
 
 private fun defaultDeviceName(): String {
@@ -143,6 +145,7 @@ object Prefs {
             touchSound = sp.getInt("touchSound", d.touchSound),
             deskPresence = sp.getBoolean("deskPresence", d.deskPresence),
             spectrumControlsAway = sp.getBoolean("spectrumControlsAway", d.spectrumControlsAway),
+            playerWave = sp.getBoolean("playerWave", d.playerWave),
         )
     }
 
@@ -194,6 +197,7 @@ object Prefs {
             putInt("touchSound", s.touchSound)
             putBoolean("deskPresence", s.deskPresence)
             putBoolean("spectrumControlsAway", s.spectrumControlsAway)
+            putBoolean("playerWave", s.playerWave)
         }.apply()
     }
 }

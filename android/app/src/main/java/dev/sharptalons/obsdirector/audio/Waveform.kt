@@ -29,7 +29,7 @@ object Waveform {
      * The peaks of [fromMs]..[fromMs] + [CHUNK_MS] from [pieces] (each file with the time it starts at,
      * in order; each runs until the next starts). Null if none of it could be read.
      */
-    fun chunk(pieces: List<Pair<File, Long>>, fromMs: Long): FloatArray? {
+    fun chunk(pieces: List<Pair<File, Long>>, fromMs: Long, go: () -> Boolean = { true }): FloatArray? {
         val out = FloatArray(BINS)
         var any = false
         for ((k, piece) in pieces.withIndex()) {
@@ -37,7 +37,7 @@ object Waveform {
             val e = pieces.getOrNull(k + 1)?.second ?: Long.MAX_VALUE
             val a = maxOf(fromMs, s); val b = minOf(fromMs + CHUNK_MS, e)
             if (b <= a) continue
-            val pcm = PcmCodec.decode(file, (a - s).toDouble(), (b - s).toDouble()) ?: continue
+            val pcm = PcmCodec.decode(file, (a - s).toDouble(), (b - s).toDouble(), go) ?: continue
             val p = peaks(pcm)
             val off = ((a - fromMs) / BIN_MS).toInt()
             for (i in p.indices) if (off + i < BINS) out[off + i] = p[i]
@@ -50,14 +50,14 @@ object Waveform {
      * The peaks of [fromMs]..[toMs] from [pieces] (as in [chunk]), each piece read in one pass with one decoder. Null when a
      * piece in the stretch can't be read that way, or there is none: then they are read in chunks.
      */
-    fun whole(pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long): FloatArray? {
+    fun whole(pieces: List<Pair<File, Long>>, fromMs: Long, toMs: Long, go: () -> Boolean = { true }): FloatArray? {
         val out = FloatArray(((toMs - fromMs) / BIN_MS).toInt())
         var any = false
         for ((k, piece) in pieces.withIndex()) {
             val (file, s) = piece
             val a = maxOf(fromMs, s); val b = minOf(toMs, pieces.getOrNull(k + 1)?.second ?: Long.MAX_VALUE)
             if (b <= a) continue
-            val p = PcmCodec.peaks(file, (a - s).toDouble(), (b - s).toDouble()) ?: return null
+            val p = PcmCodec.peaks(file, (a - s).toDouble(), (b - s).toDouble(), go) ?: return null
             val off = ((a - fromMs) / BIN_MS).toInt()
             for (i in p.indices) if (off + i < out.size) out[off + i] = p[i]
             any = true

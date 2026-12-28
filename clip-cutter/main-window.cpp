@@ -13,6 +13,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include "editor.hpp"
 #include "made-page.hpp"
 #include "notify.hpp"
+#include "peaks.hpp"
 #include "pc-tools.hpp"
 #include "services-page.hpp"
 #include "settings-page.hpp"
@@ -48,6 +49,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
+#include <QUuid>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -424,11 +426,13 @@ MainWindow::MainWindow(CutterEngine *e, QWidget *parent) : QMainWindow(parent), 
 	});
 
 	stats = new SysStats;
+	peaks = new PeakMaker(engine, this);
 	auto *every2s = new QTimer(this);
 	connect(every2s, &QTimer::timeout, this, [this] {
 		if (isVisible())
 			updateUse();
 		readInbox();
+		peaks->tick();
 		users->refresh();
 		/* past midnight: every "Today" and date heading follows together */
 		if (const QDate today = now().date(); today != shownDay) {
@@ -1001,14 +1005,58 @@ void MainWindow::showListNotice()
 	};
 }
 
+void MainWindow::sawMessages()
+{
+	/* the plugin turns the sender's ticks (director-server.cpp, readUserActions) */
+	QJsonArray ids;
+	for (const QJsonObject &n : std::as_const(messageNotes))
+		ids.append(n.value("id").toString());
+	if (!ids.isEmpty())
+		UsersPage::act("seen", ids.first().toString(), QJsonObject{{"ids", ids}});
+	messageNotes.clear();
+}
+
+void MainWindow::showMessageNotice()
+{
+	if (messageNotes.isEmpty()) {
+		Notice::dismiss("message");
+		return;
+	}
+	const QJsonObject newest = messageNotes.last();
+	const int n = int(messageNotes.size());
+	auto answer = [this](const QString &words, QString *why) {
+		/* only the plugin can post it, and it runs inside OBS */
+		if (!obsNow().open) {
+			*why = tr("OBS is closed, so it can't be sent.");
+			return false;
+		}
+		sawMessages();
+		UsersPage::act("reply", QUuid::createUuid().toString(QUuid::Id128), QJsonObject{{"text", words}});
+		return true;
+	};
+	auto openReply = [answer] {
+		for (Notice *note : Notice::all())
+			if (note->keyName() == "message")
+				note->askReply(answer);
+	};
+	Notice *note = Notice::message(
+		"message", tr("Message from %1").arg(newest.value("name").toString(tr("A phone"))),
+		n > 1 ? tr("%1 new messages").arg(n) : QString(), newest.value("text").toString(),
+		{{tr("Got it"), [this] { sawMessages(); }, true}, {tr("Reply"), openReply, false, true}});
+	note->gone = [this] {
+		messageNotes.clear();
+	};
+}
+
 void MainWindow::readInbox()
 {
-	/* the plugin drops a note here when someone asks to connect or sends a clip list */
+	/* the plugin drops a note here when someone asks to connect, sends a clip list or writes to the desk */
 	QDir dir(QDir(BoothFiles::root()).filePath("inbox"));
 	if (!dir.exists())
 		return;
 	const qint64 now = QDateTime::currentMSecsSinceEpoch();
-	bool connects = false, lists = false;
+	bool connects = false, lists = false, messages = false;
+	QSet<QString> readThere; /* messages the desk has read in OBS */
 	for (const QString &name : dir.entryList({"*.json"}, QDir::Files, QDir::Time | QDir::Reversed)) {
 		const QJsonObject n = BoothFiles::readJson(dir.filePath(name));
 		QFile::remove(dir.filePath(name));
@@ -1023,12 +1071,31 @@ void MainWindow::readInbox()
 		} else if (kind == "list") {
 			listNotes << n;
 			lists = true;
+		} else if (kind == "message") {
+			messageNotes << n;
+			messages = true;
+		} else if (kind == "seen") {
+			for (const QJsonValue &v : n.value("ids").toArray())
+				readThere.insert(v.toString());
+			messages = true;
 		}
 	}
 	if (connects)
 		showConnectNotice();
 	if (lists)
 		showListNotice();
+	if (!engine->settings.phoneMessages) {
+		messageNotes.clear();
+		Notice::dismiss("message");
+	} else if (messages) {
+		messageNotes.removeIf(
+			[&readThere](const QJsonObject &n) { return readThere.contains(n.value("id").toString()); });
+		std::stable_sort(messageNotes.begin(), messageNotes.end(),
+				 [](const QJsonObject &a, const QJsonObject &b) {
+					 return a.value("at").toInteger() < b.value("at").toInteger();
+				 });
+		showMessageNotice();
+	}
 }
 
 void MainWindow::usersChanged()

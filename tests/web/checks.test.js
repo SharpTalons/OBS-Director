@@ -52,8 +52,9 @@ function check(name, { recordings = [], first = false, pc: setup = () => {} }, b
 			await body(page, pc);
 			assert.deepEqual(errors, [], 'errors on the page');
 		} finally {
-			pc.stop();
+			/* the page goes first: one still connecting would otherwise start the stand-in's clock again after it was stopped */
 			await context.close();
+			pc.stop();
 		}
 	}]);
 }
@@ -341,19 +342,103 @@ check('a clip marked while OBS records is saved, in that recording', { pc: (pc) 
 
 /* ---------------- dates and rings ---------------- */
 
-check('each date is headed in full above its ring, and the ring goes round its recordings only', {
-	recordings: [session('b', dec(27, 10, 0), 30, [['two.mkv', 0, 30]], [['c2', 5, 6, 'Closing']]), session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', 5, 6, 'Welcome']])],
+
+check('each date is headed in full above its recordings, and each recording and its clips has a ring of its own', {
+	recordings: [session('b', dec(27, 10, 0), 30, [['two.mkv', 0, 30]], [['c2', 5, 6, 'Closing']]),
+		session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 30], ['three.mkv', 40, 60]], [['c1', 5, 6, 'Welcome'], ['c3', 45, 46, 'Choir']]),
+		session('l', dec(26, 8, 0), 5, [], [['c4', 1, 2, 'Practice']])],
 }, async (page) => {
 	await tab(page, 'Recordings');
 	await page.getByRole('heading', { level: 2, name: 'Sunday, 27 December 2026' }).waitFor();
 	await page.getByRole('heading', { level: 2, name: 'Saturday, 26 December 2026' }).waitFor();
 	assert.equal(await page.getByRole('heading', { name: 'December 2026', exact: true }).count(), 0, 'no month heading');
 	/* found and measured in one step: a redraw between the two would leave boxes that are no longer on the page */
-	const shape = await page.evaluate(() => [...document.querySelectorAll('section.day-box')].map((b) => {
-		const head = b.querySelector('.day-head'), ring = b.querySelector('.day-ring'), o = ring.getBoundingClientRect(), i = ring.firstElementChild.getBoundingClientRect();
-		return { inRing: ring.contains(head), above: head.getBoundingClientRect().bottom <= o.top, gaps: [i.left - o.left, i.top - o.top, o.right - i.right, o.bottom - i.bottom].map(Math.round), inside: [...ring.children].map((x) => x.className) };
+	const shape = () => page.evaluate(() => [...document.querySelectorAll('section.day-box')].map((b) => {
+		const head = b.querySelector('.day-head'), cards = [...b.querySelectorAll('.rl-card')];
+		const rect = cards.map((c) => c.getBoundingClientRect());
+		return {
+			above: head.getBoundingClientRect().bottom <= Math.min(...rect.map((r) => r.top)),
+			rings: cards.map((c) => { const s = getComputedStyle(c); return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth, s.borderTopStyle, parseFloat(s.borderTopLeftRadius) >= 16 && s.borderTopLeftRadius === s.borderBottomRightRadius].join(); }),
+			colours: new Set(cards.map((c) => getComputedStyle(c).borderTopColor)).size,
+			gaps: rect.slice(1).map((r, i) => Math.round(r.top - rect[i].bottom)),
+			/* nothing round them all */
+			around: [...b.querySelectorAll('*')].filter((x) => !x.matches('.rl-card') && x.querySelectorAll('.rl-card').length).map((x) => { const s = getComputedStyle(x), after = getComputedStyle(x, '::after'); return s.borderTopWidth === '0px' && after.borderTopWidth === '0px' && s.backgroundColor === 'rgba(0, 0, 0, 0)'; }),
+			rows: cards.map((c) => c.querySelectorAll('.sp-row').length),
+		};
 	}));
-	for (const one of shape) assert.deepEqual(one, { inRing: false, above: true, gaps: [8, 8, 8, 8], inside: ['day-cards'] });
+	const ring = '2px,2px,2px,2px,solid,true';
+	for (const fold of [false, true]) {
+		if (fold) for (const chev of await page.locator('.rl-chev.up').all()) await page.evaluate(() => document.querySelector('.rl-chev.up').click());
+		const [sun, sat] = await shape();
+		assert.deepEqual([sun.above, sun.rings, sat.above, sat.colours], [true, [ring], true, 1], JSON.stringify([sun, sat]));
+		assert.deepEqual(sat.rings, [ring, ring, ring]);
+		assert.ok(sat.gaps.every((g) => g >= 12 && g <= 16), 'gaps ' + sat.gaps);
+		assert.ok([...sun.around, ...sat.around].every(Boolean), 'something joins them');
+		if (!fold) assert.deepEqual(sat.rows, [1, 1, 1], 'each clip once, in its own ring');
+	}
+});
+
+/* ---------------- a recording's waveform ---------------- */
+
+const oneRecording = () => [session('a', dec(26, 10, 0), 1, [['one.mkv', 0, 1]], [['c1', 0, 0.2, 'Welcome']])];
+/** The solidity of the list's waveform, at the left and at the right: the tallest drawn there, and how solid the faintest. */
+const drawn = (page) => page.evaluate(() => {
+	const c = document.querySelector('.rl-sess .sp-bars canvas');
+	if (!c || !c.width) return null;
+	const g = c.getContext('2d'), side = (from, to) => {
+		const d = g.getImageData(Math.floor(c.width * from), 0, Math.floor(c.width * (to - from)), c.height).data, w = Math.floor(c.width * (to - from));
+		let tall = 0, solid = 0;
+		for (let x = 0; x < w; x++) { let n = 0; for (let y = 0; y < c.height; y++) { const a = d[(y * w + x) * 4 + 3]; if (a) n++; solid = Math.max(solid, a); } tall = Math.max(tall, n / c.height); }
+		return { tall, solid };
+	};
+	return { left: side(0.05, 0.4), right: side(0.6, 0.95) };
+});
+
+check('a recording’s waveform draws what is saved, and what isn’t known is a thin dim line', { recordings: oneRecording(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a', { seconds: 30 });
+	await tab(page, 'Recordings');
+	const got = await until(async () => { await page.clock.runFor(1000); return drawn(page); }, (v) => v && v.left.tall > 0.5, 'bars');
+	assert.ok(got.right.tall > 0 && got.right.tall <= 0.1 && got.right.solid < 160 && got.left.solid > 200, JSON.stringify(got));
+});
+
+check('a recording whose own sound is saved here (its AAC file) has its waveform', { recordings: oneRecording(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	const bytes = fs.readFileSync(path.join(__dirname, 'media', 'tone.m4a')).toString('base64');
+	await page.evaluate((b64) => idb.aacPut({ file: 'one.mkv', blob: new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'audio/mp4' }), at: Date.now() }), bytes);
+	await page.reload();
+	await tab(page, 'Recordings');
+	await until(async () => { await page.clock.runFor(1000); return page.evaluate(() => Wave.bar('aac:one.mkv', 0, 4000)); }, (v) => v > 0.05, 'read');
+	/* the 4 s of the file, at the start of the minute */
+	await until(async () => { await page.clock.runFor(1000); return drawn(page); }, (v) => v && v.left.solid > 200, 'drawn');
+	assert.ok(await page.evaluate(() => Wave.bar('aac:one.mkv', 4200, 9000) === null || Wave.bar('aac:one.mkv', 4200, 9000) < 0.02));
+	await page.evaluate(() => idb.aacDelete('one.mkv'));
+	assert.equal(await page.evaluate(() => Wave.bar('aac:one.mkv', 0, 4000)), null, 'gone with the file');
+});
+
+check('sound that couldn’t be read is tried again later', { recordings: oneRecording(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await page.addInitScript(() => {
+		const decode = BaseAudioContext.prototype.decodeAudioData;
+		BaseAudioContext.prototype.decodeAudioData = function (bytes, ...more) { if (bytes.byteLength > 100000 && !window.mayRead) { window.failed = true; return Promise.reject(new Error('not now')); } return decode.call(this, bytes, ...more); };
+	});
+	await page.reload();
+	await keepSound(page, 'session-a');
+	await tab(page, 'Recordings');
+	await until(async () => { await page.clock.runFor(1000); return page.evaluate(() => !!window.failed); }, Boolean, 'tried');
+	await page.evaluate(() => { window.mayRead = true; });
+	await until(async () => { await page.clock.runFor(30000); return page.evaluate(() => Wave.bar('session-a', 0, 15000)); }, (v) => v > 0.3, 'read later');
+});
+
+check('sound kept while OBS was recording is never a session of its own beside that recording, also after a reload', { pc: (pc) => { pc.rec = { active: true, paused: false, fileTimeMs: 100000, file: 'now.mkv', nextName: '' }; } }, async (page) => {
+	await connected(page);
+	/* in real time: the stand-in PC's file time runs by its own clock */
+	await page.waitForTimeout(3000);
+	await page.locator('.mo-fab').click();
+	await page.waitForTimeout(2000);
+	await page.locator('.mo-fab').click();
+	await page.reload();
+	await connected(page);
+	await tab(page, 'Recordings');
+	await rows(page).first().waitFor();
+	assert.deepEqual([await page.locator('.rl-card.loose').count(), await page.locator('.rl-card.rl-sess').count()], [0, 1]);
 });
 
 /* ---------------- a clip's files ---------------- */
@@ -2492,6 +2577,305 @@ for (const from of ['the player', 'the session’s card']) {
 	});
 }
 
+
+/* ---------------- the floating Start clip button ---------------- */
+
+const rolling = (pc) => { pc.rec = { active: true, paused: false, fileTimeMs: 100000, file: 'now.mkv', nextName: '2026-12-28 12-00-00' }; };
+const fab = (page) => page.locator('.mo-fab');
+/* to the nearest 10 ms */
+const made = (page) => page.evaluate(() => recordings.flatMap((r) => r.clips).map((c) => Math.round((c.endMs - c.startMs) / 10) * 10));
+const running = (page) => page.evaluate(() => store.get('runningClip', null));
+/** A page connected to a recording OBS, two minutes into its session. */
+async function ready(page) {
+	await connected(page);
+	await page.clock.runFor(120000);
+	await fab(page).waitFor();
+}
+async function middle(loc) { const b = await loc.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; }
+
+check('one Start clip button floats above the tabs, with no bar behind it', { pc: rolling }, async (page) => {
+	await ready(page);
+	assert.equal(await page.locator('.mo-dock').count(), 0);
+	const b = await fab(page).boundingBox(), nav = await page.locator('.nav').boundingBox();
+	assert.ok(b.height >= 48 && b.width >= 48 && b.x + b.width <= 412 - 8 && b.x > 200 && b.y + b.height <= nav.y, JSON.stringify([b, nav]));
+	assert.equal(await fab(page).innerText().then((t) => t.replace(/\s+/g, ' ')), 'Start clip Hold: last 30 s');
+	for (const width of [320, 1280]) {
+		await page.setViewportSize({ width, height: 800 });
+		await page.clock.runFor(500);
+		const r = await fab(page).boundingBox();
+		assert.ok(r.x + r.width <= width - 8 && r.x + r.width >= width - 40 && r.y + r.height <= 800, width + ': ' + JSON.stringify(r));
+	}
+});
+
+check('a tap starts a clip and the button becomes End with its time', { pc: rolling }, async (page) => {
+	await ready(page);
+	await fab(page).click();
+	await page.clock.runFor(83000);
+	await until(() => fab(page).innerText(), (t) => /^End 1:2\d$/.test(t.trim()), 'End with the time');
+	await fab(page).click();
+	assert.equal((await made(page)).length, 1);
+});
+
+check('holding Start clip for 1 second clips that: the last 30 s', { pc: rolling }, async (page) => {
+	await ready(page);
+	await page.mouse.move(...await middle(fab(page)));
+	await page.mouse.down();
+	await page.clock.runFor(600);
+	assert.equal(await page.locator('.mo-fab.holding').count(), 1, 'the edge fills');
+	assert.deepEqual(await made(page), []);
+	await page.clock.runFor(600);
+	await page.mouse.up();
+	await page.clock.runFor(1000);
+	assert.deepEqual(await made(page), [30000]);
+	assert.equal(await running(page), null, 'letting go starts nothing');
+});
+
+check('let go before 1 second, the clip starts where the finger went down', { pc: rolling }, async (page) => {
+	await ready(page);
+	await page.mouse.move(...await middle(fab(page)));
+	const at = await page.evaluate(() => heardMs());
+	await page.mouse.down();
+	await page.clock.runFor(800);
+	await page.mouse.up();
+	const run = await running(page);
+	assert.ok(run && Math.abs(run.startMs - at) < 150, JSON.stringify([run, at]));
+	assert.deepEqual(await made(page), []);
+});
+
+check('sliding off the button cancels both, and it shows no menu', { pc: rolling }, async (page) => {
+	await ready(page);
+	await page.mouse.move(...await middle(fab(page)));
+	await page.mouse.down();
+	await page.clock.runFor(300);
+	await page.mouse.move(20, 300);
+	await page.clock.runFor(1500);
+	await page.mouse.up();
+	assert.deepEqual([await made(page), await running(page)], [[], null]);
+	assert.equal(await fab(page).evaluate((b) => b.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))), false);
+});
+
+for (const key of ['Enter', ' ']) {
+	check('from the keyboard ' + (key === ' ' ? 'Space' : key) + ' starts, and held it clips that, once', { pc: rolling }, async (page) => {
+		await ready(page);
+		await fab(page).focus();
+		await page.keyboard.down(key);
+		for (let i = 0; i < 4; i++) { await page.clock.runFor(400); await page.keyboard.down(key); }
+		await page.keyboard.up(key);
+		await page.clock.runFor(1000);
+		assert.deepEqual([await made(page), await running(page)], [[30000], null]);
+		await fab(page).focus();
+		await page.keyboard.press(key);
+		assert.ok(await running(page), 'a tap starts');
+	});
+}
+
+check('a screen reader has Clip that as a key of its own, and Stage mode’s key takes the hold', { pc: rolling }, async (page) => {
+	await ready(page);
+	await page.getByRole('button', { name: /^Clip that, last 30 s/ }).evaluate((b) => b.click());
+	assert.deepEqual(await made(page), [30000]);
+	await page.clock.runFor(2000);
+	await page.getByRole('button', { name: /stage/i }).click();
+	await page.mouse.move(...await middle(page.locator('.sg-key')));
+	await page.mouse.down();
+	await page.clock.runFor(1200);
+	await page.mouse.up();
+	assert.equal((await made(page)).length, 2);
+	assert.equal(await running(page), null);
+	assert.match(await page.locator('.sg-second').innerText(), /Clip that · last 30 s/, 'Stage mode keeps its own Clip that key');
+});
+
+/* ---------------- RTA or Waveform in the player ---------------- */
+
+const viewKey = (page, name) => page.getByRole('group', { name: 'Show' }).getByRole('button', { name, exact: true });
+const looksIn = async (page, ms) => { await page.evaluate(() => { window.looks = 0; }); await page.clock.runFor(ms); return page.evaluate(() => looks); };
+check('the player switches between RTA and Waveform, remembers it, and doesn’t read the analyser for the waveform', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a', { seconds: 60 });
+	await playWelcome(page);
+	await page.evaluate(() => { window.looks = 0; const add = Spectrum.addPower; Spectrum.addPower = function (...a) { looks++; return add.apply(this, a); }; });
+	assert.equal(await viewKey(page, 'RTA').getAttribute('aria-pressed'), 'true');
+	await viewKey(page, 'Waveform').click();
+	const wave = page.locator('.pl-pic .pl-wave');
+	await wave.waitFor();
+	assert.equal(await page.locator('canvas.pl-spectrum').count(), 0);
+	assert.equal(await looksIn(page, 1000), 0);
+	const [box, pic] = [await wave.boundingBox(), await page.locator('.pl-pic').boundingBox()];
+	assert.ok(box.width >= pic.width - 2 && box.height >= pic.height - 2, 'it fills the box');
+	/* 15 s clip: the whole of it shows; the wheel zooms in to 5 s and no further */
+	const span = () => wave.getAttribute('data-span').then(Number);
+	assert.equal(await span(), 15000);
+	await wave.hover();
+	for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -300);
+	await until(async () => { await page.clock.runFor(100); return span(); }, (v) => v === 5000, 'zoomed in');
+	/* dragging it to the left moves the place on */
+	await page.evaluate(() => { if (!player.paused) player.toggle(); player.seek(player.fromMs); });
+	const x = pic.x + pic.width * 0.75, y = pic.y + pic.height * 0.7;
+	await page.mouse.move(x, y);
+	await page.mouse.down();
+	await page.mouse.move(x - pic.width / 2, y, { steps: 5 });
+	await page.mouse.up();
+	await until(() => page.evaluate(() => player.posMs() - player.fromMs), (v) => Math.abs(v - 2500) < 200, 'moved by half of 5 s');
+	await page.locator('.pl-spec-full').click();
+	await page.locator('.pl-rta .pl-wave').waitFor();
+	assert.equal(await looksIn(page, 1000), 0);
+	await page.locator('.pl-rta').getByRole('button', { name: 'RTA', exact: true }).click();
+	await page.locator('.pl-rta canvas.pl-spectrum').waitFor();
+	await page.locator('.pl-rta').getByRole('button', { name: 'Waveform', exact: true }).click();
+	await page.locator('.pl-rta .pl-wave').waitFor();
+	await page.locator('.pl-rta').getByRole('button', { name: 'Exit full screen' }).click();
+	await page.reload();
+	await playWelcome0(page);
+	await page.locator('.pl-pic .pl-wave').waitFor();
+});
+async function playWelcome0(page) {
+	await (await clipPage(page)).waitFor();
+	await page.getByRole('button', { name: 'Play audio' }).click();
+}
+
+/* ---------------- waveforms kept beforehand ---------------- */
+
+/** How many 10 s pieces of a file's loudness are kept in this browser. */
+const keptWaves = (page, file) => page.evaluate((file) => new Promise((res) => {
+	const q = indexedDB.open('obsdirector-waves', 1);
+	q.onupgradeneeded = () => q.result.createObjectStore('wave', { keyPath: 'id' }).createIndex('file', 'file');
+	q.onsuccess = () => { const all = q.result.transaction('wave').objectStore('wave').index('file').getAll(file); all.onsuccess = () => { res(all.result.filter((x) => x.bytes).length); q.result.close(); }; };
+}), file);
+const settle = async (page, file, n) => until(async () => { await page.clock.runFor(1000); return keptWaves(page, file); }, (v) => v >= n, 'loudness kept');
+
+check('the loudness of saved sound is kept, so after a reload it is drawn at once without reading the sound again', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await keepSound(page, 'session-a', { seconds: 30 });
+	/* made while idle, with no tap */
+	await settle(page, 'session-a', 3);
+	await page.addInitScript(() => {
+		window.decodes = 0;
+		for (const C of [window.BaseAudioContext, window.AudioContext, window.OfflineAudioContext]) if (C && Object.prototype.hasOwnProperty.call(C.prototype, 'decodeAudioData')) { const decode = C.prototype.decodeAudioData; C.prototype.decodeAudioData = function (bytes, ...more) { /* the tap sound is small */ if (bytes.byteLength < 100000) return decode.call(this, bytes, ...more); window.decodes++; return new Promise(() => {}); }; }
+		/* what the very first paint of the list could draw */
+		new MutationObserver(() => { if (window.first === undefined && document.querySelector('#view .app')) window.first = Wave.bar('session-a', 0, 15000); }).observe(document, { childList: true, subtree: true });
+	});
+	await page.reload();
+	await tab(page, 'Recordings');
+	await rows(page).first().waitFor();
+	const got = await page.evaluate(() => ({ first: window.first, decodes, flat: document.querySelectorAll('.sp-tbars.flat').length, env: waveFor('session-a', 0, 15000) }));
+	assert.ok(got.first > 0.3, 'at first paint: ' + got.first);
+	assert.deepEqual([got.decodes, got.flat, !!got.env], [0, 0, true]);
+	/* gone with its recording */
+	await page.evaluate(() => idb.remove('session-a'));
+	await until(() => keptWaves(page, 'session-a'), (v) => v === 0, 'removed');
+});
+
+check('sound being saved gets its loudness as it comes in', { pc: rolling }, async (page) => {
+	await connected(page);
+	await page.evaluate(() => {
+		audio.ensure();
+		audio.segment = { file: session.id, started: performance.now() };
+		audio.maybeSegment = () => {};
+		state.stream = true;
+		const u = new Uint8Array(24 + 960 * 4), v = new DataView(u.buffer);
+		v.setUint16(20, 960, true); u[22] = 2;
+		for (let i = 0; i < 960; i++) { v.setInt16(24 + i * 4, 16000, true); v.setInt16(26 + i * 4, 16000, true); }
+		audio.onPacket(u);
+	});
+	const file = await page.evaluate(() => session.id);
+	await settle(page, file, 1);
+});
+
+check('where nothing can be kept (private browsing, a full disk) the waveforms are read as before', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await page.addInitScript(() => { const open = indexedDB.open.bind(indexedDB); indexedDB.open = (name, v) => { if (name === 'obsdirector-waves') throw new DOMException('no', 'QuotaExceededError'); return open(name, v); }; });
+	await page.reload();
+	await keepSound(page, 'session-a');
+	await tab(page, 'Recordings');
+	await until(async () => { await page.clock.runFor(1000); return page.evaluate(() => Wave.bar('session-a', 0, 15000)); }, (v) => v > 0.3, 'read');
+});
+
+/* ---------------- playing goes first ---------------- */
+
+/** Eight recordings with a clip each, their sound saved and none of it read. Each piece has a length of its own, so a
+ * decode says which piece it was. */
+const eight = () => Array.from({ length: 8 }, (_, i) => session('p' + i, dec(20 + i, 10, 0), 1, [['p' + i + '.mkv', 0, 1]], [['c' + i, 0, 1, 'Long ' + (i + 1)]]));
+const slowDecodes = () => {
+	window.decodes = [];
+	window.busy = 0;
+	const decode = BaseAudioContext.prototype.decodeAudioData;
+	BaseAudioContext.prototype.decodeAudioData = function (bytes, ...more) {
+		if (bytes.byteLength < 100000) return decode.call(this, bytes, ...more);
+		const d = { size: bytes.byteLength, at: performance.now(), busy: busy };
+		decodes.push(d);
+		busy++;
+		return new Promise((res) => setTimeout(res, 300)).then(() => decode.call(this, bytes, ...more)).finally(() => { busy--; d.end = performance.now(); });
+	};
+	const start = AudioBufferSourceNode.prototype.start;
+	AudioBufferSourceNode.prototype.start = function (...a) { if (!window.soundAt && this.buffer && this.buffer.duration > 5) window.soundAt = performance.now(); return start.apply(this, a); };
+};
+
+check('a tap on play goes before the waveforms being read, one piece at a time, and no piece is read twice', { recordings: eight(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	/* real time: the decodes are timed against each other */
+	await page.addInitScript(slowDecodes);
+	for (let i = 0; i < 8; i++) for (let k = 0; k < 2; k++) await keepSound(page, 'session-p' + i, { rate: 8000, seconds: 20 + i * 2 + k, at: k * 30000 });
+	await page.setViewportSize({ width: 412, height: 2600 });
+	await page.reload();
+	await tab(page, 'Recordings');
+	await page.locator('.sp-thumb').first().waitFor();
+	await until(() => page.evaluate(() => decodes.length), (n) => n >= 1, 'reading under way');
+	const tapped = await page.evaluate(() => { const t = performance.now(); document.querySelector('.sp-thumb').click(); return t; });
+	await until(() => page.evaluate(() => window.soundAt || 0), Boolean, 'sound');
+	const got = await page.evaluate(() => ({ decodes, soundAt, i: Number(player.key.match(/^session-p(\d)/)[1]) }));
+	/* the clip's own two pieces, by their lengths */
+	const mine = [0, 1].map((k) => 44 + 16000 * (20 + got.i * 2 + k));
+	for (const d of got.decodes) d.play = mine.includes(d.size);
+	/* from the tap to the sound, nothing but the clip's own pieces is started */
+	assert.deepEqual(got.decodes.filter((d) => !d.play && d.at > tapped && d.at < got.soundAt), [], 'background reads started while play waited');
+	const behind = got.decodes.filter((d) => !d.play);
+	assert.ok(behind.every((d, n) => !n || behind[n - 1].end <= d.at), 'one background read at a time');
+	/* the player and the clip's page draw the same sound from what is read, not from a second reading */
+	await page.locator('.mini-open').click();
+	await page.locator('.pl-seek').waitFor();
+	await until(() => page.evaluate(() => Wave.read.size), (n) => n === 16, 'all read');
+	await until(() => page.evaluate(() => busy), (n) => n === 0, 'done');
+	const sizes = await page.evaluate(() => decodes.map((d) => d.size));
+	assert.equal(sizes.length, new Set(sizes).size, 'a piece decoded twice: ' + sizes.sort().join());
+});
+
+/* ---------------- Videos ---------------- */
+
+const made3 = (pc) => {
+	pc.jobs = [
+		{ id: 'old', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', created: dec(20, 9, 0), finished: dec(20, 10, 0), updated: dec(28, 9, 0), length: 62, output: 'C:\\V\\a.mp4', video: { w: 1920, h: 1080, bytes: 398458880 } },
+		{ id: 'y', file: 'one.mkv', clipId: 'c2', n: 2, title: 'Sermon', state: 'done', created: dec(20, 9, 0), updated: dec(27, 10, 0), output: 'C:\\V\\b.mp4' },
+		{ id: 'gone', file: 'other.mkv', clipId: 'x', n: 4, title: 'From another phone', state: 'done', created: dec(28, 8, 0), finished: dec(28, 9, 0), output: 'C:\\V\\c.mp4' },
+		{ id: 'w', file: 'one.mkv', clipId: 'c3', n: 3, title: 'Not yet', state: 'waiting', created: dec(28, 9, 0) },
+	];
+};
+const videoPair = () => [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], [['c1', 5, 6, 'Welcome'], ['c2', 20, 25, 'Sermon']])];
+
+check('Videos lists every finished video under the day it was made, newest first', { recordings: videoPair(), pc: made3 }, async (page) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	const key = page.getByRole('button', { name: /^Videos, 3/ });
+	await until(() => key.boundingBox(), (b) => b && b.height >= 48, 'a key at least 48 tall');
+	await key.click();
+	await page.getByRole('heading', { name: 'Videos', level: 1 }).waitFor({ state: 'attached' });
+	assert.deepEqual(await page.locator('.vd-day h2').allTextContents(), ['Today', 'Yesterday', 'Sunday, 20 December 2026']);
+	const names = await page.locator('.vd-row b').allTextContents();
+	assert.deepEqual(names, ['Clip 4 – From another phone', 'Clip 2 – Sermon', 'Clip 1 – Welcome']);
+	const last = page.locator('.vd-row').last();
+	assert.match(await last.innerText(), /1:02 · 380 MB/);
+	assert.match(await last.innerText(), /26 Dec/);
+	/* the controller gets play, Download, Show in Recordings and Clip Studio; a clip that isn't here has no Recordings */
+	for (const name of [/^Play video/, /^Download/, /^Show in Recordings/, /^Clip Studio/]) assert.equal(await last.getByRole('button', { name }).count(), 1, String(name));
+	assert.equal(await page.locator('.vd-row').first().getByRole('button', { name: /^Show in Recordings/ }).count(), 0);
+	await last.getByRole('button', { name: /^Show in Recordings/ }).click();
+	await page.getByRole('heading', { name: 'Recordings', level: 1 }).waitFor({ state: 'attached' });
+	await page.locator('.sp-row.flash').waitFor();
+});
+
+check('Videos without the controller’s rights can’t download, and with none says so in plain words', { recordings: videoPair(), pc: (pc) => { made3(pc); pc.welcome = { canSendClipList: false }; } }, async (page, pc) => {
+	await connected(page);
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Videos, 3/ }).click();
+	await page.locator('.vd-row').first().waitFor();
+	assert.equal(await page.getByRole('button', { name: /^(Download|Play video)/ }).count(), 0);
+	pc.event('video.jobs', { jobs: [] });
+	await page.getByText('No videos yet', { exact: true }).waitFor();
+});
 
 /* a few at a time, each in a browser context of its own: the set takes about a minute */
 describe('the browser version', { concurrency: 3 }, () => {

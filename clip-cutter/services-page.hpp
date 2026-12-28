@@ -12,7 +12,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 /*
  * Services (27-rest-pc-app, 23): every OBS recording with its official booth list, newest first,
- * in one box per date (the phone's). A service folds open and shut; its clips are rows with their picture, name, time and who,
+ * under one heading per date (the phone's). Each recording is its own card with its own ring, holding
+ * its head and all its clips. A service folds open and shut; its clips are rows with their picture, name, time and who,
  * ONE state in words under the name and ONE matching key, the rest in ⋮; a double click opens
  * the editor. Rows change in place as videos move on: a day is built again only when its list
  * changed, so the place, the open days and the keyboard's place stay while videos are made.
@@ -55,7 +56,7 @@ public:
 		QString base;              /* the recording's name without its ending */
 		qint64 startedAt, endedAt; /* ms; endedAt -1: not known */
 	};
-	/* for each recording, by name: its date box's day, the day of the recording its session began with */
+	/* for each recording, by name: the date it stands under, the day of the recording its session began with */
 	static QHash<QString, QDate> sessionDays(QList<RecTimes> all);
 
 signals:

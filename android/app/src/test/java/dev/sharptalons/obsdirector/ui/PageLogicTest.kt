@@ -229,13 +229,13 @@ class PageLogicTest {
         val lines = listLines(sessions, rest, { true }, ListFilter(), { false }, true)
         val keys = lines.map { it.key }
         assertEquals(keys.size, keys.toSet().size)
-        // today's heading, its box's top, then in it the loose clip made after the service in its own card, then the service's
+        // today's heading, then the loose clip made after the service in its own ring, a gap, then the service's
         val loose = "loose-" + dateKey(t0 + 3_700_000) + "|session-2026-12-20-1130|l1"
         val day = dateKey(t0)
-        assertEquals(listOf("day-$day", "daytop-$day", loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "head-$fileA"), keys.take(6))
-        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(6, 8))
-        // the date's box closes, and the week before has a heading and a box of its own
-        assertEquals(listOf("foot-$fileA", "end-$fileA", "dayfoot-$day", "day-" + dateKey(t0 - 7 * this.day), "daytop-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
+        assertEquals(listOf("day-$day", loose, "clip-|session-2026-12-20-1130|l1", "foot-$loose", "ringfoot-$loose", "gap-head-$fileA", "head-$fileA"), keys.take(7))
+        assertEquals(listOf("sound-$fileA", "send-$fileA"), keys.subList(7, 9))
+        // the ring closes, and the week before has a heading of its own
+        assertEquals(listOf("foot-$fileA", "end-$fileA", "ringfoot-head-$fileA", "day-" + dateKey(t0 - 7 * this.day), "head-$fileB"),
             keys.subList(keys.indexOf("clip-$fileA|${recA.file}|a3") + 1, keys.indexOf("head-$fileB") + 1))
         val boxes = lines.filterIsInstance<Line.DayHead>()
         assertEquals("1 recording · 4 clips", dayFacts(boxes[0].sessions, boxes[0].clips))
@@ -307,9 +307,6 @@ class PageLogicTest {
         assertEquals(t0 + 3_800_000, cards[0].at)
         val rows = lines.filterIsInstance<Line.Row>().filter { it.s == null }
         assertEquals(listOf(false, true, true), rows.map { it.last })
-        // in today's box the loose card is first and the recording's last; the day before has one card, both
-        assertEquals(listOf(true to false, true to true), cards.map { it.boxTop to it.boxEnd })
-        assertEquals(listOf(false to true), lines.filterIsInstance<Line.Row>().filter { it.s != null }.map { it.boxTop to it.boxEnd }.distinct())
         assertEquals("1 clip · not in an OBS recording", looseFacts(1)); assertEquals("2 clips · not in an OBS recording", looseFacts(2))
     }
 
@@ -420,25 +417,40 @@ class PageLogicTest {
         assertEquals("day-2026-12-26", listLines(later, loose, { true }, ListFilter(), { false }, true, recorded = recorded).filterIsInstance<Line.DayHead>().single().key)
     }
 
-    /** Each date is named over its own box, in full, with no month heading between. */
+    /** Each date is named over its own rings, in full, with no month heading between. */
     @Test fun eachDateHasItsOwnHeading() {
         val nov = recB.copy(file = "nov", startedAt = t0 - 40 * day, obs = listOf(ObsSpan("nov.mkv", 0, 1000, 0)), clips = emptyList())
         val (sessions, rest) = listSessions(listOf(recA, nov), obs.take(1) + ObsRecording("nov.mkv", t0 - 40 * day, 1000, false), emptyMap(), "Me")
         val lines = listLines(sessions, rest, { false }, ListFilter(), { false }, true)
-        assertEquals(listOf("day-" + dateKey(t0), "daytop-" + dateKey(t0), "head-$fileA", "strip-$fileA", "foot-$fileA", "end-$fileA", "dayfoot-" + dateKey(t0),
-            "day-" + dateKey(t0 - 40 * day), "daytop-" + dateKey(t0 - 40 * day), "head-nov.mkv", "strip-nov.mkv", "foot-nov.mkv", "end-nov.mkv",
-            "dayfoot-" + dateKey(t0 - 40 * day)), lines.map { it.key })
+        assertEquals(listOf("day-" + dateKey(t0), "head-$fileA", "strip-$fileA", "foot-$fileA", "end-$fileA", "ringfoot-head-$fileA",
+            "day-" + dateKey(t0 - 40 * day), "head-nov.mkv", "strip-nov.mkv", "foot-nov.mkv", "end-nov.mkv", "ringfoot-head-nov.mkv"), lines.map { it.key })
     }
 
-    /** The ring begins on the box's own top and its round corners end in the first part of the first card, only there. */
-    @Test fun theRingOpensOnTheFirstCardsFirstPart() {
+    /** A ring round each recording with its clips, and round each run of loose clips: none holds two, a gap parts them. */
+    @Test fun everyRecordingHasItsOwnRing() {
         val (sessions, rest) = listSessions(all, obs, emptyMap(), "Me")
-        for (filter in listOf(ListFilter(), ListFilter(query = "grace"))) {
-            val lines = listLines(sessions, rest, { true }, filter, { false }, true)
-            val after = lines.indices.filter { lines[it] is Line.DayTop }.map { lines[it + 1] }
-            assertEquals(after, lines.filter { it.opens })
-            assertTrue(after.all { it is Line.Head || it is Line.Loose || it is Line.Match })
-            assertEquals(lines.count { it is Line.DayHead }, lines.count { it is Line.DayFoot })
+        for ((open, filter) in listOf(true to ListFilter(), false to ListFilter(), true to ListFilter(query = "grace"))) {
+            val lines = listLines(sessions, rest, { open }, filter, { false }, true)
+            var inRing = false
+            var rings = 0
+            lines.forEachIndexed { i, line ->
+                when {
+                    line is Line.Head || line is Line.Loose || line is Line.Match -> { assertFalse("two in one ring", inRing); inRing = true }
+                    line.key.startsWith("ringfoot-") -> {
+                        assertTrue(inRing); inRing = false; rings++
+                        val next = lines.getOrNull(i + 1)
+                        assertTrue("a gap, or the day ends: ${next?.key}", next == null || next is Line.DayHead || next is Line.Count || next.key.startsWith("gap-"))
+                    }
+                    line.key.startsWith("gap-") -> {
+                        assertFalse(inRing)
+                        assertTrue(lines[i + 1].let { it is Line.Head || it is Line.Loose || it is Line.Match })
+                    }
+                    line is Line.DayHead || line is Line.Count -> assertFalse(inRing)
+                    else -> assertTrue("outside every ring: ${line.key}", inRing)
+                }
+            }
+            assertEquals(lines.count { it is Line.Head || it is Line.Loose || it is Line.Match }, rings)
+            assertFalse(inRing)
         }
     }
 

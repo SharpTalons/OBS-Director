@@ -281,6 +281,10 @@ private:
 	/* widens what is read to [a, b], reading only the parts missing */
 	void readMore(qint64 a, qint64 b);
 	void nextPiece();
+	void addPiece(qint64 from, qint64 to, QVector<float> peaks);
+	/* the first read is in (or was kept from before) */
+	void soundDone();
+	void keepSound();
 	void showFrame(qint64 ms);
 	void grabNext();
 	/* [show]: the view is moved to the playhead if it can't be seen */
@@ -336,7 +340,9 @@ private:
 	ClipEdit original;
 	EditHistory history;
 	Outline outline;
-	qint64 duration = 0; /* the recording's length, ms; 0 when not known */
+	QString soundKey;         /* the recording as it was read, for keeping its outline (peaks.hpp) */
+	bool soundBroken = false; /* a read failed or came up short: nothing is kept */
+	qint64 duration = 0;      /* the recording's length, ms; 0 when not known */
 	double fps = 30;
 	int srcW = 1920, srcH = 1080;
 	bool hasSound = true, hasPicture = true, growing = false;

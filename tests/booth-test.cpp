@@ -6,12 +6,14 @@ OBS Director: tests for the booth list and video requests (src/booth-lists.*), p
       src/booth-lists.cpp $(pkg-config --libs Qt6Core) -o booth-test && ./booth-test
 */
 #include "booth-lists.hpp"
+#include <QCoreApplication>
 #include <QDir>
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
+#include <QProcess>
 #include <QThread>
 #include <QTemporaryDir>
 #include <cstdio>
@@ -202,6 +204,16 @@ static void testVideoAndClipFiles()
 		claim("one", {{"finished", 1000}, {"length", 2.0}});
 		claim("two", {{"finished", 1000}, {"length", 4.0}});
 		CHECK(BoothFiles::lostVideos() == QSet<QString>{"one"});
+		// the apps are told when a video was made: its Videos list goes by that day
+		claim("one", {{"finished", 1000}, {"updated", 2000}});
+		BoothLists look;
+		int told = 0;
+		for (const QJsonValue &v : look.jobs())
+			if (v.toObject().value("id").toString() == "one") {
+				CHECK(v.toObject().value("finished").toInteger() == 1000);
+				told++;
+			}
+		CHECK(told == 1);
 	}
 
 	// ---- what went wrong: plain words, also for jobs that failed before there were codes
@@ -598,6 +610,40 @@ int main()
 		BoothFiles::writeJson(settings, QJsonObject{{"pauseWhileStreaming", false}});
 		CHECK(!BoothFiles::cutterState(true).contains("waitsFor"));
 		BoothFiles::writeJson(settings, kept);
+	}
+	/* the lock a crashed PC app leaves behind doesn't count as the app running: its process is gone,
+	 * or its number is another program's by now. The file is only looked at */
+	{
+		const QString path = BoothFiles::cutterLock();
+		QByteArray mine;
+		{
+			QLockFile lock(path);
+			CHECK(lock.tryLock(0));
+			QFile f(path);
+			CHECK(f.open(QIODevice::ReadOnly));
+			mine = f.readAll();
+		}
+		QProcess gone;
+		gone.start("true", QStringList());
+		CHECK(gone.waitForStarted());
+		const qint64 dead = gone.processId();
+		CHECK(gone.waitForFinished());
+		auto left = [&](qsizetype line, const QByteArray &word) {
+			QByteArrayList lines = mine.split('\n');
+			lines[line] = word;
+			const QByteArray written = lines.join('\n');
+			QFile f(path);
+			CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+			f.write(written);
+			f.close();
+			const bool running = BoothFiles::cutterState(false).value("running").toBool();
+			CHECK(f.open(QIODevice::ReadOnly) && f.readAll() == written); /* not taken, not broken */
+			return running;
+		};
+		CHECK(!left(0, QByteArray::number(dead)));
+		CHECK(!left(1, "another-program"));
+		CHECK(left(0, QByteArray::number(QCoreApplication::applicationPid())));
+		QFile::remove(path);
 	}
 	/* a request kept from before every video was made at once */
 	{

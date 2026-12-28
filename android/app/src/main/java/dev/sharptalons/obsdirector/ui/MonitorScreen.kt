@@ -38,7 +38,6 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -111,8 +110,6 @@ import dev.sharptalons.obsdirector.audio.Trim
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
-import dev.sharptalons.obsdirector.core.DockAction
-import dev.sharptalons.obsdirector.core.DockIn
 import dev.sharptalons.obsdirector.core.Fact
 import dev.sharptalons.obsdirector.core.FactsIn
 import dev.sharptalons.obsdirector.core.LinkState
@@ -122,7 +119,6 @@ import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Prefs
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.SyncManager
-import dev.sharptalons.obsdirector.core.dockLine
 import dev.sharptalons.obsdirector.core.monitorFacts
 import dev.sharptalons.obsdirector.core.stripHit
 import dev.sharptalons.obsdirector.core.stripMarks
@@ -151,9 +147,10 @@ internal object StartTap {
     @Volatile var endAt = 0L
     @Volatile var clipThatAt = 0L
     private fun now() = android.os.SystemClock.uptimeMillis()
-    fun start() {
-        if (dev.sharptalons.obsdirector.core.startTooSoon(endAt, now())) return
-        Director.startClip(); at = now()
+    /** [fromMs], [downAt]: the session's sound and the time when the finger went down. */
+    fun start(fromMs: Long? = null, downAt: Long = now()) {
+        if (dev.sharptalons.obsdirector.core.startTooSoon(endAt, downAt)) return
+        Director.startClip(fromMs); at = now()
     }
     fun end() { if (!dev.sharptalons.obsdirector.core.endTooSoon(at, now())) { at = 0; endAt = now(); Director.endClip() } }
     fun clipThat() {
@@ -177,8 +174,8 @@ private const val STRIP_MS = 10 * 60_000L
 
 /**
  * Monitor: during a service, mark moments with one thumb, hear the mix, see that OBS is fine. The recording, the
- * session's sound with its clips, four facts, the latest clips, then Listen and the live picture. The clip keys live
- * in [ClipDock], pinned above the tabs by the app's frame. Each part reads its own state, so a ticking time, the
+ * session's sound with its clips, four facts, the latest clips, then Listen and the live picture. The clip button
+ * ([ClipFloat]) floats above the tabs, put there by the app's frame. Each part reads its own state, so a ticking time, the
  * level or the strip redraws only itself.
  */
 @Composable
@@ -754,110 +751,6 @@ private fun VolumeControls() {
     }
 }
 
-// ------------------------------------------------------------------------------------------------ clip dock
-
-/**
- * The clip dock, pinned above the tabs on Monitor so nothing floats: one status line (with Cancel, Undo, Add note or
- * Keep going) and two keys, Start clip and "Clip that · last 30 s". While a clip runs: End and its length, across.
- */
-@Composable
-fun ClipDock(modifier: Modifier = Modifier) {
-    val clipStart by Director.clipStart.collectAsState()
-    val link by Director.link.collectAsState()
-    val obsClosed by Director.obsClosed.collectAsState()
-    val note by Director.noteFor.collectAsState()
-    val saved by Director.savedMessage.collectAsState()
-    val undoable by Director.cancelUndoable.collectAsState()
-    val stillMin by Director.stillClipping.collectAsState()
-    val recordings by ClipStore.recordings.collectAsState()
-    val running = clipStart != null
-    val sessionId = Director.sessionId
-    val session = recordings.firstOrNull { it.file == sessionId }
-    val noVideo by remember { Director.noVideoNow }.collectAsState(null)
-    val line = dockLine(DockIn(running, stillMin, Director.nextClipName(), session?.let { clockAt(it, clipStart ?: 0) } ?: "",
-        undoable, note != null, saved, link == LinkState.CONNECTED, link == LinkState.LOST, Director.pc.value?.name ?: "the PC", obsClosed, sessionId != null, noVideo))
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(T.surface)
-        .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 10.dp).semantics { paneTitle = "Clips" }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            // wraps to as many lines as it needs (large text on a small phone): the page above gives way
-            Text(line.text, style = Type.body.copy(color = if (line.amber) Tints.amber.ink else T.text2, fontWeight = if (line.amber) FontWeight.Medium else FontWeight.Normal),
-                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-            line.action?.let { a ->
-                TextKey(a.label) {
-                    when (a) {
-                        DockAction.KEEP_GOING -> Director.keepClipping()
-                        DockAction.CANCEL -> Director.cancelClip()
-                        DockAction.UNDO -> Director.undoCancelClip()
-                        // the note sheet keeps its own clip: a minute passing, or the next clip starting, never closes it
-                        DockAction.ADD_NOTE -> note?.let { NoteAsk.open(it.first, it.second.id, voice = true) }
-                    }
-                }
-            }
-        }
-        Row(Modifier.padding(end = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (running) EndKey(Modifier.weight(1f))
-            else {
-                // with large text the two keys share the width evenly, so neither label is cut
-                val big = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f
-                StartKey(Modifier.weight(if (big) 1f else 2f), enabled = link == LinkState.CONNECTED && sessionId != null && !obsClosed, obsClosed)
-                ClipThatKey(Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
-private fun StartKey(modifier: Modifier, enabled: Boolean, obsClosed: Boolean) {
-    androidx.compose.material3.Surface(onClick = { StartTap.start() }, enabled = enabled,
-        modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = if (obsClosed) "Start clip, OBS is closed" else "Start clip" },
-        shape = RoundedCornerShape(20.dp), color = if (enabled) T.primaryContainer else T.primaryContainer.copy(alpha = 0.35f), contentColor = T.onPrimaryContainer, interactionSource = rememberTapSource()) {
-        Row(Modifier.alpha(if (enabled) 1f else 0.45f).padding(horizontal = 12.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)) {
-            if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) Icon(Icons.Outlined.ContentCut, null, modifier = Modifier.size(26.dp))
-            Text("Start clip", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimaryContainer), textAlign = TextAlign.Center)
-        }
-    }
-}
-
-/** End, across the whole dock, bright, with the clip's own running time: only this key ticks. */
-@Composable
-private fun EndKey(modifier: Modifier) {
-    rememberTicker()
-    val length = clipLength(Director.runningClipMs())
-    androidx.compose.material3.Surface(onClick = { StartTap.end() }, modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = "End clip, $length long" },
-        shape = RoundedCornerShape(20.dp), color = T.primary, contentColor = T.onPrimary, interactionSource = rememberTapSource()) {
-        Row(Modifier.padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-            Icon(Icons.Outlined.Stop, null, modifier = Modifier.size(26.dp))
-            Text("End $length", style = Type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary, fontFeatureSettings = "tnum"))
-        }
-    }
-}
-
-/** "Clip that": one tap saves the last half minute (or as set) as a finished clip. */
-@Composable
-private fun ClipThatKey(modifier: Modifier) {
-    val settings by Prefs.settings.collectAsState()
-    val link by Director.link.collectAsState()
-    val obsClosed by Director.obsClosed.collectAsState()
-    // only while it can't act yet does it look again each second (the session needs two seconds of sound first)
-    val ready = Director.canClipLast()
-    if (!ready && link == LinkState.CONNECTED) rememberTicker(1000)
-    val enabled = link == LinkState.CONNECTED && !obsClosed && ready
-    androidx.compose.material3.Surface(onClick = { StartTap.clipThat() }, enabled = enabled,
-        modifier = modifier.heightIn(min = 64.dp).semantics { contentDescription = "Clip that: save the last ${settings.clipLastSec} seconds now" },
-        shape = RoundedCornerShape(20.dp), color = if (enabled) T.secondaryContainer else T.secondaryContainer.copy(alpha = 0.35f), contentColor = T.onSecondaryContainer, interactionSource = rememberTapSource()) {
-        Row(Modifier.alpha(if (enabled) 1f else 0.45f).padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-            if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) Icon(Icons.Outlined.Replay, null, modifier = Modifier.size(20.dp))
-            Column {
-                Text("Clip that", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer))
-                Text("last " + clipLength(settings.clipLastSec * 1000L).let { if (settings.clipLastSec < 60) "${settings.clipLastSec} s" else it.replace("1:00", "1 min") },
-                    style = Type.small.copy(color = T.onSecondaryContainer))
-            }
-        }
-    }
-}
-
 /** Stage mode's "Clip that · last 30 s": the same action, in Stage mode's dim colours. */
 @Composable
 fun ClipLastButton(modifier: Modifier = Modifier, ink: Color = T.onSecondaryContainer, bg: Color = T.secondaryContainer) {
@@ -917,7 +810,7 @@ private fun NotConnected(onConnect: () -> Unit, onOpenRecording: (String) -> Uni
                 HowStep("1", "Open OBS on the PC", "The OBS Director plugin has to be installed there.")
                 HowStep("2", "Use the same Wi-Fi", "This phone and the PC need to be on the same network.")
                 HowStep("3", "Allow this phone", "The first time, OBS asks whether to let this phone in. Click Allow on the PC.")
-                HowStep("4", "Listen and mark clips", "Turn on Listen to hear the mix. Tap Start clip at a good moment, and End when it's over.")
+                HowStep("4", "Listen and mark clips", "Turn on Listen to hear the mix. Tap Start clip at a good moment, and End when it's over. Hold it for 1 second to save the moment just gone by.")
             }
         }
         Text("Your recordings and clips are still here.", style = Type.body.copy(color = T.text2), textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))

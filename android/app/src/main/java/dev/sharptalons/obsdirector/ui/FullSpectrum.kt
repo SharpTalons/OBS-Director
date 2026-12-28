@@ -71,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.sharptalons.obsdirector.core.Prefs
 import kotlin.math.roundToInt
@@ -160,12 +161,18 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
                 }
             }
         }
-        SpectrumGraph(Modifier.fillMaxSize(), memory, insets, cover)
+        // ---- the sound: its live spectrum, or the clip's waveform between the top controls and the panel
+        val wave = Prefs.settings.collectAsState().value.playerWave
+        var switchSize by remember { mutableStateOf(IntSize.Zero) }
+        cover.head = insets.top + with(density) { 8.dp.toPx() } + switchSize.height
+        if (wave) PlayerWave(m, scrub, memory, Modifier.fillMaxSize().padding(start = left, end = right),
+            onScrub = { scrub = it }, onSeek = { scrub = null; seekTo(m, it) }, top = { cover.head }, foot = { maxOf(cover.foot, insets.bottom) })
+        else SpectrumGraph(Modifier.fillMaxSize(), memory, insets, cover)
 
         // ---- top left: out again, and what is playing
         Row(Modifier.align(AbsoluteAlignment.TopLeft).padding(start = left + 12.dp, top = top + 8.dp)
             // short of the numbers at the right
-            .widthIn(max = maxWidth - left - right - 12.dp - 72.dp).background(ground, RoundedCornerShape(24.dp)).border(1.dp, SpectrumColours.edge, RoundedCornerShape(24.dp)),
+            .widthIn(max = (maxWidth - left - right - 36.dp - with(density) { switchSize.width.toDp() }).coerceAtLeast(120.dp)).background(ground, RoundedCornerShape(24.dp)).border(1.dp, SpectrumColours.edge, RoundedCornerShape(24.dp)),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { PlayerUi.fullGraph.value = false }
                 .semantics { contentDescription = "Exit full screen" }, contentAlignment = Alignment.Center) {
@@ -173,6 +180,9 @@ internal fun FullScreenSpectrum(m: PageModel, context: Context, memory: GraphMem
             }
             EdgedText(m.title, Type.bodyLarge.copy(color = Color.White, fontWeight = FontWeight.Medium), Modifier.padding(start = 2.dp, end = 16.dp))
         }
+
+        // ---- top right: which picture
+        PictureSwitch(wave, Modifier.align(AbsoluteAlignment.TopRight).padding(end = right + 12.dp, top = top + 8.dp).onSizeChanged { switchSize = it }, ground)
 
         // ---- along the foot: the panel, or the one key it leaves
         if (panelThere) {

@@ -87,6 +87,8 @@ data class VideoJob(
     val detail: String = "",
     /** why it is "missing": "video" when a video that was made has been deleted or moved since; else "" */
     val reason: String = "",
+    /** when the PC last wrote its word on it: for a finished one, when it was done (0: not said) */
+    val doneAt: Long = 0,
 ) {
     val done: Boolean get() = state == "done"
 }
@@ -530,7 +532,7 @@ object Booth {
         VideoJob(o.str("id"), o.str("file"), o.str("clipId"), o.long("n").toInt(), o.str("title"), o.str("by"), o.str("sig"),
             o.str("state").ifBlank { "waiting" }, o["progress"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
             o.str("output"), o.str("error"), o.long("created"), o.str("kind"), o["order"]?.jsonPrimitive?.longOrNull?.toInt(),
-            parseVideo(o["video"]), o.long("height").toInt(), o.str("errorCode"), parseMissing(o["missing"]), o.str("warning"), o.str("detail"), o.str("reason"))
+            parseVideo(o["video"]), o.long("height").toInt(), o.str("errorCode"), parseMissing(o["missing"]), o.str("warning"), o.str("detail"), o.str("reason"), o.long("updated"))
     }.getOrNull()?.takeIf { it.id.isNotBlank() }
 
     private fun parseMissing(e: JsonElement?): List<Skip> = (e as? JsonArray)?.mapNotNull { p ->

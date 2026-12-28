@@ -401,6 +401,26 @@ check('keeping sound for days: an old session with no clips lets its copy go, on
 	assert.ok(!(await entry(page)).obs[0].swapped);
 });
 
+check('storage that can’t be read just now is not a copy that is gone: the session keeps its sound', [Object.assign(session('session-a', [obs('one.mkv', 0, 30000, 100)]), { startedAt: Date.now() - 90 * 86400000 })], async (page) => {
+	await replaced(page);
+	const swappedStill = () => page.evaluate(() => recordings[0].obs[0].swapped === true);
+	await page.evaluate(async () => { const rec = await idb.aacGet('one.mkv'); rec.at -= 40 * 86400000; await idb.aacPut(rec); });
+	await page.evaluate(async () => { const open = idb.open; idb.open = async () => null; await pruneCopies(30); idb.open = open; });
+	assert.ok(await swappedStill());
+	assert.ok(await copyHere(page));
+	await page.evaluate(() => pruneCopies(30));
+	assert.ok(!(await swappedStill()), 'and once it can be read, it goes as before');
+});
+
+check('a piece being decoded at one rate is never handed to a reader at another', whole(), async (page) => {
+	await keepOwn(page, 'session-a');
+	const rates = await page.evaluate(async () => {
+		const seg = (await idb.forFile('session-a'))[0], of = (rate) => decodePiece(new OfflineAudioContext(1, 1, rate), seg, true);
+		return (await Promise.all([of(44100), of(48000), of(48000)])).map((b) => b.sampleRate);
+	});
+	assert.deepEqual(rates, [44100, 48000, 48000]);
+});
+
 /* ---------------- playing hours of sound ---------------- */
 const LONG = 20 * 60000;
 const long = [Object.assign(session('session-a', []), { durationMs: LONG })];

@@ -1206,13 +1206,14 @@ const idb = {
 			c.continue();
 		};
 	},
+	/** The saved copy of [file]; null when there is none, undefined when that couldn't be read just now. */
 	async aacGet(file) {
 		const db = await this.open();
-		if (!db) return null;
+		if (!db) return undefined;
 		return new Promise((res) => {
 			const req = db.transaction('aac').objectStore('aac').get(file);
 			req.onsuccess = () => res(req.result || null);
-			req.onerror = () => res(null);
+			req.onerror = () => res(undefined);
 		});
 	},
 	async aacPut(rec) {
@@ -1531,7 +1532,8 @@ const audio = {
  */
 const decoding = new Map();
 function decodePiece(ctx, seg, behind) {
-	const key = seg.id + ':' + seg.blob.size, had = decoding.get(key);
+	/* (decoded sound is at its context's rate) */
+	const key = seg.id + ':' + seg.blob.size + ':' + ctx.sampleRate, had = decoding.get(key);
 	if (had && (behind || had.behind)) return had.going;
 	const one = { behind, going: seg.blob.arrayBuffer().then((bytes) => ctx.decodeAudioData(bytes)) };
 	decoding.set(key, one);
@@ -5766,7 +5768,7 @@ function offerUndo(text, undo, commit, kind = '') {
 	undoTimer = setTimeout(() => { if (undoing && undoing.commit) undoing.commit(); undoing = null; render(); }, 6000);
 }
 
-/** Every clip in this browser, after asking in Settings › Storage and backup; Undo for 6 s, and the saved sound goes only after. */
+/** Every recording and clip in this browser, after asking in Settings › Storage and backup; Undo for 6 s, and the saved sound goes only after. */
 function deleteAllClips() {
 	player.stop();
 	const kept = recordings.filter((r) => r.live), gone = recordings.filter((r) => !r.live);
@@ -5775,7 +5777,7 @@ function deleteAllClips() {
 	for (const r of kept) r.clips = [];
 	recordings = kept;
 	saveRecordings();
-	offerUndo(clipsText(n) + ' deleted', () => {
+	offerUndo((n ? clipsText(n) : 'Everything') + ' deleted', () => {
 		for (const [r, clips] of was) r.clips = clips.concat(r.clips).sort((a, b) => a.startMs - b.startMs);
 		recordings = recordings.concat(gone);
 		saveRecordings();
@@ -5802,9 +5804,9 @@ async function pruneCopies(days) {
 		if (!r.session || r.live || r.clips.length || (r.startedAt || Infinity) + (r.durationMs || 0) >= cutoff) continue;
 		const files = [...new Set(swappedSpans(r.file).map((x) => x.file))];
 		if (!files.length) continue;
-		/* a copy synced lately stays its days */
+		/* a copy synced lately stays its days, and one that couldn't be read just now is not one that is gone */
 		const recs = await Promise.all(files.map((f) => idb.aacGet(f)));
-		if (recs.every((x) => !x || x.at < cutoff)) gone.push(r);
+		if (recs.every((x) => x === null || (x && x.at < cutoff))) gone.push(r);
 	}
 	if (!gone.length) return;
 	const were = gone.map((r) => Object.assign({}, r, { obs: r.obs.map((x) => Object.assign({}, x)) }));
@@ -13421,7 +13423,7 @@ function settingsPages() {
 			{ kind: 'info', id: 'space', label: 'Sound saved here', value: deviceSpace.line(), sub: deviceSpace.note() || null, words: 'storage space' },
 			{ kind: 'action', id: 'backup', label: 'Back up clips and notes', value: 'Save a file', run: () => backupAll() },
 			{ kind: 'action', id: 'restore', label: 'Restore from a backup', value: 'Choose a file', run: () => restoreBackup() },
-			...(clipCount() ? [{ kind: 'danger', id: 'deleteAll', label: 'Delete all clips', value: clipsText(clipCount()) + ' stored', run: askDeleteAll }] : []),
+			...(clipCount() || recordings.some((r) => !r.live) ? [{ kind: 'danger', id: 'deleteAll', label: 'Delete all recordings and clips', value: recordings.length + ' stored', run: askDeleteAll }] : []),
 		] },
 		{ group: 'Keeping and help', id: 'help', title: 'Help and about', icon: 'info', summary: differ ? 'The plugin on the PC is ' + state.plugin + ': versions differ' : 'Page ' + VERSION, warn: differ, items: [
 			{ kind: 'info', id: 'version', label: 'OBS Director page ' + VERSION, value: !state.plugin ? 'This page comes from the plugin, so it updates when you update the plugin on the PC.'
@@ -13537,8 +13539,8 @@ function askDialog() {
 }
 function askDeleteAll() {
 	const n = clipCount();
-	askClips(recordings.flatMap((r) => r.clips.map((c) => [r, c])), n === 1 ? 'this clip' : clipsText(n), { title: 'Delete ' + clipsText(n) + '?', label: 'Delete ' + clipsText(n), run: deleteAllClips,
-		body: 'Their notes, tags and saved mix audio go from this browser. The OBS recordings on the PC aren’t touched, and clipping carries on. You can undo for a few seconds.' });
+	askClips(recordings.flatMap((r) => r.clips.map((c) => [r, c])), n === 1 ? 'this clip' : clipsText(n), { title: 'Delete all recordings and clips?', label: 'Delete all', run: deleteAllClips,
+		body: 'Every recording, clip, note and saved sound goes from this browser. The OBS recordings on the PC aren’t touched, and one being made now keeps going, without its clips. You can undo for a few seconds.' });
 }
 async function askForget() {
 	const n = clipCount();

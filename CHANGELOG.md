@@ -48,6 +48,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Phone: Track subject aimed too far to the right when the person was close to the camera. Videos are looked through again once.
 - Browser: at large text, the lines of a question’s title no longer run into each other.
 - Phone and browser: deleting a session of one minute says “1 minute”.
+- Browser: **Delete all recordings and clips** says that recordings and their sound go too.
 - OBS plugin: no window or box is taller or wider than the screen leaves free; the window opens as tall
   as it needs and the rest scrolls.
 

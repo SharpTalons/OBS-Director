@@ -125,6 +125,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val asks by Booth.requests.collectAsState()
     val boothLists by Booth.lists.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
+    val link by Director.link.collectAsState()
 
     // the clip's sound changed since its video was made
     // the clip as the recording its video was cut from has it
@@ -136,10 +137,12 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val soundChanged = change?.takeIf { !it.none && onPhone != null && inFile != null && onPhone.keptAs != VideoEdit.sigOf(inFile) }
     val card = videoCard(videoFacts(pv != null, pv?.controller ?: canSend, onPhone, arriving, soundChanged, job, pv?.changed == true,
         pv?.let { wanted["${it.file}|${c.id}"] }, rememberQueuePlace(job), pv?.fileClip?.startMs ?: inFile?.startMs ?: c.startMs,
-        pv?.let { dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
-        sameFailureAgain(job, pv?.let { boothLists[it.file]?.firstOrNull { b -> b.id == c.id }?.asClip() ?: it.fileClip }),
+        pv?.let { PhoneVideos.mineCut(it.file, c.id) ?: dev.sharptalons.obsdirector.core.VideoQueue.cut(it.fileClip) },
+        // the controller's own clip is cut as it is here, the list brought up to it first
+        sameFailureAgain(job, pv?.let { boothLists[it.file]?.firstOrNull { b -> b.id == c.id }?.takeIf { _ -> !it.controller }?.asClip() ?: it.fileClip }),
         pv != null && !pv.controller && asks.any { it.file == pv.file && it.clip.id == c.id }, pv?.let { room["${it.file}|${c.id}"] } ?: 0, notRecorded = notRecordedNow(r, c),
-        unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0)
+        unrecorded = (onPhone?.obsFile ?: pv?.file)?.let { unrecordedNow(it, c.id, job, onPhone) } ?: 0,
+        listener = link == LinkState.CONNECTED && !(pv?.controller ?: canSend))
         .copy(elsewhere = (onPhone?.obsFile ?: pv?.file)?.let { elsewhere(r, c, it) } == true))
     // the OBS file this clip is in: a clip still named after it doesn't say its name again
     val session = r.homeFile(c)?.substringBeforeLast('.')
@@ -190,7 +193,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                 VideoCardView(k, onButton = {
                     when (k.act) {
                         VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> downloading = true
-                        VideoAct.UPDATE -> ClipStudioing.fix(r, c)
+                        VideoAct.UPDATE -> VideoUpdate.tap(r, c)
                         VideoAct.TRY_ROOM -> tryRoom(context, pv?.let { room["${it.file}|${c.id}"] } ?: 0)
                         VideoAct.QUEUE -> onQueue()
                         VideoAct.EXTRACT, VideoAct.ASK, VideoAct.EXTRACT_AGAIN -> pv?.request()

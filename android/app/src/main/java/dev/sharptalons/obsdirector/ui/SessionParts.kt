@@ -694,18 +694,21 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
     val wanted by PhoneVideos.wanted.collectAsState()
     val controller by Director.canSendClipList.collectAsState()
     val key = "$file|${x.c.id}"
-    val video = phone[key]
+    // (an update is asked of the clip's own recording, while the video it replaces may be of another)
+    val video = phone[key] ?: videoFile(x.r, x.c, phone.keys)?.let { phone["$it|${x.c.id}"] }
     val job = remember(jobs, file) { Booth.latestVideos(file, jobs) }[x.c.id]
     val sig = lists[file]?.firstOrNull { it.id == x.c.id }?.sig
-    val change by produceState<VideoEdit.Change?>(null, video, inFile) {
-        value = if (video == null) null else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, inFile, x.r, x.c) }.getOrNull() }
+    val videoClip = video?.let { x.r.partIn(it.obsFile, x.c) } ?: inFile
+    val change by produceState<VideoEdit.Change?>(null, video, videoClip) {
+        value = if (video == null) null else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, videoClip, x.r, x.c) }.getOrNull() }
     }
-    val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
+    val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(videoClip) }
+    val link by Director.link.collectAsState()
     val outdated = job?.done == true && dev.sharptalons.obsdirector.core.VideoQueue.changed(job, sig)
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
-        VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(file, x.c.id, job, video)).copy(elsewhere = elsewhere(x.r, x.c, file))) to video
+        PhoneVideos.mineCut(file, x.c.id) ?: VideoQueue.cut(inFile), sameFailureAgain(job, lists[file]?.firstOrNull { it.id == x.c.id }?.takeIf { !controller }?.asClip() ?: inFile), !controller && requests.any { it.file == file && it.clip.id == x.c.id }, room[key] ?: 0, notRecorded = notRecordedNow(x.r, x.c), unrecorded = unrecordedNow(video?.obsFile ?: file, x.c.id, job, video), listener = link == LinkState.CONNECTED && !controller).copy(elsewhere = elsewhere(x.r, x.c, file))) to video
 }
 
 /**
@@ -816,7 +819,7 @@ internal fun stepIcon(s: VideoStep): ImageVector = when (s) {
     VideoStep.DOWNLOADING -> Icons.Outlined.FileDownload
     VideoStep.CHANGED -> Icons.Outlined.WarningAmber
     VideoStep.FAILED -> Icons.Outlined.ErrorOutline
-    VideoStep.EXTRACTING, VideoStep.READY -> Icons.Outlined.Laptop
+    VideoStep.EXTRACTING, VideoStep.READY, VideoStep.UPDATING -> Icons.Outlined.Laptop
     VideoStep.WAITING -> Icons.Outlined.HourglassTop
     VideoStep.COMING -> Icons.Outlined.Schedule
     VideoStep.ON_PHONE -> Icons.Outlined.Check

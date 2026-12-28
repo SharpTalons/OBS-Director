@@ -18,7 +18,7 @@ import dev.sharptalons.obsdirector.core.VideoQueue
  */
 
 /** The video card's states, in the order they are tried: the first that fits is shown. */
-internal enum class VideoStep { DOWNLOADING, CHANGED, FAILED, EXTRACTING, WAITING, COMING, READY, ON_PHONE, NONE }
+internal enum class VideoStep { DOWNLOADING, UPDATING, CHANGED, FAILED, EXTRACTING, WAITING, COMING, READY, ON_PHONE, NONE }
 
 /** The colour of a state: what it says about the video. */
 internal enum class VideoTone { OK, AMBER, RED, BLUE, PLAIN }
@@ -104,6 +104,10 @@ internal data class VideoFacts(
     val changedSince: Boolean = false,
     /** when [wanted] and it's ready: the bytes it needs, while this phone has no room for it */
     val noRoom: Long = 0,
+    /** a new video is on its way to take the phone's video's place */
+    val updating: Boolean = false,
+    /** connected, but not the controller: it can't ask for a new video */
+    val listener: Boolean = false,
 )
 
 /**
@@ -250,9 +254,11 @@ private fun videoState(f: VideoFacts): VideoCard? {
         f.downloading -> VideoCard(VideoStep.DOWNLOADING, VideoTone.BLUE, "Downloading to this phone", f.downloadWords.ifBlank { "Coming from the PC" },
             percent = f.downloadFraction?.let { pct(it.toDouble()) }, extracted = 1f, toPhone = (f.downloadFraction ?: 0f).coerceIn(0f, 1f),
             short = "Downloading" + (f.downloadFraction?.let { " " + pct(it.toDouble()) } ?: ""))
-        f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound", changeWords(f.shrankMs, f.grewMs),
-            button = "Update", buttonName = "Update the video", act = VideoAct.UPDATE, again = again, extracted = 1f, toPhone = 1f,
-            phoneLabel = "On this phone", short = "Sound changed")
+        f.onPhone && f.updating -> updatingCard(f)
+        f.onPhone && f.soundChanged -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "Doesn't match the sound",
+            if (f.listener) "Only the controller can update it" else changeWords(f.shrankMs, f.grewMs),
+            button = if (f.listener) null else "Update", buttonName = if (f.listener) null else "Update the video", act = if (f.listener) null else VideoAct.UPDATE,
+            extracted = 1f, toPhone = 1f, phoneLabel = "On this phone", short = "Sound changed")
         f.canExtract && f.asked && !running && !pending && !f.onPhone -> VideoCard(VideoStep.WAITING, VideoTone.PLAIN, "Asked. Waiting for the controller",
             "The video is made once the controller says yes.", extractedLabel = "Extracting", short = "Asked")
         f.canExtract && f.wanted && f.changedSince && !f.onPhone -> VideoCard(VideoStep.CHANGED, VideoTone.AMBER, "You changed this clip after asking",
@@ -291,6 +297,26 @@ private fun videoState(f: VideoFacts): VideoCard? {
             button = "Extract video", buttonName = "Extract video using clip", act = VideoAct.EXTRACT, short = "No video yet")
         else VideoCard(VideoStep.NONE, VideoTone.PLAIN, "No video yet", "Only the booth can extract it",
             button = "Ask the booth", buttonName = "Ask the booth for the video", act = VideoAct.ASK, short = "No video yet")
+    }
+}
+
+/** The phone's video is being replaced: how far the new one is. The old one stays until it is here. */
+private fun updatingCard(f: VideoFacts): VideoCard {
+    val title = "Updating the video"
+    return when (f.job) {
+        "failed", "missing" -> failure(f.error, f.errorCode, f.job == "missing", f.startMs).let { why ->
+            val key = !f.noRetry && !f.listener
+            VideoCard(VideoStep.FAILED, VideoTone.RED, "Couldn't update the video", why.line, button = if (key) "Try again" else null,
+                buttonName = if (key) "Try again to update the video" else null, act = if (key) VideoAct.UPDATE else null, short = "Didn't update",
+                details = noFolders(f.detail).ifBlank { why.details.orEmpty() }.ifBlank { null })
+        }
+        "cutting", "checking" -> VideoCard(VideoStep.UPDATING, VideoTone.BLUE, title, "The PC is cutting it again", percent = pct(f.progress),
+            extracted = f.progress.toFloat().coerceIn(0f, 1f), extractedLabel = "Extracting", short = "Updating " + pct(f.progress))
+        "done" -> if (f.noRoom > 0) VideoCard(VideoStep.UPDATING, VideoTone.AMBER, title, "Not enough room on this phone · needs " + mbText(f.noRoom),
+            button = "Try again", buttonName = "Try again to download it", act = VideoAct.TRY_ROOM, extracted = 1f, short = "No room for it")
+        else VideoCard(VideoStep.UPDATING, VideoTone.BLUE, title, "The new video is ready on the PC", extracted = 1f, short = "Updating")
+        else -> VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, f.queue?.words ?: "In the queue", button = "Video queue",
+            buttonName = "Open the video queue", act = VideoAct.QUEUE, quiet = true, extractedLabel = "Extracting", short = "Updating")
     }
 }
 

@@ -332,6 +332,21 @@ object StudioProjects {
         }
     }
 
+    /**
+     * The video [from] ("OBS file|clip id") is replaced by one of another OBS file, [to]: its projects go with it, their moments
+     * [shiftMs] on, as that file counts them.
+     */
+    fun move(from: String, to: String, shiftMs: Long) = synchronized(lock) {
+        for (p in all()) {
+            if (p.key != from && !p.key.startsWith("$from|")) continue
+            var key = to + p.key.removePrefix(from)
+            // never over work that is there
+            if (load(key)?.holdsWork == true) key = "$to|${ClipStore.newId()}"
+            save(p.copy(key = key, parts = p.parts.map { if (it.fileMs >= 0) it.copy(fileMs = it.fileMs + shiftMs) else it }))
+            delete(p.key)
+        }
+    }
+
     /** Deletes the project of [key]. Its photos and songs go with the next [prune], so an undo can still use them. */
     fun delete(key: String): Unit = synchronized(lock) {
         val folder = dir ?: return

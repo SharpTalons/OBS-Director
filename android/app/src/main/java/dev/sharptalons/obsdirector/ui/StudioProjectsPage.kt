@@ -140,7 +140,7 @@ internal fun newProject(r: Recording, c: Clip, video: PhoneVideo?, source: Strin
 }
 
 /** Whether a video carries work from before there were projects: words, photos or cuts on it. */
-private fun hasOwnWork(v: PhoneVideo) = v.words.isNotEmpty() || v.photos.isNotEmpty() || v.parts.isNotEmpty()
+internal fun hasOwnWork(v: PhoneVideo) = v.words.isNotEmpty() || v.photos.isNotEmpty() || v.parts.isNotEmpty()
 
 /**
  * The clip's projects as the list shows them, each with a name (given once and kept). Work on a video from before there were
@@ -150,11 +150,19 @@ internal fun listedProjects(r: Recording, c: Clip, videos: Collection<PhoneVideo
     // (none of its video's: what a project replaced the phone's video with is that project's already)
     val none = projectsOf(StudioProjects.all(), r.file, c.id).none { it.kind == StudioProject.VIDEO }
     videos.filter { none && it.clipId == c.id && hasOwnWork(it) && !StudioProjects.exists(it.key) }.forEach { v ->
-        StudioProjects.save(StudioProject(v.key, StudioProject.VIDEO, v.fromMs, v.toMs, v.skips, VideoEdit.partsOf(v), v.words, photos = v.photos,
-            layers = defaultLayers(), updatedAt = v.savedAt, clip = "${r.file}|${c.id}"))
+        StudioProjects.save(workOf(r, c, v))
     }
     val found = projectsOf(StudioProjects.all(), r.file, c.id)
     return named(found).also { keepNames(found, it) }
+}
+
+/** What is on video [v], as a project of its own. */
+private fun workOf(r: Recording, c: Clip, v: PhoneVideo) = StudioProject(v.key, StudioProject.VIDEO, v.fromMs, v.toMs, v.skips, VideoEdit.partsOf(v), v.words,
+    photos = v.photos, layers = defaultLayers(), updatedAt = v.savedAt.coerceAtLeast(1), clip = "${r.file}|${c.id}")
+
+/** Before video [v] is replaced: what was put on it is in a Clip Studio project, also where one was deleted. Off the main thread. */
+internal fun keepWork(r: Recording, c: Clip, v: PhoneVideo) {
+    if (hasOwnWork(v) && listedProjects(r, c, listOf(v)).none { it.kind == StudioProject.VIDEO }) StudioProjects.save(workOf(r, c, v))
 }
 
 /** Keeps the names just given: the name only, of each project as it is now. */

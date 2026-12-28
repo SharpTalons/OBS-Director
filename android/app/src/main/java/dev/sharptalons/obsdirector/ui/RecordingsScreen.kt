@@ -389,7 +389,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     }
     fun act(x: ListClip, a: VideoAct?) = when (a) {
         VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> phoneFor = x.id
-        VideoAct.UPDATE -> ClipStudioing.fix(x.r, x.c)
+        VideoAct.UPDATE -> VideoUpdate.tap(x.r, x.c)
         VideoAct.TRY_ROOM -> tryRoom(context, videoFile(x.r, x.c, phoneVideos.keys, Booth.jobs.value)?.let { PhoneVideos.noRoom.value["$it|${x.c.id}"] } ?: 0)
         null -> {}
         VideoAct.QUEUE -> queueOpen = true
@@ -726,7 +726,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 // and, for the controller, the download asked for ahead of time
                 val later = if (card.act == VideoAct.WHEN_READY) card.buttonName.orEmpty() else null
                 if (later != null) MenuRow(Icons.Outlined.FileDownload, later) { done(); phoneFor = x.id }
-            } else if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; else -> Icons.Outlined.Laptop },
+            } else if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; VideoAct.QUEUE -> Icons.Outlined.Schedule; else -> Icons.Outlined.Laptop },
                 card.buttonName ?: card.button.orEmpty()) { done(); act(x, card.act) }
             if (card?.again == true) MenuRow(Icons.Outlined.Laptop, "Extract video again") { done(); extract(x) }
             MenuRow(Icons.Outlined.Share, "Share") { done(); share(x) }

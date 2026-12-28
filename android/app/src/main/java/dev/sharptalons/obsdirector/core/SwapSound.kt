@@ -155,7 +155,8 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
         val step = RATE / 10
         var skip = delay
         var at = 0L
-        while (at < plan.durationMs) {
+        // the encoder is let go of whatever happens
+        try { while (at < plan.durationMs) {
             wait()
             val to = min(plan.durationMs, at + CHUNK_MS)
             val pcm = mixed(plan, at, to) ?: run { enc.finish(); return Built(null, "Some of the sound couldn't be read.") }
@@ -171,6 +172,9 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
             if (!enc.write(give, give.size)) return Built(null, "The new sound couldn't be written.")
             at = to
             progress((at * 100 / plan.durationMs).toInt())
+        } } catch (e: Throwable) {
+            runCatching { enc.finish() }
+            throw e
         }
         if (!enc.finish()) return Built(null, "The new sound couldn't be written.")
         return Built(envelope)
@@ -184,7 +188,10 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
         if (abs(length - plan.durationMs) > 100) return "The new sound is the wrong length."
         // not silent where the source isn't, anywhere
         val heard = codec.loudness(out, plan.durationMs) ?: return "The new sound couldn't be read back."
-        for (i in 0 until min(envelope.size, heard.size)) if (envelope[i] > 0.15f && heard[i] < envelope[i] * 0.5f) return "Part of the new sound is silent."
+        // (a beat at the edge of a tenth of a second may land in the next: the loudest of it and its neighbours counts)
+        for (i in 0 until min(envelope.size, heard.size)) {
+            if (envelope[i] > 0.15f && (max(0, i - 1)..min(heard.size - 1, i + 1)).maxOf { heard[it] } < envelope[i] * 0.5f) return "Part of the new sound is silent."
+        }
         for ((k, p) in plan.parts.withIndex()) {
             wait()
             val window = min(500L, p.lengthMs - 2 * BLEND_MS - 2)

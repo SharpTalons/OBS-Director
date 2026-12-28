@@ -9,6 +9,8 @@ import kotlinx.serialization.json.Json
 /** What [Swapper] needs of the phone, so that it can be run, and stopped anywhere, in a test. */
 internal interface SwapHost {
     val codec: SoundCodec
+    /** the app's version: a build that failed under another one is tried again */
+    val version: String get() = ""
     /** the app's files */
     val dir: File
     fun syncs(): Map<String, ObsRecordingSync>
@@ -17,8 +19,10 @@ internal interface SwapHost {
     /** [file]'s sound is in its sessions: the copy goes */
     fun takeIn(file: String)
     fun freeBytes(): Long
-    /** returns once working won't disturb the listening */
-    fun waitForQuiet() {}
+    /** whether working now won't disturb the listening */
+    fun mayWork(): Boolean = true
+    /** waits [ms] */
+    fun pause(ms: Long) = Thread.sleep(ms)
     /** whether a screen or the player is in the middle of [rec]'s times */
     fun busyWith(rec: Recording): Boolean = false
     /** working on it (0..100), or done (null): keeps the app going with the screen off */
@@ -44,10 +48,20 @@ internal class Swapper(private val host: SwapHost) {
     @Serializable
     private data class Journal(val session: String, val file: String, val before: Recording, val projects: List<StudioProject> = emptyList())
 
+    /** A build that failed: kept on disk, as making it again takes long and would most likely end the same way. */
+    @Serializable
+    private data class Broke(val version: String, val signature: Int, val files: List<String>, val why: String)
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val journal get() = File(host.dir, "swap.json")
-    /** what was tried with no result, by session: not again until something of it changes */
+    private val brokenFile get() = File(host.dir, "swap-failed.json")
+    /** what would have changed nothing, by session: not looked at again until something of it changes */
     private val tried = HashMap<String, Int>()
+    private val broken: HashMap<String, Broke> by lazy {
+        HashMap(runCatching { json.decodeFromString<Map<String, Broke>>(brokenFile.readText()) }.getOrDefault(emptyMap()))
+    }
+    /** what the notification last showed */
+    private var percent = 0
 
     companion object {
         /** room kept free beyond the new file */
@@ -82,13 +96,86 @@ internal class Swapper(private val host: SwapHost) {
     suspend fun pass() {
         // while the list can't be trusted nothing is built from it, and nothing cleared away
         if (!ClipStore.loadedOk) return
-        resume()
+        val clear = try {
+            resume()
+        } catch (e: Exception) {
+            // never for ever: the note is put aside, and the old pieces it named stay
+            AppLog.e("swap", "Finishing a session's new sound failed.\n" + e.stackTraceToString().trimEnd())
+            SafeWrite.setAside(journal)
+            journal.delete()
+            true
+        }
+        if (!clear) return
         for (r in ClipStore.recordings.value) {
             if (!r.session) continue
-            if (SessionSwap.retries.remove(r.file)) tried.remove(r.file)
-            recording(r.file)?.let { one(it) }
+            if (SessionSwap.retries.remove(r.file)) {
+                tried.remove(r.file)
+                if (broken.remove(r.file) != null) keepBroken()
+            }
+            // one session's fault is not the others'
+            try {
+                recording(r.file)?.let { one(it) }
+            } catch (e: Exception) {
+                crashed(r.file, e)
+            } catch (e: OutOfMemoryError) {
+                crashed(r.file, e)
+            }
+            // one is switched but not finished: nothing else is started over its note
+            if (journal.isFile) break
         }
     }
+
+    private fun here(s: ObsSpan, syncs: Map<String, ObsRecordingSync>) =
+        !s.swapped && syncs[s.file].let { it != null && it.state == Sync.SYNCED && !it.takenIn } && host.copyOf(s.file) != null
+
+    /** The stretches of [r] to be built in now, by their place in [Recording.obs]. */
+    private fun wanted(r: Recording, syncs: Map<String, ObsRecordingSync>, sound: SwapSound): List<Int> = r.obs.indices.filter {
+        val s = r.obs[it]
+        here(s, syncs) && syncs[s.file]?.trackMatchesLive == true && !s.alignFailed && sound.has(s.fromMs, s.toMs)
+    }
+
+    /** All that a build of [r] is made from: the same means it would come out the same. */
+    private fun signature(r: Recording, syncs: Map<String, ObsRecordingSync>, wanted: List<Int>) =
+        listOf(r.obs, r.segments, wanted.map { syncs[r.obs[it].file]?.sha256 }).hashCode()
+
+    private fun keepBroken() {
+        SafeWrite.text(brokenFile, json.encodeToString<Map<String, Broke>>(broken))
+    }
+
+    /** The build of [r] failed: said, and not tried again until something changes or the person asks. */
+    private fun failed(r: Recording, why: String) {
+        val syncs = host.syncs()
+        val wanted = wanted(r, syncs, sound(r))
+        val files = wanted.map { r.obs[it].file }.distinct()
+        broken[r.file] = Broke(host.version, signature(r, syncs, wanted), files, why)
+        keepBroken()
+        say(r.file, SessionSwap.State.Failed(files, why))
+    }
+
+    private fun crashed(session: String, e: Throwable) {
+        AppLog.e("swap", "$session: making its new sound failed. The session stays as it was.\n" + e.stackTraceToString().trimEnd())
+        ClipStore.sessionsDir.listFiles().orEmpty().filter { it.name.startsWith("$session-") && it.name.endsWith(".part") }.forEach { it.delete() }
+        val r = recording(session) ?: return say(session, null)
+        failed(r, if (e is OutOfMemoryError) "This phone ran out of memory." else "Something went wrong while making the new sound.")
+    }
+
+    /**
+     * Waits while [busy]. A wait of more than a minute lets the notification and the wake lock go; they are taken again when
+     * the work goes on.
+     */
+    private fun waitWhile(every: Long, busy: () -> Boolean) {
+        var waited = 0L
+        var letGo = false
+        while (busy()) {
+            host.pause(every)
+            waited += every
+            if (!letGo && waited > 60_000) { host.working(null); letGo = true }
+        }
+        if (letGo) host.working(percent)
+    }
+
+    /** Returns once working won't disturb the listening. */
+    private fun waitForQuiet() = waitWhile(2_000) { !host.mayWork() }
 
     private fun segmentsOf(r: Recording) = r.segments.map { File(ClipStore.sessionsDir, it.name) to it }.filter { it.first.isFile }
 
@@ -96,8 +183,7 @@ internal class Swapper(private val host: SwapHost) {
 
     private suspend fun one(r: Recording) {
         val syncs = host.syncs()
-        fun here(s: ObsSpan) = !s.swapped && syncs[s.file].let { it != null && it.state == Sync.SYNCED && !it.takenIn } && host.copyOf(s.file) != null
-        if (r.obs.none(::here)) return say(r.file, null)
+        if (r.obs.none { here(it, syncs) }) return say(r.file, null)
         if (r.live) return say(r.file, SessionSwap.State.AfterSession)
         // one build for the whole session: wait for every recording of it that is on its way
         if (r.obs.any { syncs[it.file]?.state in listOf(Sync.WANTED, Sync.WAITING_PC, Sync.FETCHING, Sync.VERIFYING) }) return say(r.file, null)
@@ -105,7 +191,7 @@ internal class Swapper(private val host: SwapHost) {
         val sound = sound(r)
         /** what stays the phone's although its copy is here, and why */
         fun report(now: Recording) {
-            val spans = now.obs.filter { here(it) && sound.has(it.fromMs, it.toMs) }
+            val spans = now.obs.filter { here(it, syncs) && sound.has(it.fromMs, it.toMs) }
             val other = spans.filter { syncs[it.file]?.trackMatchesLive != true }.map { it.file }.distinct()
             val failed = spans.filter { it.alignFailed }.map { it.file }.distinct()
             say(r.file, when {
@@ -114,10 +200,12 @@ internal class Swapper(private val host: SwapHost) {
                 else -> null
             })
         }
-        fun candidate(s: ObsSpan) = here(s) && syncs[s.file]?.trackMatchesLive == true && !s.alignFailed && sound.has(s.fromMs, s.toMs)
-        val wanted = r.obs.indices.filter { candidate(r.obs[it]) }
+        val wanted = wanted(r, syncs, sound)
         if (wanted.isEmpty()) return report(r)
-        val signature = listOf(r.obs, r.segments, wanted.map { syncs[r.obs[it].file]?.sha256 }).hashCode()
+        val signature = signature(r, syncs, wanted)
+        broken[r.file]?.let { b ->
+            if (b.version == host.version && b.signature == signature) return say(r.file, SessionSwap.State.Failed(b.files, b.why))
+        }
         if (tried[r.file] == signature) {
             if (SessionSwap.state.value[r.file] !is SessionSwap.State.Failed) report(r)
             return
@@ -132,17 +220,18 @@ internal class Swapper(private val host: SwapHost) {
         val free = host.freeBytes()
         if (free < need) return say(r.file, SessionSwap.State.NoRoom((need - free + (1 shl 20) - 1) shr 20))
 
+        percent = 0
         say(r.file, SessionSwap.State.Working(0))
         host.working(0)
-        fun progress(p: Int) { say(r.file, SessionSwap.State.Working(p)); host.working(p) }
+        fun progress(p: Int) { percent = p; say(r.file, SessionSwap.State.Working(p)); host.working(p) }
 
         // line up each stretch
-        host.waitForQuiet()
+        waitForQuiet()
         val stretches = HashMap<Int, List<SwapPlan.Stretch>>()
         val short = ArrayList<Int>()
         val failed = ArrayList<ObsSpan>()
         for (i in wanted) {
-            host.waitForQuiet()
+            waitForQuiet()
             val s = r.obs[i]
             when (val got = SwapLineUp.lineUp(s.fromMs, s.toMs, sound.measuring(s, r.sessionGaps))) {
                 is SwapLineUp.Result.Lined -> stretches[i] = got.stretches
@@ -165,7 +254,7 @@ internal class Swapper(private val host: SwapHost) {
         val lengths = planned.obsFiles().mapNotNull { f -> sound.copyLength(f)?.let { f to it } }.toMap()
         val plan = SwapPlan.plan(planned, stretches, lengths)
         if (!plan.changes) {
-            tried[r.file] = signature
+            tried[r.file] = signature(planned, syncs, wanted(planned, syncs, sound))
             return report(planned)
         }
         progress(10)
@@ -176,22 +265,21 @@ internal class Swapper(private val host: SwapHost) {
         val file = File(ClipStore.sessionsDir, name)
         fun fail(why: String) {
             part.delete(); file.delete()
-            tried[r.file] = listOf(planned.obs, planned.segments, wanted.map { syncs[r.obs[it].file]?.sha256 }).hashCode()
             AppLog.w("swap", "${r.file}: $why The session stays as it was.")
-            say(r.file, SessionSwap.State.Failed(wanted.map { r.obs[it].file }.distinct(), why))
+            failed(planned, why)
         }
         val delay = SwapSound.startDelay(host.codec, host.dir)
-        val built = sound.build(plan, part, delay, host::waitForQuiet) { progress(10 + it * 7 / 10) }
+        val built = sound.build(plan, part, delay, ::waitForQuiet) { progress(10 + it * 7 / 10) }
         val envelope = built.envelope ?: return fail(built.why)
         host.step("built")
-        sound.check(plan, part, envelope, host::waitForQuiet)?.let { return fail(it) }
+        sound.check(plan, part, envelope, ::waitForQuiet)?.let { return fail(it) }
         progress(95)
         if (!part.renameTo(file)) return fail("The new sound couldn't be written.")
         SafeWrite.sync(file)
         host.step("checked")
 
         // not under the feet of someone working in it
-        while (recording(r.file)?.let(host::busyWith) == true) Thread.sleep(500)
+        waitWhile(500) { recording(r.file)?.let(host::busyWith) == true }
         switch(planned, plan, name, envelope)
     }
 
@@ -211,22 +299,28 @@ internal class Swapper(private val host: SwapHost) {
         }
         if (!done) { file.delete(); journal.delete(); return say(session, null) }
         host.step("switched")
-        val list = ClipStore.ticket
-        SafeWrite.flush()
         // not on storage: the old sound stays, and the next pass or start sees to the rest
-        if (!ClipStore.isWritten(list)) return say(session, null)
+        if (!ClipStore.stored()) return say(session, null)
         finish(note)
     }
 
-    /** After a stop: finishes what was switched, and clears what wasn't. */
-    private suspend fun resume() {
+    /**
+     * After a stop: finishes what was switched, and clears what wasn't. False: a switched session can't be finished yet (the
+     * list naming its new sound isn't on storage, or that sound isn't there), so everything is left for the next pass.
+     */
+    private suspend fun resume(): Boolean {
         val dir = ClipStore.sessionsDir
+        fun allThere(pieces: List<AudioSeg>) = pieces.isNotEmpty() && pieces.all { File(dir, it.name).isFile }
         if (journal.isFile) {
             val note = runCatching { json.decodeFromString<Journal>(journal.readText()) }.getOrNull()
+            val r = note?.let { recording(it.session) }
             if (note == null) SafeWrite.setAside(journal).also { journal.delete() }
-            else if (recording(note.session)?.segments?.any { it.name == note.file } == true) finish(note)
-            else {
-                File(dir, note.file).delete()
+            else if (r?.segments?.any { it.name == note.file } == true) {
+                if (!ClipStore.stored() || !File(dir, note.file).isFile) return false
+                finish(note)
+            } else {
+                // the new sound goes only where the session has all its own, or the person deleted the session
+                if (if (r != null) allThere(r.segments) else note.session in ClipStore.deleted.entries) File(dir, note.file).delete()
                 journal.delete()
             }
         }
@@ -237,8 +331,9 @@ internal class Swapper(private val host: SwapHost) {
             val of = SWAP_NAME.matchEntire(f.name.removeSuffix(".part"))?.groupValues?.get(1) ?: continue
             if (f.name in named || "sessions/${f.name}" in ClipStore.keep) continue
             val r = recs.firstOrNull { it.file == of } ?: continue
-            if (f.name.endsWith(".part") || r.segments.isNotEmpty() && r.segments.all { File(dir, it.name).isFile }) f.delete()
+            if (f.name.endsWith(".part") || allThere(r.segments)) f.delete()
         }
+        return true
     }
 
     /** The new sound is in the list, and the list is on storage: everything that follows from it. Safe to do twice. */

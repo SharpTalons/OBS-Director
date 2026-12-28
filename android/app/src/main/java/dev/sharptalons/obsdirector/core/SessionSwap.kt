@@ -117,17 +117,16 @@ object SessionSwap {
 
     private fun phoneHost(app: Context) = object : SwapHost {
         override val codec = PhoneCodec
+        override val version = dev.sharptalons.obsdirector.BuildConfig.VERSION_NAME
         override val dir: File get() = app.filesDir
         override fun syncs() = SyncManager.syncs.value
         override fun copyOf(file: String): File? = ClipKeeper.obsCopy(file)?.let(::File)
         override fun takeIn(file: String) = SyncManager.takeIn(file)
         override fun freeBytes(): Long = ClipStore.sessionsDir.usableSpace
 
-        override fun waitForQuiet() {
-            // as syncing waits: never in the way of listening
-            while (Director.listening.value && Director.link.value == LinkState.CONNECTED && Director.status.value.recActive ||
-                SystemClock.elapsedRealtime() - Director.lastDropoutAt < 10_000) Thread.sleep(2_000)
-        }
+        // as syncing waits: never in the way of listening
+        override fun mayWork() = !(Director.listening.value && Director.link.value == LinkState.CONNECTED && Director.status.value.recActive ||
+            SystemClock.elapsedRealtime() - Director.lastDropoutAt < 10_000)
 
         override fun busyWith(rec: Recording): Boolean = held(rec.file) || Director.noteFor.value?.first == rec.file ||
             // (whatever plays may be reading the old sound)

@@ -29,7 +29,7 @@ object PhoneCodec : SoundCodec {
             override fun finish() = e.finish()
         }
     }
-    override fun lengthMs(file: File): Long? = runCatching {
+    override fun lengthMs(file: File): Long? = AdtsIndex.of(file)?.lengthMs ?: runCatching {
         val ex = MediaExtractor()
         try {
             ex.setDataSource(file.absolutePath)

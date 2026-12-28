@@ -16,13 +16,21 @@ class SwapperTest {
     @get:Rule val temp = TemporaryFolder()
     private lateinit var dir: File
 
-    private class Killed : RuntimeException()
+    /** the app's end: nothing in the app catches it */
+    private class Killed : Error()
 
     private inner class Host(override val codec: RawCodec = RawCodec()) : SwapHost {
         override val dir: File get() = this@SwapperTest.dir
         val synced = LinkedHashMap<String, ObsRecordingSync>()
         val copies = HashMap<String, File>()
         var free = Long.MAX_VALUE
+        override var version = "1"
+        var quiet: () -> Boolean = { true }
+        val worked = ArrayList<Int?>()
+        var paused = 0L
+        override fun mayWork() = quiet()
+        override fun pause(ms: Long) { paused += ms }
+        override fun working(percent: Int?) { worked += percent }
         var killAt = ""
         var at: Map<String, () -> Unit> = emptyMap()
         val steps = ArrayList<String>()
@@ -361,5 +369,170 @@ class SwapperTest {
         pass(host)
         ClipStore.importClips(listOf(before.copy(clips = listOf(Clip("old", 80_000, 90_000)))))
         assertEquals(120_000.0, now().clips.single().startMs.toDouble(), 2.0)
+    }
+
+    /** a folder where the list is written beside itself: every write of the list fails, as with a full disk */
+    private val blocker get() = File(dir, "recordings.json.tmp")
+    private fun onStorage() = File(dir, "recordings.json").readText()
+
+    @Test fun whileTheListIsNotOnStorageTheOldPiecesStay() {
+        val m = simple()
+        val host = Host()
+        keep(m.session())
+        SafeWrite.flush()
+        val old = now().segments.map { it.name }
+        host.sync("a.mkv", m.copy("a.mkv"))
+        host.at = mapOf("noted" to { SafeWrite.flush(); blocker.mkdirs() })
+        pass(host)
+        pass(host)
+        assertTrue(old.all { File(ClipStore.sessionsDir, it).isFile })
+        assertTrue(old.all { it in onStorage() })
+        assertFalse(host.synced.getValue("a.mkv").takenIn)
+        // room again
+        blocker.deleteRecursively()
+        pass(host)
+        assertEquals(setOf(now().segments.single().name), sounds())
+        assertTrue(now().segments.single().name in onStorage())
+        assertTrue(host.synced.getValue("a.mkv").takenIn)
+        assertFalse(File(dir, "swap.json").exists())
+    }
+
+    @Test fun whileTheListIsNotOnStorageNoOtherSessionIsStarted() {
+        val one = Morning(dir, listOf(0L..89_999L), mapOf("a.mkv" to listOf(10_000L..79_999L)), name = "session-1")
+        val two = Morning(dir, listOf(100_000L..189_999L), mapOf("b.mkv" to listOf(110_000L..179_999L)), name = "session-2")
+        val host = Host()
+        keep(one.session())
+        keep(two.session())
+        SafeWrite.flush()
+        host.sync("a.mkv", one.copy("a.mkv"))
+        host.sync("b.mkv", two.copy("b.mkv"))
+        host.at = mapOf("noted" to { SafeWrite.flush(); blocker.mkdirs() })
+        pass(host)
+        assertEquals(1, host.steps.count { it == "noted" })
+        blocker.deleteRecursively()
+        host.at = emptyMap()
+        pass(host)
+        assertTrue(now("session-1").obs.single().swapped && now("session-2").obs.single().swapped)
+        assertEquals(2, sounds().size)
+    }
+
+    @Test fun theOldPiecesStayWhileTheNewSoundIsNotThere() {
+        val m = simple()
+        val host = Host()
+        keep(m.session())
+        val old = now().segments.map { it.name }
+        host.sync("a.mkv", m.copy("a.mkv"))
+        host.killAt = "switched"
+        runCatching { pass(host) }
+        SafeWrite.flush()
+        ClipStore.init(dir)
+        File(ClipStore.sessionsDir, now().segments.single().name).delete()
+        pass(host)
+        assertTrue(old.all { File(ClipStore.sessionsDir, it).isFile })
+    }
+
+    @Test fun aNewSoundIsNotThrownAwayWhileThePhonesPiecesArentAllThere() {
+        val m = simple()
+        val host = Host()
+        keep(m.session())
+        val old = now().segments.map { it.name }
+        host.sync("a.mkv", m.copy("a.mkv"))
+        host.killAt = "noted"
+        runCatching { pass(host) }
+        val new = sounds().single { Swapper.isSwapName(it) }
+        File(ClipStore.sessionsDir, old.first()).delete()
+        host.copies.clear()
+        pass(host)
+        assertTrue(File(ClipStore.sessionsDir, new).isFile)
+    }
+
+    private fun failing(message: () -> Throwable) = object : RawCodec() {
+        override fun encoder(out: File, bitRate: Int): dev.sharptalons.obsdirector.audio.SoundOut? {
+            val e = super.encoder(out, bitRate)!!
+            return if (!out.name.startsWith("session-2")) e else object : dev.sharptalons.obsdirector.audio.SoundOut {
+                override fun write(pcm: ShortArray, len: Int): Boolean = throw message()
+                override fun finish() = e.finish()
+            }
+        }
+    }
+
+    @Test fun aCrashInOneSessionIsSaidAndTheOthersStillGetTheirs() {
+        for (crash in listOf<() -> Throwable>({ IllegalStateException("x") }, { OutOfMemoryError() })) {
+            start()
+            val one = Morning(dir, listOf(0L..89_999L), mapOf("a.mkv" to listOf(10_000L..79_999L)), name = "session-1")
+            val two = Morning(dir, listOf(100_000L..189_999L), mapOf("b.mkv" to listOf(110_000L..179_999L)), name = "session-2")
+            val host = Host(failing(crash))
+            keep(one.session())
+            keep(two.session()) // the newest: tried first
+            host.sync("a.mkv", one.copy("a.mkv"))
+            host.sync("b.mkv", two.copy("b.mkv"))
+            runCatching { pass(host) }
+            assertTrue(now("session-1").obs.single().swapped)
+            assertFalse(now("session-2").obs.single().swapped)
+            assertTrue(state("session-2") is SessionSwap.State.Failed)
+            assertTrue(sounds().none { it.endsWith(".part") })
+        }
+    }
+
+    @Test fun aBuildThatFailedIsNotTriedAgainAfterTheAppStartsAgain() {
+        val m = Morning(dir, listOf(0L..89_999L), mapOf("a.mkv" to listOf(10_000L..79_999L)), name = "session-2")
+        var builds = 0
+        val host = Host(object : RawCodec() {
+            override fun encoder(out: File, bitRate: Int): dev.sharptalons.obsdirector.audio.SoundOut? {
+                if (out.name.endsWith(".part")) builds++
+                return if (out.name.endsWith(".part")) null else super.encoder(out, bitRate)
+            }
+        })
+        keep(m.session())
+        host.sync("a.mkv", m.copy("a.mkv"))
+        pass(host)
+        val said = state("session-2")
+        assertTrue(said is SessionSwap.State.Failed)
+        // the app starts again
+        SessionSwap.state.value = emptyMap()
+        pass(host)
+        assertEquals(1, builds)
+        assertEquals(said, state("session-2"))
+        // Try again
+        SessionSwap.retry("session-2")
+        pass(host)
+        assertEquals(2, builds)
+        // and something of it changing
+        host.synced["a.mkv"] = host.synced.getValue("a.mkv").copy(sha256 = "y")
+        pass(host)
+        assertEquals(3, builds)
+        // or a new version of the app
+        host.version = "2"
+        pass(host)
+        assertEquals(4, builds)
+    }
+
+    @Test fun aBeatAtTheEdgeOfATenthOfASecondIsNotTakenForSilence() {
+        val piece = File(dir, "s-000.aac")
+        Mix.write(piece, 10_000L * 48) { if (it in 52_790L until 52_800L) 20_000 else 30 }
+        // a millisecond late, as far as lining up may be out: the beat lands in the next tenth
+        val sound = SwapSound(RawCodec(delay = 48), listOf(piece to AudioSeg(piece.name, 0, 10_000)), emptyMap())
+        val plan = SwapPlan.Plan(listOf(SwapPlan.Part(0, 10_000, "", 0)), emptyList(), 10_000, emptyList(), emptyList())
+        val out = File(dir, "new.m4a")
+        val built = sound.build(plan, out, 0)
+        assertNull(sound.check(plan, out, built.envelope!!))
+    }
+
+    @Test fun aLongWaitForQuietLetsTheNotificationGoAndTakesItAgain() {
+        val m = simple()
+        val host = Host()
+        keep(m.session())
+        host.sync("a.mkv", m.copy("a.mkv"))
+        var asked = 0
+        val during = ArrayList<List<Int?>>()
+        // someone starts listening in the middle, for a long while
+        host.quiet = {
+            if (host.worked.size < 3) true else (++asked > 100).also { if (asked == 100) during += host.worked.toList() }
+        }
+        pass(host)
+        assertNull("still up after minutes of waiting", during.single().last())
+        val after = host.worked.drop(during.single().size)
+        assertTrue("not taken up again", after.firstOrNull() != null)
+        assertTrue(now().obs.single().swapped)
     }
 }

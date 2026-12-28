@@ -667,7 +667,7 @@ check('a clip with no sound here says so, and only the controller is shown the P
 
 /* ---------------- the spectrum ---------------- */
 
-check('the spectrum’s maths: level, place, tilt, fall and silence', {}, async (page) => {
+check('the spectrum’s maths: level, place, no tilt, fall and silence', {}, async (page) => {
 	const got = await page.evaluate(() => {
 		const S = Spectrum, N = S.SIZE, columns = 716;
 		const sine = (hz, rate, amp = 1) => Float32Array.from({ length: N }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate));
@@ -676,47 +676,113 @@ check('the spectrum’s maths: level, place, tilt, fall and silence', {}, async 
 		for (const rate of [44100, 48000]) {
 			out[rate] = [100, 1000, 10000].map((want) => {
 				const bin = Math.round((want * N) / rate), hz = (bin * rate) / N, p = power(sine(hz, rate)), cols = S.columns(p, rate, new Float32Array(columns));
-				let top = 0;
-				for (let i = 1; i < columns; i++) if (cols[i] > cols[top]) top = i;
-				/* between bins the Hann window reads a little low, never more than 1.43 dB */
-				const off = power(sine(hz + rate / N / 2, rate));
-				return { db: 10 * Math.log10(Math.max(...p)), shown: cols[top] - S.tilt(hz), away: Math.abs((top + 0.5) - S.across(hz) * columns), off: 10 * Math.log10(Math.max(...off)) };
+				const top = Math.max(...cols);
+				/* a third octave round the tone holds it, so the top is flat: the tone stands in it */
+				const mid = (S.LO * Math.pow(S.HI / S.LO, S.across(hz)));
+				return { db: 10 * Math.log10(Math.max(...p)), shown: top, at: cols[Math.floor(S.across(mid) * columns)] };
 			});
-			out['above' + rate] = S.columns(power(sine(1000, rate)), rate, new Float32Array(columns)).every((v, i) => S.at(i / columns) <= rate / 2 || v === -Infinity);
+			out['above' + rate] = S.columns(power(sine(1000, rate)), rate, new Float32Array(columns)).every((v, i) => S.at(i / columns) < rate / 2 || v === -Infinity);
 		}
-		out.tilt = [S.tilt(500), S.tilt(1000), S.tilt(2000), S.tilt(4000)];
+		out.quiet = Math.max(...S.columns(power(sine(1000, 48000, 0.1)), 48000, new Float32Array(columns)));
 		out.fall = S.FALLS.map(([rate]) => [60, 120].map((fps) => {
 			const l = Float32Array.of(0);
 			for (let i = 0; i < fps / 2; i++) S.fall(l, null, rate, 1 / fps);
 			return [rate, l[0]];
 		}));
-		const rise = S.fall(Float32Array.of(-80), Float32Array.of(-3), 8, 1 / 60)[0];
+		out.rise = S.fall(Float32Array.of(-80), Float32Array.of(-3), 8, 1 / 60)[0];
 		const silent = S.columns(power(new Float32Array(N)), 48000, new Float32Array(columns));
-		out.rise = rise;
 		out.silent = Math.max(...S.fall(new Float32Array(columns).fill(S.FLOOR), silent, 30, 1));
 		return out;
 	});
 	for (const rate of [44100, 48000]) {
 		for (const x of got[rate]) {
 			assert.ok(Math.abs(x.db) < 0.01, rate + ' level ' + x.db);
-			assert.ok(Math.abs(x.shown) < 0.1, rate + ' shown ' + x.shown);
-			assert.ok(x.away <= 1, rate + ' place, columns away ' + x.away);
-			assert.ok(x.off < 0 && x.off > -1.43, rate + ' between bins ' + x.off);
+			assert.ok(Math.abs(x.shown) < 0.1 && Math.abs(x.at) < 0.1, rate + ' shown ' + x.shown + ', at its place ' + x.at);
 		}
 		assert.ok(got['above' + rate], 'nothing above half of ' + rate);
 	}
-	assert.deepEqual(got.tilt.map((v) => Math.round(v * 100) / 100), [-4.5, 0, 4.5, 9]);
+	assert.ok(Math.abs(got.quiet + 20) < 0.1, 'a tenth of full is 20 dB down: ' + got.quiet);
 	for (const both of got.fall) for (const [rate, db] of both) assert.ok(Math.abs(db - Math.max(-90, -rate / 2)) < 0.001, rate + ' dB a second: ' + db);
 	assert.equal(got.rise, -3, 'rises at once');
 	assert.equal(got.silent, -90, 'silence is empty');
 });
 
-check('a full-scale sine reads 0 dB before tilt between two bins too, and noise is not raised', {}, async (page) => {
+check('a sine reads its true level within half a dB at every averaging step, on and between bins, at 44.1 and 48 kHz', {}, async (page) => {
 	const got = await page.evaluate(() => {
-		const S = Spectrum, N = S.SIZE, tilt = S.TILT;
+		const S = Spectrum, N = S.SIZE, bad = [];
+		let low = 0, high = 0;
+		for (const rate of [44100, 48000]) for (const nominal of [31, 50, 63, 100, 440, 1000, 5000, 10000, 16000]) {
+			const k = Math.round((nominal * N) / rate);
+			for (const hz of [nominal, (k * rate) / N, ((k + 0.25) * rate) / N, ((k + 0.5) * rate) / N]) for (const amp of [1, 0.1]) {
+				const p = S.addPower(Float32Array.from({ length: N }, (_, i) => amp * Math.sin((2 * Math.PI * hz * i) / rate + 0.3)), new Float64Array(N / 2 + 1));
+				for (const [octaves, name] of S.AVERAGES) {
+					const off = Math.max(...S.columns(p, rate, new Float32Array(500), octaves)) - 20 * Math.log10(amp);
+					low = Math.min(low, off); high = Math.max(high, off);
+					if (Math.abs(off) > 0.5) bad.push(hz.toFixed(1) + ' at ' + rate + ', ' + name + ': ' + off.toFixed(2));
+				}
+			}
+		}
+		return { bad, low, high };
+	});
+	assert.deepEqual(got.bad.slice(0, 12), [], got.bad.length + ' wrong');
+});
+
+check('pink noise is a flat line at its third octave level, and keeps its height at every averaging step', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, N = S.SIZE, size = 1 << 19, columns = 500, rms = Math.pow(10, -14 / 20);
+		const out = [];
+		for (const rate of [44100, 48000]) {
+			/* equal power in every octave from 10 Hz to 22 kHz, made in the frequencies, turned into sound by one long transform */
+			const re = new Float64Array(size), im = new Float64Array(size);
+			let seed = 21;
+			for (let k = 1; k < size / 2; k++) {
+				const hz = (k * rate) / size;
+				if (hz < 10 || hz > 22000) continue;
+				seed = (seed * 16807) % 2147483647;
+				const a = 1 / Math.sqrt(hz), ph = (seed / 2147483647) * 2 * Math.PI;
+				re[k] = a * Math.cos(ph); im[k] = a * Math.sin(ph); re[size - k] = re[k]; im[size - k] = -im[k];
+			}
+			for (let i = 1, j = 0; i < size; i++) {
+				let bit = size >> 1;
+				for (; j & bit; bit >>= 1) j ^= bit;
+				j |= bit;
+				if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
+			}
+			for (let len = 2; len <= size; len *= 2) for (let i = 0; i < size; i += len) for (let j = 0; j < len / 2; j++) {
+				const c = Math.cos((-2 * Math.PI * j) / len), s = Math.sin((-2 * Math.PI * j) / len), a = i + j, b = a + len / 2, x = re[b] * c - im[b] * s, y = re[b] * s + im[b] * c;
+				re[b] = re[a] - x; im[b] = im[a] - y; re[a] += x; im[a] += y;
+			}
+			let sq = 0;
+			for (let i = 0; i < size; i++) sq += re[i] * re[i];
+			const k = rms / Math.sqrt(sq / size), sound = Float32Array.from(re, (v) => v * k);
+			const sums = S.AVERAGES.map(() => new Float64Array(columns)), cols = new Float32Array(columns), frames = 200;
+			for (let f = 0; f < frames; f++) {
+				const from = (f * 7919 * 13) % (size - N), p = S.addPower(sound.subarray(from, from + N), new Float64Array(N / 2 + 1));
+				S.AVERAGES.forEach(([octaves], a) => { S.columns(p, rate, cols, octaves); for (let j = 0; j < columns; j++) sums[a][j] += Math.pow(10, cols[j] / 10); });
+			}
+			const lo = Math.floor(S.across(50) * columns), hi = Math.floor(S.across(16000) * columns);
+			const levels = sums.map((sum) => Array.from(sum.slice(lo, hi + 1), (v) => 10 * Math.log10(v / frames)));
+			const want = 10 * Math.log10((2 * rms * rms * Math.log(Math.pow(2, 1 / 3))) / Math.log(2200));
+			out.push({ rate, want, steps: levels.map((l, a) => {
+				const mean = l.reduce((x, y) => x + y, 0) / l.length;
+				return { name: S.AVERAGES[a][1], mean, flat: Math.max(...l.map((v) => Math.abs(v - mean))), off: Math.max(...l.map((v, j) => Math.abs(v - levels[0][j]))), want: Math.max(...l.map((v) => Math.abs(v - want))) };
+			}) });
+		}
+		return out;
+	});
+	for (const { rate, want, steps } of got) for (const s of steps) {
+		const what = s.name + ' at ' + rate + ' ' + JSON.stringify(s) + ', true ' + want.toFixed(1);
+		if (s.name === 'Off') assert.ok(s.flat <= 2 && Math.abs(s.mean - want) <= 2.5, what);
+		/* every step as high as the widest, which stands at the true level */
+		else assert.ok(s.flat <= 1.5 && s.off <= 1.5 && s.want <= (s.name === '1/3 octave' ? 1 : 2), what);
+	}
+});
+
+check('a tone between two bins is put back where it is, and noise is not raised', {}, async (page) => {
+	const got = await page.evaluate(() => {
+		const S = Spectrum, N = S.SIZE;
 		const power = (x) => S.addPower(x, new Float64Array(N / 2 + 1));
 		const out = { half: [] };
-		S.TILT = 0;
 		for (const rate of [44100, 48000, 96000]) for (const bin of [4, 17, 170, 1707]) {
 			const hz = ((bin + 0.5) * rate) / N, p = power(Float32Array.from({ length: N }, (_, i) => Math.sin((2 * Math.PI * hz * i) / rate + 0.3)));
 			for (const columns of [300, 716, 1472]) out.half.push({ rate, hz, raw: 10 * Math.log10(Math.max(...p)), read: Math.max(...S.columns(p, rate, new Float32Array(columns))) });
@@ -731,7 +797,6 @@ check('a full-scale sine reads 0 dB before tilt between two bins too, and noise 
 		}
 		out.noise = 10 * Math.log10(is / was);
 		out.moved = moved / bins;
-		S.TILT = tilt;
 		return out;
 	});
 	for (const x of got.half) {
@@ -739,6 +804,29 @@ check('a full-scale sine reads 0 dB before tilt between two bins too, and noise 
 		assert.ok(Math.abs(x.read) <= 0.1, x.hz.toFixed(1) + ' Hz at ' + x.rate + ' read ' + x.read);
 	}
 	assert.ok(got.noise < 0.02 && got.moved < 0.01, 'noise raised by ' + got.noise + ' dB, ' + got.moved + ' of its bins moved');
+});
+
+check('a frame of the spectrum’s maths allocates nothing', {}, async (page) => {
+	const cdp = await page.context().newCDPSession(page);
+	await page.evaluate(() => {
+		const S = Spectrum, n = S.SIZE;
+		const sound = Float32Array.from({ length: n }, (_, i) => Math.sin(i / 3) * 0.5 + Math.sin(i / 41) * 0.3), power = new Float64Array(n / 2 + 1), out = new Float32Array(1024);
+		window.frames_ = (count) => { for (let i = 0; i < count; i++) { power.fill(0); S.addPower(sound, power, 1); S.columns(power, 48000, out, i % 2 ? 1 / 12 : 0); } };
+		window.frames_(600);
+	});
+	await cdp.send('HeapProfiler.startSampling', { samplingInterval: 256, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+	await page.evaluate(() => window.frames_(300));
+	const { profile } = await cdp.send('HeapProfiler.stopSampling');
+	const mine = ['addPower', 'columns', 'curve', 'before', 'at', 'slope', 'db', 'band'], got = {};
+	const walk = (node, inside) => {
+		const name = node.callFrame.functionName, now = inside || (mine.includes(name) ? name : null);
+		if (now) got[now] = (got[now] || 0) + node.selfSize;
+		node.children.forEach((c) => walk(c, now));
+	};
+	walk(profile.head, null);
+	const total = Object.values(got).reduce((a, b) => a + b, 0);
+	/* what is left is the engine boxing a number now and then; one array of columns alone would be 4,096 */
+	assert.ok(total / 300 < 2000, 'bytes a frame: ' + JSON.stringify(got));
 });
 
 const loudest = (page) => page.evaluate(() => Math.max(...(Spectrum.levels || [Spectrum.FLOOR])));
@@ -750,12 +838,11 @@ async function playWelcome(page) {
 
 for (const [name, sound, db] of [['a mono clip reads full scale', {}, 0], ['one side of two reads 3 dB down', { channels: 2, right: 0 }, -3]]) {
 	check('the spectrum hears the clip playing: ' + name, { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
-		await page.evaluate(() => { settings.spectrumAverage = 5; });
 		await keepSound(page, 'session-a', sound);
 		await playWelcome(page);
 		/* the page's clock stands for the frames */
-		const heard = await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v >= db - 1.5, 'the sine');
-		assert.ok(heard <= db + 0.1 && heard >= db - 1.5, 'read ' + heard);
+		const heard = await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v >= db - 0.5, 'the sine');
+		assert.ok(Math.abs(heard - db) <= 0.5, 'read ' + heard);
 		await page.evaluate(() => player.pause());
 		await until(async () => { await page.clock.runFor(1000); return loudest(page); }, (v) => v === -90, 'fallen to the floor');
 		/* the live mix is not in it */
@@ -982,6 +1069,16 @@ check('a size that can’t be looked up leaves a quiet line and no error', { rec
 	await page.locator('.ci-files').getByText('Sound · size not known').waitFor();
 });
 
+check('the spectrum reads the clip at its full level, whatever the volume here and the lowering of the mix', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+	await page.evaluate(() => { settings.duckPct = 100; });
+	await keepSound(page, 'session-a');
+	await playWelcome(page);
+	await page.evaluate(() => audio.setVolume(1));
+	const heard = await until(async () => { await page.clock.runFor(100); return loudest(page); }, (v) => v > -20, 'the sine');
+	await page.clock.runFor(500);
+	assert.ok(Math.abs(await loudest(page)) <= 0.5, 'read ' + heard + ' then ' + await loudest(page));
+});
+
 check('the sound is analysed at most 30 times a second, and not at all with the player small', { recordings: short(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
 	await keepSound(page, 'session-a');
 	await playWelcome(page);
@@ -1112,11 +1209,13 @@ check('full screen fills the screen, the sound plays on and the graph goes on; E
 	await back('Back');
 });
 
-check('the panel: one row from 700 wide, 12 from the edges, about 80 high, see-through', { recordings: pair(), pc: denied }, async (page) => {
+check('the panel: one row from 700 wide, 12 from the sides and 8 from the foot, 53 high under a 32 name pill, see-through', { recordings: pair(), pc: denied }, async (page) => {
 	await playLoud(page, { width: 1280, height: 720 });
 	await fullSpectrum(page);
 	const got = await rtaShape(page), { panel, wave, area } = got;
-	assert.deepEqual([got.two, panel.x, 1280 - panel.right, 720 - panel.bottom, panel.h, wave.h], [false, 12, 12, 12, 80, 48]);
+	/* two thirds of the 80 and 50 they were */
+	assert.deepEqual([got.two, panel.x, 1280 - panel.right, 720 - panel.bottom, panel.h, wave.h, got.head.h], [false, 12, 12, 8, 53, 48, 48]);
+	assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.pl-rta-head'), '::before').height), '32px');
 	assert.equal(got.radius, '24px');
 	assert.equal(got.ground, 'rgba(40, 42, 47, 0.4)');
 	assert.ok(wave.w > 600, 'the waveform takes the room left: ' + wave.w);
@@ -1279,8 +1378,9 @@ check('the grounds are plainly see-through, and words, icons and bars read over 
 	await page.evaluate(() => { Spectrum.columns = (power, rate, out) => out.fill(0); });
 	await page.clock.runFor(200);
 	const got = await page.evaluate(() => {
-		const css = (q) => getComputedStyle(document.querySelector(q));
-		return { grounds: ['.pl-rta-panel', '.pl-rta-head'].map((q) => css(q).backgroundColor), well: css('.pl-rta .pl-seek').backgroundColor,
+		const css = (q, part) => getComputedStyle(document.querySelector(q), part);
+		/* the name's pill is drawn inside what is touched */
+		return { grounds: [css('.pl-rta-panel'), css('.pl-rta-head', '::before')].map((c) => c.backgroundColor), well: css('.pl-rta .pl-seek').backgroundColor,
 			edges: ['.pl-rta-title', '.pl-rta-time'].map((q) => css(q).textShadow).concat(['.pl-rta-exit > span', '.pl-rta .pl-five > span', '.pl-rta-hide > span', '.pl-rta .pl-seek-canvas'].map((q) => css(q).filter)) };
 	});
 	assert.deepEqual(got.grounds, ['rgba(40, 42, 47, 0.4)', 'rgba(40, 42, 47, 0.4)']);
@@ -1288,7 +1388,8 @@ check('the grounds are plainly see-through, and words, icons and bars read over 
 	for (const e of got.edges) assert.match(e, /rgba\(0, 0, 0, 0\.9\)/);
 	/* the ground as it is drawn, with what stands on it taken away: its lightest pixel behind the panel and behind the name */
 	const boxes = await page.evaluate(() => {
-		const out = ['.pl-rta-panel', '.pl-rta-head'].map((q) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + 20, y: r.y + 14, width: r.width - 40, height: r.height - 28 }; });
+		/* where the keys and words are; the name's 32 pill is lower than what is touched, and its top edge lies on the 0 dB line */
+		const out = [['.pl-rta-panel', 14], ['.pl-rta-head', 17]].map(([q, in_]) => { const r = document.querySelector(q).getBoundingClientRect(); return { x: r.x + 20, y: r.y + in_, width: r.width - 40, height: r.height - 2 * in_ }; });
 		for (const x of document.querySelectorAll('.pl-rta-panel > *, .pl-rta-head > *')) x.style.visibility = 'hidden';
 		return out;
 	});
@@ -1326,8 +1427,9 @@ check('the graph’s ground is the page’s own, the box and the see-through gro
 	assert.ok(contrast >= 4.5, 'numbers ' + contrast);
 	await fullSpectrum(page);
 	assert.equal(await bg('.pl-rta'), await bg('dialog.pl-page'));
-	const edge = (q) => page.evaluate((q) => { const c = getComputedStyle(document.querySelector(q)); return c.borderTopWidth + ' ' + c.borderTopColor; }, q);
-	for (const q of ['.pl-rta-panel', '.pl-rta-head', '.pl-rta-show']) assert.equal(await edge(q), '1px rgb(68, 71, 78)', q);
+	const edge = (q, part) => page.evaluate(([q, part]) => { const c = getComputedStyle(document.querySelector(q), part); return c.borderTopWidth + ' ' + c.borderTopColor; }, [q, part]);
+	/* the pill and the circle are drawn inside what is touched */
+	for (const [q, part] of [['.pl-rta-panel'], ['.pl-rta-head', '::before'], ['.pl-rta-show', '::before']]) assert.equal(await edge(q, part), '1px rgb(68, 71, 78)', q);
 });
 
 check('the part of the waveform played is light blue, the part to come clearly fainter', { recordings: pair(), pc: denied }, async (page) => {
@@ -3147,6 +3249,7 @@ check('Averaging and Speed stand on the Spectrum page with its example', {}, asy
 	assert.ok(await page.evaluate(() => SpecPreview.spec.levels.some((v) => v > -60)), 'the example draws');
 	const average = slider(page, 'Averaging');
 	assert.equal(await average.getAttribute('aria-valuetext'), '1/12 octave');
+	await page.getByText('Over how much of an octave the line is averaged. Levels are per 1/3 octave. A full-level tone reads 0 dB.').waitFor();
 	await average.focus();
 	await page.keyboard.press('End');
 	await until(() => store(page), (s) => s.spectrumAverage === 5, 'kept');
@@ -3154,21 +3257,6 @@ check('Averaging and Speed stand on the Spectrum page with its example', {}, asy
 	await tab(page, 'Monitor');
 	await page.clock.runFor(200);
 	assert.equal(await page.evaluate(() => SpecPreview.running), false, 'stopped when gone');
-});
-
-check('averaging keeps pink noise flat, spreads a lone tone, and leaves a tone alone where it is narrower than a bin', {}, async (page) => {
-	const got = await page.evaluate(() => {
-		const S = Spectrum, rate = 48000, n = S.SIZE / 2 + 1, at = (f) => Math.floor(S.across(f) * 600);
-		const pink = new Float64Array(n), tone = new Float64Array(n);
-		/* -4.5 dB an octave in power a bin, which the tilt stands level */
-		for (let k = 1; k < n; k++) pink[k] = 1e-4 * Math.pow(2, (-S.TILT * Math.log2((k * rate) / S.SIZE / 1000)) / 3.0103 * 1);
-		tone[Math.round((4000 * S.SIZE) / rate)] = 1;
-		const run = (p, o) => Array.from(S.columns(p, rate, new Float32Array(600), o));
-		const flat = run(pink, 1 / 3), off = run(tone, 0), third = run(tone, 1 / 3), low = [run(tone, 0)[at(30)], third[at(30)]];
-		return { pink: [flat[at(200)], flat[at(1000)], flat[at(10000)]], off: Math.max(...off), third: Math.max(...third), low };
-	});
-	assert.ok(Math.max(...got.pink) - Math.min(...got.pink) < 0.5, 'flat: ' + got.pink);
-	assert.ok(got.off - got.third > 12 && got.off - got.third < 25, 'spread: ' + [got.off, got.third]);
 });
 
 /* ---------------- deleting a clip with Clip Studio projects, and a copy's name ---------------- */

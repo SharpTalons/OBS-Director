@@ -7315,18 +7315,22 @@ function whileShown(el, step) {
 /* ---------- the spectrum in the player ----------
  * A real-time analyser of the clip playing, and of nothing else: the live mix never goes through its tap. The phone app
  * draws the same figures, so the two look alike. Our own FFT of 8192 samples (the browser's smoothing is not used), a Hann
- * window, scaled so a full-scale sine reads 0 dB; both sides as the average of their power; tilted 4.5 dB an octave about
- * 1 kHz; 10 Hz to 30 kHz, logarithmic, 90 dB from 0 down. It rises at once and falls at a steady number of dB a second.
+ * window, both sides as the average of their power. The level at a frequency is the power in the third octave round it, a
+ * full-scale sine reading 0 dB: nothing is tilted, and averaging only decides the detail. 10 Hz to 30 kHz, logarithmic, 90 dB
+ * from 0 down. It rises at once and falls at a steady number of dB a second.
  */
 const Spectrum = {
-	SIZE: 8192, LO: 10, HI: 30000, FLOOR: -90, TILT: 4.5,
+	SIZE: 8192, LO: 10, HI: 30000, FLOOR: -90,
+	/** the Hann window's noise bandwidth and the width of its main lobe, in bins; a sixth of an octave up, half of a third */
+	NOISE_BINS: 1.5, LEAST_BINS: 4, SIXTH_UP: Math.pow(2, 1 / 6),
 	/** dB a second, Very slow to Very fast. The five figures are ours. */
 	FALLS: [[8, 'Very slow'], [16, 'Slow'], [30, 'Medium'], [60, 'Fast'], [120, 'Very fast']],
 	/** how much of an octave each point is averaged over, smoothest first: [octaves (0: not at all), words] */
 	AVERAGES: [[1 / 3, '1/3 octave'], [1 / 6, '1/6 octave'], [1 / 12, '1/12 octave'], [1 / 24, '1/24 octave'], [1 / 48, '1/48 octave'], [0, 'Off']],
 	/** what the sliders stand at while they are slid, before it is saved (null: as saved) */
 	sliding: { average: null, speed: null },
-	before: null,
+	/** the power of all the bins before each one; [data]: the power that [columns] is working on */
+	sums: null, data: null,
 
 	/* ----- the maths, with nothing of the page in it ----- */
 	tables: null,
@@ -7357,71 +7361,90 @@ const Spectrum = {
 	/** Where [f] Hz stands across the picture, 0 at 10 Hz to 1 at 30 kHz. */
 	across(f) { return Math.log(f / this.LO) / Math.log(this.HI / this.LO); },
 	at(x) { return this.LO * Math.pow(this.HI / this.LO, x); },
-	tilt(f) { return this.TILT * Math.log2(f / 1000); },
-	/** The curve's points: where each stands (in bins) and how high (dB, tilted). */
+	/** The curve's points: where each stands (in bins) and how high (dB); and the points that are clear single tones. */
 	points: null,
+	db(p) { return p > 1e-30 ? 10 * Math.log10(p) : -300; },
 	curve(power, rate) {
-		const top = this.SIZE / 2, wide = rate / this.SIZE;
-		const { x, y } = this.points || (this.points = { x: new Float64Array(top + 1), y: new Float64Array(top + 1) });
-		const db = (p) => (p > 1e-30 ? 10 * Math.log10(p) : -300);
-		for (let k = 0; k <= top; k++) { x[k] = k; y[k] = db(power[k]) + this.tilt(Math.max(k, 1) * wide); }
+		const top = this.SIZE / 2;
+		const points = this.points || (this.points = { x: new Float64Array(top + 1), y: new Float64Array(top + 1), tones: new Int32Array(this.SIZE / 4), count: 0 });
+		const { x, y, tones } = points;
+		for (let k = 0; k <= top; k++) { x[k] = k; y[k] = this.db(power[k]); }
+		points.count = 0;
 		/* A sine between two bins reads up to 1.4 dB low through the Hann window. The window's shape is known, so a peak and
 		   its larger neighbour say where the sine is and how strong. Only for a peak that stands clear, 12 dB over the bins two
 		   away: noise is left as it is, not raised. */
 		for (let k = 2; k <= top - 2; k++) {
 			const p = power[k];
 			if (p < 1e-10 || p <= power[k - 1] || p < power[k + 1] || power[k - 2] * 16 > p || power[k + 2] * 16 > p) continue;
+			if (points.count < tones.length) tones[points.count++] = k;
 			const up = power[k + 1] >= power[k - 1], ratio = Math.sqrt(power[up ? k + 1 : k - 1] / p);
 			const d = Math.max(0, Math.min(0.5, (2 * ratio - 1) / (ratio + 1)));
 			if (d < 1e-6) continue;
 			x[k] = up ? k + d : k - d;
-			y[k] = db(p) + 20 * Math.log10((Math.PI * d * (1 - d * d)) / Math.sin(Math.PI * d)) + this.tilt(x[k] * wide);
+			y[k] = this.db(p) + 20 * Math.log10((Math.PI * d * (1 - d * d)) / Math.sin(Math.PI * d));
 		}
-		return this.points;
+		return points;
+	},
+	/** The power below [t] bins, each bin spread from half a bin under it to half a bin over. */
+	powerBefore(t) {
+		const top = this.SIZE / 2, u = Math.max(0, Math.min(top + 1, t + 0.5)), k = Math.min(Math.floor(u), top);
+		return this.sums[k] + (u - k) * this.data[k];
+	},
+	/** The power from [lo] to [hi] bins: the window spreads a sine over NOISE_BINS bins' worth, taken out here. */
+	band(lo, hi) { return Math.max(0, this.powerBefore(hi) - this.powerBefore(lo)) / this.NOISE_BINS; },
+	/** The curve at [t] bins: monotone cubic (no overshoot) through the points. */
+	curveAt(t) {
+		const { x, y } = this.points, top = this.SIZE / 2;
+		let k = Math.max(0, Math.min(top - 1, Math.floor(t)));
+		while (k > 0 && x[k] > t) k--;
+		while (k < top - 1 && x[k + 1] <= t) k++;
+		const h = x[k + 1] - x[k], s = Math.max(0, Math.min(1, (t - x[k]) / h)), s2 = s * s, s3 = s2 * s;
+		return (2 * s3 - 3 * s2 + 1) * y[k] + (s3 - 2 * s2 + s) * h * this.slope(k) + (-2 * s3 + 3 * s2) * y[k + 1] + (s3 - s2) * h * this.slope(k + 1);
+	},
+	slope(k) {
+		const { x, y } = this.points;
+		if (k <= 0 || k >= this.SIZE / 2) return 0;
+		const a = (y[k] - y[k - 1]) / (x[k] - x[k - 1]), b = (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
+		return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
 	},
 	/**
-	 * [power] as [out.length] columns in dB, tilted: each is the highest the curve comes inside it, the curve being smooth
-	 * through the points and never swinging past them. A column above half the sample rate is -Infinity: nothing is there.
+	 * [power] as [out.length] columns in dB, spaced evenly on a logarithmic scale; the same figures as the phone app's. A
+	 * column is the power in the third octave round its middle, as far as [octaves] lets it: with less averaging it is the mean
+	 * power of the bins within that much of an octave (never less than the column's own width, nor than LEAST_BINS; a bin cut
+	 * by an edge counts in part), counted up to a third octave's width and never above the third octave itself. So noise and
+	 * music keep their height and only gain detail. A clear single tone is at least as high as its own curve within a bin of
+	 * it, fading out by two. A column above half the sample rate is -Infinity: nothing is there.
 	 */
 	columns(power, rate, out, octaves = 0) {
-		const wide = rate / this.SIZE, top = this.SIZE / 2, n = out.length, { x, y } = this.curve(power, rate);
-		/* With [octaves], a column is instead the mean power of the bins within half that of its middle, a bin cut by an edge
-		   counting in part (the app's maths). The running sum is made once, so each column takes two readings of it. */
-		const half = Math.pow(2, octaves / 2), sum = this.before || (this.before = new Float64Array(top + 2));
-		if (octaves) for (let k = 0; k <= top; k++) sum[k + 1] = sum[k] + power[k];
-		/* the power below [t] bins, each bin spread from half a bin under it to half a bin over */
-		const before = (t) => { const u = Math.max(0, Math.min(top + 1, t + 0.5)), k = Math.min(Math.floor(u), top); return sum[k] + (u - k) * power[k]; };
-		const slope = (k) => {
-			if (k <= 0 || k >= top) return 0;
-			const a = (y[k] - y[k - 1]) / (x[k] - x[k - 1]), b = (y[k + 1] - y[k]) / (x[k + 1] - x[k]);
-			return a * b <= 0 ? 0 : (2 * a * b) / (a + b);
-		};
-		const at = (t) => {
-			let k = Math.max(0, Math.min(top - 1, Math.floor(t)));
-			while (k > 0 && x[k] > t) k--;
-			while (k < top - 1 && x[k + 1] <= t) k++;
-			const h = x[k + 1] - x[k], s = Math.max(0, Math.min(1, (t - x[k]) / h)), s2 = s * s, s3 = s2 * s;
-			return (2 * s3 - 3 * s2 + 1) * y[k] + (s3 - 2 * s2 + s) * h * slope(k) + (3 * s2 - 2 * s3) * y[k + 1] + (s3 - s2) * h * slope(k + 1);
-		};
-		let f0 = this.LO;
-		for (let c = 0; c < n; c++) {
-			const f1 = this.at((c + 1) / n), a = f0 / wide, b = Math.min(top, f1 / wide), mid = octaves ? Math.sqrt(f0 * f1) : 0;
-			f0 = f1;
-			if (a >= top) { out[c] = -Infinity; continue; }
-			/* how many bins the average takes in: under one the curve stands as it is, and it eases into the mean by two */
-			const bins = octaves ? (mid / wide) * (half - 1 / half) : 0;
-			let v = 0;
-			if (bins < 2) {
-				v = Math.max(at(a), at(b));
-				for (let k = Math.max(0, Math.floor(a) - 1); k <= top && x[k] <= b; k++) if (x[k] >= a && y[k] > v) v = y[k];
+		const wide = rate / this.SIZE, last = this.SIZE / 2, n = out.length, up = this.SIXTH_UP;
+		const { x, y, tones, count } = this.curve(power, rate);
+		const sums = this.sums || (this.sums = new Float64Array(last + 2));
+		for (let k = 0; k <= last; k++) sums[k + 1] = sums[k] + power[k];
+		this.data = power;
+		const step = Math.pow(this.HI / this.LO, 1 / n), half = Math.pow(2, octaves / 2), middle = Math.sqrt(step);
+		let f = this.LO, tone = 0;
+		for (let j = 0; j < n; j++) {
+			const a = f / wide, c = (f * middle) / wide;
+			f *= step;
+			let b = f / wide;
+			if (a >= last) { out[j] = -Infinity; continue; }
+			if (b > last) b = last;
+			let v = this.band(c / up, c * up);
+			if (octaves !== this.AVERAGES[0][0]) {
+				let lo = Math.min(c / half, a), hi = Math.max(c * half, b);
+				if (hi - lo < this.LEAST_BINS) { lo = c - this.LEAST_BINS / 2; hi = c + this.LEAST_BINS / 2; }
+				hi = Math.min(hi, last + 0.5);
+				lo = Math.max(lo, -0.5);
+				const mean = Math.max(0, this.powerBefore(hi) - this.powerBefore(lo)) / Math.max(hi - lo, 1e-9);
+				v = Math.min((mean * (c * (up - 1 / up))) / this.NOISE_BINS, v);
 			}
-			if (bins > 1) {
-				const lo = mid / wide / half, hi = Math.min((mid / wide) * half, top + 0.5);
-				const p = Math.max(0, before(hi) - before(lo)) / Math.max(hi - lo, 1e-9);
-				const mean = (p > 1e-30 ? 10 * Math.log10(p) : -300) + this.tilt(mid);
-				v = bins >= 2 ? mean : v + (mean - v) * (bins - 1);
+			while (tone < count && x[tones[tone]] + 2 < a) tone++;
+			for (let t = tone; t < count && x[tones[t]] - 2 <= b; t++) {
+				/* the column's point nearest the tone */
+				const at = x[tones[t]], near = Math.max(a, Math.min(b, at)), weight = Math.max(0, Math.min(1, 2 - Math.abs(near - at)));
+				if (weight > 0) v = Math.max(v, weight * Math.pow(10, (near === at ? y[tones[t]] : this.curveAt(near)) / 10));
 			}
-			out[c] = v;
+			out[j] = this.db(v);
 		}
 		return out;
 	},
@@ -8501,10 +8524,10 @@ function rtaOn() {
 		const r = m.r, title = m.c ? clipName(m.c, r) : playingNow(m.key).title;
 		const keys = plKeys(m, false), seek = plSeekBar(m, title, '--pl-rta-unlit');
 		const pos = h('b.pl-rta-time'), len = h('span.pl-rta-time');
-		const toggle = h('button.pl-rta-key.pl-rta-hide', { type: 'button', 'data-key': 'rta-hide', 'aria-label': 'Hide the controls', title: 'Hide the controls', onclick: () => slide(true) }, icon('chev', 26));
-		const show = h('button.pl-rta-key.pl-rta-show', { type: 'button', 'data-key': 'rta-show', 'aria-label': 'Show the controls', title: 'Show the controls', onclick: () => slide(false) }, icon('back', 26));
+		const toggle = h('button.pl-rta-key.pl-rta-hide', { type: 'button', 'data-key': 'rta-hide', 'aria-label': 'Hide the controls', title: 'Hide the controls', onclick: () => slide(true) }, icon('chev', 20));
+		const show = h('button.pl-rta-key.pl-rta-show', { type: 'button', 'data-key': 'rta-show', 'aria-label': 'Show the controls', title: 'Show the controls', onclick: () => slide(false) }, icon('back', 20));
 		const panel = h('div.pl-rta-panel', keys.el, pos, seek.el, len, toggle);
-		const exit = h('button.pl-rta-key.pl-rta-exit', { type: 'button', 'data-key': 'rta-exit', 'aria-label': 'Exit full screen', title: 'Exit full screen', onclick: () => rtaOff() }, plIcon('fullOff', 24));
+		const exit = h('button.pl-rta-key.pl-rta-exit', { type: 'button', 'data-key': 'rta-exit', 'aria-label': 'Exit full screen', title: 'Exit full screen', onclick: () => rtaOff() }, plIcon('fullOff', 20));
 		const head = h('div.pl-rta-head', exit, h('span.pl-rta-title', title));
 		const card = keys.next ? plNextCard(m, keys.next) : null;
 		const f = document.activeElement, had = f && body.contains(f) ? f.dataset.key || f.getAttribute('aria-label') : null;
@@ -13303,7 +13326,7 @@ const SpecPreview = {
 				for (let k = 0; k < to.length; k++) to[k] = this.sound[(end - to.length + k + n) % n];
 			} };
 			this.spec = Object.assign(Object.create(Spectrum), { canvas, ctx: { state: 'running', sampleRate: this.RATE }, input: {}, sides: [side, side],
-				levels: null, heard: null, held: null, power: null, samples: null, before: null, points: null, last: 0, due: 0, drawn: '' });
+				levels: null, heard: null, held: null, power: null, samples: null, sums: null, data: null, points: null, last: 0, due: 0, drawn: '' });
 			this.el = h('div.se-preview', canvas, h('span', { 'aria-hidden': 'true' }, 'Example'));
 			if (window.IntersectionObserver) new IntersectionObserver((all) => { this.seen = all[all.length - 1].isIntersecting; }).observe(this.el);
 		}
@@ -13345,7 +13368,7 @@ function settingsPages() {
 		/* both are read every frame, so they work at once on what is playing */
 		{ group: 'Sound', id: 'spectrum', title: 'Spectrum', icon: 'peak', summary: 'Averaging ' + average.toLowerCase() + ' · speed ' + speed.toLowerCase(), items: [
 			{ kind: 'preview', id: 'preview' },
-			{ kind: 'slider', id: 'spectrumAverage', label: 'Averaging', sub: 'Over how much of an octave the line is averaged', steps: [0, 1, 2, 3, 4, 5], say: (v) => Spectrum.AVERAGES[v][1],
+			{ kind: 'slider', id: 'spectrumAverage', label: 'Averaging', sub: 'Over how much of an octave the line is averaged. Levels are per 1/3 octave. A full-level tone reads 0 dB.', steps: [0, 1, 2, 3, 4, 5], say: (v) => Spectrum.AVERAGES[v][1],
 				ends: ['Smoother', 'More detail'], words: 'spectrum smoothing octave analyser analyzer graph rta', live: (v) => { Spectrum.sliding.average = v; }, set: (v) => { Spectrum.sliding.average = null; setSetting('spectrumAverage', v); } },
 			{ kind: 'slider', id: 'spectrumFall', label: 'Speed', sub: 'How fast the line falls back', steps: Spectrum.FALLS.map((f) => f[0]), say: (v) => Spectrum.FALLS.find((f) => f[0] === v)[1],
 				ends: ['Very slow', 'Very fast'], words: 'spectrum smoothing fall analyser analyzer graph rta', live: (v) => { Spectrum.sliding.speed = v; }, set: (v) => { Spectrum.sliding.speed = null; setSetting('spectrumFall', v); } },

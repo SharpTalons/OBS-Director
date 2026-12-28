@@ -19,7 +19,7 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - Browser: every session and clip gets its waveform soon after the page opens, or says why there is none.
 
 ### Changed
-- Phone: the full-screen spectrum’s controls and name are two thirds as tall; keys stay 48 to touch.
+- Phone and browser: in the spectrum’s full screen, the controls and the clip’s name are two thirds as tall.
 - Phone: waveforms are made for every clip and session soon after the app starts, newest first.
 - Phone: where there is no waveform, words say why: being made, no sound on this phone, or unreadable.
 - Browser: Track subject now follows a person as the phone does: it knows them by their looks, through misses, camera cuts and pans.
@@ -39,7 +39,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 - OBS plugin: **Tools** has one line, **OBS Director**; **Open OBS Director app** is the button in its window.
 
 ### Fixed
-- Phone: the spectrum’s dB numbers are true: levels per 1/3 octave, no tilt, a full-level tone reads 0 dB.
+- Phone and browser: the spectrum’s dB numbers are true: levels per 1/3 octave, a full-level tone reads
+  0 dB, and Averaging changes only the detail.
 - Phone: sessions that OBS recorded get their own waveform.
 - Browser: playing hours of a session no longer needs gigabytes of memory, and starts at once.
 - Browser: a session whose sound is all OBS’s keeps its card and Play; a copy the browser cleared can be

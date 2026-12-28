@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.45.0] - 2026-12-28
+
 ### Added
 - Browser: Clip Studio's Canvas has **3:4**, upright, for feed posts.
 - Browser: a session’s card, **Clip info** and the player say whose sound it is, with **Sync**, **Cancel** or

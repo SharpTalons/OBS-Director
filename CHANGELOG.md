@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.43.0] - 2026-12-28
+
 ### Added
 - Phone: a **Videos** page lists every video on the phone, newest saved first, and the PC's finished ones to Download. Open it from the **Videos** key on Recordings or Settings › Files.
 - Phone: **RTA | Waveform** on the player's picture, full screen too: the waveform glides under a fixed

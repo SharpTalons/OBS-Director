@@ -1,6 +1,7 @@
 package dev.sharptalons.obsdirector.ui
 
 import kotlin.math.roundToInt
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.produceState
 import androidx.compose.material3.SnackbarHostState
 import androidx.activity.compose.BackHandler
@@ -212,12 +213,15 @@ fun ClipEditorHost() {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
+    // OBS's sound isn't switched into the session under the editor's feet
+    DisposableEffect(r.file) { dev.sharptalons.obsdirector.core.SessionSwap.hold(r.file); onDispose { dev.sharptalons.obsdirector.core.SessionSwap.release(r.file) } }
     var start by remember { mutableLongStateOf(c.startMs) }
     var end by remember { mutableLongStateOf(c.endMs) }
     var head by remember { mutableLongStateOf(ClipEditing.takeMoment()?.coerceIn(c.startMs, c.endMs) ?: c.startMs) }
     var askDiscard by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf(false) } // Save acts once, however often it is tapped on the way out
     val copying = remember { CopyTaps() }
+    var naming by remember { mutableStateOf<Edit?>(null) } // Save as copy has asked for the name: the part it was tapped on
     // the parts cut out of the middle
     var skips by remember { mutableStateOf(c.cleanSkips()) }
     var chosen by remember { mutableStateOf<Mode>(Mode.Clip) }
@@ -454,11 +458,19 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             CopyTap.SAVE -> {}
         }
         if (trimPlaying) ClipPlayer.stop()
-        val asked = edit()
+        naming = edit()
+    }
+
+    /** The name was given (or, null, given up on): the copy is made of what was on screen. */
+    fun named(title: String?) {
+        val asked = naming ?: return
+        naming = null
+        if (title == null) return copying.cancel()
+        val n = now()
         scope.launch {
             // once tapped it is saved, also if the editor is closed meanwhile
             withContext(NonCancellable) {
-                val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips) }.getOrNull()
+                val made = runCatching { ClipCopy.save(r, c, n.startMs, n.endMs, n.skips, title) }.getOrNull()
                 copying.done(android.os.SystemClock.elapsedRealtime())
                 if (made == null) return@withContext Director.toast("Couldn't save the copy.")
                 // moved again while it was saved: that stays as it is
@@ -468,7 +480,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                     glide(EditView.fit(c.startMs, c.endMs))
                 }
                 Feedback.detent()
-                Director.toast("Saved as ${clipNo(made)} · ${hms(made.keptMs)}")
+                Director.toast("Saved as ${made.shortName()} · ${hms(made.keptMs)}")
             }
         }
     }
@@ -679,7 +691,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
     val strip: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RoundKey(Icons.Outlined.ZoomOut, "Zoom out", enabled = duration <= 0 || aim.last - aim.first < widest.last - widest.first) { zoom(2.0) }
-            Overview(envelope, loudest, duration, view, start, end, head, cuts, Modifier.weight(1f).height(36.dp), onTouch = { touch(it) }) { v ->
+            Overview(envelope, loudest, duration, view, start, end, head, cuts, Modifier.weight(1f).height(36.dp), onTouch = { touch(it) }, obs = swappedStretches(r)) { v ->
                 jump(EditView.clamp(v.first, v.last - v.first, durationNow, view))
             }
             RoundKey(Icons.Outlined.ZoomIn, "Zoom in", enabled = aim.last - aim.first > EditView.MIN_SPAN) { zoom(0.5) }
@@ -801,6 +813,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             confirmButton = { TextButton({ askDiscard = false; close() }) { Text("Discard", color = Tints.rec.ink) } },
             dismissButton = { TextButton({ askDiscard = false }) { Text("Keep editing", color = T.accent) } },
         )
+        if (naming != null) NameCopySheet(remember { ClipCopy.suggestName(ClipStore.recordings.value, c) }, { named(it) }, { named(null) })
     }
 }
 
@@ -995,9 +1008,6 @@ internal fun chunkDue(lastTry: Long?, now: Long): Boolean = lastTry == null || n
 
 private const val COPY_FIRST = "Move the start or the end first, then save that part as a copy."
 
-/** "Clip 15", as the message after a copy names it. */
-private fun clipNo(c: Clip) = "Clip ${c.number}"
-
 internal enum class CopyTap { SAVE, WHY, IGNORE }
 
 /** What a tap on "Save as copy" does: the second of two quick taps makes no second copy and leaves the message up. */
@@ -1009,6 +1019,8 @@ internal class CopyTaps {
         !changed -> CopyTap.WHY
         else -> { busy = true; CopyTap.SAVE }
     }
+    /** No name was given: nothing is being saved. */
+    fun cancel() { busy = false }
     fun done(now: Long) { busy = false; doneAt = now }
     private companion object { const val QUICK_MS = 700L }
 }
@@ -1377,7 +1389,7 @@ private fun SoundView(
  */
 @Composable
 private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view: LongRange, start: Long, end: Long, head: Long,
-                     cuts: List<Skip>, modifier: Modifier, onTouch: (Boolean) -> Unit, onChange: (LongRange) -> Unit) {
+                     cuts: List<Skip>, modifier: Modifier, onTouch: (Boolean) -> Unit, obs: List<Pair<Long, Long>> = emptyList(), onChange: (LongRange) -> Unit) {
     val total = maxOf(duration, end, 1L)
     val changer by rememberUpdatedState(onChange)
     val viewNow by rememberUpdatedState(view)
@@ -1412,9 +1424,10 @@ private fun Overview(envelope: List<Float>, loudest: Float, duration: Long, view
         val from = view.first + by * span / 2
         onChange(from..(from + span))
     }
-    Canvas(modifier.onSizeChanged { width = it.width }
+    Canvas(modifier.onSizeChanged { width = it.width }.obsMarks(shares(obs, total))
         .semantics {
-            contentDescription = "Whole recording, ${hms(total)}. Showing ${hms(view.first.coerceAtLeast(0))} to ${hms(view.last.coerceAtMost(total))}."
+            contentDescription = "Whole recording, ${hms(total)}. Showing ${hms(view.first.coerceAtLeast(0))} to ${hms(view.last.coerceAtMost(total))}." +
+                (swappedWords(obs)?.let { " $it." } ?: "")
             customActions = listOf(CustomAccessibilityAction("Show earlier") { along(-1); true }, CustomAccessibilityAction("Show later") { along(1); true })
         }
         .pointerInput(Unit) {
@@ -1495,4 +1508,4 @@ internal fun hms(ms: Long): String {
  * the editor does; 0 where OBS wasn't recording (it then counts from the session's start).
  */
 internal fun obsOffset(r: Recording, ms: Long): Long =
-    r.obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.fileStartMs - it.fromMs } ?: 0L
+    r.obsSpans().firstOrNull { ms >= it.fromMs && ms < it.toMs }?.let { it.obsStartMs - it.fromMs } ?: 0L

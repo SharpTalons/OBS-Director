@@ -166,7 +166,7 @@ private fun NoteSheet(r: Recording, c: Clip, all: List<Recording>, voice: Boolea
         val tags = tagsToSave(d.tags, if (d.adding) d.typed else "")
         return saveClipNote(r.file, c.id, d.note, tags)
     }
-    val title = if (c.number > 0) "Clip ${c.number}" else clipTitle(r, c)
+    val title = if (c.number > 0 && c.title.isBlank()) "Clip ${c.number}" else clipTitle(r, c)
     BoxSheet(title, clipLength(c.keptMs) + " · " + recordingTitle(r), onClose = { NoteAsk.close() }, closeName = "Close the note",
         closeAtStart = true, onCloseAsk = if (d.changed || voiceHold.finishing) ({ asking = true }) else null,
         head = {

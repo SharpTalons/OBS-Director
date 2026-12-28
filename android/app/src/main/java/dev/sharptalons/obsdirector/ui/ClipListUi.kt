@@ -124,7 +124,7 @@ private fun ListWords(st: ListState, modifier: Modifier) {
  * again); with nothing to do, "Clip list". A tap on the words opens the clip list.
  */
 @Composable
-internal fun SendLine(file: String, onOpen: () -> Unit) {
+internal fun SendLine(file: String, name: String? = null, onOpen: () -> Unit) {
     val st = rememberListState(file)
     val big = bigText()
     val hairline = T.border
@@ -141,6 +141,8 @@ internal fun SendLine(file: String, onOpen: () -> Unit) {
     }
     Column(Modifier.fillMaxWidth().testTag("sendLine").drawBehind { drawLine(hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), strokeWidth = 1.dp.toPx()) }
         .padding(top = 6.dp, bottom = 6.dp)) {
+        // with several recordings in a session, which one this is about
+        if (name != null) Text(name, style = Type.small.copy(color = T.muted))
         if (big) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
         else Row(Modifier.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
     }
@@ -225,7 +227,7 @@ internal fun ClipListSheet(file: String, about: String, onDismiss: () -> Unit) {
                 clips.forEachIndexed { i, c ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 5.dp).semantics(mergeDescendants = true) { }, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("${c.number.takeIf { it > 0 } ?: (i + 1)}", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"), modifier = Modifier.widthIn(min = 20.dp))
-                        Text(c.note.ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(c.label.ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         Text(clipLength(c.keptMs), style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
                     }
                 }

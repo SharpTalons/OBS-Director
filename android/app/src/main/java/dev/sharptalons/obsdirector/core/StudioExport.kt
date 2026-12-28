@@ -62,6 +62,7 @@ object StudioExport {
     /** the video's shape */
     enum class Shape(val label: String, val hint: String, private val full: Size, private val small: Size) {
         TALL("9:16", "Upright, for Status, Reels, Stories and Shorts.", Size(1080, 1920, 8_000_000), Size(720, 1280, 1_500_000)),
+        PORTRAIT("3:4", "Upright, for feed posts.", Size(1080, 1440, 7_000_000), Size(720, 960, 1_300_000)),
         SQUARE("1:1", "Square, for feeds.", Size(1080, 1080, 6_000_000), Size(720, 720, 1_100_000)),
         WIDE("16:9", "Wide, for YouTube and screens.", Size(1920, 1080, 8_000_000), Size(1280, 720, 1_500_000)),
         CLASSIC("4:3", "Classic, for slides and older screens.", Size(1440, 1080, 7_000_000), Size(960, 720, 1_300_000));

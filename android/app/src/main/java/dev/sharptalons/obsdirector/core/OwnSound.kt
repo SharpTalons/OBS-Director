@@ -20,7 +20,7 @@ internal fun ownSound(recs: List<Recording>, file: String, dir: File, exists: (F
                 val a = maxOf(g.startMs, s.fromMs); val b = minOf(g.endMs, s.toMs)
                 if (b <= a) continue
                 val f = File(dir, g.name)
-                if (exists(f)) found += ClipPlaylist.Item(f, a - g.startMs, b - g.startMs, s.fileStartMs + a - s.fromMs)
+                if (exists(f)) found += ClipPlaylist.Item(f, a - g.startMs, b - g.startMs, (s.obsStartMs + a - s.fromMs).coerceAtLeast(0))
             }
         }
     }

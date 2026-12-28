@@ -22,6 +22,8 @@ data class Settings(
     val duckPct: Int = 80,
     /** how fast the player's spectrum falls back: [dev.sharptalons.obsdirector.audio.SpectrumSpeed] by its place */
     val spectrumSpeed: Int = dev.sharptalons.obsdirector.audio.SpectrumSpeed.MEDIUM.ordinal,
+    /** over how much of an octave the spectrum is averaged: [dev.sharptalons.obsdirector.audio.SpectrumAverage] by its place */
+    val spectrumAverage: Int = dev.sharptalons.obsdirector.audio.SpectrumAverage.TWELFTH.ordinal,
     val keepDays: Int = 30, // 0 = forever
     /** the folder the person chose for saved files (a document tree); empty: the OBS Director folder ([SavedFiles]) */
     val filesTree: String = "",
@@ -34,8 +36,6 @@ data class Settings(
     val suggestAuto: Boolean = false,
     /** Mark each OBS recording "Sync when it stops" as it starts, so its AAC copy comes here (D4). */
     val syncDefault: Boolean = false,
-    /** Which clips take the synced OBS copy's sound: only choppy ones (false), or every clip in a synced recording (D3). */
-    val repairEveryClip: Boolean = false,
     /** OBS recordings taken off the Recordings list on this phone (they stay on the PC). */
     val hiddenObs: Set<String> = emptySet(),
     /** The one-time tip about Back twice on Monitor has been seen. */
@@ -80,8 +80,6 @@ data class Settings(
     val deskPresence: Boolean = true,
     /** the full screen spectrum's controls are put away to the side */
     val spectrumControlsAway: Boolean = false,
-    /** the full player shows the clip's waveform in place of the live spectrum (RTA) */
-    val playerWave: Boolean = false,
 )
 
 private fun defaultDeviceName(): String {
@@ -109,6 +107,7 @@ object Prefs {
                 else if (sp.contains("volume")) dev.sharptalons.obsdirector.audio.Loudness.fromGain(sp.getFloat("volume", 1f)) else d.volumePct,
             duckPct = sp.getInt("duckPct", d.duckPct).coerceIn(80, 100),
             spectrumSpeed = sp.getInt("spectrumSpeed", d.spectrumSpeed),
+            spectrumAverage = sp.getInt("spectrumAverage", d.spectrumAverage),
             keepDays = sp.getInt("keepDays", d.keepDays),
             filesTree = sp.getString("filesTree", "") ?: "",
             leadMinutes = sp.getInt("leadMinutes", d.leadMinutes),
@@ -121,7 +120,6 @@ object Prefs {
             alertRecStop = sp.getBoolean("alertRecStop", d.alertRecStop),
             // 0.9.3's "Save the sound when OBS stops" carries over
             syncDefault = sp.getBoolean("syncDefault", sp.getBoolean("autoSaveAac", d.syncDefault)),
-            repairEveryClip = sp.getBoolean("repairEveryClip", d.repairEveryClip),
             hiddenObs = sp.getStringSet("hiddenObs", null)?.toSet() ?: d.hiddenObs,
             backTipSeen = sp.getBoolean("backTipSeen", d.backTipSeen),
             showTags = sp.getBoolean("showTags", d.showTags),
@@ -145,7 +143,6 @@ object Prefs {
             touchSound = sp.getInt("touchSound", d.touchSound),
             deskPresence = sp.getBoolean("deskPresence", d.deskPresence),
             spectrumControlsAway = sp.getBoolean("spectrumControlsAway", d.spectrumControlsAway),
-            playerWave = sp.getBoolean("playerWave", d.playerWave),
         )
     }
 
@@ -162,6 +159,7 @@ object Prefs {
             putInt("volumePct", s.volumePct)
             putInt("duckPct", s.duckPct)
             putInt("spectrumSpeed", s.spectrumSpeed)
+            putInt("spectrumAverage", s.spectrumAverage)
             putInt("keepDays", s.keepDays)
             putString("filesTree", s.filesTree)
             putInt("leadMinutes", s.leadMinutes)
@@ -173,7 +171,6 @@ object Prefs {
             putBoolean("alertClipping", s.alertClipping)
             putBoolean("alertRecStop", s.alertRecStop)
             putBoolean("syncDefault", s.syncDefault)
-            putBoolean("repairEveryClip", s.repairEveryClip)
             putStringSet("hiddenObs", s.hiddenObs)
             putBoolean("backTipSeen", s.backTipSeen)
             // Recordings is one list since 0.30: the old layout choice ("recordingsView") is left unread
@@ -197,7 +194,6 @@ object Prefs {
             putInt("touchSound", s.touchSound)
             putBoolean("deskPresence", s.deskPresence)
             putBoolean("spectrumControlsAway", s.spectrumControlsAway)
-            putBoolean("playerWave", s.playerWave)
         }.apply()
     }
 }

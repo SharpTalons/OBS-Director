@@ -1,7 +1,6 @@
 package dev.sharptalons.obsdirector.ui
 
 import dev.sharptalons.obsdirector.core.TextSize
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,11 +30,12 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.FiberManualRecord
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -67,7 +67,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.sharptalons.obsdirector.audio.SpectrumAverage
 import dev.sharptalons.obsdirector.audio.SpectrumSpeed
+import dev.sharptalons.obsdirector.core.Feedback
 import dev.sharptalons.obsdirector.core.Director
 import dev.sharptalons.obsdirector.core.Need
 import dev.sharptalons.obsdirector.core.allowedLine
@@ -90,20 +92,27 @@ private sealed class Item(val id: String, val label: String, val value: String, 
     /** opens something, or does it */
     class Action(id: String, label: String, value: String, val red: Boolean = false, val chevron: Boolean = true, val run: () -> Unit, words: String = "") : Item(id, label, value, words)
     class Info(id: String, label: String, value: String, words: String = "") : Item(id, label, value, words)
+    /** an amount on a scale: [steps] left to right, [at] the stored one (kept as it is until the person slides) */
+    class Slider(id: String, label: String, val sub: String?, val steps: List<Int>, val at: Int, val say: (Int) -> String, val pick: (Int) -> Unit,
+                 val ends: Pair<String, String>? = null, words: String = "", val onStep: ((Int) -> Unit)? = null,
+                 val below: @Composable (Int) -> Unit = {}) : Item(id, label, say(steps[nearestStep(steps, at)]), words)
+    /** a small heading inside a page; search passes it by */
+    class Head(id: String, label: String) : Item(id, label, "", "")
+    /** a picture of what the page's settings do; search passes it by */
+    class Preview(id: String, val draw: @Composable () -> Unit) : Item(id, "", "", "")
     /** a piece of its own (the update row, a warning with its fix) */
     class Custom(id: String, label: String, words: String = "", val draw: @Composable () -> Unit) : Item(id, label, "", words)
 }
 
-private class Page(val id: String, val title: String, val icon: ImageVector, val summary: String, val warn: Boolean, val items: List<Item>)
-
+private class Page(val id: String, val title: String, val icon: ImageVector, val summary: String, val warn: Boolean, val items: List<Item>, val group: String = "")
 
 /** The page each page's Back goes to ("" is the first page). */
 private fun parentOf(page: String) = if (page == "storage") "files" else ""
 
 /**
- * Settings: the PC, the browser link, search, then nine rows that each open their own page (back, title, its settings).
- * A value stands under its name, never cut. Two to four short options are chosen right there as a connected button
- * group; longer lists open today's sheet; switches flip in place. Search lists matching settings from every page and
+ * Settings: the PC, the browser link, search, then ten rows under four headings that each open their own page (back,
+ * title, its settings). A value stands under its name, never cut. An amount on a scale is a slider; two to four words
+ * to choose between are a connected button group; longer lists open today's sheet; switches flip in place. Search lists matching settings from every page and
  * changes them there. Everything is saved on this phone as soon as it changes, under today's keys.
  */
 @Composable
@@ -169,8 +178,17 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     val plugin = Director.pluginVersion
     val app = Updates.CURRENT_VERSION.substringBefore('-')
     val update = UpdateController.update
-    val clipThat = if (s.clipLastSec >= 60) "1 min" else "${s.clipLastSec} s"
+    fun size(i: Int) = TextSize.FACTORS[i] / TextSize.FACTORS[s.textSize]
     val vibration = listOf("Off", "Light", "Medium", "Strong")
+    val hold = holdWords(s.holdMs.coerceAtLeast(1000))
+    val speed = SpectrumSpeed.of(s.spectrumSpeed)
+    val average = SpectrumAverage.of(s.spectrumAverage)
+    val allowedAll = permissions.allowed.containsAll(permissions.needs)
+    val bubbleBlocked = s.bubble && !canBubble
+    fun minutes(m: Int) = if (m == 0) "Never" else "$m min"
+    fun secondsOrOff(v: Int) = if (v == 0) "Off" else "$v s"
+    fun percentOrOff(v: Int) = if (v == 0) "Off" else "$v%"
+    fun perMinute(v: Int) = "$v a minute"
 
     val pages = listOf(
         Page("listening", "Listening", Icons.Outlined.Headphones, if (s.autoListen) playThrough else "$playThrough · starts when you switch it on", false, listOf(
@@ -179,27 +197,39 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             }, words = "output speaker headphones bluetooth sound"),
             Item.Toggle("autoListen", "Start listening when connected", null, s.autoListen, { v -> set { it.copy(autoListen = v) } }, "sound mix"),
             Item.Action("test", "Play a test sound", "Play", run = { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) }, words = "sound speaker"),
-            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it; three clear steps
-            Item.Choice("duck", "When you play a clip, lower the mix", null, listOf("By 80%", "By 90%", "All the way"), duckLabel(s.duckPct), { v ->
-                set { it.copy(duckPct = when (v) { "All the way" -> 100; "By 90%" -> 90; else -> 80 }) }
-            }, "sound duck volume"),
-            // how the spectrum in the full player falls back; it is read every frame, so it works at once while playing
-            Item.Choice("spectrum", "Spectrum smoothing", "How fast the spectrum in the player falls back. Slow is smoother.",
-                SpectrumSpeed.entries.map { it.label }, SpectrumSpeed.of(s.spectrumSpeed).label, { v ->
-                    set { it.copy(spectrumSpeed = SpectrumSpeed.entries.first { e -> e.label == v }.ordinal) }
-                }, "spectrum smoothing analyser analyzer RTA"),
-        )),
-        Page("clips", "Clips", Icons.Outlined.ContentCut, "Clip that saves $clipThat · " + (if (s.remindMin == 0) "never asks" else "asks after ${s.remindMin} min"), false, listOf(
-            Item.Choice("clipLast", "Clip that saves the last", "Hold Start clip for 1 second", listOf("15 s", "30 s", "1 min"), clipThat, { v ->
-                set { it.copy(clipLastSec = when (v) { "15 s" -> 15; "1 min" -> 60; else -> 30 }) }
-            }, "clip that last seconds"),
+            // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
+            Item.Slider("duck", "When you play a clip, lower the mix", null, Amounts.DUCK, s.duckPct, { if (it >= 100) "Silent" else "$it%" },
+                { v -> set { it.copy(duckPct = v) } }, ends = "80%" to "Silent", words = "sound duck volume"),
+        ), "Sound"),
+        // both are read every frame, so they work at once on what is playing
+        Page("spectrum", "Spectrum", Icons.Outlined.GraphicEq, "Averaging ${average.label.replaceFirstChar { it.lowercase() }} · speed ${speed.label.lowercase()}", false, listOf(
+            Item.Preview("preview") { SpectrumPreview() },
+            Item.Slider("average", "Averaging", "Over how much of an octave the line is averaged", SpectrumAverage.entries.map { it.ordinal }, average.ordinal,
+                { SpectrumAverage.of(it).label }, { v -> set { it.copy(spectrumAverage = v) }; SpectrumLive.average = null },
+                ends = "Smoother" to "More detail", words = "spectrum smoothing octave analyser analyzer RTA", onStep = { SpectrumLive.average = it; Feedback.mark() }),
+            Item.Slider("speed", "Speed", "How fast the line falls back", SpectrumSpeed.entries.map { it.ordinal }, speed.ordinal,
+                { SpectrumSpeed.of(it).label }, { v -> set { it.copy(spectrumSpeed = v) }; SpectrumLive.speed = null },
+                ends = "Very slow" to "Very fast", words = "spectrum smoothing fall analyser analyzer RTA", onStep = { SpectrumLive.speed = it; Feedback.mark() }),
+        ), "Sound"),
+        Page("clips", "Clips", Icons.Outlined.ContentCut, "Clip that saves ${lastWords(s.clipLastSec)} · " + (if (s.remindMin == 0) "never asks" else "asks after ${s.remindMin} min"), false, listOf(
+            Item.Slider("clipLast", "Clip that saves the last", "Hold Start clip for 1 second", Amounts.CLIP_LAST, s.clipLastSec, ::lastWords,
+                { v -> set { it.copy(clipLastSec = v) } }, ends = "10 s" to "2 min", words = "clip that last seconds"),
             // a clip left running by mistake asks after this long, and again each time after
-            Item.Choice("remind", "Ask \"Still clipping?\" after", null, listOf("Never", "5 min", "10 min", "20 min"), if (s.remindMin == 0) "Never" else "${s.remindMin} min", { v ->
-                set { it.copy(remindMin = if (v == "Never") 0 else v.removeSuffix(" min").toInt()) }
-            }, "reminder running"),
-        )),
-        Page("booth", "Booth and PC", Icons.Outlined.DesktopWindows,
-            if (canSendClipList) (if (s.sidecar) "Clip list sent automatically" else "Clip list only when you send it") else (if (s.suggestAuto) "Clips suggested to the booth automatically" else "Clips suggested when you send the list"), false, listOfNotNull(
+            Item.Slider("remind", "Ask \"Still clipping?\" after", null, Amounts.REMIND, s.remindMin, ::minutes,
+                { v -> set { it.copy(remindMin = v) } }, ends = "Never" to "60 min", words = "reminder running"),
+            Item.Toggle("showTags", "Show tags", "On each clip in Recordings", s.showTags, { v -> set { it.copy(showTags = v) } }, "tag"),
+            Item.Toggle("askNote", "Ask for a note after each clip", null, s.askNote, { v -> set { it.copy(askNote = v) } }, "note tags"),
+        ), "Clips and recording"),
+        Page("rec", "OBS recordings", Icons.Outlined.FiberManualRecord, "Hold Stop for $hold" + if (s.syncDefault) " · each recording syncs by itself" else "", false, listOf(
+            // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
+            Item.Toggle("syncDefault", "Sync each recording by itself", "OBS's clean sound goes into your session when OBS stops", s.syncDefault,
+                { v -> set { it.copy(syncDefault = v) } }, "aac sync save sound to this phone"),
+            // stopping the service recording can't be undone: never shorter than a second
+            Item.Slider("hold", "Hold to stop recording", null, Amounts.HOLD, s.holdMs, { "${if (it % 1000 == 0) "${it / 1000}" else "${it / 1000f}"} s" },
+                { v -> set { it.copy(holdMs = v) } }, ends = "1 s" to "3 s", words = "stop"),
+        ), "Clips and recording"),
+        Page("booth", "Booth", Icons.Outlined.DesktopWindows,
+            if (canSendClipList) (if (s.sidecar) "Clip list sent automatically" else "Clip list only when you send it") else (if (s.suggestAuto) "Clips suggested to the booth automatically" else "Clips suggested when you send the list"), false, listOf(
             // the .edl and .csv beside the recording on the PC: only the controller's list is saved there
             if (canSendClipList) Item.Choice("sidecar", "Clip list on the PC", null, listOf("Automatically", "Only when I send it"), if (s.sidecar) "Automatically" else "Only when I send it", { v ->
                 set { it.copy(sidecar = v == "Automatically") }
@@ -213,36 +243,63 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             if (canSendClipList) Item.Choice("approval", "Videos others ask for", null, listOf("Wait for my approval", "Made straight away"),
                 if (videoApproval) "Wait for my approval" else "Made straight away", { v -> dev.sharptalons.obsdirector.core.Booth.setApproval(v.startsWith("Wait")) }, "video extract")
             else Item.Info("approval", "Videos you ask for", if (videoApproval) "The controller approves" else "Made straight away", "video extract"),
-            // once a recording is synced, which clips take its clean sound
-            Item.Sheet("repair", "Use the OBS copy for", if (s.repairEveryClip) "Every clip in a synced recording" else "Only choppy clips",
-                listOf("Only choppy clips", "Every clip in a synced recording"), { v -> set { it.copy(repairEveryClip = v.startsWith("Every")) } }, "sound repair sync aac"),
-        )),
-        Page("rec", "Recording and stream", Icons.Outlined.FiberManualRecord, "Hold Stop for ${holdWords(s.holdMs.coerceAtLeast(1000))}" + if (s.syncDefault) " · sound saved to this phone" else "", false, listOf(
-            // stopping the service recording can't be undone: never shorter than a second
-            Item.Choice("hold", "Hold to stop recording", null, listOf("1 s", "2 s"), "${s.holdMs.coerceAtLeast(1000) / 1000} s", { v ->
-                set { it.copy(holdMs = v.removeSuffix(" s").toInt() * 1000) }
-            }, "stop"),
-            // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
-            Item.Toggle("syncDefault", "Save sound to this phone", "Every recording, as soon as OBS stops it", s.syncDefault, { v -> set { it.copy(syncDefault = v) } }, "aac sync"),
-        )),
-        Page("alerts", "Alerts", Icons.Outlined.NotificationsNone,
+        ), "Clips and recording"),
+        Page("alerts", "Warnings", Icons.Outlined.NotificationsNone,
             listOf(if (s.silenceSeconds == 0) "Silence off" else "Silence ${s.silenceSeconds} s", "disk ${s.diskHours} h", "${s.dropsPerMinute} frames a minute",
                 if (s.batteryWarn == 0) "battery off" else "battery ${s.batteryWarn}%").joinToString(" · "), false, listOf(
-            Item.Choice("silence", "Warn if the mix is silent for", null, listOf("Off", "10 s", "20 s", "30 s"), if (s.silenceSeconds == 0) "Off" else "${s.silenceSeconds} s", { v ->
-                set { it.copy(silenceSeconds = if (v == "Off") 0 else v.removeSuffix(" s").toInt()) }
-            }, "sound quiet mic"),
-            Item.Toggle("recStop", "Warn if someone else stops the recording", null, s.alertRecStop, { v -> set { it.copy(alertRecStop = v) } }),
-            Item.Choice("disk", "Warn if disk space drops below", null, listOf("1 h", "2 h", "4 h"), "${s.diskHours} h", { v -> set { it.copy(diskHours = v.removeSuffix(" h").toInt()) } }, "pc"),
-            Item.Choice("drops", "Warn if dropped frames pass", null, listOf("50 a minute", "100 a minute", "500 a minute"), "${s.dropsPerMinute} a minute", { v ->
-                set { it.copy(dropsPerMinute = v.substringBefore(' ').toInt()) }
-            }, "stream"),
-            Item.Choice("battery", "Warn if the battery drops below", null, listOf("Off", "20%", "15%", "10%"), if (s.batteryWarn == 0) "Off" else "${s.batteryWarn}%", { v ->
-                set { it.copy(batteryWarn = if (v == "Off") 0 else v.removeSuffix("%").toInt()) }
-            }, "phone"),
-        )),
-        Page("files", "Files and storage", Icons.Outlined.Storage, folder, false, listOf(
+            Item.Slider("silence", "Warn if the mix is silent for", null, Amounts.SILENCE, s.silenceSeconds, ::secondsOrOff,
+                { v -> set { it.copy(silenceSeconds = v) } }, ends = "Off" to "60 s", words = "alert sound quiet mic"),
+            Item.Toggle("recStop", "Warn if someone else stops the recording", null, s.alertRecStop, { v -> set { it.copy(alertRecStop = v) } }, "alert"),
+            Item.Slider("disk", "Warn if disk space drops below", null, Amounts.DISK, s.diskHours, { "$it h" },
+                { v -> set { it.copy(diskHours = v) } }, ends = "1 h" to "12 h", words = "alert pc"),
+            Item.Slider("drops", "Warn if dropped frames pass", null, Amounts.DROPS, s.dropsPerMinute, ::perMinute,
+                { v -> set { it.copy(dropsPerMinute = v) } }, ends = "25" to "500", words = "alert stream"),
+            Item.Slider("battery", "Warn if the battery drops below", null, Amounts.BATTERY, s.batteryWarn, ::percentOrOff,
+                { v -> set { it.copy(batteryWarn = v) } }, ends = "Off" to "50%", words = "alert phone"),
+        ), "This phone"),
+        Page("look", "Look and feel", Icons.Outlined.Palette,
+            if (bubbleBlocked) "The bubble isn't allowed over other apps" else "Text ${TextSize.NAMES[s.textSize].lowercase()} · vibration ${vibration[s.haptics.coerceIn(0, 3)].lowercase()}",
+            bubbleBlocked, listOfNotNull(
+            // saved on letting go, so the page doesn't jump under the finger; the line below shows the size meanwhile
+            Item.Slider("textSize", "Text size", "On top of the phone's own text size", TextSize.FACTORS.indices.toList(), s.textSize, { TextSize.NAMES[it] },
+                { v -> set { it.copy(textSize = v) } }, ends = "Smaller" to "Larger", words = "font larger smaller bigger largest smallest display",
+                below = { i -> Text("10:00 · Sunday, 3 clips", modifier = Modifier.padding(top = 8.dp), style = Type.bodyLarge.copy(fontSize = Type.bodyLarge.fontSize * size(i), lineHeight = Type.bodyLarge.lineHeight * size(i))) }),
+            Item.Toggle("keepScreenOn", "Keep the screen on", null, s.keepScreenOn, { v -> set { it.copy(keepScreenOn = v) } }, "display"),
+            if (bubbleBlocked) Item.Custom("bubbleWarn", "Allow the bubble over other apps", "bubble") {
+                FixCard("The bubble isn't allowed", "Android has to let OBS Director show over other apps.", "Allow") { openOverlay() }
+            } else null,
+            Item.Toggle("bubble", "Floating bubble when you leave", "Shows over other apps while you listen", s.bubble, { v -> set { it.copy(bubble = v) } }),
+            Item.Slider("haptics", "Vibration", null, vibration.indices.toList(), s.haptics.coerceIn(0, 3), { vibration[it] },
+                { v ->
+                    set { it.copy(haptics = v) }
+                    // feel the new strength straight away
+                    Director.vibrate(FeedbackTokens.PREVIEW)
+                }, ends = "Off" to "Strong", words = "haptic buzz", onStep = { Feedback.tick(it) }),
+            // heard on letting go
+            Item.Slider("touchSound", "Touch sound", null, Amounts.TOUCH, s.touchSound, ::percentOrOff,
+                { v -> set { it.copy(touchSound = v) }; Feedback.playTap(v) }, ends = "Off" to "100%", words = "tap click volume"),
+        ), "This phone"),
+        Page("phone", "Phone and permissions", Icons.Outlined.PhoneAndroid,
+            when { !batteryOk -> "Android may close the app in the background"; !allowedAll -> allowedLine(permissions.needs, permissions.allowed); else -> "${s.deviceName} · ${allowedLine(permissions.needs, permissions.allowed)}" },
+            !batteryOk || !allowedAll, listOfNotNull(
+            Item.Action("name", "This phone in OBS", s.deviceName, run = { renaming = true }, words = "name device"),
+            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
+            if (!batteryOk) Item.Custom("batteryWarn", "Android may close the app", "battery") {
+                FixCard("Android may close the app", "Battery use is optimised, so listening can stop while the screen is off.", "Let it run") { openBattery() }
+            } else null,
+            Item.Action("batteryUse", "Battery use in the background", if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change", run = { openBattery() }),
+        ) + permissions.needs.map { need ->
+            Item.Custom(need.name, need.title, "permission permissions allow access " + need.why) {
+                // the rows line up with the other pages', with the same hairlines
+                Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
+                PermissionRow(need, permissions, edge = 0.dp)
+                if (need == permissions.needs.last()) SaidOnReturn(permissions)
+            }
+        }, "This phone"),
+        Page("files", "Storage and backup", Icons.Outlined.Storage, folder, false, listOf(
             // everything saved goes in one OBS Director folder; its page says what's inside and lets you change it
             Item.Action("files", "Files", "$folder · what is kept and how much room it takes", run = { open("storage") }, words = "folder storage space gallery"),
+            // buttons, not a slider: a slip of the finger here would delete sound
             Item.Choice("keepDays", "Keep sessions without clips for", null, listOf("7 days", "30 days", "Forever"), when (s.keepDays) { 0 -> "Forever"; 7 -> "7 days"; else -> "30 days" }, { v ->
                 set { it.copy(keepDays = when (v) { "7 days" -> 7; "Forever" -> 0; else -> 30 }) }
             }, "delete sound"),
@@ -255,41 +312,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
                 restoreFile.problem ?: dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.BACKUP), "backup automatic"),
             Item.Action("clearAll", "Delete all recordings and clips", if (recordings.isEmpty()) "None stored" else "${recordings.size} stored", red = true, chevron = false,
                 run = { if (recordings.isNotEmpty()) confirmClear = true }),
-        )),
-        Page("phone", "This phone", Icons.Outlined.PhoneAndroid,
-            when { !batteryOk -> "Android may close the app in the background"; s.bubble && !canBubble -> "The bubble isn't allowed over other apps"; else -> s.deviceName },
-            !batteryOk || (s.bubble && !canBubble), listOfNotNull(
-            // Android limits apps' background use unless told not to; this is the usual reason an app stops by itself
-            if (!batteryOk) Item.Custom("batteryWarn", "Android may close the app", "battery") {
-                FixCard("Android may close the app", "Battery use is optimised, so listening can stop while the screen is off.", "Let it run") { openBattery() }
-            } else null,
-            if (s.bubble && !canBubble) Item.Custom("bubbleWarn", "Allow the bubble over other apps", "bubble") {
-                FixCard("The bubble isn't allowed", "Android has to let OBS Director show over other apps.", "Allow") { openOverlay() }
-            } else null,
-            Item.Action("name", "This phone in OBS", s.deviceName, run = { renaming = true }, words = "name device"),
-            Item.Toggle("keepScreenOn", "Keep the screen on", null, s.keepScreenOn, { v -> set { it.copy(keepScreenOn = v) } }, "display"),
-            Item.Custom("textSize", "Text size", "font larger smaller bigger largest smallest display") { TextSizeRow(s.textSize) { v -> set { it.copy(textSize = v) } } },
-            Item.Toggle("bubble", "Floating bubble when you leave", "Shows over other apps while you listen", s.bubble, { v -> set { it.copy(bubble = v) } }),
-            Item.Choice("haptics", "Vibration", null, vibration, vibration[s.haptics.coerceIn(0, 3)], { v ->
-                set { it.copy(haptics = vibration.indexOf(v).coerceAtLeast(0)) }
-                // feel the new strength straight away
-                Director.vibrate(FeedbackTokens.PREVIEW)
-            }, "haptic buzz"),
-            Item.Sheet("touchSound", "Touch sound", if (s.touchSound == 0) "Off" else "${s.touchSound}%", listOf("Off", "25%", "50%", "75%", "100%"), { v ->
-                set { it.copy(touchSound = if (v == "Off") 0 else v.removeSuffix("%").toInt()) }
-                dev.sharptalons.obsdirector.core.Feedback.playTap(Prefs.settings.value.touchSound)
-            }, "tap click"),
-            Item.Action("batteryUse", "Battery use in the background", if (batteryOk) "Unrestricted" else "Optimised by Android · tap to change", run = { openBattery() }),
-        )),
-        Page("permissions", "Permissions", Icons.Outlined.VerifiedUser, allowedLine(permissions.needs, permissions.allowed),
-            !permissions.allowed.containsAll(permissions.needs), permissions.needs.map { need ->
-            Item.Custom(need.name, need.title, "permission permissions allow access " + need.why) {
-                // the rows line up with the other pages', with the same hairlines
-                if (need != permissions.needs.first()) Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
-                PermissionRow(need, permissions, edge = 0.dp)
-                if (need == permissions.needs.last()) SaidOnReturn(permissions)
-            }
-        }),
+        ), "Keeping and help"),
         Page("help", "Help and about", Icons.AutoMirrored.Outlined.HelpOutline,
             when {
                 update != null -> "Update to ${update.version} is ready"
@@ -311,19 +334,21 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Action("how", "How OBS Director works", "Open", run = { help = true }, words = "help guide"),
             Item.Info("back", "Back on Monitor", "While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left."),
             Item.Info("privacy", "Privacy", "Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates."),
+            Item.Head("trouble", "If something goes wrong"),
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
             Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.LOGS), run = {
                 dev.sharptalons.obsdirector.core.Busy.launch(scope, "logsave") { dev.sharptalons.obsdirector.core.AppLog.saveToPhone(context) }
             }, words = "troubleshooting"),
             Item.Action("logClear", "Clear the log", "Clear", red = true, chevron = false, run = { dev.sharptalons.obsdirector.core.AppLog.clear(); Director.toast("Log cleared.") }, words = "troubleshooting"),
-        )),
+        ), "Keeping and help"),
     )
     if (renaming) NameSheet(context, s.deviceName, firstTime = false, onDismiss = { renaming = false }) { name ->
         Prefs.update { it.copy(deviceName = name, nameChosen = true) }; renaming = false
     }
     if (help) HelpDialog { help = false }
     if (restore) RestoreSheet { restore = false }
-    if (confirmClear) ConfirmDelete(
+    if (confirmClear) ConfirmDeleteClips("all recordings and clips", recordings.flatMap { r -> r.clips.map { r.file to it.id } },
+        wholeRecordings = recordings.map { it.file }.toSet(), confirmLabel = "Delete",
         title = "Delete all recordings and clips?",
         body = "Removes every recording, clip, note and saved audio from this phone. The recordings on the PC aren't touched. " +
             "A recording OBS is making now keeps going, without its clips. " +
@@ -334,7 +359,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     return pages
 }
 
-/** The first page: the PC, the browser link, search, and the nine rows (or, while searching, what was found). */
+/** The first page: the PC, the browser link, search, and the rows under their headings (or, while searching, what was found). */
 @Composable
 private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Unit, onConnect: () -> Unit, chosen: String?, open: (String) -> Unit) {
     val link by Director.link.collectAsState()
@@ -351,7 +376,9 @@ private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Uni
         if (query.isNotBlank()) SearchResults(pages, query)
         else Column {
             pages.forEachIndexed { i, p ->
-                if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 56.dp).height(1.dp).background(T.rule))
+                val headed = i == 0 || pages[i - 1].group != p.group
+                if (headed) GroupHead(p.group)
+                if (!headed) Box(Modifier.fillMaxWidth().padding(start = 56.dp).height(1.dp).background(T.rule))
                 Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).clip(RoundedCornerShape(16.dp)).background(if (chosen == p.id) T.surface else Color.Transparent)
                     .clickable(role = Role.Button) { open(p.id) }.semantics(mergeDescendants = true) { }.padding(horizontal = 8.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -370,7 +397,7 @@ private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Uni
 /** What a search found, under each page's name, each changeable right there; the words found are lit. */
 @Composable
 private fun SearchResults(pages: List<Page>, query: String) {
-    val all = pages.flatMap { p -> p.items.map { SettingWords(p.id + "/" + it.id, p.title, it.label, it.value, it.words) } }
+    val all = pages.flatMap { p -> p.items.filter { it !is Item.Head && it !is Item.Preview }.map { SettingWords(p.id + "/" + it.id, p.title, it.label, it.value, it.words) } }
     val hits = searchSettings(all, query)
     if (hits.isEmpty()) {
         Text("No setting matches \"${query.trim()}\". Try another word, such as sound, clips or battery.", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(16.dp))
@@ -395,10 +422,20 @@ private fun PageBody(pages: List<Page>, id: String, onGo: (String) -> Unit, back
     Column(Modifier.semantics { paneTitle = p.title }) {
         PageHead(p.title, back)
         p.items.forEachIndexed { i, item ->
-            if (i > 0 && item !is Item.Custom && p.items[i - 1] !is Item.Custom) Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
+            if (i > 0 && !item.ownLines && !p.items[i - 1].ownLines) Box(Modifier.fillMaxWidth().height(1.dp).background(T.rule))
             ItemView(item, emptyList())
         }
     }
+}
+
+/** These stand without the hairline between rows. */
+private val Item.ownLines get() = this is Item.Custom || this is Item.Head || this is Item.Preview
+
+/** A small heading over a group of rows. */
+@Composable
+private fun GroupHead(text: String) {
+    Text(text, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.text2),
+        modifier = Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
 }
 
 /** A page's head: back and the title. */
@@ -438,6 +475,10 @@ private fun ItemView(item: Item, lit: List<IntRange>) {
         is Item.Sheet -> ValueRow(name, item.value, chevron = true, red = false) { sheet = true }
         is Item.Action -> ValueRow(name, item.value, item.chevron, item.red, item.run)
         is Item.Info -> ValueRow(name, item.value, chevron = false, red = false, null)
+        is Item.Slider -> AmountSlider(name, item.steps.size, nearestStep(item.steps, item.at), { item.say(item.steps[it]) }, { item.pick(item.steps[it]) },
+            sub = item.sub, ends = item.ends, onStep = item.onStep?.let { heard -> { i: Int -> heard(item.steps[i]) } } ?: { Feedback.mark() }, below = item.below)
+        is Item.Head -> GroupHead(item.label)
+        is Item.Preview -> item.draw()
         is Item.Custom -> item.draw()
     }
     if (sheet && item is Item.Sheet) ChoiceSheet(item.label, item.options, item.value.let { v -> item.options.firstOrNull { it == v } ?: if (item.id == "output" && v.startsWith("Automatic")) item.options[0] else v },
@@ -508,11 +549,15 @@ private fun BrowserLine(ip: String) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(link) { mutableStateOf(false) }
     var showQr by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "Also in a browser: $link" }) {
+    // large text or a narrow screen: the two keys go under the address, which keeps the whole width
+    val big = bigText()
+    val words = @Composable { modifier: Modifier ->
+        Column(modifier.semantics(mergeDescendants = true) { contentDescription = "Also in a browser: $link" }) {
             Text("Also in a browser", style = Type.body.copy(color = T.text2))
             Text(link.removePrefix("http://"), style = Type.body.copy(fontWeight = FontWeight.SemiBold))
         }
+    }
+    val keys = @Composable {
         Text(if (copied) "Copied" else "Copy", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.onSecondaryContainer),
             modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
                 .clickable(role = Role.Button, onClickLabel = "Copy the browser link") { clipboard.setText(AnnotatedString(link)); copied = true }.padding(horizontal = 16.dp).wrapContentHeight())
@@ -520,19 +565,29 @@ private fun BrowserLine(ip: String) {
             modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(T.secondaryContainer)
                 .clickable(role = Role.Button) { showQr = true }.padding(horizontal = 16.dp).wrapContentHeight())
     }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 8.dp)) {
+        if (big || maxWidth < 320.dp) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            words(Modifier)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { keys() }
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            words(Modifier.weight(1f))
+            keys()
+        }
+    }
     if (showQr) QrSheet(link) { showQr = false }
 }
 
 /** Asks once before deleting something that can't come back. */
 @Composable
-fun ConfirmDelete(title: String, body: String, confirmLabel: String = "Delete", onConfirm: () -> Unit, onDone: () -> Unit) {
+fun ConfirmDelete(title: String, body: String, confirmLabel: String = "Delete", onConfirm: () -> Unit, onDone: () -> Unit, dismissLabel: String = "Cancel") {
     AlertDialog(
         onDismissRequest = onDone,
         containerColor = T.surface,
         title = { Text(title, style = Type.cardTitle) },
-        text = { Text(body, style = Type.body.copy(color = T.text2)) },
+        // (it scrolls: large text and a question about projects don't fit a short window)
+        text = { Text(body, style = Type.body.copy(color = T.text2), modifier = Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = { TextButton(onClick = { onConfirm(); onDone() }) { Text(confirmLabel, color = T.negative) } },
-        dismissButton = { TextButton(onClick = onDone) { Text("Cancel", color = T.text2) } },
+        dismissButton = { TextButton(onClick = onDone) { Text(dismissLabel, color = T.text2) } },
     )
 }
 
@@ -555,13 +610,6 @@ private fun HelpDialog(onDone: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onDone) { Text("Done", color = T.accent) } },
     )
-}
-
-/** The dip while a clip plays, as Settings names it: 80%, 90% or silent (a value saved between them goes to the nearest). */
-private fun duckLabel(pct: Int): String = when {
-    pct >= 95 -> "All the way"
-    pct >= 85 -> "By 90%"
-    else -> "By 80%"
 }
 
 /**
@@ -595,34 +643,5 @@ internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.cor
             Text(line, style = Type.body.copy(color = if (connected) ink else if (link == LinkState.LOST || link == LinkState.CONNECTING) T.warning else T.text2))
         }
         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = ink)
-    }
-}
-
-/** The text size: five "A"s growing, the chosen one's name, and a line to judge it by. */
-@Composable
-internal fun TextSizeRow(chosen: Int, pick: (Int) -> Unit) {
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column {
-            Text("Text size", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-            Text("On top of the phone's own text size · " + TextSize.NAMES[chosen], style = Type.support.copy(color = T.text2))
-        }
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            TextSize.FACTORS.forEachIndexed { i, factor ->
-                val on = i == chosen
-                val round = 24.dp
-                Box(Modifier.weight(1f).height(56.dp)
-                    .clip(RoundedCornerShape(topStart = if (i == 0) round else 6.dp, bottomStart = if (i == 0) round else 6.dp,
-                        topEnd = if (i == TextSize.FACTORS.lastIndex) round else 6.dp, bottomEnd = if (i == TextSize.FACTORS.lastIndex) round else 6.dp))
-                    .background(if (on) T.primary else T.surfaceHigh)
-                    .selectable(selected = on, role = Role.RadioButton, onClick = { pick(i) })
-                    .semantics { contentDescription = TextSize.NAMES[i] }, contentAlignment = Alignment.Center) {
-                    // the letters show the steps' own sizes, whatever is chosen
-                    Text("A", style = Type.body.copy(fontSize = with(density) { (20.dp * factor).toSp() }, lineHeight = with(density) { (28.dp * factor).toSp() },
-                        fontWeight = FontWeight.SemiBold, color = if (on) T.onPrimary else T.text), modifier = Modifier.clearAndSetSemantics { })
-                }
-            }
-        }
-        Text("10:00 · Sunday, 3 clips", style = Type.bodyLarge)
     }
 }

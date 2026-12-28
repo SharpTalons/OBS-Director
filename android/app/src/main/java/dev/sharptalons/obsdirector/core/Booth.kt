@@ -327,6 +327,16 @@ object Booth {
         }
     }
 
+    /** Recording [file]'s clips moved by lining up alone ([Moved]): what was offered with the old times isn't offered again. */
+    internal fun moved(file: String, was: List<Clip>, now: List<Clip>) {
+        for (c in now) {
+            val old = was.firstOrNull { it.id == c.id } ?: continue
+            if (!Moved.near(VideoQueue.cut(old), VideoQueue.cut(c))) continue
+            val key = "$file:${c.id}"
+            synchronized(sentSuggest) { if (sentSuggest[key] == sigOf(old)) sentSuggest[key] = sigOf(c) }
+        }
+    }
+
     /** controller: official (accept), dismissed (no), hidden (Keep only the other one), removed */
     fun setState(file: String, id: String, state: String, done: String? = null) = call("list.set",
         mapOf("file" to JsonPrimitive(file), "id" to JsonPrimitive(id), "state" to JsonPrimitive(state)), done) { putList(it) }
@@ -347,7 +357,7 @@ object Booth {
         // the cut the PC will make: of a clip on the booth list its own, else this one
         val onList = listsState.value[file]?.firstOrNull { it.id == clipId }
         val cut = if (!personal && onList != null) VideoQueue.cut(Clip(onList.id, onList.fromMs, onList.toMs, skips = onList.skips)) else VideoQueue.cut(fileClip)
-        val title = if (!personal && onList != null) onList.title else fileClip.note.trim()
+        val title = if (!personal && onList != null) onList.title else fileClip.label.trim()
         // a listener's request waits for the controller: one is enough
         if (requestsState.value.any { it.file == file && it.clip.id == clipId }) { Director.toast("Asked already. Waiting for the controller."); return }
         synchronized(asked) {
@@ -491,11 +501,11 @@ object Booth {
         "from" to JsonPrimitive(c.startMs),
         "to" to JsonPrimitive(c.endMs),
         "skips" to JsonArray(c.cleanSkips().map { JsonArray(listOf(JsonPrimitive(it.fromMs), JsonPrimitive(it.toMs))) }),
-        "title" to JsonPrimitive(c.note.trim()),
+        "title" to JsonPrimitive(c.label.trim()),
         "tags" to JsonArray(c.tags.map { JsonPrimitive(it) }),
     ))
 
-    private fun sigOf(c: Clip) = listOf(c.startMs, c.endMs, c.cleanSkips(), c.note.trim(), c.tags).hashCode()
+    private fun sigOf(c: Clip) = listOf(c.startMs, c.endMs, c.cleanSkips(), c.label.trim(), c.tags).hashCode()
 
     private fun putList(d: JsonObject) {
         val file = d["file"]?.jsonPrimitive?.content ?: return

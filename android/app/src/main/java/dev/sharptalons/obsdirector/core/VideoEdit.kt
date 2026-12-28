@@ -189,6 +189,11 @@ object VideoEdit {
      * differs from video [v].
      */
     fun change(v: PhoneVideo, inFile: Clip, r: Recording, inSession: Clip): Change {
+        // a clip that only moved by lining up is as the video has it
+        val made = VideoQueue.cut(Clip(v.clipId, v.fromMs, v.toMs, skips = v.skips))
+        @Suppress("NAME_SHADOWING")
+        val inFile = if (Moved.of(v.obsFile, v.clipId).any { it.was == made && it.now == VideoQueue.cut(inFile) })
+            inFile.copy(startMs = v.fromMs, endMs = v.toMs, skips = v.skips) else inFile
         val parts = partsOf(v)
         // what the person took out in Clip Studio (a part deleted, an end trimmed) is theirs, not a change of the sound
         val had = parts.filter { it.fileMs >= 0 }.map { it.fileMs to it.fileMs + it.lengthMs }

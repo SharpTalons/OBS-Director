@@ -42,6 +42,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.SyncManager.init(this)
         // choppy clips take the clean sound of a synced OBS copy
         dev.sharptalons.obsdirector.core.RepairManager.init(this)
+        // and sessions take OBS's sound where it was recording
+        dev.sharptalons.obsdirector.core.SessionSwap.init(this)
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
@@ -57,7 +59,7 @@ class DirectorApp : Application() {
         // session audio past the days chosen goes, once every clip in it has its own copy
         ClipStore.pruneOldAudio(Prefs.settings.value.keepDays)
         dev.sharptalons.obsdirector.core.AppLog.unexpectedExit?.let {
-            Director.toast("Android closed the app last time ($it). Settings › Troubleshooting has the log.")
+            Director.toast("Android closed the app last time ($it). Settings › Help and about has the log.")
         }
     }
 

@@ -145,7 +145,7 @@ fun StreamScreen(focus: String?, onBack: () -> Unit) {
         }
         // ending the stream is rare and serious: a hold, never a tap
         if (status.streamActive && canControl && !quiet && !gone) HoldButton("Hold to end the stream", Icons.Outlined.PowerSettingsNew, 2000, Modifier.fillMaxWidth()) { Director.streamStop() }
-        if (health.isNotEmpty() && !gone) Explain("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute, set in Settings › Alerts).")
+        if (health.isNotEmpty() && !gone) Explain("One bar a minute. Amber means it crossed your alert level (${settings.dropsPerMinute} a minute, set in Settings › Warnings).")
         }
 
         // ---------------- the OBS PC

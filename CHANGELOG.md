@@ -5,6 +5,39 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: a thin line under a session’s waveform shows which parts are OBS’s sound, with an **OBS sound** legend.
+- Phone: **Settings › Spectrum**: an **Averaging** slider (1/3 octave to Off) and a live example picture.
+- Phone: **Save as copy** asks for the copy’s name, and that name shows wherever the clip’s does.
+- Phone: a switch for **Ask for a note after each clip**.
+- Phone: when an OBS recording is synced, its sound goes into the session itself: one continuous
+  sound, with the phone's own where OBS wasn't recording. Sessions already on the phone get it too.
+- Phone: minutes lost in a Wi-Fi drop are filled in from the OBS recording.
+- Phone: Clip Studio's Canvas has **3:4**, upright, for feed posts.
+
+### Changed
+- Phone: every session keeps its own card on **Recordings**, with its sync line and everything a recording had.
+- Phone: **Clip info** says whose sound a clip has, with **Sync**, in place of the repair row.
+- Phone: **Settings** is in ten pages under four headings, with sliders for amounts.
+- Phone: the **RTA | Waveform** switch is gone from the player; it shows the live spectrum.
+- Phone: OBS’s sound in the session replaces repairing single clips, so **Use the OBS copy for** is gone. Clips repaired before keep their sound.
+- Phone: the downloaded OBS copy goes once its sound is in every session it belongs to.
+- Phone: Canvas starts with **Fill/Fit** and **Track subject**, then a line, then the shapes; the row scrolls.
+- Phone: Track subject looks twice as often, so looking through a video takes more work than before.
+
+### Fixed
+- Phone: sessions that vanished behind their synced recording are listed again.
+- Phone: deleting a clip with Clip Studio projects now says they go with it, and asks first.
+- Phone: **Clip that** of more than a minute is no longer called “last 1 min”.
+- Phone: deleting a clip from Monitor no longer says it can be undone.
+- Phone: the browser address no longer breaks into letters on narrow screens with large text.
+- Phone: times in an OBS recording now count how the copy lines up, so sound and video match.
+- Phone: Track subject knows the person by the colours they wear, after a miss, a loss or a cut.
+- Phone: it jumps to someone else far less often, though people dressed alike can still be mixed up.
+- Phone: a tap chooses the person for every shot from that part on, not only the shot tapped in.
+- Phone: Track subject sees a cross-fade from one picture to another as a cut.
+- Phone: on someone close up, the crop goes to their face, not the middle of their arms.
+
 ## [0.43.0] - 2026-12-28
 
 ### Added

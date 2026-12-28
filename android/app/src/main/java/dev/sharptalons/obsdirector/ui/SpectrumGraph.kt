@@ -10,7 +10,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -35,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.Spectrum
 import dev.sharptalons.obsdirector.audio.SpectrumAnalyser
+import dev.sharptalons.obsdirector.audio.SpectrumAverage
 import dev.sharptalons.obsdirector.audio.SpectrumSpeed
 import dev.sharptalons.obsdirector.core.Prefs
 import kotlinx.coroutines.Dispatchers
@@ -53,8 +53,6 @@ private val LabelHz = intArrayOf(20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_
 /** The last graph drawn, kept while the page is up: going full screen and back carries on from it. */
 internal class GraphMemory {
     var levels: FloatArray? = null
-    /** how much of the clip the big waveform shows ([PlayerWave]) */
-    var spanMs by mutableLongStateOf(WAVE_SPAN_MS)
 }
 
 /** What lies over the graph on the full screen, in pixels; read while drawing, so a change only draws again. */
@@ -66,8 +64,6 @@ internal class GraphCover {
     /** level numbers between these heights (from the top) aren't drawn */
     var keyTop by mutableFloatStateOf(0f)
     var keyBottom by mutableFloatStateOf(0f)
-    /** level numbers in this much of the top aren't drawn (a key or the switch stands there) */
-    var head by mutableFloatStateOf(0f)
 }
 
 /** The columns being drawn: the analysis works on one array while the other is on screen. */
@@ -86,7 +82,7 @@ private class Shown(n: Int, kept: FloatArray?) {
  */
 @Composable
 internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = remember { GraphMemory() }, insets: GraphInsets = GraphInsets(),
-                           cover: GraphCover = remember { GraphCover() }, over: @Composable BoxScope.(foot: Dp, strip: Dp, height: Dp) -> Unit = { _, _, _ -> }) {
+                           cover: GraphCover = remember { GraphCover() }, example: ExampleSpectrum? = null, over: @Composable BoxScope.(foot: Dp, strip: Dp, height: Dp) -> Unit = { _, _, _ -> }) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val w = constraints.maxWidth
@@ -104,15 +100,20 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = 
         val columns = (scale.right / with(density) { 0.75.dp.toPx() }.coerceAtLeast(1f)).toInt().coerceIn(2, 1024)
         val shown = remember(columns) { Shown(columns, memory.levels) }
         val frame = remember { mutableIntStateOf(0) }
-        LaunchedEffect(columns) {
+        LaunchedEffect(columns, example) {
             val analyser = SpectrumAnalyser(columns)
             shown.front.copyInto(analyser.levels)
+            if (example != null) {
+                example.run(analyser) { analyser.levels.copyInto(shown.back); shown.swap(); frame.intValue++ }
+                return@LaunchedEffect
+            }
             while (isActive) {
                 val now = withFrameNanos { it }
                 val sounding = ClipPlayer.playback.value.sounding
                 val speed = SpectrumSpeed.of(Prefs.settings.value.spectrumSpeed)
+                val average = SpectrumAverage.of(Prefs.settings.value.spectrumAverage)
                 val alive = withContext(Dispatchers.Default) {
-                    analyser.step(ClipPlayer.heard, now, sounding, speed).also { analyser.levels.copyInto(shown.back) }
+                    analyser.step(ClipPlayer.heard, now, sounding, speed, average).also { analyser.levels.copyInto(shown.back) }
                 }
                 shown.swap()
                 memory.levels = shown.front
@@ -129,7 +130,7 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = 
         val stroke = remember(density) { Stroke(with(density) { 1.25.dp.toPx() }, cap = StrokeCap.Round, join = StrokeJoin.Round) }
         val soft = remember(scale) { Brush.verticalGradient(listOf(SpectrumColours.fillTop, SpectrumColours.fillFoot), startY = scale.top, endY = scale.bottom) }
 
-        Canvas(Modifier.fillMaxSize().testTag("spectrum").clearAndSetSemantics { contentDescription = "Live spectrum of the sound" }) {
+        Canvas(Modifier.fillMaxSize().testTag("spectrum").clearAndSetSemantics { contentDescription = if (example != null) "Example spectrum" else "Live spectrum of the sound" }) {
             val hair = 1.dp.toPx().coerceAtLeast(1f)
             for (hz in GridHz) {
                 val x = scale.x(hz.toDouble())
@@ -160,7 +161,6 @@ internal fun SpectrumGraph(modifier: Modifier = Modifier, memory: GraphMemory = 
             for (i in 0..LEVEL_STEPS) {
                 if (!scale.levelShown(i, cover.panel, cover.keyTop, cover.keyBottom)) continue
                 val t = dbText[i]
-                if (scale.y(-10f * i) - t.size.height / 2f < cover.head) continue
                 drawText(t, topLeft = Offset(scale.numbersEnd - t.size.width, scale.y(-10f * i) - t.size.height / 2f))
             }
         }

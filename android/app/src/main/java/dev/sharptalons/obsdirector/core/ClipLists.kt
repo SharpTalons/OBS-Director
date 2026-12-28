@@ -12,7 +12,7 @@ object ClipLists {
         val own = r.clips.firstOrNull { it.id == c.id } ?: return c
         val parts = r.obsSpans().filter { it.file == file }.mapNotNull { s ->
             val a = maxOf(own.startMs, s.fromMs); val b = minOf(own.endMs, s.toMs)
-            if (b > a) (s.fileStartMs + a - s.fromMs) to (s.fileStartMs + b - s.fromMs) else null
+            if (b > a) (s.obsStartMs + a - s.fromMs).coerceAtLeast(0) to (s.obsStartMs + b - s.fromMs).coerceAtLeast(0) else null
         }.sortedBy { it.first }
         var end = parts.firstOrNull()?.second ?: return c
         val gaps = ArrayList<Skip>()
@@ -25,12 +25,15 @@ object ClipLists {
 
     /** How long OBS recording [file] is, as far as the sessions saw it. */
     fun length(recs: List<Recording>, file: String): Long = recs.flatMap { r ->
-        r.obsSpans().filter { it.file == file }.map { s -> s.fileStartMs + (minOf(s.toMs, maxOf(r.durationMs, s.fromMs)) - s.fromMs) }
+        r.obsSpans().filter { it.file == file }.map { s -> s.obsStartMs + (minOf(s.toMs, maxOf(r.durationMs, s.fromMs)) - s.fromMs) }
     }.maxOrNull() ?: 0
 
     /** Everything about a clip that is in the list: its times, title, tags and cut-outs. */
     fun signature(c: Clip): String = "${c.startMs},${c.endMs}," + c.cleanSkips().joinToString("") { "${it.fromMs}-${it.toMs}," } +
-        "|${c.number}|${c.note.trim()}|${c.tags.joinToString(",")}"
+        "|${c.number}|${c.label.trim()}|${c.tags.joinToString(",")}"
+
+    /** Whether two [signature]s differ only in times, each by no more than lining up moves them ([Moved]). */
+    fun nearly(a: String, b: String): Boolean = a.substringAfter('|') == b.substringAfter('|') && Moved.near(a.substringBefore('|'), b.substringBefore('|'))
 
     fun signatures(clips: List<Clip>): Map<String, String> = clips.associate { it.id to signature(it) }
 

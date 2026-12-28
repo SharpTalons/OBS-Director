@@ -184,7 +184,7 @@ internal fun StudioProjectsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     }
     val video = clipVideo(r, c, videos)
     val sound by produceState<Boolean?>(null, r, c) { value = withContext(Dispatchers.IO) { Director.savedClipAudio(r, c, c.startMs, c.endMs).isNotEmpty() } }
-    val name = c.note.ifBlank { clipTitle(r, c) }
+    val name = c.label.ifBlank { clipTitle(r, c) }
     // deleted, with Undo for a moment: off the list at once, gone for good after that (or on leaving)
     var hidden by remember { mutableStateOf(setOf<String>()) }
     var undo by remember { mutableStateOf<StudioProject?>(null) }

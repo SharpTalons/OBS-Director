@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -180,6 +181,7 @@ internal fun loadSound(p: StudioProject, clip: Clip): StudioProject {
 @Composable
 private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: () -> Unit) {
     val context = LocalContext.current
+    DisposableEffect(r.file) { dev.sharptalons.obsdirector.core.SessionSwap.hold(r.file); onDispose { dev.sharptalons.obsdirector.core.SessionSwap.release(r.file) } }
     // the booth's shared clips of this recording, to make the video of one of them instead
     val link by Director.link.collectAsState()
     val boothOn by Booth.available.collectAsState()
@@ -198,7 +200,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
         else Clip(id = sourceId, startMs = kept.clipStart, endMs = kept.clipEnd, note = kept.sourceName, skips = kept.clipSkips)
     }
     val src = if (sourceId == c.id) c else shared.firstOrNull { it.second.id == sourceId }?.second ?: asKept ?: c
-    val clipName = if (src.id == c.id) c.note.ifBlank { clipTitle(r, c) } else shared.firstOrNull { it.second.id == src.id }?.first?.name ?: src.note.ifBlank { clipTitle(r, c) }
+    val clipName = if (src.id == c.id) c.label.ifBlank { clipTitle(r, c) } else shared.firstOrNull { it.second.id == src.id }?.first?.name ?: src.label.ifBlank { clipTitle(r, c) }
     val key = project.key
     val ed = remember { StudioEditor(loadSound(kept, src)) }
     val ui = remember { studioUi(ed.project) }
@@ -305,7 +307,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
             if (loading) StudioBusy("Getting the clip's sound…")
             else if (sound == null) StudioNote("This clip's sound isn't on this phone. Photos, words and music still play, and the video is made without it.",
                 action = if (obsFile != null && link == LinkState.CONNECTED && src.id == c.id) "Get it from the PC" else null) {
-                RepairWish.add(clipKey(r, c)); SyncManager.want(obsFile!!, true)
+                SyncManager.want(obsFile!!, true)
                 Director.toast("Asking the PC for the recording's sound. The clip's page shows how it goes.")
             }
         },

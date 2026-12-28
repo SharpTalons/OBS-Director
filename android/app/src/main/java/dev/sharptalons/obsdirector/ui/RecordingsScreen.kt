@@ -180,14 +180,17 @@ internal fun clipKey(r: Recording, c: Clip) = "${r.file}:${c.id}"
  * moment in no recording, the time of day of a session ("19:14:05"), else the entry's own time.
  */
 fun clockAt(r: Recording, ms: Long): String =
-    r.toObsFile(ms)?.let { BoothClock.hms(it.second) } ?: if (r.session) SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(r.startedAt + ms)) else Director.tc(ms)
+    r.toObsFile(ms)?.let { BoothClock.hms(it.second) } ?: if (r.session) timeOfDay(r.startedAt + ms) else Director.tc(ms)
+
+/** The time of day at [at], to the second. */
+internal fun timeOfDay(at: Long): String = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(java.util.Date(at))
 
 /** Where clip [c] begins, as the list says it: in the recording it belongs to, so one begun in the recording before shows no time of that one. */
 fun clipClock(r: Recording, c: Clip): String = r.homeFile(c)?.let { f -> r.partIn(f, c)?.let { BoothClock.hms(it.startMs) } } ?: clockAt(r, c.startMs)
 
 /** A clip's name: "2026-11-28 19-02-11 clip 2 – Choir intro"; older clips go by their note or time. */
 /** A clip as the screen names it: "Clip 7 – Drum fill". The OBS file's stamped name is only for exported files. */
-fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0) c.shortName() else c.note.ifBlank { "Clip at ${clipClock(r, c)}" }
+fun clipTitle(r: Recording, c: Clip): String = if (c.number > 0 || c.title.isNotBlank()) c.shortName() else c.note.ifBlank { "Clip at ${clipClock(r, c)}" }
 
 internal fun clipMeta(r: Recording, c: Clip) = "${clipLength(c.keptMs)} · ${clipClock(r, c)}" +
     (if (c.skips.isNotEmpty()) " · ${c.cleanSkips().size} cut out" else "") + if (c.recovered) " · saved after the app closed" else ""
@@ -329,7 +332,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     fun refresh() {
         if (refreshing) return
         refreshing = true
-        val open = sessions.filter { it.obs != null && it.id !in folded }.map { it.id }
+        val open = sessions.filter { it.id !in folded }.flatMap { s -> s.files.map { it.file } }.distinct()
         scope.launch {
             try {
                 // long enough to be seen
@@ -343,8 +346,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         }
     }
     // which recordings' sound is on this phone: looked up on disk off the main thread, when the list or a job changes, never while drawing a row
-    val savedHere by produceState(RecordingsMemory.saved, obs.map { it.file }, jobs, syncs, looked) {
-        value = withContext(Dispatchers.IO) { obs.filter { Director.aacFile(it.file).exists() }.map { it.file }.toSet() }
+    val recordingFiles = remember(sessions, obs) { (obs.map { it.file } + sessions.flatMap { s -> s.files.map { it.file } }).distinct() }
+    val savedHere by produceState(RecordingsMemory.saved, recordingFiles, jobs, syncs, looked) {
+        value = withContext(Dispatchers.IO) { recordingFiles.filter { Director.aacFile(it).exists() }.toSet() }
         RecordingsMemory.saved = value
     }
     // and which of them the phone heard enough of itself to play: taken from the list at once, then checked on disk
@@ -415,8 +419,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         }
         val parts = f.split('|')
         val file = parts[0]; val clip = parts.getOrNull(1)?.ifBlank { null }; val ask = parts.getOrNull(2)
+        fun holding(o: String) = sessions.firstOrNull { it.id == o } ?: sessions.firstOrNull { s -> s.files.any { it.file == o } }
         val s = sessions.firstOrNull { it.id == file } ?: sessions.firstOrNull { s -> s.clips.any { it.r.file == file && (clip == null || it.c.id == clip) } }
-            ?: all.firstOrNull { it.file == file }?.obsFiles()?.firstNotNullOfOrNull { o -> sessions.firstOrNull { it.id == o } }
+            ?: holding(file) ?: all.firstOrNull { it.file == file }?.obsFiles()?.firstNotNullOfOrNull(::holding)
         if (s == null) {
             loose.firstOrNull { it.r.file == file && it.c.id == clip }?.let { clearFilter(); selecting = false; info = it.id }
             return@LaunchedEffect
@@ -551,11 +556,14 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                         is Line.Head -> stickyHeader(line.key) {
                             val s = line.s
                             val videos = s.clips.count { x -> x.videoKey?.let { it in phoneVideos } == true }
+                            val going = s.kept?.takeIf { s.files.isNotEmpty() }?.let { rememberSwapLine(it) }?.takeIf { !line.open && (it.progress != null || it.wrong) }
                             val exception = when {
+                                s.kept != null && s.live -> (if (s.files.any { it.file == status.file && status.recActive }) "Recording now" else "Live now") to T.negative
+                                going != null -> going.words to if (going.wrong) T.warning else T.text2
                                 s.obs != null -> obsView(s.obs, jobs[s.obs.file], syncs[s.obs.file], syncPaused, connected, s.obs.file in savedHere, 0)
                                     .takeIf { s.obs.live || it.action == ObsAction.STOP || it.action == ObsAction.RETRY }?.let { it.line to if (s.obs.live) T.negative else it.lineColor }
                                 // a kept session with clips stays until it is deleted: its line says where its sound is
-                                s.clips.isNotEmpty() -> "Sound on this phone" to T.text2
+                                s.clips.isNotEmpty() || s.files.isNotEmpty() -> "Sound on this phone" to T.text2
                                 else -> keptUntilWords(s.at, settings.keepDays) to T.warning
                             }
                             // stuck at the top with its date's heading gone: it says the date itself
@@ -568,8 +576,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             RingHead(line.hue, Modifier.onSizeChanged { headPx = maxOf(headPx, it.height) }) {
                                 Box(Modifier.testTag("head-${s.id}")) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
-                                    val behind = s.obs != null && (s.clips.isNotEmpty() || s.obs.file in sentLists) && !line.open && rememberListState(s.obs.file).kind == ListKind.CHANGED
-                                    SessionHead(s.at, line.hue, stuck || dateKey(s.at) != line.boxKey, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos) + if (s.dateGuessed) " · date is a guess" else "", exception, s.obs?.baseName, line.open,
+                                    val behind = !line.open && s.files.map { f ->
+                                        (s.clips.any { it.file == f.file } || f.file in sentLists) && rememberListState(f.file).kind == ListKind.CHANGED }.any { it }
+                                    SessionHead(s.at, line.hue, stuck || dateKey(s.at) != line.boxKey, s.title, sessionFacts(s.lengthMs, s.live, s.clips.size, videos) + if (s.dateGuessed) " · date is a guess" else "", exception, s.files.joinToString(" · ") { it.baseName }.ifEmpty { null }, line.open,
                                         mark = if (behind) "The PC has an older list" else null,
                                         onToggle = { toggleSession(s, line.open) },
                                         onMore = { if (s.obs != null) sheetObs = s.obs.file else keptMenu = s.id })
@@ -580,19 +589,19 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val s = line.s
                             val len = s.lengthMs.coerceAtLeast(1)
                             BoxPart(line.hue) { CardPart(ends = true) { FoldedStrip(rememberSessionPeaks(s, all, s.obs?.file in savedHere),
-                                s.clips.mapNotNull { it.inFile }.map { (it.startMs.toFloat() / len)..(it.endMs.toFloat() / len) }, s.title) { setOpen(s.id, true) } } }
+                                shares(s.clips.mapNotNull { s.place(it) }, len), s.title, len, s.kept?.let(::swappedStretches).orEmpty()) { setOpen(s.id, true) } } }
                         }
                         is Line.Sound -> item(line.key) {
                             val s = line.s
-                            s.obs?.let { o -> LaunchedEffect(o.file) { Booth.load(o.file) } }
+                            s.files.forEach { o -> LaunchedEffect(o.file) { Booth.load(o.file) } }
                             val key = soundKey(s)
                             val playing = playingKey == key
                             val sound = if (s.obs != null && s.obs.file in ownHere) SessionSound(here = true)
                                 else if (s.obs != null) sessionSound(s.obs, obsView(s.obs, jobs[s.obs.file], syncs[s.obs.file], syncPaused, connected, s.obs.file in savedHere, 0))
-                                else SessionSound(here = s.kept?.segments?.isNotEmpty() == true, line = "No sound was saved for this session")
-                            val clips = s.clips.filter { it.inFile != null }
+                                else SessionSound(here = s.kept?.segments?.isNotEmpty() == true, line = if (s.live) "" else "No sound was saved for this session")
+                            val clips = s.clips.filter { s.place(it) != null }
                             val tone = DayTones.of(line.hue)
-                            BoxPart(line.hue) { CardPart { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { it.inFile!!.startMs to it.inFile.endMs }, clips.map { it.n },
+                            BoxPart(line.hue) { CardPart { OpenSound(rememberSessionPeaks(s, all, s.obs?.file in savedHere), s.lengthMs, clips.map { s.place(it)!! }, clips.map { it.n },
                                 headMs = if (playing) playbackNow.value.posMs else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
                                 onSeek = { ms ->
                                     when {
@@ -613,9 +622,15 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                         s.obs != null -> ListDo.playObs(s.obs.file, 0)
                                         else -> { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(s.kept!!, s.lengthMs, from) }
                                     }
-                                }, tone = tone) } }
+                                }, tone = tone, obs = s.kept?.let(::swappedStretches).orEmpty()) } }
                         }
-                        is Line.SendLine -> item(line.key) { BoxPart(line.hue) { CardPart { SendLine(line.s.id) { listFor = line.s.id } } } }
+                        is Line.SyncLine -> item(line.key) {
+                            val r = line.s.kept!!
+                            val words = rememberSwapLine(r)
+                            BoxPart(line.hue) { CardPart { words?.let { SwapRow(it) { act -> swapDo(r, act) } } } }
+                        }
+                        is Line.SendLine -> item(line.key) { BoxPart(line.hue) { CardPart {
+                            SendLine(line.file, line.file.substringBeforeLast('.').takeIf { line.s.files.size > 1 }) { listFor = line.file } } } }
                         is Line.NoClips -> item(line.key) {
                             val s = line.s
                             val k = s.kept
@@ -694,7 +709,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     // a clip's ⋮: everything the four buttons each clip had before could do, and more
     find(menuFor)?.let { x ->
         val (card, video) = rememberRowCard(x)
-        MenuSheet(clipTitle(x.r, x.c), clipLength(x.c.keptMs) + " · " + (x.inFile?.let { BoothClock.hms(it.startMs) } ?: clipClock(x.r, x.c)),
+        MenuSheet(clipTitle(x.r, x.c), clipLength(x.c.keptMs) + " · " + x.clock,
             onDismiss = { menuFor = null }) { done ->
             MenuRow(if (video != null) Icons.Outlined.Headphones else Icons.Outlined.PlayArrow, "Play audio") { done(); playSound(x) }
             if (video != null) MenuRow(Icons.Outlined.PlayArrow, "Play video") { done(); watch = video.key }
@@ -740,10 +755,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     if (queueOpen) QueueSheet(
         clipOf = { j ->
             val x = mine(j)
-            QueueClip(x?.let { it.c.note.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
+            QueueClip(x?.let { it.c.label.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
                 x?.inFile?.keptMs ?: boothLists[j.file]?.firstOrNull { it.id == j.clipId }?.keptMs ?: 0L, x?.let { { info = it.id } })
         },
-        atOf = { f -> sessions.firstOrNull { it.id == f }?.at },
+        atOf = { f -> sessions.firstOrNull { s -> s.id == f || s.files.any { it.file == f } }?.at },
         onWhenReady = if (controller) ({ j -> askLater = j.file to j.clipId }) else null, onDismiss = { queueOpen = false })
     // Download when ready, asked from the queue: also for a clip this phone only knows from the PC's list
     askLater?.let { (file, clipId) ->
@@ -761,7 +776,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val job = file?.let { f -> Booth.latestVideos(f, jobsHere)[x.c.id] }
         // still on the PC's queue, the same question is asked for when it is ready
         if (file == null || job == null) LaunchedEffect(x.id) { phoneFor = null }
-        else DownloadSheet(file, x.c.id, job, "Clip ${x.n} · " + x.c.note.ifBlank { clipTitle(x.r, x.c) }, clipTitle(x.r, x.c), x.inFile?.keptMs ?: x.c.keptMs) { phoneFor = null }
+        else DownloadSheet(file, x.c.id, job, "Clip ${x.n} · " + x.c.label.ifBlank { clipTitle(x.r, x.c) }, clipTitle(x.r, x.c), x.inFile?.keptMs ?: x.c.keptMs) { phoneFor = null }
     }
     watch?.let { key ->
         val v = phoneVideos[key]
@@ -783,7 +798,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     if (requestsOpen) MenuSheet("Videos asked for", "Say yes or no to each", onDismiss = { requestsOpen = false }) { VideoRequestsCard() }
     if (tagging) TagChosenSheet(chosenIds.mapNotNull { find(it) }.map { it.r to it.c }, distinctTags(Tag.entries.map { it.id } + clipsAll.flatMap { it.c.tags })) { tagging = false }
     // and the session's own ⋮: play or save its sound, share it, its clip lists, and take it off the list
-    listFor?.let { file -> ClipListSheet(file, sessionDateWords(sessions.firstOrNull { it.id == file }?.at ?: System.currentTimeMillis())) { listFor = null } }
+    listFor?.let { file -> ClipListSheet(file, sessionDateWords(sessions.firstOrNull { s -> s.id == file || s.files.any { it.file == file } }?.at ?: System.currentTimeMillis())) { listFor = null } }
     sheetObs?.let { file ->
         val o = obs.firstOrNull { it.file == file }
         if (o == null) LaunchedEffect(file) { sheetObs = null }
@@ -802,6 +817,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val s = sessions.firstOrNull { it.id == id }
         val k = s?.kept
         if (s == null || k == null) LaunchedEffect(id) { keptMenu = null }
+        else if (s.files.isNotEmpty()) SessionSheet(s, k, all, playing = playingKey == soundKey(s), saved = savedHere, sent = sentLists.keys,
+            onPlay = { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(k, s.lengthMs, from) },
+            onShare = { Busy.launch(scope, "share:session:${k.file}") { shareSessionSound(context, k, s.lengthMs) } },
+            onOpenClip = { entry, clip -> keptMenu = null; info = "$entry|$clip" }, onClipList = { listFor = it },
+            onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
+            onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })
         else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(s.at, settings.keepDays) else "Sound on this phone"),
             hasSound = k.segments.isNotEmpty(),
             onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
@@ -811,19 +832,20 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val r = all.firstOrNull { it.file == id }
         if (r == null) LaunchedEffect(id) { confirmKept = null }
         else {
-            val length = r.durationMs.takeIf { it > 0 } ?: (r.segments.maxOfOrNull { it.endMs } ?: 0L)
-            ConfirmDelete(title = "Delete ${recordingTitle(r)} now?",
-                body = when {
-                    r.segments.isEmpty() -> "It has no clips and no sound, so nothing else is lost."
-                    r.clips.isEmpty() -> "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound are deleted from this phone. OBS wasn't recording, so there is no other copy."
-                    else -> "Its ${maxOf(1, (length + 30_000) / 60_000)} minutes of sound and its ${if (r.clips.size == 1) "1 clip are" else "${r.clips.size} clips are"} deleted from this phone. OBS wasn't recording, so there is no other copy."
-                },
-                confirmLabel = "Delete", onConfirm = { if (playingKey == "session:$id") ClipPlayer.stop(); ClipStore.removeRecording(r.file) }, onDone = { confirmKept = null })
+            val files = r.obsFiles()
+            ConfirmDeleteClips("this session", r.clips.map { r.file to it.id }, wholeRecordings = files.toSet() + r.file, title = "Delete ${recordingTitle(r)} now?", body = deleteSessionWords(r, files.size), confirmLabel = "Delete",
+                onConfirm = {
+                    if (playingKey == "session:$id" || files.any { playingKey == "aac:$it" }) ClipPlayer.stop()
+                    ClipStore.removeRecording(r.file)
+                    // the copies of its recordings' sound go too, unless another session covers the same recording
+                    val left = ClipStore.recordings.value.flatMapTo(HashSet()) { it.obsFiles() }
+                    files.filter { it !in left }.forEach { Director.removeObs(it) }
+                }, onDone = { confirmKept = null })
         }
     }
     // deleting a clip always asks first (from a swipe, its ⋮ or Clip info); Undo still follows
     find(confirmClip)?.let { x ->
-        ConfirmDelete(
+        ConfirmDeleteClips("this clip", listOf(x.r.file to x.c.id),
             title = "Delete ${x.c.shortName()}?",
             body = "Its note, tags and sound go from this phone. The OBS recording on the PC isn't touched. You can undo it for a few seconds.",
             confirmLabel = "Delete clip",
@@ -840,7 +862,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     } ?: confirmClip?.let { LaunchedEffect(it) { confirmClip = null } }
     if (confirmMany) {
         val chosen = chosenIds.mapNotNull { find(it) }
-        if (chosen.isEmpty()) LaunchedEffect(Unit) { confirmMany = false } else ConfirmDelete(
+        if (chosen.isEmpty()) LaunchedEffect(Unit) { confirmMany = false } else ConfirmDeleteClips(
+            if (chosen.size == 1) "this clip" else "${chosen.size} clips", chosen.map { it.r.file to it.c.id },
             title = if (chosen.size == 1) "Delete 1 clip?" else "Delete ${chosen.size} clips?",
             body = "Their notes, tags and sound go from this phone. The OBS recordings on the PC aren't touched. You can undo it for a few seconds.",
             confirmLabel = if (chosen.size == 1) "Delete clip" else "Delete ${chosen.size} clips",
@@ -1082,16 +1105,16 @@ internal fun SheetMainButton(label: String, icon: ImageVector, enabled: Boolean 
  * times), with the length along the bottom. A tap on a mark opens that clip's sheet.
  */
 @Composable
-private fun ObsTimeline(o: ObsRecording, clips: List<dev.sharptalons.obsdirector.core.Clip>, all: List<Recording>, onOpenClip: (String, String) -> Unit) {
+internal fun ObsTimeline(o: ObsRecording, clips: List<dev.sharptalons.obsdirector.core.Clip>, all: List<Recording>, onOpenClip: (String, String) -> Unit, what: String = "recording") {
     val total = maxOf(1L, o.durationMs, clips.maxOf { it.endMs })
     val covered = clips.sumOf { it.endMs - it.startMs }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Clips in this recording", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f).semantics { heading() })
-            Text(clipsText(clips.size) + " · " + clipLength(covered) + " clipped", style = Type.meta.copy(color = T.text2))
-        }
+        val title: @Composable (Modifier) -> Unit = { m -> Text("Clips in this $what", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), modifier = m.semantics { heading() }) }
+        val sum: @Composable () -> Unit = { Text(clipsText(clips.size) + " · " + clipLength(covered) + " clipped", style = Type.meta.copy(color = T.text2)) }
+        // with large text the two go one under the other, so neither is squeezed
+        if (bigText()) Column { title(Modifier); sum() } else Row(verticalAlignment = Alignment.CenterVertically) { title(Modifier.weight(1f)); sum() }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(12.dp)).background(T.surfaceHigh)
-            .semantics { contentDescription = "Where the clips fall in the recording" }) {
+            .semantics { contentDescription = "Where the clips fall in the $what" }) {
             val w = maxWidth
             clips.forEach { c ->
                 val owner = all.firstOrNull { r -> r.clips.any { it.id == c.id } }
@@ -1101,7 +1124,7 @@ private fun ObsTimeline(o: ObsRecording, clips: List<dev.sharptalons.obsdirector
                 // a narrow mark still gets a finger-sized target: the touch area is wider than the mark
                 Box(Modifier.offset(x = (x - 10.dp).coerceAtLeast(0.dp)).width(width + 20.dp).fillMaxHeight()
                     .clickable(enabled = owner != null, role = Role.Button) { owner?.let { onOpenClip(it.file, c.id) } }
-                    .semantics { contentDescription = full.shortName() + ", at " + clipLength(c.startMs) + " into the recording, " + clipLength(c.endMs - c.startMs) + " long" },
+                    .semantics { contentDescription = full.shortName() + ", at " + clipLength(c.startMs) + " into the $what, " + clipLength(c.endMs - c.startMs) + " long" },
                     contentAlignment = Alignment.CenterStart) {
                     Box(Modifier.padding(start = if (x < 10.dp) x else 10.dp).width(width).padding(vertical = 8.dp).fillMaxHeight()
                         .clip(RoundedCornerShape(6.dp)).background(T.primary))

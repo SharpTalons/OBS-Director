@@ -84,7 +84,7 @@ private fun kindLook(id: String): Pair<ImageVector, Tint> = when (id) {
 }
 
 /**
- * Files, reached from Settings › Files and storage (Back goes there): the total used, one bar by kind, the room still
+ * Files, reached from Settings › Storage and backup (Back goes there): the total used, one bar by kind, the room still
  * free, then each kind with its size (a tap goes where those things live, if there is such a place), the one folder
  * everything is saved in with Change (and, while that is Download, the key that asks for the main folder), and a note.
  */

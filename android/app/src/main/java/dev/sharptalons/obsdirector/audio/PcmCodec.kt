@@ -23,7 +23,8 @@ object PcmCodec {
      * what the file doesn't have (before its start, after its end) is silence. Null if it can't be read.
      */
     fun decode(file: File, fromMs: Double, toMs: Double, go: () -> Boolean = { true }): ShortArray? {
-        val frames = ((toMs - fromMs) * RATE / 1000).toInt().coerceAtLeast(0)
+        // both ends from the file's start, so that one stretch ends exactly where the next begins
+        val frames = (Math.round(toMs * RATE / 1000) - Math.round(fromMs * RATE / 1000)).toInt().coerceAtLeast(0)
         val out = ShortArray(frames * 2)
         if (frames == 0) return out
         return if (read(file, fromMs, toMs, frames, go) { first, pcm, n ->
@@ -74,6 +75,7 @@ object PcmCodec {
                      sink: (first: Int, pcm: ShortArray, n: Int) -> Unit): Boolean {
         val ex = MediaExtractor()
         var codec: MediaCodec? = null
+        var walker: AdtsIndex.Walker? = null
         try {
             ex.setDataSource(file.absolutePath)
             val track = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return false
@@ -87,28 +89,34 @@ object PcmCodec {
             c.start()
             // a little before, so the decoder has settled by the first sample we keep
             val startUs = ((fromMs - 100).coerceAtLeast(0.0) * 1000).toLong()
-            ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            // raw AAC: the extractor's times drift, so the frames are found and timed by counting them ([AdtsIndex])
+            val adts = AdtsIndex.of(file)
+            if (adts == null) ex.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            else walker = adts.open(startUs * adts.rate / 1_000_000)
             val endUs = (toMs * 1000).toLong() + 100_000
             val info = MediaCodec.BufferInfo()
-            val resampler = Resampler()
-            val ratio = inRate.toDouble() / RATE
+            val placer = Placer(inRate, RATE, Math.round(fromMs * RATE / 1000))
+            var started = false
             var inputDone = false
             var floatPcm = false
-            // where the next output frame (at 48 kHz) lands in [out]; set from the first buffer's time
-            var place = Double.NaN
             while (true) {
                 if (!go()) return false
                 if (!inputDone) {
                     val i = c.dequeueInputBuffer(10_000)
                     if (i >= 0) {
                         val buf = c.getInputBuffer(i)!!
-                        val n = ex.readSampleData(buf, 0)
-                        if (n < 0 || ex.sampleTime > endUs) {
+                        buf.clear()
+                        var n = -1
+                        var time = 0L
+                        val w = walker
+                        if (w != null) w.next()?.let { f -> buf.put(f.data); n = f.data.size; time = AdtsIndex.timeUs(f.block, adts!!.rate) }
+                        else { n = ex.readSampleData(buf, 0); time = ex.sampleTime }
+                        if (n < 0 || time > endUs) {
                             c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
-                            c.queueInputBuffer(i, 0, n, ex.sampleTime, 0)
-                            ex.advance()
+                            c.queueInputBuffer(i, 0, n, time, 0)
+                            if (w == null) ex.advance()
                         }
                     }
                 }
@@ -137,15 +145,16 @@ object PcmCodec {
                         st[k * 2] = l; st[k * 2 + 1] = r
                     }
                 }
-                if (place.isNaN()) place = (info.presentationTimeUs / 1000.0 - fromMs) * RATE / 1000
+                // the first buffer says where it begins; in raw AAC one far from where it should be follows lost frames
+                if (n > 0) {
+                    val here = Placer.sample(info.presentationTimeUs, inRate)
+                    if (!started || walker != null && kotlin.math.abs(here - placer.at) > Adts.FRAME_SAMPLES / 2) placer.start(here)
+                    started = true
+                }
                 val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 c.releaseOutputBuffer(o, false)
-                val put = { pcm: ShortArray, len: Int ->
-                    sink(place.toInt(), pcm, len / 2)
-                    place += len / 2
-                }
-                if (inRate == RATE) put(st, st.size) else resampler.process(st, ratio, put)
-                if (eos || place >= frames) break
+                placer.feed(st, n, sink)
+                if (eos || started && placer.end >= frames) break
             }
             return true
         } catch (e: ReadStopped) {
@@ -155,6 +164,7 @@ object PcmCodec {
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
+            runCatching { walker?.close() }
             ex.release()
         }
     }
@@ -169,7 +179,7 @@ object PcmCodec {
     }
 
     /**
-     * Writes interleaved stereo 48 kHz sound to an .m4a (AAC-LC, 160 kb/s) a piece at a time, so
+     * Writes interleaved stereo 48 kHz sound to an .m4a (AAC-LC, 160 kb/s unless said) a piece at a time, so
      * a long clip never has to be held in memory whole. [write] as often as needed, then [finish]
      * (which also releases it); after a false from either, the file is no good.
      */
@@ -181,10 +191,10 @@ object PcmCodec {
         private var released = false
 
         companion object {
-            fun open(out: File): Encoder? {
+            fun open(out: File, bitRate: Int = 160_000): Encoder? {
                 val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 2).apply {
                     setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                    setInteger(MediaFormat.KEY_BIT_RATE, 160_000)
+                    setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
                     setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
                 }
                 val c = runCatching { MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC) }.getOrNull() ?: return null

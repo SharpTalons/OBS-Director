@@ -25,6 +25,8 @@ data class ObsRecordingSync(
     val updatedAt: Long = 0,
     /** an old plugin (before 0.10.0): no catalog, no SHA-256; fetched as Save as AAC did */
     val legacy: Boolean = false,
+    /** its sound is in the sessions it belongs to ([SessionSwap]), so the copy itself was let go of: still synced, never fetched again by itself */
+    val takenIn: Boolean = false,
 )
 
 object Sync {
@@ -56,7 +58,12 @@ object Sync {
     /** The next state of [s] after [e]. Pure, so every path can be tested. */
     fun reduce(s: ObsRecordingSync, e: Event, now: Long = System.currentTimeMillis()): ObsRecordingSync {
         val n = when (e) {
-            Event.Mark -> if (s.state == SYNCED) s else s.copy(state = WANTED, error = "")
+            Event.Mark -> when {
+                // asked for again after its sound went into the sessions: fetched afresh
+                s.takenIn -> ObsRecordingSync(s.file, WANTED)
+                s.state == SYNCED -> s
+                else -> s.copy(state = WANTED, error = "")
+            }
             Event.Unmark -> if (s.state == SYNCED) s else s.copy(state = NONE, error = "")
             is Event.Catalog -> when {
                 s.state == SYNCED -> s

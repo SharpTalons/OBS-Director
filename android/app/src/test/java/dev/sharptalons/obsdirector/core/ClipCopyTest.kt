@@ -116,3 +116,37 @@ class ClipCopyTest {
         assertFalse("half of the longer but not 80% of the shorter", same(long, booth("s", 40_000, 120_000)))
     }
 }
+
+class ClipTitleTest {
+    private val c = Clip("a", 0, 60_000, note = "Choir intro", name = "Sunday", number = 2)
+    private val rec = Recording("s1", 0, clips = listOf(c))
+
+    @Test fun aClipsOwnNameIsShownEverywhereItsNameIs() {
+        val t = c.copy(title = "  For the newsletter ")
+        assertEquals("For the newsletter", t.shortName())
+        assertEquals("For the newsletter", t.fullName())
+        assertEquals("For the newsletter", t.label)
+        assertEquals("Clip 2 – Choir intro", c.shortName())
+        assertEquals("Choir intro", c.label)
+        assertEquals("For the newsletter", t.copy(number = 0, name = "").shortName())
+    }
+
+    @Test fun theSuggestedNameIsTheClipsOwnWithCopy() {
+        assertEquals("Choir intro copy", ClipCopy.suggestName(listOf(rec), c))
+        val one = rec.copy(clips = listOf(c, c.copy(id = "b", title = "Choir intro copy")))
+        assertEquals("Choir intro copy 2", ClipCopy.suggestName(listOf(one), c))
+        assertEquals("a copy of a copy counts on", "Choir intro copy 2", ClipCopy.suggestName(listOf(one), one.clips[1]))
+        assertEquals("Clip 2 copy", ClipCopy.suggestName(listOf(rec), c.copy(note = "")))
+        assertEquals("Clip copy", ClipCopy.suggestName(listOf(rec), c.copy(note = "", number = 0)))
+        assertTrue(ClipCopy.suggestName(listOf(rec), c.copy(note = "x".repeat(300))).length <= ClipCopy.NAME_MAX)
+    }
+
+    @Test fun theCopyCarriesTheNameGiven() {
+        val made = ClipCopy.of(listOf(rec), rec, c, 0, 30_000, emptyList(), "n", 5, "PC", title = "  Short one ")
+        assertEquals("Short one", made.title)
+        assertEquals(3, made.number)
+        val back = kotlinx.serialization.json.Json.decodeFromString(Clip.serializer(), kotlinx.serialization.json.Json.encodeToString(Clip.serializer(), made))
+        assertEquals("Short one", back.title)
+        assertEquals("Short one.m4a", Exports.clipFileName(rec, made) + ".m4a")
+    }
+}

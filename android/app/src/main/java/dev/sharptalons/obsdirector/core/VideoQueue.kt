@@ -71,14 +71,19 @@ object VideoQueue {
             .joinToString("") { "%02x".format(it) }.take(12)
 
     /** The clip's fingerprint as the plugin works it out (BoothLists::signature) for a clip in file times. */
-    fun signature(c: Clip): String = print(cut(c), c.note)
+    fun signature(c: Clip): String = print(cut(c), c.label)
 
     /** The same, from a cut and a title. */
     fun signature(cut: String, title: String): String = print(cut, title)
 
     /**
      * Whether [job] was made of the cut [cut], whatever the clip was called then: its signature is that cut with the job's own
-     * title. A PC that gives no signature is taken at its word.
+     * title. A PC that gives no signature is taken at its word. A cut that only moved by lining up ([Moved]) is the same.
      */
-    fun sameCut(job: VideoJob, cut: String): Boolean = job.sig.isEmpty() || job.sig == print(cut, job.title)
+    fun sameCut(job: VideoJob, cut: String): Boolean = job.sig.isEmpty() || job.sig == print(cut, job.title) ||
+        Moved.of(job.file, job.clipId).any { it.now == cut && job.sig == print(it.was, job.title) }
+
+    /** Whether the clip changed since [job]'s video was made, [sig] being the booth list's signature of it now. */
+    fun changed(job: VideoJob, sig: String?): Boolean = sig != null && job.sig.isNotEmpty() && job.sig != sig &&
+        Moved.of(job.file, job.clipId).none { job.sig == print(it.was, job.title) && sig == print(it.now, job.title) }
 }

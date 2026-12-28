@@ -28,6 +28,7 @@ object T {
     val onPrimaryContainer = Color(0xFFD5E3FF)
     val secondaryContainer = Color(0xFF3C4758)
     val onSecondaryContainer = Color(0xFFD8E3F8)
+    val secondary = Color(0xFFBCC7DC)
     val tertiary = Color(0xFFDBBCE1)
     val tertiaryContainer = Color(0xFF573E5F)
     val onTertiaryContainer = Color(0xFFF8D8FE)
@@ -244,7 +245,7 @@ fun DirectorTheme(content: @Composable () -> Unit) {
             onPrimary = T.onPrimary,
             primaryContainer = T.primaryContainer,
             onPrimaryContainer = T.onPrimaryContainer,
-            secondary = Color(0xFFBCC7DC),
+            secondary = T.secondary,
             secondaryContainer = T.secondaryContainer,
             onSecondaryContainer = T.onSecondaryContainer,
             tertiary = T.tertiary,
@@ -285,12 +286,16 @@ object FeedbackTokens {
      *  15 ms fade, then compressed and brought up to −0.5 dBFS peak (−13 dBFS average) so it is
      *  full and clear. res/raw/touch_tap.wav, and src/web/tap.wav for the browser. */
     const val TAP_SOUND = "touch_tap"
-    /** Touch sound levels in Settings, on a loudness scale: 25, 50, 75 and 100% play at these dB. */
+    /** Touch sound levels in Settings, on a loudness scale: 25, 50, 75 and 100% play at these dB, the steps between in line. */
     val TAP_LEVEL_DB = floatArrayOf(-12f, -6f, -3f, 0f)
     /** The gain for a Touch sound setting, 0 = off. */
     fun tapGain(percent: Int): Float = when {
         percent <= 0 -> 0f
-        else -> 10f.pow(TAP_LEVEL_DB[((percent + 12) / 25 - 1).coerceIn(0, 3)] / 20f)
+        else -> {
+            val at = minOf(percent, 100) / 25f - 1
+            val i = at.toInt().coerceIn(0, TAP_LEVEL_DB.size - 2)
+            10f.pow((TAP_LEVEL_DB[i] + (TAP_LEVEL_DB[i + 1] - TAP_LEVEL_DB[i]) * (at - i)) / 20f)
+        }
     }
     /** Taps can overlap when tapping fast. */
     const val TAP_STREAMS = 3

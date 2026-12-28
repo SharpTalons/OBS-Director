@@ -99,7 +99,7 @@ object ClipKeeper {
 
     /** Whether all that can come of clip [c]'s sound has come from the PC. */
     private fun obsReady(r: Recording, c: Clip) =
-        RestoreFile.sound(RestoreFile.obsFiles(r, c), { SyncManager.of(it).state }, { obsCopy(it) != null }, cutFailed = false) == RestoreFile.Sound.ADD
+        RestoreFile.sound(RestoreFile.obsFiles(r, c), SyncManager::stateFor, { obsCopy(it) != null }, cutFailed = false) == RestoreFile.Sound.ADD
 
     /**
      * A clip whose sound is gone takes its own copy from the OBS recordings' sound: from all that hold it, or from the one
@@ -167,6 +167,6 @@ object ClipKeeper {
 
     /** Every clip of every recording that has no copy of its own yet: done once after the update, and after a crash. */
     fun catchUp() {
-        for (r in ClipStore.recordings.value) for (c in r.clips) if (c.ownFile.isEmpty() || fileOf(c) == null) schedule(r.file, c.id)
+        for (r in ClipStore.recordings.value) for (c in r.clips) if (c.ownFile.isEmpty() || c.ownToMs <= c.ownFromMs || fileOf(c) == null) schedule(r.file, c.id)
     }
 }

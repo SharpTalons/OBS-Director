@@ -43,13 +43,20 @@ class RecordedStretchesTest {
         return listSessions(list, obs, emptyMap(), "Me").first.map { it.id }
     }
 
+    /** the recordings each card holds */
+    private fun held(list: List<Recording>): List<List<String>> {
+        val obs = list.flatMap { r -> r.obs.map { ObsRecording(it.file, start, it.toMs, false) } }.distinctBy { it.file }
+        return listSessions(list, obs, emptyMap(), "Me").first.map { s -> s.files.map { it.file } }
+    }
+
     @Test fun withThePcNeverConnectedTheNameAndTheLogAgree() {
         sent(); log({ true })
         val healed = heal(listOf(session()))
         val span = healed.single().obs.single()
         assertEquals(file, span.file)
         assertEquals(5_000, span.fromMs)
-        assertEquals(listOf(file), listed(healed))
+        assertEquals(listOf(id), listed(healed))
+        assertEquals(listOf(listOf(file)), held(healed))
         assertEquals("run twice, nothing changes", healed, heal(healed))
     }
 
@@ -65,7 +72,8 @@ class RecordedStretchesTest {
 
     @Test fun thePcAloneIsEnough() {
         val healed = heal(listOf(session()), mapOf(file to start + 5_000), mapOf(file to 17 * min))
-        assertEquals(listOf(file), listed(healed))
+        assertEquals(listOf(id), listed(healed))
+        assertEquals(listOf(listOf(file)), held(healed))
     }
 
     @Test fun aLogThatSaysNotRecordingKeepsTheSession() {
@@ -84,9 +92,10 @@ class RecordedStretchesTest {
         val healed = heal(listOf(session(38)))
         val span = healed.single().obs.single()
         assertEquals(true, span.toMs - span.fromMs in 3 * min..4 * min)
-        assertEquals(listOf(file), listed(healed))
-        // the rule itself, for a list that was never lost: any stretch and the session isn't listed on its own, none and it is
-        assertEquals(listOf(file), listed(listOf(session(38, rebuilt = false, obs = listOf(ObsSpan(file, 0, 3 * min, 0))))))
+        assertEquals(listOf(id), listed(healed))
+        assertEquals(listOf(listOf(file)), held(healed))
+        // the rule itself, for a list that was never lost: a session with its sound keeps its card, recorded or not
+        assertEquals(listOf(id), listed(listOf(session(38, rebuilt = false, obs = listOf(ObsSpan(file, 0, 3 * min, 0))))))
         assertEquals(listOf(id), listed(listOf(session(38, rebuilt = false))))
         assertEquals("a list that was never lost is not touched", listOf(session(38, rebuilt = false)), heal(listOf(session(38, rebuilt = false))))
     }
@@ -96,6 +105,7 @@ class RecordedStretchesTest {
         val entry = Recording(file, start + 5_000, durationMs = 5 * min, rebuilt = true, clips = listOf(clip.copy(startMs = 2 * min - 5_000, endMs = 3 * min - 5_000)))
         val healed = heal(listOf(session(clips = listOf(clip)), entry), mapOf(file to start + 5_000), mapOf(file to 17 * min))
         assertEquals(1, healed.sumOf { r -> r.clips.count { it.id == "c" } })
-        assertEquals(listOf(file), listed(healed))
+        assertEquals(listOf(id), listed(healed))
+        assertEquals(listOf(listOf(file)), held(healed))
     }
 }

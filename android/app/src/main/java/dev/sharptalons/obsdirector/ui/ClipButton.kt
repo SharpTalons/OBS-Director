@@ -96,7 +96,10 @@ internal fun onHeld(running: Boolean, enabled: Boolean, canClip: Boolean): ClipP
 }
 
 /** The small words under Start clip. */
-internal fun holdHint(sec: Int): String = "Hold: last " + if (sec < 60) "$sec s" else "${sec / 60} min"
+internal fun holdHint(sec: Int): String = "Hold: last " + lastWords(sec)
+
+/** How far back Clip that reaches, as it is named: "30 s", "1 min", "90 s", "2 min". */
+internal fun lastWords(sec: Int): String = if (sec > 0 && sec % 60 == 0) "${sec / 60} min" else "$sec s"
 
 /** The long press, as a screen reader names it. */
 internal fun clipThatName(sec: Int): String = "Clip that, save the last " + if (sec < 60) "$sec seconds" else "${sec / 60} minute"

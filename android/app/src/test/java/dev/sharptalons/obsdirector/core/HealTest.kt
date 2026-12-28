@@ -154,7 +154,9 @@ class HealTest {
             }
         }
         val lines = listLines(sessions, loose, { true }, ListFilter(), { false }, false)
-        assertEquals(listOf("d", "c", "b", "o", "a", "f", "e"), rows(lines))
+        // the two recordings of one session are one card, its clips in its own order
+        assertEquals(listOf(2), sessions.filter { "b" in it.clips.map { x -> x.c.id } }.map { it.files.size })
+        assertEquals(listOf("d", "b", "o", "a", "c", "f", "e"), rows(lines))
         assertEquals(listOf("2026-03-21", "2026-03-14", "2026-03-07", "2026-02-20", "2026-02-01"), lines.filterIsInstance<Line.DayHead>().map { it.day })
         assertTrue(sessions.none { dateKey(it.at) == dateKey(now) })
     }

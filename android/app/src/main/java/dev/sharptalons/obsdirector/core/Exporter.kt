@@ -62,7 +62,7 @@ object Exporter {
 
     private fun tagNames(c: Clip) = c.tags.map { whole(Tag.of(it)?.label ?: it) }
 
-    private fun nameOf(c: Clip, i: Int) = whole(c.note).trim().replace(Regex("\\s+"), " ").ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }
+    private fun nameOf(c: Clip, i: Int) = whole(c.label).trim().replace(Regex("\\s+"), " ").ifBlank { "Clip ${c.number.takeIf { it > 0 } ?: (i + 1)}" }
 
     private fun markers(d: ClipListData): List<Marker> = d.clips.flatMapIndexed { i, c ->
         fun mark(from: Long, to: Long, name: String, tags: String, colour: String, cut: Boolean): Marker {

@@ -54,7 +54,7 @@ fun GuideSheet(onDone: () -> Unit) {
         0 -> "You're connected" to "The app is linked to OBS Director on $pc. The top of Monitor says so. If it ever says it lost the connection, check the phone's Wi-Fi and that OBS is open there."
         1 -> "Listen to the mix" to "Switch on Listen on Monitor to hear what OBS records, through this phone or your earbuds, and see its level. The live mix is lowered while you play a clip."
         else -> "Clip the moments" to "Tap Start clip when something worth keeping begins and End when it's over. Missed the start? Hold Start clip for 1 second: Clip that saves the last " +
-            (if (settings.clipLastSec < 60) "${settings.clipLastSec} s" else "1 min") + ". Trim any clip later."
+            lastWords(settings.clipLastSec) + ". Trim any clip later."
     }
     BoxSheet(title, "Step ${step + 1} of 3", onClose = onDone, closeName = "Close the guide",
         main = BoxKey(if (last) "Start" else "Next") { if (last) onDone() else step++ },

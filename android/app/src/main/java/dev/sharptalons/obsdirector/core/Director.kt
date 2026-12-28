@@ -157,6 +157,25 @@ object Director {
         SafeWrite.later(to.path) { SafeWrite.text(to, text) }
     }
 
+    /** Recording [file]'s clips moved by lining up alone ([Moved]): a list sent with the old times is still up to date. */
+    internal fun movedSent(file: String, was: List<Clip>, now: List<Clip>) {
+        val old = ClipLists.signatures(was)
+        val moves = ClipLists.signatures(now).mapNotNull { (id, sig) ->
+            val before = old[id]
+            if (before == null || before == sig || !ClipLists.nearly(before, sig)) null else id to (before to sig)
+        }.toMap()
+        if (moves.isEmpty()) return
+        fun on(sigs: Map<String, String>) = sigs.mapValues { (id, sig) -> moves[id]?.takeIf { it.first == sig }?.second ?: sig }
+        sentClipLists[file]?.let { sentClipLists[file] = on(it) }
+        tooLarge[file]?.let { tooLarge[file] = on(it) }
+        val sent = sentState.value[file] ?: return
+        val next = sentState.value + (file to sent.copy(sigs = on(sent.sigs)))
+        sentState.value = next
+        val to = File(app.filesDir, "sent-lists.json")
+        val text = kotlinx.serialization.json.Json.encodeToString(next)
+        SafeWrite.later(to.path) { SafeWrite.text(to, text) }
+    }
+
     private val listenState = MutableStateFlow(true)
     val listening: StateFlow<Boolean> get() = listenState
     private val levelsState = MutableStateFlow(Levels())
@@ -1271,7 +1290,7 @@ object Director {
         }
         for (r in recs) {
             if (!r.session) { add(ObsRecording(r.file, r.startedAt, r.durationMs, false)); continue }
-            for (span in r.obs) add(ObsRecording(span.file, r.startedAt + span.fromMs - span.fileStartMs, span.fileStartMs + span.toMs - span.fromMs, false,
+            for (span in r.obs) add(ObsRecording(span.file, r.startedAt + span.fromMs - span.obsStartMs, span.obsStartMs + span.toMs - span.fromMs, false,
                 endedAt = r.startedAt + span.toMs))
         }
         if (s.recActive && s.file.isNotBlank()) add(ObsRecording(s.file, System.currentTimeMillis() - s.fileTimeMs, s.fileTimeMs, true))

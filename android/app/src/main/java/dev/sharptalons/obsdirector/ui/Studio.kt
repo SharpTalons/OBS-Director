@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
@@ -370,7 +371,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val tracking = remember { StudioTracking(context.applicationContext, scope) }.also { ui.tracking = it }
     val tracked = ui.canvasTracked(p)
     fun trackingOff(why: String) { ed.trackOff(); Director.toast(why) }
-    LaunchedEffect(tracked != null, p.parts) { if (tracked != null) tracking.find(p.parts, ::trackingOff) else tracking.stop() }
+    LaunchedEffect(tracked != null, p.parts, p.follows) { if (tracked != null) tracking.find(p.parts, p.follows, ::trackingOff) else tracking.stop() }
     val lost = if (tracked == null) emptyList() else SubjectPlan.lostSpans(p.parts) { tracking.track(it, tracked, p.follows) }
 
     // the preview: the parts played gaplessly, the song with them
@@ -525,7 +526,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         // with Track subject, the looking finishes first: never a video with the person cut off for want of it
         if (ui.canvasTracked(proj) == null) make()
         else waiting = scope.launch {
-            val ready = tracking.ready(proj.parts, ::trackingOff)
+            val ready = tracking.ready(proj.parts, proj.follows, ::trackingOff)
             if (progress == null) return@launch // the export's own Stop: nothing to say
             if (ready) make() else { progress = null; tracking.stoppedWhy(ed.project.track)?.let(Director::toast) }
         }
@@ -651,6 +652,15 @@ internal val StudioCat.icon: ImageVector get() = when (this) {
     StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.Title
 }
 
+/** The shapes of the Canvas row, from the most upright to the widest. */
+internal val CANVAS_SHAPES = listOf(StudioExport.Shape.TALL, StudioExport.Shape.PORTRAIT, StudioExport.Shape.SQUARE, StudioExport.Shape.CLASSIC, StudioExport.Shape.WIDE)
+
+/** The thin upright line between the keys that aren't a shape and the shapes: only to be seen, not read out. */
+@Composable
+private fun RowScope.ToolLine() {
+    Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(32.dp).background(T.outlineVariant).align(Alignment.CenterVertically))
+}
+
 /** The tool row: the chosen thing's tools after Done, or the open tab's with its main add key first. */
 @Composable
 private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadingMusic: Boolean, onSong: () -> Unit) {
@@ -679,9 +689,9 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
         }
         return
     }
-    // Canvas has seven keys for a video, Track subject the last: they share the width, so all are in sight. With large text or on
-    // a narrow phone there isn't room for that, and the row scrolls
-    val roomForAll = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 360.dp && !bigText()
+    // Canvas has eight keys and a line for a video: they share the width only where each has room for its name. Elsewhere the row
+    // scrolls, opened at its start, where the two keys that aren't a shape and the line are
+    val roomForAll = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp && !bigText()
     ToolRow(fit = chosen == null && video && ui.tab == StudioCat.CANVAS && roomForAll) {
         when (chosen) {
             is Pick.Words -> {
@@ -758,8 +768,6 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
             }
             null -> when (ui.tab) {
                 StudioCat.CANVAS -> {
-                    if (video) ToolKey("As filmed", StudioIcons.shape(side.videoAspect ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
-                    StudioExport.Shape.entries.forEach { sh -> ToolKey(sh.label, StudioIcons.shape(sh.ratio), on = p.shape == sh || (!video && p.shape == null && sh == StudioExport.Shape.TALL)) { ed.edit { copy(shape = sh) } } }
                     ToolKey(if (p.fill) "Fill" else "Fit", if (p.fill) Icons.Outlined.Crop else Icons.Outlined.FitScreen, on = p.fill) { ed.edit { copy(fill = !fill) } }
                     if (video) ToolKey("Track subject", StudioIcons.track, on = p.track, state = if (p.track) "On" else "Off") {
                         val canvas = SubjectPlan.canvas(p)
@@ -771,6 +779,9 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                             else -> ed.edit { copy(track = true) }
                         }
                     }
+                    ToolLine()
+                    if (video) ToolKey("As filmed", StudioIcons.shape(side.videoAspect ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
+                    CANVAS_SHAPES.forEach { sh -> ToolKey(sh.label, StudioIcons.shape(sh.ratio), on = p.shape == sh || (!video && p.shape == null && sh == StudioExport.Shape.TALL)) { ed.edit { copy(shape = sh) } } }
                 }
                 StudioCat.TRIM -> {
                     val inside = p.parts.indices.any { i -> val s = Cuts.startOf(p.parts, i); ui.t > s && ui.t < s + p.parts[i].lengthMs }

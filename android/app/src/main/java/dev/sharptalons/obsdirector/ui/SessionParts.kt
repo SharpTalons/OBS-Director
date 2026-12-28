@@ -253,7 +253,7 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
     // the sound itself: each entry's loudness through its spans of this file (a star or a note doesn't change it)
     val sources = remember(all, o?.file) {
         if (o == null) emptyList() else all.mapNotNull { rec ->
-            val spans = rec.obsSpans().filter { it.file == o.file }.map { Triple(it.fromMs, it.toMs, it.fileStartMs) }
+            val spans = rec.obsSpans().filter { it.file == o.file }.map { Triple(it.fromMs, it.toMs, it.obsStartMs) }
             if (spans.isEmpty()) null else rec.file to (rec.envelope to spans)
         }
     }
@@ -521,10 +521,12 @@ internal fun CardPart(sides: Dp = CARD_INSET, ends: Boolean = false, content: @C
 
 /** A folded session's real sound, 36 dp, its clips lit; a tap opens the session. A plain quiet line when its sound isn't known. */
 @Composable
-internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<Float>>, title: String, onOpen: () -> Unit) {
+internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<Float>>, title: String, lengthMs: Long = 0,
+                        obs: List<Pair<Long, Long>> = emptyList(), onOpen: () -> Unit) {
     // 48 dp to touch, the sound drawn 36 dp high in it
     Box(Modifier.fillMaxWidth().padding(bottom = 6.dp).height(48.dp).clickable(role = Role.Button, onClickLabel = "Open", onClick = onOpen)
-        .semantics { contentDescription = "The sound of $title" }.padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(SoundGround)) {
+        .semantics { contentDescription = "The sound of $title" + (swappedWords(obs)?.let { ". $it" } ?: "") }.padding(vertical = 6.dp)
+        .clip(RoundedCornerShape(10.dp)).background(SoundGround).obsMarks(shares(obs, lengthMs))) {
         if (lit.isNotEmpty()) Canvas(Modifier.fillMaxSize()) {
             lit.forEach { r -> val x0 = r.start * size.width; drawRect(T.litStretch, Offset(x0, 0f), Size(maxOf(4.dp.toPx(), r.endInclusive * size.width - x0), size.height)) }
         }
@@ -539,7 +541,8 @@ internal fun FoldedStrip(peaks: FloatArray?, lit: List<ClosedFloatingPointRange<
  */
 @Composable
 internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?, playing: Boolean,
-                       sound: SessionSound, said: String?, onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, onPlay: () -> Unit, tone: DayTone) {
+                       sound: SessionSound, said: String?, onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, onPlay: () -> Unit, tone: DayTone,
+                       obs: List<Pair<Long, Long>> = emptyList()) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.padding(bottom = 0.dp)) {
@@ -560,8 +563,9 @@ internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long
                         contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Headphones, null, tint = T.muted, modifier = Modifier.size(24.dp)) }
                 }
             }
-            Box(Modifier.weight(1f)) { SessionWave(peaks, lengthMs, spans, numbers, headMs, onSeek, onNumber, height = 56.dp, tone = tone) }
+            Box(Modifier.weight(1f)) { SessionWave(peaks, lengthMs, spans, numbers, headMs, onSeek, onNumber, height = 56.dp, tone = tone, obs = obs) }
         }
+        if (obs.isNotEmpty()) ObsLegend(Modifier.padding(start = 66.dp, top = 4.dp))
         val line = when {
             said != null -> said to T.warning
             headMs != null -> clipLength(headMs) + " of " + clipLength(lengthMs) to T.text2
@@ -580,7 +584,7 @@ internal fun OpenSound(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long
  */
 @Composable
 internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Long, Long>>, numbers: List<Int>, headMs: Long?,
-                         onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, height: Dp = 48.dp, tone: DayTone) {
+                         onSeek: (Long) -> Unit, onNumber: (Int) -> Unit, height: Dp = 48.dp, tone: DayTone, obs: List<Pair<Long, Long>> = emptyList()) {
     val seek by rememberUpdatedState(onSeek)
     val len by rememberUpdatedState(lengthMs.coerceAtLeast(1))
     var scrub by remember { mutableStateOf<Float?>(null) } // a share of the width, while dragging
@@ -618,7 +622,7 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
             val lit = spans.map { (a, b) -> (a.toFloat() / len)..(b.toFloat() / len) }
             Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(12.dp)).background(SoundGround).testTag("sessionWave")
                 .semantics {
-                    contentDescription = "The session's sound"
+                    contentDescription = "The session's sound" + (swappedWords(obs)?.let { ". $it" } ?: "")
                     stateDescription = headMs?.let { clipLength(it) + " of " + clipLength(len) } ?: clipLength(len)
                     progressBarRangeInfo = ProgressBarRangeInfo((headMs ?: 0L).toFloat() / len, 0f..1f)
                     setProgress { v -> seek((v.coerceIn(0f, 1f) * len).toLong()); true }
@@ -630,7 +634,7 @@ internal fun SessionWave(peaks: FloatArray?, lengthMs: Long, spans: List<Pair<Lo
                         onDragEnd = { scrub?.let { seek((it * len).toLong()) }; scrub = null },
                         onDragCancel = { scrub = null },
                     ) { ch, _ -> scrub = (ch.position.x / size.width).coerceIn(0f, 1f) } // where the finger is
-                }) {
+                }.obsMarks(shares(obs, len))) {
                 val hl = T.primary.copy(alpha = 0.18f)
                 Canvas(Modifier.fillMaxSize()) {
                     lit.forEach { r ->
@@ -676,7 +680,7 @@ internal fun rememberRowCard(x: ListClip): Pair<VideoCard?, PhoneVideo?> {
         value = if (video == null) null else withContext(Dispatchers.IO) { runCatching { VideoEdit.change(video, inFile, x.r, x.c) }.getOrNull() }
     }
     val ch = change?.takeIf { !it.none && video != null && video.keptAs != VideoEdit.sigOf(inFile) }
-    val outdated = job?.done == true && sig != null && job.sig.isNotEmpty() && job.sig != sig
+    val outdated = job?.done == true && dev.sharptalons.obsdirector.core.VideoQueue.changed(job, sig)
     val requests by Booth.requests.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
     return videoCard(videoFacts(available, controller, video, coming[key], ch, job, outdated, wanted[key], rememberQueuePlace(job), inFile.startMs,
@@ -697,13 +701,12 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
     val big = bigText()
     val bg by animateColorAsState(when { flashing -> T.primary.copy(alpha = 0.26f); selected -> T.secondaryContainer.copy(alpha = 0.55f); else -> T.surface }, label = "flash")
     val hairline = if (last) Color.Transparent else T.border
-    val title = x.c.note.ifBlank { clipTitle(x.r, x.c) }
+    val title = x.c.label.ifBlank { clipTitle(x.r, x.c) }
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
     val status = rowStatus(card, choppy = remember(x.c, x.r.sessionGaps, x.r.gaps) {
-        !(x.c.audioSource == "obs" && x.c.repairedFile.isNotEmpty()) && ClipRepair.choppy(x.c, x.r) })
+        soundLabel(x.r, x.c) != "OBS sound" && ClipRepair.choppy(x.c, x.r) })
     val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED && it.act != null }
-    // in an OBS recording its time in the recording; else the time of day it was made
-    val time = (if (x.file != null && x.inFile != null) BoothClock.hms(x.inFile.startMs) else clipClock(x.r, x.c)) + " · " + x.by
+    val time = x.clock + " · " + x.by
     Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
         .drawBehind {
             val inset = CARD_INSET.toPx()
@@ -892,8 +895,9 @@ internal fun MenuRow(icon: ImageVector, label: String, danger: Boolean = false, 
 /** The kept session's ⋮: Make a clip from the sound, how long it is kept, and Delete this session. */
 @Composable
 internal fun KeptMenu(r: Recording, sub: String, hasSound: Boolean, onMake: () -> Unit, onDelete: () -> Unit, onDismiss: () -> Unit) {
+    // the session going on now is still being saved: it can't be deleted
     MenuSheet(recordingTitle(r), sub, onDismiss) { done ->
         if (hasSound) MenuRow(Icons.Outlined.ContentCut, "Make a clip from the sound") { done(); onMake() }
-        MenuRow(Icons.Outlined.Delete, "Delete this session", danger = true) { done(); onDelete() }
+        if (!r.live) MenuRow(Icons.Outlined.Delete, "Delete this session", danger = true) { done(); onDelete() }
     }
 }

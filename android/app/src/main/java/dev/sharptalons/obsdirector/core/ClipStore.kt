@@ -66,6 +66,16 @@ object ClipStore {
     /** Whether the save numbered [n], or a newer one, is on storage. */
     internal fun isWritten(n: Long = ticket) = written >= n
 
+    /** Whether the newest list is on storage, asking for it to be written again if the last write failed. */
+    internal fun stored(): Boolean {
+        SafeWrite.flush()
+        if (!isWritten()) {
+            synchronized(this) { save(state.value) }
+            SafeWrite.flush()
+        }
+        return isWritten()
+    }
+
     /** what deleted.json says now */
     private var deletedWritten = Deleted()
 
@@ -359,7 +369,9 @@ object ClipStore {
         for (inc in incoming) {
             back(inc.file, inc.clips.flatMap(::names))
             val have = list.firstOrNull { it.file == inc.file }
+            // a list from before minutes were filled in ([SessionSwap]): its moments are later now
             val fresh = inc.clips.filter { c -> names(c).none { it in known } }
+                .let { new -> if (have == null) new else SwapPlan.lacking(have, inc).let { f -> new.map { SwapPlan.later(it, f) } } }
             known += fresh.flatMap(::names)
             if (have == null) {
                 if (emptied(inc, fresh)) continue

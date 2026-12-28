@@ -274,7 +274,9 @@ internal fun unrecordedNow(file: String, clipId: String, job: VideoJob?, onPhone
     val note = recs.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId } }?.note.orEmpty()
     return unrecordedInVideo(recs, file, clipId, { Director.liveSpans(it.file) ?: it.obsSpans() }) { cut ->
         if (made != null) VideoQueue.sameCut(made, cut)
-        else onPhone!!.let { v -> cut == VideoQueue.cut(Clip(clipId, v.fromMs, v.toMs, skips = v.skips)) && (v.sig.isEmpty() || v.sig == VideoQueue.signature(cut, note)) }
+        else onPhone!!.let { v ->
+            val made = VideoQueue.cut(Clip(clipId, v.fromMs, v.toMs, skips = v.skips))
+            dev.sharptalons.obsdirector.core.Moved.same(clipId, cut, made) && (v.sig.isEmpty() || v.sig == VideoQueue.signature(made, note)) }
     }
 }
 

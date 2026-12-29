@@ -69,6 +69,7 @@ const newId = () => {
 
 function icon(name, size = 20) {
 	const paths = {
+		tighten: '<path d="M4 5v14M20 5v14M7 12h3.5M17 12h-3.5M9 9.5l2.5 2.5L9 14.5M15 9.5 12.5 12l2.5 2.5"/>',
 		startHere: '<path d="M4 6v12M20 12H8M13 7l-5 5 5 5"/>',
 		endHere: '<path d="M20 6v12M4 12h12M11 7l5 5-5 5"/>',
 		moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
@@ -414,6 +415,7 @@ function keepRecordings() {
 function saveRecordings() {
 	keepRecordings();
 	checkWishes();
+	setTimeout(reaskVideos, 0);
 	scheduleClipLists();
 	render();
 }
@@ -2167,10 +2169,16 @@ function wavBlob(rate, L, R) {
  */
 async function shareClipAudio(r, c) {
 	const w = await clipWav(r, c);
-	if (!w) return;
+	if (w) await shareWav(r, c, w);
+}
+/** [w] ([clipWav]) to the share sheet, with [text] where it takes words too; otherwise downloaded. Called straight from a tap
+ * when [w] is ready, so share() still has it. */
+async function shareWav(r, c, w, text = '') {
 	const file = new File([w.blob], w.name, { type: 'audio/wav' });
 	if (navigator.canShare && navigator.canShare({ files: [file] })) {
-		try { await navigator.share({ files: [file], title: clipName(c, r) }); return; } catch (e) {
+		const data = { files: [file], title: clipName(c, r) };
+		if (text && navigator.canShare(Object.assign({ text }, data))) data.text = text;
+		try { await navigator.share(data); return; } catch (e) {
 			if (e && e.name === 'AbortError') return;
 			applog.add('W', 'Sharing the clip failed: ' + (e && e.name));
 		}
@@ -3692,7 +3700,7 @@ async function listOwnCut(file, c) {
  * of this browser's own clip that isn't on it ([personal]); [fileClip] is the clip in file times either way. One video is one
  * job: a second tap sends nothing.
  */
-async function requestVideo({ file, clipId, fileClip, personal }) {
+async function requestVideo({ file, clipId, fileClip, personal, quiet }) {
 	view.queueOpen = false;
 	if (state.link !== 'connected') return toast('Connect to the PC first.');
 	const key = file + '|' + clipId;
@@ -3707,7 +3715,8 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 	/* a listener's request waits for the controller: one is enough */
 	if (booth.requests.some((q) => q.file === file && q.clip.id === clipId)) return toast('Asked already. Waiting for the controller.');
 	if (booth.sending && booth.sending.has(key)) return;
-	if (Queue.standing(allJobs(), file, clipId, cut)) return toast(streamHolds() ? askedWords(true) : 'Already in the queue.');
+	const remember = () => { if (own && state.canSendClipList) { askedVideos[key] = { file, clipId, cut: Queue.cut(own) }; saveAsked(); } };
+	if (Queue.standing(allJobs(), file, clipId, cut)) { remember(); return quiet ? undefined : toast(streamHolds() ? askedWords(true) : 'Already in the queue.'); }
 	booth.sending = booth.sending || new Set();
 	booth.sending.add(key);
 	booth.pending.set(key, { id: 'asked:' + key, file, clipId, n: fileClip.number || 0, title, by: settings.deviceName, sig: Queue.signature(cut, title), state: 'waiting', progress: 0, created: Date.now() });
@@ -3726,6 +3735,7 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 		if (!res.ok) return done(leftOnPurpose(res) ? null : boothWords(res.error));
 	}
 	wishAskedAgain(file, clipId, cut);
+	remember();
 	/* "now" for a PC from before 0.37, which would else wait for the service to end */
 	const args = { file, clipId, when: 'now' };
 	if (personal) args.clip = boothClipJson(fileClip);
@@ -3736,7 +3746,8 @@ async function requestVideo({ file, clipId, fileClip, personal }) {
 	/* the card says it too, but asking from a row, a menu or the booth list shows no card */
 	const whole = recordings.map(withOpen).find((r) => r.clips.some((c) => c.id === clipId));
 	const gap = whole && notRecordedWords(whole, whole.clips.find((c) => c.id === clipId), file);
-	done(!d ? (leftOnPurpose(res) ? null : boothWords(res.error)) : d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
+	if (!d) forgetAsked(key);
+	done(!d ? (leftOnPurpose(res) ? null : boothWords(res.error)) : quiet ? null : d.state === 'waiting_approval' ? 'Asked. The video is made once the controller says yes.'
 		: askedWords(d.already) + (gap ? ' ' + gap : ''));
 }
 
@@ -3801,6 +3812,29 @@ function wishAskedAgain(file, clipId, cut) {
 	const w = wishFor(file, clipId);
 	if (w) { Object.assign(w, { cut, mine: ownCut(file, clipId) || '' }); saveWishes(); }
 }
+/* What this browser (the controller) asked the PC to make and hasn't downloaded: {file|clip: {file, clipId, cut}}. */
+let askedVideos = store.get('askedVideos', {});
+const saveAsked = () => store.set('askedVideos', askedVideos);
+function forgetAsked(key) { if (askedVideos[key]) { delete askedVideos[key]; saveAsked(); } }
+/** A clip cut anew after its video was asked for, and before it came here: asked again, once for each new cut. */
+function reaskVideos() {
+	if (state.link !== 'connected' || !booth.available || !booth.listed || !state.canSendClipList) return;
+	for (const key of new Set([...Object.keys(askedVideos), ...Object.keys(wishes)])) {
+		const w = wishes[key], a = askedVideos[key], { file, clipId } = a || w;
+		const own = ClipLists.of(file).find((x) => x.id === clipId), was = a ? a.cut : w.mine;
+		if (!own) { forgetAsked(key); continue; }
+		const now = Queue.cut(own);
+		if (!was || Queue.sameCut({ clipId, sig: Queue.signature(was, '') }, now)) continue;
+		if ((booth.sending && booth.sending.has(key)) || fetching.has(key)) continue;
+		const jobs = allJobs().filter((j) => j.file === file && j.clipId === clipId && !j.kind).sort((x, y) => y.created - x.created);
+		/* one stopped by hand stays stopped */
+		if (jobs[0] && jobs[0].state === 'cancelled') { forgetAsked(key); continue; }
+		askedVideos[key] = { file, clipId, cut: now }; saveAsked();
+		if (jobs.some((j) => Queue.sameCut(j, now) && !['cancelled', 'failed', 'missing'].includes(j.state))) { wishAskedAgain(file, clipId, now); continue; }
+		const onList = (booth.lists[file] || []).find((b) => b.id === clipId);
+		requestVideo({ file, clipId, fileClip: own, personal: !(onList && onList.state === 'official'), quiet: true });
+	}
+}
 /** A clip deleted (in any way) takes its wish with it. */
 function checkWishes() {
 	for (const [key, w] of Object.entries(wishes)) if (w.mine && ownCut(w.file, w.clipId) === null) forgetWish(key);
@@ -3815,6 +3849,7 @@ function wishNext(w, mineNow, jobs) {
 /** A wanted video sets off once its job is done, this browser is connected and the controller, and the PC's list has come. */
 function followWishes() {
 	if (state.link !== 'connected' || !booth.available || !booth.listed || !state.canSendClipList) return;
+	reaskVideos();
 	for (const [key, w] of Object.entries(wishes)) {
 		const [next, job] = wishNext(w, ownCut(w.file, w.clipId), booth.jobs);
 		if (next === 'drop') forgetWish(key);
@@ -4194,7 +4229,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.listFor, view.lists && view.lists.card, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.tighten ? view.tighten.key + !!view.tighten.sound : '', view.share ? view.share.key + !!view.share.busy : '', view.listFor, view.lists && view.lists.card, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -4719,22 +4754,27 @@ function nameBox(first) {
 }
 
 /* ---------- the app: navigation and pages ---------- */
-function appView() {
-	/* the navigation is chrome: plain grey icons, the current page in the text colour; colour stays for status */
-	/* four places, as in the app; Stream and PC opens from the strip of figures on Monitor */
+/** The tab the page shown belongs to. */
+const currentTab = () => (view.name === 'recording' || view.name === 'videos' ? 'recordings' : view.name === 'stream' ? (view.streamFrom === 'settings' ? 'settings' : 'monitor') : view.name);
+/** The navigation is chrome: plain grey icons, the current page in the text colour; colour stays for status. Four places, as
+ * in the app; Stream and PC opens from the strip of figures on Monitor. */
+function mainNav(cls, go) {
 	const nav = [['monitor', 'Monitor', 'head'], ['recordings', 'Recordings', 'library'], ['desk', 'Desk', 'chat'], ['settings', 'Settings', 'tune']];
-	const current = view.name === 'recording' || view.name === 'videos' ? 'recordings' : view.name === 'stream' ? (view.streamFrom === 'settings' ? 'settings' : 'monitor') : view.name;
+	const current = currentTab();
+	return h('nav.nav' + cls, { 'aria-label': 'Main' },
+		nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-label': label, 'aria-current': current === id ? 'page' : 'false', onclick: () => go(id) },
+			h('span.nav-icon', icon(sw, 24)), h('span.nav-label', label),
+			id === 'desk' && state.deskUnread ? h('span.count' + (state.deskAlert === 2 ? '.severe' : state.deskAlert === 1 ? '.alert' : ''),
+				{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
+				state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
+		h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION));
+}
+function appView() {
 	const page = { monitor: monitorPage, stream: streamPage, recordings: recordingsPage, recording: recordingsPage, videos: videosPage, settings: settingsPage }[view.name] || monitorPage;
 	/* the unread count as Desk opens, for its unread line; then it's read */
 	if (view.name === 'desk') { if (!desk.open) { desk.open = true; desk.unreadAt = state.deskUnread; desk.follow = true; } state.deskUnread = 0; state.deskAlert = 0; setTimeout(reportSeen, 0); } else desk.open = false;
 	return h('div.app',
-		h('nav.nav', { 'aria-label': 'Main' },
-			nav.map(([id, label, sw]) => h('button', { type: 'button', 'aria-label': label, 'aria-current': current === id ? 'page' : 'false', onclick: () => { if (id === 'settings' && view.name === 'settings') view.setPage = null; view.name = id; view.open = null; render(); } },
-				h('span.nav-icon', icon(sw, 22)), h('span.nav-label', label),
-				id === 'desk' && state.deskUnread ? h('span.count' + (state.deskAlert === 2 ? '.severe' : state.deskAlert === 1 ? '.alert' : ''),
-					{ 'aria-label': state.deskUnread + ' unread' + (state.deskAlert === 2 ? ', including a severe alert' : state.deskAlert === 1 ? ', including an alert' : '') },
-					state.deskUnread > 99 ? '99+' : state.deskUnread) : null)),
-			h('div.nav-foot', 'Plugin ' + (state.plugin || '–') + ' · page ' + VERSION)),
+		mainNav('', (id) => { if (id === 'settings' && view.name === 'settings') view.setPage = null; view.name = id; view.open = null; render(); }),
 		bottomDock(),
 		/* the slim not-connected line stands above the page and never scrolls away */
 		h('div.main-col', ncLine(),
@@ -6227,7 +6267,7 @@ function swapRow(line, key, onAct) {
 	const ic = line.wrong ? 'alert' : /^OBS’s sound( is in|$)/.test(line.words) ? 'check' : line.progress != null ? 'sync' : 'head';
 	return h('div.swap-line' + (line.wrong ? '.wrong' : ''),
 		h('div.swap-words', { role: 'status' }, icon(ic, 20), h('span', line.words)),
-		line.act ? h('button.swap-act', { type: 'button', 'data-key': 'swap:' + key, onclick: () => onAct(line.act) }, line.act) : null,
+		line.act ? h('button.swap-act', { type: 'button', 'data-key': 'swap:' + key, onclick: () => onAct(line.act) }, line.label || line.act) : null,
 		line.progress != null ? h('div.swap-bar', { 'aria-hidden': 'true' }, h('i', { style: { width: Math.round(line.progress * 100) + '%' } })) : null);
 }
 
@@ -8485,14 +8525,14 @@ function plBody(m) {
 	if (r && c && !(watching && watching.foreign)) {
 		tools.push(plTool('Edit note', 'edit', () => openNote(m.key, 'player', 'pl-note-key')));
 		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; const seen = videoMoment(r, c); if (watching) watching.leave(true); openEditor(r, c, seen); })));
-		tools.push(plTool('Send to Clip Studio', 'film', () => plRemember(m, () => {
+		tools.push(plTool('Clip Studio', 'film', () => plRemember(m, () => {
 			view.fullPlayer = false;
 			if (watching) watching.leave(true); else player.stop();
 			render();
 			return openProjects(r, c);
 		})));
 		tools.push(m.kind === 'video' ? plTool('Share', 'share', () => askDownload(watching.file, c.id, shortName(c), '', keptMs(c)))
-			: plTool('Share', 'share', async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }, view.sharing));
+			: plTool('Share', 'share', () => shareOne(r, c), view.sharing));
 	} else if (m.aac) tools.push(plTool('Share', 'share', () => shareAacFile(m.aac)));
 
 	let st = '';
@@ -8979,29 +9019,32 @@ function snapTick() { try { if (navigator.vibrate) navigator.vibrate(5); } catch
 function edIcon(name, label, onclick, o = {}) {
 	return h('button.ex-icon', { type: 'button', 'aria-label': label, title: o.title, 'data-key': o.key || label, disabled: !!o.off, onclick }, icon(name, o.size || 22));
 }
-/**
- * The top bar, 56 px: Close, [small] over [title] (one line), the ⋮ [menu] if there is one, and one filled [action] button.
- * [menu] is a list of [label, fn, negative?] (a small popup opens under the bar) or a function called with the ⋮ button.
- * Find the action button again with `.querySelector('.ex-action')` to enable or rename it as the screen paints.
- */
-function edTop({ small, title, onclose, action, actionOff, onaction, menu, titleId, closeName }) {
+/** What a ⋮ key [more] does: a little menu of [label, fn, negative] under [bar], closed again by a second tap, a tap elsewhere or Escape. */
+function popMenu(more, bar, items) {
 	const away = (e) => { if (pop && !pop.contains(e.target) && !more.contains(e.target)) shut(); };
 	let pop = null;
 	const shut = () => { if (!pop) return; pop.remove(); pop = null; more.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', away, true); };
-	const open = () => {
-		if (typeof menu === 'function') return menu(more);
+	return () => {
 		if (pop) return shut();
-		pop = h('div.ex-menu', { role: 'menu', 'aria-label': 'More' }, menu.filter(Boolean).map(([label, fn, negative]) =>
+		pop = h('div.ex-menu', { role: 'menu', 'aria-label': 'More' }, items.filter(Boolean).map(([label, fn, negative]) =>
 			h('button.ex-menu-item' + (negative ? '.negative' : ''), { type: 'button', role: 'menuitem', onclick: () => { shut(); fn(); } }, label)));
 		pop.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); shut(); more.focus(); } });
 		bar.append(pop); more.setAttribute('aria-expanded', 'true');
 		document.addEventListener('pointerdown', away, true);
 		const first = pop.querySelector('button'); if (first) first.focus();
 	};
-	const more = menu ? h('button.ex-icon', { type: 'button', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-key': 'ex-more', onclick: open }, icon('moreV', 22)) : null;
+}
+/**
+ * The top bar, 56 px: Close, [small] over [title] (one line), the ⋮ [menu] if there is one, and one filled [action] button.
+ * [menu] is a list of [label, fn, negative?] (a small popup opens under the bar) or a function called with the ⋮ button.
+ * Find the action button again with `.querySelector('.ex-action')` to enable or rename it as the screen paints.
+ */
+function edTop({ small, title, onclose, action, actionOff, onaction, menu, titleId, closeName }) {
+	const more = menu ? h('button.ex-icon', { type: 'button', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'data-key': 'ex-more' }, icon('moreV', 22)) : null;
 	const bar = h('div.ex-top', edIcon('close', closeName || 'Close', onclose, { size: 24, key: 'ex-close' }),
 		h('div.ex-head', small ? h('div.ex-small', small) : null, h('h2.ex-title', { id: titleId, tabindex: '-1', autofocus: true }, title)),
 		more, action ? h('button.btn.primary.ex-action', { type: 'button', 'data-key': 'ex-action', disabled: !!actionOff, onclick: onaction }, action) : null);
+	if (more) more.onclick = typeof menu === 'function' ? () => menu(more) : popMenu(more, bar, menu);
 	return bar;
 }
 /**
@@ -9042,6 +9085,13 @@ function edTabs(list, on, set) {
 			h('span.ex-pill', icon(ic, 22)), h('span.ex-tab-l', label), sub ? h('span.ex-tab-s', { 'data-sub': id }, sub) : null)));
 }
 
+/** A clip's new start, end and cut-outs, kept: Edit audio's Save, Tighten and its Undo. */
+function saveCut(r, c, start, end, skips) {
+	player.stop();
+	c.startMs = start; c.endMs = end;
+	if (skips && skips.length) c.skips = skips; else delete c.skips;
+	r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
+}
 /** Save or Cancel in Edit audio: back to the clip's page it was opened from. */
 function backToClip() {
 	if (view.editBack) { view.sheet = { clip: view.editBack }; view.sheetMode = 'clip'; view.editBack = null; }
@@ -9432,10 +9482,7 @@ function editorPage() {
 		if (t.saved) return; // Save acts once, however often it is tapped on the way out
 		t.saved = true;
 		const k = ownSkips(), kept = keptNow();
-		player.stop();
-		c.startMs = t.start; c.endMs = t.end;
-		if (k.length) c.skips = k; else delete c.skips;
-		r.clips.sort((a, b) => a.startMs - b.startMs); saveRecordings();
+		saveCut(r, c, t.start, t.end, k);
 		view.edit = null; backToClip(); toast('Clip saved · ' + hms(kept)); render();
 	};
 	/* Save as copy: what is on screen becomes a new clip, and this one is shown as it was, ready for the next part */
@@ -12507,7 +12554,7 @@ async function openStudio(r, c, cat, { key = r.file + '|' + c.id, name, isNew, d
 /*
  * A session's own page, as in the app (mock-ups A2–A6, U1–U3): opened by tapping a session row.
  * The Session card (length, clips, how many are extracted, where the clips fall, and the clip
- * list button), then the numbered clips, each with Edit audio, Send to Clip Studio, Extract video and Download.
+ * list button), then the numbered clips, each with Edit audio, Clip Studio, Extract video and Download.
  * Only the controller asks the PC for video; listeners send their clip list to the booth.
  */
 /** the height of a video the PC made, as people say it: 1080p, 720p… */
@@ -12522,7 +12569,7 @@ async function downloadVideo(job, quality, name, key = job.file + '|' + job.clip
 	toast(small ? 'Asking the PC for the ' + quality + 'p copy…' : 'Asking the PC for the video…');
 	render();
 	/* the box of a wish is spent once the video is on its way; a lost connection keeps it for next time */
-	const end = (words, keep) => { fetching.delete(key); if (!keep) forgetWish(key); toast(words); render(); };
+	const end = (words, keep) => { fetching.delete(key); if (!keep) { forgetWish(key); forgetAsked(key); } toast(words); render(); };
 	for (let tries = 0; tries < 2400; tries++) {
 		const res = await command('video.fetch', { job: job.id, quality: small ? quality : 'full' });
 		if (!res.ok) {
@@ -12835,14 +12882,13 @@ function videoCard(s) {
 		s.details ? h('div.ci-quiet', key('Details', 'Details of what went wrong', () => { view.details = s.details; render(); }, 'ci-details')) : null);
 }
 
-/** A session row's ⋮ sheet: Play audio, Play video, Edit audio, Send to Clip Studio, the video's actions now, Share, Clip info. */
+/** A session row's ⋮ sheet: Play audio, Play video, Edit audio, Clip Studio, the video's actions now, Share, Clip info. */
 function clipMenu(x, file) {
 	const { r, c } = x, key = clipKey(r, c), vi = clipVideoInfo(r, c), s = videoStand(r, c, vi);
 	const v = vi && vi.v, video = !!(v && v.state === 'done' && vi.controller);
 	const shut = () => { view.spMenu = null; render(); };
 	const go = (fn) => () => { view.spMenu = null; fn(); render(); };
 	const item = (label, ic, fn) => h('button.sp-menu-item', { type: 'button', onclick: go(fn) }, icon(ic, 22), h('span', label));
-	const share = async () => { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } };
 	/* already asked for: the menu opens the queue instead of offering it again */
 	const queued = s && (s.step === 'waiting' || s.step === 'extracting');
 	const acts = [];
@@ -12858,9 +12904,9 @@ function clipMenu(x, file) {
 			video ? item('Play video', 'video', () => watchVideo(r, c, v, vi.vfile)) : null,
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
 			item('Edit audio', 'cut', () => openEditor(r, c)),
-			item('Send to Clip Studio', 'film', () => openProjects(r, c)),
+			item('Clip Studio', 'film', () => openProjects(r, c)),
 			acts,
-			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; if (video) { view.pgFocus = 'more:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'share'; } else share(); }),
+			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; view.pgFocus = 'more:' + cssId(c.id); shareOne(r, c); }),
 			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
 	setTimeout(() => showOver(md, [], false), 0);
 	return md;
@@ -13037,7 +13083,7 @@ function overlays() {
 	if (!key && Date.now() - pl.hold > 4000) view.fullPlayer = false;
 	return [view.note && view.note.from !== 'player' && !view.edit ? noteSheet() : null, view.edit ? editorPage() : null, (plSync(), null), view.help ? helpDialog() : null, view.ask ? askDialog() : null,
 		view.queueOpen && !view.vbox ? queueBox() : null, view.failBox && !view.vbox ? failBox() : null, view.logText ? logBox() : null, view.listFor ? clipListBox() : view.lists ? clipListsBox() : null, view.details ? detailsBox() : null,
-		view.vbox ? downloadBox(view.vbox) : null, view.pcBox ? pcBox() : null, connectBox(), walkthroughDialog()];
+		view.vbox ? downloadBox(view.vbox) : null, view.pcBox ? pcBox() : null, view.tighten ? tightenBox(view.tighten) : null, view.share && !view.vbox ? shareBox(view.share) : null, connectBox(), walkthroughDialog()];
 }
 
 /** The clip's video on the PC, if it has one: its OBS file, its newest job, its place on the booth list. */
@@ -13102,9 +13148,9 @@ function soundRate() {
 /** Each clip's [wavBytes] as last found, by clip and times; 0: none of its sound is in this browser. */
 const soundSizes = new Map();
 /** Fills [el] with the clip's sound: its size and where it is. Looked up beside the page, two lines kept for it meanwhile. */
-function soundPlace(el, r, c) {
+function soundPlace(el, r, c, told = () => {}) {
 	const key = r.file + ':' + c.id + ':' + c.startMs + ':' + c.endMs + ':' + JSON.stringify(c.skips || []);
-	const paint = (bytes) => el.replaceChildren(...(bytes ? [h('span', 'Sound · ' + mb(bytes) + ' when shared'), h('span', 'In this browser’s own storage')] : [h('span', 'Sound · not saved in this browser')]));
+	const paint = (bytes) => { told(bytes); el.replaceChildren(...(bytes ? [h('span', 'Sound · ' + mb(bytes) + ' when shared'), h('span', 'In this browser’s own storage')] : [h('span', 'Sound · not saved in this browser')])); };
 	if (soundSizes.has(key)) paint(soundSizes.get(key));
 	soundSpans(r.file).then((segs) => {
 		const here = segs.some((x) => x.startMs < c.endMs && x.startMs + (x.durMs || 30000) > c.startMs);
@@ -13135,7 +13181,7 @@ function videoPlace(x) {
  * Clip info, as the phone's: the picture (the video's frame, or the clip's real sound), Play video and
  * Play audio, the name and its tags, the video card (the only place that speaks of the video), then
  * the booth list and Delete clip as plain rows. Its top and the bottom keys (Edit note, Edit audio,
- * Send to Clip Studio, Share) are recordingSheet's, around this.
+ * Clip Studio, Share) are recordingSheet's, around this.
  */
 function clipPageRows(r, c, key, close) {
 	const x = clipVideoInfo(r, c);
@@ -13144,13 +13190,6 @@ function clipPageRows(r, c, key, close) {
 	const name = shortName(c);
 	const lenMs = x ? keptMs(x.fileClip) : keptMs(c);
 	const playVideo = () => watchVideo(r, c, v, x.vfile);
-	if (view.sheetMode === 'share') {
-		const choice = (label, ic, sub, onclick) => h('button.ci-choice', { type: 'button', onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
-		return [h('p.small', 'Share or save ' + name + '. Then pick an app, or save it to this device.'),
-			h('div.ci-choices', choice('Video', 'video', 'The extracted video as it is', () => { view.sheetMode = 'clip'; askDownload(x.vfile, c.id, name, '', lenMs); }),
-				choice('Audio only', 'music', 'The sound with your latest edits', () => { view.sheetMode = 'clip'; shareClip(r, c); })),
-			h('div.row.end', h('button.btn.text', { type: 'button', onclick: () => { view.sheetMode = 'clip'; render(); } }, 'Cancel'))];
-	}
 	/* Play audio fetches the sound (Loading…), then the player opens over this page; back from it, this is still here */
 	const playAudio = () => {
 		if (player.key === key) { view.fullPlayer = true; render(); return; }
@@ -13166,7 +13205,6 @@ function clipPageRows(r, c, key, close) {
 	const pic = h('button.ci-pic' + (hasVideo ? '.video' : '.sound'), { type: 'button', 'data-key': 'ci-pic', 'aria-label': (canVideo ? 'The video, ' : 'The sound, ') + clipLength(lenMs) + (hasVideo ? '' : waveSaid(waveState(r.file, c.startMs, c.endMs))) + '. Play it.',
 		onclick: canVideo ? playVideo : playAudio, style: still ? { backgroundImage: 'url("' + still + '")' } : undefined },
 		hasVideo ? null : heroWave(r, c),
-		h('span.ci-pic-play', { 'aria-hidden': 'true' }, icon('play', 30)),
 		h('span.ci-len', clipLength(lenMs)));
 	const pill = (label, ic, main, onclick, k) => h('button.ci-pill' + (main ? '.main' : ''), { type: 'button', 'data-key': k, onclick }, icon(ic, 22), label);
 	const on = player.key === key;
@@ -13180,30 +13218,287 @@ function clipPageRows(r, c, key, close) {
 		cuts ? cuts + ' cut out' : null, c.recovered ? 'saved after the page closed' : null].filter(Boolean).join(' · ');
 	return [
 		pic,
-		ciSound ? swapRow(ciSound, 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
 		h('div.ci-pills', canVideo ? [pill('Play video', 'play', true, playVideo, 'ci-video'), pill(audioLabel, 'head', false, playAudio, 'ci-audio')] : pill(audioLabel, 'play', true, playAudio, 'ci-audio')),
 		h('div.ci-text',
 			h('h2.ci-title#sheet-title', name),
-			h('div.ci-meta', meta),
-			c.name && c.name !== name ? h('div.ci-meta', 'Recorded as ' + c.name) : null),
-		/* the tags, then + Tag while there are few: both open Edit note */
-		h('div.ci-tags', tags.map((t) => h('button.ci-tag', { type: 'button', 'aria-label': tagLabel(t) + '. Edit the note and tags', onclick: edit }, tagLabel(t))),
-			tags.length < 3 ? h('button.ci-tag.add', { type: 'button', 'aria-label': 'Add a tag', onclick: edit }, '+ Tag') : null),
-		h('div.ci-files', soundPlace(h('div.ci-file.sound'), r, c), videoPlace(x)),
+			c.name && c.name !== name ? h('div.ci-meta', 'Recorded as ' + c.name) : null,
+			/* the length and time, then the tags and + Tag while there are few (both open Edit note) */
+			h('div.ci-line', h('div.ci-meta', meta),
+				h('div.ci-tags', tags.map((t) => h('button.ci-tag', { type: 'button', 'aria-label': tagLabel(t) + '. Edit the note and tags', onclick: edit }, tagLabel(t))),
+					tags.length < 3 ? h('button.ci-tag.add', { type: 'button', 'aria-label': 'Add a tag', onclick: edit }, '+ Tag') : null))),
+		tightenCard(r, c),
 		videoCard(videoStand(r, c, x)),
+		filesFold(r, c, x, key),
+		/* whose sound it is, said for this page: this browser's own, and the key that fetches OBS's */
+		ciSound ? swapRow(Object.assign({}, ciSound, ciSound.words === 'Browser’s sound' ? { words: 'Using the browser’s sound' } : null,
+			ciSound.act === 'Sync' ? { label: 'Get OBS’s sound' } : null), 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
 		h('div.ci-rows',
 			/* changes in Clip Studio not made into a video yet */
 			studioDirty(c) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => openProjects(r, c) },
 				h('span.ci-row-ic', { 'aria-hidden': 'true' }, icon('film', 22)), h('span.grow', h('b', 'Carry on in Clip Studio'), h('small', 'Where you left off'))) : null,
-			clipBoothRow(r, c),
-			/* Delete is there, on its own at the foot, still asking first */
-			h('button.ci-row.danger', { type: 'button', 'data-key': 'ci-delete', onclick: async () => {
-				const sheet = view.sheet, going = await Projects.going([[r, c]]).catch(() => []);
-				/* closed or moved on while they were read */
-				if (view.sheet !== sheet) return;
-				view.sheetGoing = going; view.sheetMode = 'delete'; render();
-			} }, h('span.ci-row-ic', { 'aria-hidden': 'true' }, icon('trash', 22)), h('span.grow', h('b', 'Delete clip'))))];
+			clipBoothRow(r, c))];
 }
+/** Delete clip, from the ⋮ at the top of the clip's page: it asks first. */
+async function askDeleteClip(r, c) {
+	const sheet = view.sheet, going = await Projects.going([[r, c]]).catch(() => []);
+	/* closed or moved on while they were read */
+	if (view.sheet !== sheet) return;
+	view.sheetGoing = going; view.sheetMode = 'delete'; render();
+}
+/** "Files · Sound 24 MB · Video 399 MB" in one line; opened, the files and where they are. */
+function filesFold(r, c, x, key) {
+	const open = view.filesOpen === key, bytes = x && x.v && x.v.state === 'done' && x.v.video ? x.v.video.bytes : 0;
+	const sum = h('span.ci-fold-sum');
+	const say = (sound) => { sum.textContent = [sound === undefined ? 'Sound' : sound ? 'Sound ' + mb(sound) : 'Sound not saved',
+		x && x.v && x.v.state === 'done' ? (bytes > 0 ? 'Video ' + mb(bytes) : 'Video') : null].filter(Boolean).join(' · '); };
+	say();
+	const lines = h('div.ci-files#ci-files', { hidden: !open }, soundPlace(h('div.ci-file.sound'), r, c, say), videoPlace(x));
+	const head = h('button.ci-fold', { type: 'button', 'data-key': 'ci-files', 'aria-expanded': String(open), 'aria-controls': 'ci-files',
+		onclick: () => {
+			const now = view.filesOpen !== key;
+			view.filesOpen = now ? key : null;
+			lines.hidden = !now; head.setAttribute('aria-expanded', String(now));
+		} }, h('b', 'Files'), sum, h('span.ci-fold-ic', { 'aria-hidden': 'true' }, icon('chevDown', 20)));
+	return h('div.ci-folder', head, lines);
+}
+/* ---------- Tighten: the quiet parts out, as Clip Cutter finds them (clip-cutter/clip-model.cpp Outline) ---------- */
+const Tighten = {
+	/* one peak every 10 ms; a peak under 0 is a stretch with no sound here, which is never taken for quiet */
+	STEP: 10, LEAD: 150, LOOK: 4000, MIN_PAUSE: 1500, KEEP: 200, MIN_KEPT: 1000,
+	/** below this is a pause: a little above the room's quiet (its 15th loudest percent) */
+	quietLevel(peaks) {
+		const sorted = peaks.filter((p) => p >= 0).sort();
+		return sorted.length ? Math.max(0.015, Math.min(0.12, sorted[Math.floor(sorted.length * 0.15)] * 2 + 0.01)) : 0.02;
+	},
+	at(o, ms) { const i = Math.floor((ms - o.startMs) / this.STEP); const p = i >= 0 && i < o.peaks.length ? o.peaks[i] : 0; return p < 0 ? 1 : p; },
+	/** [from, to] with the quiet start and end trimmed to a little before the first sound and after the last */
+	ends(o, from, to, lead = this.LEAD, look = this.LOOK) {
+		let a = from, b = to;
+		for (let t = from; t < Math.min(to, from + look); t += this.STEP) if (this.at(o, t) >= o.quiet) { a = Math.max(from, t - lead); break; }
+		for (let t = to; t > Math.max(a, to - look); t -= this.STEP) if (this.at(o, t) >= o.quiet) { b = Math.min(to, t + lead); break; }
+		return b - a < this.MIN_KEPT ? [from, to] : [a, b];
+	},
+	/** pauses of at least [minMs] inside [from, to], each trimmed a little so the speech still breathes */
+	silences(o, from, to, skips, minMs = this.MIN_PAUSE, keep = this.KEEP) {
+		const found = [];
+		const a = Math.max(from, o.startMs), b = Math.min(to, o.startMs + o.peaks.length * this.STEP);
+		let run = -1;
+		for (let t = a; ; t += this.STEP) {
+			const still = t < b && this.at(o, t) < o.quiet && !skips.some(([x, y]) => t >= x && t <= y);
+			if (still && run < 0) run = t;
+			if (!still && run >= 0) {
+				const end = Math.min(t, b);
+				/* not at the clip's very edges: those are Start and end */
+				if (end - run >= minMs && run > from && end < to) found.push([run + keep, end - keep]);
+				run = -1;
+			}
+			if (t >= b) return found;
+		}
+	},
+	/** What tightening clip [c] with these choices makes of it. */
+	plan(o, c, { ends, pauses, minMs }) {
+		const was = keptMs(c), [a, b] = this.ends(o, c.startMs, c.endMs);
+		const endsMs = was - keptMs({ startMs: a, endMs: b, skips: c.skips });
+		const from = ends ? a : c.startMs, to = ends ? b : c.endMs;
+		const found = this.silences(o, from, to, cleanSkips(c), minMs);
+		const cut = { startMs: from, endMs: to, skips: cleanSkips({ startMs: from, endMs: to }, cleanSkips(c).concat(pauses ? found : [])) };
+		const pausesMs = keptMs({ startMs: from, endMs: to, skips: c.skips }) - keptMs({ startMs: from, endMs: to, skips: cleanSkips({ startMs: from, endMs: to }, cleanSkips(c).concat(found)) });
+		if (keptMs(cut) < this.MIN_KEPT) return { startMs: c.startMs, endMs: c.endMs, skips: cleanSkips(c), endsMs, found: found.length, pausesMs, gone: 0 };
+		return Object.assign(cut, { endsMs, found: found.length, pausesMs, gone: was - keptMs(cut) });
+	},
+};
+/** The loudest sample of every 10 ms of clip [c]'s own sound (cut-outs too), read in pieces so the page stays awake.
+ * null when none of it is here. */
+async function quietPeaks(r, c, stop) {
+	const peaks = new Float32Array(Math.ceil((c.endMs - c.startMs) / Tighten.STEP)).fill(-1);
+	let any = false;
+	for (let a = c.startMs; a < c.endMs; a += 30000) {
+		const got = await savedAudio(r.file, a, Math.min(c.endMs, a + 30000));
+		for (const p of got ? got.pieces : []) {
+			const rate = p.buffer.sampleRate, L = p.buffer.getChannelData(0), R = p.buffer.numberOfChannels > 1 ? p.buffer.getChannelData(1) : L;
+			const first = Math.max(0, Math.floor((p.atMs - c.startMs) / Tighten.STEP)), last = Math.min(peaks.length, Math.ceil((p.atMs + p.durS * 1000 - c.startMs) / Tighten.STEP));
+			const sample = (ms) => Math.round((p.offsetS + (ms - p.atMs) / 1000) * rate), until = Math.min(L.length, sample(p.atMs + p.durS * 1000));
+			for (let i = first; i < last; i++) {
+				const t = c.startMs + i * Tighten.STEP;
+				let m = -1;
+				for (let j = Math.max(0, sample(Math.max(t, p.atMs))), e = Math.min(until, sample(t + Tighten.STEP)); j < e; j++) { const v = Math.max(Math.abs(L[j]), Math.abs(R[j])); if (v > m) m = v; }
+				if (m > peaks[i]) { peaks[i] = m; any = true; }
+				if (i % 1000 === 999) await new Promise((ok) => setTimeout(ok, 0));
+			}
+		}
+		await new Promise((ok) => setTimeout(ok, 0));
+		if (stop()) return null;
+	}
+	return any ? { startMs: c.startMs, peaks, quiet: Tighten.quietLevel(peaks) } : null;
+}
+/** Whether the clip is as Tighten left it. */
+const tightened = (c) => !!c.beforeTighten && c.beforeTighten.after === Queue.cut(c);
+/** Puts back exactly what was there before Tighten. */
+function undoTighten(r, c) {
+	const was = c.beforeTighten;
+	delete c.beforeTighten;
+	saveCut(r, c, was.startMs, was.endMs, was.skips);
+}
+function tightenCard(r, c) {
+	const done = tightened(c);
+	/* no sound here: nothing to listen to */
+	if (!done && !soundRuns(r.file).some((x) => x.startMs < c.endMs && x.startMs + x.durMs > c.startMs)) return null;
+	const gone = done ? keptMs(c.beforeTighten) - keptMs(c) : 0;
+	return h('section.ci-tighten', { 'aria-label': 'Tighten' },
+		h('span.ci-tighten-ic', { 'aria-hidden': 'true' }, icon('tighten', 24)),
+		h('div.grow', { role: 'status' }, h('b', done ? 'Tightened' : 'Tighten'), h('small', done ? hms(gone) + ' of quiet cut out' : 'Cut out the quiet parts')),
+		h('button.cp-btn.tonal', { type: 'button', 'data-key': 'ci-tighten', 'aria-label': done ? 'Undo Tighten' : 'Tighten',
+			onclick: () => (done ? undoTighten(r, c) : openTighten(r, c)) }, done ? 'Undo' : 'Tighten'));
+}
+function openTighten(r, c) {
+	const t = view.tighten = { key: clipKey(r, c), ends: true, pauses: true, minMs: Tighten.MIN_PAUSE, sound: null };
+	render();
+	quietPeaks(r, c, () => view.tighten !== t).catch((e) => { applog.add('W', 'Listening for quiet parts failed: ' + (e && e.message)); return null; }).then((o) => {
+		if (view.tighten !== t) return;
+		t.sound = o || { peaks: [] };
+		render();
+	});
+}
+/** The sheet: what goes, the choices, Listen first and Tighten. It changes in place, so a slider under a finger stays. */
+function tightenBox(t) {
+	const r = recordings.find((x) => t.key.startsWith(x.file + ':')), c = r && r.clips.find((x) => clipKey(r, x) === t.key);
+	if (!c) { view.tighten = null; return null; }
+	const close = () => { if (t.listening && player.key === 'trim') player.stop(); view.tighten = null; render(); };
+	const make = (body) => openBox(box({ cls: '.sheet.tighten', id: 'tighten-title', title: 'Tighten', sub: 'Cuts out the quiet parts', onClose: close, body }));
+	if (!t.sound) return make(h('p.ti-wait', { role: 'status' }, h('span.spinner'), 'Listening for quiet parts…'));
+	const o = t.sound, most = o.peaks.length ? Tighten.plan(o, c, { ends: true, pauses: true, minMs: 500 }) : null;
+	if (!most || !most.gone) return make(h('p.ti-wait', { role: 'status' }, 'No quiet parts to cut'));
+	if (t.listening && (player.key !== 'trim' || player.paused)) t.listening = false;
+	let plan;
+	const from = h('span'), to = h('b'), short = h('span.ti-short'), endsSub = h('small'), pauseSub = h('small'), value = h('b.ti-value'), canvas = h('canvas', { 'aria-hidden': 'true' });
+	const listen = h('button.cp-btn.tonal', { type: 'button', 'data-key': 'ti-listen' }), go = h('button.cp-btn.main', { type: 'button', 'data-key': 'ti-go' }, 'Tighten');
+	const sw = (label, sub, k) => {
+		const el = h('button.ti-row', { type: 'button', role: 'switch', 'aria-checked': String(t[k]), 'data-key': 'ti-' + k, onclick: () => { t[k] = !t[k]; el.setAttribute('aria-checked', String(t[k])); knob.setAttribute('aria-checked', String(t[k])); change(); } });
+		const knob = h('span.switch', { 'aria-checked': String(t[k]), 'aria-hidden': 'true' });
+		el.append(h('span.grow', h('b', label), sub), knob);
+		return el;
+	};
+	const range = h('input', { type: 'range', min: 0.5, max: 5, step: 0.5, value: t.minMs / 1000, 'aria-label': 'Cut pauses longer than' });
+	const listenWords = () => listen.replaceChildren(icon(t.listening ? 'stop' : 'play', 20), t.listening ? 'Stop' : 'Listen first');
+	const paint = () => {
+		plan = Tighten.plan(o, c, t);
+		const was = Math.round(keptMs(c) / 1000) * 1000, now = was - Math.round(plan.gone / 1000) * 1000;
+		from.textContent = hms(was); to.textContent = hms(now); short.textContent = hms(was - now) + ' shorter';
+		endsSub.textContent = hms(Math.round(plan.endsMs / 1000) * 1000) + ' of quiet';
+		pauseSub.textContent = plan.found + (plan.found === 1 ? ' pause' : ' pauses') + ' · ' + hms(Math.round(plan.pausesMs / 1000) * 1000) + ' in all';
+		value.textContent = t.minMs / 1000 + ' s';
+		range.setAttribute('aria-valuetext', value.textContent);
+		go.disabled = listen.disabled = !plan.gone;
+		listenWords();
+		draw();
+	};
+	/* the sound as it is now, with what goes marked */
+	const draw = () => {
+		const pen = canvasPen(canvas);
+		if (!pen || !plan) return;
+		const { g, w, h: hh } = pen, all = Math.max(1, keptMs(c)), m = barMeasure(false), n = m.count(w), left = m.left(w, n);
+		const keeps = keptParts(plan.startMs, plan.endMs, plan.skips), goes = (ms) => !keeps.some(([a, b]) => ms >= a && ms < b);
+		const x = (ms) => timeToKept(c, ms) / all * w;
+		let at = c.startMs;
+		for (const [a, b] of keeps.concat([[c.endMs, c.endMs]])) {
+			if (x(a) - x(at) >= 1) {
+				g.fillStyle = tokenColour('--quiet-shade'); roundRect(g, x(at), 0, x(a) - x(at), hh, 3);
+				g.fillStyle = tokenColour('--amber-ink'); roundRect(g, x(at), 0, Math.max(3, x(a) - x(at)), 5, 2);
+			}
+			at = b;
+		}
+		for (let k = 0; k < n; k++) {
+			const a = keptToTime(c, all * k / n), b = keptToTime(c, all * (k + 1) / n);
+			let v = 0;
+			for (let i = Math.floor((a - o.startMs) / Tighten.STEP), e = Math.max(i + 1, Math.ceil((b - o.startMs) / Tighten.STEP)); i < e && i < o.peaks.length; i++) v = Math.max(v, o.peaks[i]);
+			g.fillStyle = goes((a + b) / 2) ? tokenColour('--muted') : tokenColour('--wave-kept');
+			soundBar(g, left + k * m.pitch, hh / 2 + 3, goes((a + b) / 2) ? 0 : (hh - 14) * Math.min(1, v), m);
+		}
+	};
+	const change = () => { if (t.listening) { player.stop(); t.listening = false; } paint(); };
+	range.addEventListener('input', () => { t.minMs = Number(range.value) * 1000; fillRange(range); change(); });
+	range.addEventListener('pointerdown', () => { amountDrag = range; });
+	const up = () => { if (amountDrag !== range) return; amountDrag = null; if (range.late) render(); };
+	range.addEventListener('pointerup', up); range.addEventListener('pointercancel', up); range.addEventListener('change', up);
+	listen.onclick = () => {
+		if (t.listening) { player.stop(); t.listening = false; return listenWords(); }
+		t.listening = true; listenWords();
+		player.play('trim', r.file, plan.startMs, plan.endMs, plan.startMs, plan.skips);
+	};
+	go.onclick = () => {
+		if (!plan.gone) return;
+		c.beforeTighten = { startMs: c.startMs, endMs: c.endMs, skips: c.skips && c.skips.map((k) => k.slice()), after: Queue.cut(plan) };
+		view.tighten = null;
+		saveCut(r, c, plan.startMs, plan.endMs, plan.skips);
+	};
+	const md = make([
+		h('div.ti-lengths', from, h('span.ti-arrow', { 'aria-label': 'to' }, '→'), to, short),
+		h('div.ti-wave', canvas, h('span.ti-legend', h('i', { 'aria-hidden': 'true' }), 'Quiet parts that go')),
+		sw('Start and end', endsSub, 'ends'), sw('Pauses in the middle', pauseSub, 'pauses'),
+		h('div.ti-slide', h('div.ti-slidehead', h('span', 'Cut pauses longer than'), value), range),
+		h('div.ti-keys', listen, go)]);
+	paint();
+	/* drawn once the box is open and has a size, and again when that changes */
+	if (window.ResizeObserver) new ResizeObserver(draw).observe(canvas);
+	return md;
+}
+
+/* ---------- sharing one clip, with its note ---------- */
+/** Whether this browser can hand a sound file to other apps. */
+function canShareFiles() {
+	try { return !!(navigator.canShare && navigator.canShare({ files: [new File([' '], 'a.wav', { type: 'audio/wav' })] })); } catch { return false; }
+}
+/** One clip's Share: a box that asks Video or Audio only, and what to send with it. Where files can't be shared and there is no
+ * video, the sound is downloaded at once. */
+function shareOne(r, c) {
+	const x = clipVideoInfo(r, c), video = !!(x && x.v && x.v.state === 'done' && x.controller), files = canShareFiles();
+	if (!files && !video) return shareClip(r, c);
+	const s = view.share = { key: clipKey(r, c), files, text: c.note || '', wav: null, busy: files };
+	render();
+	/* made now, so that the tap that shares has it at once */
+	if (files) clipWav(r, c).catch((e) => { applog.add('W', 'The clip’s sound couldn’t be made: ' + (e && e.message)); return null; }).then((w) => {
+		s.wav = w; s.busy = false;
+		if (view.share !== s) return;
+		if (!w && !video) view.share = null;
+		render();
+	});
+}
+function shareBox(s) {
+	const r = recordings.find((x) => s.key.startsWith(x.file + ':')), c = r && r.clips.find((x) => clipKey(r, x) === s.key);
+	if (!c) { view.share = null; return null; }
+	const x = clipVideoInfo(r, c), video = !!(x && x.v && x.v.state === 'done' && x.controller), name = shortName(c);
+	const close = () => { view.share = null; render(); };
+	const on = () => settings.shareNote !== false;
+	/* the words to send, also copied, for an app that leaves them out; within the tap, and silent if it can't */
+	const words = () => {
+		const text = s.files && on() ? s.text.trim() : '';
+		if (text && navigator.clipboard) { try { navigator.clipboard.writeText(text).then(() => toast('Note copied too. Paste it if the app leaves it out.'), () => {}); } catch { /* fine */ } }
+		return text;
+	};
+	let note = null;
+	if (s.files) {
+		const field = h('textarea.share-text', { rows: 3, 'aria-label': 'Note to send', 'aria-describedby': 'share-hint', disabled: !on() });
+		field.value = s.text;
+		field.addEventListener('input', () => { s.text = field.value; });
+		const knob = h('span.switch', { 'aria-checked': String(on()), 'aria-hidden': 'true' });
+		const sw = h('button.share-switch', { type: 'button', role: 'switch', 'aria-checked': String(on()), 'data-key': 'share-note', onclick: () => {
+			settings.shareNote = !on(); saveSettings();
+			sw.setAttribute('aria-checked', String(on())); knob.setAttribute('aria-checked', String(on())); field.disabled = !on();
+		} }, h('span.grow', 'Send the note with it'), knob);
+		note = h('div.share-note', sw, field, h('p#share-hint', 'Tap to change it for this share only. The clip’s own note stays as it is.'));
+	}
+	const choice = (label, ic, sub, onclick, k, off) => h('button.ci-choice', { type: 'button', 'data-key': k, disabled: off, onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
+	return openBox(box({ cls: '.sheet.share', id: 'share-title', title: 'Share or save ' + name, sub: 'Then pick an app, or save it to this device.', onClose: close,
+		body: [note, h('div.ci-choices',
+			video ? choice('Video', 'video', 'The extracted video as it is', () => { words(); view.share = null; askDownload(x.vfile, c.id, name, '', keptMs(x.fileClip)); }, 'share-video') : null,
+			choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {
+				const w = s.wav, text = words();
+				view.share = null;
+				if (w) shareWav(r, c, w, text); else shareClip(r, c);
+				render();
+			}, 'share-audio', !!s.busy))] }));
+}
+
 /** Share: the sound as it is now; it says it's busy while the file is made. */
 async function shareClip(r, c) { view.sharing = true; render(); try { await shareClipAudio(r, c); } finally { view.sharing = false; render(); } }
 /** When clip [c]'s card says its session began: the OBS recording that holds it (not the entry's own start, which may be later or on
@@ -13221,26 +13516,29 @@ function sessionName(file) {
 }
 /** Clip info's top: Back (Close as a sheet on a wide screen), where it's from, the star. */
 function clipTop(r, c, close) {
-	return h('div.ci-top',
+	const more = h('button.round.ci-more', { type: 'button', 'data-key': 'ci-more', 'aria-label': 'More', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon('moreV', 22));
+	const bar = h('div.ci-top',
 		h('button.round.ci-back', { type: 'button', 'aria-label': 'Back', onclick: () => close() }, icon('back', 22)),
 		h('button.round.ci-close', { type: 'button', 'aria-label': 'Close', onclick: () => close() }, icon('close', 22)),
 		h('span.ci-where', sessionDate(cardStart(r, c))),
 		/* the star: one tap, so the best clips are easy to find again */
-		h('button.round.ci-star' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': 'Star', onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24)));
+		h('button.round.ci-star' + (c.fav ? '.on' : ''), { type: 'button', 'aria-pressed': String(!!c.fav), 'aria-label': 'Star', onclick: () => { c.fav = !c.fav; saveRecordings(); } }, icon(c.fav ? 'starOn' : 'star', 24)),
+		more);
+	more.onclick = popMenu(more, bar, [['Delete clip', () => askDeleteClip(r, c), true]]);
+	return bar;
 }
 /** Whether any of the clip's projects has changes not yet made into a video. */
 const studioDirty = (c) => [...Projects.dirty].some((key) => keyClip(key) === c.id && !Projects.hidden.has(key));
-/** Send to Clip Studio with unsaved work in its project: an 8 px amber dot, said and shown as "carry on where you left off". */
+/** The Clip Studio key with unsaved work in its project: an 8 px amber dot, said and shown as "carry on where you left off". */
 function studioKey(btn, dirty) {
 	if (!dirty) return btn;
 	btn.querySelector('.cp-ic').append(h('span.cp-dot', { 'aria-hidden': 'true' }));
 	btn.title = 'Carry on where you left off';
-	btn.setAttribute('aria-label', 'Send to Clip Studio, carry on where you left off');
+	btn.setAttribute('aria-label', 'Clip Studio, carry on where you left off');
 	return btn;
 }
-/** Clip info's bottom keys, pinned: Edit note, Edit audio, Send to Clip Studio, Share (with a video, it asks which). */
+/** Clip info's bottom keys, pinned: Edit note, Edit audio, Clip Studio, Share. */
 function clipKeys(r, c, key, close) {
-	const x = clipVideoInfo(r, c), v = x && x.v, video = !!(v && v.state === 'done' && x.controller);
 	const k = (label, ic, onclick, busy) => h('button.cp-key', { type: 'button', 'data-key': 'cp-' + ic, disabled: !onclick, 'aria-busy': busy ? 'true' : undefined, onclick: onclick || undefined },
 		h('span.cp-ic', { 'aria-hidden': 'true' }, busy ? h('span.spinner') : icon(ic, 22)), h('span.cp-label', label));
 	return h('div.cp-bar', { role: 'group', 'aria-label': 'Clip actions' },
@@ -13248,8 +13546,8 @@ function clipKeys(r, c, key, close) {
 		/* the editor comes back here when it closes */
 		k('Edit audio', 'cut', () => { view.editBack = key; close(true); openEditor(r, c); }),
 		/* Clip Studio opens over this page, which waits under it */
-		studioKey(k('Send to Clip Studio', 'film', () => openProjects(r, c)), studioDirty(c)),
-		k(view.sharing ? 'Preparing…' : 'Share', 'share', view.sharing ? null : video ? () => { view.sheetMode = 'share'; render(); } : () => shareClip(r, c), !!view.sharing));
+		studioKey(k('Clip Studio', 'film', () => openProjects(r, c)), studioDirty(c)),
+		k(view.sharing ? 'Preparing…' : 'Share', 'share', view.sharing ? null : () => shareOne(r, c), !!view.sharing));
 }
 
 /** One sheet for a clip (Play, Trim, Note, Download, Delete) or a recording (Export, Delete). */
@@ -13265,7 +13563,7 @@ function recordingSheet() {
 		if (!c) { view.sheet = null; return null; }
 		const mode = view.sheetMode || 'clip';
 		const q = mode === 'delete' ? projectsQuestion('this clip', false, view.sheetGoing || []) : null;
-		title = mode === 'share' ? 'Share or save' : mode === 'delete' ? (q ? q.title : 'Delete ' + shortName(c) + '?') : clipName(c, r);
+		title = mode === 'delete' ? (q ? q.title : 'Delete ' + shortName(c) + '?') : clipName(c, r);
 		/* one time of day (when it began), then the day: never two clock times side by side */
 		sub = clipLength(keptMs(c)) + (cleanSkips(c).length ? ' · ' + cleanSkips(c).length + ' cut out' : '') + ' · ' + clipClock(r, c) + ' · ' + dayLabel(cardStart(r, c)) + (c.recovered ? ' · saved after the page closed' : '');
 		body = clipPageRows(r, c, key, close);
@@ -13338,7 +13636,8 @@ function recordingSheet() {
 		const scroller = keepPlace(h('div.sheet-body.clip-page', body), 'ci:' + view.sheet.clip);
 		places.push([scroller, 'ci:' + view.sheet.clip]);
 		dlg.classList.add('ci-page');
-		dlg.append(h('div.ci-col', clipTop(r, c, close), scroller, clipKeys(r, c, view.sheet.clip, close)));
+		/* a phone keeps its tabs under the keys: they close the page and go there */
+		dlg.append(h('div.ci-col', clipTop(r, c, close), scroller, clipKeys(r, c, view.sheet.clip, close), mainNav('.ci-nav', (id) => { view.name = id; view.open = null; close(); })));
 		dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); close(); });
 		dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
 	} else dlg = box(Object.assign({ cls: '.sheet', id: 'sheet-title', title, sub, body, onClose: () => close() }, keys));

@@ -350,10 +350,12 @@ object Booth {
      * ([personal]); [fileClip] is the clip in file times either way. From the tap on, the clip counts as asked for: a second
      * tap sends nothing while its video is still to come. The controller's own clip is cut as this phone has it: the booth
      * list takes its times first when it has others. [update]: the video on this phone that the new one replaces.
+     * [quiet]: the app asks by itself (the clip was cut anew), so nothing is said. False when nothing could be asked now.
      */
-    fun requestVideo(file: String, clipId: String, fileClip: Clip, personal: Boolean, update: PhoneVideo? = null) {
+    fun requestVideo(file: String, clipId: String, fileClip: Clip, personal: Boolean, update: PhoneVideo? = null, quiet: Boolean = false): Boolean {
+        fun say(words: String) { if (!quiet) Director.toast(words) }
         // nothing is counted as asked for that can't go out
-        if (Director.link.value != LinkState.CONNECTED) { Director.toast("Connect to the PC first."); return }
+        if (Director.link.value != LinkState.CONNECTED) { say("Connect to the PC first."); return false }
         val key = "$file|$clipId"
         val recs = ClipStore.recordings.value
         val own = if (!Director.canSendClipList.value) null else ClipLists.of(recs, file).firstOrNull { it.id == clipId }
@@ -369,15 +371,18 @@ object Booth {
         }
         val title = if (listed != null && !moved) listed.title else (own ?: fileClip).label.trim()
         // a listener's request waits for the controller: one is enough
-        if (requestsState.value.any { it.file == file && it.clip.id == clipId }) { Director.toast("Asked already. Waiting for the controller."); return }
+        if (requestsState.value.any { it.file == file && it.clip.id == clipId }) { say("Asked already. Waiting for the controller."); return false }
+        val earlier = PhoneVideos.asked.value[clipId]
         fun wish() { if (update != null) PhoneVideos.update(file, clipId, update, cut, title.ifBlank { update.name.substringBeforeLast(" · ") }, (own ?: fileClip).keptMs) }
         synchronized(asked) {
-            if (key in sending) return
+            if (key in sending) return false
             val had = VideoQueue.active(theirs + asked.values, file, clipId, cut)
             if (had != null) {
                 wish()
-                Director.toast(if (update != null) UPDATING else if (appState.value?.waitsForStream == true) askedWords(true, appState.value, null) else "Already in the queue.")
-                return
+                PhoneVideos.askedAgain(file, clipId, cut)
+                PhoneVideos.noteAsked(file, clipId, cut)
+                say(if (update != null) UPDATING else if (appState.value?.waitsForStream == true) askedWords(true, appState.value, null) else "Already in the queue.")
+                return true
             }
             sending += key
             before[key] = theirs.filter { it.file == file && it.clipId == clipId }.map { it.id }.toSet()
@@ -386,11 +391,14 @@ object Booth {
             publish()
         }
         wish()
-        /** Nothing went out: it isn't counted as asked for, and no video is waited for. */
-        fun drop(words: String) {
+        PhoneVideos.noteAsked(file, clipId, cut)
+        /** Nothing went out: it isn't counted as asked for, and no video is waited for. [lost]: the PC didn't answer. */
+        fun drop(words: String, lost: Boolean) {
             synchronized(asked) { sending -= key; asked -= key; publish() }
             if (update != null) PhoneVideos.dontFetch(file, clipId)
-            Director.toast(words)
+            // the app's own asking is due again after a lost connection; a refusal isn't asked twice
+            if (!quiet || lost) PhoneVideos.setAsked(clipId, earlier)
+            say(words)
         }
         val args = mutableMapOf<String, JsonElement>("file" to JsonPrimitive(file), "clipId" to JsonPrimitive(clipId), "when" to JsonPrimitive("now"))
         if (personal) args["clip"] = clipJson(fileClip)
@@ -399,12 +407,12 @@ object Booth {
             if (own != null) {
                 if (listsState.value[file] == null) {
                     val res = send("list.get", mapOf("file" to JsonPrimitive(file)))
-                    val d = res?.takeIf { it.ok() }?.data() ?: return@launch drop(if (res == null) "Connect to the PC first." else words(res.err()))
+                    val d = res?.takeIf { it.ok() }?.data() ?: return@launch drop(if (res == null) "Connect to the PC first." else words(res.err()), res == null)
                     putList(d)
                 }
                 if (listsState.value[file]?.firstOrNull { it.id == clipId }?.let { listDiffers(it, own) } == true) {
                     val res = send("list.suggest", mapOf("file" to JsonPrimitive(file), "clip" to clipJson(own)))
-                    val d = res?.takeIf { it.ok() }?.data() ?: return@launch drop(if (res == null) "Connect to the PC first." else words(res.err()))
+                    val d = res?.takeIf { it.ok() }?.data() ?: return@launch drop(if (res == null) "Connect to the PC first." else words(res.err()), res == null)
                     putList(d)
                 }
             }
@@ -414,10 +422,10 @@ object Booth {
             if (!onceState.value) {
                 val res = send("video.list", emptyMap())
                 val jobs = take(res)
-                if (jobs == null) return@launch drop(if (res == null) "Connect to the PC first." else "Couldn't see the PC's queue. Try again.")
+                if (jobs == null) return@launch drop(if (res == null) "Connect to the PC first." else "Couldn't see the PC's queue. Try again.", res == null)
                 if (VideoQueue.active(jobs, file, clipId, cut) != null) {
                     synchronized(asked) { sending -= key; asked -= key; publish() }
-                    Director.toast(if (update != null) UPDATING else "Already in the queue.")
+                    say(if (update != null) UPDATING else "Already in the queue.")
                     return@launch
                 }
             }
@@ -444,7 +452,7 @@ object Booth {
             val missing = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == clipId }?.let { dev.sharptalons.obsdirector.ui.notRecordedNow(r, it) } }
             // refused: nothing is coming (with no answer at all it may have got through, and the wish stays)
             if (update != null && d == null && !unanswered) PhoneVideos.dontFetch(file, clipId)
-            Director.toast(when {
+            say(when {
                 res == null -> "Connect to the PC first."
                 d == null -> words(res.err())
                 update != null -> UPDATING
@@ -452,6 +460,7 @@ object Booth {
                 else -> askedWords(d["already"]?.jsonPrimitive?.booleanOrNull == true, appState.value, missing)
             })
         }
+        return true
     }
 
     internal const val UPDATING = "Updating the video. The new one replaces it when it's ready."

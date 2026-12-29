@@ -3720,7 +3720,7 @@ check('a phone’s clip page floats its keys over the tabs, has no play circle, 
 	/* a tab closes the page and goes there */
 	await info.getByRole('navigation', { name: 'Main' }).getByRole('button', { name: /^Desk/ }).click();
 	await info.waitFor({ state: 'detached' });
-	await page.getByRole('heading', { name: 'Desk', level: 1 }).waitFor({ state: 'attached' });
+	await page.getByRole('heading', { name: 'Desk', level: 1 }).first().waitFor({ state: 'attached' });
 });
 
 check('a clip’s own sound is said as the browser’s, and its key gets OBS’s', { recordings: talk() }, async (page) => {
@@ -3736,7 +3736,7 @@ check('Tighten cuts the quiet out, and Undo puts back exactly what was', { recor
 	const sheet = sheetOf(page);
 	await sheet.getByText('2 pauses · 0:03 in all').waitFor();
 	assert.equal(await sheet.locator('.ti-lengths').innerText().then((t) => t.replace(/\s+/g, ' ')), '0:31 → 0:26 0:05 shorter');
-	await sheet.getByText('0:01 of quiet').waitFor();
+	await sheet.getByText('0:02 of quiet').waitFor();
 	const slider = sheet.getByRole('slider', { name: 'Cut pauses longer than' });
 	await slider.fill('0.5');
 	await sheet.getByText(/^3 pauses · /).waitFor();

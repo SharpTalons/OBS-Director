@@ -4229,7 +4229,7 @@ const bind = (el, fn) => { live.push([el, fn]); el.textContent = fn(); return el
 
 function structureKey() {
 	const s = state.status || {};
-	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.tighten ? view.tighten.key + !!view.tighten.sound : '', view.share ? view.share.key + !!view.share.busy : '', view.listFor, view.lists && view.lists.card, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
+	return [state.link, state.obsClosed, view.name, view.recording, view.open, view.mode, view.setPage, !!(view.setQuery || '').trim(), view.stepsOpen, narrow(), matchMedia('(min-width: 900px)').matches, notConnectedNow(), cancelUndoable(), !!session, state.lastStop ? state.lastStop.file : '', state.canSendClipList && booth.available ? (booth.requests || []).length : 0, view.exporting, !!view.help, view.walk, !!view.tagSheet, !!view.note, view.note && view.note.key, view.reqOpen, view.videoOnly, view.noteOnly, view.ask ? view.ask.title : '', !!view.vbox, !!view.queueOpen, view.tighten ? view.tighten.key + !!view.tighten.sound : '', view.share ? view.share.key : '', view.listFor, view.lists && view.lists.card, !!view.details, view.failBox, !!view.logText, !!view.renaming, !!view.waitHidden, !!view.joined, state.errorCode, state.pinSaid, JSON.stringify(view.sheet), view.sheetMode, !!view.sharing, view.edit ? view.edit.key + view.edit.ask + (view.edit.naming != null) + !!view.edit.sharing : '', !!view.fullPlayer, !!undoing, s.recActive, s.recPaused, s.streamActive,
 		state.clipStart !== null, reminder.showing, state.heard, clipEmpty(), clipEmpty() && listenHelps(), state.listening, state.video, state.desk.length, state.desk.map((m) => m.state).join(''), state.deskUnread, state.deskAlert, state.alerts.map((a) => a.id).join(), !!state.lastSaved, state.canControl, state.canSendClipList,
 		state.health.length > 0, hasKeyboard(), player.key, player.paused, recordings.length, !!state.status, !!stopping.at, state.lastStop ? state.lastStop.lengthMs : 0, touchScreen()].join('|');
 }
@@ -13462,8 +13462,7 @@ function shareOne(r, c) {
 	if (files) clipWav(r, c).catch((e) => { applog.add('W', 'The clip’s sound couldn’t be made: ' + (e && e.message)); return null; }).then((w) => {
 		s.wav = w; s.busy = false;
 		if (view.share !== s) return;
-		if (!w && !video) view.share = null;
-		render();
+		if (!w && !video) { view.share = null; render(); } else if (s.ready) s.ready();
 	});
 }
 function shareBox(s) {
@@ -13491,15 +13490,18 @@ function shareBox(s) {
 		note = h('div.share-note', sw, field, h('p#share-hint', 'Tap to change it for this share only. The clip’s own note stays as it is.'));
 	}
 	const choice = (label, ic, sub, onclick, k, off) => h('button.ci-choice', { type: 'button', 'data-key': k, disabled: off, onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
+	const audio = choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {
+		const w = s.wav, text = words();
+		view.share = null;
+		if (w) shareWav(r, c, w, text); else shareClip(r, c);
+		render();
+	}, 'share-audio', !!s.busy);
+	/* made ready in place: a rebuild would take the words being typed from under the keyboard */
+	s.ready = () => { audio.disabled = false; audio.querySelector('small').textContent = 'The sound with your latest edits'; };
 	return openBox(box({ cls: '.sheet.share', id: 'share-title', title: 'Share or save ' + (c.number ? 'Clip ' + c.number : 'this clip'), sub: 'Then pick an app, or save it to this device.', onClose: close,
 		body: [note, h('div.ci-choices',
 			video ? choice('Video', 'video', 'The extracted video as it is', () => { words(); view.share = null; askDownload(x.vfile, c.id, name, '', keptMs(x.fileClip)); }, 'share-video') : null,
-			choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {
-				const w = s.wav, text = words();
-				view.share = null;
-				if (w) shareWav(r, c, w, text); else shareClip(r, c);
-				render();
-			}, 'share-audio', !!s.busy))] }));
+			audio)] }));
 }
 
 /** Share: the sound as it is now; it says it's busy while the file is made. */

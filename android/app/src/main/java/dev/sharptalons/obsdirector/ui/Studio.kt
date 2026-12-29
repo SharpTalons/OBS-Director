@@ -596,7 +596,13 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 }
             }
             if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total)
-            made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: side.videoAspect ?: (9f / 16f), onShare = { ShareOut.open(context, m.file, "video/mp4", "Share this video") }, onEdit = { made = null }) }
+            made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: side.videoAspect ?: (9f / 16f), onShare = {
+                // a clip's video goes with its note
+                val id = ed.project.key.substringAfterLast('|')
+                val of = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == id }?.let { r to it } }
+                if (of != null) ShareAsk.open(of.first, of.second, video = m.file.path, audio = false, made = true)
+                else ShareOut.open(context, m.file, "video/mp4", "Share this video")
+            }, onEdit = { made = null }) }
             // this window lies over the app's: its messages are said here
             Messages(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 56.dp)) // below the top bar: its keys stay free
         }

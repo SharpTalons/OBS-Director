@@ -28,18 +28,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Headphones
-import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -79,7 +75,6 @@ import dev.sharptalons.obsdirector.core.PhoneVideos
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.StudioProjects
 import dev.sharptalons.obsdirector.core.isOfClip
-import dev.sharptalons.obsdirector.core.ShareOut
 import dev.sharptalons.obsdirector.core.SyncManager
 import dev.sharptalons.obsdirector.core.VideoEdit
 import kotlinx.coroutines.Dispatchers
@@ -89,14 +84,15 @@ import java.io.File
 /**
  * The clip info page (0.30, picture 7), dark like the players: Back with the session and day, and the star; the clip's
  * picture (its video's frame, or its real sound on deep blue) that plays it when tapped; Play video and Play audio; its name,
- * times and tags; the video card, the only place that speaks of its video; then plain rows: whose sound it is, the booth
- * list, Delete clip. Edit note, Edit audio, Send to Clip Studio and Share sit in the bar pinned along the foot. Edit note
+ * times and tags; Tighten; the video card, the only place that speaks of its video; its files, folded; then plain rows: whose
+ * sound it is and the booth list. Delete clip is under ⋮ beside the star. Edit note, Edit audio, Clip Studio and Share float
+ * in a bar along the foot. Edit note
  * opens the one note sheet over it and comes back here; Edit audio and Clip Studio open over it, so closing them comes back here too
  * ([editBack]: Edit audio's Save or Cancel asks Recordings to bring this page back, for a page that was closed meanwhile).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit,
+internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Unit, onDelete: () -> Unit,
                       onPlayVideo: (PhoneVideo) -> Unit, onBack: () -> Unit, onQueue: () -> Unit, editBack: Boolean = true) {
     val all by ClipStore.recordings.collectAsState()
     val loading by ClipPlayer.loading.collectAsState()
@@ -121,7 +117,8 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
     val arriving = pv?.let { coming["${it.file}|${c.id}"] }
     val job = pv?.job
     var downloading by remember { mutableStateOf(false) }
-    var shareAsk by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var tightening by remember(r.file, c.id) { mutableStateOf(false) }
     val asks by Booth.requests.collectAsState()
     val boothLists by Booth.lists.collectAsState()
     val room by PhoneVideos.noRoom.collectAsState()
@@ -153,9 +150,11 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
         // the session named by its day and time; the OBS file's name stays where a file is meant (the ⋮ sheet, the PC)
         PageHead(sessionDateWords(sessionStart(r, c)), null, onBack) {
             StarToggle(c.favourite) { on -> ClipStore.updateClip(r.file, c.copy(favourite = on)) }
+            Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button) { menu = true }.semantics { contentDescription = "More for this clip" },
+                contentAlignment = Alignment.Center) { Icon(Icons.Outlined.MoreVert, null, tint = T.text2) }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
             // paused (by the person, or by another app): the key says Play, and carries on from there
             val playback by ClipPlayer.playback.collectAsState()
             val paused = playback.playing && playback.key == key && playback.paused
@@ -177,59 +176,62 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             if (silent && onPhone == null) Unit
             else if (big) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.fillMaxWidth()) }
             else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { players(Modifier.weight(1f)) }
-            // its name, times and tags; a tag or + Tag opens Edit note
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // its name, then its times with its tags at the right (on the next line when they don't fit); a tag or + Tag opens Edit note
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(c.shortName(), style = Type.display.copy(fontSize = 26.sp, lineHeight = 32.sp), maxLines = if (big) Int.MAX_VALUE else 3,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-                Text(listOfNotNull(clipLength(c.keptMs), if (r.homeFile(c) != null || !r.session) "at " + clipClock(r, c) else "made at " + clipClock(r, c), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
-                    if (c.recovered) "saved after the app closed" else null).joinToString(" · "), style = Type.body.copy(fontSize = 15.sp, color = T.text2, fontFeatureSettings = "tnum"))
-                if (c.name.isNotBlank() && c.name != session) Text(c.name, style = Type.meta.copy(color = T.text2))
-                FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    c.tags.forEach { t -> TagChip(tagLabel(t), on = true) { note() } }
-                    if (c.tags.size < 3) TagChip("+ Tag", on = false) { note() }
-                }
-                ClipFileLines(r, c, onPhone, job)
-            }
-            // the video card: one next step at a time
-            card?.let { k ->
-                VideoCardView(k, onButton = {
-                    when (k.act) {
-                        VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> downloading = true
-                        VideoAct.UPDATE -> VideoUpdate.tap(r, c)
-                        VideoAct.TRY_ROOM -> tryRoom(context, pv?.let { room["${it.file}|${c.id}"] } ?: 0)
-                        VideoAct.QUEUE -> onQueue()
-                        VideoAct.EXTRACT, VideoAct.ASK, VideoAct.EXTRACT_AGAIN -> pv?.request()
-                        null -> {}
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text(listOfNotNull(clipLength(c.keptMs), if (r.homeFile(c) != null || !r.session) "at " + clipClock(r, c) else "made at " + clipClock(r, c), if (c.skips.isNotEmpty()) "${c.cleanSkips().size} cut out" else null,
+                        if (c.recovered) "saved after the app closed" else null).joinToString(" · "), style = Type.body.copy(fontSize = 15.sp, color = T.text2, fontFeatureSettings = "tnum"),
+                        modifier = Modifier.padding(end = 12.dp))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        c.tags.forEach { t -> TagChip(tagLabel(t), on = true) { note() } }
+                        if (c.tags.size < 3) TagChip("+ Tag", on = false) { note() }
                     }
-                }, onAgain = { pv?.request() }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else onQueue() })
+                }
+                if (c.name.isNotBlank() && c.name != session) Text(c.name, style = Type.meta.copy(color = T.text2))
             }
-            // plain rows: whose sound it is, the booth list, Delete clip
-            Column {
-                if (!silent) rememberSwapLine(r, c)?.let { line -> SwapRow(line) { swapDo(r, it, c) } }
-                ClipBoothRow(r, c)
-                ActionRow("Delete clip", Icons.Outlined.DeleteOutline, danger = true, chevron = false, line = false, onClick = onDelete)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                // (no sound on this phone: nothing to listen to, so no Tighten)
+                if (!silent) TightenCard(r, c) { tightening = true }
+                // the captions card goes here
+                // the video card: one next step at a time
+                card?.let { k ->
+                    VideoCardView(k, onButton = {
+                        when (k.act) {
+                            VideoAct.DOWNLOAD, VideoAct.WHEN_READY -> downloading = true
+                            VideoAct.UPDATE -> VideoUpdate.tap(r, c)
+                            VideoAct.TRY_ROOM -> tryRoom(context, pv?.let { room["${it.file}|${c.id}"] } ?: 0)
+                            VideoAct.QUEUE -> onQueue()
+                            VideoAct.EXTRACT, VideoAct.ASK, VideoAct.EXTRACT_AGAIN -> pv?.request()
+                            null -> {}
+                        }
+                    }, onAgain = { pv?.request() }, onSecond = { if (k.secondAct == VideoAct.DOWNLOAD) downloading = true else onQueue() })
+                }
+                ClipFiles(r, c, onPhone, job)
+                Column {
+                    if (!silent) rememberSwapLine(r, c)?.let { line -> SwapRow(onClipPage(line), ::clipPageKey) { swapDo(r, it, c) } }
+                    ClipBoothRow(r, c)
+                }
             }
         }
         // pinned along the foot: it never scrolls away, and the last row scrolls clear of it
         // a project with changes not yet saved or exported carries on where it was left
         val unsaved by StudioProjects.dirtyKeys.collectAsState()
         ClipToolBar(sharing, onNote = { note() }, onAudio = { ClipEditing.open(r, c, back = editBack) }, onStudio = { ClipStudioing.open(r, c) },
-            onShare = { if (onPhone != null) shareAsk = true else onShare() }, modifier = Modifier.testTag("clipToolBar"),
+            onShare = { ShareAsk.open(r, c, video = onPhone?.path) }, modifier = Modifier.testTag("clipToolBar"),
             unfinished = unsaved.any { isOfClip(it, r.file, c.id) })
     }
 
     if (downloading && pv != null && job != null)
         DownloadSheet(pv.file, c.id, job, c.shortName(), clipTitle(r, c), pv.fileClip.keptMs) { downloading = false }
-    if (shareAsk && onPhone != null) ShareWhat(c.shortName(), onVideo = {
-        shareAsk = false
-        ShareOut.open(context, File(onPhone.path), "video/mp4", clipTitle(r, c))
-    }, onAudio = {
-        shareAsk = false
-        Busy.launch(scope, "share:$key") { shareClipAudio(context, r, c) }
-    }, onDismiss = { shareAsk = false })
+    if (tightening) TightenSheet(r, c) { tightening = false }
+    if (menu) MenuSheet(clipTitle(r, c), clipLength(c.keptMs) + " · " + clipClock(r, c), onDismiss = { menu = false }) { done ->
+        MenuRow(Icons.Outlined.DeleteOutline, "Delete clip", danger = true) { done(); onDelete() }
+    }
 }
 
-/** The clip's picture, 16:9 with 24 dp corners: its video's frame, or its real sound on deep blue; a play button and its length. */
+/** The clip's picture, 16:9 with 24 dp corners: its video's frame, or its real sound on deep blue, and its length; a tap plays it. */
 @Composable
 private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, silent: Boolean, onTap: () -> Unit) {
     Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(24.dp)).background(if (video != null) Color.Black else SoundGround)
@@ -240,9 +242,6 @@ private fun ClipPicture(r: Recording, c: Clip, video: PhoneVideo?, silent: Boole
             val frame = rememberFrame(video.path, video.savedAt)
             if (frame != null) Image(frame, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else SoundBars(rememberClipPeaks(r, c), Modifier.fillMaxWidth().fillMaxHeight(0.5f).padding(horizontal = 28.dp))
-        if (!silent) Box(Modifier.size(64.dp).clip(CircleShape).background(T.playOverPicture), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.PlayArrow, null, tint = Color.White, modifier = Modifier.size(36.dp))
-        }
         Text(clipLength(if (video != null && video.lengthMs > 0) video.lengthMs else c.keptMs),
             style = Type.body.copy(color = Color.White, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
             modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).clip(RoundedCornerShape(10.dp)).background(T.lengthOverPicture).padding(horizontal = 8.dp, vertical = 2.dp))
@@ -318,26 +317,5 @@ internal fun ActionRow(label: String, icon: ImageVector, tone: Tint? = null, sub
         if (button && big) Box(Modifier.align(Alignment.End).padding(bottom = 10.dp)) { PagePill(trailing!!, buttonName ?: trailing, onClick = onClick!!) }
         if (progress != null) LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(3.dp),
             color = ink, trackColor = Color.Transparent)
-    }
-}
-
-/** Share or save a clip that has a video: the video as it is, or the sound only, with its latest edits. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun ShareWhat(name: String, onVideo: () -> Unit, onAudio: () -> Unit, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
-        ShareWhatBody(name, onVideo, onAudio)
-    }
-}
-
-@Composable
-internal fun ShareWhatBody(name: String, onVideo: () -> Unit, onAudio: () -> Unit) {
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Share or save $name", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
-        Text("Then pick an app, or Save to phone storage.", style = Type.meta.copy(color = T.text2))
-        RowGroup {
-            ActionRow("Video", Icons.Outlined.Movie, tone = Level.video, sub = "The extracted video as it is on this phone", onClick = onVideo)
-            ActionRow("Audio only", Icons.Outlined.Headphones, tone = Level.clipSoft, sub = "The sound with your latest edits", onClick = onAudio)
-        }
     }
 }

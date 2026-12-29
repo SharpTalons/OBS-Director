@@ -270,7 +270,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     fun openLists(session: String, files: List<String>) { if (files.size > 1) listsFor = session else listFor = files.firstOrNull() }
     var keptMenu by rememberSaveable { mutableStateOf<String?>(null) }
     var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
-    var shareFor by rememberSaveable { mutableStateOf<String?>(null) }
     var phoneFor by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteVideo by rememberSaveable { mutableStateOf<String?>(null) }
     var watch by remember { mutableStateOf<String?>(null) } // a video's key: it opens in the app's player
@@ -380,10 +379,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         // (looked at off this thread: it reads the phone)
         else scope.launch { if (kotlinx.coroutines.withContext(dev.sharptalons.obsdirector.audio.PlayPath.dispatcher) { noSound(x.r, x.c) }) info = x.id else playClip(x.r, x.c, k) }
     }
-    fun share(x: ListClip) {
-        if (x.videoKey?.let { phoneVideos[it] } != null) shareFor = x.id
-        else Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) }
-    }
+    fun share(x: ListClip) = ShareAsk.open(x.r, x.c, video = x.videoKey?.let { phoneVideos[it] }?.path)
     // what a video button does, the same from the row, its ⋮ and Clip info's card
     fun extract(x: ListClip) {
         val file = x.file ?: return
@@ -469,7 +465,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             val k = clipKey(open.r, open.c)
             ClipPage(open.r, open.c, playing = playingKey == k,
                 onPlay = { PlayerUi.openWhenPlaying(k); playClip(open.r, open.c, k) },
-                onShare = { Busy.launch(scope, "share:$k") { shareClipAudio(context, open.r, open.c) } },
                 onDelete = { confirmClip = open.id }, onPlayVideo = { v -> watch = v.key }, onBack = { info = null }, onQueue = { queueOpen = true })
         } else Column(Modifier.fillMaxSize()) {
             // the search, or while choosing clips how many are chosen
@@ -704,7 +699,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                         }
                         ToolKey("Tag", Icons.AutoMirrored.Outlined.Label, enabled = chosen.isNotEmpty()) { tagging = true }
                         ToolKey(if (Busy.now.collectAsState().value.contains("share:many")) "Preparing…" else "Share", Icons.Outlined.Share, enabled = chosen.isNotEmpty()) {
-                            Busy.launch(scope, "share:many") { shareClipsAudio(context, chosen.map { it.r to it.c }) }
+                            // one clip goes with its note, as anywhere; several go as they are
+                            if (chosen.size == 1) ShareAsk.open(chosen[0].r, chosen[0].c)
+                            else Busy.launch(scope, "share:many") { shareClipsAudio(context, chosen.map { it.r to it.c }) }
                         }
                         ToolKey("Delete", Icons.Outlined.Delete, negative = true, enabled = chosen.isNotEmpty()) { confirmMany = true }
                     }
@@ -738,12 +735,6 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             MenuRow(Icons.Outlined.Delete, "Delete clip", danger = true) { done(); confirmClip = x.id }
         }
     } ?: menuFor?.let { LaunchedEffect(it) { menuFor = null } }
-    find(shareFor)?.let { x ->
-        val v = x.videoKey?.let { phoneVideos[it] }
-        if (v == null) LaunchedEffect(x.id) { shareFor = null }
-        else ShareWhat(x.c.shortName(), onVideo = { shareFor = null; ShareOut.open(context, File(v.path), "video/mp4", clipTitle(x.r, x.c)) },
-            onAudio = { shareFor = null; Busy.launch(scope, "share:" + clipKey(x.r, x.c)) { shareClipAudio(context, x.r, x.c) } }, onDismiss = { shareFor = null })
-    }
     find(downloadAsk)?.let { x ->
         val job = videoFile(x.r, x.c, phoneVideos.keys, jobsNow)?.let { f -> Booth.latestVideos(f, jobsNow)[x.c.id] }
         val listed by Booth.listed.collectAsState()
@@ -792,7 +783,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         else VideoPlayer(v, top = (if (x.n > 0) "Clip ${x.n} · " else "") + sessionDateWords(sessionStart(x.r, x.c)), title = clipTitle(x.r, x.c),
             audioFirst = false, r = x.r, c = x.c,
             onEditVideo = { ClipStudioing.open(x.r, x.c) }, onEditAudio = { ClipEditing.open(x.r, x.c) },
-            onShare = { ShareOut.open(context, File(v.path), "video/mp4", clipTitle(x.r, x.c)) },
+            onShare = { ShareAsk.open(x.r, x.c, video = v.path, audio = false) },
             onClose = { watch = null })
     }
     deleteVideo?.let { key ->

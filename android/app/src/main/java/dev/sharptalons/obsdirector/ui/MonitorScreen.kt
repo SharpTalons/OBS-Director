@@ -565,7 +565,6 @@ fun MonitorClipInfo(modifier: Modifier, onOpenRecording: (String) -> Unit) {
     Box(modifier) {
         ClipPage(r, c, playback.playing && playback.key == key,
             onPlay = { PlayerUi.openWhenPlaying(key); playClip(r, c, key) },
-            onShare = { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:$key") { shareClipAudio(context, r, c) } },
             onDelete = { confirm = true },
             // its video plays where the session's videos are: Recordings, at this clip
             onPlayVideo = { monitorClip.value = null; onOpenRecording("${r.file}|${c.id}") },

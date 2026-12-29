@@ -2,7 +2,27 @@ package dev.sharptalons.obsdirector.ui
 
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material3.Icon
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -94,6 +114,52 @@ internal fun videoFacts(video: PhoneVideo?, job: VideoJob?, placeOf: (String) ->
 /** "Video · 380 MB" and its folder and name, then the sound's the same way: small muted text that can be held to copy. */
 @Composable
 internal fun ClipFileLines(r: Recording, c: Clip, video: PhoneVideo?, job: VideoJob?) {
+    val (read, room) = rememberClipFiles(r, c, video, job)
+    if (room.isEmpty()) return
+    SelectionContainer(if (!read) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier) {
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            room.forEach { f ->
+                Column {
+                    Text(f.title, style = Type.small.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
+                    Text(f.place, style = Type.small)
+                }
+            }
+        }
+    }
+}
+
+/** "Sound 24 MB · Video 399 MB": the files in one line. */
+internal fun filesLine(files: List<FileFacts>): String = files.joinToString(" · ") { it.title.replace(" · ", " ") }
+
+/**
+ * Clip info's files folded to one line with an arrow; a tap opens [ClipFileLines] under it. Closed each time the page is
+ * opened.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ClipFiles(r: Recording, c: Clip, video: PhoneVideo?, job: VideoJob?) {
+    val (read, room) = rememberClipFiles(r, c, video, job)
+    if (room.isEmpty()) return
+    var open by remember(r.file, c.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClickLabel = if (open) "Hide the files" else "Show the files") { open = !open }
+            .semantics(mergeDescendants = true) { stateDescription = if (open) "Expanded" else "Collapsed" }.testTag("clipFiles")
+            .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                Text("Files", style = Type.body.copy(fontWeight = FontWeight.SemiBold))
+                Text(filesLine(room), style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"),
+                    modifier = if (read) Modifier else Modifier.alpha(0f).clearAndSetSemantics { })
+            }
+            Icon(if (open) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null, tint = T.text2)
+        }
+        if (open) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)) { ClipFileLines(r, c, video, job) }
+    }
+}
+
+/** The clip's files, read off the main thread: false with lines that only hold their room until they are read. */
+@Composable
+private fun rememberClipFiles(r: Recording, c: Clip, video: PhoneVideo?, job: VideoJob?): Pair<Boolean, List<FileFacts>> {
     val context = LocalContext.current
     // only to read again when it changes: before the first read it is empty
     val saved by SavedClips.saved.collectAsState()
@@ -108,15 +174,5 @@ internal fun ClipFileLines(r: Recording, c: Clip, video: PhoneVideo?, job: Video
     // until the files are read their lines hold their room unseen, so nothing moves when the words arrive
     val room = facts ?: listOfNotNull(FileFacts("Sound", IN_APP),
         if (video != null) FileFacts("Video", VIDEO_IN_APP) else if (job?.state == "done" && job.kind.isEmpty()) FileFacts("Video", ON_PC) else null)
-    if (room.isEmpty()) return
-    SelectionContainer(if (facts == null) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier) {
-        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            room.forEach { f ->
-                Column {
-                    Text(f.title, style = Type.small.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"))
-                    Text(f.place, style = Type.small)
-                }
-            }
-        }
-    }
+    return (facts != null) to room
 }

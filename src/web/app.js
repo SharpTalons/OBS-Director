@@ -69,7 +69,7 @@ const newId = () => {
 
 function icon(name, size = 20) {
 	const paths = {
-		tighten: '<path d="M4 5v14M20 5v14M7 12h3.5M17 12h-3.5M9 9.5l2.5 2.5L9 14.5M15 9.5 12.5 12l2.5 2.5"/>',
+		tighten: '<path d="M4 5v14M20 5v14M7 12h3.5M17 12h-3.5M8.5 10l2 2-2 2M15.5 10l-2 2 2 2"/>',
 		startHere: '<path d="M4 6v12M20 12H8M13 7l-5 5 5 5"/>',
 		endHere: '<path d="M20 6v12M4 12h12M11 7l5 5-5 5"/>',
 		moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
@@ -13331,6 +13331,8 @@ async function quietPeaks(r, c, stop) {
 	}
 	return any ? { startMs: c.startMs, peaks, quiet: Tighten.quietLevel(peaks) } : null;
 }
+/** How much shorter, between two lengths as they are shown. */
+const shorter = (was, now) => (Math.floor(was / 1000) - Math.floor(now / 1000)) * 1000;
 /** Whether the clip is as Tighten left it. */
 const tightened = (c) => !!c.beforeTighten && c.beforeTighten.after === Queue.cut(c);
 /** Puts back exactly what was there before Tighten. */
@@ -13343,7 +13345,7 @@ function tightenCard(r, c) {
 	const done = tightened(c);
 	/* no sound here: nothing to listen to */
 	if (!done && !soundRuns(r.file).some((x) => x.startMs < c.endMs && x.startMs + x.durMs > c.startMs)) return null;
-	const gone = done ? keptMs(c.beforeTighten) - keptMs(c) : 0;
+	const gone = done ? shorter(keptMs(c.beforeTighten), keptMs(c)) : 0;
 	return h('section.ci-tighten', { 'aria-label': 'Tighten' },
 		h('span.ci-tighten-ic', { 'aria-hidden': 'true' }, icon('tighten', 24)),
 		h('div.grow', { role: 'status' }, h('b', done ? 'Tightened' : 'Tighten'), h('small', done ? hms(gone) + ' of quiet cut out' : 'Cut out the quiet parts')),
@@ -13382,8 +13384,9 @@ function tightenBox(t) {
 	const listenWords = () => listen.replaceChildren(icon(t.listening ? 'stop' : 'play', 20), t.listening ? 'Stop' : 'Listen first');
 	const paint = () => {
 		plan = Tighten.plan(o, c, t);
-		const was = Math.round(keptMs(c) / 1000) * 1000, now = was - Math.round(plan.gone / 1000) * 1000;
-		from.textContent = hms(was); to.textContent = hms(now); short.textContent = hms(was - now) + ' shorter';
+		/* the lengths as the clip's page counts them: whole seconds */
+		const was = keptMs(c), now = keptMs(plan);
+		from.textContent = hms(was); to.textContent = hms(now); short.textContent = hms(shorter(was, now)) + ' shorter';
 		endsSub.textContent = hms(Math.round(plan.endsMs / 1000) * 1000) + ' of quiet';
 		pauseSub.textContent = plan.found + (plan.found === 1 ? ' pause' : ' pauses') + ' · ' + hms(Math.round(plan.pausesMs / 1000) * 1000) + ' in all';
 		value.textContent = t.minMs / 1000 + ' s';
@@ -13488,7 +13491,7 @@ function shareBox(s) {
 		note = h('div.share-note', sw, field, h('p#share-hint', 'Tap to change it for this share only. The clip’s own note stays as it is.'));
 	}
 	const choice = (label, ic, sub, onclick, k, off) => h('button.ci-choice', { type: 'button', 'data-key': k, disabled: off, onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
-	return openBox(box({ cls: '.sheet.share', id: 'share-title', title: 'Share or save ' + name, sub: 'Then pick an app, or save it to this device.', onClose: close,
+	return openBox(box({ cls: '.sheet.share', id: 'share-title', title: 'Share or save ' + (c.number ? 'Clip ' + c.number : 'this clip'), sub: 'Then pick an app, or save it to this device.', onClose: close,
 		body: [note, h('div.ci-choices',
 			video ? choice('Video', 'video', 'The extracted video as it is', () => { words(); view.share = null; askDownload(x.vfile, c.id, name, '', keptMs(x.fileClip)); }, 'share-video') : null,
 			choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {

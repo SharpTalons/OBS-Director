@@ -87,27 +87,27 @@ internal fun swapDo(r: Recording, act: SwapAct, c: Clip? = null) {
 
 /** One quiet line about OBS's sound: its words, and its button when there is something to do. */
 @Composable
-internal fun SwapRow(line: SwapLine, onAct: (SwapAct) -> Unit) {
+internal fun SwapRow(line: SwapLine, key: (SwapAct) -> String = { it.label }, onAct: (SwapAct) -> Unit) {
     val big = bigText()
     val ink = if (line.wrong) T.warning else T.text2
     val words: @Composable (Modifier) -> Unit = { m ->
         Row(m.heightIn(min = 48.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Icon(when { line.wrong -> Icons.Outlined.WarningAmber; line.words.startsWith("OBS's sound is in") || line.words == "OBS's sound" -> Icons.Outlined.CheckCircle
+            Icon(when { line.wrong -> Icons.Outlined.WarningAmber; line.words.startsWith("OBS's sound is in") || line.words == "OBS's sound" || line.words == "Using OBS's sound" -> Icons.Outlined.CheckCircle
                 line.progress != null -> Icons.Outlined.Sync; else -> Icons.Outlined.GraphicEq }, null, tint = ink, modifier = Modifier.size(22.dp))
             Text(line.words, style = Type.body.copy(color = ink, fontFeatureSettings = "tnum"), modifier = Modifier.padding(vertical = 4.dp))
         }
     }
-    val key: @Composable () -> Unit = {
+    val button: @Composable () -> Unit = {
         line.act?.let { act ->
-            Text(act.label, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1,
+            Text(key(act), style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary), maxLines = 1,
                 modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onAct(act) }
                     .padding(horizontal = 12.dp, vertical = 13.dp))
         }
     }
     Column(Modifier.fillMaxWidth().testTag("swapLine").padding(vertical = 2.dp)) {
-        if (big && line.act != null) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { key() } }
-        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); key() }
+        if (big && line.act != null) { words(Modifier.fillMaxWidth()); Box(Modifier.align(Alignment.End)) { button() } }
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { words(Modifier.weight(1f)); button() }
         line.progress?.let { p -> LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth().height(3.dp).clearAndSetSemantics { },
             color = T.primary, trackColor = T.raised) }
     }

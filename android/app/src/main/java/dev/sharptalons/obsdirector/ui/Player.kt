@@ -342,7 +342,7 @@ internal fun videoItem(context: android.content.Context, r: Recording, c: Clip, 
         val at = videoMoment(r, c, v)
         VideoNow.close(); ClipEditing.open(r, c, at = at)
     },
-    { dev.sharptalons.obsdirector.core.ShareOut.open(context, java.io.File(v.path), "video/mp4", clipTitle(r, c)) })
+    { ShareAsk.open(r, c, video = v.path, audio = false) })
 
 /** Where the video on screen is in clip [c]'s sound, for Edit audio's playhead; asked before the video is closed. */
 private fun videoMoment(r: Recording, c: Clip, v: PhoneVideo): Long? =
@@ -1056,7 +1056,7 @@ private fun PageTools(m: PageModel, context: android.content.Context, onNote: ()
                 val sharing = "share:" + clipKey(r, c) in busy
                 if (m.video && m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
                 else if (sharing) BusyKey("Share")
-                else ToolKey("Share", Icons.Outlined.Share) { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) } }
+                else ToolKey("Share", Icons.Outlined.Share) { ShareAsk.open(r, c) }
             } else {
                 if (m.item != null) ToolKey("Clip Studio", Icons.Outlined.Movie) { PlayerUi.page.value = false; m.item.onEditVideo() }
                 if (m.aac != null && Director.aacFile(m.aac).exists()) ToolKey("Share", Icons.Outlined.Share) { shareAac(context, m.aac) }

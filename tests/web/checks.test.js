@@ -780,6 +780,8 @@ const video = (pc) => { pc.jobs = [{ id: 'j', file: 'one.mkv', clipId: 'c1', n: 
 async function clipPage(page) {
 	await tab(page, 'Recordings');
 	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	/* the files are folded in one line until it is opened */
+	await page.locator('[data-key=ci-files]').click();
 	return page.locator('.ci-files');
 }
 
@@ -1735,10 +1737,15 @@ const list = (page) => page.locator('dialog.cs-projects');
 const rowsOf = (page) => list(page).locator('.pj-row');
 /** Each row as it is read out, without the time of day. */
 const rowNames = (page) => page.locator('dialog.cs-projects .pj-open').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label').replace(/ at \d\d:\d\d/, '')));
-/** Send to Clip Studio from the Welcome clip's page (which stays open under it): the list of its projects. */
+/** Delete clip, from the ⋮ at the top of the clip's page. */
+async function deleteClip(info) {
+	await info.getByRole('button', { name: 'More', exact: true }).click();
+	await info.getByRole('menuitem', { name: 'Delete clip' }).click();
+}
+/** Clip Studio from the Welcome clip's page (which stays open under it): the list of its projects. */
 async function openList(page) {
 	if (!await page.locator('dialog.ci-page').count()) { await tab(page, 'Recordings'); await page.getByRole('button', { name: /^Clip info: Welcome/ }).click(); }
-	await page.locator('dialog.ci-page').getByRole('button', { name: /^Send to Clip Studio/ }).click();
+	await page.locator('dialog.ci-page').getByRole('button', { name: /^Clip Studio/ }).click();
 	await list(page).locator('.pj-h').waitFor();
 }
 async function openRow(page, name) {
@@ -2060,7 +2067,7 @@ csCheck('projects of a clip that still exists are never cleared away', sound, as
 
 csCheck('Close on the list goes back to where Clip Studio was opened from, the player too', sound, async (page) => {
 	await playWelcome(page);
-	await page.locator('.pl-tool', { hasText: 'Send to Clip Studio' }).click();
+	await page.locator('.pl-tool', { hasText: 'Clip Studio' }).click();
 	await list(page).locator('.pj-h').waitFor();
 	await newProject(page);
 	await backToList(page);
@@ -3470,7 +3477,7 @@ check('deleting a clip that has Clip Studio projects asks about them: Delete or 
 	await backToList(page);
 	await closeList(page);
 	const info = page.locator('dialog.ci-page');
-	await info.getByRole('button', { name: 'Delete clip' }).click();
+	await deleteClip(info);
 	const ask = page.getByRole('dialog', { name: 'Delete this clip and its 1 Clip Studio project?' });
 	await ask.getByText('Project 1. It goes with the clip and can\u2019t be opened after. Videos already exported stay.').waitFor();
 	await ask.getByRole('button', { name: 'Keep', exact: true }).click();
@@ -3488,7 +3495,7 @@ check('deleting a clip that has Clip Studio projects asks about them: Delete or 
 check('a clip without projects is deleted as before, and more than three projects are counted', { recordings: service(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
 	await tab(page, 'Recordings');
 	await page.getByRole('button', { name: /^Clip info: Sermon/ }).click();
-	await page.locator('dialog.ci-page').getByRole('button', { name: 'Delete clip' }).click();
+	await deleteClip(page.locator('dialog.ci-page'));
 	await page.getByRole('dialog', { name: /^Delete Clip 2/ }).getByRole('button', { name: 'Cancel' }).waitFor();
 	assert.equal(await page.evaluate(() => projectsQuestion('this clip', false, ['A', 'B', 'C', 'D', 'E']).body.split('.')[0]), 'A, B, C and 2 more');
 });

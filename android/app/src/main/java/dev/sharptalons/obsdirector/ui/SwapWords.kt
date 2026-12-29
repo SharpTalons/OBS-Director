@@ -102,6 +102,17 @@ internal fun clipSoundLine(r: Recording, c: Clip, syncs: Map<String, ObsRecordin
     }
 }
 
+/** The clip page's clearer words for [line]; the session's page keeps its own. */
+internal fun onClipPage(line: SwapLine): SwapLine = line.copy(words = when (line.words) {
+    "Phone's sound" -> "Using the phone's sound"
+    "OBS's sound" -> "Using OBS's sound"
+    "OBS and phone sound" -> "Using OBS's and the phone's sound"
+    else -> line.words
+})
+
+/** The clip page's word for the key that gets OBS's sound. */
+internal fun clipPageKey(act: SwapAct): String = if (act == SwapAct.SYNC) "Get OBS's sound" else act.label
+
 /** The player's word for clip [c]'s sound. */
 internal fun soundLabel(r: Recording?, c: Clip): String = when {
     r == null -> if (c.audioSource == "obs" && c.repairedFile.isNotEmpty()) "OBS sound" else "Live sound"

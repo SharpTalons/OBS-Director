@@ -142,6 +142,8 @@ fun AppShell() {
         GuideSheet { Prefs.update { it.copy(walkthroughSeen = true) } }
     // Edit note: one sheet over everything, whichever page or player opened it
     NoteSheetHost()
+    // Share of one clip: one sheet the same way
+    ShareHost()
     // confirmations are Android's own snackbar, which screen readers announce by themselves
     val snackbar = remember { androidx.compose.material3.SnackbarHostState() }
     SayMessages(snackbar, window = null, onOpen = ::openSession)

@@ -80,7 +80,8 @@ class TightenTest {
     @Test fun undoPutsBackExactlyWhatWas() {
         val t = tightened()
         assertEquals(whole, Tighten.undo(t))
-        assertEquals(3_310L, Tighten.cutOutMs(t))
+        // 9 s kept before, 5.69 s after: by the whole seconds shown, 4 s
+        assertEquals(4_000L, Tighten.cutOutMs(t))
         // lining up moved the whole clip: the memory moves with it
         val moved = t.copy(startMs = t.startMs + 40, endMs = t.endMs + 40, skips = t.skips.map { Skip(it.fromMs + 40, it.toMs + 40) })
         assertEquals(100_040L, Tighten.undo(moved)!!.startMs)

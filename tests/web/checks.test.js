@@ -758,7 +758,7 @@ check('each state of the line has its words and button', { recordings: [session(
 
 check('Clip info says whose sound a clip has', { recordings: swapped(20, 10), pc: offline }, async (page) => {
 	await keepFor(page, { sound: { a: 70 }, aac: ['one.mkv'] });
-	for (const [clip, words, act] of [['In', 'OBS’s sound', 0], ['Across', 'OBS and browser sound', 0], ['Out', 'Using the browser’s sound', 0]]) {
+	for (const [clip, words, act] of [['In', 'Using OBS’s sound', 0], ['Across', 'Using OBS’s and the browser’s sound', 0], ['Out', 'Using the browser’s sound', 0]]) {
 		await page.getByRole('button', { name: new RegExp('^Clip info: ' + clip) }).click();
 		const page1 = page.locator('dialog.ci-page');
 		await page1.locator('.swap-words', { hasText: words }).waitFor();
@@ -3684,6 +3684,8 @@ async function talkPage(page, { sound = true } = {}) {
 	if (sound) { await keepTalk(page); await page.reload(); }
 	await tab(page, 'Recordings');
 	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	/* open, not only built: it opens a moment later */
+	await page.locator('dialog.ci-page[open] .cp-bar').waitFor();
 	return page.locator('dialog.ci-page');
 }
 const theClip = async (page) => (await kept(page))[0].clips[0];

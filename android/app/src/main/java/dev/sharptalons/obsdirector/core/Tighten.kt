@@ -108,6 +108,9 @@ object Tighten {
         c.copy(startMs = t.startMs + d, endMs = t.endMs + d, skips = t.skips.map { Skip(it.fromMs + d, it.toMs + d) }, tight = null)
     }
 
+    /** How much shorter [after] is than [before], by the whole seconds the two are shown with, so the figures agree. */
+    fun shorterMs(before: Long, after: Long): Long = (before / 1000 - after / 1000) * 1000
+
     /** How much quiet Tighten took out of [c]. */
-    fun cutOutMs(c: Clip): Long = undo(c)?.let { it.keptMs - c.keptMs } ?: 0
+    fun cutOutMs(c: Clip): Long = undo(c)?.let { shorterMs(it.keptMs, c.keptMs) } ?: 0
 }

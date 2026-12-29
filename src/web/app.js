@@ -6241,6 +6241,9 @@ function clipSoundLine(r, c) {
 	if (line.words === 'OBS’s sound is on this browser' || spans.every(swappedHere)) return { words: now };
 	return Object.assign({}, line, { act });
 }
+/** The clip page's clearer words for [line] and its key; the session's page keeps its own. */
+const onClipPage = (line) => Object.assign({}, line, { words: { 'Browser’s sound': 'Using the browser’s sound', 'OBS’s sound': 'Using OBS’s sound',
+	'OBS and browser sound': 'Using OBS’s and the browser’s sound' }[line.words] || line.words }, line.act === 'Sync' ? { label: 'Get OBS’s sound' } : null);
 /** The player's word for clip [c]'s sound. */
 const soundLabel = (r, c) => ({ obs: 'OBS sound', both: 'OBS and browser sound', browser: 'Live sound' })[r.session ? clipWhose(r, c) : 'browser'];
 /** The stretches of session [r] (its own time) that are OBS's sound, ones that meet joined. */
@@ -6264,7 +6267,7 @@ const clipStretches = (r, c) => swappedStretches(withOpen(r)).map(([a, b]) => [M
 const obsLegend = () => h('div.obs-legend', h('i', { 'aria-hidden': 'true' }), 'OBS sound');
 /** One quiet line about OBS's sound: its words, and its button when there is something to do. */
 function swapRow(line, key, onAct) {
-	const ic = line.wrong ? 'alert' : /^OBS’s sound( is in|$)/.test(line.words) ? 'check' : line.progress != null ? 'sync' : 'head';
+	const ic = line.wrong ? 'alert' : /^(Using )?OBS’s sound( is in|$)/.test(line.words) ? 'check' : line.progress != null ? 'sync' : 'head';
 	return h('div.swap-line' + (line.wrong ? '.wrong' : ''),
 		h('div.swap-words', { role: 'status' }, icon(ic, 20), h('span', line.words)),
 		line.act ? h('button.swap-act', { type: 'button', 'data-key': 'swap:' + key, onclick: () => onAct(line.act) }, line.label || line.act) : null,
@@ -13229,9 +13232,8 @@ function clipPageRows(r, c, key, close) {
 		tightenCard(r, c),
 		videoCard(videoStand(r, c, x)),
 		filesFold(r, c, x, key),
-		/* whose sound it is, said for this page: this browser's own, and the key that fetches OBS's */
-		ciSound ? swapRow(Object.assign({}, ciSound, ciSound.words === 'Browser’s sound' ? { words: 'Using the browser’s sound' } : null,
-			ciSound.act === 'Sync' ? { label: 'Get OBS’s sound' } : null), 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
+		/* whose sound it is, and the key that fetches OBS's */
+		ciSound ? swapRow(onClipPage(ciSound), 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
 		h('div.ci-rows',
 			/* changes in Clip Studio not made into a video yet */
 			studioDirty(c) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => openProjects(r, c) },
@@ -13380,7 +13382,7 @@ function tightenBox(t) {
 		el.append(h('span.grow', h('b', label), sub), knob);
 		return el;
 	};
-	const range = h('input', { type: 'range', min: 0.5, max: 5, step: 0.5, value: t.minMs / 1000, 'aria-label': 'Cut pauses longer than' });
+	const range = h('input', { type: 'range', min: 0.5, max: 5, step: 0.1, value: t.minMs / 1000, 'aria-label': 'Cut pauses longer than' });
 	const listenWords = () => listen.replaceChildren(icon(t.listening ? 'stop' : 'play', 20), t.listening ? 'Stop' : 'Listen first');
 	const paint = () => {
 		plan = Tighten.plan(o, c, t);
@@ -13419,7 +13421,7 @@ function tightenBox(t) {
 		}
 	};
 	const change = () => { if (t.listening) { player.stop(); t.listening = false; } paint(); };
-	range.addEventListener('input', () => { t.minMs = Number(range.value) * 1000; fillRange(range); change(); });
+	range.addEventListener('input', () => { t.minMs = Math.round(Number(range.value) * 1000); fillRange(range); change(); });
 	range.addEventListener('pointerdown', () => { amountDrag = range; });
 	const up = () => { if (amountDrag !== range) return; amountDrag = null; if (range.late) render(); };
 	range.addEventListener('pointerup', up); range.addEventListener('pointercancel', up); range.addEventListener('change', up);

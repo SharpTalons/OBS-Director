@@ -6,6 +6,12 @@ import android.content.Context
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -86,12 +92,14 @@ internal object ShareAsk {
 @Composable
 internal fun ShareHost() {
     val asking by ShareAsk.asking.collectAsState()
-    val a = asking ?: return
     val context = LocalContext.current
+    // made before the sheet and outliving it: the sound is cut after it has closed
     val scope = rememberCoroutineScope()
+    val a = asking ?: return
     ModalBottomSheet(onDismissRequest = { ShareAsk.dismiss() }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = T.surface) {
         androidx.compose.runtime.key(a) {
-            ShareWhatBody(a.c.shortName(), a.c.note, videoSub = if (a.made) "The video as you made it" else "The extracted video as it is on this phone",
+            // "Clip 4": the note is in the box under it, not in the title too
+            ShareWhatBody(if (a.c.title.isBlank() && a.c.number > 0) "Clip ${a.c.number}" else a.c.shortName(), a.c.note, videoSub = if (a.made) "The video as you made it" else "The extracted video as it is on this phone",
                 onVideo = a.video?.let { path -> { note: String? ->
                     ShareAsk.dismiss()
                     ShareAsk.copy(context, note)
@@ -118,7 +126,7 @@ internal fun ShareWhatBody(name: String, note: String, onVideo: ((String?) -> Un
     var text by remember { mutableStateOf(note) }
     Column(Modifier.imePadding().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Share or save $name", style = Type.cardTitle.copy(fontSize = 20.sp), modifier = Modifier.semantics { heading() })
+            Text("Share or save $name", style = Type.cardTitle.copy(fontSize = 20.sp), maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
             Text("Then pick an app, or Save to phone storage.", style = Type.meta.copy(color = T.text2))
         }
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surfaceHigh).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -136,8 +144,21 @@ internal fun ShareWhatBody(name: String, note: String, onVideo: ((String?) -> Un
             Text("Tap to change it for this share only. The clip's own note stays as it is.", style = Type.meta.copy(color = T.text2))
         }
         RowGroup {
-            if (onVideo != null) ActionRow("Video", Icons.Outlined.Movie, tone = Level.video, sub = videoSub, chevron = false, line = false) { onVideo(ShareAsk.note(on, text)) }
-            if (onAudio != null) ActionRow("Audio only", Icons.Outlined.Headphones, tone = Level.clipSoft, sub = "The sound with your latest edits", chevron = false, line = false) { onAudio(ShareAsk.note(on, text)) }
+            if (onVideo != null) ShareRow("Video", videoSub, Icons.Outlined.Movie, Tint(T.primaryContainer, T.onPrimaryContainer)) { onVideo(ShareAsk.note(on, text)) }
+            if (onAudio != null) ShareRow("Audio only", "The sound with your latest edits", Icons.Outlined.Headphones, Tint(T.secondaryContainer, T.onSecondaryContainer)) { onAudio(ShareAsk.note(on, text)) }
+        }
+    }
+}
+
+/** One thing to share: its icon on a tile, its name and a line. */
+@Composable
+private fun ShareRow(title: String, line: String, icon: ImageVector, tint: Tint, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(T.surfaceHigh).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(tint.bg), contentAlignment = Alignment.Center) { Icon(icon, null, tint = tint.ink) }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+            Text(line, style = Type.body.copy(color = T.text2))
         }
     }
 }

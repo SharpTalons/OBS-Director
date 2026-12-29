@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -87,13 +91,13 @@ internal fun TightenCard(r: Recording, c: Clip, onTighten: () -> Unit) {
 @Composable
 private fun TightenIcon() {
     val ink = T.onSecondaryContainer
-    Canvas(Modifier.size(22.dp).clearAndSetSemantics { }) {
-        val u = size.width / 22f
+    Canvas(Modifier.size(24.dp).clearAndSetSemantics { }) {
+        val u = size.width / 24f
         val w = 2f * u
         fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(ink, Offset(x1 * u, y1 * u), Offset(x2 * u, y2 * u), w, androidx.compose.ui.graphics.StrokeCap.Round)
-        line(2f, 3f, 2f, 19f); line(20f, 3f, 20f, 19f)
-        line(5f, 11f, 10f, 11f); line(7f, 8f, 10f, 11f); line(7f, 14f, 10f, 11f)
-        line(17f, 11f, 12f, 11f); line(15f, 8f, 12f, 11f); line(15f, 14f, 12f, 11f)
+        line(2f, 4f, 2f, 20f); line(22f, 4f, 22f, 20f)
+        line(5.5f, 12f, 9.5f, 12f); line(7f, 9.5f, 9.5f, 12f); line(7f, 14.5f, 9.5f, 12f)
+        line(18.5f, 12f, 14.5f, 12f); line(17f, 9.5f, 14.5f, 12f); line(17f, 14.5f, 14.5f, 12f)
     }
 }
 
@@ -110,7 +114,7 @@ internal fun applyTighten(file: String, c: Clip, plan: Tighten.Plan) {
     ClipPlayer.stop()
     val made = Tighten.apply(c, plan)
     ClipStore.updateClip(file, made)
-    Director.toast("Tightened: ${clipLength(c.keptMs - made.keptMs)} of quiet cut out", action = "Undo" to { undoTighten(file, c.id) })
+    Director.toast("Tightened: ${clipLength(Tighten.shorterMs(c.keptMs, made.keptMs))} of quiet cut out", action = "Undo" to { undoTighten(file, c.id) })
 }
 
 /** A clip's sound for Tighten: [shown] as it is drawn, [sound] with what the phone doesn't have held as loud, never cut. */
@@ -169,7 +173,7 @@ internal fun TightenSheet(r: Recording, c: Clip, onClose: () -> Unit) {
     val p = plan
     val can = p != null && !p.nothing
     BoxSheet("Tighten", "Cuts out the quiet parts", onClose = onClose, foot = {
-        val listen = BoxKey(if (hearing) "Stop" else "Listen first", enabled = can || hearing) {
+        val listen = BoxKey(if (hearing) "Stop" else "Listen first", if (hearing) Icons.Outlined.Stop else Icons.Outlined.PlayArrow, enabled = can || hearing) {
             if (hearing) ClipPlayer.stop() else p?.let { playClip(r, it.made, LISTEN_KEY) }
         }
         val go = BoxKey("Tighten", enabled = can) { p?.let { applyTighten(r.file, c, it) }; onClose() }
@@ -186,8 +190,10 @@ internal fun TightenSheet(r: Recording, c: Clip, onClose: () -> Unit) {
 private fun SheetKey(k: BoxKey, main: Boolean, modifier: Modifier) {
     val bg = if (!k.enabled) T.raised else if (main) T.primary else T.secondaryContainer
     val ink = if (!k.enabled) T.muted else if (main) T.onPrimary else T.onSecondaryContainer
-    Box(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(bg)
-        .clickable(enabled = k.enabled, role = Role.Button, onClick = k.onClick).padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+    Row(modifier.heightIn(min = 56.dp).clip(RoundedCornerShape(28.dp)).background(bg)
+        .clickable(enabled = k.enabled, role = Role.Button, onClick = k.onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+        if (k.icon != null) Icon(k.icon, null, tint = ink, modifier = Modifier.size(22.dp))
         Text(k.label, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ink))
     }
 }
@@ -220,7 +226,7 @@ internal fun TightenBody(c: Clip, listened: Boolean, peaks: FloatArray?, plan: T
                 Text(clipLength(after), style = big.copy(color = T.positive, fontWeight = FontWeight.SemiBold), modifier = Modifier.clearAndSetSemantics { })
             }
             // by the seconds shown, so the three figures agree
-            Text("${clipLength((before / 1000 - after / 1000) * 1000)} shorter", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
+            Text("${clipLength(Tighten.shorterMs(before, after))} shorter", style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
         }
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(SoundGround).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -231,8 +237,8 @@ internal fun TightenBody(c: Clip, listened: Boolean, peaks: FloatArray?, plan: T
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        SwitchCard("Start and end", "${clipLength(plan.endsMs)} of quiet".takeIf { atEnds }, atEnds, onEnds)
-        SwitchCard("Pauses in the middle", "${plan.pauses} ${if (plan.pauses == 1) "pause" else "pauses"} · ${clipLength(plan.pausesMs)} in all".takeIf { inMiddle },
+        SwitchCard("Start and end", "${clipLength(plan.endsMs + 500)} of quiet".takeIf { atEnds }, atEnds, onEnds)
+        SwitchCard("Pauses in the middle", "${plan.pauses} ${if (plan.pauses == 1) "pause" else "pauses"} · ${clipLength(plan.pausesMs + 500)} in all".takeIf { inMiddle },
             inMiddle, onMiddle)
         val words = "%.1f s".format(java.util.Locale.ROOT, seconds)
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.surfaceHigh).padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -276,7 +282,7 @@ private fun TightenWave(peaks: FloatArray, startMs: Long, lengthMs: Long, gone: 
             val spans = gone.map { (it.fromMs - startMs).toFloat() / lengthMs * size.width to (it.toMs - startMs).toFloat() / lengthMs * size.width }
             for ((a, z) in spans) {
                 val w = maxOf(z - a, 4.dp.toPx())
-                drawRoundRect(T.text.copy(alpha = 0.22f), Offset(a, 0f), Size(w, size.height), CornerRadius(5.dp.toPx()))
+                drawRoundRect(T.control, Offset(a, 0f), Size(w, size.height), CornerRadius(5.dp.toPx()))
                 drawRoundRect(T.warning, Offset(a, 0f), Size(w, 4.dp.toPx()), CornerRadius(2.dp.toPx()))
             }
             for (k in 0 until n) {

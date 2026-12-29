@@ -102,8 +102,6 @@ class TightenTest {
     @Test fun editingTheSoundDropsTheMemory() {
         val dir = Files.createTempDirectory("tight").toFile()
         ClipStore.init(dir)
-        ClipStore.addClip("x", whole)
-        ClipStore.update("x") { it }
         val made = Recording("s", 0, durationMs = 600_000, session = true, clips = listOf(whole))
         val f = ClipStore.javaClass.getDeclaredField("state").apply { isAccessible = true }
         @Suppress("UNCHECKED_CAST") val state = f.get(ClipStore) as kotlinx.coroutines.flow.MutableStateFlow<List<Recording>>

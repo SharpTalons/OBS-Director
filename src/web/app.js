@@ -13490,18 +13490,18 @@ function shareBox(s) {
 		note = h('div.share-note', sw, field, h('p#share-hint', 'Tap to change it for this share only. The clip’s own note stays as it is.'));
 	}
 	const choice = (label, ic, sub, onclick, k, off) => h('button.ci-choice', { type: 'button', 'data-key': k, disabled: off, onclick }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), h('small', sub)));
-	const audio = choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {
+	const only = choice('Audio only', 'music', s.busy ? 'Preparing…' : 'The sound with your latest edits', () => {
 		const w = s.wav, text = words();
 		view.share = null;
 		if (w) shareWav(r, c, w, text); else shareClip(r, c);
 		render();
 	}, 'share-audio', !!s.busy);
 	/* made ready in place: a rebuild would take the words being typed from under the keyboard */
-	s.ready = () => { audio.disabled = false; audio.querySelector('small').textContent = 'The sound with your latest edits'; };
+	s.ready = () => { only.disabled = false; only.querySelector('small').textContent = 'The sound with your latest edits'; };
 	return openBox(box({ cls: '.sheet.share', id: 'share-title', title: 'Share or save ' + (c.number ? 'Clip ' + c.number : 'this clip'), sub: 'Then pick an app, or save it to this device.', onClose: close,
 		body: [note, h('div.ci-choices',
 			video ? choice('Video', 'video', 'The extracted video as it is', () => { words(); view.share = null; askDownload(x.vfile, c.id, name, '', keptMs(x.fileClip)); }, 'share-video') : null,
-			audio)] }));
+			only)] }));
 }
 
 /** Share: the sound as it is now; it says it's busy while the file is made. */

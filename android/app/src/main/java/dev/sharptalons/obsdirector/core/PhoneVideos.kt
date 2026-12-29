@@ -382,21 +382,17 @@ object PhoneVideos {
         SafeWrite.later(store.path) { SafeWrite.text(store, text) }
     }
 
-    /** A video of the clip is on this phone, and no new one is on its way to take its place. */
+    /** A video of the clip is on this phone, and no other (a new one, or a bigger size) is still to come. */
     private fun have(clipId: String) = (videosState.value.values + lost.values).any { it.clipId == clipId } &&
-        wantedState.value.values.none { it.clipId == clipId && it.replaces.isNotEmpty() }
+        wantedState.value.values.none { it.clipId == clipId }
 
     /**
      * This phone's clip [clipId] was cut anew (Tighten, its Undo, Edit audio). A video asked for and not here yet is asked
      * for again for the new cut, and one of the old cut on its way stops. One already here stays: Update offers the new one.
+     * (A bigger size still to come while a copy is here is one asked for and not here yet.)
      */
     fun recut(clipId: String) {
-        if (have(clipId)) return setAsked(clipId, null)
-        val wish = wantedState.value.values.firstOrNull { it.clipId == clipId }
-        val had = askedState.value[clipId]
-            ?: wish?.let { Asked(it.obsFile, clipId, it.cut) }
-            ?: Booth.jobs.value.filter { it.clipId == clipId && it.kind.isEmpty() && it.state != "cancelled" }.maxByOrNull { it.created }?.let { Asked(it.file, clipId, "") }
-            ?: Booth.requests.value.firstOrNull { it.clip.id == clipId }?.let { Asked(it.file, clipId, "") }
+        // first of all, nothing of the old cut goes on coming, whether or not a copy is here
         val coming = comingAs.filter { it.value.clipId == clipId && running[it.key]?.isActive == true }
         for ((key, w) in coming) {
             cancel(key)
@@ -404,6 +400,12 @@ object PhoneVideos {
             // it was tapped for, so the new one comes by itself
             if (key !in wantedState.value) { wantedState.update { it + (key to w) }; saveWanted() }
         }
+        if (have(clipId)) return setAsked(clipId, null)
+        val wish = wantedState.value.values.firstOrNull { it.clipId == clipId }
+        val had = askedState.value[clipId]
+            ?: wish?.let { Asked(it.obsFile, clipId, it.cut) }
+            ?: Booth.jobs.value.filter { it.clipId == clipId && it.kind.isEmpty() && it.state != "cancelled" }.maxByOrNull { it.created }?.let { Asked(it.file, clipId, "") }
+            ?: Booth.requests.value.firstOrNull { it.clip.id == clipId }?.let { Asked(it.file, clipId, "") }
         val asked = had ?: coming.values.firstOrNull()?.let { Asked(it.obsFile, clipId, it.cut) } ?: return
         setAsked(clipId, asked.copy(due = true))
         // (back to the cut it had: the wish for it goes on)
@@ -786,7 +788,7 @@ object PhoneVideos {
     }
 
     /** A plain GET from the PC's web port into [out], saying how far it is; true when it came whole. */
-    private fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long, stopped: () -> Boolean): Boolean = runCatching {
+    internal fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long, stopped: () -> Boolean): Boolean = runCatching {
         val part = File(out.path + ".part")
         java.net.Socket().use { sock ->
             sock.connect(java.net.InetSocketAddress(ip, port), 5000)

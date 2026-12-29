@@ -450,6 +450,8 @@ object ClipStore {
 
     /** What the person changes is no longer a guess: a later source won't write over it. */
     private fun changed(old: Clip, edit: Clip): Clip {
+        // Tighten's Undo puts the clip back as it was, the marks of how sure its place is with it
+        if (old.tight != null && edit == Tighten.undo(old)) return edit
         val retimed = old.startMs != edit.startMs || old.endMs != edit.endMs || old.skips != edit.skips
         // their times end any estimate; an estimated clip was set by its own copy, which it goes on playing
         // cut anew by hand: what Tighten remembered is of no use any more (Tighten and its Undo set it themselves)

@@ -88,7 +88,7 @@ object Tighten {
 
     /** [clip] tightened as [plan] says, remembering what it was. */
     fun apply(clip: Clip, plan: Plan): Clip = plan.made.copy(tight = Tightened(clip.startMs, clip.endMs, clip.skips,
-        plan.made.startMs, plan.made.endMs, plan.made.skips))
+        plan.made.startMs, plan.made.endMs, plan.made.skips, clip.unplaced, clip.timed, clip.ownOnly, clip.guessed))
 
     /**
      * What [c] remembers of being tightened, while it is still cut as Tighten left it. Lining up with OBS's sound may move a
@@ -105,7 +105,14 @@ object Tighten {
     /** [c] as it was before it was tightened; null when it isn't (any more). */
     fun undo(c: Clip): Clip? = of(c)?.let { t ->
         val d = c.startMs - t.toStartMs
-        c.copy(startMs = t.startMs + d, endMs = t.endMs + d, skips = t.skips.map { Skip(it.fromMs + d, it.toMs + d) }, tight = null)
+        val was = c.copy(startMs = t.startMs + d, endMs = t.endMs + d, skips = t.skips.map { Skip(it.fromMs + d, it.toMs + d) }, tight = null)
+        // moved since: something else has placed it, and its word on that stands
+        if (d != 0L) return@let was
+        // each mark goes back only while it is as Tighten's own change left it
+        fun <T> back(now: T, left: T, before: T) = if (now == left) before else now
+        was.copy(unplaced = back(c.unplaced, false, t.unplaced), timed = back(c.timed, false, t.timed),
+            ownOnly = back(c.ownOnly, t.ownOnly || t.unplaced && c.ownFile.isNotEmpty(), t.ownOnly),
+            guessed = c.guessed + t.guessed.filter { (it == "times" || it == "sound") && it !in c.guessed })
     }
 
     /** How much shorter [after] is than [before], by the whole seconds the two are shown with, so the figures agree. */

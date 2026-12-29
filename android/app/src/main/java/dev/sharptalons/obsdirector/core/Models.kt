@@ -114,7 +114,9 @@ data class ObsRecording(val file: String, val startedAt: Long, val durationMs: L
 
 /** A clip's start, end and cut-outs before Tighten, and as Tighten left them. */
 @Serializable
-data class Tightened(val startMs: Long, val endMs: Long, val skips: List<Skip>, val toStartMs: Long, val toEndMs: Long, val toSkips: List<Skip>)
+data class Tightened(val startMs: Long, val endMs: Long, val skips: List<Skip>, val toStartMs: Long, val toEndMs: Long, val toSkips: List<Skip>,
+                     /** how sure its place was before ([Clip.unplaced] and the like): cutting it takes that away, Undo gives it back */
+                     val unplaced: Boolean = false, val timed: Boolean = false, val ownOnly: Boolean = false, val guessed: List<String> = emptyList())
 
 /** A part cut out of a clip's middle, in the clip's own times. */
 @Serializable

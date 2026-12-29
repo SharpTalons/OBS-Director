@@ -89,6 +89,34 @@ class TightenTest {
         assertNull(Tighten.of(t.copy(endMs = t.endMs - 1_000)))
     }
 
+    @Test fun undoGivesBackHowSureItsPlaceWas() {
+        ClipStore.init(Files.createTempDirectory("marks").toFile())
+        val f = ClipStore.javaClass.getDeclaredField("state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST") val state = f.get(ClipStore) as kotlinx.coroutines.flow.MutableStateFlow<List<Recording>>
+        fun now() = state.value.first().clips.first()
+        fun set(c: Clip) { state.value = listOf(Recording("s", 0, durationMs = 600_000, session = true, clips = listOf(c))) }
+        fun tighten() = ClipStore.updateClip("s", Tighten.apply(now(), Tighten.plan(now(), sound(10_000, 1_000L..3_000L, 5_000L..9_000L, at = 100_000))))
+        fun undo() = ClipStore.updateClip("s", Tighten.undo(now())!!)
+        // a place that is only an estimate, a sound a rescue put there, and one known from a video
+        for (was in listOf(whole.copy(unplaced = true, ownFile = "own.m4a", guessed = listOf("times", "sound", "note")),
+            whole.copy(timed = true, guessed = listOf("times")), whole.copy(ownOnly = true))) {
+            set(was)
+            tighten()
+            assertFalse(now().unplaced || now().timed || "times" in now().guessed)
+            undo()
+            assertEquals(was, now())
+        }
+        // something else said since how its place is known: that stands
+        set(whole.copy(unplaced = true, ownFile = "own.m4a"))
+        tighten()
+        set(now().copy(timed = true, ownOnly = false))
+        undo()
+        assertTrue(now().unplaced && now().timed)
+        assertFalse(now().ownOnly)
+        state.value = emptyList()
+        SafeWrite.flush()
+    }
+
     @Test fun theMemoryIsSavedButNeverSentAndACopyStartsWithoutIt() {
         val t = tightened()
         val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }

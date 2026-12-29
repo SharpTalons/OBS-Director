@@ -1740,7 +1740,7 @@ const rowsOf = (page) => list(page).locator('.pj-row');
 const rowNames = (page) => page.locator('dialog.cs-projects .pj-open').evaluateAll((all) => all.map((b) => b.getAttribute('aria-label').replace(/ at \d\d:\d\d/, '')));
 /** Delete clip, from the ⋮ at the top of the clip's page. */
 async function deleteClip(info) {
-	await info.getByRole('button', { name: 'More', exact: true }).click();
+	await info.getByRole('button', { name: 'More for this clip' }).click();
 	await info.getByRole('menuitem', { name: 'Delete clip' }).click();
 }
 /** Clip Studio from the Welcome clip's page (which stays open under it): the list of its projects. */
@@ -3716,7 +3716,7 @@ check('a phone’s clip page floats its keys over the tabs, has no play circle, 
 	await files.click();
 	assert.equal(await files.getAttribute('aria-expanded'), 'true');
 	await info.locator('.ci-files').getByText('In this browser’s own storage').waitFor();
-	await info.getByRole('button', { name: 'More', exact: true }).click();
+	await info.getByRole('button', { name: 'More for this clip' }).click();
 	await info.getByRole('menuitem', { name: 'Delete clip' }).click();
 	await page.getByRole('dialog', { name: /^Delete / }).getByRole('button', { name: 'Cancel' }).click();
 	/* a tab closes the page and goes there */
@@ -3748,7 +3748,7 @@ check('Tighten cuts the quiet out, and Undo puts back exactly what was', { recor
 	await sheet.getByRole('switch', { name: /Pauses in the middle/ }).click();
 	await sheet.getByRole('button', { name: 'Tighten', exact: true }).click();
 	await info.getByText('Tightened', { exact: true }).waitFor();
-	await info.getByText('0:05 of quiet cut out').waitFor();
+	await info.getByText('0:05 of quiet cut out', { exact: true }).waitFor();
 	let c = await theClip(page);
 	near(c.startMs, 850); near(c.endMs, 30150);
 	assert.equal(c.skips.length, 2);
@@ -3849,6 +3849,131 @@ check('where the share sheet takes no words the file goes alone, and the note is
 	await page.getByRole('dialog', { name: 'Share or save Clip 1' }).getByRole('button', { name: /^Audio only The sound/ }).click();
 	await until(() => page.evaluate(() => window.sent), (s) => s.length === 1 && s[0].text === undefined, 'shared');
 	assert.deepEqual(await page.evaluate(() => window.copied), ['Welcome']);
+});
+
+/** The next [cmd] the page sends is never answered: the connection goes instead. */
+const loseNext = (pc, cmd) => {
+	const take = pc.take.bind(pc);
+	pc.take = (ws, m) => { if (m.type === 'cmd' && m.cmd === cmd) { pc.got.push(m); pc.take = take; pc.drop(); } else take(ws, m); };
+};
+/** What the page says from here on. */
+const listen = (page) => page.evaluate(() => { window.said = []; const say = toast; toast = (words, action) => { window.said.push(words); say(words, action); }; });
+const requestsMade = (pc) => pc.commands('video.request').length;
+const hellos = (pc) => pc.got.filter((m) => m.type === 'hello').length;
+/** A video asked for with Download when ready, on a PC that has answered. */
+async function askedAndWanted(page, pc) {
+	await connected(page);
+	const info = await talkPage(page);
+	await info.getByRole('button', { name: /Extract video/ }).click();
+	await until(() => requestsMade(pc), (k) => k === 1, 'asked');
+	await page.evaluate(() => fetchWhenReady('one.mkv', 'c1', 'full', 'Welcome', 31000));
+	await listen(page);
+	return info;
+}
+
+for (const [cmd, sent] of [['video.request', 3], ['video.list', 2]]) {
+	check('the app’s own asking, cut off at ' + cmd + ', stays due and goes once on the next connection, without a word', { recordings: talk(), pc: cutter }, async (page, pc) => {
+		const info = await askedAndWanted(page, pc);
+		loseNext(pc, cmd);
+		await tighten(page, info);
+		await until(() => hellos(pc), (k) => k === 2, 'connected again');
+		await until(() => requestsMade(pc), (k) => k === sent, 'asked on the new connection');
+		pc.event('video.jobs', { jobs: pc.jobs });
+		await page.clock.runFor(3000);
+		assert.equal(requestsMade(pc), sent, 'once');
+		assert.deepEqual((await page.evaluate(() => window.said)).filter((w) => !/^Tightened: /.test(w)), []);
+	});
+}
+
+check('the app’s own asking, refused by the PC, isn’t tried again, and says nothing', { recordings: talk(), pc: cutter }, async (page, pc) => {
+	const info = await askedAndWanted(page, pc);
+	pc.on['video.request'] = () => ({ refused: 'bad_times' });
+	await tighten(page, info);
+	await until(() => requestsMade(pc), (k) => k === 2, 'asked again');
+	await pc.drop();
+	await until(() => hellos(pc), (k) => k === 2, 'connected again');
+	await page.clock.runFor(1000);
+	pc.event('video.jobs', { jobs: pc.jobs });
+	await page.clock.runFor(3000);
+	assert.equal(requestsMade(pc), 2);
+	assert.deepEqual((await page.evaluate(() => window.said)).filter((w) => !/^Tightened: /.test(w)), []);
+});
+
+check('Tighten and the clip’s page use the phone’s words', { recordings: talk(), pc: offline }, async (page) => {
+	const info = await talkPage(page);
+	await info.getByRole('button', { name: 'More for this clip' }).waitFor();
+	const files = info.getByRole('button', { name: /^Files/ });
+	assert.equal(await files.getAttribute('title'), 'Show the files');
+	await files.click();
+	assert.equal(await files.getAttribute('title'), 'Hide the files');
+	await info.getByRole('button', { name: 'Tighten', exact: true }).click();
+	const sheet = sheetOf(page);
+	for (const name of [/Start and end/, /Pauses in the middle/]) {
+		const sw = sheet.getByRole('switch', { name });
+		await sw.click();
+		assert.match(await sw.innerText(), /Left as they are/);
+		await sw.click();
+		assert.doesNotMatch(await sw.innerText(), /Left as they are/);
+	}
+	await sheet.getByRole('button', { name: 'Tighten', exact: true }).click();
+	await page.locator('#toast').getByText('Tightened: 0:05 of quiet cut out').waitFor();
+	await page.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+	await info.getByText('Cut out the quiet parts').waitFor();
+	assert.equal((await theClip(page)).endMs, 31000);
+});
+
+check('the Tighten sheet stops watching its picture when it closes', { recordings: talk(), pc: offline }, async (page) => {
+	const info = await talkPage(page);
+	await page.evaluate(() => {
+		const Real = window.ResizeObserver;
+		window.watching = new Set();
+		window.ResizeObserver = class extends Real {
+			observe(el) { if (el.closest('.ti-wave')) window.watching.add(this); super.observe(el); }
+			disconnect() { window.watching.delete(this); super.disconnect(); }
+		};
+	});
+	const watching = () => page.evaluate(() => window.watching.size);
+	for (const shut of [() => sheetOf(page).getByRole('button', { name: 'Close' }).click(), () => sheetOf(page).getByRole('button', { name: 'Tighten', exact: true }).click()]) {
+		await info.getByRole('button', { name: 'Tighten', exact: true }).click();
+		await sheetOf(page).locator('.ti-wave').waitFor();
+		await page.evaluate(() => render());
+		await sheetOf(page).locator('.ti-wave').waitFor();
+		assert.equal(await watching(), 1, 'one, however often it is rebuilt');
+		await shut();
+		await sheetOf(page).waitFor({ state: 'detached' });
+		assert.equal(await watching(), 0);
+	}
+});
+
+check('sharing the video copies the note and says to paste it', { recordings: talk() }, async (page, pc) => {
+	pc.jobs = [{ id: 'j', file: 'one.mkv', clipId: 'c1', n: 1, title: 'Welcome', state: 'done', created: 1, video: { w: 1920, h: 1080, bytes: 398458880 } }];
+	await connected(page);
+	const info = await talkPage(page);
+	await sharing(page);
+	await info.locator('.cp-bar').getByRole('button', { name: 'Share' }).click();
+	await page.getByRole('dialog', { name: 'Share or save Clip 1' }).getByRole('button', { name: /^Video The extracted/ }).click();
+	await page.locator('#toast').getByText('Note copied. Paste it when you share the video.').waitFor();
+	assert.deepEqual(await page.evaluate(() => window.copied), ['Welcome']);
+});
+
+check('Clip Studio’s export is shared with the note, from the same sheet', { recordings: talk(), pc: offline }, async (page) => {
+	await keepTalk(page);
+	await page.reload();
+	await openList(page);
+	await newProject(page);
+	await addWords(page, 'First');
+	await studio(page).getByRole('button', { name: 'Export', exact: true }).click();
+	await studio(page).getByRole('button', { name: 'Export video' }).click();
+	const key = studio(page).locator('[data-key=made-share]');
+	await key.waitFor({ timeout: 60000 });
+	await sharing(page);
+	await key.click();
+	const box = page.getByRole('dialog', { name: 'Share or save Clip 1' });
+	assert.equal(await box.getByRole('textbox', { name: 'Note to send' }).inputValue(), 'Welcome');
+	await box.getByRole('button', { name: 'Video The video as you made it' }).click();
+	await until(() => page.evaluate(() => window.sent), (s) => s.length === 1 && s[0].text === 'Welcome', 'shared with the note');
+	await box.waitFor({ state: 'detached' });
+	assert.equal(await studio(page).count(), 1, 'still in Clip Studio');
 });
 
 describe('the browser version', { concurrency: 3 }, () => {

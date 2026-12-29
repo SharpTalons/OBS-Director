@@ -173,6 +173,63 @@ class RecutTest {
         assertNull(asked)
     }
 
+    /** A 720p copy is here, and the full size of the old cut is on its way over the network. */
+    @Test fun theBiggerSizeOfTheOldCutStopsThoughACopyIsHere() {
+        val v = File(dir, "v.mp4").apply { writeText("copy") }
+        val copy = PhoneVideo(file, "c", "j0", sig = "old", quality = "720", path = v.path)
+        PhoneVideos.forTests(here = listOf(copy), waiting = emptyList())
+        val pc = java.net.ServerSocket(0)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val server = kotlin.concurrent.thread {
+            runCatching {
+                pc.accept().use { s ->
+                    s.getInputStream().read(ByteArray(1024))
+                    val out = s.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Length: 2000\r\n\r\n".toByteArray() + ByteArray(1000))
+                    out.flush()
+                    go.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                    out.write(ByteArray(1000))
+                }
+            }
+        }
+        var full: File? = null
+        var ended: Boolean? = null
+        PhoneVideos.fetcher = { key, _, _, out ->
+            full = out
+            val me = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+            PhoneVideos.download(key, "127.0.0.1", pc.localPort, "/v", out, 2000) { me?.isActive == false }.also { ended = it }
+        }
+        try {
+            PhoneVideos.get(file, "c", job("done"), "full", "Choir", 60_000)
+            until { full?.let { File(it.path + ".part").length() > 0 } == true }
+            change()
+            go.countDown()
+            until { ended != null }
+            assertEquals(false, ended)
+            assertFalse(File(full!!.path + ".part").exists())
+            assertFalse(full!!.exists())
+            assertEquals("the copy stays", copy, PhoneVideos.videos.value["$file|c"])
+            // the size that was asked for is asked again for the new cut, once
+            PhoneVideos.askAgain(true)
+            until { requests() == 1 && wish?.cut == cut(after) }
+            assertEquals("full", wish!!.quality)
+            PhoneVideos.askAgain(true)
+            settle()
+            assertEquals(1, requests())
+        } finally { PhoneVideos.fetcher = PhoneVideos::fetchJob; go.countDown(); pc.close(); server.join(1_000) }
+    }
+
+    @Test fun theBiggerSizeWaitedForIsAskedAgainThoughACopyIsHere() {
+        val v = File(dir, "v.mp4").apply { writeText("copy") }
+        PhoneVideos.forTests(here = listOf(PhoneVideo(file, "c", "j0", quality = "720", path = v.path)), waiting = emptyList())
+        set(Booth, "jobsState", listOf(job("cutting")))
+        PhoneVideos.fetchWhenReady(file, "c", "full", "Choir", 60_000)
+        change()
+        PhoneVideos.askAgain(true)
+        until { requests() == 1 && wish?.cut == cut(after) }
+        assertEquals("full", wish!!.quality)
+    }
+
     @Test fun nothingAskedNothingSent() {
         change()
         PhoneVideos.askAgain(true)

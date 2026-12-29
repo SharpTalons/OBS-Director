@@ -30,6 +30,11 @@ internal data class CaptionHold(val kind: CaptionHoldKind, val why: String, val 
 internal const val CAPTIONS_ROOM = 1_000_000_000L
 internal const val CAPTIONS_ROOM_ASKED = 700_000_000L
 
+private const val CAPTIONS_POWER = "Waiting: power saving is on"
+private const val CAPTIONS_MEMORY = "Waiting for free memory. Close other apps, then tap Generate now."
+/** the reasons whose end nobody tells: looked at again while a clip waits for one */
+internal val CAPTIONS_UNTOLD = setOf(CAPTIONS_POWER, CAPTIONS_MEMORY)
+
 /**
  * The first true reason a clip waits; null: nothing holds it. [other]: the words for waiting behind another clip;
  * [memoryRefused]: a load didn't work, or Android asked for memory a moment ago; [needsRoom]: the model isn't in memory
@@ -46,14 +51,14 @@ internal fun captionHold(how: CaptionHow, now: CaptionNow, loaded: Boolean = tru
         other != null -> hold(CaptionHoldKind.OTHER, other)
         auto && now.playing -> hold(CaptionHoldKind.PLAYING, "Waiting for the clip to stop playing", true)
         auto && now.videoComing -> hold(CaptionHoldKind.VIDEO, "Waiting for a video to arrive", true)
-        auto && now.powerSave -> hold(CaptionHoldKind.POWER, "Waiting: power saving is on", true)
+        auto && now.powerSave -> hold(CaptionHoldKind.POWER, CAPTIONS_POWER, true)
         !now.charging && now.battery < 5 -> hold(CaptionHoldKind.BATTERY, "Waiting: battery under 5%. Charge the phone.")
         auto && !now.charging && now.battery < 15 -> hold(CaptionHoldKind.BATTERY, "Waiting: battery under 15%", true)
         auto && now.busy -> hold(CaptionHoldKind.BUSY, "Waiting for a file to be made ready", true)
         auto && now.rescue -> hold(CaptionHoldKind.RESCUE, "Waiting for the clip list to be checked", true)
         memoryRefused || needsRoom && (now.lowMemory || now.freeBytes < if (auto) CAPTIONS_ROOM else CAPTIONS_ROOM_ASKED) ->
-            hold(CaptionHoldKind.MEMORY, "Waiting for free memory. Close other apps, then tap Generate now.", true)
-        noAudio -> hold(CaptionHoldKind.AUDIO, "Waiting for the audio to arrive")
+            hold(CaptionHoldKind.MEMORY, CAPTIONS_MEMORY, true)
+        noAudio -> hold(CaptionHoldKind.AUDIO, "Its audio isn't on this phone. Captions start when it arrives.")
         else -> null
     }
 }

@@ -145,7 +145,8 @@ object CaptionMaker {
 
     private fun own(job: Job, now: CaptionNow, other: String? = null): CaptionHold? = captionHold(job.how, now, CaptionStore.loaded, other,
         memoryRefused = System.nanoTime() < memoryWait && (job.how == CaptionHow.AUTOMATIC || job.clip.id !in untried),
-        needsRoom = engine == 0L, noAudio = job.clip.id in noAudio.value)
+        // "Generate now" is one real try, however little memory there seems to be
+        needsRoom = engine == 0L && !(job.how == CaptionHow.FORCED && job.clip.id in untried), noAudio = job.clip.id in noAudio.value)
 
     private fun holdOf(queue: List<Job>, i: Int, now: CaptionNow): CaptionHold? {
         val job = queue[i]
@@ -229,6 +230,7 @@ object CaptionMaker {
     /** Tried again, or generated again: all but the lines the person changed. Also how an older clip is asked for. */
     fun again(clipId: String) {
         workFile(clipId)?.delete()
+        forced.update { it - clipId }
         ask(clipId)
     }
 
@@ -253,7 +255,8 @@ object CaptionMaker {
 
     /** Cancel: nothing of it is kept, and it isn't begun again by itself. Captions it had stay as they were. */
     fun cancel(clipId: String) {
-        cancelled.update { it + clipId }
+        // (one that has captions keeps them up to date as before)
+        if (CaptionStore.of(clipId) == null) cancelled.update { it + clipId }
         forced.update { it - clipId }
         untried -= clipId
         remember { it - clipId }
@@ -310,7 +313,7 @@ object CaptionMaker {
             while (true) {
                 delay(1_000)
                 val before = stateMap.value
-                if (before.values.none { it is CaptionState.Waiting }) continue
+                if (before.values.none { it is CaptionState.Waiting && it.why in CAPTIONS_UNTOLD }) continue
                 publish()
                 if (stateMap.value != before) look()
             }
@@ -456,7 +459,8 @@ object CaptionMaker {
         val handle = engine
         CaptionNative.stopping(handle, false)
         // still wanted: the clip is there, and captions weren't turned off or cancelled
-        fun wanted() = ClipStore.recordings.value.any { rec -> rec.clips.any { it.id == clip.id } } && clip.id !in cancelled.value &&
+        fun called() = clip.id !in cancelled.value && (need != CaptionNeed.AGAIN || clip.id in asked.value)
+        fun wanted() = ClipStore.recordings.value.any { rec -> rec.clips.any { it.id == clip.id } } && called() &&
             (CaptionSettings.on.value || clip.id in asked.value) && CaptionSettings.language.value == language &&
             CaptionModel.stateFor(language).ready
         /** an automatic one is set aside for one that was asked for */
@@ -509,10 +513,10 @@ object CaptionMaker {
         val result = done
         if (result == null) {
             // Cancel: nothing half done is left
-            if (clip.id in cancelled.value) file.delete()
+            if (!called()) file.delete()
             return false
         }
-        if (clip.id !in cancelled.value && ClipStore.recordings.value.any { rec -> rec.clips.any { it.id == clip.id } }) {
+        if (called() && ClipStore.recordings.value.any { rec -> rec.clips.any { it.id == clip.id } }) {
             CaptionStore.change(clip.id) { CaptionListen.finished(clip.id, it, result, need, System.currentTimeMillis()) }
             // placed as it was when listened to; if it has moved since, the captions follow
             CaptionStore.anchor(clip)

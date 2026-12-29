@@ -39,7 +39,7 @@ class CaptionHoldsTest {
         Case(CaptionNow(freeBytes = 699_000_000), memory, memory),
         Case(CaptionNow(lowMemory = true), memory, memory),
         Case(CaptionNow(), memory, memory, memoryRefused = true),
-        Case(CaptionNow(), "Waiting for the audio to arrive", "Waiting for the audio to arrive", force = false, noAudio = true),
+        Case(CaptionNow(), "Its audio isn't on this phone. Captions start when it arrives.", "Its audio isn't on this phone. Captions start when it arrives.", force = false, noAudio = true),
         Case(CaptionNow(), "Waiting for the clips to load", "Waiting for the clips to load", force = false, loaded = false),
     )
 
@@ -152,6 +152,21 @@ class CaptionHoldsTest {
         assertEquals(listOf<String?>("old"), notices)
     }
 
+    @Test fun tryAgainAfterGenerateNowWaitsForMonitoringAgain() {
+        now = CaptionNow(monitoring = true)
+        CaptionMaker.force("old")
+        CaptionMaker.again("old")
+        assertEquals(CaptionState.Waiting("Waiting until you stop monitoring", canForce = true, asked = true), state("old"))
+    }
+
+    @Test fun generateNowTriesHoweverLittleMemoryThereSeemsToBe() {
+        now = CaptionNow(freeBytes = 300_000_000)
+        CaptionMaker.again("old")
+        assertEquals(CaptionState.Waiting(memory, canForce = true, asked = true), state("old"))
+        CaptionMaker.force("old")
+        assertEquals(CaptionState.Making(null, asked = true), state("old"))
+    }
+
     @Test fun cancelLeavesNothingAndDoesNotStartAgainByItself() {
         CaptionMaker.again("new")
         CaptionMaker.cancel("new")
@@ -159,6 +174,18 @@ class CaptionHoldsTest {
         assertEquals(listOf("new", null), notices)
         CaptionMaker.again("new")
         assertEquals(CaptionState.Making(null, asked = true), state("new"))
+    }
+
+    @Test fun cancellingGenerateAgainKeepsTheCaptionsAndTheirUpkeep() {
+        val had = Captions("new", "en", 5_000, 8_000, emptyList())
+        CaptionStore.save(had)
+        CaptionMaker.again("new")
+        CaptionMaker.cancel("new")
+        assertEquals(had, CaptionStore.of("new"))
+        // the clip is longer than what was listened to: that is still done by itself
+        assertTrue(CaptionMaker.states.value.getValue("new") is CaptionState.NoSpeech)
+        ClipStore.addClip("s1", Clip("later", 10_000, 12_000, createdAt = 4_000))
+        assertTrue(!CaptionMaker.isAsked("new"))
     }
 
     private fun library() {
@@ -172,7 +199,7 @@ class CaptionHoldsTest {
         library()
         audio = false
         CaptionMaker.pass()
-        for (id in listOf("old", "new")) assertEquals(CaptionState.Waiting("Waiting for the audio to arrive"), state(id))
+        for (id in listOf("old", "new")) assertEquals(CaptionState.Waiting("Its audio isn't on this phone. Captions start when it arrives."), state(id))
         assertNull(CaptionMaker.failure("new"))
     }
 

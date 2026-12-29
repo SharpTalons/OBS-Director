@@ -5,6 +5,15 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Changed
+- Phone: captions are **generated**, not “written”: the button is **Generate**, and it starts at once, also while a clip plays, a
+  video is on its way or power saving is on. It keeps going when you leave the app or the screen is off, with its progress and
+  **Cancel** in the notification.
+
+### Fixed
+- Phone: captions no longer just say they are waiting. The clip’s page says why, such as “Waiting until you stop monitoring”,
+  with **Generate now** where you can go ahead anyway.
+
 ## [0.47.0] - 2026-12-29
 
 ### Added

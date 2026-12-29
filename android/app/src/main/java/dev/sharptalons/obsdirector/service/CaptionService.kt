@@ -120,7 +120,8 @@ class CaptionService : Service() {
         super.onDestroy()
     }
 
-    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
+    /** Android's limit for one day: started again when the app is next in front */
+    override fun onTimeout(startId: Int, fgsType: Int) { refused(); stopSelf() }
 }
 
 /**

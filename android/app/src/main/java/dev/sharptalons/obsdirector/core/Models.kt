@@ -53,6 +53,8 @@ data class Clip(
     val timed: Boolean = false,
     /** the person set its times by its own copy of the sound: it goes on playing that copy, and is never moved for them */
     val ownOnly: Boolean = false,
+    /** what Tighten did to it, for Undo ([Tighten]); never sent to the PC */
+    val tight: Tightened? = null,
 ) {
     /** its sound is its own copy */
     val fromOwn: Boolean get() = unplaced || ownOnly
@@ -109,6 +111,12 @@ data class Clip(
 data class ObsRecording(val file: String, val startedAt: Long, val durationMs: Long, val live: Boolean, val endedAt: Long = 0) {
     val baseName: String get() = file.substringBeforeLast('.')
 }
+
+/** A clip's start, end and cut-outs before Tighten, and as Tighten left them. */
+@Serializable
+data class Tightened(val startMs: Long, val endMs: Long, val skips: List<Skip>, val toStartMs: Long, val toEndMs: Long, val toSkips: List<Skip>,
+                     /** how sure its place was before ([Clip.unplaced] and the like): cutting it takes that away, Undo gives it back */
+                     val unplaced: Boolean = false, val timed: Boolean = false, val ownOnly: Boolean = false, val guessed: List<String> = emptyList())
 
 /** A part cut out of a clip's middle, in the clip's own times. */
 @Serializable

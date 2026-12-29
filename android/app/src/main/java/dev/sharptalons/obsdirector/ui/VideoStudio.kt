@@ -114,7 +114,9 @@ import java.util.Locale
  */
 
 /** What replaces the video on the phone: [proj] on the parts [fixed], in full size (the small size is for a separate file). */
-internal fun replacementOf(proj: StudioProject, fixed: List<VideoPart>): StudioProject = proj.copy(parts = fixed, small = false)
+internal fun replacementOf(proj: StudioProject, fixed: List<VideoPart>): StudioProject =
+    // the clip's own video never gets captions: they are for a separate file
+    proj.copy(parts = fixed, small = false, captions = proj.captions.copy(on = false))
 
 /** Everything of [p] that goes into the picture and sound of a video, as one mark: kept with the phone's video that was made. */
 internal fun madeOf(p: StudioProject): String = MessageDigest.getInstance("SHA-1")
@@ -142,7 +144,8 @@ private class VideoState(val plain: List<VideoPart>, val project: StudioProject,
 internal fun loadVideo(v: PhoneVideo, inFile: Clip, saved: StudioProject): StudioProject {
     val plain = VideoEdit.partsOf(v.copy(parts = emptyList()))
     if (saved.parts.isEmpty()) return saved.copy(kind = StudioProject.VIDEO, parts = plain, clipStart = inFile.startMs, clipEnd = inFile.endMs,
-        clipSkips = inFile.cleanSkips(), layers = defaultLayers())
+        clipSkips = inFile.cleanSkips(), layers = defaultLayers(),
+        captions = if (saved.updatedAt == 0L) newCaptionStyle(v.clipId) else saved.captions)
     // the phone's video was replaced from a project: the others stay on the plain one, without its words burned in
     val kept = if (v.original.isNotEmpty()) repointed(saved, v.path, v.original) else saved
     if (kept.parts.any { replaced(it, v) }) return movedOnto(kept, v, plain, inFile)
@@ -317,6 +320,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         }
     }
 
+    val captions = remember(r, c, v.obsFile) { StudioCaptions(r, c) { part -> if (part.fileMs >= 0) r.fromObsFile(v.obsFile, part.fileMs) else null } }
     val side = StudioSide(
         title = c.label.ifBlank { clipTitle(r, c) }, actionEnabled = progress == null,
         replace = {
@@ -352,13 +356,16 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         onSwap = { pk -> (pk as? Pick.Photo)?.let { swapping = it.id; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
         onPhotoLook = { photoSheet = it },
         onEditAudio = { ClipEditing.open(r, c) },
-        startExport = { proj, duck, out, prog, done -> VideoEdit.renderProject(context, proj, duck, out, prog, done, ui.crops(proj)) },
+        startExport = { proj, duck, out, prog, done ->
+            VideoEdit.renderProject(context, proj, duck, out, prog, done, ui.crops(proj), projectCaptions(captions, proj))
+        },
+        captions = captions,
         sizeOf = { proj, small -> proj.shape?.size(small)?.let { it.w to it.h } ?: if (small) st.small else st.full },
         suggestedName = { proj ->
             val day = SimpleDateFormat("d MMM", Locale.getDefault()).format(Date(r.startedAt))
             dev.sharptalons.obsdirector.core.StudioExport.fileName("${proj.words.firstOrNull { it.text.isNotBlank() }?.text ?: c.label.ifBlank { clipTitle(r, c) }} $day")
         },
-        fresh = { StudioProject(v.key, StudioProject.VIDEO, inFile.startMs, inFile.endMs, inFile.cleanSkips(), st.plain, layers = defaultLayers()) },
+        fresh = { StudioProject(v.key, StudioProject.VIDEO, inFile.startMs, inFile.endMs, inFile.cleanSkips(), st.plain, layers = defaultLayers(), captions = newCaptionStyle(c.id)) },
     )
     StudioScreen(ed, ui, side, onClose = { running?.cancel(); onClose() })
     BackHandler(enabled = progress != null) { running?.cancel(); running = null; progress = null }

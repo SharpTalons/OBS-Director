@@ -441,15 +441,21 @@ object ClipStore {
     }
 
     fun updateClip(fileName: String, clip: Clip) {
-        update(fileName) { r -> r.copy(clips = r.clips.map { if (it.id == clip.id) changed(it, clip) else it }.sortedBy { it.startMs }) }
+        var was: Clip? = null
+        update(fileName) { r -> r.copy(clips = r.clips.map { if (it.id == clip.id) { was = it; changed(it, clip) } else it }.sortedBy { it.startMs }) }
         ClipKeeper.schedule(fileName, clip.id)
+        // cut otherwise than before: a video asked for and not here yet is asked for again
+        was?.let { if (VideoQueue.cut(it) != VideoQueue.cut(clip)) PhoneVideos.recut(clip.id) }
     }
 
     /** What the person changes is no longer a guess: a later source won't write over it. */
     private fun changed(old: Clip, edit: Clip): Clip {
+        // Tighten's Undo puts the clip back as it was, the marks of how sure its place is with it
+        if (old.tight != null && edit == Tighten.undo(old)) return edit
         val retimed = old.startMs != edit.startMs || old.endMs != edit.endMs || old.skips != edit.skips
         // their times end any estimate; an estimated clip was set by its own copy, which it goes on playing
-        val new = if (!retimed) edit else edit.copy(unplaced = false, timed = false,
+        // cut anew by hand: what Tighten remembered is of no use any more (Tighten and its Undo set it themselves)
+        val new = if (!retimed) edit else edit.copy(unplaced = false, timed = false, tight = edit.tight.takeIf { it != old.tight },
             ownOnly = edit.ownOnly || (old.unplaced || edit.unplaced) && edit.ownFile.isNotEmpty())
         if (new.guessed.isEmpty()) return new
         val set = listOfNotNull("times".takeIf { retimed },

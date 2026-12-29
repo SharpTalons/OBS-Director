@@ -20,7 +20,8 @@ object ShareOut {
     const val EXTRA_CLIP = "dev.sharptalons.obsdirector.CLIP"
     const val EXTRA_CUT = "dev.sharptalons.obsdirector.CUT"
 
-    fun open(context: Context, file: File, mime: String, title: String, subject: String? = null, clip: String? = null, cut: String = "") {
+    /** [note]: a clip's note, sent as words along with the file. Save to phone storage takes the file only. */
+    fun open(context: Context, file: File, mime: String, title: String, subject: String? = null, clip: String? = null, cut: String = "", note: String? = null) {
         /* a file outside the folders in share_paths.xml can't be shared: say so, never crash */
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.share", file)
@@ -32,6 +33,7 @@ object ShareOut {
         val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject)
+        if (note != null) send.putExtra(Intent.EXTRA_TEXT, note)
         val save = Intent(context, dev.sharptalons.obsdirector.SaveToPhoneActivity::class.java).setAction(Intent.ACTION_SEND)
             .setType(mime).putExtra(Intent.EXTRA_STREAM, uri).putExtra(EXTRA_NAME, file.name)
         if (clip != null) save.putExtra(EXTRA_CLIP, clip).putExtra(EXTRA_CUT, cut)
@@ -42,9 +44,11 @@ object ShareOut {
     }
 
     /** Shares a video saved where only its content: address reaches it (OBS Director › Videos in Download or a chosen folder). */
-    fun openSaved(context: Context, address: Uri, title: String) {
+    fun openSaved(context: Context, address: Uri, title: String, note: String? = null, subject: String? = null) {
         val send = Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, address)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject)
+        if (note != null) send.putExtra(Intent.EXTRA_TEXT, note)
         dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 

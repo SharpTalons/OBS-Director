@@ -78,6 +78,8 @@ object ClipStudioing {
         private set
     /** the category a project opens on (any of them); its own when not said */
     var startAt: StudioCat? = null
+    /** the moment to come back to, taken once */
+    var backAt: Long? = null
     /** draw it in place rather than in a window of its own (for previews) */
     internal var inPlace = false
     /** photos to start with, taken once when a new sound project opens */
@@ -93,15 +95,17 @@ object ClipStudioing {
 }
 
 /** Clip Studio's categories, along the bottom; each shows its own tools and add key. */
-enum class StudioCat(val label: String) { PICTURE("Picture and video"), WORDS("Words"), SOUND("Sound"), TRIM("Trim"), CANVAS("Canvas") }
+enum class StudioCat(val label: String) { PICTURE("Picture and video"), WORDS("Words"), CAPTIONS("Captions"), SOUND("Sound"), TRIM("Trim"), CANVAS("Canvas") }
 
 @Composable
 fun ClipStudioHost() {
     val id by ClipStudioing.open.collectAsState()
     val key = id ?: return
-    // Edit audio, opened from the studio, is on top meanwhile; Save or Close there comes back here with the project as it was
+    // Edit audio (and the captions page), opened from the studio, is on top meanwhile; closing it comes back here with the
+    // project as it was
     val editing by ClipEditing.open.collectAsState()
-    if (editing != null) return
+    val captioning by CaptionsEditing.open.collectAsState()
+    if (editing != null || captioning != null) return
     val all by ClipStore.recordings.collectAsState()
     val bits = key.split('|')
     val r = all.firstOrNull { it.file == bits[0] }
@@ -123,7 +127,9 @@ fun ClipStudioHost() {
 
 /** The studio's own state for [p] as it was left: its tab (one asked for wins), playhead and zoom. */
 internal fun studioUi(p: StudioProject): StudioUi =
-    StudioUi(ClipStudioing.takeStartAt() ?: StudioCat.entries.firstOrNull { it.name == p.tab } ?: StudioCat.PICTURE).also { it.t = p.playheadMs; it.pxPerMs = p.timelineZoom }
+    StudioUi(ClipStudioing.takeStartAt() ?: StudioCat.entries.firstOrNull { it.name == p.tab } ?: StudioCat.PICTURE).also {
+        it.t = ClipStudioing.backAt ?: p.playheadMs; it.pxPerMs = p.timelineZoom; ClipStudioing.backAt = null
+    }
 
 /** A clip of the booth list as a clip of recording [r] (its times in [r]'s own timeline), for its sound; null when [r] doesn't hold it. */
 private fun sharedClip(r: Recording, file: String, b: BoothClip): Clip? {
@@ -141,7 +147,8 @@ private fun freshSound(key: String, clip: Clip, shots: List<Shot> = emptyList())
     val parts = Cuts.ofClip(clip)
     val note = clip.note.trim()
     val words = if (note.isBlank()) emptyList() else listOf(WordBlock(ClipStore.newId(), "text", note, look = "plain", fromMs = 0, toMs = minOf(4000L, Cuts.total(parts)), y = 0.86f))
-    return StudioProject(key, StudioProject.SOUND, clip.startMs, clip.endMs, clip.cleanSkips(), parts, words, shots = shots, layers = defaultLayers())
+    return StudioProject(key, StudioProject.SOUND, clip.startMs, clip.endMs, clip.cleanSkips(), parts, words, shots = shots, layers = defaultLayers(),
+        captions = newCaptionStyle(clip.id))
 }
 
 /**
@@ -153,7 +160,7 @@ internal fun loadSound(p: StudioProject, clip: Clip): StudioProject {
     if (p.parts.isEmpty() && p.updatedAt == 0L) {
         val new = freshSound(p.key, clip)
         return p.copy(kind = StudioProject.SOUND, clipStart = new.clipStart, clipEnd = new.clipEnd, clipSkips = new.clipSkips, parts = new.parts,
-            words = new.words, layers = new.layers)
+            words = new.words, layers = new.layers, captions = new.captions)
     }
     val old = Clip(id = clip.id, startMs = p.clipStart, endMs = p.clipEnd, skips = p.clipSkips)
     val parts = if (p.parts.isEmpty()) Cuts.ofClip(clip) else Cuts.rebase(p.parts, old, clip)
@@ -203,15 +210,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
     var loading by remember(key) { mutableStateOf(true) }
     LaunchedEffect(key, src.startMs, src.endMs, src.repairedFile, src.ownFile) {
         loading = true
-        val pieces = Director.clipAudio(r, src, src.startMs, src.endMs)
-        val dir = File(context.cacheDir, "studio").apply { mkdirs() }
-        val f = File(dir, "sound-" + "${r.file}|${src.id}|${src.startMs}|${src.endMs}|${pieces.joinToString { "${it.first.path}@${it.second}" }}".hashCode().toUInt().toString(16) + ".m4a")
-        val ok = pieces.isNotEmpty() && ((f.exists() && f.length() > 0) || withContext(Dispatchers.IO) { ClipAudio.cut(pieces, src.startMs, src.endMs, f) })
-        sound = if (!ok) null else {
-            val from = maxOf((src.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), pieces.first().second)
-            val len = withContext(Dispatchers.IO) { runCatching { MediaMetadataRetriever().run { try { setDataSource(f.path); extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { release() } } }.getOrDefault(0L) }
-            StudioSource(f, from, len.takeIf { it > 0 } ?: (src.endMs + ClipAudio.SPARE_MS - from))
-        }
+        sound = clipSound(context, r, src)
         loading = false
     }
 
@@ -285,6 +284,8 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
 
     var choosing by remember { mutableStateOf(false) }
     val obsFile = r.homeFile(src)?.takeIf { r.session }
+    // a sound project's parts are in the recording's own times
+    val captions = remember(r, src) { StudioCaptions(r, src) { part -> if (part.path.isEmpty()) part.fromMs else null } }
     val side = StudioSide(
         title = clipName, actionEnabled = !loading,
         menu = {
@@ -310,8 +311,9 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
         },
         startExport = { p, duck, out, progress, done ->
             val s = sound
-            StudioExport.startProject(context, p, s?.file, s?.fromMs ?: 0L, duck, out, progress, done)
+            StudioExport.startProject(context, p, s?.file, s?.fromMs ?: 0L, duck, out, progress, done, projectCaptions(captions, p))
         },
+        captions = captions,
         sizeOf = { p, small -> (p.shape ?: StudioExport.Shape.TALL).size(small).let { it.w to it.h } },
         suggestedName = { p -> suggestedName(r, p, clipName) },
         fresh = { freshSound(key, src) },
@@ -349,6 +351,21 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
         Text(if (shared.isEmpty()) "No other clips on the booth's shared list yet." else "Their sound comes from this phone's recording of the service. Each has projects of its own.",
             style = Type.meta)
     }
+}
+
+/**
+ * The clip's sound, cut once from the recording with 10 s either side into the cache, and where in the session its first
+ * moment is; null when the phone hasn't got it.
+ */
+internal suspend fun clipSound(context: android.content.Context, r: Recording, src: Clip): StudioSource? {
+    val pieces = Director.clipAudio(r, src, src.startMs, src.endMs)
+    val dir = File(context.cacheDir, "studio").apply { mkdirs() }
+    val f = File(dir, "sound-" + "${r.file}|${src.id}|${src.startMs}|${src.endMs}|${pieces.joinToString { "${it.first.path}@${it.second}" }}".hashCode().toUInt().toString(16) + ".m4a")
+    val ok = pieces.isNotEmpty() && ((f.exists() && f.length() > 0) || withContext(Dispatchers.IO) { ClipAudio.cut(pieces, src.startMs, src.endMs, f) })
+    if (!ok) return null
+    val from = maxOf((src.startMs - ClipAudio.SPARE_MS).coerceAtLeast(0), pieces.first().second)
+    val len = withContext(Dispatchers.IO) { runCatching { MediaMetadataRetriever().run { try { setDataSource(f.path); extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L } finally { release() } } }.getOrDefault(0L) }
+    return StudioSource(f, from, len.takeIf { it > 0 } ?: (src.endMs + ClipAudio.SPARE_MS - from))
 }
 
 /** The most photos a sound project has. */

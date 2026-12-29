@@ -80,6 +80,8 @@ data class Settings(
     val deskPresence: Boolean = true,
     /** the full screen spectrum's controls are put away to the side */
     val spectrumControlsAway: Boolean = false,
+    /** Share sends a clip's note along with it */
+    val sendNote: Boolean = true,
 )
 
 private fun defaultDeviceName(): String {
@@ -143,6 +145,7 @@ object Prefs {
             touchSound = sp.getInt("touchSound", d.touchSound),
             deskPresence = sp.getBoolean("deskPresence", d.deskPresence),
             spectrumControlsAway = sp.getBoolean("spectrumControlsAway", d.spectrumControlsAway),
+            sendNote = sp.getBoolean("sendNote", d.sendNote),
         )
     }
 
@@ -194,6 +197,7 @@ object Prefs {
             putInt("touchSound", s.touchSound)
             putBoolean("deskPresence", s.deskPresence)
             putBoolean("spectrumControlsAway", s.spectrumControlsAway)
+            putBoolean("sendNote", s.sendNote)
         }.apply()
     }
 }

@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap
 data class Shot(val path: String, val weight: Float = 1f, val fx: Float = 0f, val fy: Float = 0f)
 
 /** The kinds of layer on Clip Studio's timeline. */
-enum class StudioLayerKind { WORDS, PHOTOS, VIDEO, VIDEO_SOUND, MUSIC }
+enum class StudioLayerKind { WORDS, PHOTOS, VIDEO, VIDEO_SOUND, MUSIC, CAPTIONS }
 
 /** One layer of the timeline: [id] is its own, [kind] what it holds (saved by name). */
 @Serializable
@@ -91,6 +91,8 @@ data class StudioProject(
     val draft: WordBlock? = null,
     /** Track subject: where the canvas cuts the picture, the crop follows a person */
     val track: Boolean = false,
+    /** how the clip's captions show in it: only how, the words stay the clip's */
+    val captions: CaptionStyle = CaptionStyle(),
     /** the people chosen by a tap instead of the one picked */
     val follows: List<FollowTap> = emptyList(),
     /** the session's new sound its times have been moved onto ([SessionSwap]), so they aren't moved twice */

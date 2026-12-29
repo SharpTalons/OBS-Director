@@ -99,6 +99,8 @@ object ClipCopy {
         val added = ClipStore.addClip(r.file, made)
         ClipKeeper.release(held)
         RepairManager.release(held)
-        if (added) made else null
+        if (!added) return@withContext null
+        CaptionStore.copy(c.id, made.id)
+        made
     }
 }

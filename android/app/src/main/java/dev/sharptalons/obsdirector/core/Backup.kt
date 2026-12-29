@@ -20,6 +20,8 @@ object Backup {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private const val LIST = "backup.json"
     private const val AUDIO = "clipaudio/"
+    /** the clips' captions; older versions pass over it */
+    private const val CAPTIONS = "captions.json"
 
     /** Writes the backup to [uri]; returns how many clips went in, or -1 if it couldn't be written. */
     suspend fun write(context: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
@@ -34,6 +36,12 @@ object Backup {
                     zip.putNextEntry(ZipEntry(LIST))
                     zip.write(json.encodeToString(recs).toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
+                    val captions = CaptionStore.forBackup(recs)
+                    if (captions.isNotEmpty()) {
+                        zip.putNextEntry(ZipEntry(CAPTIONS))
+                        zip.write(json.encodeToString(captions).toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                    }
                     for (r in recs) for (c in r.clips) {
                         val f = ClipKeeper.fileOf(c) ?: continue
                         zip.putNextEntry(ZipEntry(AUDIO + f.name))
@@ -50,6 +58,7 @@ object Backup {
     suspend fun restore(context: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
         runCatching {
             var recs: List<Recording>? = null
+            var captions = emptyList<Captions>()
             context.contentResolver.openInputStream(uri)?.use { raw ->
                 ZipInputStream(raw).use { zip ->
                     var e = zip.nextEntry
@@ -57,6 +66,8 @@ object Backup {
                         when {
                             e.isDirectory -> {}
                             e.name == LIST -> recs = json.decodeFromString<List<Recording>>(String(zip.readAtMost(RestoreFile.MOST_PART), Charsets.UTF_8))
+                            e.name == CAPTIONS -> captions = runCatching {
+                                json.decodeFromString<List<Captions>>(String(zip.readAtMost(RestoreFile.MOST_PART), Charsets.UTF_8)) }.getOrDefault(emptyList())
                             e.name.startsWith(AUDIO) -> ClipKeeper.importFile(File(e.name).name, zip.readAtMost(RestoreFile.MOST_PART).inputStream())
                         }
                         e = zip.nextEntry
@@ -64,7 +75,9 @@ object Backup {
                 }
             } ?: error("couldn't open the file")
             val list = recs ?: error("this isn't an OBS Director backup")
-            ClipStore.importClips(list)
+            val added = ClipStore.importClips(list)
+            CaptionStore.takeIn(captions, ClipStore.recordings.value)
+            added
         }.getOrElse { AppLog.e("backup", "Couldn't restore the backup.", it); -1 }
     }
 }

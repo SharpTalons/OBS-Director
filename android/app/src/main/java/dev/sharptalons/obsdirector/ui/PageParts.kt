@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -46,6 +47,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -125,24 +127,28 @@ internal fun StarToggle(on: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 /**
- * The bar pinned along the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Send to Clip Studio,
- * Share. The keys spread over the width and scroll sideways only when large text makes them too wide.
+ * The floating bar at the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Clip Studio,
+ * Share. The keys spread over the width.
  */
 @Composable
 internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Unit, onStudio: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier,
                          unfinished: Boolean = false) {
-    BoxWithConstraints(modifier.fillMaxWidth().background(T.surface)) {
-        Row(Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp)
+    val shape = RoundedCornerShape(28.dp)
+    BoxWithConstraints(modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp)
+        .shadow(8.dp, shape).clip(shape).background(T.actionBar)) {
+        // with large text the four share the width and their names wrap, so none is cut off; else the editors' keys
+        val big = bigText()
+        Row((if (big) Modifier.width(maxWidth) else Modifier.horizontalScroll(rememberScrollState()).widthIn(min = maxWidth)).heightIn(min = 64.dp).padding(horizontal = 4.dp, vertical = 4.dp)
             // as tall as the tallest key, no more: the keys fill the row's height
             .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
             // by their tops, so the icons stay on one line when one label takes two
             verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceEvenly) {
             val keys = listOf(Triple("Edit note", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),
-                Triple("Send to Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
+                Triple("Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
             keys.forEach { (label, icon, act) ->
                 // with large text the key grows to hold its whole label; else the editors' 56 dp key
-                Box {
-                    if (bigText()) BigKey(label, icon, enabled = !(sharing && act === onShare), onClick = act)
+                Box(if (big) Modifier.weight(1f) else Modifier, contentAlignment = Alignment.TopCenter) {
+                    if (big) BigKey(label, icon, enabled = !(sharing && act === onShare), onClick = act)
                     else Row { ToolKey(label, icon, enabled = !(sharing && act === onShare), onClick = act) }
                     // Clip Studio holds changes not yet saved or exported: a dot by its icon, said aloud in words
                     if (unfinished && act === onStudio) Box(Modifier.align(Alignment.TopCenter).padding(start = 26.dp, top = 6.dp).size(8.dp)
@@ -156,8 +162,8 @@ internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Un
 /** A bar key for large text: the icon over its whole label (up to three lines), as tall as they need. */
 @Composable
 private fun BigKey(label: String, icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
-    Column(Modifier.widthIn(min = 64.dp, max = 140.dp).heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { }.padding(horizontal = 4.dp, vertical = 6.dp),
+    Column(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(16.dp))
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { }.padding(vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, tint = if (enabled) T.text else T.muted, modifier = Modifier.size(24.dp))
         Text(label, style = Type.label.copy(color = if (enabled) T.text else T.muted), textAlign = TextAlign.Center, maxLines = 3)

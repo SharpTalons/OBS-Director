@@ -74,6 +74,8 @@ object T {
     val ground = Color(0xFF111318)          // surface
     val surface = Color(0xFF1D2024)         // surfaceContainer: cards
     val surface2 = Color(0xFF282A2F)        // surfaceContainerHigh
+    /** the clip page's floating bar of actions */
+    val actionBar = Color(0xFF24405F)
     val sunken = Color(0xFF191C20)          // surfaceContainerLow
     val raised = Color(0xFF33353A)          // surfaceContainerHighest: the "control" fill, tracks
     val border = Color(0xFF2B2E33)

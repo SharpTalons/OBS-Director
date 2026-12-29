@@ -133,6 +133,9 @@ object StudioExport {
         val coverFocus: Pair<Float, Float> = 0f to 0f,
         /** a frame of its own instead of [shape]'s: a still picture takes its video's */
         val size: Size? = null,
+        /** the clip's captions in the project's time (empty: none), drawn as [captionStyle] says */
+        val captions: List<CaptionLine> = emptyList(),
+        val captionStyle: CaptionStyle = CaptionStyle(),
     )
 
     /** about how big the video will be, in bytes */
@@ -267,6 +270,8 @@ object StudioExport {
             // Clip Studio's words: the preview's own drawing, on the finished frame, in the project's time
             val mine = o.wordBlocks.filter { it.toMs > startMs && it.fromMs < startMs + ms }
             if (mine.isNotEmpty()) overlays += VideoEdit.Layers(mine, emptyList(), size.w, size.h, startMs)
+            if (o.captions.any { it.toMs > startMs && it.fromMs < startMs + ms })
+                overlays += CaptionVideo.Overlay(o.captions, o.captionStyle, size.w, size.h, startMs)
             // the thumbnail, for the first tenth of a second of the video
             if (i == 0 && o.cover != null) overlays += Still(context, o.cover, size.w, size.h, o.fill, clock, COVER_US)
             if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
@@ -400,14 +405,15 @@ object StudioExport {
      * A project with no shape is made tall (9:16), the shape of Status and Reels.
      */
     fun startProject(context: Context, p: StudioProject, clipSound: File?, clipSoundFromMs: Long, duck: FloatArray, out: File,
-                     progress: (Int) -> Unit, done: (String?) -> Unit): Transformer {
+                     progress: (Int) -> Unit, done: (String?) -> Unit, captions: List<CaptionLine> = emptyList()): Transformer {
         val total = Cuts.total(p.parts)
         val dir = File(context.cacheDir, "studio").apply { mkdirs() }
         val photos = if (p.shots.isEmpty()) listOf(blackFrame(dir)) else p.shots.map { Uri.fromFile(File(it.path)) }
         val times = if (p.shots.isEmpty()) listOf(total) else durations(total, p.shots.map { it.weight })
         val options = Options(photos, times, p.shape ?: Shape.TALL, p.small, p.fill, p.zoom, p.between, "", p.music, duck,
             cover = p.cover.takeIf { it.isNotBlank() }?.let { uriOf(it) }, wordBlocks = p.words, parts = p.parts, soundVolume = p.soundVolume,
-            focus = p.shots.map { it.fx to it.fy }, coverFocus = p.shots.firstOrNull { it.path == p.cover }?.let { it.fx to it.fy } ?: (0f to 0f))
+            focus = p.shots.map { it.fx to it.fy }, coverFocus = p.shots.firstOrNull { it.path == p.cover }?.let { it.fx to it.fy } ?: (0f to 0f),
+            captions = captions, captionStyle = p.captions)
         return start(context, options, clipSound, clipSoundFromMs, total, out, progress, done)
     }
 

@@ -138,6 +138,20 @@ object PhoneVideos {
     /** "obs file|clip id" -> how it should come, for videos that come by themselves when ready */
     val wanted: StateFlow<Map<String, Wanted>> get() = wantedState
 
+    /**
+     * A video this phone asked the PC for and hasn't got yet: the cut it asked for. [due]: the clip was cut anew since, and
+     * the PC is to be asked again.
+     */
+    @Serializable
+    data class Asked(val obsFile: String, val clipId: String, val cut: String, val due: Boolean = false)
+    private val askedState = MutableStateFlow<Map<String, Asked>>(emptyMap())
+    /** clip id -> what was asked */
+    internal val asked: StateFlow<Map<String, Asked>> get() = askedState
+    /** what was asked again on this connection, so nothing is asked twice */
+    private val tried = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** the videos coming now, as wishes: a change of the clip makes one of them, for the new cut */
+    private val comingAs = java.util.concurrent.ConcurrentHashMap<String, Wanted>()
+
     /** the kept list was read (or there is none): only then is a photo no video has really loose */
     private var listRead = false
 
@@ -156,6 +170,12 @@ object PhoneVideos {
         wantedState.value = runCatching {
             json.decodeFromString<List<Wanted>>(wantedStore().readText()).associateBy { "${it.obsFile}|${it.clipId}" }
         }.getOrDefault(emptyMap())
+        askedState.value = runCatching { json.decodeFromString<List<Asked>>(askedStore().readText()).associateBy { it.clipId } }.getOrDefault(emptyMap())
+        // a clip cut anew is asked of the PC again once it can be: when connected, and after an answer that was waited for
+        scope.launch {
+            val on = combine(Booth.listed, Booth.available, Director.link) { listed, booth, link -> listed && booth && link == LinkState.CONNECTED }
+            combine(on, askedState, Booth.jobs, Booth.requests, ClipStore.recordings) { now, _, _, _, _ -> now }.collect { askAgain(it) }
+        }
         // a clip deleted (in any way) takes its wish with it; a wish saved before the cut was kept takes the clip's
         look()
         scope.launch {
@@ -345,6 +365,86 @@ object PhoneVideos {
         change("$obsFile|$clipId") { it.copy(cut = cut, mine = mine, told = false) }
     }
 
+    /** [clipId]'s video was asked of the PC, cut as [cut]. */
+    internal fun noteAsked(obsFile: String, clipId: String, cut: String) = setAsked(clipId, Asked(obsFile, clipId, cut))
+
+    internal fun setAsked(clipId: String, a: Asked?) {
+        if (askedState.value[clipId] == a) return
+        askedState.update { if (a == null) it - clipId else it + (clipId to a) }
+        saveAsked()
+    }
+
+    private fun askedStore() = File(root, "videos-asked.json")
+    @Synchronized
+    private fun saveAsked() {
+        val store = askedStore()
+        val text = json.encodeToString(askedState.value.values.toList())
+        SafeWrite.later(store.path) { SafeWrite.text(store, text) }
+    }
+
+    /** A video of the clip is on this phone, and no other (a new one, or a bigger size) is still to come. */
+    private fun have(clipId: String) = (videosState.value.values + lost.values).any { it.clipId == clipId } &&
+        wantedState.value.values.none { it.clipId == clipId }
+
+    /**
+     * This phone's clip [clipId] was cut anew (Tighten, its Undo, Edit audio). A video asked for and not here yet is asked
+     * for again for the new cut, and one of the old cut on its way stops. One already here stays: Update offers the new one.
+     * (A bigger size still to come while a copy is here is one asked for and not here yet.)
+     */
+    fun recut(clipId: String) {
+        // first of all, nothing of the old cut goes on coming, whether or not a copy is here
+        val coming = comingAs.filter { it.value.clipId == clipId && running[it.key]?.isActive == true }
+        for ((key, w) in coming) {
+            cancel(key)
+            comingState.update { it - key }
+            // it was tapped for, so the new one comes by itself
+            if (key !in wantedState.value) { wantedState.update { it + (key to w) }; saveWanted() }
+        }
+        if (have(clipId)) return setAsked(clipId, null)
+        val wish = wantedState.value.values.firstOrNull { it.clipId == clipId }
+        val had = askedState.value[clipId]
+            ?: wish?.let { Asked(it.obsFile, clipId, it.cut) }
+            ?: Booth.jobs.value.filter { it.clipId == clipId && it.kind.isEmpty() && it.state != "cancelled" }.maxByOrNull { it.created }?.let { Asked(it.file, clipId, "") }
+            ?: Booth.requests.value.firstOrNull { it.clip.id == clipId }?.let { Asked(it.file, clipId, "") }
+        val asked = had ?: coming.values.firstOrNull()?.let { Asked(it.obsFile, clipId, it.cut) } ?: return
+        setAsked(clipId, asked.copy(due = true))
+        // (back to the cut it had: the wish for it goes on)
+        retry()
+    }
+
+    /** Asks the PC again for each clip that is due, once. */
+    internal fun askAgain(connected: Boolean) {
+        if (!connected) { tried.clear(); return }
+        for (a in askedState.value.values.filter { it.due }) {
+            val id = a.clipId
+            val recs = ClipStore.recordings.value
+            val r = recs.firstOrNull { r -> r.clips.any { it.id == id } }
+            val c = r?.clips?.firstOrNull { it.id == id }
+            if (c == null || have(id)) { if (ClipStore.loadedOk) setAsked(id, null); continue }
+            val file = r.homeFile(c) ?: a.obsFile
+            val inFile = r.partIn(file, c) ?: continue
+            val cut = mineCut(file, id) ?: VideoQueue.cut(inFile)
+            val jobs = Booth.jobs.value.filter { it.clipId == id && it.kind.isEmpty() }
+            when {
+                // cut back to what was asked: nothing to ask
+                cut == a.cut -> setAsked(id, a.copy(due = false))
+                // taken from the queue on the PC: it isn't put back
+                jobs.isNotEmpty() && jobs.all { it.state == "cancelled" } -> setAsked(id, null)
+                // the controller's yes or no comes first
+                Booth.requests.value.any { it.clip.id == id } -> {}
+                "$id|$cut" !in tried -> {
+                    // a wish follows its clip to the recording it is in now
+                    wantedState.value.filterValues { it.clipId == id && it.obsFile != file }.forEach { (key, w) ->
+                        wantedState.update { it - key + ("$file|$id" to w.copy(obsFile = file)) }
+                        saveWanted()
+                    }
+                    val official = Booth.lists.value[file]?.firstOrNull { it.id == id }?.state == "official"
+                    if (Booth.requestVideo(file, id, inFile, personal = !official, quiet = true)) tried += "$id|$cut"
+                }
+            }
+        }
+    }
+
     /** Not to come by itself after all. */
     fun dontFetch(obsFile: String, clipId: String) = forget("$obsFile|$clipId")
 
@@ -410,6 +510,8 @@ object PhoneVideos {
         }
         // the cut the job was made of, as it is known now: the clip may be changed again before the video is here
         val made = cutOf(key, obsFile, clipId, job)
+        val of = made?.let(VideoQueue::cut) ?: "-"
+        comingAs[key] = Wanted(obsFile, clipId, quality == "720", title, lengthMs, quality, of, of, replaces = replaces)
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var came = false
             try {
@@ -526,6 +628,7 @@ object PhoneVideos {
             uri?.let { scope.launch { deleteSaved(it) } }
             return false
         }
+        setAsked(clipId, null)
         // that may have made the room something waits for
         retry()
         Director.toast(if (uri != null) "Saved to ${folderWords(uri)}." else "On this phone. It couldn't be saved to your folder.")
@@ -685,7 +788,7 @@ object PhoneVideos {
     }
 
     /** A plain GET from the PC's web port into [out], saying how far it is; true when it came whole. */
-    private fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long, stopped: () -> Boolean): Boolean = runCatching {
+    internal fun download(key: String, ip: String, port: Int, path: String, out: File, expected: Long, stopped: () -> Boolean): Boolean = runCatching {
         val part = File(out.path + ".part")
         java.net.Socket().use { sock ->
             sock.connect(java.net.InetSocketAddress(ip, port), 5000)

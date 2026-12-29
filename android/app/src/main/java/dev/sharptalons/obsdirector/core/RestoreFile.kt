@@ -100,6 +100,8 @@ object RestoreFile {
     private const val DELETED = "deleted.json"
     private const val STUDIO = "studio.json"
     private const val MEDIA = "studiomedia/"
+    /** the clips' captions; only there when there are some, and older versions pass over it */
+    private const val CAPTIONS = "captions.json"
     /** the most read of each part, and of a whole file */
     private const val MOST_META = 64 * 1024
     internal const val MOST_PART = 32 * 1024 * 1024
@@ -115,7 +117,8 @@ object RestoreFile {
 
     /** What one holds. */
     class Contents(val recordings: List<Recording>, val deleted: Deleted = Deleted(), val projects: List<StudioProject> = emptyList(),
-                   val media: Map<String, Photo> = emptyMap(), val meta: Meta = Meta())
+                   val media: Map<String, Photo> = emptyMap(), val meta: Meta = Meta(),
+                   val captions: List<Captions> = emptyList())
 
     /** An entry as it is remembered: its name and, for each clip, the ids it goes by. */
     @Serializable
@@ -163,6 +166,7 @@ object RestoreFile {
             put(LIST, json.encodeToString(recs))
             put(DELETED, json.encodeToString(c.deleted))
             put(STUDIO, json.encodeToString(c.projects))
+            if (c.captions.isNotEmpty()) put(CAPTIONS, json.encodeToString(c.captions))
             c.media.forEach { (name, photo) -> put(MEDIA + name, photo.read()) }
         }
         return out.toByteArray()
@@ -175,6 +179,7 @@ object RestoreFile {
         var deleted = Deleted()
         var projects = emptyList<StudioProject>()
         val media = LinkedHashMap<String, Photo>()
+        var captions = emptyList<Captions>()
         var all = 0L
         ZipInputStream(input).use { zip ->
             var e = zip.nextEntry
@@ -186,12 +191,13 @@ object RestoreFile {
                     e.name == LIST -> recs = json.decodeFromString<List<Recording>>(text())
                     e.name == DELETED -> deleted = json.decodeFromString<Deleted>(text())
                     e.name == STUDIO -> projects = json.decodeFromString<List<StudioProject>>(text())
+                    e.name == CAPTIONS -> captions = runCatching { json.decodeFromString<List<Captions>>(text()) }.getOrDefault(emptyList())
                     e.name.startsWith(MEDIA) -> bytes(MOST_PHOTO).let { b -> media[File(e!!.name).name] = Photo(b.size) { b } }
                 }
                 e = zip.nextEntry
             }
         }
-        Contents(recs ?: return null, deleted, projects, media, meta ?: return null)
+        Contents(recs ?: return null, deleted, projects, media, meta ?: return null, captions)
     }.getOrNull()
 
     // ------------------------------------------------------------- what is remembered of the files
@@ -205,15 +211,18 @@ object RestoreFile {
 
     private fun names(c: Clip) = listOfNotNull(c.id, c.was.ifEmpty { null })
 
-    private fun hash(recs: List<Recording>, deleted: Deleted, projects: List<StudioProject>, media: Map<String, Photo>): String {
+    private fun hash(recs: List<Recording>, deleted: Deleted, projects: List<StudioProject>, media: Map<String, Photo>,
+                     captions: List<Captions> = emptyList()): String {
         val d = MessageDigest.getInstance("SHA-1")
         for (part in listOf(json.encodeToString(recs), json.encodeToString(deleted), json.encodeToString(projects), media.map { "${it.key}:${it.value.size}" }.toString()))
             d.update(part.toByteArray(Charsets.UTF_8))
+        // (only when there are some, so a file written before captions still counts as the same)
+        if (captions.isNotEmpty()) d.update(json.encodeToString(captions).toByteArray(Charsets.UTF_8))
         return d.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun infoOf(c: Contents) = Info(c.meta, c.recordings.map { r -> Entry(r.file, r.clips.map(::names)) }, c.deleted,
-        hash(c.recordings, c.deleted, c.projects, c.media))
+        hash(c.recordings, c.deleted, c.projects, c.media, c.captions))
 
     private fun infoAt(shelf: Shelf, name: String): Info? {
         val key = shelf.id + "/" + name
@@ -338,7 +347,7 @@ object RestoreFile {
     private fun keepOn(shelf: Shelf, target: String, c: Contents, recs: List<Recording>, now: Long, held: Boolean): Outcome? {
         val clips = recs.sumOf { it.clips.size }
         val info = Info(Meta(now, recs.size, clips), recs.map { r -> Entry(r.file, r.clips.map(::names)) }, c.deleted,
-            hash(recs, c.deleted, c.projects, c.media))
+            hash(recs, c.deleted, c.projects, c.media, c.captions))
         val was = infoAt(shelf, target)
         if (was?.hash == info.hash) return Outcome.Same(was.meta.savedAt, held)
         val next = pack(c, now)
@@ -359,7 +368,7 @@ object RestoreFile {
             val day = infoAt(shelf, today)
             if (day == null || clips >= day.meta.clips && !holds(day, recs, c.deleted)) {
                 // without the photos, so a week of them stays small
-                put(shelf, today, if (c.media.isEmpty()) next else pack(Contents(recs, c.deleted, c.projects), now), info)
+                put(shelf, today, if (c.media.isEmpty()) next else pack(Contents(recs, c.deleted, c.projects, captions = c.captions), now), info)
             }
         }
         // only copies under the names this app gives them, and never one with clips the app lacks
@@ -527,7 +536,7 @@ object RestoreFile {
             runCatching { seen.putAll(json.decodeFromString<Map<String, Seen>>(seenFile!!.readText())) }
             runCatching { found(shelves(c)).firstOrNull() }.getOrNull()?.let { statusState.value = Status(it.meta.savedAt) }
             var was = false
-            combine(ClipStore.recordings, ClipStore.rescue, StudioProjects.changes) { _, _, _ -> }.collect {
+            combine(ClipStore.recordings, ClipStore.rescue, StudioProjects.changes, CaptionStore.all) { _, _, _, _ -> }.collect {
                 val now = live()
                 if (was && !now) { ended = true; urgent.trySend(Unit) }
                 was = now
@@ -555,7 +564,8 @@ object RestoreFile {
         if (!ClipStore.loadedOk) return
         val projects = StudioProjects.all().sortedBy { it.key }
         val photos = smallPhotos(projects) { smallPhoto(File(c.cacheDir, "restore-photos"), it) }
-        val got = keep(shelves(c), Contents(ClipStore.recordings.value, ClipStore.deleted, projects, photos))
+        val got = keep(shelves(c), Contents(ClipStore.recordings.value, ClipStore.deleted, projects, photos,
+            captions = CaptionStore.forBackup(ClipStore.recordings.value)))
         writtenAt = System.currentTimeMillis()
         statusState.value = when (got) {
             is Outcome.Saved -> Status(got.at, held = got.held)
@@ -575,6 +585,7 @@ object RestoreFile {
     fun apply(dir: File, from: Contents, bringBack: Boolean): Restored {
         val got = ClipStore.restore(from.recordings, from.deleted, bringBack)
         restoreStudio(from, bringBack)
+        CaptionStore.takeIn(from.captions, ClipStore.recordings.value)
         RescueRun.putRight(dir)
         return got
     }

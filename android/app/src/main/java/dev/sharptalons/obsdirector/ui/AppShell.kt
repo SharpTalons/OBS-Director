@@ -291,7 +291,7 @@ fun AppShell() {
                     ShortNavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
                         label = { Text(d.label, style = labelStyle.copy(fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified),
                             maxLines = 1, softWrap = false) },
-                        colors = androidx.compose.material3.ShortNavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, selectedIndicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
+                        colors = androidx.compose.material3.ShortNavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColorTopIconPosition = T.text, selectedTextColorStartIconPosition = T.text, selectedIndicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }
             }

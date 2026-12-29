@@ -17,7 +17,11 @@ captions_setup(caption_harness -march=native)
 captions_setup(captions_host -march=native)
 target_include_directories(captions_host PRIVATE ${JNI_INCLUDE_DIRS})
 target_link_options(caption_harness PRIVATE -Wl,--wrap=ggml_backend_sched_graph_compute)
-target_link_options(captions_host PRIVATE -Wl,--wrap=ggml_backend_sched_graph_compute
-    -Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/exports.map)
+target_link_options(
+  captions_host
+  PRIVATE
+    -Wl,--wrap=ggml_backend_sched_graph_compute
+    -Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/../../main/cpp/exports.map
+)
 target_link_libraries(caption_harness PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
 target_link_libraries(captions_host PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)

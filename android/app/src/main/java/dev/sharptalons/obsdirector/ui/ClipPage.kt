@@ -190,6 +190,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
                 }
                 ClipFileLines(r, c, onPhone, job)
             }
+            CaptionsCard(r, c)
             // the video card: one next step at a time
             card?.let { k ->
                 VideoCardView(k, onButton = {

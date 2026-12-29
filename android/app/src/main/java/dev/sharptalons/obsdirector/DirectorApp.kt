@@ -45,6 +45,11 @@ class DirectorApp : Application() {
         // and sessions take OBS's sound where it was recording
         dev.sharptalons.obsdirector.core.SessionSwap.init(this)
         dev.sharptalons.obsdirector.core.PhoneBattery.init(this)
+        // captions: what is written is read behind, then the writing goes on where it was
+        dev.sharptalons.obsdirector.core.CaptionStore.load(this)
+        dev.sharptalons.obsdirector.core.CaptionSettings.load(this)
+        dev.sharptalons.obsdirector.core.CaptionModel.init(this)
+        dev.sharptalons.obsdirector.core.CaptionMaker.start(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)
         // the restore file, kept in OBS Director › Backup from here on (before a rescue, which reads it)
@@ -80,10 +85,15 @@ class DirectorApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         dev.sharptalons.obsdirector.core.AppLog.w("memory", "Android asked the app to free memory (level $level).")
+        // short of memory while in use, or close to being closed: the captions model goes
+        // (every level but "your screens are hidden" asks for memory back)
+        @Suppress("DEPRECATION")
+        if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_BACKGROUND) dev.sharptalons.obsdirector.core.CaptionMaker.trim()
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
         dev.sharptalons.obsdirector.core.AppLog.w("memory", "The phone is low on memory.")
+        dev.sharptalons.obsdirector.core.CaptionMaker.trim()
     }
 }

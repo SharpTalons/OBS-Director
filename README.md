@@ -156,4 +156,5 @@ See [SECURITY.md](SECURITY.md) for how the connection is protected and how to re
 - The Android app (`android/`) is under the MIT licence in [LICENSE](LICENSE).
 - Subject tracking uses MediaPipe Tasks Vision, the EfficientDet-Lite0 model and the BlazeFace (short range) model, under the Apache License 2.0 (see [docs/licenses/MediaPipe-Apache-2.0.txt](docs/licenses/MediaPipe-Apache-2.0.txt)).
 - The app bundles the Roboto Flex font, under the SIL Open Font License 1.1 (see [docs/licenses/RobotoFlex-OFL.txt](docs/licenses/RobotoFlex-OFL.txt)).
+- Automatic captions use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and ggml (MIT licence, Copyright (c) 2023-2026 The ggml authors). The app downloads the Whisper small model (OpenAI, MIT) and the Silero voice activity model (MIT) when the person asks for them.
 - "OBS" and "OBS Studio" are trademarks of the OBS Project; this project is not affiliated with it.

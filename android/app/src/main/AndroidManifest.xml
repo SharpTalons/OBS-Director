@@ -95,6 +95,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- the captions download goes on when the app is left -->
+        <service
+            android:name=".service.CaptionService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Shares cache/update/ (res/xml/file_paths.xml) with the installer, one grant at a time. -->
         <provider
             android:name="androidx.core.content.FileProvider"

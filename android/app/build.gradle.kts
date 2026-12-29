@@ -22,11 +22,18 @@ val appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionPa
  * throwaway debug key: without the key the release APK is left unsigned, and CI refuses to
  * publish it (see .github/workflows/android.yaml).
  */
+/*
+ * Automatic captions' native part (src/main/cpp) fetches whisper.cpp while it is built. To build with no network, point
+ * at its unpacked source: -PwhisperSource=<folder> or the OBSD_WHISPER_SOURCE environment variable.
+ */
+val whisperSource: String? = (findProperty("whisperSource") as String?) ?: System.getenv("OBSD_WHISPER_SOURCE")
+
 val keystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
 val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
 
 android {
     namespace = "dev.sharptalons.obsdirector"
+    ndkVersion = "28.2.13676358"
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
     }
@@ -38,6 +45,28 @@ android {
         versionCode = appVersionCode
         versionName = appVersion
         buildConfigField("String", "GITHUB_REPO", "\"SharpTalons/OBS-Director\"")
+        externalNativeBuild {
+            cmake {
+                // our own library for 64-bit ARM only; this leaves the other libraries' ABIs as they are
+                abiFilters += "arm64-v8a"
+                targets += listOf("captions_v8", "captions_dot")
+                arguments += "-DANDROID_STL=c++_static"
+                whisperSource?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_WHISPER=$it" }
+            }
+        }
+    }
+    // the captions tests that run the real native code on a computer (src/test/cpp says how); skipped without these
+    testOptions {
+        unitTests.all { test ->
+            test.systemProperty("obsd.test.captions.lib", System.getenv("OBSD_CAPTIONS_HOST_LIB").orEmpty())
+            test.systemProperty("obsd.test.captions.models", System.getenv("OBSD_CAPTIONS_MODELS").orEmpty())
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
 
     signingConfigs {

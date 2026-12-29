@@ -52,10 +52,14 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.sharptalons.obsdirector.core.CaptionLine
+import dev.sharptalons.obsdirector.core.CaptionVideo
 import dev.sharptalons.obsdirector.core.Cuts
 import dev.sharptalons.obsdirector.core.Feedback
 import dev.sharptalons.obsdirector.core.PhotoBlock
@@ -90,7 +94,8 @@ internal fun frameRatio(p: StudioProject, videoAspect: Float?): Float =
  * chosen now, so the photo chosen last is the one that moves.
  */
 @Composable
-internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, modifier: Modifier, full: Boolean = false) {
+internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, modifier: Modifier, full: Boolean = false,
+                           captions: List<CaptionLine> = emptyList()) {
     val p = ed.project
     val video = p.kind == StudioProject.VIDEO
     val t = ui.t
@@ -111,8 +116,13 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
         val showingNow by rememberUpdatedState(showing)
         val chosenNow by rememberUpdatedState(ui.chosen)
         val tNow by rememberUpdatedState(t)
+        val caption = if (p.captions.on) captions.getOrNull(CaptionVideo.shownAt(captions, t, p.captions)) else null
+        val captionNow by rememberUpdatedState(caption)
         Box(Modifier.size(fw, fh).clipToBounds().background(Color.Black)
-            .semantics { contentDescription = "The picture at ${shortTime(t)}" }
+            .semantics {
+                contentDescription = "The picture at ${shortTime(t)}"
+                if (caption != null) customActions = listOf(CustomAccessibilityAction("Change this caption line") { openCaptionLines(side, ed.project, ui, caption.id); true })
+            }
             .pointerInput(Unit) {
                 val slop = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -125,9 +135,13 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     }?.first
                     val photo = if (q.kind == StudioProject.VIDEO) photoAt(q.photos, tNow, w, h, showingNow, down.position) else null
                     val shot = (chosen as? Pick.Shot)?.index?.takeIf { q.fill && it in q.shots.indices && shotAt(q, tNow) == it }
-                    // 1: words, 2: a corner photo, 3: a photo's crop, 0: a tap
+                    val captionLine = captionNow
+                    val captionBox = captionLine?.takeIf { hitWord == null }?.let { CaptionVideo.rect(w, h, it, tNow, q.captions) }
+                        ?.takeIf { touches(it, down.position.x, down.position.y, 48.dp.toPx()) }
+                    // 1: words, 2: a corner photo, 3: a photo's crop, 4: the captions, 0: a tap
                     val what = when {
                         hitWord != null -> 1
+                        captionBox != null -> 4
                         photo != null && chosen == Pick.Photo(photo.id) && photo.look == "corner" -> 2
                         photo != null -> 0
                         shot != null -> 3
@@ -148,6 +162,7 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                         if (!moving && (moved.getDistance() > slop || pressed.size > 1) && what != 0) {
                             moving = true; ui.pause(); ed.begin()
                             if (hitWord != null) { ui.choose(Pick.Words(hitWord.id)); scale0 = hitWord.scale }
+                            if (what == 4) { ui.tab = StudioCat.CAPTIONS; ui.choose(Pick.Captions); scale0 = ed.project.captions.scale }
                         }
                         if (!moving) continue
                         // a finger lifted: the next pinch of this gesture measures from its own spread
@@ -185,6 +200,23 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                                 val corner = (if (at.y < h / 2f) "t" else "b") + (if (at.x < w / 2f) "l" else "r")
                                 if (corner != now.corner || sizes[i] != now.size) ed.drag { copy(photos = photos.map { if (it.id == ph.id) it.copy(corner = corner, size = sizes[i]) else it }) }
                             }
+                            4 -> {
+                                val r = captionBox!!
+                                var scale = ed.project.captions.scale
+                                if (pressed.size >= 2) {
+                                    val d = hypot(pressed[0].position.x - pressed[1].position.x, pressed[0].position.y - pressed[1].position.y)
+                                    if (spread <= 0f) { spread = d; scale0 = scale } else scale = (scale0 * d / spread).coerceIn(0.6f, 1.6f)
+                                }
+                                var cx = r.centerX() + moved.x; var cy = r.centerY() + moved.y
+                                val near = 8.dp.toPx()
+                                val gx = abs(cx - w / 2f) <= near; val gy = abs(cy - h / 2f) <= near
+                                if (gx) cx = w / 2f
+                                if (gy) cy = h / 2f
+                                if ((gx || gy) && (gx to gy) != lastGuides) Feedback.mark()
+                                lastGuides = gx to gy; guides = lastGuides
+                                val x = (cx / w).coerceIn(0f, 1f); val y = (cy / h).coerceIn(0f, 1f)
+                                ed.drag { copy(captions = this.captions.copy(x = x, y = y, scale = scale)) }
+                            }
                             3 -> {
                                 val i = shot!!
                                 val dx = c.position.x - c.previousPosition.x; val dy = c.position.y - c.previousPosition.y
@@ -197,6 +229,8 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     if (moving) ed.commit()
                     else if (!consumedByChild) when {
                         hitWord != null -> ui.choose(Pick.Words(hitWord.id))
+                        // a tap on the words on the picture: to that line, to change them
+                        captionBox != null -> openCaptionLines(side, ed.project, ui, captionLine.id)
                         photo != null -> ui.choose(Pick.Photo(photo.id))
                         // Track subject: a tap on another person follows them from the start of that part on
                         else -> if (!followTap(ed, ui, tNow, down.position.x / w.toDouble(), down.position.y / h.toDouble())) {
@@ -213,9 +247,10 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     if (video && photosIn >= 0) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), p.photos.filter { t >= it.fromMs && t < it.toMs }, t,
                         lowerShowing = showing.any { it.kind == "lower" }, photo = VideoEdit::photoIfLoaded)
                     VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), showing)
+                    if (caption != null) CaptionVideo.draw(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), caption, t, p.captions)
                 }
             }
-            if (!full) Marks(p, ui.chosen, showing, guides)
+            if (!full) Marks(p, ui.chosen, showing, guides, caption, t)
             TrackingMarks(p, ui, t, full)
             if (!video && p.shots.isEmpty() && p.words.isEmpty() && !full) Column(Modifier.align(Alignment.Center).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -323,7 +358,7 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
 
 /** What is chosen, marked on the picture: a white outline round chosen words, the middle lines while they snap, the corners a chosen photo can go to. */
 @Composable
-private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, guides: Pair<Boolean, Boolean>) {
+private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, guides: Pair<Boolean, Boolean>, caption: CaptionLine?, t: Long) {
     val line = T.primary
     Canvas(Modifier.fillMaxSize()) {
         val w = size.width; val h = size.height
@@ -349,6 +384,11 @@ private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, gui
                 val r = VideoEdit.cornerRect(ph, w.toInt(), h.toInt(), bmp?.width ?: 4, bmp?.height ?: 3, showing.any { it.kind == "lower" })
                 val o = 4.dp.toPx()
                 drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(8.dp.toPx()), style = Stroke(2.5.dp.toPx()))
+            }
+            Pick.Captions -> {
+                val r = caption?.let { CaptionVideo.rect(w.toInt(), h.toInt(), it, t, p.captions) } ?: return@Canvas
+                val o = 5.dp.toPx()
+                drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(10.dp.toPx()), style = Stroke(2.5.dp.toPx()))
             }
             else -> {}
         }

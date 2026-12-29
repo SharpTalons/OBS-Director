@@ -3,6 +3,20 @@
 package dev.sharptalons.obsdirector.ui
 
 import android.graphics.Bitmap
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.outlined.VerticalAlignBottom
+import androidx.compose.material.icons.outlined.VerticalAlignCenter
+import androidx.compose.material.icons.outlined.VerticalAlignTop
+import androidx.compose.material.icons.outlined.OpenWith
+import androidx.compose.material.icons.outlined.Subtitles
+import dev.sharptalons.obsdirector.core.Recording
+import dev.sharptalons.obsdirector.core.Clip
+import dev.sharptalons.obsdirector.core.Captions
+import dev.sharptalons.obsdirector.core.CaptionVideo
+import dev.sharptalons.obsdirector.core.CaptionStyle
+import dev.sharptalons.obsdirector.core.CaptionStore
+import dev.sharptalons.obsdirector.core.CaptionLine
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.VideoView
@@ -178,6 +192,8 @@ internal sealed interface Pick {
     /** a part of the clip's sound (and its video) */
     data class Part(val index: Int) : Pick
     data object Music : Pick
+    /** the captions on the picture: their place and size */
+    data object Captions : Pick
 }
 
 /** What a part's path stands for: [file], whose first moment is [fromMs] in the part's times, and is [lengthMs] long. */
@@ -206,6 +222,8 @@ internal class StudioUi(startTab: StudioCat) {
     /** the words in the word sheet, and whether they are new */
     var editing by mutableStateOf<WordBlock?>(null)
     var exportOpen by mutableStateOf(false)
+    /** Look or Colours, open where the timeline was */
+    var panel by mutableStateOf<CaptionPanel?>(null)
     /** the Export sheet's "Where it goes": in place of the video on the phone, or a separate file */
     var replace by mutableStateOf(true)
     internal var player: StudioPlayer? by mutableStateOf(null)
@@ -229,6 +247,31 @@ internal class StudioUi(startTab: StudioCat) {
     fun pause() { player?.pause() }
     fun choose(p: Pick?) { chosen = p; slider = null }
 }
+
+/** Where a studio's captions come from: its clip, and the session time of a part's first moment (null: it has none). */
+internal class StudioCaptions(val r: Recording, val clip: Clip, val sessionAt: (VideoPart) -> Long?)
+
+/** The clip's captions as project [p] shows them, in its time: none when it has them off. */
+internal fun projectCaptions(from: StudioCaptions?, p: StudioProject): List<CaptionLine> =
+    if (from == null || !p.captions.on) emptyList() else captionsOn(from, p.parts, CaptionStore.of(from.clip.id))
+
+private fun captionsOn(from: StudioCaptions, parts: List<VideoPart>, c: Captions?): List<CaptionLine> =
+    if (c == null) emptyList() else CaptionVideo.onParts(c.lines, parts, from.sessionAt)
+
+/**
+ * From a studio to the captions page at the moment being looked at, [line] open when its words were tapped; closing it
+ * comes back to the same moment. The page shows them as this project does.
+ */
+internal fun openCaptionLines(side: StudioSide, p: StudioProject, ui: StudioUi, line: String? = null) {
+    val from = side.captions ?: return
+    ui.pause()
+    ClipStudioing.startAt = StudioCat.CAPTIONS
+    ClipStudioing.backAt = ui.t
+    CaptionsEditing.open(from.r, from.clip, p.captions.copy(on = true), CaptionVideo.clipMoment(from.clip, p.parts, from.sessionAt, ui.t), line?.substringBefore('#'))
+}
+
+/** A new project shows captions when its clip has them. */
+internal fun newCaptionStyle(clipId: String): CaptionStyle = CaptionStyle(on = CaptionStore.of(clipId)?.lines?.isNotEmpty() == true)
 
 /**
  * What one kind of studio adds to the shared screen. [sources]: every path its parts use ("" is the clip's own sound); a path
@@ -260,6 +303,7 @@ internal class StudioSide(
     val sizeOf: (StudioProject, Boolean) -> Pair<Int, Int>,
     val suggestedName: (StudioProject) -> String,
     val fresh: () -> StudioProject,
+    val captions: StudioCaptions? = null,
 )
 
 /** The layers a new project has, top to bottom. */
@@ -490,6 +534,9 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }) { ui.choose(Pick.Music); ui.tab = StudioCat.SOUND }
     }
 
+    // the clip's captions as they are now, on the project's parts
+    val written by CaptionStore.all.collectAsState()
+    val captionLines = remember(written, p.parts, side.captions) { side.captions?.let { captionsOn(it, p.parts, written[it.clip.id]) }.orEmpty() }
     var renaming by remember { mutableStateOf(false) }
     // the export
     var progress by remember { mutableStateOf<Int?>(null) }
@@ -543,22 +590,28 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ui.cutMark = null; ui.choose(null)
         }
         BackHandler(enabled = made != null) { made = null }
+        BackHandler(enabled = ui.panel != null && !ui.fullScreen) { ui.panel = null }
+        // the frame as it is at the playhead, for the small pictures of the looks
+        val (still, fileMs) = Cuts.at(p.parts, ui.t)
+        val stillNow = if (video) p.parts.getOrNull(still)?.let { part -> frames[part.path]?.minByOrNull { kotlin.math.abs(it.first - fileMs) }?.second }
+            else (p.shots.firstOrNull()?.path?.let { bitmaps[it] })
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 EditorTop(small = side.title, title = ed.project.name,
                     onClose = { running?.cancel(); ui.pause(); onClose() }, action = "Export", actionEnabled = side.actionEnabled && progress == null,
                     onAction = {
                         ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project))
-                        ui.replace = true; ui.exportOpen = true
+                        // captions are never put in the clip's own video: a separate file is offered first
+                        ui.replace = !(ed.project.captions.on && captionLines.isNotEmpty()); ui.exportOpen = true
                     }, menu = { EditorMenuItem("Rename project", Icons.Outlined.Edit) { renaming = true }; side.menu() })
                 side.banner()
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     // the picture keeps at least 45% of the room; the timeline scrolls when its lanes don't fit
                     var transportH by remember { mutableStateOf(52.dp) }
                     val density = androidx.compose.ui.platform.LocalDensity.current
-                    val timelineH = minOf(studioTimelineHeight(p), (maxHeight * 0.55f - transportH).coerceAtLeast(96.dp))
+                    val timelineH = minOf(studioTimelineHeight(p, captionLines.isNotEmpty()), (maxHeight * 0.55f - transportH).coerceAtLeast(96.dp))
                     Column(Modifier.fillMaxSize()) {
-                        StudioPicture(ed, ui, side, bitmaps, Modifier.weight(1f).fillMaxWidth())
+                        StudioPicture(ed, ui, side, bitmaps, Modifier.weight(1f).fillMaxWidth(), captions = captionLines)
                         Box(Modifier.onSizeChanged { transportH = with(density) { it.height.toDp() } }) {
                         EditorTransport(left = { EditorTime(ui.t, total) }, playing = playing, enabled = player != null && !side.loading,
                             onPlay = { if (playing) ui.pause() else player?.play() },
@@ -578,7 +631,10 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                                 LinearProgressIndicator({ done / 100f }, Modifier.fillMaxWidth().height(2.dp), color = T.primary, trackColor = T.raised)
                             }
                         }
-                        StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH), lost = lost,
+                        val panel = ui.panel
+                        if (panel != null) CaptionPanelView(panel, ed, stillNow, frameRatio(p, side.videoAspect), { ui.panel = null },
+                            Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * 0.58f))
+                        else StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH), lost = lost, captions = captionLines,
                             onAddWords = { ui.tab = StudioCat.WORDS; addWords(ed, ui, "title") },
                             onAddPhotos = { ui.tab = StudioCat.PICTURE; side.onAddPhotos() },
                             onAddMusic = { ui.tab = StudioCat.SOUND; pickSong.launch("audio/*") })
@@ -587,15 +643,17 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 // the tools and the tabs on one band, as in the design
                 Column(Modifier.fillMaxWidth().background(T.surface)) {
                     val slider = ui.slider
-                    if (slider != null) StudioSliderRow(ed, ui, slider, total)
+                    if (ui.panel != null) Unit
+                    else if (slider != null) StudioSliderRow(ed, ui, slider, total)
+                    else if (ui.tab == StudioCat.CAPTIONS && ui.chosen == null && ui.cutMark == null) CaptionTools(ed, ui, side, captionLines.isNotEmpty())
                     else StudioTools(ed, ui, side, loadingMusic, onSong = { pickSong.launch("audio/*") })
                     Box(Modifier.fillMaxWidth().height(1.dp).background(T.border))
                     EditorTabs(StudioCat.entries.map { EditorTab(it.name, it.short, it.icon) }, ui.tab.name) { id ->
-                        ui.tab = StudioCat.valueOf(id); ui.choose(null); ui.cutMark = null
+                        ui.tab = StudioCat.valueOf(id); ui.choose(null); ui.cutMark = null; ui.panel = null
                     }
                 }
             }
-            if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total)
+            if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total, captionLines)
             made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: side.videoAspect ?: (9f / 16f), onShare = { ShareOut.open(context, m.file, "video/mp4", "Share this video") }, onEdit = { made = null }) }
             // this window lies over the app's: its messages are said here
             Messages(Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 56.dp)) // below the top bar: its keys stay free
@@ -649,7 +707,7 @@ internal fun addWords(ed: StudioEditor, ui: StudioUi, kind: String) {
 internal val StudioCat.short: String get() = if (this == StudioCat.PICTURE) "Picture" else label
 internal val StudioCat.icon: ImageVector get() = when (this) {
     StudioCat.CANVAS -> Icons.Outlined.AspectRatio; StudioCat.TRIM -> Icons.Outlined.ContentCut; StudioCat.PICTURE -> Icons.Outlined.Image
-    StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.Title
+    StudioCat.SOUND -> Icons.Outlined.MusicNote; StudioCat.WORDS -> Icons.Outlined.Title; StudioCat.CAPTIONS -> Icons.Outlined.Subtitles
 }
 
 /** The shapes of the Canvas row, from the most upright to the widest. */
@@ -692,7 +750,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
     // Canvas has eight keys and a line for a video: they share the width only where each has room for its name. Elsewhere the row
     // scrolls, opened at its start, where the two keys that aren't a shape and the line are
     val roomForAll = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp && !bigText()
-    ToolRow(fit = chosen == null && video && ui.tab == StudioCat.CANVAS && roomForAll) {
+    ToolRow(fit = chosen == null && video && ui.tab == StudioCat.CANVAS && roomForAll || chosen == Pick.Captions && !bigText()) {
         when (chosen) {
             is Pick.Words -> {
                 val w = p.words.firstOrNull { it.id == chosen.id }
@@ -750,6 +808,16 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                         ed.edit { withParts(Cuts.delete(parts, i)) }; ui.choose(null); ui.seek(start.coerceAtMost(Cuts.total(ed.project.parts)))
                     }
                 }
+            }
+            Pick.Captions -> {
+                val style = p.captions
+                fun place(y: Float) { ed.edit { copy(captions = captions.copy(x = -1f, y = y)) } }
+                ToolDone { ui.choose(null) }
+                ToolKey("Top", Icons.Outlined.VerticalAlignTop, on = style.y == 0.14f) { place(0.14f) }
+                ToolKey("Middle", Icons.Outlined.VerticalAlignCenter, on = style.y == 0.5f) { place(0.5f) }
+                ToolKey("Bottom", Icons.Outlined.VerticalAlignBottom, on = style.y < 0 && style.x < 0) { place(-1f) }
+                ToolKey("Bigger", Icons.Outlined.TextIncrease, enabled = style.scale < 1.6f) { ed.edit { copy(captions = captions.copy(scale = (captions.scale * 1.15f).coerceAtMost(1.6f))) } }
+                ToolKey("Smaller", Icons.Outlined.TextDecrease, enabled = style.scale > 0.6f) { ed.edit { copy(captions = captions.copy(scale = (captions.scale / 1.15f).coerceAtLeast(0.6f))) } }
             }
             Pick.Music -> {
                 val m = p.music
@@ -809,6 +877,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                     ToolKey("Clip volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.slider = StudioSlider.SOUND_VOLUME }
                     ToolKey("Edit audio", Icons.Outlined.GraphicEq) { ui.pause(); side.onEditAudio() }
                 }
+                StudioCat.CAPTIONS -> {} // [CaptionTools]
                 StudioCat.WORDS -> {
                     ToolKey("Title", Icons.Outlined.TextFields, main = true) { addWords(ed, ui, "title") }
                     ToolKey("Lower third", Icons.AutoMirrored.Outlined.List) { addWords(ed, ui, "lower") }
@@ -817,6 +886,40 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
             }
         }
     }
+}
+
+/**
+ * The Captions tab's tools: on or off, the look, where they are, and the page to change the lines. A clip with no captions
+ * yet has its card's words and key here instead.
+ */
+@Composable
+private fun CaptionTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, shown: Boolean) {
+    val from = side.captions
+    val p = ed.project
+    val card = from?.let { rememberCaptionCard(it.r, it.clip) }
+    var setup by remember { mutableStateOf(false) }
+    if (from == null || card == null || card.act != CaptionAct.EDIT) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
+                Text(card?.title ?: "Captions", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
+                Text(card?.line ?: "This phone can't write captions", style = Type.body.copy(color = T.text2))
+            }
+            val act = card?.act
+            if (from != null && act != null && card.key != null) PagePill(card.key) {
+                // asked for from this project, so they show in it
+                ed.edit { copy(captions = captions.copy(on = true)) }
+                captionDo(act, from.r, from.clip) { setup = true }
+            }
+        }
+    } else ToolRow(fit = !bigText()) {
+        ToolKey("Captions on", Icons.Outlined.Subtitles, on = p.captions.on, state = if (p.captions.on) "On" else "Off") { ed.edit { copy(captions = captions.copy(on = !captions.on)) } }
+        ToolKey("Look", Icons.Outlined.TextFields, enabled = p.captions.on) { ui.choose(null); ui.panel = CaptionPanel.LOOK }
+        ToolKey("Colours", Icons.Outlined.Palette, enabled = p.captions.on) { ui.choose(null); ui.panel = CaptionPanel.COLOURS }
+        ToolKey("Place and size", Icons.Outlined.OpenWith, enabled = p.captions.on && shown) { ui.pause(); ui.choose(Pick.Captions) }
+        ToolKey("Edit lines", Icons.Outlined.Edit) { openCaptionLines(side, ed.project, ui) }
+    }
+    if (setup) CaptionSetupSheet { setup = false }
 }
 
 /** A key with a picture instead of an icon (the photos to choose a thumbnail from). */
@@ -932,7 +1035,8 @@ private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
             if (side.replace != null) {
                 Lab("Where it goes")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OptCard("Replace the video on this phone", "The one the PC made is kept, so Start again still works", ui.replace) { if (!busy) ui.replace = true }
+                    OptCard("Replace the video on this phone", if (projectCaptions(side.captions, p).isEmpty()) "The one the PC made is kept, so Start again still works"
+                        else "Without the captions", ui.replace) { if (!busy) ui.replace = true }
                     OptCard("A separate file", "A new file in ${dev.sharptalons.obsdirector.core.SavedFiles.where(androidx.compose.ui.platform.LocalContext.current, dev.sharptalons.obsdirector.core.SavedFiles.STUDIO)}. The video on this phone stays as it is.", !ui.replace) { if (!busy) ui.replace = false }
                 }
             }
@@ -997,10 +1101,10 @@ private fun NewFile(ed: StudioEditor, side: StudioSide, total: Long, busy: Boole
 
 /** The picture alone on black, with play, the time and a line to scrub along; it turns with the phone, and Back leaves. */
 @Composable
-private fun StudioFullScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, total: Long) {
+private fun StudioFullScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, total: Long, captions: List<CaptionLine>) {
     Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            StudioPicture(ed, ui, side, bitmaps, Modifier.fillMaxSize(), full = true)
+            StudioPicture(ed, ui, side, bitmaps, Modifier.fillMaxSize(), full = true, captions = captions)
             Box(Modifier.align(Alignment.TopStart).padding(4.dp)) { EditorIconButton(Icons.Outlined.Close, "Leave full screen") { ui.fullScreen = false } }
         }
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1140,13 +1244,16 @@ internal fun StudioBusy(text: String) {
 /** A lane of the timeline: where it starts under the ruler, and how much room it takes. */
 internal data class StudioLane(val kind: StudioLayerKind, val top: Dp, val height: Dp)
 
-internal fun studioLanes(p: StudioProject): List<StudioLane> {
+internal fun studioLanes(p: StudioProject, captions: Boolean = false): List<StudioLane> {
     val video = p.kind == StudioProject.VIDEO
     val out = ArrayList<StudioLane>()
     var top = 0.dp
     var emptyBefore = false
     // a sound project has no video to show a lane of
-    for (l in p.layers.ifEmpty { defaultLayers() }.filter { video || it.kind != StudioLayerKind.VIDEO }) {
+    val kept = p.layers.ifEmpty { defaultLayers() }.filter { video || it.kind != StudioLayerKind.VIDEO }.toMutableList()
+    // the captions are the clip's, not a layer of the project: their lane sits above the words
+    if (captions) kept.add(kept.indexOfFirst { it.kind == StudioLayerKind.WORDS }.coerceAtLeast(0), LayerOf(0, StudioLayerKind.CAPTIONS))
+    for (l in kept) {
         // a lane with only its Add tile is all margin and tile: it needs no gap beside it
         val empty = when (l.kind) {
             StudioLayerKind.WORDS -> p.words.isEmpty()
@@ -1170,4 +1277,4 @@ internal fun lanesEnd(lanes: List<StudioLane>): Dp =
     lanes.lastOrNull()?.let { it.top + it.height + if (it.height == TimelineMetrics.ADD_TOUCH) 0.dp else TimelineMetrics.GAP } ?: 0.dp
 
 /** How tall the timeline wants to be for [p]'s lanes (it scrolls when it gets less). */
-internal fun studioTimelineHeight(p: StudioProject) = TimelineMetrics.RULER + lanesEnd(studioLanes(p))
+internal fun studioTimelineHeight(p: StudioProject, captions: Boolean = false) = TimelineMetrics.RULER + lanesEnd(studioLanes(p, captions))

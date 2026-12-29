@@ -12,8 +12,8 @@ import org.junit.Test
 class StudioLanesTest {
     private fun project(kind: String) = StudioProject("k", kind, parts = listOf(VideoPart("", 0, 10_000)), layers = defaultLayers())
 
-    @Test fun `five tabs, in order`() =
-        assertEquals(listOf("Picture", "Words", "Sound", "Trim", "Canvas"), StudioCat.entries.map { it.short })
+    @Test fun `six tabs, in order`() =
+        assertEquals(listOf("Picture", "Words", "Captions", "Sound", "Trim", "Canvas"), StudioCat.entries.map { it.short })
 
     @Test fun `a sound project has no video lane, and empty lanes take 48`() {
         val lanes = studioLanes(project(StudioProject.SOUND))

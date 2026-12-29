@@ -1,0 +1,183 @@
+package dev.sharptalons.obsdirector.core
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.RandomAccessFile
+
+/** What holds captions back, for clips done by themselves and clips asked for; and that none is left without saying why. */
+class CaptionHoldsTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    // ------------------------------------------------------------- the reasons
+
+    private class Case(val now: CaptionNow, val auto: String?, val asked: String?, val forced: String? = asked,
+                       val force: Boolean = true, val memoryRefused: Boolean = false, val noAudio: Boolean = false, val other: String? = null, val loaded: Boolean = true)
+
+    private val memory = "Waiting for free memory. Close other apps, then tap Generate now."
+    private val cases = listOf(
+        Case(CaptionNow(), null, null),
+        Case(CaptionNow(monitoring = true), "Waiting until you stop monitoring", "Waiting until you stop monitoring", forced = null),
+        Case(CaptionNow(exporting = true), "Waiting for the export to finish", "Waiting for the export to finish", force = false),
+        Case(CaptionNow(), "Waiting for Clip 4 to finish", "Waiting for Clip 4 to finish", force = false, other = "Waiting for Clip 4 to finish"),
+        Case(CaptionNow(playing = true), "Waiting for the clip to stop playing", null),
+        Case(CaptionNow(videoComing = true), "Waiting for a video to arrive", null),
+        Case(CaptionNow(powerSave = true), "Waiting: power saving is on", null),
+        Case(CaptionNow(battery = 14, charging = false), "Waiting: battery under 15%", null),
+        Case(CaptionNow(battery = 14, charging = true), null, null),
+        Case(CaptionNow(busy = true), "Waiting for a file to be made ready", null),
+        Case(CaptionNow(rescue = true), "Waiting for the clip list to be checked", null),
+        Case(CaptionNow(freeBytes = 800_000_000), memory, null),
+        Case(CaptionNow(freeBytes = 699_000_000), memory, memory),
+        Case(CaptionNow(lowMemory = true), memory, memory),
+        Case(CaptionNow(), memory, memory, memoryRefused = true),
+        Case(CaptionNow(), "Waiting for the audio to arrive", "Waiting for the audio to arrive", force = false, noAudio = true),
+        Case(CaptionNow(), "Waiting for the clips to load", "Waiting for the clips to load", force = false, loaded = false),
+    )
+
+    @Test fun eachHoldSaysWhyForEachWayOfWanting() {
+        for (c in cases) for ((how, want) in listOf(CaptionHow.AUTOMATIC to c.auto, CaptionHow.ASKED to c.asked, CaptionHow.FORCED to c.forced)) {
+            val got = captionHold(how, c.now, c.loaded, c.other, c.memoryRefused, noAudio = c.noAudio)
+            assertEquals("$how ${c.now}", want, got?.why)
+            if (got != null) assertEquals("$how ${got.why}", c.force, got.canForce)
+        }
+        val empty = CaptionNow(battery = 4, charging = false)
+        for (how in CaptionHow.entries) assertEquals("Waiting: battery under 5%. Charge the phone.", captionHold(how, empty)!!.why)
+        // the order: the first true one is said
+        assertEquals("Waiting until you stop monitoring", captionHold(CaptionHow.AUTOMATIC, CaptionNow(monitoring = true, exporting = true, powerSave = true))!!.why)
+        assertNull(captionHold(CaptionHow.ASKED, CaptionNow(freeBytes = 1), needsRoom = false))
+    }
+
+    // ------------------------------------------------------------- the maker
+
+    private var now = CaptionNow()
+    private var audio = true
+    private val notices = ArrayList<String?>()
+    /** told each time a piece of sound is asked for: which clip is being listened to */
+    private var decoding: () -> Unit = {}
+    private val listened = ArrayList<String>()
+
+    private inner class Computer : CaptionMaker.Phone {
+        override val work: File = tmp.newFolder("work")
+        override fun now() = this@CaptionHoldsTest.now
+        override suspend fun audio(r: Recording, clip: Clip, fromMs: Long, toMs: Long): List<Pair<File, Long>> {
+            listened += clip.id
+            return if (audio) listOf(File("session") to 0L) else emptyList()
+        }
+        override fun decode(file: File, fromMs: Double, toMs: Double, go: () -> Boolean): ShortArray? {
+            decoding()
+            return if (go()) ShortArray(((toMs - fromMs) * 96).toInt()) else null
+        }
+    }
+
+    private lateinit var computer: Computer
+
+    @Before fun fresh() {
+        CaptionNative.forget()
+        CaptionStore.forget()
+        CaptionStore.load(tmp.newFolder("captions"))
+        ClipStore.init(tmp.newFolder("files"))
+        CaptionSettings.set(on = false, language = "en")
+        CaptionSettings.set(on = true, now = 1_000)
+        val models = tmp.newFolder("models")
+        CaptionModel.british.parts.forEach { p -> RandomAccessFile(File(models, p.name), "rw").use { it.setLength(p.bytes) } }
+        CaptionModel.forTests(models, null)
+        ClipStore.startSession("s1")
+        ClipStore.addClip("s1", Clip("old", 0, 5_000, createdAt = 2_000))
+        ClipStore.addClip("s1", Clip("new", 5_000, 10_000, createdAt = 3_000))
+        computer = Computer()
+        CaptionMaker.on(computer)
+        CaptionMaker.notice = { notices += it?.clipId }
+    }
+
+    @After fun leave() {
+        CaptionMaker.on(null)
+        SafeWrite.flush()
+        CaptionStore.forget()
+        CaptionNative.forget()
+        System.clearProperty("obsd.captions.lib")
+        CaptionSettings.set(on = false, language = "en")
+    }
+
+    private fun state(id: String): CaptionState {
+        val r = ClipStore.recordings.value.single()
+        return CaptionMaker.state(r, r.clips.first { it.id == id })
+    }
+
+    /** After a tap or a pass, a wanted clip is being generated, says why not, or says it failed: never just nothing. */
+    @Test fun noHoldLeavesAWantedClipWithoutAReason() {
+        val holds = cases.filter { it.loaded && it.other == null && !it.memoryRefused && !it.noAudio }.map { it.now } +
+            CaptionNow(battery = 3, charging = false)
+        for (h in holds) for (tap in listOf<(String) -> Unit>({}, CaptionMaker::again, CaptionMaker::force)) {
+            now = h
+            CaptionMaker.on(computer)
+            tap("old")
+            val s = state("old")
+            assertTrue("$h $s", s is CaptionState.Making || s is CaptionState.Waiting && s.why.isNotBlank())
+        }
+    }
+
+    @Test fun anAskedClipShowsAtOnceAndGoesAheadOfTheAutomaticOnes() {
+        CaptionMaker.again("old")
+        assertEquals(CaptionState.Making(null, asked = true), state("old"))
+        assertEquals(listOf<String?>("old"), notices)
+        assertEquals(CaptionState.Waiting("Waiting for ${ClipStore.recordings.value.single().clips.first { it.id == "old" }.shortName()} to finish"), state("new"))
+    }
+
+    @Test fun askedOnesQueueInTheOrderAsked() {
+        CaptionMaker.again("new")
+        CaptionMaker.again("old")
+        val first = ClipStore.recordings.value.single().clips.first { it.id == "new" }.shortName()
+        assertEquals(CaptionState.Waiting("Next, after $first", asked = true), state("old"))
+    }
+
+    @Test fun generateNowOverridesMonitoringForThatClipOnly() {
+        now = CaptionNow(monitoring = true)
+        CaptionMaker.again("old")
+        assertEquals(CaptionState.Waiting("Waiting until you stop monitoring", canForce = true, asked = true), state("old"))
+        assertEquals(emptyList<String?>(), notices)
+        CaptionMaker.force("old")
+        assertEquals(CaptionState.Making(null, asked = true), state("old"))
+        assertEquals(CaptionState.Waiting("Waiting until you stop monitoring", canForce = true), state("new"))
+        assertEquals(listOf<String?>("old"), notices)
+    }
+
+    @Test fun cancelLeavesNothingAndDoesNotStartAgainByItself() {
+        CaptionMaker.again("new")
+        CaptionMaker.cancel("new")
+        assertEquals(CaptionState.Off, state("new"))
+        assertEquals(listOf("new", null), notices)
+        CaptionMaker.again("new")
+        assertEquals(CaptionState.Making(null, asked = true), state("new"))
+    }
+
+    private fun library() {
+        val built = System.getProperty("obsd.test.captions.lib").orEmpty().let { File(it) }.takeIf { it.isFile }
+        if (built == null) println("Skipped: needs OBSD_CAPTIONS_HOST_LIB.")
+        assumeTrue(built != null)
+        System.setProperty("obsd.captions.lib", built!!.path)
+    }
+
+    @Test fun soundThatIsNotHereIsWaitedForAndSaid() {
+        library()
+        audio = false
+        CaptionMaker.pass()
+        for (id in listOf("old", "new")) assertEquals(CaptionState.Waiting("Waiting for the audio to arrive"), state(id))
+        assertNull(CaptionMaker.failure("new"))
+    }
+
+    @Test fun aModelThatWillNotOpenIsNeverSilent() {
+        library()
+        CaptionMaker.again("new")
+        CaptionMaker.pass()
+        assertNotNull(state("new") as? CaptionState.NoModel)
+    }
+}

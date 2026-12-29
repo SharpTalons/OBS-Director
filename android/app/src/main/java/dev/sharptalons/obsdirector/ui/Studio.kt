@@ -543,7 +543,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     var running by remember { mutableStateOf<Transformer?>(null) }
     var made by remember { mutableStateOf<Made?>(null) }
     var waiting by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    DisposableEffect(Unit) { onDispose { running?.cancel() } }
+    DisposableEffect(Unit) { onDispose { StudioExport.stop(running) } }
     fun export() {
         ui.pause()
         val dir = File(context.cacheDir, "studio").apply { mkdirs() }
@@ -598,7 +598,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 EditorTop(small = side.title, title = ed.project.name,
-                    onClose = { running?.cancel(); ui.pause(); onClose() }, action = "Export", actionEnabled = side.actionEnabled && progress == null,
+                    onClose = { StudioExport.stop(running); ui.pause(); onClose() }, action = "Export", actionEnabled = side.actionEnabled && progress == null,
                     onAction = {
                         ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project))
                         // captions are never put in the clip's own video: a separate file is offered first
@@ -678,7 +678,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ed.setDraft(null); ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
         }, onDismiss = { ed.setDraft(null); keepStudio(ed.project); ui.editing = null })
     }
-    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { progress = null; waiting?.cancel(); tracking.stop(); running?.cancel(); running = null },
+    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { progress = null; waiting?.cancel(); tracking.stop(); StudioExport.stop(running); running = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
         onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName, name = name, createdAt = createdAt, clip = clip, source = source, sourceName = sourceName) }; ui.seek(0) },
@@ -909,12 +909,12 @@ private fun CaptionTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, shown
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                 Text(card?.title ?: "Captions", style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium))
-                Text(card?.line ?: "This phone can't write captions", style = Type.body.copy(color = T.text2))
+                Text(card?.line ?: CAPTIONS_CANT, style = Type.body.copy(color = T.text2))
             }
             val act = card?.act
             if (from != null && act != null && card.key != null) PagePill(card.key) {
                 // asked for from this project, so they show in it
-                ed.edit { copy(captions = captions.copy(on = true)) }
+                if (act != CaptionAct.CANCEL) ed.edit { copy(captions = captions.copy(on = true)) }
                 captionDo(act, from.r, from.clip) { setup = true }
             }
         }

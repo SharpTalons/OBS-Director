@@ -44,7 +44,7 @@ import dev.sharptalons.obsdirector.core.CaptionModel
 import dev.sharptalons.obsdirector.core.CaptionNative
 import dev.sharptalons.obsdirector.core.CaptionSettings
 
-internal const val CAPTIONS_CANT = "This phone can't write captions"
+internal const val CAPTIONS_CANT = "This phone can't generate captions"
 
 /** The settings row's words: "On · British English", "Off"; and on a phone with little memory, that it may be slow. */
 internal fun captionsValue(supported: Boolean, on: Boolean, language: String, slow: Boolean = false, cantRun: Boolean = false): String {
@@ -85,11 +85,11 @@ fun CaptionSetupSheet(onClose: () -> Unit) {
             Text(if (cantRun) CaptionNative.CANT_RUN else CAPTIONS_CANT, style = Type.body.copy(fontSize = 16.sp))
             return@MockSheet
         }
-        Text("OBS Director listens to each new clip on this phone and writes its captions. Nothing is sent to the internet.",
+        Text("OBS Director listens to each new clip on this phone and generates its captions. Nothing is sent to the internet.",
             style = Type.body.copy(fontSize = 15.sp, color = T.text2))
         val fresh = !model.ready && model.percent == null && model.why == null
         Card {
-            ToggleRow("Write captions for new clips", "As soon as the audio is here", if (fresh && !on) want else on) {
+            ToggleRow("Generate captions for new clips", "As soon as the audio is here", if (fresh && !on) want else on) {
                 if (fresh && !on) want = it else CaptionSettings.set(on = it)
             }
         }

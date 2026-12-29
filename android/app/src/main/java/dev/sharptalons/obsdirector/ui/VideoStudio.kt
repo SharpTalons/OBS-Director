@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.transformer.Transformer
+import dev.sharptalons.obsdirector.core.StudioExport
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Cuts
@@ -253,7 +254,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
     var progress by remember { mutableStateOf<Int?>(null) }
     var running by remember { mutableStateOf<Transformer?>(null) }
     val here = remember { booleanArrayOf(true) }
-    DisposableEffect(Unit) { onDispose { here[0] = false; running?.cancel() } }
+    DisposableEffect(Unit) { onDispose { here[0] = false; StudioExport.stop(running) } }
     var swapping by remember { mutableStateOf<String?>(null) }
     val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         val id = swapping; swapping = null
@@ -337,7 +338,7 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(ui.tracking?.progress?.let { "Finding the person · $it%" } ?: "Saving the video · $pr%", style = Type.body.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
-                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { progress = null; ui.tracking?.stop(); running?.cancel(); running = null }
+                        Box(Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(22.dp)).clickable(role = Role.Button) { progress = null; ui.tracking?.stop(); StudioExport.stop(running); running = null }
                             .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) { Text("Stop", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.Medium)) }
                     }
                     LinearProgressIndicator(progress = { pr / 100f }, Modifier.fillMaxWidth().padding(top = 6.dp), color = T.primary, trackColor = T.raised)
@@ -367,8 +368,8 @@ private fun VideoStudioBody(r: Recording, c: Clip, v: PhoneVideo, inFile: Clip, 
         },
         fresh = { StudioProject(v.key, StudioProject.VIDEO, inFile.startMs, inFile.endMs, inFile.cleanSkips(), st.plain, layers = defaultLayers(), captions = newCaptionStyle(c.id)) },
     )
-    StudioScreen(ed, ui, side, onClose = { running?.cancel(); onClose() })
-    BackHandler(enabled = progress != null) { running?.cancel(); running = null; progress = null }
+    StudioScreen(ed, ui, side, onClose = { StudioExport.stop(running); onClose() })
+    BackHandler(enabled = progress != null) { StudioExport.stop(running); running = null; progress = null }
 
     adding?.let { tab ->
         val at0 = ui.t.coerceIn(0, (total - 1000).coerceAtLeast(0))

@@ -48,6 +48,13 @@ JNIEXPORT void JNICALL Java_dev_sharptalons_obsdirector_core_CaptionNative_nativ
 		engine(h)->stopping.store(stop);
 }
 
+JNIEXPORT void JNICALL Java_dev_sharptalons_obsdirector_core_CaptionNative_nativeThreads(JNIEnv *, jobject, jlong h,
+											 jint threads)
+{
+	if (h)
+		engine(h)->threads = threads;
+}
+
 JNIEXPORT jint JNICALL Java_dev_sharptalons_obsdirector_core_CaptionNative_nativePercent(JNIEnv *, jobject, jlong h)
 {
 	return h ? engine(h)->percent.load() : 0;

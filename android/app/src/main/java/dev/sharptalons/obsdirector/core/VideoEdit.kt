@@ -388,7 +388,7 @@ object VideoEdit {
         val err = withContext(Dispatchers.Main) {
             suspendCancellableCoroutine { cont ->
                 val t = StudioExport.start(context, options, sound, 0, to - from, out, progress = {}) { e -> if (cont.isActive) cont.resume(e) }
-                cont.invokeOnCancellation { t.cancel() }
+                cont.invokeOnCancellation { StudioExport.stop(t) }
             }
         }
         if (err != null) { Director.toast("Couldn't make the still picture ($err)."); return null }
@@ -468,6 +468,7 @@ object VideoEdit {
                 }
             }).build()
         transformer.start(composition, out.absolutePath)
+        StudioExport.follow(transformer)
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val holder = androidx.media3.transformer.ProgressHolder()
         handler.post(object : Runnable {

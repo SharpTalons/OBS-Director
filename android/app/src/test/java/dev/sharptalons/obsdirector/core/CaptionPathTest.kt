@@ -64,8 +64,7 @@ class CaptionPathTest {
     /** the phone's part, played by this computer: [wav] is 16 kHz mono and is handed over as 48 kHz stereo, as decoded sound is */
     private inner class Computer(private val wav: ShortArray) : CaptionMaker.Phone {
         override val work: File = tmp.newFolder("work")
-        override fun quiet() = true
-        override fun roomInMemory() = true
+        override fun now() = CaptionNow()
         override suspend fun audio(r: Recording, clip: Clip, fromMs: Long, toMs: Long) = listOf(File("session") to 0L)
         override fun decode(file: File, fromMs: Double, toMs: Double, go: () -> Boolean) =
             ShortArray(((toMs - fromMs) * 48).toInt() * 2) { i ->
@@ -261,7 +260,7 @@ class CaptionPathTest {
     @Test fun aRefusedNotificationIsTriedAgainWhenTheAppIsInFront() {
         var allowed = false
         val said = ArrayList<String>()
-        val keeper = dev.sharptalons.obsdirector.service.KeepInFront(
+        val keeper = dev.sharptalons.obsdirector.service.KeepInFront<Int>(
             { said += "start $it"; allowed }, { said += "update $it" }, { said += "stop" })
         keeper.working(0)
         keeper.working(10)

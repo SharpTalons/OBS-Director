@@ -23,7 +23,7 @@ internal object CaptionNative {
     private val hostLibrary: String?
         get() = if (!BuildConfig.DEBUG) null else System.getProperty("obsd.captions.lib")?.takeIf { it.isNotEmpty() }
 
-    /** whether this phone can write captions at all */
+    /** whether this phone can generate captions at all */
     val supported: Boolean
         get() = hostLibrary != null || runCatching { Build.SUPPORTED_64_BIT_ABIS.orEmpty().contains("arm64-v8a") }.getOrDefault(false)
 
@@ -51,6 +51,8 @@ internal object CaptionNative {
     fun open(model: String, vad: String, threads: Int): Long = if (load()) nativeOpen(model, vad, threads) else 0L
     fun close(handle: Long) { if (load()) nativeClose(handle) }
     fun stopping(handle: Long, stop: Boolean) { if (load()) nativeStopping(handle, stop) }
+    /** how many threads the next piece is listened to on; only the thread that uses the handle */
+    fun threads(handle: Long, threads: Int) { if (load()) nativeThreads(handle, threads) }
     fun percent(handle: Long): Int = if (load()) nativePercent(handle) else 0
     /** pairs of start and end in ms; null when stopped or failed */
     fun speech(handle: Long, samples: FloatArray, count: Int): FloatArray? = if (load()) nativeSpeech(handle, samples, count) else null
@@ -61,6 +63,7 @@ internal object CaptionNative {
     private external fun nativeOpen(model: String, vad: String, threads: Int): Long
     private external fun nativeClose(handle: Long)
     private external fun nativeStopping(handle: Long, stop: Boolean)
+    private external fun nativeThreads(handle: Long, threads: Int)
     private external fun nativePercent(handle: Long): Int
     private external fun nativeSpeech(handle: Long, samples: FloatArray, count: Int): FloatArray?
     private external fun nativeTranscribe(handle: Long, samples: FloatArray, count: Int, language: String): ByteArray?

@@ -222,11 +222,11 @@ class CaptionEngineTest {
         fun state(c: Captions? = null, on: Boolean = true, supported: Boolean = true, ready: Boolean = true, asked: Boolean = false,
                   making: Int? = null, failed: String? = null, createdAt: Long = 200) = CaptionMaker.stateOf(clip(0, 9_000, createdAt = createdAt),
             c, on, 100, supported, CaptionModel.State(ready = ready, why = if (ready) null else "No internet"), asked, making, failed)
-        assertEquals(CaptionState.Waiting, state())
+        assertEquals(CaptionState.Waiting(""), state())
         assertEquals(CaptionState.Off, state(on = false))
         assertEquals(CaptionState.Off, state(supported = false))
         assertEquals(CaptionState.Off, state(createdAt = 50))
-        assertEquals(CaptionState.Waiting, state(createdAt = 50, asked = true))
+        assertEquals(CaptionState.Waiting(""), state(createdAt = 50, asked = true))
         assertEquals(CaptionState.NoModel(why = "No internet"), state(ready = false))
         assertEquals(CaptionState.Making(40), state(making = 40))
         assertEquals(CaptionState.Failed("x"), state(failed = "x"))

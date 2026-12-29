@@ -112,7 +112,8 @@ object Tighten {
         fun <T> back(now: T, left: T, before: T) = if (now == left) before else now
         was.copy(unplaced = back(c.unplaced, false, t.unplaced), timed = back(c.timed, false, t.timed),
             ownOnly = back(c.ownOnly, t.ownOnly || t.unplaced && c.ownFile.isNotEmpty(), t.ownOnly),
-            guessed = c.guessed + t.guessed.filter { (it == "times" || it == "sound") && it !in c.guessed })
+            // in their old order; a mark cleared by something else since (a note typed) stays cleared
+            guessed = t.guessed.filter { it in c.guessed || it == "times" || it == "sound" } + c.guessed.filter { it !in t.guessed })
     }
 
     /** How much shorter [after] is than [before], by the whole seconds the two are shown with, so the figures agree. */

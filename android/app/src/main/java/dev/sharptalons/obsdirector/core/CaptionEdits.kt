@@ -102,6 +102,8 @@ object CaptionEdits {
     /** The line shown as [shown] now over [from]..[to] (playing time); [by]: it moved as a whole, its words with it. */
     private fun retimed(line: CaptionLine, shown: CaptionLine, clip: Clip, from: Long, to: Long, by: Long = 0): CaptionLine {
         if (from == shown.fromMs && to == shown.toMs && by == 0L) return line
+        // never backwards, whatever was stored
+        @Suppress("NAME_SHADOWING") val to = maxOf(to, from + 1)
         val a = if (from == shown.fromMs && by == 0L) line.fromMs else clip.sessionAt(from)
         val b = if (to == shown.toMs && by == 0L) line.toMs else maxOf(a + 1, endAt(clip, to))
         val seen = line.words.filter { hears(clip, it) }
@@ -126,8 +128,14 @@ object CaptionEdits {
         val i = shown.indexOfFirst { it.id == id }
         if (i < 0) return c
         val me = shown[i]
-        val floor = shown.getOrNull(i - 1)?.toMs ?: 0L
-        if (!after) return replace(c, retimed(c.lines.first { it.id == id }, me, clip, ms.coerceIn(floor, maxOf(floor, me.toMs - MIN_LINE)), me.toMs))
+        val line = c.lines.first { it.id == id }
+        // the line before, shown or hidden in a cut
+        val hidden = c.lines.filter { it.id != id && it.fromMs <= line.fromMs }.maxOfOrNull { it.toMs }?.let { clip.playingAt(it) } ?: 0L
+        val floor = maxOf(shown.getOrNull(i - 1)?.toMs ?: 0L, hidden)
+        if (!after) {
+            val from = ms.coerceIn(floor, maxOf(floor, me.toMs - MIN_LINE))
+            return replace(c, retimed(line, me, clip, from, maxOf(me.toMs, from + MIN_LINE)))
+        }
         return shifted(c, clip, shown, i, ms - me.fromMs, floor)
     }
 
@@ -140,7 +148,10 @@ object CaptionEdits {
         val next = shown.getOrNull(i + 1)
         val line = c.lines.first { it.id == id }
         val least = me.fromMs + MIN_LINE
-        if (!after || next == null) return replace(c, retimed(line, me, clip, me.fromMs, ms.coerceIn(least, maxOf(least, next?.fromMs ?: clip.keptMs))))
+        if (!after || next == null) {
+            val hidden = c.lines.filter { it.id != id && it.fromMs > line.fromMs }.minOfOrNull { it.fromMs }?.let { clip.playingAt(it) } ?: clip.keptMs
+            return replace(c, retimed(line, me, clip, me.fromMs, ms.coerceIn(least, maxOf(least, minOf(next?.fromMs ?: clip.keptMs, hidden)))))
+        }
         val last = shown.last()
         val d = (ms - me.toMs).coerceIn(minOf(0L, least - me.toMs), maxOf(0L, clip.keptMs - MIN_LINE - last.fromMs))
         if (d == 0L) return c
@@ -183,8 +194,12 @@ object CaptionEdits {
         val shown = c.playing(clip)
         val next = shown.getOrNull(shown.indexOfFirst { it.id == id }.takeIf { it >= 0 }?.plus(1) ?: return c) ?: return c
         val a = c.lines.first { it.id == id }; val b = c.lines.first { it.id == next.id }
-        val one = CaptionLine(a.id, minOf(a.fromMs, b.fromMs), maxOf(a.toMs, b.toMs), (a.words + b.words).filter { it.text.isNotEmpty() }.ifEmpty { a.words }, true)
-        return c.copy(lines = c.lines.filterNot { it.id == b.id }.map { if (it.id == id) one else it })
+        // and any hidden in a cut between them: the one line covers their time
+        val all = c.lines.filter { it.id == a.id || it.id == b.id || it.fromMs in a.fromMs..b.fromMs }.sortedBy { it.fromMs }
+        val words = all.flatMap { it.words }.sortedBy { it.fromMs }
+        val one = CaptionLine(a.id, all.minOf { it.fromMs }, all.maxOf { it.toMs }, words.filter { it.text.isNotEmpty() }.ifEmpty { a.words }, true)
+        val gone = all.mapTo(HashSet()) { it.id } - a.id
+        return c.copy(lines = c.lines.filterNot { it.id in gone }.map { if (it.id == a.id) one else it })
     }
 
     fun delete(c: Captions, id: String): Captions =
@@ -311,8 +326,11 @@ class CaptionEditor(first: Captions) {
     fun edit(key: String? = null, change: (Captions) -> Captions) {
         val changed = change(captions)
         if (changed === captions || changed == captions) return
+        // what this changed gives way to what it didn't: lines are never kept one over another
+        val had = captions.lines.toHashSet()
+        val lines = CaptionLines.apart(changed.lines) { it in had }
         // changed by hand: writing them again says so first
-        val next = if (changed.byHand) changed else changed.copy(byHand = true)
+        val next = changed.copy(lines = lines, byHand = true)
         if (key == null || key != lastKey) {
             undone += captions
             if (undone.size > StudioEditor.MAX_STEPS) undone.removeAt(0)

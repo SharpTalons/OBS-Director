@@ -139,10 +139,10 @@ internal fun CaptionsCard(r: Recording, c: Clip) {
 @Composable
 internal fun CaptionCardView(k: CaptionCardWords, onKey: () -> Unit) {
     val big = bigText()
-    Column(Modifier.fillMaxWidth().testTag("captionsCard").clip(RoundedCornerShape(24.dp)).background(T.surface).padding(horizontal = 16.dp, vertical = 14.dp),
+    Column(Modifier.fillMaxWidth().testTag("captionsCard").clip(RoundedCornerShape(24.dp)).background(T.surface).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
                 Icon(Icons.Outlined.Subtitles, null, tint = T.onSecondaryContainer)
             }
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {

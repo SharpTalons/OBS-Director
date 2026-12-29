@@ -61,7 +61,8 @@ internal object CaptionVideo {
             var had = a
             for (p in parts) {
                 if (p.fileMs >= 0) {
-                    val x = maxOf(a, p.fileMs); val y = minOf(b, p.fileMs + p.lengthMs)
+                    // (from what is already had: a moment the video has twice isn't played twice)
+                    val x = maxOf(a, p.fileMs, had); val y = minOf(b, p.fileMs + p.lengthMs)
                     if (y > x && x - had <= slack) { out += VideoPart(path, at + x - p.fileMs, at + y - p.fileMs, x); had = maxOf(had, y) }
                 }
                 at += p.lengthMs
@@ -69,6 +70,43 @@ internal object CaptionVideo {
             if (b - had > slack) return null
         }
         return out.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * A player on [pieces] against the clip's playing time, [wanted] being the stretches they were found for: a video can
+     * lack a few milliseconds at a join, so each piece says where in the clip it is and nothing adds up wrongly.
+     */
+    class PieceTimes(pieces: List<VideoPart>, wanted: List<Pair<Long, Long>>) {
+        private val lengths = pieces.map { it.lengthMs }
+        private val starts = pieces.map { p ->
+            var before = 0L
+            var at: Long? = null
+            for ((a, b) in wanted) {
+                if (at == null && p.fileMs >= a && p.fileMs < b) at = before + p.fileMs - a
+                before += b - a
+            }
+            at ?: before
+        }
+
+        /** the clip's time at [position] of the player */
+        fun clipAt(position: Long): Long {
+            var had = 0L
+            for (i in lengths.indices) {
+                if (position < had + lengths[i]) return starts[i] + maxOf(0, position - had)
+                had += lengths[i]
+            }
+            return if (lengths.isEmpty()) position else starts.last() + lengths.last()
+        }
+
+        /** where the player is for the clip's time [t]: a moment it lacks is the next one it has */
+        fun positionAt(t: Long): Long {
+            var had = 0L
+            for (i in lengths.indices) {
+                if (t < starts[i] + lengths[i]) return had + maxOf(0, t - starts[i])
+                had += lengths[i]
+            }
+            return had
+        }
     }
 
     /**
@@ -193,8 +231,39 @@ internal object CaptionVideo {
         override fun descent(size: Float, bold: Boolean) = set(size).fontMetrics.descent
     }
 
+    private data class Key(val words: List<CaptionWord>, val w: Int, val h: Int, val look: String, val x: Float, val y: Float, val scale: Float, val word: Int)
+
+    private val kept = object : LinkedHashMap<Key, Laid?>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Key, Laid?>) = size > 48
+    }
+
+    /** [layout], worked out once for a line, look, place and size: a frame only draws it. */
+    fun cachedLayout(words: List<CaptionWord>, w: Int, h: Int, style: CaptionStyle, lit: Int, m: () -> WordsLayout.Metrics): Laid? {
+        // only these two looks place differently as the words are said
+        val word = if (style.preset == CaptionLook.BIG || style.preset == CaptionLook.ONE_WORD) lit else -1
+        val key = Key(words, w, h, style.look, style.x, style.y, style.scale, word)
+        synchronized(kept) {
+            if (kept.containsKey(key)) return kept[key]
+            return layout(words.map { it.text }, w, h, style, m(), lit).also { kept[key] = it }
+        }
+    }
+
     private fun laid(w: Int, h: Int, line: CaptionLine, t: Long, style: CaptionStyle): Laid? =
-        layout(line.words.map { it.text }, w, h, style, PaintMetrics(style.preset), maxOf(0, litWord(line, t)))
+        cachedLayout(line.words, w, h, style, maxOf(0, litWord(line, t))) { PaintMetrics(style.preset) }
+
+    /** The paints of one drawing thread (the screen's, the export's): set again for each frame, never made again. */
+    private class Brushes {
+        val text = Paint(Paint.ANTI_ALIAS_FLAG)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
+        val band = Paint(Paint.ANTI_ALIAS_FLAG)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rect = RectF()
+        val faces = HashMap<CaptionLook, Typeface>()
+        var shade: android.graphics.LinearGradient? = null
+        var shadeFor: Triple<Float, Float, Int>? = null
+    }
+
+    private val brushes = object : ThreadLocal<Brushes>() { override fun initialValue() = Brushes() }
 
     private fun alpha(colour: Int, a: Int) = (colour and 0xFFFFFF) or (a.coerceIn(0, 255) shl 24)
 
@@ -204,39 +273,47 @@ internal object CaptionVideo {
         val laid = laid(w, h, line, t, style) ?: return
         val u = minOf(w, h) / 1080f
         val box = laid.box
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = face(look); textSize = laid.size }
+        val brush = brushes.get()!!
+        val paint = brush.text.apply { typeface = brush.faces.getOrPut(look) { face(look) }; textSize = laid.size; clearShadowLayer() }
         val back = style.back?.let { alpha(it, (100 - style.clear) * 255 / 100) }
         if (back != null) {
-            val band = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = back }
+            val band = brush.band
             if (look.left) {
                 // dark at the side line, fading away to the right
-                band.shader = android.graphics.LinearGradient(box.left, 0f, box.right + 160 * u, 0f, intArrayOf(back, back, alpha(back, 0)),
-                    floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+                val wanted = Triple(box.left, box.right + 160 * u, back)
+                if (brush.shadeFor != wanted) {
+                    brush.shade = android.graphics.LinearGradient(box.left, 0f, box.right + 160 * u, 0f, intArrayOf(back, back, alpha(back, 0)),
+                        floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+                    brush.shadeFor = wanted
+                }
+                band.color = android.graphics.Color.BLACK; band.shader = brush.shade
                 canvas.drawRect(box.left, box.top, box.right + 160 * u, box.bottom, band)
-            } else canvas.drawRoundRect(RectF(box.left, box.top, box.right, box.bottom), 18 * u, 18 * u, band)
+            } else {
+                band.shader = null; band.color = back
+                brush.rect.set(box.left, box.top, box.right, box.bottom)
+                canvas.drawRoundRect(brush.rect, 18 * u, 18 * u, band)
+            }
         }
-        if (look.left) style.edge?.let { canvas.drawRect(box.left, box.top, box.left + 10 * u, box.bottom, Paint().apply { color = it }) }
+        if (look.left) style.edge?.let { brush.fill.color = it; canvas.drawRect(box.left, box.top, box.left + 10 * u, box.bottom, brush.fill) }
         val said = litWord(line, t)
         val lit = if (look.word == SpokenWord.BOX || look.word == SpokenWord.COLOUR && style.lit) said else -1
         if (look.word == SpokenWord.BOX) laid.words.firstOrNull { it.index == lit }?.let { word ->
             val side = 0.14f * laid.size
-            canvas.drawRoundRect(RectF(word.x - side, word.baseline + paint.fontMetrics.ascent, word.x + word.width + side, word.baseline + paint.fontMetrics.descent),
-                14 * u, 14 * u, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = style.spoken })
+            brush.rect.set(word.x - side, word.baseline + paint.ascent(), word.x + word.width + side, word.baseline + paint.descent())
+            brush.fill.color = style.spoken
+            canvas.drawRoundRect(brush.rect, 14 * u, 14 * u, brush.fill)
         }
         // Build up: only what has been said, each where it will stay
-        val words = if (look.word == SpokenWord.BUILD) laid.words.filter { it.index <= maxOf(0, said) } else laid.words
+        fun there(word: Word) = look.word != SpokenWord.BUILD || word.index <= maxOf(0, said)
         val edge = style.edge.takeIf { look.outline > 0 }
         if (edge != null) {
-            val stroke = Paint(paint).apply {
-                this.style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; color = edge; strokeWidth = laid.size * look.outline
-            }
-            for (word in words) canvas.drawText(word.text, word.x, word.baseline, stroke)
-        } else if (look.shadow || back == null) {
-            // a soft shadow of the other shade, so it reads on a bright picture and a dark one
-            val shade = if (CaptionColours.light(style.text) > 0.18) 0xE6000000.toInt() else 0xE6FFFFFF.toInt()
-            paint.setShadowLayer(laid.size * 0.14f, 0f, laid.size * 0.04f, shade)
+            val stroke = brush.stroke.apply { typeface = paint.typeface; textSize = laid.size; color = edge; strokeWidth = laid.size * look.outline }
+            for (word in laid.words) if (there(word)) canvas.drawText(word.text, word.x, word.baseline, stroke)
         }
-        for (word in words) {
+        // a soft shadow of the other shade, so it reads on a bright picture and a dark one
+        val shade = if (edge == null && (look.shadow || back == null)) if (CaptionColours.light(style.text) > 0.18) 0xE6000000.toInt() else 0xE6FFFFFF.toInt() else null
+        for (word in laid.words) {
+            if (!there(word)) continue
             val inBox = look.word == SpokenWord.BOX && word.index == lit
             paint.color = when {
                 inBox -> CaptionColours.on(style.spoken)
@@ -244,8 +321,8 @@ internal object CaptionVideo {
                 else -> style.text
             }
             // nothing shades the letters in the box
-            if (inBox) { val plain = Paint(paint).apply { clearShadowLayer() }; canvas.drawText(word.text, word.x, word.baseline, plain) }
-            else canvas.drawText(word.text, word.x, word.baseline, paint)
+            if (shade != null && !inBox) paint.setShadowLayer(laid.size * 0.14f, 0f, laid.size * 0.04f, shade) else paint.clearShadowLayer()
+            canvas.drawText(word.text, word.x, word.baseline, paint)
         }
     }
 

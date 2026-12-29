@@ -317,7 +317,30 @@ object CaptionLines {
      * them goes.
      */
     fun join(keep: List<CaptionLine>, fresh: List<CaptionLine>): List<CaptionLine> =
-        (keep + fresh.filter { f -> keep.none { f.fromMs < it.toMs && f.toMs > it.fromMs && mostlyOver(f, it) } }).sortedBy { it.fromMs }
+        apart((keep + fresh.filter { f -> keep.none { f.fromMs < it.toMs && f.toMs > it.fromMs && mostlyOver(f, it) } })) { it.edited }
+
+    /**
+     * [lines] in order with none over another, as they are kept: where two overlap, the one that doesn't [hold] gives way
+     * (of two alike, the later one). The same list when nothing overlaps.
+     */
+    fun apart(lines: List<CaptionLine>, hold: (CaptionLine) -> Boolean): List<CaptionLine> {
+        if (lines.zipWithNext().all { (a, b) -> a.toMs <= b.fromMs }) return lines
+        fun fit(l: CaptionLine, a: Long, b: Long) = l.copy(fromMs = a, toMs = b, words = l.words.map {
+            val x = it.fromMs.coerceIn(a, b)
+            it.copy(fromMs = x, toMs = it.toMs.coerceIn(x, b))
+        })
+        val out = ArrayList<CaptionLine>()
+        for (line in lines.sortedBy { it.fromMs }) {
+            val before = out.lastOrNull()
+            var now = line
+            if (before != null && now.fromMs < before.toMs) {
+                if (hold(now) && !hold(before) && now.fromMs > before.fromMs) out[out.lastIndex] = fit(before, before.fromMs, now.fromMs)
+                else now = fit(now, before.toMs, maxOf(now.toMs, before.toMs + BIN_MS))
+            }
+            out += now
+        }
+        return out
+    }
 
     /** more than the air at their ends: a third of the shorter one */
     private fun mostlyOver(a: CaptionLine, b: CaptionLine) =

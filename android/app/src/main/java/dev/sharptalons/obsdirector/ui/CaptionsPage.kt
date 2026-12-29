@@ -152,11 +152,28 @@ object CaptionsEditing {
     var line: String? = null
         private set
 
+    /** what the open page is doing, kept here so that a page built again (the screen recreated) carries on */
+    internal var session: CaptionsSession? = null
+
     fun open(r: Recording, c: Clip, style: CaptionStyle = CaptionStyle(on = true), at: Long? = null, line: String? = null) {
+        session = null
         this.style = style; this.at = at; this.line = line
         state.value = "${r.file}|${c.id}"
     }
-    fun close() { state.value = null }
+    fun close() { state.value = null; session = null }
+}
+
+/** The open page's edits and their Undo, the moment, the open line. */
+internal class CaptionsSession(val ed: CaptionEditor, moment: Long) {
+    /** what the store last had from the page */
+    val kept = arrayOf(CaptionStore.of(ed.captions.clip))
+    val t = mutableLongStateOf(moment)
+    val openId = mutableStateOf<String?>(null)
+    val moveAfter = mutableStateOf(false)
+    val px = mutableFloatStateOf(0f)
+    val listPx = mutableFloatStateOf(0f)
+    /** the line it was opened at has been opened */
+    var lineTaken = false
 }
 
 /** Shows the captions page over everything while a clip is open in it. */
@@ -179,7 +196,7 @@ fun CaptionsHost() {
 }
 
 /** The clip's own video for the captions page: where its pieces are in it, or that it is of an older cut. */
-internal data class CaptionPicture(val pieces: List<StudioPlayer.Piece>?, val aspect: Float, val stale: Boolean)
+internal data class CaptionPicture(val pieces: List<StudioPlayer.Piece>?, val aspect: Float, val stale: Boolean, val times: CaptionVideo.PieceTimes? = null)
 
 /** The video of [c] on this phone, when there is one: read off the main thread. */
 @Composable
@@ -195,7 +212,8 @@ private fun rememberCaptionPicture(r: Recording, c: Clip): CaptionPicture? {
                 val changed = !VideoEdit.change(video, inFile, r, c).none && video.keptAs != VideoEdit.sigOf(inFile)
                 val found = if (changed) null else CaptionVideo.inVideo(VideoEdit.partsOf(video), video.path, wanted)
                 val (w, h) = VideoEdit.sizeOf(video.path, false)
-                CaptionPicture(found?.map { StudioPlayer.Piece(File(video.path), it.fromMs, it.toMs) }, w.toFloat() / h.coerceAtLeast(1), found == null)
+                CaptionPicture(found?.map { StudioPlayer.Piece(File(video.path), it.fromMs, it.toMs) }, w.toFloat() / h.coerceAtLeast(1), found == null,
+                    found?.let { CaptionVideo.PieceTimes(it, wanted) })
             }.getOrNull()
         }
     }
@@ -240,15 +258,20 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     val context = LocalContext.current
     DisposableEffect(r.file) { dev.sharptalons.obsdirector.core.SessionSwap.hold(r.file); onDispose { dev.sharptalons.obsdirector.core.SessionSwap.release(r.file) } }
     val store by CaptionStore.all.collectAsState()
-    val ed = remember {
-        val now = CaptionStore.of(c.id) ?: Captions(c.id, CaptionSettings.language.value, c.startMs, c.endMs, emptyList())
-        val was = CaptionRewrite.before[c.id]
-        // written again while the page was closed: what there was is still one Undo away
-        CaptionEditor(now).also { if (was != null && now.madeAt > was.madeAt) { it.written(was, now); CaptionRewrite.before.remove(c.id) } }
+    val total = c.keptMs.coerceAtLeast(1)
+    val session = remember {
+        CaptionsEditing.session ?: run {
+            val now = CaptionStore.of(c.id) ?: Captions(c.id, CaptionSettings.language.value, c.startMs, c.endMs, emptyList())
+            val was = CaptionRewrite.before[c.id]
+            // written again while the page was closed: what there was is still one Undo away
+            val ed = CaptionEditor(now).also { if (was != null && now.madeAt > was.madeAt) { it.written(was, now); CaptionRewrite.before.remove(c.id) } }
+            CaptionsSession(ed, CaptionsEditing.at?.coerceIn(0, total) ?: 0L).also { CaptionsEditing.session = it }
+        }
     }
+    val ed = session.ed
     val style = remember { CaptionsEditing.style }
     // what the store last had from here: anything else in it was written somewhere else, and is taken
-    val kept = remember { arrayOf(CaptionStore.of(c.id)) }
+    val kept = session.kept
     fun save() {
         val now = CaptionEdits.tidy(ed.captions)
         if (now == kept[0] || (kept[0] == null && now.lines.isEmpty())) return
@@ -272,7 +295,6 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     // at once (the writing itself is done behind): nothing typed is waiting when they are written anew meanwhile
     LaunchedEffect(ed.captions) { save() }
     val lines = remember(ed.captions, c) { ed.captions.playing(c) }
-    val total = c.keptMs.coerceAtLeast(1)
 
     // the sound, and the video when it is the clip as it is now
     val sound by produceState<StudioSource?>(null, c) { value = clipSound(context, r, c) }
@@ -280,7 +302,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     val video = picture?.takeIf { it.pieces != null }
     val player = remember { runCatching { StudioPlayer(context) }.getOrNull() }
     DisposableEffect(player) { onDispose { player?.release() } }
-    var t by remember { mutableLongStateOf(CaptionsEditing.at?.coerceIn(0, total) ?: 0L) }
+    var t by session.t
     var stopAt by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(sound, video) {
         val s = sound
@@ -288,7 +310,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
             if (s == null) StudioPlayer.Piece(File("/nonexistent/captions"), a, b) else StudioPlayer.Piece(s.file, a - s.fromMs, b - s.fromMs)
         }
         player?.setParts(pieces)
-        player?.seek(t)
+        player?.seek(video?.times?.positionAt(t) ?: t)
     }
     // the loudness every 10 ms of the playing time
     val peaks by produceState(CaptionsForShots.peaks ?: FloatArray(0), sound) {
@@ -304,13 +326,14 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     val playing = player?.playing == true
     var following by remember { mutableStateOf(true) }
     fun pause() { player?.pause(); stopAt = null }
-    fun seek(ms: Long) { t = ms.coerceIn(0, total); stopAt = null; player?.seek(t) }
+    val times by rememberUpdatedState(video?.times)
+    fun seek(ms: Long) { t = ms.coerceIn(0, total); stopAt = null; player?.seek(times?.positionAt(t) ?: t) }
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         while (true) {
             withFrameMillis { }
             val p = player ?: break
-            t = p.position()
+            t = times?.clipAt(p.position()) ?: p.position()
             val end = stopAt
             if (end != null && t >= end) { pause(); t = end }
         }
@@ -328,15 +351,15 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     }
 
     // ---- the line that is open
-    var openId by remember { mutableStateOf<String?>(null) }
-    var moveAfter by remember { mutableStateOf(false) }
+    var openId by session.openId
+    var moveAfter by session.moveAfter
     val open = lines.firstOrNull { it.id == openId }
     // undone or deleted from under it
     LaunchedEffect(open == null) { if (open == null) openId = null }
-    var px by remember { mutableFloatStateOf(0f) } // the zoom, px per ms; 0 until the screen is known
+    var px by session.px // the zoom, px per ms; 0 until the screen is known
     val density = androidx.compose.ui.platform.LocalDensity.current.density
     if (px == 0f) px = 50 * density / 1000f
-    var listPx by remember { mutableFloatStateOf(0f) } // the zoom to go back to
+    var listPx by session.listPx // the zoom to go back to
     var cursor by remember { mutableStateOf<Pair<String, Int>?>(null) }
     fun leaveLine() {
         ed.seal()
@@ -374,7 +397,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     // where the sound stays put while a handle is dragged, so the handle stays under the finger
     var held by remember { mutableStateOf<Long?>(null) }
     // opened at a line (the caption was tapped on a video elsewhere)
-    LaunchedEffect(width > 0f) { if (width > 0f) CaptionsEditing.line?.let { openLine(it) } }
+    LaunchedEffect(width > 0f) { if (width > 0f && !session.lineTaken) { session.lineTaken = true; CaptionsEditing.line?.let { openLine(it) } } }
     fun playLine(l: CaptionLine) { following = true; seek(l.fromMs); stopAt = l.toMs; player?.play() }
     fun playKey() {
         if (playing) pause()

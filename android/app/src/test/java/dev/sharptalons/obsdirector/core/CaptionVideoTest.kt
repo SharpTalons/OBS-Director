@@ -2,6 +2,7 @@ package dev.sharptalons.obsdirector.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,5 +80,37 @@ class CaptionVideoTest {
         assertEquals(540f, (tall.box.left + tall.box.right) / 2, 1f)
         assertEquals(1920 * 0.82f, tall.box.bottom, 1f)
         assertEquals(1080 * 0.93f, wide.box.bottom, 1f)
+    }
+
+    @Test fun theMillisecondsAVideoLacksAtTheJoinsDontAddUp() {
+        // each stretch's piece starts 120 ms late
+        val parts = listOf(VideoPart("v", 0, 2_000, 1_120), VideoPart("v", 0, 2_000, 4_120), VideoPart("v", 0, 2_000, 7_120))
+        val wanted = listOf(1_000L to 3_120L, 4_000L to 6_120L, 7_000L to 9_120L)
+        val got = CaptionVideo.inVideo(parts, "v", wanted)!!
+        val times = CaptionVideo.PieceTimes(got, wanted)
+        // the third stretch begins 4.24 s into the clip: its first frame is 4.36, however much was skipped before
+        assertEquals(4_360L, times.clipAt(4_000))
+        assertEquals(4_000L, times.positionAt(4_360))
+        assertEquals("a moment it lacks is the next one it has", 2_000L, times.positionAt(2_150))
+        for (t in listOf(120L, 1_500L, 2_240L, 4_000L, 4_360L, 6_000L)) assertEquals(t, times.clipAt(times.positionAt(t)))
+    }
+
+    @Test fun aMomentTheVideoHasTwiceIsPlayedOnce() {
+        val parts = listOf(VideoPart("v", 0, 2_000, 1_000), VideoPart("v", 0, 2_000, 2_000))
+        assertEquals(3_000L, CaptionVideo.inVideo(parts, "v", listOf(1_000L to 4_000L))!!.sumOf { it.lengthMs })
+    }
+
+    @Test fun aLineIsLaidOutOnceForItsLookAndSize() {
+        var measured = 0
+        fun lay(words: List<String>, style: CaptionStyle, lit: Int, w: Int = 1280) =
+            CaptionVideo.cachedLayout(words.mapIndexed { i, t -> CaptionWord(t, i * 10L, i * 10L + 9) }, w, 720, style, lit) { measured++; Letters }
+        val words = "kept for the next frame as well".split(' ')
+        val first = lay(words, CaptionStyle(), 0)
+        assertSame(first, lay(words, CaptionStyle(), 0))
+        assertSame("Classic's words stay put as they are said", first, lay(words, CaptionStyle(), 3))
+        assertSame("colour moves nothing", first, lay(words, CaptionStyle(textColour = 1), 3))
+        assertEquals(1, measured)
+        lay(words, CaptionStyle(scale = 1.2f), 0); lay(words, CaptionStyle(), 0, 1920)
+        assertEquals(3, measured)
     }
 }

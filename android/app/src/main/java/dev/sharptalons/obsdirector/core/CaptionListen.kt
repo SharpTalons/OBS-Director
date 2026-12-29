@@ -130,7 +130,7 @@ internal object CaptionListen {
         val from = work.ranges.minOf { it.first }
         val to = work.ranges.maxOf { it.second }
         val language = work.language.ifEmpty { work.asked }
-        if (c == null) return Captions(clipId, language, from, to, work.lines.sortedBy { it.fromMs }, now)
+        if (c == null) return Captions(clipId, language, from, to, CaptionLines.apart(work.lines.sortedBy { it.fromMs }) { false }, now)
         val keep = if (need != CaptionNeed.AGAIN) c.lines
             else c.lines.filter { it.edited || it.toMs <= from || it.fromMs >= to }
         return c.copy(language = if (need == CaptionNeed.AGAIN) language else c.language,

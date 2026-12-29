@@ -142,4 +142,41 @@ class CaptionEditsTest {
         ed.redo(); ed.redo()
         assertEquals(listOf("a", "d"), ed.captions.lines.map { it.id })
     }
+
+    private fun apart(c: Captions) = c.lines.zipWithNext().all { (a, b) -> a.toMs <= b.fromMs && a.fromMs <= a.toMs }
+
+    @Test fun linesStoredOverEachOtherNeverThrowAndAreNotKeptSo() {
+        // the one before ends after this one does
+        val over = captions.copy(lines = listOf(first.copy(toMs = 18_500), second, third))
+        for (ms in listOf(-5_000L, 0L, 5_000L, 6_500L, 60_000L)) for (after in listOf(false, true)) {
+            for (id in listOf("a", "b", "d")) {
+                val ed = CaptionEditor(over)
+                ed.edit { CaptionEdits.setStart(it, clip, id, ms, after) }
+                ed.edit { CaptionEdits.setEnd(it, clip, id, ms, after) }
+                if (ed.captions !== over) assertTrue("$id $ms $after ${ed.captions.lines.map { it.fromMs to it.toMs }}", apart(ed.captions))
+            }
+        }
+    }
+
+    @Test fun whatTheMakerStoresHasNoLineOverAnother() {
+        val heard = listOf(CaptionLine("x", 11_000, 13_000, listOf(word("a", 11_000, 13_000))), CaptionLine("y", 12_800, 15_000, listOf(word("b", 12_800, 15_000))))
+        val work = CaptionWork("NEW", "en", listOf(10_000L to 30_000L), 0, lines = heard)
+        assertTrue(apart(CaptionListen.finished("c", null, work, CaptionNeed.NEW, 1)))
+        val had = captions.copy(lines = listOf(first.copy(edited = true)))
+        val now = CaptionListen.finished("c", had, work.copy(lines = heard.drop(1)), CaptionNeed.AGAIN, 2)
+        assertTrue(apart(now))
+        assertEquals("the person's line holds", had.lines.single(), now.lines.first())
+    }
+
+    @Test fun aLineIsNeverDraggedOrJoinedOverOneHiddenInACut() {
+        val cut = clip.copy(skips = listOf(Skip(14_500, 17_500)))
+        // b lies in the cut: d's start stops at it
+        val ed = CaptionEditor(captions)
+        ed.edit { CaptionEdits.setStart(it, cut, "d", 0) }
+        assertTrue(apart(ed.captions))
+        assertEquals("d's word stays where it is heard", listOf("a", "d"), ed.captions.playing(cut).map { it.id })
+        ed.edit { CaptionEdits.join(it, cut, "a") }
+        assertTrue(apart(ed.captions))
+        assertEquals("If fast here Amen", ed.captions.playing(cut).single().text)
+    }
 }

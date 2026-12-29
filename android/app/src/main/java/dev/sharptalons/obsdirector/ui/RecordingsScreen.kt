@@ -722,7 +722,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             if (video != null) MenuRow(Icons.Outlined.PlayArrow, "Play video") { done(); watch = video.key }
             MenuRow(Icons.Outlined.Edit, "Edit note") { done(); NoteAsk.open(x.r.file, x.c.id) }
             MenuRow(Icons.Outlined.ContentCut, "Edit audio") { done(); ClipEditing.open(x.r, x.c) }
-            MenuRow(Icons.Outlined.Movie, "Send to Clip Studio") { done(); ClipStudioing.open(x.r, x.c) }
+            MenuRow(Icons.Outlined.Movie, "Clip Studio") { done(); ClipStudioing.open(x.r, x.c) }
             // already asked for: the menu opens the queue instead of offering it again
             if (card?.step == VideoStep.WAITING || card?.step == VideoStep.EXTRACTING) {
                 MenuRow(Icons.Outlined.Schedule, "In the queue") { done(); queueOpen = true }

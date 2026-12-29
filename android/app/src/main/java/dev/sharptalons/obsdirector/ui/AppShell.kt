@@ -55,7 +55,7 @@ import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -269,8 +269,10 @@ fun AppShell() {
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         val keyboard = WindowInsets.isImeVisible
         if (!wide && !keyboard) {
-            // Material You's navigation bar: the surface container, with a pill behind the chosen tab
-            androidx.compose.material3.NavigationBar(containerColor = T.surface, tonalElevation = 0.dp) {
+            // Material You's navigation bar, 64 dp (and the gesture bar): the surface container, a faint line over it, a pill
+            // behind the chosen tab. With large text it grows as it needs
+            HorizontalDivider(thickness = 1.dp, color = T.rule)
+            androidx.compose.material3.ShortNavigationBar(containerColor = T.surface) {
                 // the names grow with the text size only as far as a tab's width allows: one size for all four, measured on the
                 // widest name in bold, so none breaks inside a word or is cut (at normal text nothing changes)
                 val measurer = androidx.compose.ui.text.rememberTextMeasurer()
@@ -284,10 +286,10 @@ fun AppShell() {
                     if (fit >= 1f) l else l.copy(fontSize = l.fontSize * fit, lineHeight = if (l.lineHeight.isSpecified) l.lineHeight * fit else l.lineHeight)
                 }
                 destinations.forEach { d ->
-                    NavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
+                    ShortNavigationBarItem(selected = tab == d.id, onClick = { go(d.id) }, icon = { DestIcon(d) },
                         label = { Text(d.label, style = labelStyle.copy(fontWeight = if (tab == d.id) FontWeight.Bold else FontWeight.Medium, color = androidx.compose.ui.graphics.Color.Unspecified),
                             maxLines = 1, softWrap = false) },
-                        colors = androidx.compose.material3.NavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, indicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
+                        colors = androidx.compose.material3.ShortNavigationBarItemDefaults.colors(selectedIconColor = T.onSecondaryContainer, selectedTextColor = T.text, selectedIndicatorColor = T.secondaryContainer, unselectedIconColor = T.text2, unselectedTextColor = T.text2),
                         modifier = Modifier.semantics { d.says?.let { stateDescription = it } }, interactionSource = rememberTapSource())
                 }
             }

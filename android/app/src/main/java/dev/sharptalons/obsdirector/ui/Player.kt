@@ -336,7 +336,7 @@ private fun startClipSound(r: Recording, c: Clip, at: Long, paused: Boolean) {
     }
 }
 
-/** The app's video item for clip [c]: Send to Clip Studio, Edit audio and Share as everywhere else. */
+/** The app's video item for clip [c]: Clip Studio, Edit audio and Share as everywhere else. */
 internal fun videoItem(context: android.content.Context, r: Recording, c: Clip, v: PhoneVideo) = VideoNow.Item(v, sessionDateWords(sessionStart(r, c)), clipTitle(r, c), r, c,
     { VideoNow.close(); ClipStudioing.open(r, c) }, {
         val at = videoMoment(r, c, v)
@@ -349,7 +349,7 @@ private fun videoMoment(r: Recording, c: Clip, v: PhoneVideo): Long? =
     PlayerTimes.editMomentInVideo(VideoNow.pos.value.toLong(), VideoNow.ended.value, r, c, v.obsFile, VideoNow.parts.value)
 
 /**
- * Coming back: Edit audio or Send to Clip Studio opened from the player brings the page back once it closes, at the same moment,
+ * Coming back: Edit audio or Clip Studio opened from the player brings the page back once it closes, at the same moment,
  * paused, with the clip's sound as it is now (saved or not). It watches the editors from outside: their open state going to
  * something and back to nothing. Opening them anywhere else is unchanged.
  */
@@ -651,7 +651,7 @@ private fun soundOf(r: Recording?, c: Clip?, aac: String?, fromMs: Long, toMs: L
  * The player page. Sound and video share it; only the picture changes. From the top: Mini player, the Sound | Video switch and
  * Stop playing; the picture (the sound's live spectrum, or the video), which gives up height first; the name with
  * one line and the first tag; the clip's real sound as the seek bar; previous clip, back 5 s, Play/Pause, forward 5 s, next clip;
- * one status line; then the editors' tool row: Edit note, Edit audio, Send to Clip Studio, Share. Wide: the picture left.
+ * one status line; then the editors' tool row: Edit note, Edit audio, Clip Studio, Share. Wide: the picture left.
  */
 @Composable
 internal fun PlayerPage(m: PageModel, context: android.content.Context, graph: GraphMemory = remember { GraphMemory() }) {
@@ -1040,7 +1040,7 @@ private fun barLoudness(f: (Long) -> Float, from: Long, to: Long): Float {
     return p
 }
 
-/** The editors' tool row: Edit note, Edit audio, Send to Clip Studio, Share (an AAC file: Share only). */
+/** The editors' tool row: Edit note, Edit audio, Clip Studio, Share (an AAC file: Share only). */
 @Composable
 private fun PageTools(m: PageModel, context: android.content.Context, onNote: () -> Unit, scope: kotlinx.coroutines.CoroutineScope) {
     val busy by dev.sharptalons.obsdirector.core.Busy.now.collectAsState()
@@ -1052,13 +1052,13 @@ private fun PageTools(m: PageModel, context: android.content.Context, onNote: ()
             if (r != null && c != null) {
                 ToolKey("Edit note", Icons.Outlined.Edit, onClick = onNote)
                 ToolKey("Edit audio", Icons.Outlined.ContentCut) { openEditor(m, r, c, studio = false, context) }
-                ToolKey("Send to Clip Studio", Icons.Outlined.Movie) { openEditor(m, r, c, studio = true, context) }
+                ToolKey("Clip Studio", Icons.Outlined.Movie) { openEditor(m, r, c, studio = true, context) }
                 val sharing = "share:" + clipKey(r, c) in busy
                 if (m.video && m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
                 else if (sharing) BusyKey("Share")
                 else ToolKey("Share", Icons.Outlined.Share) { dev.sharptalons.obsdirector.core.Busy.launch(scope, "share:" + clipKey(r, c)) { shareClipAudio(context, r, c) } }
             } else {
-                if (m.item != null) ToolKey("Send to Clip Studio", Icons.Outlined.Movie) { PlayerUi.page.value = false; m.item.onEditVideo() }
+                if (m.item != null) ToolKey("Clip Studio", Icons.Outlined.Movie) { PlayerUi.page.value = false; m.item.onEditVideo() }
                 if (m.aac != null && Director.aacFile(m.aac).exists()) ToolKey("Share", Icons.Outlined.Share) { shareAac(context, m.aac) }
                 else if (m.item != null) ToolKey("Share", Icons.Outlined.Share) { m.item.onShare() }
             }
@@ -1076,7 +1076,7 @@ private fun RowScope.BusyKey(label: String) {
     }
 }
 
-/** Edit audio or Send to Clip Studio from the player: what plays stops, and the page comes back when the editor closes. */
+/** Edit audio or Clip Studio from the player: what plays stops, and the page comes back when the editor closes. */
 private fun openEditor(m: PageModel, r: Recording, c: Clip, studio: Boolean, context: android.content.Context) {
     val p = ClipPlayer.playback.value
     val moment = if (!m.video && p.playing && p.key == clipKey(r, c)) p.posMs else if (m.video) c.startMs else m.momentOf(m.posMs)

@@ -81,6 +81,8 @@ class CaptionHoldsTest {
     private lateinit var computer: Computer
 
     @Before fun fresh() {
+        // a computer that can generate captions; only the tests that run one load a library
+        System.setProperty("obsd.captions.lib", "not-loaded")
         CaptionNative.forget()
         CaptionStore.forget()
         CaptionStore.load(tmp.newFolder("captions"))
@@ -179,5 +181,69 @@ class CaptionHoldsTest {
         CaptionMaker.again("new")
         CaptionMaker.pass()
         assertNotNull(state("new") as? CaptionState.NoModel)
+    }
+
+    // ------------------------------------------------------------- with the real engine, listening to silence
+
+    private fun realModels() {
+        library()
+        val real = System.getProperty("obsd.test.captions.models").orEmpty().let { File(it) }
+        assumeTrue(File(real, "small.en.bin").isFile && File(real, "vad.bin").isFile)
+        val models = tmp.newFolder("real")
+        val (main, vad) = CaptionModel.british.parts
+        java.nio.file.Files.createSymbolicLink(File(models, main.name).toPath(), File(real, "small.en.bin").toPath())
+        java.nio.file.Files.createSymbolicLink(File(models, vad.name).toPath(), File(real, "vad.bin").toPath())
+        CaptionModel.forTests(models, null)
+    }
+
+    private fun work() = computer.work.list().orEmpty().sorted()
+
+    @Test(timeout = 180_000) fun anAutomaticOneIsSetAsideForAnAskedOneAndCarriedOn() {
+        realModels()
+        val seen = ArrayList<String>()
+        var tapped = false
+        decoding = {
+            val at = listened.last()
+            seen += "$at ${work()}"
+            if (at == "new" && !tapped) { tapped = true; CaptionMaker.again("old") }
+        }
+        CaptionMaker.pass()
+        // the automatic one began, the asked one went next with the first one's work kept, then the first was carried on
+        assertEquals(listOf("new [new.json]", "old [new.json]", "new [new.json]"), seen)
+        assertNotNull(CaptionStore.of("old"))
+        assertNotNull(CaptionStore.of("new"))
+        assertEquals(emptyList<String>(), work())
+    }
+
+    @Test(timeout = 180_000) fun generateNowReallyRunsWhileMonitoring() {
+        realModels()
+        now = CaptionNow(monitoring = true)
+        CaptionMaker.force("old")
+        CaptionMaker.pass()
+        assertNotNull(CaptionStore.of("old"))
+        assertNull(CaptionStore.of("new"))
+        assertEquals(CaptionState.NoSpeech, state("old"))
+    }
+
+    @Test(timeout = 180_000) fun cancelWhileGeneratingKeepsNothing() {
+        realModels()
+        CaptionMaker.again("new")
+        decoding = { if (listened.last() == "new") CaptionMaker.cancel("new") }
+        CaptionMaker.pass()
+        assertNull(CaptionStore.of("new"))
+        assertEquals(CaptionState.Off, state("new"))
+        assertEquals(emptyList<String>(), work().filter { it.startsWith("new") })
+    }
+
+    @Test fun theServiceIsKeptUpForAnAskedClipAndSaysHowFarItIs() {
+        val said = ArrayList<String>()
+        val keeper = dev.sharptalons.obsdirector.service.KeepInFront<dev.sharptalons.obsdirector.service.CaptionKept>(
+            { said += "start ${it.clip?.percent}"; true }, { said += "update ${it.clip?.percent}" }, { said += "stop" })
+        fun kept(percent: Int?) = dev.sharptalons.obsdirector.service.CaptionKept(null,
+            dev.sharptalons.obsdirector.service.CaptionNotice("new", "s1", "Clip 2", percent))
+        keeper.working(kept(null))
+        keeper.working(kept(45))
+        keeper.working(null)
+        assertEquals(listOf("start null", "update 45", "stop"), said)
     }
 }

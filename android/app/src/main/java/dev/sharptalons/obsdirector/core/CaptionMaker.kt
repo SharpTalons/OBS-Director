@@ -178,7 +178,10 @@ object CaptionMaker {
                 if (shown == null || making.value?.first == c.id) shown = CaptionNotice(c.id, r.file, c.shortName(), st.percent)
             }
             // the log: each time a wanted clip's reason changes (not its place in the queue)
-            val why = (st as? CaptionState.Waiting)?.why?.takeUnless { it.startsWith("Next,") || it.endsWith(" to finish") && !it.contains("export") }
+            // (not another clip's name: the person typed it)
+            val why = (st as? CaptionState.Waiting)?.why?.let {
+                if (it.startsWith("Next,") || it.endsWith(" to finish") && "export" !in it) "Waiting behind another clip" else it
+            }
             if (why == null) said.remove(c.id)
             else if (said.put(c.id, why) != why) AppLog.i("captions", "Clip ${short(c.id)} (${how(c.id)}): $why. Free memory ${megabytes(now)}.")
         }
@@ -237,6 +240,8 @@ object CaptionMaker {
 
     private fun ask(clipId: String) {
         untried += clipId
+        // one real try, whatever Android said a moment ago
+        lowMemory = false
         failed.update { it - clipId }
         cancelled.update { it - clipId }
         noAudio.update { it - clipId }
@@ -385,6 +390,8 @@ object CaptionMaker {
                 true
             }
             making.value = null
+            // (a try that failed changes what is said, and nothing else would tell)
+            if (!done) publish()
             // left undone: go on only if something else comes first now
             if (done) stuck = null
             else {

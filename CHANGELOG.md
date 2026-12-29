@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.47.0] - 2026-12-29
+
 ### Added
 - Phone: **automatic captions**. The phone listens to each new clip and writes its captions in British English, on the phone
   itself: no sound is sent anywhere. It takes one 490 MB download, over Wi-Fi unless you say otherwise; other languages are an

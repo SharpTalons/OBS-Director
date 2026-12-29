@@ -95,11 +95,11 @@ fun EditorIconButton(icon: ImageVector, name: String, enabled: Boolean = true, o
 
 /**
  * The top bar: Close, [small] (one line) over [title] (one line), the ⋮ menu if [menu] is given (its items are
- * [EditorMenuItem]s), and one filled button [action] (Export, Save; "" none). At least 56 dp tall.
+ * [EditorMenuItem]s), and one filled button [action] (Export, Save; "" none). [extra]: keys before them. At least 56 dp tall.
  */
 @Composable
 fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String, actionEnabled: Boolean, onAction: () -> Unit,
-              menu: (@Composable () -> Unit)? = null) {
+              menu: (@Composable () -> Unit)? = null, extra: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClose).semantics { contentDescription = "Close" },
@@ -109,6 +109,7 @@ fun EditorTop(small: String, title: String, onClose: () -> Unit, action: String,
             if (small.isNotBlank()) Text(small, style = Type.small.copy(color = T.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(title, style = Type.body.copy(fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        extra()
         if (menu != null) {
             var open by remember { mutableStateOf(false) }
             Box {
@@ -282,6 +283,13 @@ fun EditorTabs(tabs: List<EditorTab>, on: String, onTab: (String) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().background(T.surface)) {
         val cell = maxWidth / tabs.size.coerceAtLeast(1)
         val pill = minOf(56.dp, cell - 4.dp)
+        // the names grow with the text size only as far as a tab's width allows: one size for all, measured on the widest
+        // name in bold, so none is cut (as the app's own tabs do)
+        val measurer = rememberTextMeasurer()
+        val small = Type.tiny
+        val room = with(LocalDensity.current) { cell.roundToPx() - 2.dp.roundToPx() }
+        val widest = tabs.maxOfOrNull { measurer.measure(it.label, small.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false).size.width } ?: 0
+        val named = if (widest <= room) small else small.copy(fontSize = small.fontSize * (room.toFloat() / widest), lineHeight = small.lineHeight * (room.toFloat() / widest))
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).selectableGroup()) {
             for (tab in tabs) {
                 val isOn = tab.id == on
@@ -292,7 +300,7 @@ fun EditorTabs(tabs: List<EditorTab>, on: String, onTab: (String) -> Unit) {
                         contentAlignment = Alignment.Center) {
                         Icon(tab.icon, null, tint = if (isOn) T.onSecondaryContainer else T.text2, modifier = Modifier.size(22.dp))
                     }
-                    Text(tab.label, style = Type.tiny.copy(color = if (isOn) T.text else T.text2, fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium),
+                    Text(tab.label, style = named.copy(color = if (isOn) T.text else T.text2, fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium),
                         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 2.dp))
                     if (tab.sub.isNotBlank()) Text(tab.sub, style = Type.tiny.copy(color = T.muted, fontSize = atLeast(10f)), maxLines = 1, softWrap = false,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())

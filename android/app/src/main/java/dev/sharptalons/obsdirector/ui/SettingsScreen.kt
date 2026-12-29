@@ -153,6 +153,15 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     var help by rememberSaveable { mutableStateOf(false) }
     var restore by rememberSaveable { mutableStateOf(false) }
+    var captions by rememberSaveable { mutableStateOf(false) }
+    val captionsOn by dev.sharptalons.obsdirector.core.CaptionSettings.on.collectAsState()
+    val captionsLanguage by dev.sharptalons.obsdirector.core.CaptionSettings.language.collectAsState()
+    val captionsCantRun by dev.sharptalons.obsdirector.core.CaptionNative.cantRun.collectAsState()
+    val slowForCaptions = remember {
+        val info = android.app.ActivityManager.MemoryInfo()
+        context.getSystemService(android.app.ActivityManager::class.java)?.getMemoryInfo(info)
+        dev.sharptalons.obsdirector.core.CaptionModel.slow(info.totalMem)
+    }
     val restoreFile by dev.sharptalons.obsdirector.core.RestoreFile.status.collectAsState()
     val chosen = outputs.firstOrNull { it.key == s.outputPref }
     val playThrough = when {
@@ -219,6 +228,8 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
                 { v -> set { it.copy(remindMin = v) } }, ends = "Never" to "60 min", words = "reminder running"),
             Item.Toggle("showTags", "Show tags", "On each clip in Recordings", s.showTags, { v -> set { it.copy(showTags = v) } }, "tag"),
             Item.Toggle("askNote", "Ask for a note after each clip", null, s.askNote, { v -> set { it.copy(askNote = v) } }, "note tags"),
+            Item.Action("captions", "Automatic captions", captionsValue(dev.sharptalons.obsdirector.core.CaptionNative.supported, captionsOn, captionsLanguage, slowForCaptions, captionsCantRun),
+                run = { captions = true }, words = "subtitles words speech language transcribe"),
         ), "Clips and recording"),
         Page("rec", "OBS recordings", Icons.Outlined.FiberManualRecord, "Hold Stop for $hold" + if (s.syncDefault) " · each recording syncs by itself" else "", false, listOf(
             // each recording's AAC copy comes to this phone when it stops; the switch on Monitor changes it for one
@@ -333,7 +344,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Action("walk", "The three steps: connect, listen, clip", "Show", run = { Prefs.update { it.copy(walkthroughSeen = false) } }, words = "guide help"),
             Item.Action("how", "How OBS Director works", "Open", run = { help = true }, words = "help guide"),
             Item.Info("back", "Back on Monitor", "While monitoring, Back twice stops it. Otherwise Back leaves the app, as it does anywhere on Android. To disconnect or close the app, hold the mark at the top left."),
-            Item.Info("privacy", "Privacy", "Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, and to GitHub to check for updates."),
+            Item.Info("privacy", "Privacy", "Settings, clips and saved audio stay on this phone. The app talks only to the OBS PC you connect to, to GitHub to check for updates, and once to download what automatic captions need."),
             Item.Head("trouble", "If something goes wrong"),
             // everything that went wrong, and why Android ended the app, as one file to send for diagnosis
             Item.Action("logSave", "Save the log", if ("logsave" in busy) "Saving…" else dev.sharptalons.obsdirector.core.SavedFiles.where(context, dev.sharptalons.obsdirector.core.SavedFiles.LOGS), run = {
@@ -347,6 +358,7 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
     }
     if (help) HelpDialog { help = false }
     if (restore) RestoreSheet { restore = false }
+    if (captions) CaptionSetupSheet { captions = false }
     if (confirmClear) ConfirmDeleteClips("all recordings and clips", recordings.flatMap { r -> r.clips.map { r.file to it.id } },
         wholeRecordings = recordings.map { it.file }.toSet(), confirmLabel = "Delete",
         title = "Delete all recordings and clips?",

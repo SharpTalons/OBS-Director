@@ -188,6 +188,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStart() {
+        dev.sharptalons.obsdirector.service.CaptionService.front()
         super.onStart()
         MainIntents.leavingOnPurpose = false
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)

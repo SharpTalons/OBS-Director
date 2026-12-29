@@ -419,7 +419,8 @@ object VideoEdit {
     fun render(context: Context, parts: List<VideoPart>, words: List<WordBlock>, small: Boolean, out: File,
                progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), shape: StudioExport.Shape? = null, fill: Boolean = true,
                music: StudioExport.Music? = null, duck: FloatArray = FloatArray(0), soundVolume: Float = 1f, cover: String = "",
-               crops: Map<String, SubjectTrack.Path> = emptyMap(), done: (String?) -> Unit): Transformer {
+               crops: Map<String, SubjectTrack.Path> = emptyMap(), captions: List<CaptionLine> = emptyList(), captionStyle: CaptionStyle = CaptionStyle(),
+               done: (String?) -> Unit): Transformer {
         val first = parts.firstOrNull { !it.still } ?: parts.first()
         val (w, h) = if (shape == null) sizeOf(first.path, small) else shape.size(small).let { it.w to it.h }
         val bitrate = shape?.size(small)?.bitrate ?: if (small) 1_500_000 else 8_000_000
@@ -440,6 +441,7 @@ object VideoEdit {
             if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
             val overlays = ArrayList<TextureOverlay>()
             if (words.isNotEmpty() || photos.isNotEmpty()) overlays += Layers(words, photos, w, h, offset)
+            if (captions.any { it.toMs > offset && it.fromMs < offset + p.lengthMs }) overlays += CaptionVideo.Overlay(captions, captionStyle, w, h, offset)
             if (i == 0 && coverUri != null) overlays += StudioExport.Still(context, coverUri, w, h, fill, StudioExport.LocalClock(), StudioExport.COVER_US)
             if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
             val item = MediaItem.Builder().setUri(Uri.fromFile(File(p.path))).setClippingConfiguration(
@@ -483,8 +485,9 @@ object VideoEdit {
      * thumbnail, as [render] does. [duck] is the song's lowering for speech ([StudioExport.duckCurve]) if wanted.
      */
     fun renderProject(context: Context, p: StudioProject, duck: FloatArray, out: File, progress: (Int) -> Unit, done: (String?) -> Unit,
-                      crops: Map<String, SubjectTrack.Path> = emptyMap()): Transformer =
-        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, crops, done)
+                      crops: Map<String, SubjectTrack.Path> = emptyMap(), captions: List<CaptionLine> = emptyList()): Transformer =
+        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, crops,
+            captions, p.captions, done)
 
     /** The video's frame size (upright), even numbers; 1280×720 or 1920×1080 when it can't be read. */
     fun sizeOf(path: String, small: Boolean): Pair<Int, Int> = runCatching {

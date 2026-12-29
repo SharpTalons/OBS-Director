@@ -194,7 +194,7 @@ internal fun ClipPage(r: Recording, c: Clip, playing: Boolean, onPlay: () -> Uni
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // (no sound on this phone: nothing to listen to, so no Tighten)
                 if (!silent) TightenCard(r, c) { tightening = true }
-                // the captions card goes here
+                CaptionsCard(r, c)
                 // the video card: one next step at a time
                 card?.let { k ->
                     VideoCardView(k, onButton = {

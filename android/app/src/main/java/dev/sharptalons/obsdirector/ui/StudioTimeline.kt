@@ -4,6 +4,10 @@ import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.draw.alpha
+import androidx.compose.material.icons.outlined.Subtitles
+import dev.sharptalons.obsdirector.core.CaptionLine
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -112,6 +116,7 @@ internal object TimelineMetrics {
         StudioLayerKind.VIDEO -> 52.dp
         StudioLayerKind.VIDEO_SOUND -> 44.dp
         StudioLayerKind.MUSIC -> 36.dp
+        StudioLayerKind.CAPTIONS -> 30.dp
     }
 }
 
@@ -129,7 +134,7 @@ private sealed interface THit {
 /** The timeline as it is drawn now, to find what a finger is on: times to x, the lanes' places, the blocks. */
 private class TModel(
     val p: StudioProject, val widthPx: Float, val t: Long, val px: Float, val rulerPx: Float, val gutterPx: Float, val scroll: Float,
-    val lanes: List<Triple<StudioLayerKind, Float, Float>>, val chosen: Pick?, val dp: Float,
+    val lanes: List<Triple<StudioLayerKind, Float, Float>>, val chosen: Pick?, val dp: Float, val captions: List<CaptionLine> = emptyList(),
 ) {
     val video = p.kind == StudioProject.VIDEO
     val total = Cuts.total(p.parts)
@@ -143,6 +148,8 @@ private class TModel(
         StudioLayerKind.VIDEO -> if (video) partBlocks() else emptyList()
         StudioLayerKind.VIDEO_SOUND -> partBlocks()
         StudioLayerKind.MUSIC -> p.music?.let { listOf(TBlock(Pick.Music, 0, minOf(total, (it.lengthMs - it.startMs).coerceAtLeast(0)))) }.orEmpty()
+        // read only here: the lines are changed on their own page
+        StudioLayerKind.CAPTIONS -> captions.map { TBlock(Pick.Captions, it.fromMs, it.toMs) }
     }
 
     private fun partBlocks(): List<TBlock> { var at = 0L; return p.parts.mapIndexed { i, q -> TBlock(Pick.Part(i), at, at + q.lengthMs).also { at += q.lengthMs } } }
@@ -158,7 +165,7 @@ private class TModel(
 
     fun canHandle(b: TBlock, start: Boolean): Boolean = when (val k = b.pick) {
         is Pick.Shot -> if (start) k.index > 0 else k.index < p.shots.lastIndex
-        Pick.Music -> false
+        Pick.Music, Pick.Captions -> false
         else -> true
     }
 
@@ -202,7 +209,8 @@ private class TModel(
 @Composable
 internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, peaks: FloatArray, musicPeaks: FloatArray, bitmaps: Map<String, ImageBitmap>,
                             frames: Map<String, List<Pair<Long, ImageBitmap>>>, modifier: Modifier,
-                            onAddWords: () -> Unit, onAddPhotos: () -> Unit, onAddMusic: () -> Unit, lost: List<LongRange> = emptyList()) {
+                            onAddWords: () -> Unit, onAddPhotos: () -> Unit, onAddMusic: () -> Unit, lost: List<LongRange> = emptyList(),
+                            captions: List<CaptionLine> = emptyList()) {
     val density = LocalDensity.current
     val dp = density.density
     val p = ed.project
@@ -222,12 +230,12 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
         if (ui.pxPerMs <= 0f) ui.pxPerMs = (TimelineMetrics.PER_SECOND.value * dp / 1000f).coerceIn(minOf(minPx, maxPx), maxPx)
         val px = ui.pxPerMs.coerceIn(minOf(minPx, maxPx), maxPx)
         // each lane's top and height, in the scrolled content
-        val placed = studioLanes(p)
+        val placed = studioLanes(p, captions.isNotEmpty())
         val lanes = placed.map { Triple(it.kind, it.top.value * dp, it.height.value * dp) }
         val contentH = lanesEnd(placed).value * dp
         val maxScroll = (contentH - (heightPx - rulerPx)).coerceAtLeast(0f)
         if (scroll > maxScroll) scroll = maxScroll
-        val model = TModel(p, widthPx, ui.t, px, rulerPx, gutterPx, scroll, lanes, ui.chosen, dp)
+        val model = TModel(p, widthPx, ui.t, px, rulerPx, gutterPx, scroll, lanes, ui.chosen, dp, captions)
         val now by rememberUpdatedState(model)
         val sideNow by rememberUpdatedState(side)
         val adds by rememberUpdatedState(Triple(onAddWords, onAddPhotos, onAddMusic))
@@ -308,7 +316,13 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
                         if (mode != 0) c.consume()
                     }
                     when (mode) {
-                        0 -> when (hit) {
+                        0 -> if (hit is THit.Body && hit.pick == Pick.Captions) {
+                            // a tap on a line: the Captions tab, with the playhead at that line
+                            val q = now
+                            val at = ui.t + ((down.position.x - q.widthPx / 2) / q.px).toLong()
+                            ui.tab = StudioCat.CAPTIONS; ui.choose(null)
+                            q.captions.lastOrNull { at >= it.fromMs - (4 * dp / q.px).toLong() }?.let { ui.seek(it.fromMs) }
+                        } else when (hit) {
                             is THit.Body -> {
                                 val again = now.chosen == hit.pick
                                 ui.choose(if (again) null else hit.pick)
@@ -408,7 +422,7 @@ internal fun StudioTimeline(ed: StudioEditor, ui: StudioUi, side: StudioSide, pe
 /** The chosen block's time, for its bubble. */
 private fun chosenSpan(m: TModel): Pair<Long, Long>? {
     val c = m.chosen ?: return null
-    if (c == Pick.Music) return null
+    if (c == Pick.Music || c == Pick.Captions) return null
     return chosenSpanOf(m, c)
 }
 
@@ -491,7 +505,7 @@ private fun dragBlock(ed: StudioEditor, ui: StudioUi, side: StudioSide, base: St
             }
             return null
         }
-        Pick.Music -> return null
+        Pick.Music, Pick.Captions -> return null
     }
 }
 
@@ -519,6 +533,7 @@ private fun Lane(kind: StudioLayerKind, m: TModel, side: StudioSide, peaks: Floa
         return
     }
     when (kind) {
+        StudioLayerKind.CAPTIONS -> CaptionLane(m, ui)
         StudioLayerKind.VIDEO_SOUND, StudioLayerKind.VIDEO -> {
             val strip = kind == StudioLayerKind.VIDEO
             val ink = Level.session.ink; val bg = Level.session.bg
@@ -637,6 +652,32 @@ private fun DrawScope.bars(list: FloatArray, fromMs: Long, a: Float, z: Float, p
     }
 }
 
+/** The captions' blocks with their words, the one being said bright; faint while the project has them off. */
+@Composable
+private fun CaptionLane(m: TModel, ui: StudioUi) {
+    val density = LocalDensity.current
+    val on = m.p.captions.on
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer(cacheSize = 32)
+    val words = Type.body.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+    for (line in m.captions) {
+        val a = m.x(line.fromMs); val z = m.x(line.toMs)
+        if (z < 0 || a > m.widthPx) continue
+        val said = m.t >= line.fromMs && m.t < line.toMs
+        Box(Modifier.offset { IntOffset(a.roundToInt(), 0) }.width(with(density) { (z - a - 2 * m.dp).coerceAtLeast(1f).toDp() }).fillMaxHeight()
+            .alpha(if (on) 1f else 0.45f).clip(RoundedCornerShape(8.dp)).background(if (said) CaptionColors.mint else CaptionColors.block)
+            .semantics { contentDescription = "Caption at ${shortTime(line.fromMs)}: ${line.text}"; onClick("Show") { ui.tab = StudioCat.CAPTIONS; ui.choose(null); ui.seek(line.fromMs); true } }
+            .padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) {
+            // whole words only: too narrow for one, the block stands alone
+            val room = (z - a - 14 * m.dp).toInt()
+            val shown = if (room <= 0) null else remember(line.text, room, words, density.fontScale) {
+                fitWords(line.text, room) { measurer.measure(it, words, maxLines = 1, softWrap = false).size.width }
+            }
+            if (shown != null) Text(shown, style = words.copy(color = if (said) CaptionColors.onMint else CaptionColors.onBlock),
+                maxLines = 1, softWrap = false, modifier = Modifier.clearAndSetSemantics { })
+        }
+    }
+}
+
 /** A chosen block's 2 dp white outline and its 14 dp handles at [start] and [end]; [height] null fills the lane. */
 @Composable
 private fun Chosen(a: Float, z: Float, top: Float, height: Float?, start: Boolean, end: Boolean) {
@@ -709,10 +750,11 @@ private fun LayerIcon(kind: StudioLayerKind, ui: StudioUi, ed: StudioEditor) {
         StudioLayerKind.VIDEO -> Icons.Outlined.LocalMovies to "Video layer"
         StudioLayerKind.VIDEO_SOUND -> Icons.Outlined.GraphicEq to "Clip sound layer"
         StudioLayerKind.MUSIC -> Icons.Outlined.MusicNote to "Music layer"
+        StudioLayerKind.CAPTIONS -> Icons.Outlined.Subtitles to "Captions layer"
     }
     val tab = when (kind) {
         StudioLayerKind.WORDS -> StudioCat.WORDS; StudioLayerKind.PHOTOS -> StudioCat.PICTURE; StudioLayerKind.VIDEO -> StudioCat.TRIM
-        StudioLayerKind.VIDEO_SOUND -> StudioCat.TRIM; StudioLayerKind.MUSIC -> StudioCat.SOUND
+        StudioLayerKind.VIDEO_SOUND -> StudioCat.TRIM; StudioLayerKind.MUSIC -> StudioCat.SOUND; StudioLayerKind.CAPTIONS -> StudioCat.CAPTIONS
     }
     val on = ui.tab == tab && ui.chosen == null
     Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) {

@@ -5,6 +5,28 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: **automatic captions**. The phone listens to each new clip and writes its captions in British English, on the phone
+  itself: no sound is sent anywhere. It takes one 490 MB download, over Wi-Fi unless you say otherwise; other languages are an
+  extra download in Settings. Captions are written when you aren’t monitoring. An older clip gets them with **Write**.
+- Phone: a **Captions** page to correct them, with the sound and, when it is on the phone, the video. Words it wasn’t sure of are
+  amber. Change the words, move a line’s start or end, split, join, add or delete lines, with Undo. Thin lines on the waveform
+  show where each caption begins and ends.
+- Phone: Clip Studio has a **Captions** tab: ten looks shown on your own video, your own colours for the text, background,
+  spoken word and edge, and their place and size. They follow the clip’s cuts and go into the exported video.
+- Phone and browser: **Tighten** on a clip’s page cuts out the quiet at its start and end and the long pauses, after you have
+  listened, with Undo. Tightened before the video is on the phone, it is one download: the PC is asked for the new cut.
+- Phone and browser: sharing a clip or a video can send the clip’s note with it. You can change it for that share only, and it is
+  copied as well, for apps that leave it out.
+
+### Changed
+- Phone and browser: a clip’s page is calmer. The picture is uncovered, tags sit beside the time, files are one line that opens,
+  **Delete clip** is under ⋮, and the bar with Edit note, Edit audio, Clip Studio and Share stands apart from the tabs.
+- Phone and browser: the tabs at the bottom are shorter. **Send to Clip Studio** is now **Clip Studio**.
+
+### Fixed
+- Phone and browser: a clip changed while its video was on its way no longer gets the video of the old start and end.
+
 ## [0.46.0] - 2026-12-28
 
 ### Changed

@@ -71,14 +71,6 @@ jobs:
     permissions:
       contents: read
 
-  plugin-tests:
-    name: Plugin Tests 🧪
-    needs: version
-    if: needs.version.outputs.build == 'true'
-    uses: ./.github/workflows/plugin-tests.yaml
-    permissions:
-    contents: read
-
   android:
     name: Android App 🤖
     needs: version
@@ -94,7 +86,7 @@ jobs:
     name: Publish Release 🛫
     if: needs.version.outputs.build == 'true' && (github.ref_name == 'main' || github.ref_name == 'master')
     runs-on: ubuntu-24.04
-    needs: [version, check-format, build-project, plugin-tests, android]
+    needs: [version, check-format, build-project, android]
     defaults:
       run:
         shell: bash

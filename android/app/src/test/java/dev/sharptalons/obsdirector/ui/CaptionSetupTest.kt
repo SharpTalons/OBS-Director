@@ -14,7 +14,7 @@ class CaptionSetupTest {
         assertEquals("On · British English · may be slow on this phone", captionsValue(true, true, "en", slow = true))
         assertEquals("Off · may be slow on this phone", captionsValue(true, false, "en", slow = true))
         assertEquals("Off", captionsValue(true, false, "en"))
-        assertEquals("This phone can't write captions", captionsValue(false, true, "en", slow = true))
+        assertEquals("This phone can't generate captions", captionsValue(false, true, "en", slow = true))
     }
 
     @Test fun britishEnglishAloneUntilTheOtherLanguagesAreHere() {

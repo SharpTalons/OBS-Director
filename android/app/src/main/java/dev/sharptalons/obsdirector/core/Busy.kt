@@ -18,6 +18,6 @@ object Busy {
     fun launch(scope: CoroutineScope, key: String, block: suspend () -> Unit) {
         if (key in running.value) return
         running.update { it + key }
-        scope.launch { try { block() } finally { running.update { it - key } } }
+        scope.launch { block() }.invokeOnCompletion { running.update { it - key } }
     }
 }

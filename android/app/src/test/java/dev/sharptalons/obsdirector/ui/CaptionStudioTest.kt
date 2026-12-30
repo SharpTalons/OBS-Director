@@ -41,14 +41,17 @@ class CaptionStudioTest {
         card(CaptionState.Ready(captions))!!.let { assertEquals(listOf("Captions ready", "2 lines · 1 word to check", "Check"), listOf(it.title, it.line, it.key)) }
         card(CaptionState.Ready(captions.copy(lines = lines.drop(1))))!!.let { assertEquals("1 line" to "Edit", it.line to it.key) }
         assertEquals("only what the clip still has", "1 line", captionCard(CaptionState.Ready(captions), clip.copy(skips = listOf(Skip(10_500, 13_000))), true)!!.line)
-        assertNull(card(CaptionState.Waiting)!!.key)
+        card(CaptionState.Waiting("Waiting for the export to finish"))!!.let { assertEquals("Waiting for the export to finish" to null, it.line to it.key) }
+        card(CaptionState.Waiting("Waiting until you stop monitoring", canForce = true, asked = true))!!.let { assertEquals("Generate now" to CaptionAct.NOW, it.key to it.act) }
+        assertEquals("Cancel", card(CaptionState.Waiting("Next, after Clip 4", asked = true))!!.key)
+        card(CaptionState.Making(null, asked = true))!!.let { assertEquals(listOf("Generating captions", "Getting ready", "Cancel"), listOf(it.title, it.line, it.key)) }
         assertEquals("45%", card(CaptionState.Making(45))!!.line)
         assertEquals("Downloading 45%" to "Open", card(CaptionState.NoModel(45))!!.let { it.line to it.key })
         assertEquals("Set up", card(CaptionState.NoModel())!!.key)
         assertEquals("One download, 490 MB, then it works offline", card(CaptionState.NoModel())!!.line)
         assertEquals("No speech found" to "Try again", card(CaptionState.NoSpeech)!!.let { it.line to it.key })
         assertEquals("No room" to "Try again", card(CaptionState.Failed("No room"))!!.let { it.line to it.key })
-        assertEquals("Write", card(CaptionState.Off)!!.key)
+        card(CaptionState.Off)!!.let { assertEquals(listOf("Captions", "Turn what is said into captions", "Generate"), listOf(it.title, it.line, it.key)) }
         assertNull(card(CaptionState.Off, able = false))
     }
 
@@ -84,7 +87,7 @@ class CaptionStudioTest {
         CaptionRewrite.ask(clip.id)
         assertFalse(CaptionStore.of(clip.id)!!.lines.any { it.edited })
         // still waiting: nothing is put back
-        CaptionRewrite.settle(clip.id, CaptionState.Waiting)
+        CaptionRewrite.settle(clip.id, CaptionState.Waiting(""))
         assertFalse(CaptionStore.of(clip.id)!!.lines.any { it.edited })
         // asked twice before it ran: still remembered
         CaptionRewrite.ask(clip.id)
@@ -113,7 +116,7 @@ class CaptionStudioTest {
         assertTrue(removedAll(gone))
         assertFalse("nobody speaks", removedAll(gone.copy(byHand = false)))
         val card = captionCard(CaptionState.NoSpeech, clip, true, removed = true)!!
-        assertEquals("You removed all the captions" to "Write them again", card.line to card.key)
+        assertEquals("You removed all the captions" to "Generate again", card.line to card.key)
     }
 
     @Test fun theVideoStaysWhileALineIsOpenAndTheKeyboardIsUp() {

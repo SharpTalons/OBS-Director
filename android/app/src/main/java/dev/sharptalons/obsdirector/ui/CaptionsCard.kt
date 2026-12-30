@@ -44,7 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** What the card's one key does. */
-internal enum class CaptionAct { EDIT, SETUP, AGAIN, WRITE, REWRITE }
+internal enum class CaptionAct { EDIT, SETUP, AGAIN, GENERATE, REGENERATE, NOW, CANCEL }
 
 /** What the captions card says: its title (green when they are ready), the line under it, and its key. */
 internal data class CaptionCardWords(val title: String, val line: String, val key: String? = null, val act: CaptionAct? = null, val ready: Boolean = false)
@@ -54,12 +54,12 @@ private fun counted(n: Int, word: String) = "$n $word" + if (n == 1) "" else "s"
 /** The person removed every line: that isn't "nobody speaks". */
 internal fun removedAll(c: Captions?): Boolean = c != null && c.lines.isEmpty() && c.byHand
 
-/** "Write them again" over what was changed by hand: nothing of it is held back, and what there was is kept for Undo. */
+/** "Generate again" over what was changed by hand: nothing of it is held back, and what there was is kept for Undo. */
 internal object CaptionRewrite {
     val before = HashMap<String, Captions>()
 
     /**
-     * How a writing that was asked for went, as [state] has it: one that failed, or came back with no words at all, leaves
+     * How a generating that was asked for went, as [state] has it: one that failed, or came back with no words at all, leaves
      * the person's corrections as safe as they were.
      */
     fun settle(clipId: String, state: CaptionState) {
@@ -81,7 +81,7 @@ internal object CaptionRewrite {
     }
 }
 
-/** The card for [state] of [clip]; null: no card. [able]: this phone can write captions; [removed]: see [removedAll]. */
+/** The card for [state] of [clip]; null: no card. [able]: this phone can generate captions; [removed]: see [removedAll]. */
 internal fun captionCard(state: CaptionState, clip: Clip, able: Boolean, removed: Boolean = false): CaptionCardWords? = when (state) {
     is CaptionState.Ready -> {
         val lines = state.captions.playing(clip)
@@ -89,17 +89,19 @@ internal fun captionCard(state: CaptionState, clip: Clip, able: Boolean, removed
         CaptionCardWords("Captions ready", counted(lines.size, "line") + if (unsure > 0) " · ${counted(unsure, "word")} to check" else "",
             if (unsure > 0) "Check" else "Edit", CaptionAct.EDIT, ready = true)
     }
-    CaptionState.Waiting -> CaptionCardWords("Captions", "Waiting to be written")
-    is CaptionState.Making -> CaptionCardWords("Writing the captions", "${state.percent}%")
+    is CaptionState.Waiting -> CaptionCardWords("Captions", state.why, if (state.canForce) "Generate now" else if (state.asked) "Cancel" else null,
+        if (state.canForce) CaptionAct.NOW else if (state.asked) CaptionAct.CANCEL else null)
+    is CaptionState.Making -> CaptionCardWords("Generating captions", state.percent?.let { "$it%" } ?: "Getting ready",
+        if (state.asked) "Cancel" else null, if (state.asked) CaptionAct.CANCEL else null)
     is CaptionState.NoModel -> CaptionCardWords("Captions",
         state.percent?.let { "Downloading $it%" } ?: state.why ?: "One download, ${CaptionModel.SIZE}, then it works offline",
         if (state.percent != null) "Open" else "Set up", CaptionAct.SETUP)
-    CaptionState.NoSpeech -> if (removed) CaptionCardWords("Captions", "You removed all the captions", "Write them again", CaptionAct.REWRITE)
+    CaptionState.NoSpeech -> if (removed) CaptionCardWords("Captions", "You removed all the captions", "Generate again", CaptionAct.REGENERATE)
         else CaptionCardWords("Captions", "No speech found", "Try again", CaptionAct.AGAIN)
     // a phone that can't run them at all: trying again can't help
     is CaptionState.Failed -> if (state.why == CaptionNative.CANT_RUN) CaptionCardWords("Captions", state.why)
         else CaptionCardWords("Captions", state.why, "Try again", CaptionAct.AGAIN)
-    CaptionState.Off -> if (able) CaptionCardWords("Captions", "Write out what is said", "Write", CaptionAct.WRITE) else null
+    CaptionState.Off -> if (able) CaptionCardWords("Captions", "Turn what is said into captions", "Generate", CaptionAct.GENERATE) else null
 }
 
 /** The clip's captions as they are now, and what its card says of them. */
@@ -118,13 +120,15 @@ internal fun captionDo(act: CaptionAct, r: Recording, c: Clip, setup: () -> Unit
         CaptionAct.EDIT -> CaptionsEditing.open(r, c)
         CaptionAct.SETUP -> setup()
         CaptionAct.AGAIN -> { CaptionStore.of(c.id)?.let { if (CaptionEdits.writingAgain(it)) CaptionStore.save(CaptionEdits.takeBack(it)) }; CaptionMaker.again(c.id) }
-        CaptionAct.REWRITE -> { CaptionRewrite.ask(c.id); if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup() }
-        // asked for now, so it is written as soon as the download is here
-        CaptionAct.WRITE -> { CaptionMaker.again(c.id); if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup() }
+        CaptionAct.REGENERATE -> { CaptionRewrite.ask(c.id); if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup() }
+        CaptionAct.NOW -> CaptionMaker.force(c.id)
+        CaptionAct.CANCEL -> { CaptionRewrite.before.remove(c.id); CaptionMaker.cancel(c.id) }
+        // asked for now, so it is generated as soon as the download is here
+        CaptionAct.GENERATE -> { CaptionMaker.again(c.id); if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup() }
     }
 }
 
-/** The clip page's captions card: nothing for a clip with no sound, or a phone that can't write them. */
+/** The clip page's captions card: nothing for a clip with no sound, or a phone that can't generate them. */
 @Composable
 internal fun CaptionsCard(r: Recording, c: Clip) {
     val words = rememberCaptionCard(r, c) ?: return

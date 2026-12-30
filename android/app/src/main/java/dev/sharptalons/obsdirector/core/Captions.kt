@@ -35,8 +35,10 @@ sealed interface CaptionState {
     data object Off : CaptionState
     /** on, but the one download isn't here yet; [percent] while it comes */
     data class NoModel(val percent: Int? = null, val why: String? = null) : CaptionState
-    data object Waiting : CaptionState
-    data class Making(val percent: Int) : CaptionState
+    /** wanted, not being generated yet: [why]; [canForce]: "Generate now" is offered; [asked]: the person asked for this one */
+    data class Waiting(val why: String, val canForce: Boolean = false, val asked: Boolean = false) : CaptionState
+    /** [percent] null: getting ready */
+    data class Making(val percent: Int?, val asked: Boolean = false) : CaptionState
     data class Ready(val captions: Captions) : CaptionState
     /** it was listened to and nobody speaks */
     data object NoSpeech : CaptionState

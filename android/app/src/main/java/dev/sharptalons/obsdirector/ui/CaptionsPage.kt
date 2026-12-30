@@ -289,7 +289,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
             CaptionRewrite.before.remove(c.id)
             // corrections made while it was writing are what Undo brings back
             ed.written(if (ed.captions.byHand) ed.captions else was, now)
-            Director.toast("Captions written again", action = "Undo" to { ed.undo() })
+            Director.toast("Captions generated again", action = "Undo" to { ed.undo() })
         } else ed.adopt(now)
     }
     // at once (the writing itself is done behind): nothing typed is waiting when they are written anew meanwhile
@@ -431,7 +431,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
                 EditorTop(small = clipTitle(r, c), title = "Captions", onClose = { close() }, action = "Done", actionEnabled = true,
                     onAction = { close() },
                     menu = {
-                        EditorMenuItem("Write them again", Icons.Outlined.Refresh) { askAgain = true }
+                        EditorMenuItem("Generate again", Icons.Outlined.Refresh) { askAgain = true }
                         // only British English until the other languages are downloaded (Settings)
                         if (CaptionSettings.languages.size > 1) EditorMenuItem("Language", Icons.Outlined.Language) { languages = true }
                         EditorMenuItem("Copy all the words", Icons.Outlined.ContentCopy) {
@@ -475,11 +475,18 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
                         val line = open
                         if (line == null) CaptionList(lines, current, following, playing,
                             notes = listOfNotNull(
-                                (state as? CaptionState.Making)?.let { "Writing the captions · ${it.percent}%" to T.text2 },
+                                (state as? CaptionState.Making)?.let { "Generating captions · ${it.percent?.let { p -> "$p%" } ?: "Getting ready"}" to T.text2 },
+                                (state as? CaptionState.Waiting)?.let { it.why to T.text2 },
                                 (state as? CaptionState.Failed)?.let { it.why to Tints.amber.ink },
                                 if (picture?.stale == true) STALE to Tints.amber.ink else null,
                                 if (lines.any { l -> l.words.any { it.unsure } }) HINT to T.warning else null),
                             none = if (removedAll(ed.captions)) "You removed all the captions" else "No captions yet.",
+                            key = when {
+                                (state as? CaptionState.Waiting)?.canForce == true -> "Generate now" to { CaptionMaker.force(c.id) }
+                                (state as? CaptionState.Making)?.asked == true || (state as? CaptionState.Waiting)?.asked == true ->
+                                    "Cancel" to { CaptionRewrite.before.remove(c.id); CaptionMaker.cancel(c.id) }
+                                else -> null
+                            },
                             onScrolled = { following = false }, onOpen = { openLine(it) }, onPlay = { playLine(it) }, modifier = Modifier.weight(1f))
                         else LineEditor(line, ed, c, moveAfter, { moveAfter = it }, onCursor = { cursor = line.id to it },
                             onMoved = { pause(); showEdge(it) }, modifier = Modifier.weight(1f))
@@ -529,14 +536,14 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
 
     if (askAgain) androidx.compose.material3.AlertDialog(
         onDismissRequest = { askAgain = false }, containerColor = T.surface,
-        title = { Text("Write them again?", style = Type.cardTitle) },
-        text = { Text(if (CaptionEdits.changedByHand(ed.captions)) "Your corrections will be replaced." else "They are written again from the audio.",
+        title = { Text("Generate again?", style = Type.cardTitle) },
+        text = { Text(if (CaptionEdits.changedByHand(ed.captions)) "Your corrections will be replaced." else "They are generated again from the audio.",
             style = Type.body.copy(color = T.text2)) },
         confirmButton = { androidx.compose.material3.TextButton({
             askAgain = false; leaveLine(); save()
             CaptionRewrite.ask(c.id)
             if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup = true
-        }) { Text("Write", color = T.accent) } },
+        }) { Text("Generate", color = T.accent) } },
         dismissButton = { androidx.compose.material3.TextButton({ askAgain = false }) { Text("Cancel", color = T.text2) } },
     )
     if (languages) LanguageSheet { languages = false }
@@ -621,14 +628,14 @@ internal fun spoken(line: CaptionLine): String = line.words.joinToString(" ") { 
 /** The lines, one under another: the one being said lit, and kept in view while playing until the person scrolls. */
 @Composable
 private fun CaptionList(lines: List<CaptionLine>, current: Int, following: Boolean, playing: Boolean, notes: List<Pair<String, Color>>,
-                        none: String, onScrolled: () -> Unit, onOpen: (String) -> Unit, onPlay: (CaptionLine) -> Unit, modifier: Modifier) {
+                        none: String, key: Pair<String, () -> Unit>?, onScrolled: () -> Unit, onOpen: (String) -> Unit, onPlay: (CaptionLine) -> Unit, modifier: Modifier) {
     val list = rememberLazyListState()
     val dragged by list.interactionSource.collectIsDraggedAsState()
     val scrolled by rememberUpdatedState(onScrolled)
     LaunchedEffect(dragged) { if (dragged) scrolled() }
     LaunchedEffect(current, following, playing) {
         if (!following || current < 0) return@LaunchedEffect
-        val at = current + notes.size
+        val at = current + notes.size + if (key == null) 0 else 1
         val seen = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at }
         // already whole on screen: nothing moves
         if (seen != null && seen.offset >= 0 && seen.offset + seen.size <= list.layoutInfo.viewportEndOffset) return@LaunchedEffect
@@ -638,6 +645,7 @@ private fun CaptionList(lines: List<CaptionLine>, current: Int, following: Boole
         notes.forEach { (words, ink) ->
             item(key = words) { Text(words, style = Type.body.copy(color = ink), modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp)) }
         }
+        if (key != null) item(key = "key") { Box(Modifier.fillMaxWidth().padding(bottom = 6.dp), contentAlignment = Alignment.CenterEnd) { PagePill(key.first, onClick = key.second) } }
         if (lines.isEmpty()) item(key = "none") { Text(none, style = Type.body.copy(color = T.text2), modifier = Modifier.padding(6.dp)) }
         itemsIndexed(lines, key = { _, l -> l.id }, contentType = { _, _ -> "line" }) { i, l ->
             val on = i == current
@@ -757,7 +765,7 @@ private var presses = 0
 private fun LanguageSheet(onDismiss: () -> Unit) {
     val language by CaptionSettings.language.collectAsState()
     MockSheet(onDismiss, scroll = false) {
-        SheetTitle("Language", "For captions written from now on.")
+        SheetTitle("Language", "For captions generated from now on.")
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             items(CaptionSettings.languages.size) { i ->
                 val (code, name) = CaptionSettings.languages[i]

@@ -1,5 +1,6 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.coroutines.flow.update
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
@@ -59,6 +60,22 @@ import java.io.File
  */
 @OptIn(UnstableApi::class)
 object StudioExport {
+    private val exporting = kotlinx.coroutines.flow.MutableStateFlow<Set<Transformer>>(emptySet())
+    /** the exports running now: captions wait for them */
+    val running: kotlinx.coroutines.flow.StateFlow<Set<Transformer>> get() = exporting
+
+    /** [t] has started: it counts until it ends or [stop] */
+    internal fun follow(t: Transformer) {
+        exporting.update { it + t }
+        t.addListener(object : Transformer.Listener {
+            override fun onCompleted(composition: Composition, exportResult: ExportResult) = ended(t)
+            override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) = ended(t)
+        })
+    }
+    private fun ended(t: Transformer) = exporting.update { it - t }
+    /** Stops an export: it says nothing more. */
+    fun stop(t: Transformer?) { if (t != null) { t.cancel(); ended(t) } }
+
     /** the video's shape */
     enum class Shape(val label: String, val hint: String, private val full: Size, private val small: Size) {
         TALL("9:16", "Upright, for Status, Reels, Stories and Shorts.", Size(1080, 1920, 8_000_000), Size(720, 1280, 1_500_000)),
@@ -324,6 +341,7 @@ object StudioExport {
             })
             .build()
         transformer.start(composition, out.absolutePath)
+        follow(transformer)
         // how far it is, every quarter second, until it's done
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
         val holder = ProgressHolder()

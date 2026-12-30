@@ -71,13 +71,13 @@ jobs:
     permissions:
       contents: read
 
- # plugin-tests:
- #   name: Plugin Tests 🧪
- #   needs: version
- #   if: needs.version.outputs.build == 'true'
- #   uses: ./.github/workflows/plugin-tests.yaml
- #   permissions:
- #     contents: read
+  plugin-tests:
+    name: Plugin Tests 🧪
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    uses: ./.github/workflows/plugin-tests.yaml
+    permissions:
+    contents: read
 
   android:
     name: Android App 🤖

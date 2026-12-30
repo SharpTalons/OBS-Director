@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.48.0] - 2026-12-30
+
 ### Changed
 - Phone: captions are **generated**, not “written”: the button is **Generate**, and it starts at once, also while a clip plays, a
   video is on its way or power saving is on. It keeps going when you leave the app or the screen is off, with its progress and

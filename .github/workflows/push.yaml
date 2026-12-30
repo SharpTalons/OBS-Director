@@ -1,6 +1,3 @@
-give me new file that skips the plugin test
-
-
 name: Push
 run-name: ${{ github.ref_name }} push run 🚀
 # Every merge to main releases, on its own. If the version in buildspec.json was already

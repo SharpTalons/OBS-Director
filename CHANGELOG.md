@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.49.0] - 2027-01-01
+
 ### Added
 - Phone: a **Queue** page with everything going on in the background: videos being extracted or sent to the phone, OBS sound
   syncing, captions and waveforms. It shows what is working now with its progress, what waits and why, what needs you with

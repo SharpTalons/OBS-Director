@@ -55,7 +55,7 @@ class ExtractNowTest {
 
     @Test fun `a waiting video offers the queue, never another time`() {
         val c = card(job(), free)
-        assertEquals("Download when ready", c.button); assertEquals("Video queue", c.second); assertEquals(VideoAct.QUEUE, c.secondAct)
+        assertEquals("Download when ready", c.button); assertEquals("Queue", c.second); assertEquals(VideoAct.QUEUE, c.secondAct)
         assertNull(c.note)
     }
 }

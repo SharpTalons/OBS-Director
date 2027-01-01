@@ -18,6 +18,7 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QLockFile>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStorageInfo>
@@ -370,7 +371,7 @@ void endWithApp(QProcess *p)
 
 QString CutterSettings::path()
 {
-	return QDir(BoothFiles::root()).filePath("cutter/settings.json");
+	return BoothFiles::settingsFile();
 }
 
 CutterSettings CutterSettings::load()
@@ -401,6 +402,14 @@ CutterSettings CutterSettings::load()
 }
 
 void CutterSettings::save(bool orderMoved) const
+{
+	/* the plugin writes this file too; without the lock in time it is saved all the same */
+	QLockFile lock(BoothFiles::settingsLock());
+	BoothFiles::lockSettings(lock);
+	write(orderMoved);
+}
+
+void CutterSettings::write(bool orderMoved) const
 {
 	QJsonObject o;
 	o["mode"] = exact ? "exact" : "fast";
@@ -541,14 +550,7 @@ QJsonArray CutterEngine::jobs() const
 			j.remove("output");
 			j.remove("video");
 		}
-	const QStringList order = settings.order;
-	std::sort(all.begin(), all.end(), [&order](const QJsonObject &a, const QJsonObject &b) {
-		const qsizetype ia = order.indexOf(a.value("id").toString()),
-				ib = order.indexOf(b.value("id").toString());
-		if (ia != ib)
-			return (ia < 0 ? qsizetype(INT_MAX) : ia) < (ib < 0 ? qsizetype(INT_MAX) : ib);
-		return a.value("created").toInteger() < b.value("created").toInteger();
-	});
+	BoothFiles::sortForMaking(all, settings.order);
 	QJsonArray arr;
 	for (const QJsonObject &o : all)
 		arr.append(o);
@@ -790,7 +792,7 @@ void CutterEngine::tick()
 	probeNext();
 	if (!current.isEmpty() || probing)
 		return;
-	settings.order = CutterSettings::load().order; /* the window may have moved one */
+	settings.order = CutterSettings::load().order; /* the window or a phone may have moved one */
 	const QJsonArray list = jobs();
 	int waiting = 0;
 	for (const QJsonValue &v : list) {
@@ -2490,17 +2492,22 @@ void CutterEngine::retry(const QString &id)
 
 void CutterEngine::moveJob(const QString &id, int delta)
 {
-	settings.order = CutterSettings::load().order; /* from where it is now */
-	QStringList order;
-	for (const QJsonValue &v : jobs())
-		order << v.toObject().value("id").toString();
-	const int i = int(order.indexOf(id));
-	const int to = std::clamp(i + delta, 0, int(order.size()) - 1);
-	if (i < 0 || to == i)
-		return;
-	order.move(i, to);
-	settings.order = order;
-	settings.save(true);
+	{
+		/* from reading the order to writing it, so a phone's can't come in between */
+		QLockFile lock(BoothFiles::settingsLock());
+		BoothFiles::lockSettings(lock);
+		settings.order = CutterSettings::load().order; /* from where it is now */
+		QStringList order;
+		for (const QJsonValue &v : jobs())
+			order << v.toObject().value("id").toString();
+		const int i = int(order.indexOf(id));
+		const int to = std::clamp(i + delta, 0, int(order.size()) - 1);
+		if (i < 0 || to == i)
+			return;
+		order.move(i, to);
+		settings.order = order;
+		settings.write(true);
+	}
 	emit changed();
 }
 

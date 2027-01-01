@@ -695,6 +695,7 @@ void DirectorServer::admit(Client &c)
 	w["videoOnce"] = true;
 	/* jobs and lists say the picture's size; video.fetch knows every size (0.34) */
 	w["videoSizes"] = true;
+	w["videoOrder"] = true;                       /* video.order */
 	w["clipFiles"] = BoothFiles::clipFileKinds(); /* what clips.write takes */
 	w["cutter"] = true; /* this plugin keeps the booth list and passes video requests to Clip Cutter */
 	send(c.sock, w);
@@ -1845,7 +1846,7 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 	const QString file = args.value("file").toString();
 	QJsonObject out;
 	QString err;
-	bool listChanged = false, requestsChanged = false;
+	bool listChanged = false, requestsChanged = false, orderChanged = false;
 	if (cmd == "list.get") {
 		out = booth.list(file);
 		if (out.isEmpty())
@@ -1884,6 +1885,12 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 		requestsChanged = true;
 		if (err.isEmpty() && out.value("state") == "waiting_approval")
 			dock->addFeed(tr("%1 asked for the video of a clip").arg(c.device), true);
+	} else if (cmd == "video.order") {
+		if (!who.controller)
+			err = controllerId.isEmpty() ? "no_controller" : "not_controller";
+		else
+			err = booth.setOrder(who, args.value("ids").toArray(), &out);
+		orderChanged = true;
 	} else if (cmd == "video.decide") {
 		err = booth.decide(args.value("rid").toString(), who, args.value("approve").toBool(), &out);
 		requestsChanged = true;
@@ -1945,6 +1952,15 @@ bool DirectorServer::handleBoothCommand(Client &c, int id, const QString &cmd, c
 	if (requestsChanged) {
 		event("video.requests", QJsonObject{{"requests", booth.pending()}});
 		pollBooth();
+	}
+	if (orderChanged) {
+		pollBooth();
+		/* once for the drags of a minute */
+		const qint64 now = QDateTime::currentMSecsSinceEpoch();
+		if (now - orderSaid.value(c.deviceId) > 60000) {
+			orderSaid.insert(c.deviceId, now);
+			dock->addFeed(tr("%1 changed the order of the videos").arg(c.device));
+		}
 	}
 	return true;
 }

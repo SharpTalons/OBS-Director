@@ -46,6 +46,7 @@ private:
 	CutterEngine *engine;
 	Pages::Clock *clock;
 	QString signature;
+	bool dragging = false; /* a row is held by its handle */
 	QStringList order, nextOrder;
 	QFrame *making = nullptr, *nothing = nullptr;
 	QVBoxLayout *rowsBox = nullptr;

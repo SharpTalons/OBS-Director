@@ -101,6 +101,35 @@ QString requestsFile()
 {
 	return QDir(root()).filePath("requests.json");
 }
+QString settingsFile()
+{
+	return QDir(root()).filePath("cutter/settings.json");
+}
+QString settingsLock()
+{
+	return settingsFile() + ".lock";
+}
+bool lockSettings(QLockFile &lock)
+{
+	QDir().mkpath(QFileInfo(settingsFile()).absolutePath());
+	/* one left by a program that crashed doesn't stand in the way */
+	lock.setStaleLockTime(5000);
+	return lock.tryLock(500);
+}
+void sortForMaking(QList<QJsonObject> &jobs, const QStringList &order)
+{
+	QHash<QString, qsizetype> place;
+	for (qsizetype i = order.size() - 1; i >= 0; i--)
+		place.insert(order[i], i);
+	std::sort(jobs.begin(), jobs.end(), [&](const QJsonObject &a, const QJsonObject &b) {
+		const QString x = a.value("id").toString(), y = b.value("id").toString();
+		const qsizetype ia = place.value(x, order.size()), ib = place.value(y, order.size());
+		if (ia != ib)
+			return ia < ib;
+		const qint64 ca = a.value("created").toInteger(), cb = b.value("created").toInteger();
+		return ca != cb ? ca < cb : x < y;
+	});
+}
 QString cutterLock()
 {
 	return QDir(root()).filePath("cutter/clip-cutter.lock");
@@ -127,7 +156,7 @@ bool lockOwnerAlive()
 
 QJsonObject cutterState(bool streaming)
 {
-	const QJsonObject s = readJson(QDir(root()).filePath("cutter/settings.json"));
+	const QJsonObject s = readJson(settingsFile());
 	/* the lock is only looked at: taking it, even for a moment, could keep the app from starting */
 	const bool running = lockOwnerAlive();
 	const bool byHand = s.value("pausedAll").toBool();
@@ -1298,14 +1327,17 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 		QFile::remove(QDir(BoothFiles::status()).filePath(name));
 	}
 	if (!replaced.isEmpty()) {
-		const QString settingsFile = QDir(BoothFiles::root()).filePath("cutter/settings.json");
-		QJsonObject settings = BoothFiles::readJson(settingsFile);
+		/* without the lock in time it is written all the same: the place matters more */
+		QLockFile lock(BoothFiles::settingsLock());
+		BoothFiles::lockSettings(lock);
+		QJsonObject settings = BoothFiles::readJson(BoothFiles::settingsFile());
 		QJsonArray order = settings.value("order").toArray();
 		for (int i = 0; i < order.size(); i++)
 			if (order[i] == replaced.value("id")) {
 				order[i] = id;
 				settings["order"] = order;
-				BoothFiles::writeJson(settingsFile, settings); /* if not: it keeps its age's place */
+				BoothFiles::writeJson(BoothFiles::settingsFile(),
+						      settings); /* if not: it keeps its age's place */
 				break;
 			}
 	}
@@ -1322,8 +1354,7 @@ QJsonArray BoothLists::jobs()
 	QDir dir(BoothFiles::jobs());
 	QList<QJsonObject> all;
 	/* the order the person gave the PC app's list: its jobs go first, in it, then the oldest */
-	const QJsonArray order =
-		BoothFiles::readJson(QDir(BoothFiles::root()).filePath("cutter/settings.json")).value("order").toArray();
+	const QJsonArray order = BoothFiles::readJson(BoothFiles::settingsFile()).value("order").toArray();
 	QHash<QString, int> place;
 	for (int i = 0; i < order.size(); i++)
 		place.insert(order[i].toString(), i);
@@ -1351,6 +1382,72 @@ QJsonArray BoothLists::jobs()
 	for (const QJsonObject &o : all)
 		arr.append(o);
 	return arr;
+}
+
+QString BoothLists::setOrder(const BoothActor &who, const QJsonArray &ids, QJsonObject *out)
+{
+	if (!who.controller)
+		return "not_controller";
+	if (ids.isEmpty() || ids.size() > 500)
+		return "bad_order";
+	QStringList asked;
+	for (const QJsonValue &v : ids) {
+		if (!v.isString())
+			return "bad_order";
+		if (!asked.contains(v.toString()))
+			asked << v.toString();
+	}
+	{
+		QLockFile lock(BoothFiles::settingsLock());
+		if (!BoothFiles::lockSettings(lock))
+			return "busy";
+		/* the PC app's other settings are in this file too: one that can't be read stays */
+		QJsonObject settings;
+		QFile f(BoothFiles::settingsFile());
+		if (f.exists()) {
+			if (!f.open(QIODevice::ReadOnly))
+				return "write_failed";
+			const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+			f.close();
+			if (!doc.isObject())
+				return "write_failed";
+			settings = doc.object();
+		}
+		QStringList order;
+		for (const QJsonValue &v : settings.value("order").toArray())
+			order << v.toString();
+		QList<QJsonObject> all;
+		for (const QJsonValue &v : jobs())
+			all << v.toObject();
+		BoothFiles::sortForMaking(all, order);
+		/* what is being made, finished or gone isn't moved: the list may have changed while
+		 * the finger was down */
+		QHash<QString, qsizetype> held; /* waiting or paused: id -> its place */
+		for (qsizetype i = 0; i < all.size(); i++) {
+			const QString state = all[i].value("state").toString();
+			if (state == "waiting" || state == "paused")
+				held.insert(all[i].value("id").toString(), i);
+		}
+		QList<qsizetype> places;
+		QList<QJsonObject> moved;
+		for (const QString &id : std::as_const(asked))
+			if (held.contains(id)) {
+				places << held.value(id);
+				moved << all[held.value(id)];
+			}
+		std::sort(places.begin(), places.end());
+		for (qsizetype i = 0; i < places.size(); i++)
+			all[places[i]] = moved[i];
+		/* the whole list, so that no job is left to its age */
+		QJsonArray written;
+		for (const QJsonObject &j : std::as_const(all))
+			written.append(j.value("id"));
+		settings["order"] = written;
+		if (!BoothFiles::writeJson(BoothFiles::settingsFile(), settings))
+			return "write_failed";
+	}
+	*out = QJsonObject{{"jobs", jobs()}};
+	return {};
 }
 
 QJsonArray BoothLists::newlyDone()

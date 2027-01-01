@@ -1337,6 +1337,9 @@ object Director {
 
     private val aacState = MutableStateFlow<Map<String, AacJob>>(emptyMap())
     val aacJobs: StateFlow<Map<String, AacJob>> get() = aacState
+    private val aacFailedState = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** file -> the error a save ended with, until it is tried again (for the Queue page) */
+    val aacFailed: StateFlow<Map<String, String>> get() = aacFailedState
     private val aacCopies = HashMap<String, kotlinx.coroutines.Job>()
     private fun setAac(file: String, job: AacJob?) { aacState.value = if (job == null) aacState.value - file else aacState.value + (file to job) }
 
@@ -1346,6 +1349,7 @@ object Director {
     /** Asks the PC to turn a finished recording's sound into AAC (with OBS's own FFmpeg), then copies it here. */
     fun saveAac(file: String) {
         if (aacState.value[file] != null) return
+        aacFailedState.value = aacFailedState.value - file
         setAac(file, AacJob("converting", 0))
         scope.launch {
             val r = connection?.command("recording.aac", mapOf("file" to JsonPrimitive(file)))
@@ -1398,6 +1402,7 @@ object Director {
     private fun failAac(file: String, error: String) {
         setAac(file, null)
         if (error == "cancelled") return
+        aacFailedState.value = aacFailedState.value + (file to error)
         toast(when (error) {
             "still_recording" -> "OBS is still making that recording. Save it once it stops."
             "aac_unavailable" -> "The PC can't make AAC files: OBS's FFmpeg isn't the version the plugin expects. Update OBS and the plugin."

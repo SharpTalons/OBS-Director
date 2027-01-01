@@ -163,6 +163,7 @@ int main(int argc, char **argv)
 	CHECK(phone.connect());
 	const QJsonObject welcome = phone.hello(phoneId);
 	CHECK(welcome.value("videoOnce").toBool() && welcome.value("videoSizes").toBool());
+	CHECK(welcome.value("videoOrder").toBool());
 	CHECK(welcome.value("clipFiles").toArray() == QJsonArray({"edl", "csv", "xml", "fcpxml"}));
 
 	// the recording's picture: not known yet, then told
@@ -230,6 +231,58 @@ int main(int argc, char **argv)
 		CHECK(f.open(QIODevice::Append) && f.write("x") == 1);
 	}
 	CHECK(download(data.value("token").toString()).isEmpty());
+
+	// video.order: everyone hears the new list at once, and it is written down once
+	{
+		engine.setPausedAll(true); /* so the videos wait */
+		const auto ask = [&](const char *id) {
+			const QJsonObject a = phone.cmd("video.request",
+							{{"file", file},
+							 {"clipId", id},
+							 {"clip", QJsonObject{{"id", id}, {"from", 0}, {"to", 1000}}}});
+			waitFor([] { return false; }, 5);
+			return a.value("data").toObject().value("job").toObject().value("id").toString();
+		};
+		const QString one = ask("one"), two = ask("two");
+		const auto before = [](const QJsonArray &jobs, const QString &first, const QString &second) {
+			int x = -1, y = -1;
+			for (const QJsonValue &v : jobs) {
+				const QJsonObject j = v.toObject();
+				if (j.value("id") == first)
+					x = j.value("order").toInt(-1);
+				if (j.value("id") == second)
+					y = j.value("order").toInt(-1);
+			}
+			return x >= 0 && y >= 0 && x < y;
+		};
+		r = phone.cmd("video.order", {{"ids", QJsonArray{two, one}}});
+		CHECK(r.value("ok").toBool());
+		CHECK(before(r.value("data").toObject().value("jobs").toArray(), two, one));
+		CHECK(!phone.next(
+				    [&](const QJsonObject &m) {
+					    return m.value("event") == "video.jobs" &&
+						   before(m.value("data").toObject().value("jobs").toArray(), two, one);
+				    },
+				    300)
+			       .isEmpty());
+		CHECK(phone.cmd("video.order", {{"ids", QJsonArray{one, two}}}).value("ok").toBool());
+		CHECK(phone.cmd("video.order", {}).value("error").toString() == "bad_order");
+		QFile written(QDir(BoothFiles::root()).filePath("cutter/work/log.txt"));
+		CHECK(written.open(QIODevice::ReadOnly) &&
+		      written.readAll().count("Test changed the order of the videos") == 1);
+		/* a phone that isn't the controller */
+		QJsonObject users = BoothFiles::readJson(QDir(BoothFiles::root()).filePath("users.json"));
+		users["controller"] = "another-phone-000001";
+		BoothFiles::writeJson(QDir(BoothFiles::root()).filePath("users.json"), users);
+		CHECK(phone.cmd("video.order", {{"ids", QJsonArray{two}}}).value("error").toString() ==
+		      "not_controller");
+		users["controller"] = "";
+		BoothFiles::writeJson(QDir(BoothFiles::root()).filePath("users.json"), users);
+		CHECK(phone.cmd("video.order", {{"ids", QJsonArray{two}}}).value("error").toString() ==
+		      "no_controller");
+		users["controller"] = phoneId;
+		BoothFiles::writeJson(QDir(BoothFiles::root()).filePath("users.json"), users);
+	}
 
 	// a phone not yet let in may send little
 	{

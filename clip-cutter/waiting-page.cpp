@@ -35,9 +35,10 @@ namespace {
  * is let go */
 class DragHandle : public QLabel {
 public:
-	DragHandle(QWidget *row, std::function<void(int centreY)> dropped)
+	DragHandle(QWidget *row, bool *dragging, std::function<void(int centreY)> dropped)
 		: QLabel(row),
 		  row(row),
+		  dragging(dragging),
 		  dropped(std::move(dropped))
 	{
 		setPixmap(Kit::glyph("drag", Kit::muted, 24));
@@ -53,6 +54,7 @@ protected:
 		y0 = e->globalPosition().y();
 		top = row->y();
 		row->raise();
+		*dragging = true;
 	}
 	void mouseMoveEvent(QMouseEvent *e) override
 	{
@@ -63,12 +65,21 @@ protected:
 	{
 		const int centre = top + int(e->globalPosition().y() - y0) + row->height() / 2;
 		row->move(row->x(), top);
+		*dragging = false;
 		if (dropped)
 			dropped(centre);
 	}
 
+	/* another page or window: no release will come */
+	void hideEvent(QHideEvent *e) override
+	{
+		*dragging = false;
+		QLabel::hideEvent(e);
+	}
+
 private:
 	QWidget *row;
+	bool *dragging;
 	double y0 = 0;
 	int top = 0;
 	std::function<void(int)> dropped;
@@ -327,7 +338,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			ahead += jobLength(j);
 		}
 	};
-	if (!force && signature2 == signature) {
+	/* a row held by the mouse isn't built away under it (a phone may move videos meanwhile) */
+	if (dragging || (!force && signature2 == signature)) {
 		etaUpdate();
 		return;
 	}
@@ -358,7 +370,7 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		h->setSpacing(12);
 		if (draggable) {
 			QWidget *rw = r;
-			h->addWidget(new DragHandle(r, [this, id, rw](int centre) {
+			h->addWidget(new DragHandle(r, &dragging, [this, id, rw](int centre) {
 				/* where it was let go among the other rows under Next */
 				int to = 0;
 				for (QWidget *o :

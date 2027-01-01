@@ -40,7 +40,7 @@ internal fun queuePlace(job: VideoJob?, jobs: List<VideoJob>, app: PcApp?): Queu
     return QueuePlace(VideoQueue.words(job, jobs, app), VideoQueue.ahead(job, jobs), paused, app?.running == false, VideoQueue.noSpace(job), stream)
 }
 
-/** Why everything waits while OBS streams, on a waiting video's page and above the video queue. */
+/** Why everything waits while OBS streams, on a waiting video's page and above the queue. */
 internal const val STREAM_FULL = "OBS is streaming, so the PC waits. It carries on by itself when the stream ends."
 
 /** The waiting video's one line on Clip info. */
@@ -279,8 +279,8 @@ private fun videoState(f: VideoFacts): VideoCard? {
         f.canExtract && pending -> {
             val q = f.queue ?: QueuePlace("In the queue")
             VideoCard(VideoStep.WAITING, VideoTone.PLAIN, q.words, queueLine(q),
-                button = whenReady ?: "Video queue", buttonName = if (whenReady != null) whenReadyName else "Open the video queue", act = whenReadyAct ?: VideoAct.QUEUE,
-                quiet = chosen || whenReady == null, second = if (whenReady != null) "Video queue" else null, secondName = if (whenReady != null) "Open the video queue" else null,
+                button = whenReady ?: "Queue", buttonName = if (whenReady != null) whenReadyName else "Open the queue", act = whenReadyAct ?: VideoAct.QUEUE,
+                quiet = chosen || whenReady == null, second = if (whenReady != null) "Queue" else null, secondName = if (whenReady != null) "Open the queue" else null,
                 secondAct = if (whenReady != null) VideoAct.QUEUE else null, note = later, extractedLabel = "Extracting", short = q.words)
         }
         f.canExtract && f.wanted && !f.onPhone && f.job != "done" -> VideoCard(VideoStep.COMING, VideoTone.PLAIN, later.orEmpty(),
@@ -320,8 +320,8 @@ private fun updatingCard(f: VideoFacts): VideoCard {
         "done" -> if (f.noRoom > 0) VideoCard(VideoStep.UPDATING, VideoTone.AMBER, title, "Not enough room on this phone · needs " + mbText(f.noRoom),
             button = "Try again", buttonName = "Try again to download it", act = VideoAct.TRY_ROOM, extracted = 1f, short = "No room for it")
         else VideoCard(VideoStep.UPDATING, VideoTone.BLUE, title, "The new video is ready on the PC", extracted = 1f, short = "Updating")
-        else -> VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, f.queue?.words ?: "In the queue", button = "Video queue",
-            buttonName = "Open the video queue", act = VideoAct.QUEUE, quiet = true, extractedLabel = "Extracting", short = "Updating")
+        else -> VideoCard(VideoStep.UPDATING, VideoTone.PLAIN, title, f.queue?.words ?: "In the queue", button = "Queue",
+            buttonName = "Open the queue", act = VideoAct.QUEUE, quiet = true, extractedLabel = "Extracting", short = "Updating")
     }
 }
 

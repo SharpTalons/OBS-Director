@@ -20,6 +20,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -725,6 +726,8 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
                       onThumb: () -> Unit, onOpen: () -> Unit, onSelect: () -> Unit, onButton: () -> Unit, onMore: () -> Unit) {
     val big = bigText()
     val bg by animateColorAsState(when { flashing -> T.primary.copy(alpha = 0.26f); selected -> T.secondaryContainer.copy(alpha = 0.55f); else -> T.surface }, label = "flash")
+    // outlined too while lit, so it isn't told by colour alone
+    val ring by animateColorAsState(if (flashing) T.primary else Color.Transparent, label = "ring")
     val hairline = if (last) Color.Transparent else T.border
     val title = x.c.label.ifBlank { clipTitle(x.r, x.c) }
     // never "Not in an OBS recording": a loose clip's card says it, and a kept session's header says where its clips are
@@ -732,7 +735,7 @@ internal fun ClipLine(x: ListClip, card: VideoCard?, video: PhoneVideo?, playing
         soundLabel(x.r, x.c) != "OBS sound" && ClipRepair.choppy(x.c, x.r) })
     val button = if (selecting) null else card?.takeIf { it.act == VideoAct.DOWNLOAD || it.act == VideoAct.UPDATE || it.act == VideoAct.TRY_ROOM || it.step == VideoStep.FAILED && it.act != null }
     val time = x.clock + " · " + x.by
-    Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg)
+    Column(Modifier.fillMaxWidth().testTag(if (flashing) "flashing" else "row-${x.c.id}").background(bg).border(2.dp, ring, RoundedCornerShape(12.dp))
         .drawBehind {
             val inset = CARD_INSET.toPx()
             drawLine(hairline, Offset(inset, size.height - 0.5f), Offset(size.width - inset, size.height - 0.5f), strokeWidth = 1.dp.toPx())

@@ -244,6 +244,7 @@ private:
 	BoothLists booth;
 	QTimer boothTimer;
 	QString lastJobsJson;
+	QHash<QString, qint64> orderSaid; /* device id -> when its new order was last logged */
 	bool handleBoothCommand(Client &c, int id, const QString &cmd, const QJsonObject &args);
 	void pollBooth();
 	void startCutter();

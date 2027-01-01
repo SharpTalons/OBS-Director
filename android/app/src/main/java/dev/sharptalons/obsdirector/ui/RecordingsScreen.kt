@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -113,7 +114,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.sharptalons.obsdirector.core.VideoQueue
+import dev.sharptalons.obsdirector.core.Work
+import dev.sharptalons.obsdirector.core.WorkKind
+import dev.sharptalons.obsdirector.core.WorkQueue
+import dev.sharptalons.obsdirector.core.WorkState
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.animation.animateColorAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalFocusManager
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Booth
 import dev.sharptalons.obsdirector.core.Busy
@@ -307,6 +317,15 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     var goTo by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val folded by RecordingsMemory.folded
     val listState = rememberLazyListState()
+    // the "Playing" key: where to go once the list has it, and the row or heading it lights
+    var goPlaying by remember { mutableStateOf<PlayingAt?>(null) }
+    var pulse by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    val still = reduceMotion()
+    LaunchedEffect(pulse) {
+        val id = pulse?.first ?: return@LaunchedEffect
+        // 1.2 s either way: two soft pulses, or with animations off one that stays still
+        if (still) { flash = id; delay(1200); flash = null } else { flash = id; delay(500); flash = null; delay(200); flash = id; delay(500); flash = null }
+    }
     var headPx by remember { mutableIntStateOf(0) }
 
     val filter = ListFilter(query, starred, hasVideo, hasNote, tag)
@@ -413,7 +432,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         val f = focus?.substringBefore('#')?.takeIf { it.isNotBlank() }
         // a link to Recordings itself ("3 videos didn't work"): the list, with no clip's info over it
         if (f == null) {
-            if (focus?.startsWith('#') == true && RecordingsMemory.asked != focus) { RecordingsMemory.asked = focus; info = null }
+            if (focus?.startsWith('#') == true && RecordingsMemory.asked != focus) { RecordingsMemory.asked = focus; info = null; queueOpen = false }
             return@LaunchedEffect
         }
         val parts = f.split('|')
@@ -425,7 +444,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             loose.firstOrNull { it.r.file == file && it.c.id == clip }?.let { clearFilter(); selecting = false; info = it.id }
             return@LaunchedEffect
         }
-        clearFilter(); info = null; selecting = false
+        clearFilter(); info = null; selecting = false; queueOpen = false
         setOpen(s.id, true)
         val it = clip?.let { c -> s.clips.firstOrNull { x -> x.c.id == c } }
         goTo = s.id to it?.id
@@ -434,12 +453,40 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         // once for a link, even if this screen is made again with it
         if (ask == "download" && it != null && RecordingsMemory.asked != focus) { RecordingsMemory.asked = focus; downloadAsk = it.id }
     }
+    val roomShort by PhoneVideos.noRoom.collectAsState()
     // a new search or chip shows its results from the top
     var shownFor by remember { mutableStateOf(filter) }
     LaunchedEffect(filter) { if (filter != shownFor) { shownFor = filter; listState.scrollToItem(0) } }
-    val roomShort by PhoneVideos.noRoom.collectAsState()
-    val queueLine = if (!boothOn) null else listOfNotNull(VideoQueue.summary(jobsNow),
-        roomShort.size.takeIf { it > 0 }?.let { "$it waiting for room on this phone" }).joinToString(" · ").ifEmpty { null }
+    // one line for all the work, while anything runs, waits or needs the person
+    val queueLine by remember { Work.view.map { v ->
+        v.tasks.filter { it.state == WorkState.NEEDS_YOU || it.state == WorkState.WORKING || it.state == WorkState.WAITING }
+            .takeIf { it.isNotEmpty() }?.let { live -> WorkQueue.headline(live) to live.any { it.kind == WorkKind.EXTRACT } }
+    }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
+    val counts by Work.counts.collectAsStateWithLifecycle(0 to false)
+    val videoKeyNow = VideoNow.item.collectAsState().value?.let { i -> if (i.r != null && i.c != null) clipKey(i.r, i.c) else null }
+    val playingNow by remember { derivedStateOf { playbackNow.value.let { if (it.playing) it.key to it.paused else null } } }
+    val videoPlaying by VideoNow.playing.collectAsState()
+    val at = remember(playingNow?.first, videoKeyNow, sessions, loose) { playingAt(playingNow?.first, videoKeyNow, sessions, loose) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusHeld = LocalFocusManager.current
+    fun goToPlaying(a: PlayingAt) {
+        keyboard?.hide(); focusHeld.clearFocus()
+        val there = lines.any { if (a.clip != null) it is Line.Row && it.x.id == a.clip else it.key == "sound-${a.session}" || it.key == "head-${a.session}" }
+        // a search or chip that hides it goes (a search's list has no session's sound)
+        if (filter.on && (!there || a.clip == null)) { clearFilter(); shownFor = ListFilter("", false, false, false, null) }
+        a.session?.let { setOpen(it, if (a.clip != null) true else it !in folded) }
+        goPlaying = a
+    }
+    LaunchedEffect(goPlaying, lines) {
+        val a = goPlaying ?: return@LaunchedEffect
+        val index = lines.indexOfFirst { if (a.clip != null) it is Line.Row && it.x.id == a.clip else it.key == "head-${a.session}" }
+        if (index < 0) return@LaunchedEffect
+        // a clip stands in the upper third, clear of the sticky heading; a session at its heading
+        val down = if (a.clip != null) maxOf(headPx, listState.layoutInfo.viewportEndOffset / 4) else 0
+        listState.scrollToItem(index + LIST_FIRST, -down)
+        pulse = (a.clip ?: "head-${a.session}") to (pulse?.second ?: 0) + 1
+        goPlaying = null
+    }
     LaunchedEffect(goTo, lines) {
         val (sid, clip) = goTo ?: return@LaunchedEffect
         val head = lines.indexOfFirst { it.key == "head-$sid" }
@@ -461,7 +508,12 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     Box(modifier) {
         val open = find(info)
         if (info != null && open == null) LaunchedEffect(info) { info = null }
-        if (open != null) {
+        // over the list, or over the clip it was opened from
+        if (queueOpen) QueueScreen(Modifier.fillMaxSize(),
+            openClip = { t -> clipsAll.firstOrNull { it.c.id == t.clipId }?.let { x -> { queueOpen = false; info = x.id } } },
+            onWhenReady = if (controller) ({ file, clipId -> askLater = file to clipId }) else null,
+            onVideos = onVideos, onBack = { queueOpen = false })
+        else if (open != null) {
             val k = clipKey(open.r, open.c)
             ClipPage(open.r, open.c, playing = playingKey == k,
                 onPlay = { PlayerUi.openWhenPlaying(k); playClip(open.r, open.c, k) },
@@ -475,18 +527,33 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 else SearchPill(query, { query = it.take(60) }, if (bigText() || with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } < 390.dp) "Search" else "Search clips, notes, tags", onStatus = { searchSays = it },
                     trailing = { RecordingsMenu(settings, canSelect = clipsAll.isNotEmpty()) { selecting = true } })
             }
-            // the chips, under the search: All clears them; Starred, Has a video, Has a note, then the tags in use
+            // the chips, under the search: Playing and Queue stay put at the left; All clears the others; Starred, Has a video,
+            // Has a note, then the tags in use
             val videoN = videoCount()
-            if (clipsAll.isNotEmpty() || videoN > 0) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                VideosKey(videoN, onVideos)
-                if (clipsAll.isNotEmpty()) {
-                FilterChipM("All", !starred && !hasVideo && !hasNote && tag == null) { starred = false; hasVideo = false; hasNote = false; tag = null }
-                FilterChipM("Starred", starred) { starred = !starred }
-                FilterChipM("Has a video", hasVideo) { hasVideo = !hasVideo }
-                FilterChipM("Has a note", hasNote) { hasNote = !hasNote }
-                if (settings.showTags) tagsInUse.forEach { t -> FilterChipM(tagLabel(t), tag == t) { tag = if (tag == t) null else t } }
+            val pinned: @Composable () -> Unit = {
+                at?.let { a -> PlayingChip(a.name, playingNow?.second ?: !videoPlaying) { goToPlaying(a) } }
+                QueueChip(counts.first, counts.second) { queueOpen = true }
+            }
+            val others: @Composable (Modifier) -> Unit = { m ->
+                if (clipsAll.isNotEmpty() || videoN > 0) Row(m.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VideosKey(videoN, onVideos)
+                    if (clipsAll.isNotEmpty()) {
+                    FilterChipM("All", !starred && !hasVideo && !hasNote && tag == null) { starred = false; hasVideo = false; hasNote = false; tag = null }
+                    FilterChipM("Starred", starred) { starred = !starred }
+                    FilterChipM("Has a video", hasVideo) { hasVideo = !hasVideo }
+                    FilterChipM("Has a note", hasNote) { hasNote = !hasNote }
+                    if (settings.showTags) tagsInUse.forEach { t -> FilterChipM(tagLabel(t), tag == t) { tag = if (tag == t) null else t } }
+                    }
                 }
+            }
+            // with large text the two pinned keys would leave the others no room: a line of their own
+            if (bigText()) Column {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) { pinned() }
+                others(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp))
+            } else Row(Modifier.fillMaxWidth().padding(start = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                pinned()
+                others(Modifier.weight(1f))
             }
             val pull = rememberPullToRefreshState()
             PullToRefreshBox(refreshing, ::refresh, Modifier.weight(1f).fillMaxWidth(), state = pull, enabled = !selecting,
@@ -512,8 +579,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
                             Text("Look", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary))
                         }
-                        // the PC's video queue, while anything is on it (only while connected: the booth knows nothing otherwise)
-                        queueLine?.let { QueueLine(it, if (pcApp?.waitsForStream == true) "OBS is streaming" else pcAppWords(pcApp)) { queueOpen = true } }
+                        // all the work, in one line; why the PC holds its videos while it does
+                        queueLine?.let { (words, videos) ->
+                            QueueLine(words, if (!videos || !boothOn) null else if (pcApp?.waitsForStream == true) "OBS is streaming" else pcAppWords(pcApp)) { queueOpen = true }
+                        }
                     }
                 }
                 if (sessions.isEmpty() && loose.isEmpty()) item("empty") {
@@ -572,7 +641,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 }
                             }
                             RingHead(line.hue, Modifier.onSizeChanged { headPx = maxOf(headPx, it.height) }) {
-                                Box(Modifier.testTag("head-${s.id}")) {
+                                val lit by animateColorAsState(if (flash == "head-${s.id}") T.primary.copy(alpha = 0.26f) else Color.Transparent, label = "flash")
+                                val ring by animateColorAsState(if (flash == "head-${s.id}") T.primary else Color.Transparent, label = "ring")
+                                Box(Modifier.testTag(if (flash == "head-${s.id}") "flashing" else "head-${s.id}").background(lit).border(2.dp, ring, RoundedCornerShape(12.dp))) {
                                     // a folded card says when the PC's clip list is behind (the open one has its line)
                                     val behind = !line.open && s.files.map { f ->
                                         (s.clips.any { it.file == f.file } || f.file in sentLists) && rememberListState(f.file).kind == ListKind.CHANGED }.any { it }
@@ -750,17 +821,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         }
     }
     fun mine(j: dev.sharptalons.obsdirector.core.VideoJob) = clipsAll.firstOrNull { it.file == j.file && it.c.id == j.clipId }
-    if (queueOpen) QueueSheet(
-        clipOf = { j ->
-            val x = mine(j)
-            QueueClip(x?.let { it.c.label.ifBlank { clipTitle(it.r, it.c) } } ?: dev.sharptalons.obsdirector.core.videoName(j, 0),
-                x?.inFile?.keptMs ?: boothLists[j.file]?.firstOrNull { it.id == j.clipId }?.keptMs ?: 0L, x?.let { { info = it.id } })
-        },
-        atOf = { f -> sessions.firstOrNull { s -> s.id == f || s.files.any { it.file == f } }?.at },
-        onWhenReady = if (controller) ({ j -> askLater = j.file to j.clipId }) else null, onDismiss = { queueOpen = false })
     // Download when ready, asked from the queue: also for a clip this phone only knows from the PC's list
     askLater?.let { (file, clipId) ->
-        val job = dev.sharptalons.obsdirector.core.VideoQueue.inOrder(jobsNow).firstOrNull { it.file == file && it.clipId == clipId && it.kind.isEmpty() }
+        // one still to come, or one that is ready and had no room
+        val job = (dev.sharptalons.obsdirector.core.VideoQueue.inOrder(jobsNow) + jobsNow.filter { it.done }.sortedByDescending { it.created })
+            .firstOrNull { it.file == file && it.clipId == clipId && it.kind.isEmpty() }
         val x = clipsAll.firstOrNull { it.file == file && it.c.id == clipId }
         val listed = boothLists[file]?.firstOrNull { it.id == clipId }
         val length = x?.inFile?.keptMs ?: listed?.keptMs ?: 0L

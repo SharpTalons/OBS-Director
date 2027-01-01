@@ -5,6 +5,20 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: a **Queue** page with everything going on in the background: videos being extracted or sent to the phone, OBS sound
+  syncing, captions and waveforms. It shows what is working now with its progress, what waits and why, what needs you with
+  **Try again** or **Dismiss**, and what was skipped. Several things waiting for the same reason are one line. A passing failure
+  is tried once more by itself.
+- Phone: **change the order the PC makes its videos in**. On the Queue page drag a waiting video, or use **Move up**,
+  **Move down** or **Make this next**, with Undo. The PC app’s own list is the same one, so they always agree. Only the
+  controller can change it, and the video being made now is finished first.
+- Phone: a **Playing** button beside the tags on Recordings, when you have scrolled away from what is playing. It takes you back
+  to it, and the row flashes.
+
+### Fixed
+- Releases come out by themselves after a merge again.
+
 ## [0.48.0] - 2026-12-30
 
 ### Changed

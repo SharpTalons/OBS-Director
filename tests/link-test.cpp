@@ -246,8 +246,9 @@ int main(int argc, char **argv)
 		const QString one = ask("one"), two = ask("two");
 		const auto lines = [] {
 			QFile log(QDir(BoothFiles::root()).filePath("cutter/work/log.txt"));
-			return log.open(QIODevice::ReadOnly) ? log.readAll().count("Test changed the order of the videos")
-							     : 0;
+			return log.open(QIODevice::ReadOnly)
+				       ? log.readAll().count("Test changed the order of the videos")
+				       : 0;
 		};
 		CHECK(phone.cmd("video.order", {}).value("error").toString() == "bad_order");
 		CHECK(lines() == 0);

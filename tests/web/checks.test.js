@@ -3685,7 +3685,14 @@ async function talkPage(page, { sound = true } = {}) {
 	await tab(page, 'Recordings');
 	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
 	/* open, not only built: it opens a moment later */
-	await page.locator('dialog.ci-page[open] .cp-bar').waitFor();
+	const bar = page.locator('dialog.ci-page[open] .cp-bar');
+	await bar.waitFor();
+	/* the page draws itself anew as its sound and size are read: what is measured next is the one that stays */
+	await until(async () => {
+		const el = await bar.elementHandle();
+		await new Promise((r) => setTimeout(r, 300));
+		return el.evaluate((e) => e.isConnected);
+	}, Boolean, 'a clip page that stays');
 	return page.locator('dialog.ci-page');
 }
 const theClip = async (page) => (await kept(page))[0].clips[0];
@@ -3700,7 +3707,8 @@ async function tighten(page, info) {
 check('a phone’s clip page floats its keys over the tabs, has no play circle, and keeps Delete under ⋮', { recordings: talk(), pc: offline }, async (page) => {
 	await page.setViewportSize({ width: 390, height: 844 });
 	const info = await talkPage(page);
-	const bar = await info.locator('.cp-bar').boundingBox(), tabs = await info.getByRole('navigation', { name: 'Main' }).boundingBox();
+	/* both at once, and again if the page was drawing itself anew just then */
+	const [bar, tabs] = await until(() => Promise.all([info.locator('.cp-bar').boundingBox(), info.getByRole('navigation', { name: 'Main' }).boundingBox()]), (b) => b.every(Boolean), 'the keys and the tabs');
 	assert.deepEqual([Math.round(bar.x), Math.round(390 - bar.x - bar.width)], [12, 12]);
 	const gap = tabs.y - bar.y - bar.height;
 	assert.ok(gap >= 8 && gap <= 11, 'gap ' + gap);

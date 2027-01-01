@@ -101,7 +101,7 @@ class WorkReportingTest {
 
     @Test fun `a save that failed says so until it is tried again, and toasts as before`() {
         Director.saveAac("a.mkv")
-        until { "a.mkv" in Director.aacFailed.value }
+        until { "a.mkv" in Director.aacFailed.value && Director.toast.value != null } // (the words come just after)
         assertEquals("not_connected", Director.aacFailed.value["a.mkv"])
         assertEquals("Not connected to the PC.", Director.toast.value)
         assertTrue(Director.aacJobs.value.isEmpty())

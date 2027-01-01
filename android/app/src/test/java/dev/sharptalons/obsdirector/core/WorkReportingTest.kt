@@ -48,6 +48,30 @@ class WorkReportingTest {
         assertTrue(PhoneVideos.failedSends.value.isEmpty())
     }
 
+    @Test fun `Try again with no PC, or with the PC's video gone, says so`() {
+        PhoneVideos.get("a.mkv", "c", done, "720", "Choir", 40_000)
+        until { "a.mkv|c" in PhoneVideos.failedSends.value }
+        Director.clearToast()
+        PhoneVideos.sendAgain("a.mkv|c")
+        assertEquals("Connect to the PC first.", Director.toast.value)
+        Director.clearToast()
+        set(Director, "linkState", LinkState.CONNECTED)
+        set(Booth, "listedState", true)
+        try {
+            PhoneVideos.sendAgain("a.mkv|c")
+            assertEquals("The PC doesn't have this video any more. Extract it again.", Director.toast.value)
+        } finally {
+            set(Director, "linkState", LinkState.DISCONNECTED)
+            set(Booth, "listedState", false)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> set(obj: Any, field: String, v: T) {
+        val f = obj.javaClass.getDeclaredField(field); f.isAccessible = true
+        (f.get(obj) as kotlinx.coroutines.flow.MutableStateFlow<T>).value = v
+    }
+
     @Test fun `a video stopped from the page leaves nothing, and is no failure`() {
         var stopped = false
         PhoneVideos.fetcher = { _, _, _, _ -> try { delay(60_000); true } finally { stopped = true } }

@@ -244,6 +244,13 @@ int main(int argc, char **argv)
 			return a.value("data").toObject().value("job").toObject().value("id").toString();
 		};
 		const QString one = ask("one"), two = ask("two");
+		const auto lines = [] {
+			QFile log(QDir(BoothFiles::root()).filePath("cutter/work/log.txt"));
+			return log.open(QIODevice::ReadOnly) ? log.readAll().count("Test changed the order of the videos")
+							     : 0;
+		};
+		CHECK(phone.cmd("video.order", {}).value("error").toString() == "bad_order");
+		CHECK(lines() == 0);
 		const auto before = [](const QJsonArray &jobs, const QString &first, const QString &second) {
 			int x = -1, y = -1;
 			for (const QJsonValue &v : jobs) {

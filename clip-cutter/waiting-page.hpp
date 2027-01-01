@@ -20,6 +20,8 @@ the Free Software Foundation; either version 2 of the License, or
 
 #include "page-parts.hpp"
 
+#include <memory>
+
 class CutterEngine;
 class QLabel;
 namespace Kit {
@@ -46,7 +48,8 @@ private:
 	CutterEngine *engine;
 	Pages::Clock *clock;
 	QString signature;
-	bool dragging = false; /* a row is held by its handle */
+	/* a row is held by its handle; shared with the handle, which may outlive the page's members */
+	std::shared_ptr<bool> dragging = std::make_shared<bool>(false);
 	QStringList order, nextOrder;
 	QFrame *making = nullptr, *nothing = nullptr;
 	QVBoxLayout *rowsBox = nullptr;

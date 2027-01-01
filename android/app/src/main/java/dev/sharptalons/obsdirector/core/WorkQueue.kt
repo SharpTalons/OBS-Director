@@ -70,7 +70,9 @@ data class ClipFact(val name: String, val session: String, val at: Long, val fil
                     val entry: String = "")
 
 data class SendFailure(val words: String, val passing: Boolean, val retry: Boolean, val job: String, val quality: String, val title: String,
-                       val lengthMs: Long, val replaces: String = "")
+                       val lengthMs: Long, val replaces: String = "",
+                       /** when it failed: the same words later are another failure */
+                       val at: Long = 0)
 
 data class Download(val key: String, val name: String, val state: CaptionModel.State, val bytes: Long)
 
@@ -205,7 +207,7 @@ object WorkQueue {
         val size = wish?.asked ?: failed?.quality ?: "720"
         val bytes = job?.video?.let { VideoSizes.bytes(it, wish?.lengthMs ?: failed?.lengthMs ?: 0, VideoSizes.effective(size, it)) } ?: 0L
         val t = Task("send:$key", WorkKind.SEND, f?.name ?: wish?.title?.ifBlank { null } ?: failed?.title ?: "A clip", session, WorkState.WAITING,
-            clipId = clipId, file = file, job = job?.id.orEmpty(), at = at, units = bytes.toDouble())
+            clipId = clipId, file = file, job = job?.id.orEmpty(), at = at, units = bytes.toDouble(), stamp = failed?.at ?: 0)
         when {
             came != null -> t.copy(state = WorkState.WORKING, percent = came.fraction?.let { (it.coerceIn(0f, 1f) * 100).toInt() },
                 why = if (came.fraction == null) came.words else comingWords(came.words), cancel = true)
@@ -552,7 +554,9 @@ object WorkQueue {
     /** A line kept after its task has gone: done, stopped by the person, or failed. No words of captions in it. */
     @Serializable
     data class Past(val id: String, val kind: String, val name: String, val session: String = "", val why: String = "", val at: Long = 0,
-                    val clipId: String = "", val file: String = "", val state: String = "DONE", val day: Long = 0)
+                    val clipId: String = "", val file: String = "", val state: String = "DONE", val day: Long = 0,
+                    /** when the failure it keeps happened, where that is known */
+                    val stamp: Long = 0)
 
     const val MOST_PAST = 100
 
@@ -561,11 +565,11 @@ object WorkQueue {
         (add + had).distinctBy { it.id }.filter { now - it.at < DAY_MS }.sortedByDescending { it.at }.take(MOST_PAST)
 
     fun past(t: Task, why: String, now: Long, state: WorkState = WorkState.DONE) =
-        Past(t.id, t.kind.name, t.name, t.session, why, now, t.clipId, t.file, state.name, t.at)
+        Past(t.id, t.kind.name, t.name, t.session, why, now, t.clipId, t.file, state.name, t.at, t.stamp)
 
     fun task(p: Past): Task? = runCatching {
         Task(p.id, WorkKind.valueOf(p.kind), p.name, p.session, WorkState.valueOf(p.state), why = p.why, clipId = p.clipId, file = p.file, at = p.day, startedAt = -p.at,
-            stamp = if (p.state == WorkState.STOPPED.name) p.at else 0)
+            stamp = if (p.state == WorkState.STOPPED.name) p.at else p.stamp)
     }.getOrNull()
 
     /** What was finished, or switched off by the person, between [was] and [now]. */

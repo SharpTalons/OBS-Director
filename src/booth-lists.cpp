@@ -1327,9 +1327,11 @@ QString BoothLists::createJob(const QJsonObject &req, QJsonObject *job, bool *al
 		QFile::remove(QDir(BoothFiles::status()).filePath(name));
 	}
 	if (!replaced.isEmpty()) {
-		/* without the lock in time it is written all the same: the place matters more */
+		/* the other program may be writing the order: waited for up to 2 s (500 ms a try), and
+		 * without the lock even then it is written all the same: the place matters more */
 		QLockFile lock(BoothFiles::settingsLock());
-		BoothFiles::lockSettings(lock);
+		for (int i = 0; i < 4 && !BoothFiles::lockSettings(lock); i++) {
+		}
 		QJsonObject settings = BoothFiles::readJson(BoothFiles::settingsFile());
 		QJsonArray order = settings.value("order").toArray();
 		for (int i = 0; i < order.size(); i++)

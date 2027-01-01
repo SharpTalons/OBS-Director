@@ -95,6 +95,18 @@ class WorkBrainTest {
         undo()
     }
 
+    @Test fun `a video that fails again with the same words shows, though the last one was dismissed`() {
+        fun failed(at: Long) = WorkInput(now = start + at, clips = clips,
+            sendFailed = mapOf("a.mkv|1" to SendFailure("The video didn't come whole. Try again.", false, true, "j", "720", "t", 1, at = start + at)))
+        brain.dismiss(look(failed(1)).tasks)
+        assertTrue(look(failed(1)).tasks.isEmpty())
+        restart()
+        // after a restart the kept line is still the dismissed one
+        assertTrue(look(WorkInput(now = start + 2, clips = clips)).tasks.isEmpty())
+        assertTrue(look(failed(1)).tasks.isEmpty())
+        assertEquals(1, look(failed(5)).tasks.size)
+    }
+
     @Test fun `Undo brings a dismissed row back`() {
         val failed = jobs(start, job("1", "failed"))
         val undo = brain.dismiss(look(failed).tasks)

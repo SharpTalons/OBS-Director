@@ -76,7 +76,7 @@ class WorkBrain(private val store: Store) {
         val live = tasks.map { it.id }.toSet()
         remembered = remembered.filter { it.id !in live && it.id !in ended && now - it.at < DAY_MS && it.clipId !in i.deleted }
         val failed = tasks.filter { it.state == WorkState.NEEDS_YOU && it.kind in LOST_AT_RESTART }
-            .map { t -> kept.failed.firstOrNull { it.id == t.id && it.why == t.why } ?: WorkQueue.past(t, t.why, now, WorkState.NEEDS_YOU) }
+            .map { t -> kept.failed.firstOrNull { it.id == t.id && it.why == t.why && it.stamp == t.stamp } ?: WorkQueue.past(t, t.why, now, WorkState.NEEDS_YOU) }
         kept = kept.copy(past = WorkQueue.keep(kept.past.filter { it.state == WorkState.DONE.name || it.id !in live }, done, now),
             failed = WorkQueue.keep(remembered, failed, now))
 

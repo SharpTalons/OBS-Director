@@ -95,9 +95,8 @@ class Reorder(
     @Synchronized
     fun drop() {
         val put = state.value.takeIf { it.dragging }?.ids ?: return
-        val whole = QueueOrder.merge(put, current())
-        if (put == from) { state.value = Held(pending); return }
-        tell(whole, from)
+        state.value = Held(pending)
+        if (put != from) tell(QueueOrder.merge(put, current()), from)
     }
 
     /** The drag was broken off: as it was. */
@@ -114,8 +113,14 @@ class Reorder(
 
     @Synchronized
     private fun tell(ids: List<String>, before: List<String>, undoable: Boolean = true) {
+        // the list emptied, or has one: nothing to put in order
+        if (ids.size < 2) {
+            if (!state.value.dragging) state.value = Held(pending)
+            return
+        }
         pending = ids
-        state.value = Held(ids)
+        // (an Undo tapped while a finger drags leaves the drag as it is: what it drops is the last word)
+        if (!state.value.dragging) state.value = Held(ids)
         val mine = ++latest
         scope.launch {
             // one at a time, so the last one asked is the last the PC hears

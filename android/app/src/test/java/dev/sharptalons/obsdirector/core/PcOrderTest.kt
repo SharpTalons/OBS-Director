@@ -116,6 +116,35 @@ class PcOrderTest {
         assertNull(order.held.value.ids)
     }
 
+    @Test fun `when nothing is left to order at the drop, nothing is sent and nothing said`() {
+        for (left in listOf(emptyList(), listOf("c"))) {
+            pc = listOf("a", "b", "c")
+            order.grab()
+            order.drag("c", "a", false)
+            pc = left
+            order.drop()
+            assertTrue(sent.isEmpty())
+            assertTrue(said.isEmpty())
+            assertNull(order.held.value.ids)
+        }
+    }
+
+    @Test fun `Undo tapped during a drag doesn't break the drag`() {
+        order.move("c", "a", below = false)
+        answers()
+        order.grab()
+        order.drag("b", "c", below = false)
+        undo!!()
+        assertTrue(order.held.value.dragging)
+        assertEquals(listOf("b", "c", "a"), order.held.value.ids)
+        assertTrue(order.drag("a", "b", below = false))
+        order.drop()
+        answers()
+        answers()
+        assertEquals("the drag's is the last word", listOf("a", "b", "c"), sent.last())
+        assertNull(order.held.value.ids)
+    }
+
     @Test fun `the PC is told the whole list, and its answer is taken`() = runBlocking {
         val asked = ArrayList<Pair<String, Map<String, JsonElement>>>()
         var reply: String? = """{"ok":true,"data":{"jobs":[{"id":"b","file":"a.mkv","clipId":"b","state":"waiting","order":0}]}}"""

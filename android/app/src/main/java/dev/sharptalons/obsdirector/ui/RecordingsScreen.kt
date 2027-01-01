@@ -480,7 +480,8 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     LaunchedEffect(goPlaying, lines) {
         val a = goPlaying ?: return@LaunchedEffect
         val index = lines.indexOfFirst { if (a.clip != null) it is Line.Row && it.x.id == a.clip else it.key == "head-${a.session}" }
-        if (index < 0) return@LaunchedEffect
+        // (what hid it was cleared with the tap: a row that still isn't there is forgotten, not gone to later)
+        if (index < 0) { goPlaying = null; return@LaunchedEffect }
         // a clip stands in the upper third, clear of the sticky heading; a session at its heading
         val down = if (a.clip != null) maxOf(headPx, listState.layoutInfo.viewportEndOffset / 4) else 0
         listState.scrollToItem(index + LIST_FIRST, -down)

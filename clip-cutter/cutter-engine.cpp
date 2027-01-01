@@ -2511,6 +2511,44 @@ void CutterEngine::moveJob(const QString &id, int delta)
 	emit changed();
 }
 
+void CutterEngine::moveJobTo(const QString &id, const QString &above, const QString &below)
+{
+	{
+		QLockFile lock(BoothFiles::settingsLock());
+		BoothFiles::lockSettings(lock);
+		settings.order = CutterSettings::load().order; /* a phone may have moved things */
+		QStringList order, waiting;
+		for (const QJsonValue &v : jobs()) {
+			const QJsonObject j = v.toObject();
+			const QString st = j.value("state").toString();
+			order << j.value("id").toString();
+			if (st == "waiting" || st == "paused")
+				waiting << j.value("id").toString();
+		}
+		if (!waiting.removeOne(id))
+			return; /* being made, done or gone meanwhile */
+		QStringList moved = order;
+		moved.removeOne(id);
+		qsizetype to = moved.size(); /* let go below them all */
+		if (!below.isEmpty()) {
+			if (above.isEmpty())
+				to = waiting.isEmpty() ? to : moved.indexOf(waiting.first());
+			else if (moved.contains(above))
+				to = moved.indexOf(above) + 1;
+			else if (moved.contains(below))
+				to = moved.indexOf(below);
+			else
+				return;
+		}
+		moved.insert(to, id);
+		if (moved == order)
+			return;
+		settings.order = moved;
+		settings.write(true);
+	}
+	emit changed();
+}
+
 void CutterEngine::setMoved(const QString &oldPath, const QString &newPath)
 {
 	settings.moved[oldPath] = newPath;

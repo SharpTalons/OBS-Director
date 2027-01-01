@@ -16,7 +16,9 @@ OBS Director: tests for the booth list and video requests (src/booth-lists.*), p
 #include <QProcess>
 #include <QThread>
 #include <QTemporaryDir>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/resource.h>
@@ -638,7 +640,26 @@ int main()
 		const QString later = ask(530000);
 		CHECK(view(later).value("state").toString() == "paused");
 		CHECK(view(later).value("order").toInt(-1) == 1 && count() == had + 1);
-		QFile::remove(QDir(BoothFiles::jobs()).filePath(later + ".json"));
+		// ... and while the other program holds the settings: waited for, so its order isn't undone
+		std::unique_ptr<QThread> other;
+		std::atomic_bool held{false};
+		other.reset(QThread::create([&] {
+			QLockFile lock(BoothFiles::settingsLock());
+			if (!lock.tryLock(0))
+				return;
+			held = true;
+			QThread::msleep(1200);
+			QJsonObject theirs = kept;
+			theirs["order"] = QJsonArray{"x2", later, "x1"};
+			BoothFiles::writeJson(orderFile, theirs);
+		}));
+		other->start();
+		while (!held && other->isRunning())
+			QThread::msleep(5);
+		const QString last = ask(540000);
+		other->wait();
+		CHECK(BoothFiles::readJson(orderFile).value("order").toArray() == (QJsonArray{"x2", last, "x1"}));
+		QFile::remove(QDir(BoothFiles::jobs()).filePath(last + ".json"));
 		BoothFiles::writeJson(orderFile, kept);
 		CHECK(count() == had);
 	}

@@ -2106,6 +2106,36 @@ static void testOrder()
 	CHECK(set({g, f}).isEmpty());
 	CHECK(CutterSettings::load().order == (QStringList{c, a, b, g, h, f}));
 
+	// a row dragged in the app while a phone moves videos: it lands where it was dropped, as things now stand
+	{
+		const QString w = ask("w"), x = ask("x"), y = ask("y"), z = ask("z");
+		const auto four = [&] {
+			QStringList list;
+			for (const QString &id : ids(e))
+				if (id == w || id == x || id == y || id == z)
+					list << id;
+			return list;
+		};
+		const auto phone = [&] {
+			CHECK(set({w, x, y, z}).isEmpty());
+			CHECK(set({y, w, x, z}).isEmpty()); /* y first, while the row is held */
+		};
+		phone();
+		e.moveJobTo(x, y, z); /* x let go just below y, above z */
+		CHECK(four() == (QStringList{y, x, w, z}));
+		phone();
+		e.moveJobTo(y, z, QString()); /* let go below them all: last */
+		CHECK(four() == (QStringList{w, x, z, y}));
+		phone();
+		e.moveJobTo(z, QString(), y); /* let go at the top */
+		CHECK(four() == (QStringList{z, y, w, x}));
+		phone();
+		e.moveJobTo(x, "gone", z); /* the row above went meanwhile: before the one below */
+		CHECK(four() == (QStringList{y, w, x, z}));
+		for (const QString &id : {w, x, y, z})
+			QFile::remove(QDir(BoothFiles::jobs()).filePath(id + ".json"));
+	}
+
 	// the app's own saves wait for the lock, and go ahead all the same if it stays held
 	{
 		QLockFile lock(BoothFiles::settingsLock());

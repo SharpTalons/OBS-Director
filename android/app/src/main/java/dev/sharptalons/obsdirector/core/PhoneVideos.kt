@@ -111,7 +111,10 @@ object PhoneVideos {
     /** Try again for [failedSends]' [key]: the same video, asked for in the same size. */
     fun sendAgain(key: String) {
         val f = failedState.value[key] ?: return
-        val job = Booth.jobs.value.firstOrNull { it.id == f.job } ?: return
+        val job = Booth.jobs.value.firstOrNull { it.id == f.job } ?: return Director.toast(
+            // (the PC's list is empty until it has come on this connection)
+            if (Director.link.value != LinkState.CONNECTED || !Booth.listed.value) "Connect to the PC first."
+            else "The PC doesn't have this video any more. Extract it again.")
         get(key.substringBeforeLast('|'), key.substringAfterLast('|'), job, f.quality, f.title, f.lengthMs, f.replaces)
     }
 
@@ -547,7 +550,7 @@ object PhoneVideos {
             if (!came && key !in wantedState.value) lastWords[key]?.let { words ->
                 val again = !words.startsWith("Only the controller") && !words.startsWith("The PC doesn't have this video")
                 val passing = Director.link.value != LinkState.CONNECTED || words.startsWith("Connect to the PC") || words.startsWith("The video didn't come whole")
-                failedState.update { it + (key to SendFailure(words, passing, again, job.id, quality, title, lengthMs, replaces)) }
+                failedState.update { it + (key to SendFailure(words, passing, again, job.id, quality, title, lengthMs, replaces, System.currentTimeMillis())) }
             }
         }
         running[key] = work

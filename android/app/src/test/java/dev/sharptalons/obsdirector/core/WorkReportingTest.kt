@@ -73,11 +73,14 @@ class WorkReportingTest {
     }
 
     @Test fun `a video stopped from the page leaves nothing, and is no failure`() {
-        var stopped = false
-        PhoneVideos.fetcher = { _, _, _, _ -> try { delay(60_000); true } finally { stopped = true } }
+        val begun = java.util.concurrent.atomic.AtomicBoolean()
+        val stopped = java.util.concurrent.atomic.AtomicBoolean()
+        PhoneVideos.fetcher = { _, _, _, _ -> begun.set(true); try { delay(60_000); true } finally { stopped.set(true) } }
         PhoneVideos.get("a.mkv", "c", done, "720", "Choir", 40_000)
+        // (one stopped before it has begun never gets as far as the fetcher)
+        until { begun.get() }
         PhoneVideos.stopComing("a.mkv|c")
-        until { stopped }
+        until { stopped.get() }
         assertTrue(PhoneVideos.coming.value.isEmpty() && PhoneVideos.failedSends.value.isEmpty() && PhoneVideos.videos.value.isEmpty())
     }
 

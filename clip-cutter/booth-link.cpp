@@ -92,16 +92,21 @@ void BoothLink::tick()
 		return;
 	sendBeacon();
 	/* the waiting list changed: everyone sees it, and who asked is told a video is ready */
+	sayJobs();
+	for (const QJsonValue &v : booth.newlyDone())
+		event("video.ready", v.toObject());
+	for (const QString &file : booth.reloadChanged())
+		event("list.changed", booth.list(file));
+}
+
+void BoothLink::sayJobs()
+{
 	const QJsonArray jobs = booth.jobs();
 	const QString json = QString::fromUtf8(QJsonDocument(jobs).toJson(QJsonDocument::Compact));
 	if (json != lastJobs) {
 		lastJobs = json;
 		event("video.jobs", QJsonObject{{"jobs", jobs}});
 	}
-	for (const QJsonValue &v : booth.newlyDone())
-		event("video.ready", v.toObject());
-	for (const QString &file : booth.reloadChanged())
-		event("list.changed", booth.list(file));
 }
 
 void BoothLink::start()
@@ -368,6 +373,7 @@ void BoothLink::handle(Client &c, const QJsonObject &msg)
 					 {"videoApproval", booth.approval()},
 					 {"videoOnce", true},
 					 {"videoSizes", true},
+					 {"videoOrder", true},
 					 {"clipFiles", BoothFiles::clipFileKinds()},
 					 {"cutter", true},
 					 {"obsClosed", true}});
@@ -389,7 +395,7 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 	const QString file = args.value("file").toString();
 	QJsonObject out;
 	QString err;
-	bool listChanged = false, requestsChanged = false;
+	bool listChanged = false, requestsChanged = false, orderChanged = false;
 	if (cmd == "clips.write") {
 		/* the clip list beside the recording, as the plugin writes it */
 		if (!who.controller)
@@ -432,6 +438,12 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 			err = booth.request(file, who, args.value("clipId").toString(), args.value("clip").toObject(),
 					    &out, args.value("piece").toBool() ? "piece" : "");
 		requestsChanged = true;
+	} else if (cmd == "video.order") {
+		if (!who.controller)
+			err = users().value("controller").toString().isEmpty() ? "no_controller" : "not_controller";
+		else
+			err = booth.setOrder(who, args.value("ids").toArray(), &out);
+		orderChanged = true;
 	} else if (cmd == "video.fetch") {
 		err = fetchVideo(c, args, &out);
 	} else if (cmd == "video.decide") {
@@ -462,6 +474,14 @@ void BoothLink::command(Client &c, int id, const QString &cmd, const QJsonObject
 		event("list.changed", out);
 	if (requestsChanged)
 		event("video.requests", QJsonObject{{"requests", booth.pending()}});
+	if (orderChanged) {
+		sayJobs();
+		/* once for the drags of a minute */
+		if (now() - orderSaid.value(c.deviceId) > 60000) {
+			orderSaid.insert(c.deviceId, now());
+			engine->log(QString("%1 changed the order of the videos").arg(c.device));
+		}
+	}
 }
 
 QString BoothLink::fetchVideo(const Client &c, const QJsonObject &args, QJsonObject *out)

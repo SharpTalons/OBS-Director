@@ -14,6 +14,7 @@ ffprobe on the PATH. Run by CI (.github/workflows/plugin-tests.yaml):
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QLockFile>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -2021,6 +2022,137 @@ static void testKept()
 	BoothFiles::setRoot(QString());
 }
 
+/* the order a phone gives (video.order) is the order the engine makes them in */
+static void testOrder()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QDir dir(d.path());
+	const QString file = "2026-12-20 10-00-00.mkv";
+	CHECK(make(dir.filePath(file), "320x180", "30", 12));
+	BoothLists booth;
+	booth.load();
+	booth.resolve = [&](const QString &) {
+		return dir.filePath(file);
+	};
+	const BoothActor ctl{"booth-phone-0000001", "Booth", true};
+	QJsonObject out;
+	const auto ask = [&](const QString &clip) {
+		CHECK(booth.request(file, ctl, clip,
+				    QJsonObject{{"id", clip}, {"from", 2000}, {"to", 4000}, {"title", clip}}, &out)
+			      .isEmpty());
+		waitFor([] { return false; }, 3); /* each older than the next */
+		return out.value("job").toObject().value("id").toString();
+	};
+	const QString a = ask("a"), b = ask("b"), c = ask("c");
+	const auto set = [&](const QStringList &ids) {
+		return booth.setOrder(ctl, QJsonArray::fromStringList(ids), &out);
+	};
+	const auto ids = [](const CutterEngine &e) {
+		QStringList list;
+		for (const QJsonValue &v : e.jobs())
+			list << v.toObject().value("id").toString();
+		return list;
+	};
+
+	// no settings file yet: the order alone, and the app's usual defaults beside it
+	CHECK(set({c, b, a}).isEmpty());
+	CutterSettings s = CutterSettings::load();
+	const CutterSettings usual;
+	CHECK(s.order == (QStringList{c, b, a}));
+	CHECK(s.exact == usual.exact && s.marginSec == usual.marginSec && s.startWhen == usual.startWhen);
+	CHECK(s.startWithWindows && s.useGpu && s.pauseWhileStreaming && s.phoneMessages && !s.pausedAll);
+
+	s.outputDir = dir.filePath("videos");
+	s.useGpu = false;
+	s.marginSec = 0;
+	s.save();
+	CHECK(CutterSettings::load().order == (QStringList{c, b, a}));
+
+	CutterEngine e;
+	e.pieceSec = 2;
+	QStringList made;
+	QObject::connect(&e, &CutterEngine::finished, [&](const QJsonObject &j) { made << j.value("id").toString(); });
+	CHECK(ids(e) == (QStringList{c, b, a}));
+	// c is being made: a new order leaves it alone, and decides which one comes next
+	e.tick();
+	CHECK(e.currentJob() == c);
+	const auto cutting = [&] {
+		return BoothFiles::readJson(QDir(BoothFiles::status()).filePath(c + ".json"))
+			       .value("state")
+			       .toString() == "cutting";
+	};
+	CHECK(waitFor(cutting, 30000)); /* its status says so: the recording has been looked at */
+	CHECK(set({a, c, b}).isEmpty());
+	CHECK(CutterSettings::load().order == (QStringList{c, a, b}));
+	CHECK(e.currentJob() == c);
+	// the app saving its own settings after that keeps the phone's order
+	e.settings.save();
+	CHECK(CutterSettings::load().order == (QStringList{c, a, b}));
+	CHECK(waitFor(
+		[&] {
+			e.tick();
+			return made.size() == 3;
+		},
+		90000));
+	CHECK(made == (QStringList{c, a, b}));
+
+	// a drag in the app after a phone's order starts from it, and a phone's after that from the app's
+	const QString f = ask("f"), g = ask("g"), h = ask("h");
+	CHECK(set({h, g, f}).isEmpty());
+	e.setPausedAll(true);
+	e.moveJob(f, -2);
+	CHECK(CutterSettings::load().order == (QStringList{c, a, b, f, h, g}));
+	CHECK(set({g, f}).isEmpty());
+	CHECK(CutterSettings::load().order == (QStringList{c, a, b, g, h, f}));
+
+	// a row dragged in the app while a phone moves videos: it lands where it was dropped, as things now stand
+	{
+		const QString w = ask("w"), x = ask("x"), y = ask("y"), z = ask("z");
+		const auto four = [&] {
+			QStringList list;
+			for (const QString &id : ids(e))
+				if (id == w || id == x || id == y || id == z)
+					list << id;
+			return list;
+		};
+		const auto phone = [&] {
+			CHECK(set({w, x, y, z}).isEmpty());
+			CHECK(set({y, w, x, z}).isEmpty()); /* y first, while the row is held */
+		};
+		phone();
+		e.moveJobTo(x, y, z); /* x let go just below y, above z */
+		CHECK(four() == (QStringList{y, x, w, z}));
+		phone();
+		e.moveJobTo(y, z, QString()); /* let go below them all: last */
+		CHECK(four() == (QStringList{w, x, z, y}));
+		phone();
+		e.moveJobTo(z, QString(), y); /* let go at the top */
+		CHECK(four() == (QStringList{z, y, w, x}));
+		phone();
+		e.moveJobTo(x, "gone", z); /* the row above went meanwhile: before the one below */
+		CHECK(four() == (QStringList{y, w, x, z}));
+		for (const QString &id : {w, x, y, z})
+			QFile::remove(QDir(BoothFiles::jobs()).filePath(id + ".json"));
+	}
+
+	// the app's own saves wait for the lock, and go ahead all the same if it stays held
+	{
+		QLockFile lock(BoothFiles::settingsLock());
+		CHECK(lock.tryLock(0));
+		e.settings.marginSec = 1.5;
+		QElapsedTimer t;
+		t.start();
+		e.settings.save();
+		CHECK(t.elapsed() >= 400);
+		CHECK(CutterSettings::load().marginSec == 1.5);
+		t.restart();
+		e.moveJob(f, -1);
+		CHECK(t.elapsed() >= 400);
+		CHECK(CutterSettings::load().order == (QStringList{c, a, b, g, f, h}));
+	}
+}
+
 int main(int argc, char **argv)
 {
 	QCoreApplication app(argc, argv);
@@ -2158,6 +2290,7 @@ int main(int argc, char **argv)
 	testGaps();
 	testLive();
 	testKept();
+	testOrder();
 
 	std::printf(fails ? "%d failed\n" : "all passed\n", fails);
 	return fails ? 1 : 0;

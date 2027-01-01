@@ -28,6 +28,10 @@ object Waveforms {
     /** while it runs; null when it doesn't */
     val progress: StateFlow<Progress?> get() = progressState
 
+    private val waitingState = MutableStateFlow<String?>(null)
+    /** why the sessions still to do wait; null while they are drawn, or none is left */
+    val waiting: StateFlow<String?> get() = waitingState
+
     private fun hasSound(r: Recording) = r.session && !r.live && r.segments.isNotEmpty()
 
     /** The sessions still to do: those with clips first, the newest first. */
@@ -83,8 +87,10 @@ object Waveforms {
     /** Session [r] drawn: false when [go] said to stop. */
     internal fun draw(dir: File, r: Recording, loud: (File) -> FloatArray?, go: () -> Boolean): Boolean {
         val values = make(dir, r, loud, go) ?: return false
-        if (values.isEmpty()) nothing(dir, r.file).apply { parentFile?.mkdirs() }.createNewFile()
-        else {
+        if (values.isEmpty()) {
+            nothing(dir, r.file).apply { parentFile?.mkdirs() }.createNewFile()
+            nothingThere += r.file
+        } else {
             val was = ClipStore.recordings.value.firstOrNull { it.file == r.file && it.envelope.isEmpty() } ?: return true
             // changed just now: what is made stays, and it is taken in next time
             if (!ClipStore.swap(listOf(was), listOf(was.copy(envelope = values)))) return true
@@ -121,6 +127,7 @@ object Waveforms {
             forgetNothing(app.filesDir)
             while (true) {
                 delay(5_000)
+                waitingState.value = stillWaiting(held(power), ClipStore.loadedOk, ClipStore.recordings.value, nothingThere)
                 runCatching { pass(app.filesDir) { quiet(power) } }.onFailure { AppLog.e("waveforms", "Drawing a waveform again failed.", it) }
                 progressState.value = null
             }
@@ -128,9 +135,27 @@ object Waveforms {
     }
 
     /** Not monitoring live or exporting, and the phone isn't saving battery. Listening to clips and browsing don't stop it. */
-    private fun quiet(power: PowerManager?): Boolean =
-        !Director.listening.value && PhoneVideos.coming.value.isEmpty() && Busy.now.value.isEmpty() && !RescueRun.running.value &&
-            power?.isPowerSaveMode != true
+    private fun quiet(power: PowerManager?): Boolean = held(power) == null
+
+    private fun held(power: PowerManager?): String? = heldBy(Director.listening.value, PhoneVideos.coming.value.isNotEmpty(), Busy.now.value.isNotEmpty(),
+        RescueRun.running.value, power?.isPowerSaveMode == true)
+
+    /** Why drawing waits; null: it goes on. */
+    internal fun heldBy(listening: Boolean, videoComing: Boolean, busy: Boolean, checking: Boolean, saving: Boolean): String? = when {
+        listening -> "Waiting until you stop monitoring"
+        videoComing -> "Waiting for a video to arrive"
+        busy -> "Waiting for a file to be made ready"
+        checking -> "Waiting for the clip list to be checked"
+        saving -> "Waiting: power saving is on"
+        else -> null
+    }
+
+    /** sessions found in this run to have nothing to draw */
+    private val nothingThere: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /** [why], while there is a session left to draw; from memory only, never the disk. */
+    internal fun stillWaiting(why: String?, loaded: Boolean, list: List<Recording>, nothing: Set<String>): String? =
+        why?.takeIf { loaded && wanted(list).any { it.file !in nothing } }
 
     private fun pass(dir: File, go: () -> Boolean) {
         if (!ClipStore.loadedOk) return

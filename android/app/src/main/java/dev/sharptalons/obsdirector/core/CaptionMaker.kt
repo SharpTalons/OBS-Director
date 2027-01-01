@@ -51,6 +51,10 @@ object CaptionMaker {
     private val stateMap = MutableStateFlow<Map<String, CaptionState>>(emptyMap())
     val states: StateFlow<Map<String, CaptionState>> get() = stateMap
 
+    private val orderMap = MutableStateFlow<List<String>>(emptyList())
+    /** the clips waiting to be done, in the order they will be */
+    val order: StateFlow<List<String>> get() = orderMap
+
     /** the clip being generated and how far it is (0: getting ready) */
     private val making = MutableStateFlow<Pair<String, Int>?>(null)
     private val failed = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -171,6 +175,7 @@ object CaptionMaker {
         val clips = recs.flatMap { r -> r.clips.map { r to it } }
         val map = states(clips, now)
         stateMap.value = map
+        orderMap.value = queue().map { it.clip.id }
         // the notification is for what was asked: the one being done, or about to be
         var shown: CaptionNotice? = null
         for ((r, c) in clips) {
@@ -252,6 +257,17 @@ object CaptionMaker {
         publish()
         look()
     }
+
+    /** "Do this next": asked, and ahead of the others asked for. */
+    fun first(clipId: String) {
+        // (two steps: the same set in another order counts as no change)
+        remember { it - clipId }
+        remember { LinkedHashSet<String>().apply { add(clipId); addAll(it) } }
+        ask(clipId)
+    }
+
+    /** the clips stopped with Cancel */
+    val stopped: StateFlow<Set<String>> get() = cancelled
 
     /** Cancel: nothing of it is kept, and it isn't begun again by itself. Captions it had stay as they were. */
     fun cancel(clipId: String) {

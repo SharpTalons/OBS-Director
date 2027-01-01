@@ -87,6 +87,8 @@ private:
 	void start();
 	void stop();
 	void sendBeacon();
+	/* "video.jobs" to everyone, if the list changed */
+	void sayJobs();
 	void onConnection();
 	void addClient(QTcpSocket *sock, bool ws);
 	/* the browser version (booth-web.cpp) */
@@ -125,4 +127,5 @@ private:
 	QHash<QTcpSocket *, Client> clients;
 	QHash<QString, VideoAsk> videoAsks;
 	QString lastJobs;
+	QHash<QString, qint64> orderSaid; /* device id -> when its new order was last logged */
 };

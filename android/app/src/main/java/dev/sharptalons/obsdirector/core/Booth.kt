@@ -124,6 +124,19 @@ object Booth {
     val app: StateFlow<PcApp?> get() = appState
     /** the PC never queues one video twice (0.34) */
     private val onceState = MutableStateFlow(false)
+    private val ordersState = MutableStateFlow(false)
+    /** the PC can be given the order of its videos (video.order) */
+    val canOrder: StateFlow<Boolean> get() = ordersState
+
+    /** The PC takes its waiting videos in this order. Null when it did; else what to say. */
+    suspend fun setOrder(ids: List<String>): String? {
+        val res = send("video.order", mapOf("ids" to JsonArray(ids.map(::JsonPrimitive)))) ?: return "Connect to the PC first."
+        if (take(res) != null) return null
+        // no answer may mean it got there: the PC's list is asked for either way
+        take(send("video.list", emptyMap()))
+        return QueueOrder.refused(res.err())
+    }
+
     // the list as the PC last gave it; what was asked and isn't answered yet; the clips with a request on its way
     private var theirs: List<VideoJob> = emptyList()
     private val asked = LinkedHashMap<String, VideoJob>()
@@ -202,6 +215,7 @@ object Booth {
         availableState.value = info["cutter"]?.jsonPrimitive?.booleanOrNull == true
         cutterSaid = availableState.value
         onceState.value = info["videoOnce"]?.jsonPrimitive?.booleanOrNull == true
+        ordersState.value = info["videoOrder"]?.jsonPrimitive?.booleanOrNull == true
         appState.value = null
         approvalState.value = info["videoApproval"]?.jsonPrimitive?.booleanOrNull ?: true
         synchronized(sentSuggest) { sentSuggest.clear() }

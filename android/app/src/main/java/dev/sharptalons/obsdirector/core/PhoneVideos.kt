@@ -103,6 +103,29 @@ object PhoneVideos {
     val coming: StateFlow<Map<String, Coming>> get() = comingState
     private val running = java.util.concurrent.ConcurrentHashMap<String, Job>()
 
+    private val failedState = MutableStateFlow<Map<String, SendFailure>>(emptyMap())
+    /** "obs file|clip id" -> a video tapped for that didn't come, and nothing else will bring it (for the Queue page) */
+    val failedSends: StateFlow<Map<String, SendFailure>> get() = failedState
+    private val lastWords = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** Try again for [failedSends]' [key]: the same video, asked for in the same size. */
+    fun sendAgain(key: String) {
+        val f = failedState.value[key] ?: return
+        val job = Booth.jobs.value.firstOrNull { it.id == f.job } ?: return Director.toast(
+            // (the PC's list is empty until it has come on this connection)
+            if (Director.link.value != LinkState.CONNECTED || !Booth.listed.value) "Connect to the PC first."
+            else "The PC doesn't have this video any more. Extract it again.")
+        get(key.substringBeforeLast('|'), key.substringAfterLast('|'), job, f.quality, f.title, f.lengthMs, f.replaces)
+    }
+
+    /** Stop a video coming to this phone, or wished for: nothing of it is saved. */
+    fun stopComing(key: String) {
+        cancel(key)
+        comingState.update { it - key }
+        failedState.update { it - key }
+        forget(key)
+    }
+
     private val roomState = MutableStateFlow<Map<String, Long>>(emptyMap())
     /** "obs file|clip id" -> the bytes a wished video needs, while this phone has no room for it */
     val noRoom: StateFlow<Map<String, Long>> get() = roomState
@@ -512,6 +535,8 @@ object PhoneVideos {
         val made = cutOf(key, obsFile, clipId, job)
         val of = made?.let(VideoQueue::cut) ?: "-"
         comingAs[key] = Wanted(obsFile, clipId, quality == "720", title, lengthMs, quality, of, of, replaces = replaces)
+        failedState.update { it - key }
+        lastWords.remove(key)
         val work = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var came = false
             try {
@@ -521,6 +546,12 @@ object PhoneVideos {
                 running.remove(key, coroutineContext[Job])
             }
             after?.invoke(came)
+            // a wish still there brings it by itself; else it is the person's to try again
+            if (!came && key !in wantedState.value) lastWords[key]?.let { words ->
+                val again = !words.startsWith("Only the controller") && !words.startsWith("The PC doesn't have this video")
+                val passing = Director.link.value != LinkState.CONNECTED || words.startsWith("Connect to the PC") || words.startsWith("The video didn't come whole")
+                failedState.update { it + (key to SendFailure(words, passing, again, job.id, quality, title, lengthMs, replaces, System.currentTimeMillis())) }
+            }
         }
         running[key] = work
         work.start()
@@ -635,6 +666,11 @@ object PhoneVideos {
         return true
     }
 
+    private fun sorry(key: String, words: String) {
+        lastWords[key] = words
+        Director.toast(words)
+    }
+
     /** Brings the video of PC job [jobId] into [out] (waiting for the PC's 720p copy if asked for); true when it came whole. */
     suspend fun fetchJob(key: String, jobId: String, quality: String, out: File): Boolean {
         say(key, "Asking the PC")
@@ -642,9 +678,9 @@ object PhoneVideos {
         val deadline = System.currentTimeMillis() + 60 * 60 * 1000
         while (true) {
             val res = Director.rpc("video.fetch", mapOf("job" to JsonPrimitive(jobId), "quality" to JsonPrimitive(quality)))
-                ?: run { Director.toast("Connect to the PC first."); return false }
+                ?: run { sorry(key, "Connect to the PC first."); return false }
             if (!res.ok()) {
-                Director.toast(when (res["error"]?.jsonPrimitive?.content) {
+                sorry(key, when (res["error"]?.jsonPrimitive?.content) {
                     "not_controller", "no_controller" -> "Only the controller can get video from the PC."
                     "not_ready" -> "The video isn't made yet."
                     "unknown_job" -> "The PC doesn't have this video any more. Extract it again."
@@ -657,12 +693,12 @@ object PhoneVideos {
                 // the PC makes the 720p copy first; wait for it, then ask again
                 ask = d["job"]?.jsonPrimitive?.content ?: ask
                 while (true) {
-                    if (System.currentTimeMillis() > deadline) { Director.toast("The phone copy is taking too long. Try again later."); return false }
+                    if (System.currentTimeMillis() > deadline) { sorry(key, "The phone copy is taking too long. Try again later."); return false }
                     val j = Booth.jobs.value.firstOrNull { it.id == ask }
                     when {
                         j == null -> say(key, "The PC is making a phone copy")
                         j.state == "done" -> break
-                        j.state == "failed" || j.state == "cancelled" -> { Director.toast(Booth.failedWords(j, "The PC couldn't make the phone copy.", key.substringBeforeLast('|'), key.substringAfterLast('|'))); return false }
+                        j.state == "failed" || j.state == "cancelled" -> { sorry(key, Booth.failedWords(j, "The PC couldn't make the phone copy.", key.substringBeforeLast('|'), key.substringAfterLast('|'))); return false }
                         j.state == "cutting" -> say(key, "Phone copy ${(j.progress * 100).toInt()}%", j.progress.toFloat())
                         else -> say(key, "The PC is making a phone copy")
                     }
@@ -677,7 +713,7 @@ object PhoneVideos {
             if (!download(key, Director.pcAddress(), port, "/video/$token", out, size) { me?.isActive == false }) {
                 // stopped because it was deleted: nothing to say
                 currentCoroutineContext().ensureActive()
-                Director.toast("The video didn't come whole. Try again.")
+                sorry(key, "The video didn't come whole. Try again.")
                 return false
             }
             return true

@@ -58,6 +58,8 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.RescueRun.start(this)
         // waveforms whose loudness was lost are drawn again, in the background
         dev.sharptalons.obsdirector.core.Waveforms.start(this)
+        // what the Queue page shows: it only watches what the above already keep
+        dev.sharptalons.obsdirector.core.Work.start(this)
         ClipStore.startNote?.let { Director.toast(it) }
         // clips made before this version, or whose copy was never finished, get their own sound now
         dev.sharptalons.obsdirector.core.ClipKeeper.catchUp()

@@ -39,6 +39,8 @@ the Free Software Foundation; either version 2 of the License, or
 #include <functional>
 #include <optional>
 
+class QLockFile;
+
 namespace BoothFiles {
 /* "<generic data>/OBS Director", or the folder a test set */
 QString root();
@@ -65,6 +67,16 @@ void forgetMissingCopy(const QString &copyId);
 /* writes atomically; false if it couldn't */
 bool writeJson(const QString &path, const QJsonObject &o);
 QJsonObject readJson(const QString &path);
+
+/* ---- the PC app's settings, which the plugin writes too (the order of the videos) ---- */
+
+QString settingsFile();
+/* held from reading settings.json to writing it: a QLockFile of this path */
+QString settingsLock();
+/* takes it, waiting a moment; false if another still holds it */
+bool lockSettings(QLockFile &lock);
+/* the order videos are made in: those in [order] first, as it says, then the oldest */
+void sortForMaking(QList<QJsonObject> &jobs, const QStringList &order);
 
 /* ---- the picture of a video: {w, h (as shown), fps, fpsNum, fpsDen[, bytes]} ---- */
 
@@ -202,6 +214,9 @@ public:
 	QJsonArray pending();
 	/* every job with Clip Cutter's word on it, newest first */
 	QJsonArray jobs();
+	/* controller: the waiting and paused jobs in [ids], first to be made first, take the places
+	 * they hold now in that order; every other job stays where it is. *out: {jobs} */
+	QString setOrder(const BoothActor &who, const QJsonArray &ids, QJsonObject *out);
 	/* jobs that finished since the last call (for "Videos ready") */
 	QJsonArray newlyDone();
 	/* [paused]: the recording is paused; left out where the caller doesn't say */

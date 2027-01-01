@@ -16,7 +16,9 @@ OBS Director: tests for the booth list and video requests (src/booth-lists.*), p
 #include <QProcess>
 #include <QThread>
 #include <QTemporaryDir>
+#include <atomic>
 #include <cstdio>
+#include <memory>
 #ifdef Q_OS_UNIX
 #include <csignal>
 #include <sys/resource.h>
@@ -314,6 +316,114 @@ static void testVideoAndClipFiles()
 	CHECK(view() == found); /* being made again: no size of the old file */
 }
 
+/* video.order: the order a phone gives the videos that wait */
+static void testOrder()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	const QString file = "2026-12-20 10-00-00.mkv";
+	BoothLists b;
+	b.load();
+	b.resolve = [&](const QString &) {
+		return QDir(d.path()).filePath(file);
+	};
+	const BoothActor booth{"booth-phone-0000001", "Booth", true};
+	const BoothActor ana{"ana-phone-00000001", "Ana", false};
+	QJsonObject out;
+	const auto ask = [&](const char *id) {
+		CHECK(b.request(file, booth, id, clip(id, 1000, 5000), &out).isEmpty());
+		QThread::msleep(3); /* each older than the next */
+		return out.value("job").toObject().value("id").toString();
+	};
+	const QString a = ask("a"), c = ask("c"), e = ask("e"), g = ask("g"), h = ask("h");
+	const auto setState = [](const QString &job, const char *state) {
+		BoothFiles::writeJson(QDir(BoothFiles::status()).filePath(job + ".json"),
+				      QJsonObject{{"state", state}});
+	};
+	const auto order = [] {
+		QStringList ids;
+		for (const QJsonValue &v : BoothFiles::readJson(BoothFiles::settingsFile()).value("order").toArray())
+			ids << v.toString();
+		return ids;
+	};
+	const auto set = [&](const QStringList &ids) {
+		return b.setOrder(booth, QJsonArray::fromStringList(ids), &out);
+	};
+	const auto bytes = [] {
+		QFile f(BoothFiles::settingsFile());
+		return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+	};
+
+	// only the controller, and only a list of ids; nothing is written
+	CHECK(b.setOrder(ana, QJsonArray{c, a}, &out) == "not_controller");
+	CHECK(set({}) == "bad_order");
+	CHECK(b.setOrder(booth, QJsonArray{a, 5}, &out) == "bad_order");
+	QStringList many;
+	for (int i = 0; i < 501; i++)
+		many << QString::number(i);
+	CHECK(set(many) == "bad_order");
+	CHECK(!QFile::exists(BoothFiles::settingsFile()));
+
+	// no settings file yet: only the order is written, every job in it
+	CHECK(set({h, g, e, c, a}).isEmpty());
+	CHECK(order() == (QStringList{h, g, e, c, a}));
+	CHECK(BoothFiles::readJson(BoothFiles::settingsFile()).keys() == QStringList{"order"});
+	{
+		QHash<QString, int> place;
+		for (const QJsonValue &v : out.value("jobs").toArray())
+			place.insert(v.toObject().value("id").toString(), v.toObject().value("order").toInt(-1));
+		CHECK(place.size() == 5 && place.value(h, -1) == 0 && place.value(a, -1) == 4);
+	}
+
+	// those named swap among their own places: one the sender didn't know stays where it was
+	CHECK(set({c, g}).isEmpty());
+	CHECK(order() == (QStringList{h, c, e, g, a}));
+	const QString fresh = ask("fresh");
+	CHECK(set({a, h}).isEmpty());
+	CHECK(order() == (QStringList{a, c, e, g, h, fresh}));
+
+	// being made, finished, failed and unknown are not moved and no error; paused is moved
+	setState(a, "cutting");
+	setState(c, "done");
+	setState(e, "failed");
+	setState(g, "paused");
+	CHECK(set({fresh, "nobody", c, e, a, h, g, fresh}).isEmpty());
+	CHECK(order() == (QStringList{a, c, e, fresh, h, g}));
+	setState(a, "checking");
+	CHECK(set({g, a}).isEmpty() && order() == (QStringList{a, c, e, fresh, h, g}));
+
+	// the PC app's other settings stay
+	QJsonObject kept = BoothFiles::readJson(BoothFiles::settingsFile());
+	kept["outputDir"] = "E:/Videos";
+	kept["pausedAll"] = true;
+	kept["moved"] = QJsonObject{{"x", "y"}};
+	kept["somethingNewer"] = 7;
+	BoothFiles::writeJson(BoothFiles::settingsFile(), kept);
+	CHECK(set({g, fresh}).isEmpty());
+	kept["order"] = QJsonArray::fromStringList({a, c, e, g, h, fresh});
+	CHECK(BoothFiles::readJson(BoothFiles::settingsFile()) == kept);
+
+	// held by the other program: "busy", nothing written
+	{
+		QLockFile lock(BoothFiles::settingsLock());
+		CHECK(lock.tryLock(0));
+		const QByteArray before = bytes();
+		CHECK(set({fresh, g}) == "busy");
+		CHECK(bytes() == before);
+	}
+	CHECK(set({fresh, g}).isEmpty());
+
+	// a file that is there and can't be read is left as it is
+	for (const char *broken : {"{\"outputDir\": \"E:/Vid", ""}) {
+		QFile f(BoothFiles::settingsFile());
+		CHECK(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+		f.write(broken);
+		f.close();
+		CHECK(set({g, fresh}) == "write_failed");
+		CHECK(bytes() == QByteArray(broken));
+	}
+}
+
 int main()
 {
 	QTemporaryDir d;
@@ -530,7 +640,26 @@ int main()
 		const QString later = ask(530000);
 		CHECK(view(later).value("state").toString() == "paused");
 		CHECK(view(later).value("order").toInt(-1) == 1 && count() == had + 1);
-		QFile::remove(QDir(BoothFiles::jobs()).filePath(later + ".json"));
+		// ... and while the other program holds the settings: waited for, so its order isn't undone
+		std::unique_ptr<QThread> other;
+		std::atomic_bool held{false};
+		other.reset(QThread::create([&] {
+			QLockFile lock(BoothFiles::settingsLock());
+			if (!lock.tryLock(0))
+				return;
+			held = true;
+			QThread::msleep(1200);
+			QJsonObject theirs = kept;
+			theirs["order"] = QJsonArray{"x2", later, "x1"};
+			BoothFiles::writeJson(orderFile, theirs);
+		}));
+		other->start();
+		while (!held && other->isRunning())
+			QThread::msleep(5);
+		const QString last = ask(540000);
+		other->wait();
+		CHECK(BoothFiles::readJson(orderFile).value("order").toArray() == (QJsonArray{"x2", last, "x1"}));
+		QFile::remove(QDir(BoothFiles::jobs()).filePath(last + ".json"));
 		BoothFiles::writeJson(orderFile, kept);
 		CHECK(count() == had);
 	}
@@ -665,6 +794,7 @@ int main()
 	CHECK(find(again.list(file), "a").value("n").toInt() == 1);
 
 	testVideoAndClipFiles();
+	testOrder();
 
 	std::printf(fails ? "%d failed\n" : "all passed\n", fails);
 	return fails ? 1 : 0;

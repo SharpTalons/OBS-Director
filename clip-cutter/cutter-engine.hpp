@@ -86,6 +86,8 @@ struct CutterSettings {
 	static CutterSettings load();
 	/* [orderMoved]: [order] is the person's new one; else the file keeps its own */
 	void save(bool orderMoved = false) const;
+	/* save() without taking the lock (BoothFiles::settingsLock): for who holds it already */
+	void write(bool orderMoved) const;
 	QString videosDir() const;
 	QString backupsDir() const;
 };
@@ -137,9 +139,14 @@ public:
 	void cancel(const QString &id);
 	void setPaused(const QString &id, bool paused);
 	void moveJob(const QString &id, int delta);
+	/* a dragged row: right after [above], last when nothing is [below] it, first when nothing is
+	 * above; against the order as it is now */
+	void moveJobTo(const QString &id, const QString &above, const QString &below);
 	void retry(const QString &id);
 	void setMoved(const QString &oldPath, const QString &newPath);
 	void setPausedAll(bool paused);
+	/* a line in cutter/work/log.txt */
+	void log(const QString &line);
 
 	/* the service is on: OBS recording or streaming, as state.json says */
 	bool serviceLive(bool *streaming = nullptr) const;
@@ -258,7 +265,6 @@ private:
 	bool joinAgain(const QString &why);
 	/* stops the video being made; its ffmpeg is waited for before the job starts again */
 	void stopRun();
-	void log(const QString &line);
 	void check();
 	enum class Probe { Ok, Bad, TooLong, Missing };
 	/* ffprobe with [args], the last one the file, in the background */

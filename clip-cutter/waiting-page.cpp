@@ -24,27 +24,40 @@ the Free Software Foundation; either version 2 of the License, or
 #include <QPainter>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 
 using namespace Pages;
 
 namespace {
 /* the handle of a row under Next: drag it up or down; the row follows the mouse and lands where it
- * is let go */
+ * is let go. [dragging] is shared with the page, which holds still meanwhile; [ended] is said however
+ * the drag ends, also when no release comes */
 class DragHandle : public QLabel {
 public:
-	DragHandle(QWidget *row, std::function<void(int centreY)> dropped)
+	DragHandle(QWidget *row, std::shared_ptr<bool> dragging, std::function<void(int centreY)> dropped,
+		   std::function<void()> ended)
 		: QLabel(row),
 		  row(row),
-		  dropped(std::move(dropped))
+		  dragging(std::move(dragging)),
+		  dropped(std::move(dropped)),
+		  ended(std::move(ended))
 	{
 		setPixmap(Kit::glyph("drag", Kit::muted, 24));
 		setFixedSize(24, 24);
 		setCursor(Qt::SizeVerCursor);
 		setToolTip(MainWindow::tr("Drag to change the order"));
 		setAccessibleName(MainWindow::tr("Drag to change the order"));
+	}
+	~DragHandle() override
+	{
+		if (held) {
+			*dragging = false;
+			ended();
+		}
 	}
 
 protected:
@@ -53,25 +66,45 @@ protected:
 		y0 = e->globalPosition().y();
 		top = row->y();
 		row->raise();
+		held = *dragging = true;
 	}
 	void mouseMoveEvent(QMouseEvent *e) override
 	{
-		if (e->buttons() & Qt::LeftButton)
+		if (held && (e->buttons() & Qt::LeftButton))
 			row->move(row->x(), top + int(e->globalPosition().y() - y0));
 	}
 	void mouseReleaseEvent(QMouseEvent *e) override
 	{
+		if (!held)
+			return;
 		const int centre = top + int(e->globalPosition().y() - y0) + row->height() / 2;
-		row->move(row->x(), top);
-		if (dropped)
-			dropped(centre);
+		const auto drop = dropped; /* the move may build this row away */
+		letGo();
+		drop(centre);
+	}
+	bool event(QEvent *e) override
+	{
+		/* another page or window, or the mouse taken away: no release will come */
+		if (held && (e->type() == QEvent::Hide || e->type() == QEvent::UngrabMouse ||
+			     e->type() == QEvent::WindowDeactivate))
+			letGo();
+		return QLabel::event(e);
 	}
 
 private:
+	void letGo()
+	{
+		held = *dragging = false;
+		row->move(row->x(), top);
+		ended();
+	}
 	QWidget *row;
+	std::shared_ptr<bool> dragging;
+	bool held = false;
 	double y0 = 0;
 	int top = 0;
 	std::function<void(int)> dropped;
+	std::function<void()> ended;
 };
 
 /* a row: Up and Down move along, Alt+Up and Alt+Down move the video in the list, Enter its key */
@@ -327,7 +360,8 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 			ahead += jobLength(j);
 		}
 	};
-	if (!force && signature2 == signature) {
+	/* a row held by the mouse isn't built away under it (a phone may move videos meanwhile) */
+	if (*dragging || (!force && signature2 == signature)) {
 		etaUpdate();
 		return;
 	}
@@ -358,16 +392,27 @@ void WaitingPage::refresh(const QJsonArray &jobs, bool force)
 		h->setSpacing(12);
 		if (draggable) {
 			QWidget *rw = r;
-			h->addWidget(new DragHandle(r, [this, id, rw](int centre) {
-				/* where it was let go among the other rows under Next */
-				int to = 0;
-				for (QWidget *o :
-				     rw->parentWidget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly))
-					if (o != rw && nextOrder.contains(o->property("placeKey").toString()) &&
-					    o->geometry().center().y() < centre)
-						to++;
-				moveTo(id, to);
-			}));
+			h->addWidget(new DragHandle(
+				r, dragging,
+				[this, id, rw](int centre) {
+					/* where it was let go among the other rows under Next */
+					int to = 0;
+					for (QWidget *o : rw->parentWidget()->findChildren<QWidget *>(
+						     QString(), Qt::FindDirectChildrenOnly))
+						if (o != rw && nextOrder.contains(o->property("placeKey").toString()) &&
+						    o->geometry().center().y() < centre)
+							to++;
+					if (to == nextOrder.indexOf(id))
+						return;
+					/* by its neighbours: a phone may have moved things since these rows
+					 * were built */
+					QStringList others = nextOrder;
+					others.removeOne(id);
+					engine->moveJobTo(id, to > 0 ? others.value(to - 1) : QString(),
+							  others.value(to));
+				},
+				/* what arrived while the row was held is shown now */
+				[this] { QTimer::singleShot(0, this, &WaitingPage::refreshNow); }));
 		} else {
 			auto *gap = new QWidget(r); /* where the handle stands on the rows under Next */
 			gap->setFixedSize(24, 24);

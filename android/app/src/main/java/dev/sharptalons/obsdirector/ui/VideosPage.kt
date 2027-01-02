@@ -160,7 +160,7 @@ internal fun VideosPage(modifier: Modifier, onBack: () -> Unit, onShow: (String)
     fun share(s: VideoHeld) {
         val r = s.r; val c = s.c
         // a clip's video goes with its note; a file nothing is known of goes as it is
-        if (r != null && c != null) return ShareAsk.open(r, c, video = s.v?.path ?: pathOrAddress(s.address), audio = false)
+        if (r != null && c != null) return ShareAsk.open(r, c, video = s.v?.path ?: pathOrAddress(s.address))
         val path = s.v?.path ?: pathOrAddress(s.address)
         if (path.startsWith("content:")) ShareOut.openSaved(context, Uri.parse(path), s.name) else ShareOut.open(context, File(path), "video/mp4", s.name)
     }

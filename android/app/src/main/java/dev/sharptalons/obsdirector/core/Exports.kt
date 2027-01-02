@@ -21,10 +21,36 @@ import java.io.File
 object Exports {
     const val FOLDER = "Music/OBS Director"
 
-    /** A file name from the clip's name: "2026-11-28 19-02-11 clip 2 – Choir intro". */
-    fun clipFileName(r: Recording, c: Clip): String {
-        val base = c.fullName() ?: "${r.file.substringBeforeLast('.')} clip ${Director.tc(c.startMs).replace(':', '-')}"
-        return base.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().take(120)
+    /**
+     * The name of every file made of a clip, "2027-01-03 10-00-00 – Clip 2 – Choir intro": the OBS recording that holds it
+     * (or, where OBS didn't record, when the session began), its number and its name or note.
+     */
+    fun clipFileName(r: Recording, c: Clip): String = safeName(clipParts(r, c))
+
+    /** A Clip Studio project's file: "Project 1 – " and the clip's. */
+    fun projectFileName(project: String, r: Recording, c: Clip): String = safeName(listOf(project) + clipParts(r, c))
+
+    private fun clipParts(r: Recording, c: Clip): List<String> = listOf(
+        r.homeFile(c)?.substringBeforeLast('.') ?: java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", java.util.Locale.US).format(java.util.Date(r.startedAt)),
+        // a clip from before numbers is told apart by where it starts
+        if (c.number > 0) "Clip ${c.number}" else "Clip at ${Director.tc(c.startMs).replace(':', '-')}",
+        c.label.trim())
+
+    /**
+     * [parts] joined with " – ", safe for any phone or PC: no character a file can't have, at most 120 letters and 200 bytes
+     * (a file system counts bytes, and leaves room for the ending), and no dot or space at the end.
+     */
+    internal fun safeName(parts: List<String>): String {
+        val all = parts.filter { it.isNotBlank() }.joinToString(" – ").replace(Regex("[\\\\/:*?\"<>|\\p{Cc}]"), "_").trim()
+        val out = StringBuilder()
+        var at = 0; var bytes = 0; var letters = 0
+        while (at < all.length && letters < 120) {
+            val p = all.codePointAt(at)
+            val size = if (p < 0x80) 1 else if (p < 0x800) 2 else if (p < 0x10000) 3 else 4
+            if (bytes + size > 200) break
+            out.appendCodePoint(p); bytes += size; letters++; at += Character.charCount(p)
+        }
+        return out.toString().trimEnd(' ', '.', '–').ifEmpty { "Clip" }
     }
 
     /**

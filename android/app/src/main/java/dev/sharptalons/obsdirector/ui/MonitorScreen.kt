@@ -657,6 +657,7 @@ private fun LivePicture() {
                 })
             }
         }, modifier = Modifier.fillMaxSize())
+        KeepScreenOn(frames > 0L)
         if (frames == 0L) Text("Starting the picture…", style = Type.small)
     }
 }

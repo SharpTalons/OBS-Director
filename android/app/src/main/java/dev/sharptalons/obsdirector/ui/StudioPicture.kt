@@ -375,6 +375,7 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
         onDispose { if (player != null && s != null) player.clearSurface(s) }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        KeepScreenOn(player?.playing == true)
         AndroidView(factory = { ctx ->
             SurfaceView(ctx).apply {
                 holder.addCallback(object : SurfaceHolder.Callback {

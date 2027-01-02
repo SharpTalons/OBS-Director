@@ -147,6 +147,6 @@ class ClipTitleTest {
         assertEquals(3, made.number)
         val back = kotlinx.serialization.json.Json.decodeFromString(Clip.serializer(), kotlinx.serialization.json.Json.encodeToString(Clip.serializer(), made))
         assertEquals("Short one", back.title)
-        assertEquals("Short one.m4a", Exports.clipFileName(rec, made) + ".m4a")
+        assertTrue(Exports.clipFileName(rec, made), Exports.clipFileName(rec, made).endsWith(" – Clip 3 – Short one"))
     }
 }

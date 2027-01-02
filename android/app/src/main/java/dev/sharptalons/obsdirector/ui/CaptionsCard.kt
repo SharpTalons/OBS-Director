@@ -134,36 +134,24 @@ internal fun captionDo(act: CaptionAct, r: Recording, c: Clip, setup: () -> Unit
     }
 }
 
-/** The clip page's captions card: nothing for a clip with no sound, or a phone that can't generate them. */
+/** The clip page's captions row: nothing for a clip with no sound, or a phone that can't generate them. [divider]: a line above it. */
 @Composable
-internal fun CaptionsCard(r: Recording, c: Clip) {
+internal fun CaptionsCard(r: Recording, c: Clip, divider: Boolean = false) {
     val words = rememberCaptionCard(r, c) ?: return
     val silent by produceState(false, r, c) { value = withContext(Dispatchers.IO) { noSound(r, c) } }
     if (silent) return
     var setup by remember { mutableStateOf(false) }
+    if (divider) androidx.compose.material3.HorizontalDivider(Modifier.padding(start = 62.dp), color = T.border)
     CaptionCardView(words) { words.act?.let { act -> captionDo(act, r, c) { setup = true } } }
     // each second language that isn't done, in the words the other pages use
     val all by CaptionStore.all.collectAsState()
-    all[c.id]?.let { captions -> captions.tracks.forEach { TrackNotice(captions, it.lang, named = true) } }
+    all[c.id]?.let { captions -> captions.tracks.forEach { Box(Modifier.padding(horizontal = 16.dp)) { TrackNotice(captions, it.lang, named = true) } } }
     if (setup) CaptionSetupSheet { setup = false }
 }
 
 /** Icon, title and line, one key; with large text the key goes under the words. */
 @Composable
 internal fun CaptionCardView(k: CaptionCardWords, onKey: () -> Unit) {
-    val big = bigText()
-    Column(Modifier.fillMaxWidth().testTag("captionsCard").clip(RoundedCornerShape(24.dp)).background(T.surface).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(T.secondaryContainer), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Subtitles, null, tint = T.onSecondaryContainer)
-            }
-            Column(Modifier.weight(1f).semantics(mergeDescendants = true) { }) {
-                Text(k.title, style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = if (k.ready) T.positive else T.text))
-                Text(k.line, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
-            }
-            if (k.key != null && !big) PagePill(k.key, onClick = onKey)
-        }
-        if (k.key != null && big) Box(Modifier.align(Alignment.End)) { PagePill(k.key, onClick = onKey) }
-    }
+    ToolLine({ Icon(Icons.Outlined.Subtitles, null, tint = T.primary) }, k.title, k.line, Modifier.testTag("captionsCard"), if (k.ready) T.positive else T.text,
+        key = k.key?.let { label -> { PagePill(label, onClick = onKey) } })
 }

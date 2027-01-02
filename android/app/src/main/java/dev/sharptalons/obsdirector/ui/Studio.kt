@@ -962,7 +962,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 // a clip's video goes with its note
                 val id = ed.project.key.substringAfterLast('|')
                 val of = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == id }?.let { r to it } }
-                if (of != null) ShareAsk.open(of.first, of.second, video = m.file.path, audio = false, made = true)
+                if (of != null) ShareAsk.open(of.first, of.second, video = m.file.path)
                 else ShareOut.open(context, m.file, "video/mp4", "Share this video")
             }, onEdit = { made = null }) }
             // this window lies over the app's: its messages are said here

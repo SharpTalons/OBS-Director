@@ -126,9 +126,27 @@ internal fun StarToggle(on: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
+/** A full row of the clip page's tools: icon, title and line, one key; with large text the key goes under the words. */
+@Composable
+internal fun ToolLine(icon: @Composable () -> Unit, title: String, line: String, modifier: Modifier = Modifier, titleColor: Color = T.text,
+                      live: Boolean = false, key: (@Composable () -> Unit)? = null) {
+    val big = bigText()
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) { icon() }
+            Column(Modifier.weight(1f).semantics(mergeDescendants = true) { if (live) liveRegion = LiveRegionMode.Polite }) {
+                Text(title, style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = titleColor))
+                Text(line, style = Type.body.copy(color = T.text2, fontFeatureSettings = "tnum"))
+            }
+            if (key != null && !big) key()
+        }
+        if (key != null && big) Box(Modifier.align(Alignment.End)) { key() }
+    }
+}
+
 /**
- * The floating bar at the foot of a clip's page, in the editors' tool style: Edit note, Edit audio, Clip Studio,
- * Share. The keys spread over the width.
+ * The floating bar at the foot of a clip's page and of both players, in the editors' tool style: Rename, Edit audio,
+ * Clip Studio, Share. The keys spread over the width.
  */
 @Composable
 internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Unit, onStudio: () -> Unit, onShare: () -> Unit, modifier: Modifier = Modifier,
@@ -143,7 +161,7 @@ internal fun ClipToolBar(sharing: Boolean, onNote: () -> Unit, onAudio: () -> Un
             .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
             // by their tops, so the icons stay on one line when one label takes two
             verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.SpaceEvenly) {
-            val keys = listOf(Triple("Edit note", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),
+            val keys = listOf(Triple("Rename", Icons.Outlined.Edit, onNote), Triple("Edit audio", Icons.Outlined.ContentCut, onAudio),
                 Triple("Clip Studio", Icons.Outlined.Movie, onStudio), Triple(if (sharing) "Preparing…" else "Share", Icons.Outlined.Share, onShare))
             keys.forEach { (label, icon, act) ->
                 // with large text the key grows to hold its whole label; else the editors' 56 dp key
@@ -350,7 +368,9 @@ internal fun PagePill(label: String, name: String = label, tone: VideoTone = Vid
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () -> Unit, onSecond: () -> Unit = {}) {
+internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () -> Unit, onSecond: () -> Unit = {},
+                           /** a key that can't be used, greyed: where this clip has no video to get */
+                           off: String? = null) {
     var details by rememberSaveable { mutableStateOf(false) }
     val ink = toneInk(card.tone)
     val big = bigText()
@@ -366,7 +386,8 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
         // a longer key, or one that goes with a second, has a line of its own under the words
         val wide = card.button != null && !card.quiet && (card.act == VideoAct.WHEN_READY || card.step == VideoStep.FAILED || card.second != null)
         val end: @Composable () -> Unit = {
-            if (card.button != null && !wide && !card.quiet) PagePill(card.button, card.buttonName ?: card.button, card.tone,
+            if (off != null) PagePill(off, enabled = false) {}
+            else if (card.button != null && !wide && !card.quiet) PagePill(card.button, card.buttonName ?: card.button, card.tone,
                 bright = card.act == VideoAct.EXTRACT || card.act == VideoAct.DOWNLOAD, onClick = onButton)
             else if (card.percent != null) Text(card.percent, style = Type.lead.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = ink, fontFeatureSettings = "tnum"))
         }
@@ -389,7 +410,7 @@ internal fun VideoCardView(card: VideoCard, onButton: () -> Unit, onAgain: () ->
             card.second?.let { QuietKey(it, card.secondName ?: it, onSecond) }
         }
         // the two-part bar: how far the video is extracted on the PC, and how far it is on this phone
-        if (card.step != VideoStep.COMING && card.step != VideoStep.FAILED) Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp).semantics(mergeDescendants = true) {
+        if (off == null && card.step != VideoStep.COMING && card.step != VideoStep.FAILED) Row(Modifier.fillMaxWidth().padding(top = 2.dp, end = 4.dp).semantics(mergeDescendants = true) {
             stateDescription = "${card.extractedLabel} ${(card.extracted * 100).toInt()}%, ${card.phoneLabel} ${(card.toPhone * 100).toInt()}%"
         }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BarPart(card.extracted, card.extractedLabel, if (card.step == VideoStep.EXTRACTING || card.step == VideoStep.WAITING || card.step == VideoStep.UPDATING && card.tone != VideoTone.AMBER) T.primary

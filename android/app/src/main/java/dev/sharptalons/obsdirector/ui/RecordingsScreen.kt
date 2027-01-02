@@ -782,30 +782,14 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         }
     }
 
-    // a clip's ⋮: everything the four buttons each clip had before could do, and more
+    // a clip's ⋮ ([ClipMenu])
     find(menuFor)?.let { x ->
         val (card, video) = rememberRowCard(x)
-        MenuSheet(clipTitle(x.r, x.c), clipLength(x.c.keptMs) + " · " + x.clock,
-            onDismiss = { menuFor = null }) { done ->
-            MenuRow(if (video != null) Icons.Outlined.Headphones else Icons.Outlined.PlayArrow, "Play audio") { done(); playSound(x) }
-            if (video != null) MenuRow(Icons.Outlined.PlayArrow, "Play video") { done(); watch = video.key }
-            MenuRow(Icons.Outlined.Edit, "Edit note") { done(); NoteAsk.open(x.r.file, x.c.id) }
-            MenuRow(Icons.Outlined.ContentCut, "Edit audio") { done(); ClipEditing.open(x.r, x.c) }
-            MenuRow(Icons.Outlined.Movie, "Clip Studio") { done(); ClipStudioing.open(x.r, x.c) }
-            // already asked for: the menu opens the queue instead of offering it again
-            if (card?.step == VideoStep.WAITING || card?.step == VideoStep.EXTRACTING) {
-                MenuRow(Icons.Outlined.Schedule, "In the queue") { done(); queueOpen = true }
-                // and, for the controller, the download asked for ahead of time
-                val later = if (card.act == VideoAct.WHEN_READY) card.buttonName.orEmpty() else null
-                if (later != null) MenuRow(Icons.Outlined.FileDownload, later) { done(); phoneFor = x.id }
-            } else if (card?.act != null) MenuRow(when (card.act) { VideoAct.DOWNLOAD -> Icons.Outlined.FileDownload; VideoAct.UPDATE -> Icons.Outlined.WarningAmber; VideoAct.QUEUE -> Icons.Outlined.Schedule; else -> Icons.Outlined.Laptop },
-                card.buttonName ?: card.button.orEmpty()) { done(); act(x, card.act) }
-            if (card?.again == true) MenuRow(Icons.Outlined.Laptop, "Extract video again") { done(); extract(x) }
-            MenuRow(Icons.Outlined.Share, "Share") { done(); share(x) }
-            MenuRow(Icons.Outlined.Info, "Clip info") { done(); info = x.id }
-            if (video != null) MenuRow(Icons.Outlined.Delete, "Delete video", danger = true) { done(); deleteVideo = video.key }
-            MenuRow(Icons.Outlined.Delete, "Delete clip", danger = true) { done(); confirmClip = x.id }
-        }
+        ClipMenu(ClipMenuAsk(x.r, x.c, video, card,
+            playSound = { playSound(x) }, playVideo = video?.let { v -> { watch = v.key } }, act = { act(x, it) },
+            again = if (x.file != null && x.inFile != null) ({ extract(x) }) else null, anyTime = controller,
+            share = { share(x) }, info = { info = x.id }, deleteVideo = video?.let { v -> { deleteVideo = v.key } },
+            delete = { confirmClip = x.id })) { menuFor = null }
     } ?: menuFor?.let { LaunchedEffect(it) { menuFor = null } }
     find(downloadAsk)?.let { x ->
         val job = videoFile(x.r, x.c, phoneVideos.keys, jobsNow)?.let { f -> Booth.latestVideos(f, jobsNow)[x.c.id] }
@@ -849,16 +833,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
         else VideoPlayer(v, top = (if (x.n > 0) "Clip ${x.n} · " else "") + sessionDateWords(sessionStart(x.r, x.c)), title = clipTitle(x.r, x.c),
             audioFirst = false, r = x.r, c = x.c,
             onEditVideo = { ClipStudioing.open(x.r, x.c) }, onEditAudio = { ClipEditing.open(x.r, x.c) },
-            onShare = { ShareAsk.open(x.r, x.c, video = v.path, audio = false) },
+            onShare = { ShareAsk.open(x.r, x.c, video = v.path) },
             onClose = { watch = null })
     }
-    deleteVideo?.let { key ->
-        ConfirmDelete(title = "Delete this video?",
-            body = "It goes from this phone" + phoneVideos[key]?.savedUri.orEmpty().let { saved ->
-                if (saved.isEmpty()) "" else " and from " + dev.sharptalons.obsdirector.core.SavedFiles.wordsFor(context, saved, dev.sharptalons.obsdirector.core.SavedFiles.VIDEOS)
-            } + ". The clip stays, and the PC still has the video it extracted.",
-            confirmLabel = "Delete video", onConfirm = { PhoneVideos.delete(key) }, onDone = { deleteVideo = null })
-    }
+    deleteVideo?.let { key -> DeleteVideoAsk(key) { deleteVideo = null } }
     if (requestsOpen) MenuSheet("Videos asked for", "Say yes or no to each", onDismiss = { requestsOpen = false }) { VideoRequestsCard() }
     if (tagging) TagChosenSheet(chosenIds.mapNotNull { find(it) }.map { it.r to it.c }, distinctTags(Tag.entries.map { it.id } + clipsAll.flatMap { it.c.tags })) { tagging = false }
     // and the session's own ⋮: play or save its sound, share it, its clip lists, and take it off the list
@@ -1241,7 +1219,7 @@ private fun ObsSheet(o: ObsRecording, v: ObsView, all: List<Recording>, listSent
             if (view.clips.isNotEmpty()) ObsTimeline(o, view.clips, all, onOpenClip)
             // name the clips in one go: the note sheet opens on the first without a note, and its foot moves through the rest
             val bare = view.clips.filter { it.note.isBlank() }
-            if (bare.isNotEmpty()) MenuRow(Icons.Outlined.Edit, if (bare.size == 1) "Add a note to the clip without one" else "Add notes to the ${bare.size} clips without one") {
+            if (bare.isNotEmpty()) MenuRow(Icons.Outlined.Edit, if (bare.size == 1) "Name the clip without one" else "Name the ${bare.size} clips without one") {
                 all.firstOrNull { r -> r.clips.any { it.id == bare.first().id } }?.let { r -> onDismiss(); NoteAsk.open(r.file, bare.first().id) }
             }
             // the booth list on the PC: everyone's clips of this recording, and their videos

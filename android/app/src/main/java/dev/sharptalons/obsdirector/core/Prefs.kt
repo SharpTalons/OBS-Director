@@ -82,6 +82,8 @@ data class Settings(
     val spectrumControlsAway: Boolean = false,
     /** Share sends a clip's note along with it */
     val sendNote: Boolean = true,
+    /** the players show the clip's captions */
+    val ccOn: Boolean = false,
 )
 
 private fun defaultDeviceName(): String {
@@ -146,6 +148,7 @@ object Prefs {
             deskPresence = sp.getBoolean("deskPresence", d.deskPresence),
             spectrumControlsAway = sp.getBoolean("spectrumControlsAway", d.spectrumControlsAway),
             sendNote = sp.getBoolean("sendNote", d.sendNote),
+            ccOn = sp.getBoolean("ccOn", d.ccOn),
         )
     }
 
@@ -198,6 +201,7 @@ object Prefs {
             putBoolean("deskPresence", s.deskPresence)
             putBoolean("spectrumControlsAway", s.spectrumControlsAway)
             putBoolean("sendNote", s.sendNote)
+            putBoolean("ccOn", s.ccOn)
         }.apply()
     }
 }

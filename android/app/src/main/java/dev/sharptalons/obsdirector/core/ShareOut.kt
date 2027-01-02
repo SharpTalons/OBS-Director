@@ -22,13 +22,19 @@ object ShareOut {
 
     /** [note]: a clip's note, sent as words along with the file. Save to phone storage takes the file only. */
     fun open(context: Context, file: File, mime: String, title: String, subject: String? = null, clip: String? = null, cut: String = "", note: String? = null) {
+        val chooser = chooser(context, file, mime, title, subject, clip, cut, note) ?: return
+        dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
+    }
+
+    /** What [open] opens, for a notification to open later; null (and said) when the file can't be shared. */
+    fun chooser(context: Context, file: File, mime: String, title: String, subject: String? = null, clip: String? = null, cut: String = "", note: String? = null): Intent? {
         /* a file outside the folders in share_paths.xml can't be shared: say so, never crash */
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.share", file)
         } catch (e: IllegalArgumentException) {
             AppLog.e("share", "Couldn't share ${file.name}: ${e.message}")
             Director.toast("Couldn't share this file. Settings › Help and about has the log.")
-            return
+            return null
         }
         val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -37,10 +43,9 @@ object ShareOut {
         val save = Intent(context, dev.sharptalons.obsdirector.SaveToPhoneActivity::class.java).setAction(Intent.ACTION_SEND)
             .setType(mime).putExtra(Intent.EXTRA_STREAM, uri).putExtra(EXTRA_NAME, file.name)
         if (clip != null) save.putExtra(EXTRA_CLIP, clip).putExtra(EXTRA_CUT, cut)
-        val chooser = Intent.createChooser(send, title)
+        return Intent.createChooser(send, title)
             .putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(LabeledIntent(save, context.packageName, "Save to phone storage", R.mipmap.ic_launcher)))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        dev.sharptalons.obsdirector.MainIntents.openElsewhere(context, chooser)
     }
 
     /** Shares a video saved where only its content: address reaches it (OBS Director › Videos in Download or a chosen folder). */

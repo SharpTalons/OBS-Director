@@ -130,6 +130,8 @@ data class WorkInput(
     /** clips whose captions were generated lately */
     val captioned: Set<String> = emptySet(),
     val busy: Set<String> = emptySet(),
+    /** videos being made to share, and those waiting their turn */
+    val shares: List<ShareMake.Job> = emptyList(),
     val exporting: Boolean = false,
     val checking: Boolean = false,
     val sending: Set<String> = emptySet(),
@@ -406,6 +408,9 @@ object WorkQueue {
 
     private fun others(i: WorkInput): List<Task> = buildList {
         for (key in i.busy) add(Task("busy:$key", WorkKind.SHARE, if (key == "logsave") "Saving the log" else "Making a file to share", state = WorkState.WORKING))
+        for (j in i.shares) add(Task("share:${j.id}", WorkKind.SHARE, "${j.spec.title}, to share", state = if (j.working) WorkState.WORKING else WorkState.WAITING,
+            percent = j.percent.takeIf { j.working }, left = j.left(i.now), cancel = true, clipId = j.spec.clipId, file = j.spec.file,
+            doing = if (j.spec.save) "Making a video to save" else "Making a video to share"))
         if (i.exporting) add(Task("export", WorkKind.EXPORT, "Exporting a video", state = WorkState.WORKING))
         if (i.checking) add(Task("check", WorkKind.CHECK, "Getting your recordings back", state = WorkState.WORKING))
         for (file in i.sending) add(Task("list:$file", WorkKind.LIST, named(i, file).first, named(i, file).second, WorkState.WORKING, file = file, at = session(i, file).second))

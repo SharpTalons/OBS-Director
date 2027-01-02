@@ -71,7 +71,7 @@ class WorkBrain(private val store: Store) {
         since.keys.retainAll(working.map { it.id }.toSet() + ended)
         if (looked) {
             val speeds = HashMap<WorkKind, Double?>()
-            tasks = tasks.map { t -> t.copy(left = WorkQueue.left(t, speeds.getOrPut(t.kind) { WorkQueue.speed(samples(t.kind)) })) }
+            tasks = tasks.map { t -> t.copy(left = t.left ?: WorkQueue.left(t, speeds.getOrPut(t.kind) { WorkQueue.speed(samples(t.kind)) })) }
         }
 
         val live = tasks.map { it.id }.toSet()

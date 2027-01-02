@@ -97,7 +97,7 @@ object Work {
         merge<Any?>(CaptionMaker.states, CaptionMaker.order, CaptionMaker.stopped, CaptionModel.british.now, CaptionModel.other.now, Busy.now,
             StudioExport.running, RescueRun.running, ClipStore.recordings, Prefs.settings.map { it.hiddenObs }.distinctUntilChanged()),
         merge<Any?>(Translator.now, Translator.stopped, CaptionStore.all, LanguageStore.all),
-        merge<Any?>(net, asked),
+        merge<Any?>(ShareMake.jobs, net, asked),
     ).map { it ?: Unit }
 
     /** What begins, ends or fails: the same sources with how far they are left out. */
@@ -113,7 +113,7 @@ object Work {
             CaptionModel.other.now.map { Triple(it.ready, it.percent != null, it.why) }.distinctUntilChanged()),
         merge<Any?>(Translator.now.map { m -> m.mapValues { it.value.working to it.value.why } }.distinctUntilChanged(), Translator.stopped,
             LanguageStore.all.map { m -> m.mapValues { Triple(it.value.ready, it.value.coming, it.value.why) } }.distinctUntilChanged()),
-        merge<Any?>(net, asked),
+        merge<Any?>(ShareMake.jobs.map { l -> l.map { it.id to it.working } }.distinctUntilChanged(), net, asked),
     ).map { it ?: Unit }
 
     private fun watchNet() {
@@ -166,7 +166,7 @@ object Work {
                 .map { (p, name) -> Download(if (p === CaptionModel.british) "british" else "other", name, p.now.value, p.bytes) } +
                 languageDownloads(),
             translations = translations(facts.keys),
-            busy = Busy.now.value, exporting = StudioExport.running.value.isNotEmpty(), checking = RescueRun.running.value,
+            busy = Busy.now.value, shares = ShareMake.jobs.value, exporting = StudioExport.running.value.isNotEmpty(), checking = RescueRun.running.value,
             sending = Director.sendingLists.value, failedLists = Director.failedLists.value.mapValues { it.value.words },
             clips = facts, sessions = sessions, deleted = ClipStore.deleted.clips.toSet(), monitoring = Director.listening.value)
     }
@@ -275,6 +275,7 @@ object Work {
         override fun downloadStop(pack: String) =
             if (pack.startsWith(LANGUAGE)) LanguageStore.cancel(listOf(pack.removePrefix(LANGUAGE))) else pack(pack).cancel()
         override fun sendList(file: String) = Director.sendClipList(file)
+        override fun shareStop(id: String) = ShareMake.cancel(id)
         override fun say(words: String) = Director.toast(words)
     }
 }

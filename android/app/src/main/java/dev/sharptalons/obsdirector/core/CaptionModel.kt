@@ -122,14 +122,26 @@ object CaptionModel {
         net = network
         canRun = runs
         notify = {}
+        languages = null
         for (pack in packs) { pack.run++; pack.state.value = State(ready = pack.there()) }
     }
 
     /** for tests: what has been asked of the download's thread is done */
     internal fun settle() = thread.submit {}.get()
 
+    /** how far the language downloads are, which share the notification */
+    private var languages: Int? = null
+
     /** The one notification for whatever is coming. */
-    private fun tell() = notify(packs.mapNotNull { it.state.value.percent }.maxOrNull())
+    @Synchronized
+    private fun tell() = notify((packs.mapNotNull { it.state.value.percent } + listOfNotNull(languages)).maxOrNull())
+
+    @Synchronized
+    internal fun languagesAt(percent: Int?) {
+        if (percent == languages) return
+        languages = percent
+        tell()
+    }
 
     /**
      * After a model wouldn't load, or took the app down: are [pack]'s files still what was downloaded? A damaged one goes,
@@ -228,7 +240,7 @@ object CaptionModel {
 
     internal fun noRoom() = "Not enough room: $SIZE is needed"
 
-    private object PhoneNet : Net {
+    internal object PhoneNet : Net {
         private fun now() = app?.getSystemService(ConnectivityManager::class.java)?.let { m -> m.getNetworkCapabilities(m.activeNetwork) }
         override fun online() = now()?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         override fun unmetered() = now()?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
@@ -257,7 +269,7 @@ object CaptionModel {
         }
     }
 
-    private fun open(url: String, from: Long, anyNetwork: Boolean): HttpURLConnection {
+    internal fun open(url: String, from: Long, anyNetwork: Boolean, net: Net = this.net): HttpURLConnection {
         if (!net.online()) throw Why("No internet")
         if (!anyNetwork && !net.unmetered()) throw Mobile()
         var at = URL(url)

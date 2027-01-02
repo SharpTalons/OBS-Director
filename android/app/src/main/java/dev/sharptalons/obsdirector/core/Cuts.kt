@@ -40,8 +40,11 @@ object Cuts {
         return parts.lastIndex to parts.last().toMs
     }
 
-    /** The recording time a part's first moment stands for: -1 for none. */
-    private fun recStart(p: VideoPart): Long = if (p.path.isEmpty()) p.fromMs else p.fileMs
+    /** The recording time a part's first moment stands for: -1 for none (also a part of another video than the clip's). */
+    private fun recStart(p: VideoPart): Long = if (p.src.isNotEmpty()) -1 else if (p.path.isEmpty()) p.fromMs else p.fileMs
+
+    /** Whether [a] and [b] are of the same file of the same source (the same clip added twice is two sources). */
+    private fun sameFile(a: VideoPart, b: VideoPart) = a.path == b.path && a.src == b.src
 
     /** [p] with its file range moved to [from]..[to], its [VideoPart.fileMs] by the same amount as its start. */
     private fun ranged(p: VideoPart, from: Long, to: Long): VideoPart =
@@ -64,6 +67,21 @@ object Cuts {
             s += p.lengthMs
         }
         return parts
+    }
+
+    /** [parts] with those in [range] taken out and put back before place [to] of the rest. */
+    fun move(parts: List<VideoPart>, range: IntRange, to: Int): List<VideoPart> {
+        val order = order(parts.size, range, to)
+        return if (order == parts.indices.toList()) parts else order.map { parts[it] }
+    }
+
+    /** [move] as the old places in their new order. */
+    fun order(size: Int, range: IntRange, to: Int): List<Int> {
+        val all = (0 until size).toList()
+        if (range.isEmpty() || range.first < 0 || range.last >= size) return all
+        val rest = all.filter { it !in range }.toMutableList()
+        rest.addAll(to.coerceIn(0, rest.size), range.toList())
+        return rest
     }
 
     /** Takes part [i] out; the last part can't go, nor can the project get shorter than [MIN_TOTAL]. */
@@ -105,7 +123,7 @@ object Cuts {
     fun trimStart(parts: List<VideoPart>, i: Int, toFileMs: Long, fileLen: Long, fileStart: Long = 0): List<VideoPart> {
         val p = parts.getOrNull(i) ?: return parts
         var lo = fileStart.coerceAtLeast(0)
-        for ((j, q) in parts.withIndex()) if (j != i && q.path == p.path && q.toMs <= p.fromMs) lo = maxOf(lo, q.toMs)
+        for ((j, q) in parts.withIndex()) if (j != i && sameFile(q, p) && q.toMs <= p.fromMs) lo = maxOf(lo, q.toMs)
         if (p.fileMs >= 0) lo = maxOf(lo, p.fromMs - p.fileMs)
         lo = minOf(lo, p.fromMs)
         var hi = minOf(p.toMs - MIN_PART, p.fromMs + (total(parts) - MIN_TOTAL).coerceAtLeast(0))
@@ -121,7 +139,7 @@ object Cuts {
         val p = parts.getOrNull(i) ?: return parts
         // a file of unknown length ([fileLen] 0: its source is missing) gives nothing more: the end can come in, not go out
         var hi = if (fileLen > 0) fileLen else p.toMs
-        for ((j, q) in parts.withIndex()) if (j != i && q.path == p.path && q.fromMs >= p.toMs) hi = minOf(hi, q.fromMs)
+        for ((j, q) in parts.withIndex()) if (j != i && sameFile(q, p) && q.fromMs >= p.toMs) hi = minOf(hi, q.fromMs)
         hi = maxOf(hi, p.toMs)
         val lo = minOf(maxOf(p.fromMs + MIN_PART, p.toMs - (total(parts) - MIN_TOTAL).coerceAtLeast(0)), p.toMs)
         val now = toFileMs.coerceAtLeast(lo).coerceAtMost(hi)
@@ -134,17 +152,17 @@ object Cuts {
         val probe = if (end) t - 1 else t
         var s = 0L
         for (p in old) {
-            if (probe >= s && probe < s + p.lengthMs) return placeIn(now, p.path, p.fromMs + (probe - s))?.let { if (end) it + 1 else it }
+            if (probe >= s && probe < s + p.lengthMs) return placeIn(now, p, p.fromMs + (probe - s))?.let { if (end) it + 1 else it }
             s += p.lengthMs
         }
         // past the end: the end of the new project
         return if (!end && old.isNotEmpty() && t >= s) total(now) else null
     }
 
-    private fun placeIn(parts: List<VideoPart>, path: String, fileTime: Long): Long? {
+    private fun placeIn(parts: List<VideoPart>, of: VideoPart, fileTime: Long): Long? {
         var s = 0L
         for (q in parts) {
-            if (q.path == path && fileTime >= q.fromMs && fileTime < q.toMs) return s + (fileTime - q.fromMs)
+            if (sameFile(q, of) && fileTime >= q.fromMs && fileTime < q.toMs) return s + (fileTime - q.fromMs)
             s += q.lengthMs
         }
         return null
@@ -161,7 +179,7 @@ object Cuts {
             val fa = p.fromMs + (a - ps); val fb = fa + (b - a)
             var ns = 0L
             for (q in now) {
-                if (q.path == p.path) {
+                if (sameFile(q, p)) {
                     val x = maxOf(fa, q.fromMs); val y = minOf(fb, q.toMs)
                     if (y > x) { lo = minOf(lo, ns + x - q.fromMs); hi = maxOf(hi, ns + y - q.fromMs) }
                 }
@@ -229,7 +247,7 @@ object Cuts {
             val r = recStart(p)
             if (r < 0) continue
             // what [now] keeps of this part's file range, then what's left of it
-            val kept = now.filter { it.path == p.path }.map { it.fromMs to it.toMs }
+            val kept = now.filter { sameFile(it, p) }.map { it.fromMs to it.toMs }
             for ((a, b) in VideoEdit.minus(listOf(p.fromMs to p.toMs), kept)) gone += (a - p.fromMs + r) to (b - p.fromMs + r)
         }
         return mergeRanges(gone)

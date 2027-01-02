@@ -35,11 +35,11 @@ internal object StudioImports {
     /** The project was deleted: nothing lands in it any more. */
     fun forget(key: String) { deleted += key; left -= key }
 
-    /** Copies something in with [get] (null: it failed, and said so) and puts it into [ed]'s project with [put]. */
-    fun <T : Any> bring(ed: StudioEditor, get: suspend () -> T?, put: StudioProject.(T) -> StudioProject, then: (T) -> Unit = {}) {
+    /** Copies something in with [get] (null: it failed, and said so) and puts it into [ed]'s project with [put]; its job, to cancel. */
+    fun <T : Any> bring(ed: StudioEditor, get: suspend () -> T?, put: StudioProject.(T) -> StudioProject, then: (T) -> Unit = {}): kotlinx.coroutines.Job {
         val key = ed.project.key
         coming[key] = (coming[key] ?: 0) + 1
-        scope.launch {
+        return scope.launch {
             try {
                 val got = get() ?: return@launch
                 land(key) { put(got) }
@@ -86,7 +86,7 @@ internal object StudioImports {
         var unchanged = true
         fun after(p: StudioProject): StudioProject {
             unchanged = work(p) == work(pressed)
-            return if (unchanged) p.copy(parts = made.parts, words = made.words, photos = made.photos, follows = movedFollows(p.follows, from, to))
+            return if (unchanged) repointed(p, from, to).copy(parts = made.parts, words = made.words, photos = made.photos, follows = movedFollows(p.follows, from, to))
             else repointed(p, from, to)
         }
         if (live != null) {

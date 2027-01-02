@@ -49,6 +49,7 @@ class DirectorApp : Application() {
         dev.sharptalons.obsdirector.core.CaptionStore.load(this)
         dev.sharptalons.obsdirector.core.CaptionSettings.load(this)
         dev.sharptalons.obsdirector.core.CaptionModel.init(this)
+        dev.sharptalons.obsdirector.core.LanguageStore.init(this)
         dev.sharptalons.obsdirector.core.CaptionMaker.start(this)
         dev.sharptalons.obsdirector.core.Feedback.init(this)
         UpdateController.init(this)

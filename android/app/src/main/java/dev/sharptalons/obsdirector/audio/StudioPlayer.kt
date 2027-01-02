@@ -1,3 +1,5 @@
+@file:androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+
 package dev.sharptalons.obsdirector.audio
 
 import android.content.Context
@@ -32,9 +34,22 @@ import kotlin.math.abs
  * It gives way to other apps as a player does: the parts' player sees to it, and by the clock (when that holds nothing) [PlayFocus].
  */
 class StudioPlayer(context: Context) {
-    /** [fromMs]..[toMs] of [file]; only pieces with [toMs] after [fromMs] are played. */
-    data class Piece(val file: File, val fromMs: Long, val toMs: Long) {
+    /** [fromMs]..[toMs] of [file] ([file] null: that long of silence, no picture); only pieces with [toMs] after [fromMs] are played. */
+    data class Piece(val file: File?, val fromMs: Long, val toMs: Long) {
         val lengthMs: Long get() = toMs - fromMs
+
+        companion object {
+            /**
+             * [fromMs]..[toMs] of a sound [file] [fileMs] long (0: not known): silence for what is before it begins or after it
+             * ends, so that together they are always as long as was asked.
+             */
+            fun within(file: File, fromMs: Long, toMs: Long, fileMs: Long): List<Piece> {
+                val a = maxOf(0, fromMs)
+                val z = if (fileMs > 0) minOf(toMs, fileMs) else toMs
+                if (z <= a) return listOf(Piece(null, 0, toMs - fromMs))
+                return listOf(Piece(null, 0, a - fromMs), Piece(file, a, z), Piece(null, 0, toMs - z)).filter { it.lengthMs > 0 }
+            }
+        }
     }
 
     /** The parts can play: there is at least one, and every file is there and was read without error. */
@@ -56,9 +71,50 @@ class StudioPlayer(context: Context) {
     /** The loudness, from 0, of the clip's sound and of the song at a moment of the project. Read about 20 times a second while playing. */
     var gains: (Long) -> Pair<Float, Float> = { 1f to 1f }
 
+    /** The loudness of track [setTracks]' row at a moment of the project. */
+    var trackGains: (Int, Long) -> Float = { _, _ -> 1f }
+    /** The level of the layer each of them plays at that moment ([gains] is how loud it is): over 1 the sound is boosted. */
+    var levels: (Long) -> Pair<Float, Float> = { 1f to 1f }
+    var trackLevels: (Int, Long) -> Float = { _, _ -> 1f }
+    private val mainBoost = Boost()
+    private val songBoost = Boost()
+
     private val handler = Handler(Looper.getMainLooper())
+    /** the unlinked sounds: a player for each row, kept in step like the song */
+    private var tracks: List<Track> = emptyList()
+
+    private class Track(val player: ExoPlayer, val pieces: List<Piece>, val boost: Boost) {
+        val starts = LongArray(pieces.size).also { var s = 0L; pieces.forEachIndexed { i, x -> it[i] = s; s += x.lengthMs } }
+        val length = pieces.sumOf { it.lengthMs }
+        var seekedAt = 0L
+        fun position() = starts.getOrElse(player.currentMediaItemIndex) { 0 } + player.currentPosition.coerceAtLeast(0)
+        fun seek(t: Long) {
+            val i = starts.indexOfLast { it <= t }.coerceAtLeast(0)
+            player.seekTo(i, (t - starts[i]).coerceIn(0, pieces[i].lengthMs))
+            seekedAt = System.currentTimeMillis()
+        }
+    }
+
+    /** The sounds played beside the row, each list one player's: silence ([Piece.file] null) and sounds in order from 0. */
+    fun setTracks(rows: List<List<Piece>>) {
+        mainThread()
+        if (released) return
+        val wanted = rows.map { row -> row.filter { it.toMs > it.fromMs }.map { if (it.file?.exists() == false) Piece(null, 0, it.lengthMs) else it } }
+        if (wanted == tracks.map { it.pieces }) return
+        tracks.forEach { it.player.release() }
+        tracks = wanted.map { row ->
+            val boost = Boost()
+            val player = build(appContext, focus = false, boost)
+            sources(player, row)
+            player.prepare()
+            Track(player, row, boost)
+        }
+        val at = position()
+        tracks.forEach { it.seek(at); it.player.playWhenReady = playing }
+        applyGains(at)
+    }
     private var released = false
-    private var main: ExoPlayer? = build(context, focus = true)
+    private var main: ExoPlayer? = build(context, focus = true, mainBoost)
     private var song: ExoPlayer? = null
     private val appContext: Context = context.applicationContext
     private var pieces: List<Piece> = emptyList()
@@ -80,7 +136,7 @@ class StudioPlayer(context: Context) {
         override fun onPlaybackStateChanged(state: Int) {
             if (state == Player.STATE_ENDED) {
                 ended = true; playing = false
-                song?.pause()
+                song?.pause(); tracks.forEach { it.player.pause() }
                 handler.removeCallbacks(tick)
             }
         }
@@ -98,7 +154,7 @@ class StudioPlayer(context: Context) {
             ready = false; playing = false; silent = false
             resting = at
             handler.removeCallbacks(tick)
-            main?.pause(); song?.pause()
+            main?.pause(); song?.pause(); tracks.forEach { it.player.pause() }
         }
     }
 
@@ -110,19 +166,20 @@ class StudioPlayer(context: Context) {
                 // the clock reached the end: as the player's own end
                 ended = true; playing = false; silent = false
                 clockFocus.release()
-                song?.pause()
+                song?.pause(); tracks.forEach { it.player.pause() }
                 return
             }
             applyGains(at)
             syncSong(at)
+            syncTracks(at)
             handler.postDelayed(this, TICK_MS)
         }
     }
 
     init { main?.addListener(listener); newest = java.lang.ref.WeakReference(this) }
 
-    private fun build(context: Context, focus: Boolean): ExoPlayer =
-        ExoPlayer.Builder(context.applicationContext)
+    private fun build(context: Context, focus: Boolean, boost: Boost): ExoPlayer =
+        ExoPlayer.Builder(context.applicationContext, boost.renderers(context.applicationContext))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), focus)
             .setHandleAudioBecomingNoisy(focus)
             .build()
@@ -139,7 +196,7 @@ class StudioPlayer(context: Context) {
         val p = main ?: return false
         val wanted = list.filter { it.toMs > it.fromMs }
         // the same parts, playable as they are (or with the same file still missing): nothing to build again
-        if (wanted == pieces && (ready || pieces.any { !it.file.exists() })) return false
+        if (wanted == pieces && (ready || pieces.any { it.file?.exists() == false })) return false
         builds++
         val keep = position()
         val wasSilent = silent
@@ -149,7 +206,7 @@ class StudioPlayer(context: Context) {
         lengthMs = pieces.sumOf { it.lengthMs }
         resting = keep.coerceIn(0, lengthMs)
         ended = false
-        if (pieces.isEmpty() || pieces.any { !it.file.exists() }) {
+        if (pieces.isEmpty() || pieces.any { it.file?.exists() == false }) {
             p.stop(); p.clearMediaItems()
             val again = playing && wasSilent
             ready = false; playing = false
@@ -158,15 +215,24 @@ class StudioPlayer(context: Context) {
             return true
         }
         val wasPlaying = playing
-        p.setMediaItems(pieces.map { x ->
-            MediaItem.Builder().setUri(Uri.fromFile(x.file)).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(x.fromMs.coerceAtLeast(0)).setEndPositionMs(x.toMs).build()).build()
-        }, false)
+        sources(p, pieces)
         p.prepare()
         ready = true
         seek(resting)
         if (wasPlaying) play()
         return true
+    }
+
+    /** [list] as [p]'s playlist, silences included. */
+    private fun sources(p: ExoPlayer, list: List<Piece>) {
+        fun item(x: Piece, file: File) = MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder().setStartPositionMs(x.fromMs.coerceAtLeast(0)).setEndPositionMs(x.toMs).build()).build()
+        if (list.all { it.file != null }) p.setMediaItems(list.map { item(it, it.file!!) }, false)
+        else {
+            val files = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(appContext)
+            p.setMediaSources(list.map { x -> x.file?.let { files.createMediaSource(item(x, it)) }
+                ?: androidx.media3.exoplayer.source.SilenceMediaSource(x.lengthMs * 1000) }, false)
+        }
     }
 
     /** The song: [file] (null: none) from its [startMs] at the project's time 0. Missing file: no song. */
@@ -178,7 +244,7 @@ class StudioPlayer(context: Context) {
             song?.release(); song = null; songLoaded = false; songFile = null
             return
         }
-        val s = song ?: build(appContext, focus = false).also { song = it }
+        val s = song ?: build(appContext, focus = false, songBoost).also { song = it }
         if (!songLoaded || file != songFile) {
             // a new song: loaded; the same one starting elsewhere (the Starts at slider) only moves
             songBuilds++
@@ -213,6 +279,7 @@ class StudioPlayer(context: Context) {
             silent = true; clockFrom = resting; clockAt = android.os.SystemClock.elapsedRealtime()
         }
         song?.playWhenReady = true
+        tracks.forEach { it.seek(position()); it.player.playWhenReady = true }
         playing = true
         handler.removeCallbacks(tick)
         handler.post(tick)
@@ -224,7 +291,7 @@ class StudioPlayer(context: Context) {
         clockFocus.paused()
         if (silent) resting = position()
         silent = false
-        main?.pause(); song?.pause()
+        main?.pause(); song?.pause(); tracks.forEach { it.player.pause() }
         playing = false
         handler.removeCallbacks(tick)
     }
@@ -242,6 +309,7 @@ class StudioPlayer(context: Context) {
             p.seekTo(i, (to - starts[i]).coerceAtMost(pieces[i].lengthMs))
         }
         song?.let { if (songLoaded) { it.seekTo(songStartMs + to); songSeekedAt = System.currentTimeMillis() } }
+        tracks.forEach { it.seek(to) }
         applyGains(to)
     }
 
@@ -281,14 +349,31 @@ class StudioPlayer(context: Context) {
         playing = false; ready = false
         handler.removeCallbacksAndMessages(null)
         clockFocus.release()
-        main?.release(); song?.release()
-        main = null; song = null
+        main?.release(); song?.release(); tracks.forEach { it.player.release() }
+        main = null; song = null; tracks = emptyList()
     }
 
     private fun applyGains(at: Long) {
         val (clip, music) = runCatching { gains(at) }.getOrDefault(1f to 1f)
-        main?.volume = clip.takeIf { !it.isNaN() }?.coerceIn(0f, 1f) ?: 1f
-        song?.volume = music.takeIf { !it.isNaN() }?.coerceIn(0f, 1f) ?: 1f
+        val (clipLevel, musicLevel) = runCatching { levels(at) }.getOrDefault(1f to 1f)
+        // over 100% the samples are boosted and the player's volume says the rest (a fade, the lowering for speech)
+        fun set(p: ExoPlayer?, boost: Boost, level: Float, gain: Float) {
+            boost.level = level
+            p?.volume = gain.takeIf { !it.isNaN() }?.let { it / maxOf(1f, level) }?.coerceIn(0f, 1f) ?: 1f
+        }
+        set(main, mainBoost, clipLevel, clip)
+        set(song, songBoost, musicLevel, music)
+        tracks.forEachIndexed { i, t -> set(t.player, t.boost, runCatching { trackLevels(i, at) }.getOrDefault(1f), runCatching { trackGains(i, at) }.getOrDefault(1f)) }
+    }
+
+    /** Keeps each unlinked sound with the row, as the song is kept. */
+    private fun syncTracks(at: Long) {
+        val going = main?.isPlaying == true || silent
+        for (t in tracks) {
+            val on = going && at < t.length
+            if (t.player.playWhenReady != on) t.player.playWhenReady = on
+            if (on && abs(t.position() - at) > MAX_DRIFT_MS && System.currentTimeMillis() - t.seekedAt > 300) t.seek(at)
+        }
     }
 
     /** Keeps the song with the clip: playing while it plays, and within 80 ms of where it should be. */

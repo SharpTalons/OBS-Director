@@ -3,6 +3,18 @@
 package dev.sharptalons.obsdirector.ui
 
 import android.graphics.Bitmap
+import dev.sharptalons.obsdirector.core.Feedback
+import dev.sharptalons.obsdirector.core.PhoneVideos
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.LastPage
+import androidx.compose.material.icons.outlined.FirstPage
+import dev.sharptalons.obsdirector.core.VideoEdit
+import dev.sharptalons.obsdirector.core.Layers
+import dev.sharptalons.obsdirector.core.AddedVideo
+import androidx.compose.material.icons.outlined.VideoCall
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.runtime.collectAsState
 import androidx.compose.material.icons.outlined.VerticalAlignBottom
@@ -14,8 +26,15 @@ import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.Captions
 import dev.sharptalons.obsdirector.core.CaptionVideo
+import dev.sharptalons.obsdirector.core.Languages
 import dev.sharptalons.obsdirector.core.CaptionStyle
 import dev.sharptalons.obsdirector.core.CaptionStore
+import dev.sharptalons.obsdirector.core.CaptionTracks
+import dev.sharptalons.obsdirector.core.ExportFiles
+import dev.sharptalons.obsdirector.core.TrackLine
+import dev.sharptalons.obsdirector.core.TrackState
+import dev.sharptalons.obsdirector.core.Translator
+import dev.sharptalons.obsdirector.core.CaptionLayer
 import dev.sharptalons.obsdirector.core.CaptionLine
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -150,6 +169,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.transformer.Transformer
 import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.audio.PlayFocus
+import dev.sharptalons.obsdirector.audio.Loud
 import dev.sharptalons.obsdirector.audio.StudioPlayer
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Cuts
@@ -170,6 +190,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -192,6 +213,10 @@ internal sealed interface Pick {
     /** a part of the clip's sound (and its video) */
     data class Part(val index: Int) : Pick
     data object Music : Pick
+    /** a sound that was unlinked from its picture ([SoundPart.id]) */
+    data class Sound(val id: String) : Pick
+    /** a caption line on its lane */
+    data class Line(val id: String) : Pick
     /** the captions on the picture: their place and size */
     data object Captions : Pick
 }
@@ -200,7 +225,7 @@ internal sealed interface Pick {
 internal data class StudioSource(val file: File, val fromMs: Long, val lengthMs: Long)
 
 /** The sliders that can take the tool row's place. */
-internal enum class StudioSlider { SOUND_VOLUME, MUSIC_VOLUME, MUSIC_START }
+internal enum class StudioSlider { MUSIC_START }
 
 /**
  * The studio's own state, outside the project: the tab, what is chosen, the playhead, the zoom, cutting out, the open sliders and
@@ -218,6 +243,26 @@ internal class StudioUi(startTab: StudioCat) {
     var cutMark by mutableStateOf<Long?>(null)
     var slider by mutableStateOf<StudioSlider?>(null)
     var fullScreen by mutableStateOf(false)
+    /** the lane whose head was tapped last */
+    var lane by mutableStateOf<String?>(null)
+    /** the Add video sheet is open */
+    var addingVideo by mutableStateOf(false)
+    /** an audio lane's tools show its fades instead of its level */
+    var fading by mutableStateOf(false)
+    /** each video file's width over height and frame size, as they are read; and the files that aren't on the phone */
+    val sizes = mutableStateMapOf<String, Pair<Int, Int>>()
+    var missing by mutableStateOf(emptySet<String>())
+    /** the source each caption line shown is of */
+    var captionSources: Map<String, String> = emptyMap()
+    /** the second languages the project has, and their lines that are behind the first captions' words */
+    var languages by mutableStateOf(emptyList<String>())
+    var stale by mutableStateOf(emptyMap<String, StaleLine>())
+    /** the captions being styled: "" the captions themselves, else a second language */
+    var captionLang by mutableStateOf("")
+
+    /** The shape of [p]'s own frame: its first video's, else what the studio [side] says. */
+    fun videoAspect(p: StudioProject, side: StudioSide): Float? =
+        VideoEdit.firstVideo(p.parts)?.let { sizes[it.path] }?.let { (w, h) -> w.toFloat() / h.coerceAtLeast(1) } ?: side.videoAspect
     var askStartAgain by mutableStateOf(false)
     /** the words in the word sheet, and whether they are new */
     var editing by mutableStateOf<WordBlock?>(null)
@@ -231,6 +276,8 @@ internal class StudioUi(startTab: StudioCat) {
     var tracking: StudioTracking? = null
     /** the music's lowering for speech as the preview has it, for a save that makes the video */
     var duck: FloatArray = FloatArray(0)
+    /** what everything is turned down by where the sounds together would clip, as the preview has it */
+    var mix: FloatArray = FloatArray(0)
     val playing: Boolean get() = player?.playing == true
 
     fun seek(ms: Long) { t = ms.coerceAtLeast(0); player?.seek(t) }
@@ -245,29 +292,115 @@ internal class StudioUi(startTab: StudioCat) {
         return p.parts.map { it.path }.distinct().mapNotNull { path -> tracking.track(path, canvas, p.follows)?.let { path to it.path } }.toMap()
     }
     fun pause() { player?.pause() }
-    fun choose(p: Pick?) { chosen = p; slider = null }
+    /** the Move tool: the places of the parts being moved; null: not moving */
+    var moving by mutableStateOf<IntRange?>(null)
+    /** unlinked captions are dragged all together, not one line at a time */
+    var allLines by mutableStateOf(false)
+    fun choose(p: Pick?) { chosen = p; slider = null; lane = null; moving = null }
 }
 
 /** Where a studio's captions come from: its clip, and the session time of a part's first moment (null: it has none). */
 internal class StudioCaptions(val r: Recording, val clip: Clip, val sessionAt: (VideoPart) -> Long?)
 
-/** The clip's captions as project [p] shows them, in its time: none when it has them off. */
-internal fun projectCaptions(from: StudioCaptions?, p: StudioProject): List<CaptionLine> =
-    if (from == null || !p.captions.on) emptyList() else captionsOn(from, p.parts, CaptionStore.of(from.clip.id))
+/** The captions' clip of an added video, and its parts' session times; null from the gallery, or once its clip is gone. */
+internal fun addedCaptions(a: AddedVideo, recordings: List<Recording>): StudioCaptions? {
+    val r = recordings.firstOrNull { it.file == a.clip.substringBefore('|') } ?: return null
+    val c = r.clips.firstOrNull { it.id == a.clip.substringAfter('|') } ?: return null
+    return StudioCaptions(r, c) { part -> if (part.fileMs >= 0) r.fromObsFile(a.obsFile, part.fileMs) else null }
+}
 
-private fun captionsOn(from: StudioCaptions, parts: List<VideoPart>, c: Captions?): List<CaptionLine> =
-    if (c == null) emptyList() else CaptionVideo.onParts(c.lines, parts, from.sessionAt)
+/** Where the captions of source [src] of [p] come from: [own] for the clip's own, else the added video's clip. */
+private fun captionsFrom(own: StudioCaptions?, p: StudioProject, src: String, recordings: List<Recording>): StudioCaptions? =
+    if (src.isEmpty()) own else p.added.firstOrNull { it.id == src }?.let { addedCaptions(it, recordings) }
+
+/** Every video's captions as project [p] shows them, in its time: none when it has them off. */
+internal fun heardCaptions(own: StudioCaptions?, p: StudioProject, recordings: List<Recording> = ClipStore.recordings.value,
+                           of: (String) -> Captions? = CaptionStore::of): List<Layers.Heard> = Layers.captionsOf(p) { src ->
+    captionsFrom(own, p, src, recordings)?.let { from -> of(from.clip.id)?.let { Layers.CaptionSource(it.lines, sessionAt = from.sessionAt) } }
+}
+
+internal fun projectCaptions(from: StudioCaptions?, p: StudioProject): List<CaptionLine> = heardCaptions(from, p).map { it.line }
+
+private fun captionSource(own: StudioCaptions?, p: StudioProject, recordings: List<Recording>, of: (String) -> Captions?): (String) -> Layers.CaptionSource? = { src ->
+    captionsFrom(own, p, src, recordings)?.let { from -> of(from.clip.id)?.let { Layers.CaptionSource(it.lines, it, from.sessionAt) } }
+}
+
+/** A translation behind its words: which, and what is said ("English changed"). */
+internal data class StaleLine(val clip: String, val lang: String, val line: String, val says: String)
+
+/** The second languages of [p] and their lines, in its time. */
+internal class SecondLines(val languages: List<String>, val heard: List<Layers.Heard>, val stale: Map<String, StaleLine>)
+
+internal fun secondLines(own: StudioCaptions?, p: StudioProject, recordings: List<Recording> = ClipStore.recordings.value,
+                         of: (String) -> Captions? = CaptionStore::of): SecondLines {
+    val source = captionSource(own, p, recordings, of)
+    val languages = Layers.languagesOf(p, source)
+    val heard = languages.flatMap { Layers.secondOf(p, it, source) }
+    val behind = HashMap<String, Set<String>>()
+    val stale = heard.mapNotNull { h ->
+        val from = captionsFrom(own, p, h.src, recordings) ?: return@mapNotNull null
+        val c = of(from.clip.id) ?: return@mapNotNull null
+        val ids = behind.getOrPut("${h.src}|${h.lang}") {
+            val track = CaptionTracks.track(c, h.lang) ?: return@getOrPut emptySet()
+            track.lines.filter { CaptionTracks.state(c, track, it) == TrackState.STALE }.mapTo(HashSet()) { it.id }
+        }
+        val line = Layers.trackLineId(h.line.id)
+        if (line !in ids) null else h.line.id to StaleLine(from.clip.id, h.lang, line, "${Languages.name(c.language)} changed")
+    }.toMap()
+    return SecondLines(languages, heard, stale)
+}
+
+/** What the video of [p] has besides the captions themselves: each second language that is on, with its own look. */
+internal fun secondLayers(own: StudioCaptions?, p: StudioProject): List<CaptionLayer> {
+    val second = secondLines(own, p)
+    val seen = Layers.visible(p)
+    return second.languages.map { lang ->
+        CaptionLayer(second.heard.filter { it.lang == lang }.map { it.line }, Layers.styleOf(seen, lang), lang)
+    }.filter { it.style.on && it.lines.isNotEmpty() }
+}
+
+/** The languages of the captions in the video of [p], by name: "English", "French". */
+internal fun languagesIn(own: StudioCaptions?, p: StudioProject, of: (String) -> Captions? = CaptionStore::of): List<String> {
+    val seen = Layers.visible(p)
+    val recordings = ClipStore.recordings.value
+    val first = heardCaptions(own, seen, recordings, of).mapNotNull { h -> captionsFrom(own, p, h.src, recordings)?.let { of(it.clip.id)?.language } }
+    return (first + secondLayers(own, p).map { it.lang }).distinct().map(Languages::name)
+}
+
+/** The look a new second language starts with: the one the person last gave one. Kept apart from the captions' own. */
+internal object SecondLook {
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    fun get(context: android.content.Context): CaptionStyle? = context.getSharedPreferences("studio", 0).getString("secondLook", null)
+        ?.let { runCatching { json.decodeFromString(CaptionStyle.serializer(), it) }.getOrNull() }
+
+    fun keep(context: android.content.Context, style: CaptionStyle) {
+        // (whether it shows is each project's own)
+        context.getSharedPreferences("studio", 0).edit { putString("secondLook", json.encodeToString(CaptionStyle.serializer(), style.copy(on = true))) }
+    }
+}
+
+/** A change of the look of the captions in [lang] ("" the captions themselves). */
+internal fun StudioEditor.style(lang: String, change: CaptionStyle.() -> CaptionStyle) =
+    edit { Layers.withStyle(this, lang, Layers.styleOf(this, lang).change()) }
+
+internal fun StudioEditor.dragStyle(lang: String, change: CaptionStyle.() -> CaptionStyle) =
+    drag { copy(captions = Layers.withStyle(this, lang, Layers.styleOf(this, lang).change()).captions,
+        second = Layers.withStyle(this, lang, Layers.styleOf(this, lang).change()).second) }
 
 /**
  * From a studio to the captions page at the moment being looked at, [line] open when its words were tapped; closing it
  * comes back to the same moment. The page shows them as this project does.
  */
-internal fun openCaptionLines(side: StudioSide, p: StudioProject, ui: StudioUi, line: String? = null) {
-    val from = side.captions ?: return
+internal fun openCaptionLines(side: StudioSide, p: StudioProject, ui: StudioUi, line: String? = null,
+                              lang: String = line?.let(Layers::langOf).orEmpty()) {
+    // a language without a line of its own chosen: the clip of one of its lines
+    val src = (line ?: ui.captionSources.keys.firstOrNull { lang.isNotEmpty() && Layers.langOf(it) == lang })?.let { ui.captionSources[it] }.orEmpty()
+    val from = captionsFrom(side.captions, p, src, ClipStore.recordings.value) ?: return
     ui.pause()
     ClipStudioing.startAt = StudioCat.CAPTIONS
     ClipStudioing.backAt = ui.t
-    CaptionsEditing.open(from.r, from.clip, p.captions.copy(on = true), CaptionVideo.clipMoment(from.clip, p.parts, from.sessionAt, ui.t), line?.substringBefore('#'))
+    CaptionsEditing.open(from.r, from.clip, p.captions.copy(on = true), CaptionVideo.clipMoment(from.clip, p.parts, { if (it.src == src) from.sessionAt(it) else null }, ui.t), line?.let(Layers::trackLineId), lang.ifEmpty { null }, p.second)
 }
 
 /** A new project shows captions when its clip has them. */
@@ -341,6 +474,50 @@ internal fun decodePath(path: String, longest: Int = 720): Bitmap? = runCatching
 }.getOrNull()
 
 /** The words, photos over the video and music of [p] after its parts became [now]: each stays with the moments it was on. */
+/**
+ * What is said of a file [p]'s export needs and hasn't got or can't read (null: all are fine), looked at off the main
+ * thread. [sound] is the clip's own sound file.
+ */
+internal suspend fun unusableFiles(context: android.content.Context, p: StudioProject, side: StudioSide?, sound: File? = side?.sources?.get("")?.file): String? =
+    withContext(Dispatchers.IO) {
+        ExportFiles.unusable(p, { part -> side?.let { videoName(p, it, part) } ?: p.added.firstOrNull { it.id == part.src }?.name ?: File(part.path).name },
+            sound?.let { it.path to "the clip's sound" }) { path, kind -> ExportFiles.check(context, path, kind) }
+    }
+
+/** The parts of [p], its unlinked sounds as parts too: every file it needs. */
+private fun filesOf(p: StudioProject): List<VideoPart> = p.parts + p.freed.map { VideoPart(it.path, it.fromMs, it.toMs, src = it.src) }
+
+/** The lines that say what the lanes leave out of the video: "Hidden: Text 1", "Muted: Audio 2 (Choir)", "Only Audio 2 (Choir) is heard". */
+internal fun leftOut(p: StudioProject, side: StudioSide, captions: Boolean, languages: List<String> = emptyList()): List<String> =
+    leftOut(p, studioRows(p, captions, languages = languages).filter { !it.hint }) { laneName(p, side, it) }
+
+internal fun leftOut(p: StudioProject, rows: List<StudioLane>, name: (StudioLane) -> String): List<String> {
+    fun said(l: StudioLane) = l.label + name(l).let { if (it.isEmpty()) "" else " ($it)" }
+    fun all(list: List<String>) = if (list.size < 2) list.joinToString() else list.dropLast(1).joinToString(", ") + " and " + list.last()
+    val sounds = rows.filter { it.group == LaneGroup.AUDIO }
+    val hidden = rows.filter { it.group != LaneGroup.AUDIO && it.key in p.hidden }
+    val muted = sounds.filter { Layers.trackOf(p, it.key).mute }
+    val only = sounds.filter { Layers.trackOf(p, it.key).only }
+    val heard = only - muted.toSet()
+    return listOfNotNull(
+        hidden.takeIf { it.isNotEmpty() }?.let { "Hidden: " + it.joinToString(", ", transform = ::said) },
+        muted.takeIf { it.isNotEmpty() }?.let { "Muted: " + it.joinToString(", ", transform = ::said) },
+        only.takeIf { it.isNotEmpty() }?.let { if (heard.isEmpty()) "No sound: what is heard alone is muted" else "Only " + all(heard.map(::said)) + if (heard.size == 1) " is heard" else " are heard" },
+    )
+}
+
+/** The first line of a lane's tools: "Audio 2 · Choir · 70%", "Text 1". */
+internal fun laneTitle(p: StudioProject, side: StudioSide, l: StudioLane): String =
+    if (l.group != LaneGroup.AUDIO) listOf(l.label, laneName(p, side, l), if (l.key in p.hidden) "hidden" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    else listOf(l.label, laneName(p, side, l), "${(Layers.trackOf(p, l.key).volume * 100).roundToInt()}%", if (Layers.trackOf(p, l.key).mute) "muted" else "")
+        .filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** What is said when videos of the project aren't on the phone: which, and what to do. */
+internal fun goneWords(p: StudioProject, side: StudioSide, gone: List<VideoPart>): String {
+    val names = gone.map { videoName(p, side, it) }.distinct()
+    return names.joinToString(" and ") + (if (names.size == 1) " isn't" else " aren't") + " on this phone. Delete it from the video to export."
+}
+
 internal fun StudioProject.withParts(now: List<VideoPart>): StudioProject =
     if (now === parts) this else copy(parts = now, words = Cuts.carryWords(words, parts, now), photos = Cuts.carryPhotos(photos, parts, now))
 
@@ -393,6 +570,23 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val video = p.kind == StudioProject.VIDEO
     val total = Cuts.total(p.parts).coerceAtLeast(1)
 
+    // which of the parts' files are gone, and the videos' sizes: read off the main thread
+    val paths = (p.parts.map { it.path } + p.freed.map { it.path }).filter { it.isNotEmpty() }.toSet()
+    LaunchedEffect(paths) { ui.missing = withContext(Dispatchers.IO) { paths.filter { !File(it).exists() }.toSet() } }
+    val videoPaths = p.parts.filter { !VideoEdit.isPicture(it) }.map { it.path }.toSet()
+    LaunchedEffect(videoPaths) {
+        for (path in videoPaths) if (path !in ui.sizes) withContext(Dispatchers.IO) { if (File(path).exists()) VideoEdit.sizeOf(path, false) else null }?.let { ui.sizes[path] = it }
+    }
+
+    // an added video that came anew from the PC, or was saved over, is carried on with
+    val phoneVideos by PhoneVideos.videos.collectAsState()
+    LaunchedEffect(phoneVideos, paths, ui.missing) {
+        val had = ed.project
+        if (had.added.none { it.clip.isNotEmpty() }) return@LaunchedEffect
+        val now = withContext(Dispatchers.IO) { mendAdded(had, phoneVideos.values, ClipStore.recordings.value) }
+        if (now != had && ed.project === had) ed.mend { now }
+    }
+
     // saved by itself: half a second after a change, when it pauses, and on the way out
     LaunchedEffect(ed) {
         snapshotFlow { Triple(ed.project, ui.tab, ui.pxPerMs) }.collectLatest { (now, tab, zoom) ->
@@ -415,7 +609,8 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     val tracking = remember { StudioTracking(context.applicationContext, scope) }.also { ui.tracking = it }
     val tracked = ui.canvasTracked(p)
     fun trackingOff(why: String) { ed.trackOff(); Director.toast(why) }
-    LaunchedEffect(tracked != null, p.parts, p.follows) { if (tracked != null) tracking.find(p.parts, p.follows, ::trackingOff) else tracking.stop() }
+    fun filmed(parts: List<VideoPart>) = parts.filter { !VideoEdit.isPicture(it) }
+    LaunchedEffect(tracked != null, p.parts, p.follows) { if (tracked != null) tracking.find(filmed(p.parts), p.follows, ::trackingOff) else tracking.stop() }
     val lost = if (tracked == null) emptyList() else SubjectPlan.lostSpans(p.parts) { tracking.track(it, tracked, p.follows) }
 
     // the preview: the parts played gaplessly, the song with them
@@ -425,7 +620,23 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     // seek; the new parts are built once, when the gesture ends
     val loaded = remember { arrayOfNulls<List<VideoPart>>(1) }
     val dragging = ed.dragging
-    LaunchedEffect(p.parts, side.sources, dragging) {
+    val heardPlan = remember(p.parts, p.freed, p.tracks, p.soundVolume, p.music, p.added) { Layers.audioPlan(p) }
+    // the unlinked sounds, each row without overlaps played by a player of its own (built when a drag ends)
+    LaunchedEffect(player, heardPlan, side.sources, dragging) {
+        val pl = player ?: return@LaunchedEffect
+        if (dragging) return@LaunchedEffect
+        pl.setTracks(Layers.rows(heardPlan.filter { it.freed }).map { row ->
+            var at = 0L
+            row.flatMap { s ->
+                val src = side.sources[s.path]
+                val gap = StudioPlayer.Piece(null, 0, s.atMs - at)
+                at = s.atMs + (s.toMs - s.fromMs)
+                listOf(gap) + if (src == null) listOf(StudioPlayer.Piece(null, 0, s.toMs - s.fromMs))
+                    else StudioPlayer.Piece.within(src.file, s.fromMs - src.fromMs, s.toMs - src.fromMs, src.lengthMs)
+            }
+        })
+    }
+    LaunchedEffect(p.parts, side.sources, dragging, ui.missing) {
         val pl = player ?: return@LaunchedEffect
         val had = loaded[0]
         if (dragging && had != null) {
@@ -434,11 +645,19 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }
         // playing on: from the moment it was at, found in the new parts
         val at = if (pl.playing && had != null && had != p.parts) Cuts.carry(pl.position(), had, p.parts) ?: ui.t else ui.t
-        val built = pl.setParts(p.parts.map { part ->
+        val built = pl.setParts(p.parts.flatMap { part ->
             val s = side.sources[part.path]
-            // a part nobody can hear: a file that isn't there, so the preview keeps time silently
-            if (s == null) StudioPlayer.Piece(File("/nonexistent/${part.path.hashCode()}"), part.fromMs, part.toMs)
-            else StudioPlayer.Piece(s.file, part.fromMs - s.fromMs, part.toMs - s.fromMs)
+            when {
+                // a closing card, or an added video that is gone: silence of its length, the rest still plays
+                part.card || part.src.isNotEmpty() && s == null || part.path.isEmpty() && p.kind == StudioProject.VIDEO && part.src.isNotEmpty() ->
+                    listOf(StudioPlayer.Piece(null, 0, part.lengthMs))
+                // the clip's own sound nobody can hear: a file that isn't there, so the preview keeps time silently
+                s == null -> listOf(StudioPlayer.Piece(File("/nonexistent/${part.path.hashCode()}"), part.fromMs, part.toMs))
+                // the clip's own sound, which can begin after its video: silence till then, as exported
+                part.path.isEmpty() -> StudioPlayer.Piece.within(s.file, part.fromMs - s.fromMs, part.toMs - s.fromMs, s.lengthMs)
+                // (a video's picture is never cut short for its sound)
+                else -> listOf(StudioPlayer.Piece(s.file, part.fromMs - s.fromMs, part.toMs - s.fromMs))
+            }
         })
         loaded[0] = p.parts
         // nothing new and playing on: left alone (a seek would be heard)
@@ -451,39 +670,59 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     // the loudness of the clip's sound, every 10 ms of the project, for the timeline and lowering the music for speech
     val peaksBy = remember { mutableStateMapOf<String, FloatArray>() }
     LaunchedEffect(side.sources) {
-        for ((path, s) in side.sources) if (path !in peaksBy) {
+        for ((path, s) in side.sources) if (path !in peaksBy && p.parts.none { it.card && it.path == path }) {
             peaksBy[path] = try { PeaksCache.read(context, s.file, s.lengthMs) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { FloatArray(0) }
         }
     }
-    val projectPeaks = remember(p.parts, peaksBy.toMap(), side.sources) {
+    // the speech that is heard, where it is heard: what the song is lowered for
+    val projectPeaks = remember(heardPlan, peaksBy.toMap(), side.sources) {
         val out = FloatArray((Cuts.total(p.parts) / 10).toInt().coerceAtLeast(0))
-        var at = 0
-        for (part in p.parts) {
-            val src = peaksBy[part.path]; val off = side.sources[part.path]?.fromMs ?: 0L
-            val n = (part.lengthMs / 10).toInt()
-            if (src != null) for (k in 0 until n) { val j = ((part.fromMs - off) / 10).toInt() + k; if (at + k in out.indices) out[at + k] = src.getOrElse(j) { 0f } }
-            at += n
+        for (s in heardPlan) {
+            if (s.key == Layers.MUSIC) continue
+            val src = peaksBy[s.path] ?: continue
+            val from = ((s.fromMs - (side.sources[s.path]?.fromMs ?: 0L)) / 10).toInt()
+            val at = (s.atMs / 10).toInt()
+            for (k in 0 until ((s.toMs - s.fromMs) / 10).toInt()) if (at + k in out.indices) out[at + k] = maxOf(out[at + k], src.getOrElse(from + k) { 0f })
         }
         out
     }
     val duck = remember(projectPeaks) { StudioExport.duckCurve(projectPeaks) }
     ui.duck = duck
     var musicPeaks by remember { mutableStateOf(FloatArray(0)) }
+    var musicRead by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(music?.uri) {
         val m = music ?: run { musicPeaks = FloatArray(0); return@LaunchedEffect }
         val f = File(StudioExport.uriOf(m.uri).path ?: "")
         musicPeaks = try { PeaksCache.read(context, f, minOf(m.lengthMs, 15 * 60_000L)) }
             catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { FloatArray(0) }
+        musicRead = m.uri
     }
+    // several loud sounds at once are turned down together: the same curve plays and is exported
+    val mix = remember(heardPlan, projectPeaks, musicPeaks, duck) {
+        Layers.mixCurve(heardPlan, Cuts.total(p.parts)) { s, at ->
+            val list = (if (s.key == Layers.MUSIC) musicPeaks else peaksBy[s.path]) ?: return@mixCurve 0f
+            val from = if (s.key == Layers.MUSIC) 0L else side.sources[s.path]?.fromMs ?: 0L
+            Loud.apply(list.getOrElse(((s.fromMs + (at - s.atMs) - from) / 10).toInt()) { 0f }, s.gain, StudioExport.songGain(s, duck, at))
+        }
+    }
+    ui.mix = mix
+    val mixNow by rememberUpdatedState(mix)
     val pNow by rememberUpdatedState(p)
     val duckNow by rememberUpdatedState(duck)
+    val planNow by rememberUpdatedState(heardPlan)
     LaunchedEffect(player) {
         player?.gains = { at ->
-            val q = pNow
-            val m = q.music
-            (if (m?.only == true) 0f else q.soundVolume) to (m?.let { StudioExport.musicGain(it, duckNow, at, Cuts.total(q.parts)) } ?: 0f)
+            // the picture's own sound, where it is not unlinked or left out
+            val under = planNow.firstOrNull { !it.freed && it.key != Layers.MUSIC && at >= it.atMs && at < it.atMs + it.toMs - it.fromMs }?.gainAt(at) ?: 0f
+            val song = planNow.firstOrNull { it.key == Layers.MUSIC && at >= it.atMs && at < it.atMs + it.toMs - it.fromMs }?.let { StudioExport.songGain(it, duckNow, at) } ?: 0f
+            val together = Layers.mixAt(mixNow, at)
+            under * together to song * together
         }
+        fun on(s: Layers.Sound, at: Long) = at >= s.atMs && at < s.atMs + s.toMs - s.fromMs
+        player?.trackGains = { row, at -> Layers.rows(planNow.filter { it.freed }).getOrNull(row)?.firstOrNull { on(it, at) }?.gainAt(at)?.times(Layers.mixAt(mixNow, at)) ?: 0f }
+        player?.levels = { at -> (planNow.firstOrNull { !it.freed && it.key != Layers.MUSIC && on(it, at) }?.gain ?: 1f) to (planNow.firstOrNull { it.key == Layers.MUSIC }?.gain ?: 1f) }
+        player?.trackLevels = { row, at -> Layers.rows(planNow.filter { it.freed }).getOrNull(row)?.firstOrNull { on(it, at) }?.gain ?: 1f }
     }
     // the playhead follows the sound while it plays
     val playing = player?.playing == true
@@ -498,13 +737,13 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
 
     // the pictures, small: the photos (and the video's along its lane)
     val bitmaps = remember { mutableStateMapOf<String, ImageBitmap>() }
-    val paths = (p.shots.map { it.path } + p.photos.map { it.path } + listOf(p.cover)).filter { it.isNotBlank() }.toSet()
-    LaunchedEffect(paths) {
-        for (path in paths) if (path !in bitmaps) withContext(Dispatchers.IO) { decodePath(path)?.asImageBitmap() }?.let { bitmaps[path] = it }
+    val pictures = (p.shots.map { it.path } + p.photos.map { it.path } + p.parts.filter { it.card }.map { it.path } + listOf(p.cover)).filter { it.isNotBlank() }.toSet()
+    LaunchedEffect(pictures) {
+        for (path in pictures) if (path !in bitmaps) withContext(Dispatchers.IO) { decodePath(path)?.asImageBitmap() }?.let { bitmaps[path] = it }
     }
     val frames = remember { mutableStateMapOf<String, List<Pair<Long, ImageBitmap>>>() }
     if (video) LaunchedEffect(side.sources) {
-        for ((path, s) in side.sources) if (path.isNotEmpty() && path !in frames) frames[path] = withContext(Dispatchers.IO) { filmstrip(s) }
+        for ((path, s) in side.sources) if (path.isNotEmpty() && path !in frames && p.parts.none { it.card && it.path == path }) frames[path] = withContext(Dispatchers.IO) { filmstrip(s) }
     }
 
     // a song from the phone, copied into the app
@@ -536,7 +775,29 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
 
     // the clip's captions as they are now, on the project's parts
     val written by CaptionStore.all.collectAsState()
-    val captionLines = remember(written, p.parts, side.captions) { side.captions?.let { captionsOn(it, p.parts, written[it.clip.id]) }.orEmpty() }
+    val recordings by ClipStore.recordings.collectAsState()
+    val heard = remember(written, recordings, p.parts, p.added, p.freed, p.links, p.captions.on, side.captions) {
+        heardCaptions(side.captions, p, recordings) { written[it] }
+    }
+    val second = remember(written, recordings, p.parts, p.added, p.freed, p.links, side.captions) {
+        secondLines(side.captions, p, recordings) { written[it] }
+    }
+    ui.languages = second.languages
+    ui.stale = second.stale
+    ui.captionSources = (heard + second.heard).associate { it.line.id to it.src }
+    val captionLines = heard.map { it.line }
+    // every layer's lines, told apart by their ids
+    val allLines = captionLines + second.heard.map { it.line }
+    // each language keeps its look with the project: the one last used, and shown as the captions are
+    LaunchedEffect(second.languages, p.second.keys) {
+        val bare = second.languages.filter { it !in ed.project.second }
+        if (bare.isNotEmpty()) ed.mend {
+            val kept = SecondLook.get(context) ?: Layers.SECOND_LOOK
+            copy(second = this.second + bare.associateWith { kept.copy(on = captions.on) })
+        }
+    }
+    // a second language's look that was changed is the next one's start
+    LaunchedEffect(p.second, ui.captionLang) { p.second[ui.captionLang]?.takeIf { ed.canUndo }?.let { SecondLook.keep(context, it) } }
     var renaming by remember { mutableStateOf(false) }
     // the export
     var progress by remember { mutableStateOf<Int?>(null) }
@@ -554,7 +815,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         val about = listOfNotNull(proj.shape?.label ?: if (video) "As filmed" else StudioExport.Shape.TALL.label, "$w × $h", if (proj.small) "WhatsApp size" else null)
         progress = 0
         fun make() {
-        running = side.startExport(proj, duck, out, { progress = it }) { err ->
+        running = side.startExport(proj, ui.duck, out, { progress = it }) { err ->
             running = null
             if (err != null) { progress = null; Director.toast("Couldn't make the video ($err)."); return@startExport }
             // the video is made: it is saved and noted, also if the studio is left now
@@ -570,11 +831,27 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }
         if (running == null) progress = null
         }
-        // with Track subject, the looking finishes first: never a video with the person cut off for want of it
-        if (ui.canvasTracked(proj) == null) make()
-        else waiting = scope.launch {
-            val ready = tracking.ready(proj.parts, proj.follows, ::trackingOff)
+        // the song is lowered where speech is heard: that needs every sound measured first
+        // (and so does turning down sounds that play at once)
+        val together = Layers.rows(Layers.audioPlan(proj)).size > 1
+        val unmeasured = { (proj.music?.duck == true || together) && side.sources.keys.any { path -> path !in peaksBy && proj.parts.none { it.card && it.path == path } } ||
+            together && proj.music != null && musicRead != proj.music.uri }
+        // the key has answered; what needs reading is read before the video is put together
+        waiting = scope.launch {
+            // which files have sound, once each and off the main thread
+            StudioExport.learnSounds(filesOf(proj).map { it.path })
             if (progress == null) return@launch // the export's own Stop: nothing to say
+            // a file that is gone or can't be read is said by name, and nothing is started
+            unusableFiles(context, proj, side)?.let { progress = null; Director.toast(it); return@launch }
+            if (progress == null) return@launch
+            if (unmeasured()) {
+                snapshotFlow { unmeasured() }.first { !it }
+                // the curve is worked out again with the next frame
+                withFrameMillis { }
+            }
+            // with Track subject, the looking finishes first: never a video with the person cut off for want of it
+            val ready = ui.canvasTracked(proj) == null || tracking.ready(filmed(proj.parts), proj.follows, ::trackingOff)
+            if (progress == null) return@launch
             if (ready) make() else { progress = null; tracking.stoppedWhy(ed.project.track)?.let(Director::toast) }
         }
     }
@@ -586,14 +863,14 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
     }
     frame {
         BackHandler(enabled = ui.fullScreen) { ui.fullScreen = false }
-        BackHandler(enabled = !ui.fullScreen && made == null && progress == null && (ui.chosen != null || ui.slider != null || ui.cutMark != null)) {
+        BackHandler(enabled = !ui.fullScreen && made == null && progress == null && (ui.chosen != null || ui.slider != null || ui.cutMark != null || ui.moving != null || ui.lane != null)) {
             ui.cutMark = null; ui.choose(null)
         }
         BackHandler(enabled = made != null) { made = null }
         BackHandler(enabled = ui.panel != null && !ui.fullScreen) { ui.panel = null }
         // the frame as it is at the playhead, for the small pictures of the looks
         val (still, fileMs) = Cuts.at(p.parts, ui.t)
-        val stillNow = if (video) p.parts.getOrNull(still)?.let { part -> frames[part.path]?.minByOrNull { kotlin.math.abs(it.first - fileMs) }?.second }
+        val stillNow = if (video) p.parts.getOrNull(still)?.let { part -> bitmaps[part.path] ?: frames[part.path]?.minByOrNull { kotlin.math.abs(it.first - fileMs) }?.second }
             else (p.shots.firstOrNull()?.path?.let { bitmaps[it] })
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
@@ -602,22 +879,26 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                     onAction = {
                         ui.pause(); if (ed.project.fileName.isBlank()) ed.setFileName(side.suggestedName(ed.project))
                         // captions are never put in the clip's own video: a separate file is offered first
-                        ui.replace = !(ed.project.captions.on && captionLines.isNotEmpty()); ui.exportOpen = true
+                        ui.replace = languagesIn(side.captions, ed.project).isEmpty(); ui.exportOpen = true
                     }, menu = { EditorMenuItem("Rename project", Icons.Outlined.Edit) { renaming = true }; side.menu() })
                 side.banner()
+                CopyingNote(ed.project.key)
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    // the picture keeps at least 45% of the room; the timeline scrolls when its lanes don't fit
                     var transportH by remember { mutableStateOf(52.dp) }
                     val density = androidx.compose.ui.platform.LocalDensity.current
-                    val timelineH = minOf(studioTimelineHeight(p, captionLines.isNotEmpty()), (maxHeight * 0.55f - transportH).coerceAtLeast(96.dp))
+                    // the lanes get the room they need, down to what the picture needs: a wide one can be small, an upright one keeps 45%
+                    val ratio = frameRatio(p, ui.videoAspect(p, side))
+                    val picture = if (ratio >= 1f) minOf(maxWidth / ratio, maxHeight * 0.28f) else maxHeight * 0.45f
+                    val timelineH = minOf(studioTimelineHeight(p, captionLines.isNotEmpty(), density.fontScale, ui.languages),
+                        (maxHeight - transportH - picture).coerceAtLeast(96.dp))
                     Column(Modifier.fillMaxSize()) {
-                        StudioPicture(ed, ui, side, bitmaps, Modifier.weight(1f).fillMaxWidth(), captions = captionLines)
+                        StudioPicture(ed, ui, side, bitmaps, Modifier.weight(1f).fillMaxWidth(), captions = allLines)
                         Box(Modifier.onSizeChanged { transportH = with(density) { it.height.toDp() } }) {
                         EditorTransport(left = { EditorTime(ui.t, total) }, playing = playing, enabled = player != null && !side.loading,
                             onPlay = { if (playing) ui.pause() else player?.play() },
                             right = {
-                                EditorIconButton(Icons.AutoMirrored.Outlined.Undo, "Undo", ed.canUndo) { ed.undo(); ui.choose(null); ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts))) }
-                                EditorIconButton(Icons.AutoMirrored.Outlined.Redo, "Redo", ed.canRedo) { ed.redo(); ui.choose(null); ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts))) }
+                                EditorIconButton(Icons.AutoMirrored.Outlined.Undo, "Undo", ed.canUndo) { ed.undo(); val lane = ui.lane; ui.choose(null); ui.lane = lane; ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts))) }
+                                EditorIconButton(Icons.AutoMirrored.Outlined.Redo, "Redo", ed.canRedo) { ed.redo(); val lane = ui.lane; ui.choose(null); ui.lane = lane; ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts))) }
                                 EditorIconButton(Icons.Outlined.Fullscreen, "Full screen") { ui.fullScreen = true }
                             })
                         }
@@ -632,9 +913,9 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                             }
                         }
                         val panel = ui.panel
-                        if (panel != null) CaptionPanelView(panel, ed, stillNow, frameRatio(p, side.videoAspect), { ui.panel = null },
-                            Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * 0.58f))
-                        else StudioTimeline(ed, ui, side, projectPeaks, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH), lost = lost, captions = captionLines,
+                        if (panel != null) CaptionPanelView(panel, ed, stillNow, frameRatio(p, ui.videoAspect(p, side)), { ui.panel = null },
+                            Modifier.heightIn(max = this@BoxWithConstraints.maxHeight * 0.58f), ui.captionLang)
+                        else StudioTimeline(ed, ui, side, peaksBy, musicPeaks, bitmaps, frames, Modifier.fillMaxWidth().height(timelineH), lost = lost, captions = allLines,
                             onAddWords = { ui.tab = StudioCat.WORDS; addWords(ed, ui, "title") },
                             onAddPhotos = { ui.tab = StudioCat.PICTURE; side.onAddPhotos() },
                             onAddMusic = { ui.tab = StudioCat.SOUND; pickSong.launch("audio/*") })
@@ -643,18 +924,41 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
                 // the tools and the tabs on one band, as in the design
                 Column(Modifier.fillMaxWidth().background(T.surface)) {
                     val slider = ui.slider
+                    // the lane whose head was tapped (or the song chosen on its block), while it is there
+                    val laneKey = ui.lane?.takeIf { ui.chosen == null || ui.chosen == Pick.Music && it == Layers.MUSIC } ?: Layers.MUSIC.takeIf { ui.chosen == Pick.Music }
+                    val laneOpen = laneKey?.let { key -> studioRows(p, captionLines.isNotEmpty(), languages = ui.languages).firstOrNull { it.key == key && !it.hint } }
                     if (ui.panel != null) Unit
                     else if (slider != null) StudioSliderRow(ed, ui, slider, total)
+                    else if (ui.moving != null) MoveTools(ed, ui)
+                    else if (slider == null && ui.cutMark == null && laneOpen != null) {
+                        LaneTitle(laneTitle(p, side, laneOpen)) { ui.choose(null) }
+                        when {
+                            laneOpen.group == LaneGroup.AUDIO -> AudioPanel(ed, ui, side, laneOpen.key, {
+                                if (!playing) 0f else levelAt(heardPlan, laneOpen.key, ui.t, { s -> if (s.key == Layers.MUSIC) musicPeaks else peaksBy[s.path] },
+                                    { s -> if (s.key == Layers.MUSIC) 0L else side.sources[s.path]?.fromMs ?: 0L }, duck)
+                            }, onSong = { pickSong.launch("audio/*") }, songBusy = loadingMusic)
+                            // the lane's own keys, Hide or Show first
+                            laneOpen.kind == StudioLayerKind.CAPTIONS -> CaptionTools(ed, ui, side, captionLines.isNotEmpty(), Layers.laneLang(laneOpen.key)) { HideKey(ed, laneOpen.key) }
+                            else -> StudioTools(ed, ui, side, loadingMusic, onSong = { pickSong.launch("audio/*") }) { HideKey(ed, laneOpen.key) }
+                        }
+                    }
                     else if (ui.tab == StudioCat.CAPTIONS && ui.chosen == null && ui.cutMark == null) CaptionTools(ed, ui, side, captionLines.isNotEmpty())
-                    else StudioTools(ed, ui, side, loadingMusic, onSong = { pickSong.launch("audio/*") })
+                    else {
+                        // why a translation's tools offer to make it again
+                        (ui.chosen as? Pick.Line)?.let { ui.stale[it.id] }?.takeIf { ui.cutMark == null }?.let {
+                            Text("${it.says}. Translate again?", style = Type.body.copy(color = Tints.amber.ink),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite })
+                        }
+                        StudioTools(ed, ui, side, loadingMusic, onSong = { pickSong.launch("audio/*") })
+                    }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(T.border))
                     EditorTabs(StudioCat.entries.map { EditorTab(it.name, it.short, it.icon) }, ui.tab.name) { id ->
                         ui.tab = StudioCat.valueOf(id); ui.choose(null); ui.cutMark = null; ui.panel = null
                     }
                 }
             }
-            if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total, captionLines)
-            made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: side.videoAspect ?: (9f / 16f), onShare = {
+            if (ui.fullScreen) StudioFullScreen(ed, ui, side, bitmaps, total, allLines)
+            made?.let { m -> Viewer(m, ed.project.shape?.ratio ?: ui.videoAspect(ed.project, side) ?: (9f / 16f), onShare = {
                 // a clip's video goes with its note
                 val id = ed.project.key.substringAfterLast('|')
                 val of = ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == id }?.let { r to it } }
@@ -666,6 +970,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
         }
     }
 
+    if (ui.addingVideo) AddVideoSheet(ed, ui)
     if (renaming) RenameProject(ed.project.name, onSave = { ed.rename(it); keepStudio(ed.project); renaming = false }, onDismiss = { renaming = false })
     ui.editing?.let { b ->
         WordSheet(b, total, isNew = ed.project.words.none { it.id == b.id }, onTyped = { ed.setDraft(wordDraft(ed.project, it)) }, onDone = { nb ->
@@ -678,7 +983,7 @@ internal fun StudioScreen(ed: StudioEditor, ui: StudioUi, side: StudioSide, onCl
             ed.setDraft(null); ed.edit { copy(words = words.filterNot { it.id == b.id }) }; ui.editing = null; ui.choose(null)
         }, onDismiss = { ed.setDraft(null); keepStudio(ed.project); ui.editing = null })
     }
-    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, progress, onExport = { export() }, onStop = { progress = null; waiting?.cancel(); tracking.stop(); StudioExport.stop(running); running = null },
+    if (ui.exportOpen) ExportSheet(ed, ui, side, bitmaps, total, captionLines.isNotEmpty(), progress, onExport = { export() }, onStop = { progress = null; waiting?.cancel(); tracking.stop(); StudioExport.stop(running); running = null },
         onDismiss = { if (progress == null) ui.exportOpen = false })
     if (ui.askStartAgain) ConfirmDelete("Start again?", "Everything you did here goes, back to the clip as it came. You can still undo it.", "Start again",
         onConfirm = { ui.choose(null); ui.cutMark = null; ed.edit { side.fresh().copy(key = key, playheadMs = playheadMs, fileName = fileName, name = name, createdAt = createdAt, clip = clip, source = source, sourceName = sourceName) }; ui.seek(0) },
@@ -727,7 +1032,7 @@ private fun RowScope.ToolLine() {
 
 /** The tool row: the chosen thing's tools after Done, or the open tab's with its main add key first. */
 @Composable
-private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadingMusic: Boolean, onSong: () -> Unit) {
+private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadingMusic: Boolean, onSong: () -> Unit, lead: (@Composable RowScope.() -> Unit)? = null) {
     val p = ed.project
     val video = p.kind == StudioProject.VIDEO
     val total = Cuts.total(p.parts)
@@ -757,6 +1062,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
     // scrolls, opened at its start, where the two keys that aren't a shape and the line are
     val roomForAll = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= 600.dp && !bigText()
     ToolRow(fit = chosen == null && video && ui.tab == StudioCat.CANVAS && roomForAll || chosen == Pick.Captions && !bigText()) {
+        lead?.invoke(this)
         when (chosen) {
             is Pick.Words -> {
                 val w = p.words.firstOrNull { it.id == chosen.id }
@@ -778,6 +1084,14 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                 val ph = p.photos.firstOrNull { it.id == chosen.id }
                 ToolDone { ui.choose(null) }
                 if (ph != null) {
+                    // one of the row a sound project had: it moves along the row and fills or fits, as it did there
+                    if (ph.shot) {
+                        val row = Layers.shots(p)
+                        val n = row.indexOfFirst { it.id == ph.id }
+                        ToolKey("Earlier", Icons.Outlined.ChevronLeft, enabled = n > 0) { ed.edit { Layers.moveShot(this, ph.id, n - 1) } }
+                        ToolKey("Later", Icons.Outlined.ChevronRight, enabled = n < row.lastIndex) { ed.edit { Layers.moveShot(this, ph.id, n + 1) } }
+                        ToolKey("Fill", Icons.Outlined.Crop, on = p.fill) { ed.edit { copy(fill = !fill) } }
+                    }
                     ToolKey("Look", Icons.Outlined.PictureInPicture) { side.onPhotoLook(ph) }
                     ToolKey("Change", Icons.Outlined.SwapHoriz) { side.onSwap(chosen) }
                     ToolKey("Copy", Icons.Outlined.ContentCopy) {
@@ -807,7 +1121,9 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                     val start = Cuts.startOf(p.parts, i); val end = start + p.parts[i].lengthMs
                     val inside = ui.t > start && ui.t < end
                     ToolKey("Split", StudioIcons.split, enabled = inside) { split(ed, ui) }
-                    ToolKey("Volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.slider = StudioSlider.SOUND_VOLUME }
+                    if (video) MoveKey(ed, ui)
+                    if (!p.parts[i].card && video) SoundLinkKey(ed, ui, p.parts[i].src)
+                    if (!p.parts[i].card) ToolKey("Volume", Icons.AutoMirrored.Outlined.VolumeUp) { val src = p.parts[i].src; ui.choose(null); ui.lane = src }
                     ToolKey("Cut before", StudioIcons.cutBefore, enabled = ui.t > 0) { cutBefore(ed, ui) }
                     ToolKey("Cut after", StudioIcons.cutAfter, enabled = ui.t < total) { cutAfter(ed, ui) }
                     ToolKey("Delete", Icons.Outlined.Delete, negative = true, enabled = Cuts.delete(p.parts, i) !== p.parts) {
@@ -816,36 +1132,52 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                 }
             }
             Pick.Captions -> {
-                val style = p.captions
-                fun place(y: Float) { ed.edit { copy(captions = captions.copy(x = -1f, y = y)) } }
+                val lang = ui.captionLang
+                val style = Layers.styleOf(p, lang)
+                fun place(y: Float) { ed.style(lang) { copy(x = -1f, y = y) } }
                 ToolDone { ui.choose(null) }
                 ToolKey("Top", Icons.Outlined.VerticalAlignTop, on = style.y == 0.14f) { place(0.14f) }
                 ToolKey("Middle", Icons.Outlined.VerticalAlignCenter, on = style.y == 0.5f) { place(0.5f) }
-                ToolKey("Bottom", Icons.Outlined.VerticalAlignBottom, on = style.y < 0 && style.x < 0) { place(-1f) }
-                ToolKey("Bigger", Icons.Outlined.TextIncrease, enabled = style.scale < 1.6f) { ed.edit { copy(captions = captions.copy(scale = (captions.scale * 1.15f).coerceAtMost(1.6f))) } }
-                ToolKey("Smaller", Icons.Outlined.TextDecrease, enabled = style.scale > 0.6f) { ed.edit { copy(captions = captions.copy(scale = (captions.scale / 1.15f).coerceAtLeast(0.6f))) } }
+                // a second language left alone sits under the first
+                ToolKey(if (lang.isEmpty()) "Bottom" else "Under the first", Icons.Outlined.VerticalAlignBottom, on = style.y < 0 && style.x < 0) { place(-1f) }
+                ToolKey("Bigger", Icons.Outlined.TextIncrease, enabled = style.scale < 1.6f) { ed.style(lang) { copy(scale = (scale * 1.15f).coerceAtMost(1.6f)) } }
+                ToolKey("Smaller", Icons.Outlined.TextDecrease, enabled = style.scale > 0.6f) { ed.style(lang) { copy(scale = (scale / 1.15f).coerceAtLeast(0.6f)) } }
             }
-            Pick.Music -> {
-                val m = p.music
+            is Pick.Sound -> {
                 ToolDone { ui.choose(null) }
-                if (m != null) {
-                    ToolKey("Change", Icons.Outlined.SwapHoriz, enabled = !loadingMusic) { onSong() }
-                    ToolKey("Volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.slider = StudioSlider.MUSIC_VOLUME }
-                    ToolKey("Starts at", Icons.Outlined.Schedule, enabled = m.lengthMs - total > 1000) { ui.slider = StudioSlider.MUSIC_START }
-                    ToolKey(if (m.only) "Music only" else "Keep the clip's sound", if (m.only) Icons.Outlined.MusicNote else Icons.Outlined.GraphicEq, on = m.only) {
-                        ed.edit { copy(music = m.copy(only = !m.only, volume = if (!m.only && m.volume < 0.6f) 1f else if (m.only) 0.3f else m.volume)) }
-                    }
-                    ToolKey("Lower for speech", Icons.Outlined.GraphicEq, on = m.duck && !m.only, enabled = !m.only) { ed.edit { copy(music = m.copy(duck = !m.duck)) } }
-                    ToolKey("Fade", Icons.Outlined.Contrast, on = m.fade) { ed.edit { copy(music = m.copy(fade = !m.fade)) } }
-                    ToolKey("Delete", Icons.Outlined.Delete, negative = true) { ed.edit { copy(music = null) }; ui.choose(null) }
+                val s = p.freed.firstOrNull { it.id == chosen.id }
+                if (s != null) {
+                    SoundLinkKey(ed, ui, s.src)
+                    ToolKey("Volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.choose(null); ui.lane = s.src }
                 }
             }
+            is Pick.Line -> {
+                ToolDone { ui.choose(null) }
+                val src = ui.captionSources[chosen.id]
+                if (src != null) {
+                    val lang = Layers.langOf(chosen.id)
+                    ui.stale[chosen.id]?.let { StaleKeys(it) }
+                    ToolKey("Edit line", Icons.Outlined.Edit) { openCaptionLines(side, ed.project, ui, chosen.id) }
+                    if (lang.isNotEmpty()) {
+                        ToolKey("Look", Icons.Outlined.TextFields) { ui.captionLang = lang; ui.choose(null); ui.panel = CaptionPanel.LOOK }
+                        ToolKey("Colours", Icons.Outlined.Palette) { ui.captionLang = lang; ui.choose(null); ui.panel = CaptionPanel.COLOURS }
+                        ToolKey("Place and size", Icons.Outlined.OpenWith) { ui.pause(); ui.captionLang = lang; ui.choose(Pick.Captions) }
+                    }
+                    val free = Layers.captionsUnlinked(p, src, lang)
+                    ToolKey(if (free) "Link again" else "Unlink captions", if (free) Icons.Outlined.Link else Icons.Outlined.LinkOff) {
+                        ed.edit { if (free) Layers.relinkCaptions(this, src, lang) else Layers.unlinkCaptions(this, src, lang) }
+                    }
+                    if (free) ToolKey("All lines", Icons.AutoMirrored.Outlined.List, on = ui.allLines, state = if (ui.allLines) "On" else "Off") { ui.allLines = !ui.allLines }
+                }
+            }
+            // the song's tools are its lane's
+            Pick.Music -> {}
             null -> when (ui.tab) {
                 StudioCat.CANVAS -> {
                     ToolKey(if (p.fill) "Fill" else "Fit", if (p.fill) Icons.Outlined.Crop else Icons.Outlined.FitScreen, on = p.fill) { ed.edit { copy(fill = !fill) } }
                     if (video) ToolKey("Track subject", StudioIcons.track, on = p.track, state = if (p.track) "On" else "Off") {
                         val canvas = SubjectPlan.canvas(p)
-                        val aspect = side.videoAspect ?: (16f / 9f)
+                        val aspect = ui.videoAspect(p, side) ?: (16f / 9f)
                         when {
                             p.track -> { ed.edit { copy(track = false) }; ui.tracking?.stop() }
                             canvas == null || !SubjectPlan.cuts((aspect * 1080).toInt(), 1080, canvas) -> Director.toast(NOTHING_TO_FOLLOW)
@@ -854,7 +1186,7 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                         }
                     }
                     ToolLine()
-                    if (video) ToolKey("As filmed", StudioIcons.shape(side.videoAspect ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
+                    if (video && !p.soundBased) ToolKey("As filmed", StudioIcons.shape(ui.videoAspect(p, side) ?: (16f / 9f)), on = p.shape == null) { ed.edit { copy(shape = null) } }
                     CANVAS_SHAPES.forEach { sh -> ToolKey(sh.label, StudioIcons.shape(sh.ratio), on = p.shape == sh || (!video && p.shape == null && sh == StudioExport.Shape.TALL)) { ed.edit { copy(shape = sh) } } }
                 }
                 StudioCat.TRIM -> {
@@ -863,24 +1195,30 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
                     ToolKey("Cut before", StudioIcons.cutBefore, enabled = ui.t > 0) { cutBefore(ed, ui) }
                     ToolKey("Cut after", StudioIcons.cutAfter, enabled = ui.t < total) { cutAfter(ed, ui) }
                     ToolKey("Cut out", Icons.Outlined.ContentCut) { ui.pause(); ui.cutMark = ui.t }
-                    if (p.parts != side.plainParts && side.plainParts.isNotEmpty()) ToolKey("Bring back cuts", Icons.Outlined.Restore) {
-                        ed.edit { withParts(side.plainParts) }; ui.seek(ui.t.coerceAtMost(Cuts.total(side.plainParts)))
+                    if (Layers.own(p.parts) != side.plainParts && side.plainParts.isNotEmpty()) ToolKey("Bring back cuts", Icons.Outlined.Restore) {
+                        ed.edit { withParts(Layers.reseat(parts, side.plainParts)) }; ui.seek(ui.t.coerceAtMost(Cuts.total(ed.project.parts)))
                     }
                 }
                 StudioCat.PICTURE -> {
-                    ToolKey("Add photos", Icons.Outlined.Add, main = true) { side.onAddPhotos() }
+                    ToolKey("Add video", Icons.Outlined.VideoCall, main = true) { ui.pause(); ui.addingVideo = true }
+                    ToolKey("Add photos", Icons.Outlined.AddPhotoAlternate) { side.onAddPhotos() }
+                    if (video) MoveKey(ed, ui)
                     ToolKey("From recording", Icons.Outlined.LocalMovies, enabled = !side.fetching) { side.onFromRecording() }
-                    if (!video) {
+                    // between the photos of a sound project, also once it is a video
+                    if (!video || p.photos.any { it.shot }) {
                         ToolKey(p.between.label, Icons.Outlined.Contrast, on = p.between != StudioExport.Between.CUT) {
                             ed.edit { copy(between = StudioExport.Between.entries[(between.ordinal + 1) % StudioExport.Between.entries.size]) }
                         }
-                        ToolKey("Slow zoom", Icons.Outlined.ZoomIn, on = p.zoom) { ed.edit { copy(zoom = !zoom) } }
+                        ToolKey("Slow zoom", Icons.Outlined.ZoomIn, on = p.zoom) {
+                            ed.edit { copy(zoom = !zoom, photos = photos.map { if (it.shot) it.copy(zoom = !zoom) else it }) }
+                        }
                     }
                 }
                 StudioCat.SOUND -> {
-                    if (p.music == null) ToolKey("Add music", Icons.Outlined.Add, main = true, enabled = !loadingMusic) { onSong() }
-                    else ToolKey("Music", Icons.Outlined.MusicNote, main = true) { ui.choose(Pick.Music) }
-                    ToolKey("Clip volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.slider = StudioSlider.SOUND_VOLUME }
+                    val song = studioRows(p).firstOrNull { it.key == Layers.MUSIC && !it.hint }
+                    if (song == null) ToolKey("Add audio", Icons.Outlined.Add, main = true, enabled = !loadingMusic) { onSong() }
+                    else ToolKey(song.label, Icons.Outlined.MusicNote, main = true) { ui.choose(Pick.Music) }
+                    ToolKey("Clip volume", Icons.AutoMirrored.Outlined.VolumeUp) { ui.choose(null); ui.lane = "" }
                     ToolKey("Edit audio", Icons.Outlined.GraphicEq) { ui.pause(); side.onEditAudio() }
                 }
                 StudioCat.CAPTIONS -> {} // [CaptionTools]
@@ -894,17 +1232,69 @@ private fun StudioTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, loadin
     }
 }
 
+/** Move the chosen video, or the one at the line: the Move tool, when there is somewhere to move it. */
+@Composable
+private fun RowScope.MoveKey(ed: StudioEditor, ui: StudioUi) {
+    val parts = ed.project.parts
+    val chosen = (ui.chosen as? Pick.Part)?.index?.takeIf { it in parts.indices }
+    val range = chosen?.let { it..it } ?: Layers.stretch(parts, Cuts.at(parts, ui.t).first)
+    ToolKey("Move", Icons.Outlined.SwapHoriz, enabled = !range.isEmpty() && Layers.places(parts, range).size > 1) {
+        ui.pause(); ui.cutMark = null; ui.choose(null); ui.moving = range
+    }
+}
+
+/** Unlink the sound of source [src] from its picture, or link it again. */
+@Composable
+private fun RowScope.SoundLinkKey(ed: StudioEditor, ui: StudioUi, src: String) {
+    val free = Layers.unlinked(ed.project, src)
+    ToolKey(if (free) "Link again" else "Unlink sound", if (free) Icons.Outlined.Link else Icons.Outlined.LinkOff) {
+        ed.edit { if (free) Layers.relink(this, src) else Layers.unlink(this, src) }
+        // what was chosen may be gone with it
+        if (free && ui.chosen is Pick.Sound) ui.choose(null)
+    }
+}
+
+/** Moves the parts being moved to before place [to] of the others: one step, the line staying on them. */
+internal fun moveVideo(ed: StudioEditor, ui: StudioUi, to: Int) {
+    val range = ui.moving ?: return
+    val before = Cuts.startOf(ed.project.parts, range.first)
+    ed.edit { Layers.move(this, range, to) }
+    val now = to until to + (range.last - range.first + 1)
+    ui.moving = now
+    ui.seek((ui.t - before + Cuts.startOf(ed.project.parts, now.first)).coerceIn(0, Cuts.total(ed.project.parts)))
+    Feedback.detent()
+}
+
+/** The Move tool: Done, a place earlier or later, to the start, to the end. */
+@Composable
+private fun MoveTools(ed: StudioEditor, ui: StudioUi) {
+    val range = ui.moving ?: return
+    val parts = ed.project.parts
+    if (range.last >= parts.size) { LaunchedEffect(Unit) { ui.moving = null }; return }
+    val earlier = Layers.step(parts, range, -1)
+    val later = Layers.step(parts, range, 1)
+    ToolRow(fit = !bigText()) {
+        ToolKey("Done", Icons.Outlined.Check, main = true) { ui.moving = null }
+        ToolKey("Earlier", Icons.Outlined.ChevronLeft, enabled = earlier != null) { moveVideo(ed, ui, earlier!!) }
+        ToolKey("Later", Icons.Outlined.ChevronRight, enabled = later != null) { moveVideo(ed, ui, later!!) }
+        ToolKey("To start", Icons.Outlined.FirstPage, enabled = earlier != null) { moveVideo(ed, ui, 0) }
+        ToolKey("To end", Icons.Outlined.LastPage, enabled = later != null) { moveVideo(ed, ui, Layers.places(parts, range).last()) }
+    }
+}
+
 /**
  * The Captions tab's tools: on or off, the look, where they are, and the page to change the lines. A clip with no captions
  * yet has its card's words and key here instead.
  */
 @Composable
-private fun CaptionTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, shown: Boolean) {
+private fun CaptionTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, shown: Boolean, lang: String = "", lead: (@Composable RowScope.() -> Unit)? = null) {
     val from = side.captions
     val p = ed.project
     val card = from?.let { rememberCaptionCard(it.r, it.clip) }
     var setup by remember { mutableStateOf(false) }
-    if (from == null || card == null || card.act != CaptionAct.EDIT) {
+    // lines of an added video are changed and styled here too; a lane's tools always have their Hide
+    val others = ui.captionSources.values.any { it.isNotEmpty() }
+    if (lead == null && !others && (from == null || card == null || card.act != CaptionAct.EDIT)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
@@ -918,14 +1308,55 @@ private fun CaptionTools(ed: StudioEditor, ui: StudioUi, side: StudioSide, shown
                 captionDo(act, from.r, from.clip) { setup = true }
             }
         }
-    } else ToolRow(fit = !bigText()) {
-        ToolKey("Captions on", Icons.Outlined.Subtitles, on = p.captions.on, state = if (p.captions.on) "On" else "Off") { ed.edit { copy(captions = captions.copy(on = !captions.on)) } }
-        ToolKey("Look", Icons.Outlined.TextFields, enabled = p.captions.on) { ui.choose(null); ui.panel = CaptionPanel.LOOK }
-        ToolKey("Colours", Icons.Outlined.Palette, enabled = p.captions.on) { ui.choose(null); ui.panel = CaptionPanel.COLOURS }
-        ToolKey("Place and size", Icons.Outlined.OpenWith, enabled = p.captions.on && shown) { ui.pause(); ui.choose(Pick.Captions) }
-        ToolKey("Edit lines", Icons.Outlined.Edit) { openCaptionLines(side, ed.project, ui) }
+    } else ToolRow(fit = !bigText() && lead == null) {
+        val style = Layers.styleOf(p, lang)
+        lead?.invoke(this)
+        val there = if (lang.isEmpty()) shown else ui.captionSources.keys.any { Layers.langOf(it) == lang }
+        ToolKey("Captions on", Icons.Outlined.Subtitles, on = style.on, state = if (style.on) "On" else "Off") { ed.style(lang) { copy(on = !on) } }
+        ToolKey("Look", Icons.Outlined.TextFields, enabled = style.on) { ui.captionLang = lang; ui.choose(null); ui.panel = CaptionPanel.LOOK }
+        ToolKey("Colours", Icons.Outlined.Palette, enabled = style.on) { ui.captionLang = lang; ui.choose(null); ui.panel = CaptionPanel.COLOURS }
+        ToolKey("Place and size", Icons.Outlined.OpenWith, enabled = style.on && there) { ui.pause(); ui.captionLang = lang; ui.choose(Pick.Captions) }
+        val sources = ui.captionSources.filterKeys { Layers.langOf(it) == lang }.values.distinct()
+        val free = sources.any { Layers.captionsUnlinked(p, it, lang) }
+        if (there) ToolKey(if (free) "Link again" else "Unlink captions", if (free) Icons.Outlined.Link else Icons.Outlined.LinkOff) {
+            ed.edit { sources.fold(this) { q, src -> if (free) Layers.relinkCaptions(q, src, lang) else Layers.unlinkCaptions(q, src, lang) } }
+        }
+        ToolKey("Edit lines", Icons.Outlined.Edit) {
+            // the clip's own lines; without any, those of the video that has some
+            val own = card?.act == CaptionAct.EDIT
+            if (lang.isNotEmpty()) openCaptionLines(side, ed.project, ui, null, lang)
+            else openCaptionLines(side, ed.project, ui, if (own) null else ui.captionSources.entries.firstOrNull { it.value.isNotEmpty() }?.key)
+        }
     }
     if (setup) CaptionSetupSheet { setup = false }
+}
+
+/** The way to put a translation right that the first words have left behind. */
+@Composable
+private fun RowScope.StaleKeys(s: StaleLine) {
+    ToolKey("Translate again", Icons.Outlined.Refresh, main = true) {
+        translateAgain(s)?.let { undo -> Director.toast("Translating again", action = "Undo" to undo) }
+    }
+    ToolKey("Keep mine", Icons.Outlined.Check) { keepMine(s) }
+}
+
+/** "Translate again" for a translation left behind; gives back its Undo, which puts back only the lines it took. */
+internal fun translateAgain(s: StaleLine): (() -> Unit)? {
+    var removed = emptyList<TrackLine>()
+    CaptionStore.change(s.clip) { now ->
+        now?.let { c ->
+            CaptionTracks.again(c, s.lang, s.line).also { next ->
+                removed = CaptionTracks.track(c, s.lang)?.lines.orEmpty() - CaptionTracks.track(next, s.lang)?.lines.orEmpty().toSet()
+            }
+        }
+    }
+    if (removed.isEmpty()) return null
+    Translator.ask(s.clip, s.lang)
+    return { CaptionStore.change(s.clip) { now -> now?.let { CaptionTracks.putBack(it, s.lang, removed) } } }
+}
+
+internal fun keepMine(s: StaleLine) {
+    CaptionStore.change(s.clip) { now -> now?.let { CaptionTracks.keepMine(it, s.lang, s.line) } }
 }
 
 /** A key with a picture instead of an icon (the photos to choose a thumbnail from). */
@@ -1005,10 +1436,6 @@ private fun StudioSliderRow(ed: StudioEditor, ui: StudioUi, which: StudioSlider,
     val m = p.music
     val done = { ed.commit(); ui.slider = null }
     when (which) {
-        StudioSlider.SOUND_VOLUME -> ToolSlider("Clip sound volume", p.soundVolume, 0f..1.5f, "${(p.soundVolume * 100).roundToInt()}%",
-            onChange = { v -> ed.drag { copy(soundVolume = (v * 20).roundToInt() / 20f) } }, onDone = done, onChangeFinished = { ed.commit() })
-        StudioSlider.MUSIC_VOLUME -> if (m != null) ToolSlider("Music volume", m.volume, 0f..1f, "${(m.volume * 100).roundToInt()}%",
-            onChange = { v -> ed.drag { copy(music = music?.copy(volume = v)) } }, onDone = done, onChangeFinished = { ed.commit() }) else LaunchedEffect(Unit) { ui.slider = null }
         StudioSlider.MUSIC_START -> if (m != null) {
             val room = (m.lengthMs - total).coerceAtLeast(1)
             ToolSlider("The song starts at", m.startMs.toFloat(), 0f..room.toFloat(), editorLength(m.startMs),
@@ -1022,9 +1449,11 @@ private fun StudioSliderRow(ed: StudioEditor, ui: StudioUi, which: StudioSlider,
  * new file its name and size. The bright key stays in sight under what scrolls; a separate file shows its progress there.
  */
 @Composable
-private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, total: Long, progress: Int?,
+private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmaps: Map<String, ImageBitmap>, total: Long, captioned: Boolean, progress: Int?,
                         onExport: () -> Unit, onStop: () -> Unit, onDismiss: () -> Unit) {
     val p = ed.project
+    // what will be in the video: hidden lanes aren't counted or offered as its thumbnail
+    val seen = Layers.visible(p)
     val video = p.kind == StudioProject.VIDEO
     val replace = side.replace != null && ui.replace
     val busy = progress != null
@@ -1033,28 +1462,32 @@ private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
     MockSheet(onDismiss, scroll = false) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             val bits = listOfNotNull(clipLength(total),
-                if (video) "the video" else "${p.shots.size} photo" + (if (p.shots.size == 1) "" else "s"),
-                "${p.photos.size} photo".takeIf { p.photos.isNotEmpty() }?.let { it + if (p.photos.size == 1) "" else "s" },
-                dev.sharptalons.obsdirector.core.VideoEdit.additions(p.words, emptyList(), emptyList()).joinToString(", ").takeIf { it.isNotEmpty() },
-                p.music?.let { if (it.only) "music only" else "music under the clip" })
+                if (video) (p.parts.filter { !VideoEdit.isPicture(it) }.map { it.src }.distinct().size.let { if (it > 1) "$it videos" else "the video" }) else "${p.shots.size} photo" + (if (p.shots.size == 1) "" else "s"),
+                "${seen.photos.size} photo".takeIf { seen.photos.isNotEmpty() }?.let { it + if (seen.photos.size == 1) "" else "s" },
+                dev.sharptalons.obsdirector.core.VideoEdit.additions(seen.words, emptyList(), emptyList()).joinToString(", ").takeIf { it.isNotEmpty() },
+                p.music?.let { if (it.only) "the song only" else "a song under the clip" })
             SheetTitle("Export", bits.joinToString(" · "))
+            // what the lanes leave out of the video
+            val spoken = languagesIn(side.captions, p)
+            if (spoken.isNotEmpty()) Text("Captions: " + spoken.joinToString(), style = Type.body.copy(color = T.text2))
+            for (line in leftOut(p, side, captioned, ui.languages)) Text(line, style = Type.body.copy(color = Tints.amber.ink), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             if (side.replace != null) {
                 Lab("Where it goes")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OptCard("Replace the video on this phone", if (projectCaptions(side.captions, p).isEmpty()) "The one the PC made is kept, so Start again still works"
+                    OptCard("Replace the video on this phone", if (spoken.isEmpty()) "The one the PC made is kept, so Start again still works"
                         else "Without the captions", ui.replace) { if (!busy) ui.replace = true }
                     OptCard("A separate file", "A new file in ${dev.sharptalons.obsdirector.core.SavedFiles.where(androidx.compose.ui.platform.LocalContext.current, dev.sharptalons.obsdirector.core.SavedFiles.STUDIO)}. The video on this phone stays as it is.", !ui.replace) { if (!busy) ui.replace = false }
                 }
             }
             // the thumbnail, where there is one to choose: a video's moment, or a photo
-            val pics = (p.shots.map { it.path } + p.photos.sortedBy { it.fromMs }.map { it.path }).distinct()
+            val pics = (seen.shots.map { it.path } + seen.photos.sortedBy { it.fromMs }.map { it.path }).distinct()
             if (video || pics.isNotEmpty() || p.cover.isNotBlank()) {
                 Lab("Thumbnail")
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ToolKey("First picture", Icons.Outlined.Image, on = p.cover.isBlank()) { ed.edit { copy(cover = "") } }
                     pics.forEachIndexed { i, path -> PictureKey("Photo ${i + 1}", bitmaps[path], on = p.cover == path) { ed.edit { copy(cover = path) } } }
-                    if (video) UseThisMoment(ed, ui, side)
+                    if (video && !p.soundBased) UseThisMoment(ed, ui, side)
                 }
             }
             if (!replace) NewFile(ed, side, total, busy)
@@ -1070,10 +1503,13 @@ private fun ExportSheet(ed: StudioEditor, ui: StudioUi, side: StudioSide, bitmap
                 LinearProgressIndicator({ progress / 100f }, Modifier.fillMaxWidth().height(8.dp).clip(CircleShape), color = T.primary, trackColor = T.raised)
             }
         } else {
+            val gone = filesOf(p).filter { it.path in ui.missing }
+            if (gone.isNotEmpty()) Text(goneWords(p, side, gone), style = Type.body.copy(color = Tints.amber.ink),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             if (unchanged) Text("Nothing has changed yet.", style = Type.body.copy(color = Tints.amber.ink),
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             MainButton(if (replace) "Replace video" else "Export", if (replace) Icons.Outlined.Check else Icons.Outlined.FileDownload, height = 56.dp,
-                enabled = !side.loading && !busy) {
+                enabled = !side.loading && !busy && gone.isEmpty()) {
                 if (!replace) onExport() else if (side.replace()) ui.exportOpen = false else unchanged = true
             }
         }
@@ -1246,41 +1682,3 @@ internal fun StudioBusy(text: String) {
         Text(text, style = Type.meta, modifier = Modifier.padding(start = 8.dp))
     }
 }
-
-/** A lane of the timeline: where it starts under the ruler, and how much room it takes. */
-internal data class StudioLane(val kind: StudioLayerKind, val top: Dp, val height: Dp)
-
-internal fun studioLanes(p: StudioProject, captions: Boolean = false): List<StudioLane> {
-    val video = p.kind == StudioProject.VIDEO
-    val out = ArrayList<StudioLane>()
-    var top = 0.dp
-    var emptyBefore = false
-    // a sound project has no video to show a lane of
-    val kept = p.layers.ifEmpty { defaultLayers() }.filter { video || it.kind != StudioLayerKind.VIDEO }.toMutableList()
-    // the captions are the clip's, not a layer of the project: their lane sits above the words
-    if (captions) kept.add(kept.indexOfFirst { it.kind == StudioLayerKind.WORDS }.coerceAtLeast(0), LayerOf(0, StudioLayerKind.CAPTIONS))
-    for (l in kept) {
-        // a lane with only its Add tile is all margin and tile: it needs no gap beside it
-        val empty = when (l.kind) {
-            StudioLayerKind.WORDS -> p.words.isEmpty()
-            StudioLayerKind.PHOTOS -> if (video) p.photos.isEmpty() else p.shots.isEmpty()
-            StudioLayerKind.MUSIC -> p.music == null
-            else -> false
-        }
-        // a filled lane thinner than its icon at the side keeps the gap, so the icons don't crowd
-        val thinBefore = !emptyBefore && out.isNotEmpty() && out.last().height < TimelineMetrics.GUTTER
-        if (out.isNotEmpty() && (!empty && !emptyBefore || thinBefore)) top += TimelineMetrics.GAP
-        val h = if (empty) TimelineMetrics.ADD_TOUCH else TimelineMetrics.laneHeight(l.kind)
-        out += StudioLane(l.kind, top, h)
-        top += h
-        emptyBefore = empty
-    }
-    return out
-}
-
-/** How far the lanes reach: an Add tile at the end brings its own margin, a filled lane gets a gap under it. */
-internal fun lanesEnd(lanes: List<StudioLane>): Dp =
-    lanes.lastOrNull()?.let { it.top + it.height + if (it.height == TimelineMetrics.ADD_TOUCH) 0.dp else TimelineMetrics.GAP } ?: 0.dp
-
-/** How tall the timeline wants to be for [p]'s lanes (it scrolls when it gets less). */
-internal fun studioTimelineHeight(p: StudioProject, captions: Boolean = false) = TimelineMetrics.RULER + lanesEnd(studioLanes(p, captions))

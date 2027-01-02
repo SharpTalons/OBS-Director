@@ -133,8 +133,10 @@ internal object CaptionListen {
         if (c == null) return Captions(clipId, language, from, to, CaptionLines.apart(work.lines.sortedBy { it.fromMs }) { false }, now)
         val keep = if (need != CaptionNeed.AGAIN) c.lines
             else c.lines.filter { it.edited || it.toMs <= from || it.fromMs >= to }
-        return c.copy(language = if (need == CaptionNeed.AGAIN) language else c.language,
+        val out = c.copy(language = if (need == CaptionNeed.AGAIN) language else c.language,
             fromMs = minOf(c.fromMs, from), toMs = maxOf(c.toMs, to), lines = CaptionLines.join(keep, work.lines), madeAt = now)
+        // corrected translations move to the lines written now
+        return CaptionTracks.rewritten(c, out)
     }
 
     /** Which words this work wants: of a clip that grew, those of the new stretch; else those no edited line has. */

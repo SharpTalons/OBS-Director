@@ -276,7 +276,7 @@ object CaptionMaker {
         forced.update { it - clipId }
         untried -= clipId
         remember { it - clipId }
-        CaptionStore.of(clipId)?.let { if (CaptionEdits.writingAgain(it)) CaptionStore.save(CaptionEdits.takeBack(it)) }
+        CaptionStore.change(clipId) { it?.takeIf(CaptionEdits::writingAgain)?.let(CaptionEdits::takeBack) }
         workFile(clipId)?.delete()
         AppLog.i("captions", "Clip ${short(clipId)}: cancelled.")
         publish()
@@ -294,6 +294,14 @@ object CaptionMaker {
         }
     }
 
+    /** Why a translation the captions page shows waits, in the captions' own words; null: nothing holds it. */
+    internal fun translationHold(clip: String, lang: String): CaptionHold? {
+        // it shares the captions' thread: behind a clip being generated
+        val behind = making.value?.first?.let { id -> ClipStore.recordings.value.firstNotNullOfOrNull { r -> r.clips.firstOrNull { it.id == id } } }
+        val other = behind?.let { if (Translator.how(clip, lang) == CaptionHow.AUTOMATIC) "Waiting for ${it.shortName()} to finish" else "Next, after ${it.shortName()}" }
+        return Translator.hold(clip, lang, now(), other, memoryRefused = System.nanoTime() < memoryWait, needsRoom = engine == 0L)
+    }
+
     /** Something changed: look for work now. */
     fun look() { wake.trySend(Unit) }
 
@@ -304,6 +312,7 @@ object CaptionMaker {
         val c = context.applicationContext
         app = c
         phone = OnPhone(c)
+        Translator.load(c)
         val kept = c.getSharedPreferences("captions", Context.MODE_PRIVATE)
         asked.value = LinkedHashSet(kept.getStringSet("asked", emptySet()).orEmpty())
         cancelled.value = kept.getStringSet("cancelled", emptySet()).orEmpty().toSet()
@@ -344,6 +353,10 @@ object CaptionMaker {
                     if (!pruned && ClipStore.loadedOk && CaptionStore.loaded) { prune(c); pruned = true }
                     pass()
                 }.onFailure { AppLog.e("captions", "Generating captions failed.", it) }
+                // second captions, on this same thread: the listener and the translator are never in memory together
+                runCatching {
+                    if (pruned) phone?.let { p -> Translator.pass(p::now, { System.nanoTime() < memoryWait }, ::unload) }
+                }.onFailure { AppLog.e("captions", "Translating failed.", it) }
                 making.value = null
                 // soon after use it goes, and at once when something else wants the phone
                 val here = now()

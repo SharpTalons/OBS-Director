@@ -4,6 +4,9 @@ package dev.sharptalons.obsdirector.ui
 
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import dev.sharptalons.obsdirector.core.VideoEdit
+import dev.sharptalons.obsdirector.core.PhotoBlock
+import dev.sharptalons.obsdirector.core.Layers
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,7 +119,7 @@ fun ClipStudioHost() {
     val p = page
     if (p == null) {
         androidx.compose.runtime.key(key) { StudioProjectsPage(r, c) { ClipStudioing.close() } }
-    } else if (p.kind == StudioProject.VIDEO) {
+    } else if (p.kind == StudioProject.VIDEO && !p.soundBased) {
         val v = videoOf(r, c, p.key, videos)
         if (v == null) LaunchedEffect(p.key) { ClipStudioing.back() }
         else androidx.compose.runtime.key(p.key, v.savedAt) {
@@ -163,9 +166,12 @@ internal fun loadSound(p: StudioProject, clip: Clip): StudioProject {
             words = new.words, layers = new.layers, captions = new.captions)
     }
     val old = Clip(id = clip.id, startMs = p.clipStart, endMs = p.clipEnd, skips = p.clipSkips)
-    val parts = if (p.parts.isEmpty()) Cuts.ofClip(clip) else Cuts.rebase(p.parts, old, clip)
+    // (the clip's own sound follows its changes; added videos and closing cards stay where they were among it)
+    val own = Layers.own(p.parts)
+    val parts = if (p.parts.isEmpty()) Cuts.ofClip(clip) else Cuts.rebase(own, old, clip).let { if (it === own) p.parts else Layers.reseat(p.parts, it) }
     val words = if (parts === p.parts) p.words else Cuts.carryWords(p.words, p.parts, parts)
-    return p.copy(clipStart = clip.startMs, clipEnd = clip.endMs, clipSkips = clip.cleanSkips(), parts = parts, words = words,
+    val photos = if (parts === p.parts) p.photos else Cuts.carryPhotos(p.photos, p.parts, parts, p.photos.map { it.id }.toSet())
+    return p.copy(clipStart = clip.startMs, clipEnd = clip.endMs, clipSkips = clip.cleanSkips(), parts = parts, words = words, photos = photos,
         layers = p.layers.ifEmpty { defaultLayers() }, playheadMs = p.playheadMs.coerceIn(0, Cuts.total(parts)))
 }
 
@@ -212,6 +218,21 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
         loading = true
         sound = clipSound(context, r, src)
         loading = false
+    }
+
+    // the videos added to it
+    var added by remember { mutableStateOf(emptyMap<String, StudioSource>()) }
+    val addedPaths = (ed.project.parts.filter { it.src.isNotEmpty() }.map { it.path } + ed.project.freed.filter { it.src.isNotEmpty() }.map { it.path }).toSet()
+    LaunchedEffect(addedPaths) { added = withContext(Dispatchers.IO) { sourcesOf(addedPaths) } }
+    // once it is a video, photos go over it (and at its end); before, they are its row
+    val soundBased = ed.project.soundBased
+    var adding by remember { mutableStateOf<String?>(null) }
+    var swappingPhoto by remember { mutableStateOf<String?>(null) }
+    var photoLook by remember { mutableStateOf<PhotoBlock?>(null) }
+    val pickOver = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val id = swappingPhoto; swappingPhoto = null
+        if (uri == null || id == null) return@rememberLauncherForActivityResult
+        StudioImports.bring(ed, { StudioProjects.keepPhoto(context, uri) }, { path -> copy(photos = photos.map { if (it.id == id) it.copy(path = path, fx = 0f, fy = 0f) else it }) })
     }
 
     // photos from the phone, copied into the app; one to swap the chosen one
@@ -288,6 +309,7 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
     val captions = remember(r, src) { StudioCaptions(r, src) { part -> if (part.path.isEmpty()) part.fromMs else null } }
     val side = StudioSide(
         title = clipName, actionEnabled = !loading,
+        onPhotoLook = { photoLook = it },
         menu = {
             EditorMenuItem("Choose another clip", Icons.Outlined.SwapHoriz) { choosing = true }
             EditorMenuItem("Start again", Icons.Outlined.RestartAlt) { ui.askStartAgain = true }
@@ -300,18 +322,23 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
                 Director.toast("Asking the PC for the recording's sound. The clip's page shows how it goes.")
             }
         },
-        sources = sound?.let { mapOf("" to it) } ?: emptyMap(),
+        sources = (sound?.let { mapOf("" to it) } ?: emptyMap()) + added,
         loading = loading,
         missingNote = if (!loading && sound == null) "no sound" else null,
         plainParts = Cuts.ofClip(src),
-        onAddPhotos = { addPhotos() }, onFromRecording = { fromRecording() }, fetching = fetching,
-        onSwap = { pk -> (pk as? Pick.Shot)?.let { swapping = it.index; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } },
+        onAddPhotos = { if (ed.project.soundBased) adding = "phone" else addPhotos() },
+        onFromRecording = { if (ed.project.soundBased) adding = "recording" else fromRecording() }, fetching = fetching,
+        onSwap = { pk ->
+            (pk as? Pick.Shot)?.let { swapping = it.index; pickOne.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            (pk as? Pick.Photo)?.let { swappingPhoto = it.id; pickOver.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        },
         onEditAudio = {
             if (src.id != c.id) Director.toast("A clip from the booth's list is edited on the PC.") else ClipEditing.open(r, c)
         },
         startExport = { p, duck, out, progress, done ->
             val s = sound
-            StudioExport.startProject(context, p, s?.file, s?.fromMs ?: 0L, duck, out, progress, done, projectCaptions(captions, p))
+            if (p.soundBased) VideoEdit.renderProject(context, p, duck, out, progress, done, ui.crops(p), projectCaptions(captions, p), s?.file, s?.fromMs ?: 0L, secondLayers(captions, p), ui.mix)
+            else StudioExport.startProject(context, p, s?.file, s?.fromMs ?: 0L, duck, out, progress, done, projectCaptions(captions, p), secondLayers(captions, p), ui.mix)
         },
         captions = captions,
         sizeOf = { p, small -> (p.shape ?: StudioExport.Shape.TALL).size(small).let { it.w to it.h } },
@@ -320,6 +347,24 @@ private fun ClipStudio(r: Recording, c: Clip, project: StudioProject, onClose: (
     )
     StudioScreen(ed, ui, side, onClose)
 
+    if (soundBased) adding?.let { tab ->
+        val total = Cuts.total(ed.project.parts)
+        val at0 = ui.t.coerceIn(0, (total - 1000).coerceAtLeast(0))
+        // over the whole picture, as a sound project's photos are
+        fun over(paths: List<String>, from: Long, eachMs: Long) = photosAt(paths, from, eachMs, Cuts.total(ed.project.parts))
+            .map { it.copy(look = "full", shot = true, fade = false, zoom = ed.project.zoom) }
+        AddPhotosSheet(r, null, tab, at = at0, ed = ed, obsFile = r.homeFile(src), late = ::over, onAdd = { paths, eachMs ->
+            adding = null
+            val got = over(paths, at0, eachMs)
+            if (got.size < paths.size) Director.toast("${paths.size - got.size} didn't fit before the end of the video.")
+            if (got.isNotEmpty()) { ed.edit { copy(photos = photos + got) }; ui.tab = StudioCat.PICTURE; ui.choose(Pick.Photo(got.first().id)); ui.seek(got.first().fromMs) }
+        }, ending = { paths, eachMs -> adding = null; addCards(ed, ui, paths, eachMs) }, black = { eachMs -> adding = null; addCards(ed, ui, listOf(""), eachMs) },
+            onDismiss = { adding = null })
+    }
+    photoLook?.let { ph ->
+        PhotoSheet(ph, "Photo ${ed.project.photos.sortedBy { it.fromMs }.indexOfFirst { it.id == ph.id } + 1}", Cuts.total(ed.project.parts),
+            onDone = { np -> ed.edit { copy(photos = photos.map { if (it.id == np.id) np else it }) }; photoLook = null }, onDismiss = { photoLook = null })
+    }
     if (choosing) MockSheet({ choosing = false }) {
         SheetTitle("Clip", "Turn this clip into a video, or one on the booth's shared list.")
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(T.sunken)) {

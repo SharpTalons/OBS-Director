@@ -58,6 +58,9 @@ object CaptionStore {
 
     fun of(clipId: String): Captions? = state.value[clipId]
 
+    /** the free bytes where captions are kept */
+    internal fun room(): Long = dir?.let { d -> generateSequence(d) { it.parentFile }.firstOrNull { it.exists() }?.usableSpace } ?: Long.MAX_VALUE
+
     /** The person's changes (and what was made): shown at once, written behind, never left half written. */
     @Synchronized
     fun save(c: Captions) {
@@ -115,7 +118,8 @@ object CaptionStore {
         val here = recordings.flatMapTo(HashSet()) { r -> r.clips.map { it.id } }
         var size = 0L
         return all.value.values.filter { it.clip in here }.sortedWith(compareByDescending<Captions> { it.madeAt }.thenBy { it.clip })
-            .takeWhile { c -> size += 200 + c.lines.sumOf { l -> 100L + l.words.sumOf { 60L + it.text.length * 3 } }; size <= most }
+            .takeWhile { c -> size += 200 + c.lines.sumOf { l -> 100L + l.words.sumOf { 60L + it.text.length * 3 } } +
+                c.tracks.sumOf { t -> t.lines.sumOf { 120L + (it.text.length + it.was.length) * 3 } }; size <= most }
     }
 
     /** From a backup: for clips that are here and have none. */

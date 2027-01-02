@@ -329,8 +329,8 @@ class CaptionEditor(first: Captions) {
         // what this changed gives way to what it didn't: lines are never kept one over another
         val had = captions.lines.toHashSet()
         val lines = CaptionLines.apart(changed.lines) { it in had }
-        // changed by hand: writing them again says so first
-        val next = changed.copy(lines = lines, byHand = true)
+        // changed by hand: writing them again says so first (second captions alone aren't those lines)
+        val next = CaptionTracks.follow(changed.copy(lines = lines, byHand = changed.byHand || changed.lines != captions.lines))
         if (key == null || key != lastKey) {
             undone += captions
             if (undone.size > StudioEditor.MAX_STEPS) undone.removeAt(0)
@@ -346,6 +346,9 @@ class CaptionEditor(first: Captions) {
 
     fun undo() { val back = undone.removeLastOrNull() ?: return; redone += captions; captions = back; lastKey = null; turns++; sync() }
     fun redo() { val on = redone.removeLastOrNull() ?: return; undone += captions; captions = on; lastKey = null; turns++; sync() }
+
+    /** Second captions written by the translator: taken in without touching the steps back. */
+    fun translated(c: Captions) { captions = c; sync() }
 
     /** Written again as was asked: [before] (what there was) is one Undo away. */
     fun written(before: Captions, now: Captions) { adopt(now); undone += before; sync() }

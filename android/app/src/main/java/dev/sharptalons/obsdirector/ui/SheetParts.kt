@@ -113,12 +113,14 @@ internal fun Seg(options: List<Pair<String, String>>, current: String, onPick: (
 /** .main: the sheet's one big blue button, 20 dp corners, 17 sp. */
 @Composable
 internal fun MainButton(text: String, icon: ImageVector?, height: Dp = 64.dp, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    // (taller when big text needs two lines)
+    Row(Modifier.fillMaxWidth().heightIn(min = height).clip(RoundedCornerShape(20.dp)).background(if (enabled) T.primary else T.raised)
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         val ink = if (enabled) T.onPrimary else T.muted
         if (icon != null) Icon(icon, null, tint = ink, modifier = Modifier.size(24.dp))
-        Text(text, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ink))
+        Text(text, style = Type.body.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ink), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.weight(1f, fill = false))
     }
 }
 

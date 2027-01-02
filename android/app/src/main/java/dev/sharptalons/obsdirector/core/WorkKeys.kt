@@ -20,6 +20,10 @@ interface WorkApp {
     fun captionsNow(clipId: String)
     fun captionsNext(clipId: String)
     fun captionsStop(clipId: String)
+    /** a clip's second language: asked for again (fetching what it needs), "Translate now", Cancel */
+    fun translateAgain(clipId: String, lang: String)
+    fun translateNow(clipId: String, lang: String)
+    fun translateStop(clipId: String, lang: String)
     fun download(pack: String)
     fun downloadStop(pack: String)
     fun sendList(file: String)
@@ -30,6 +34,7 @@ interface WorkApp {
 class WorkKeys(private val app: WorkApp) {
     private val Task.sendKey get() = "$file|$clipId"
     private val Task.pack get() = id.substringAfter("dl:")
+    private val Task.lang get() = id.substringAfter('|')
 
     /** Try again or Do it. */
     fun again(t: Task) {
@@ -45,6 +50,7 @@ class WorkKeys(private val app: WorkApp) {
             WorkKind.SAVE -> app.save(t.file)
             WorkKind.LINE_UP -> app.lineUp(t.file)
             WorkKind.CAPTIONS -> app.captionsAgain(t.clipId)
+            WorkKind.TRANSLATE -> app.translateAgain(t.clipId, t.lang)
             WorkKind.DOWNLOAD -> app.download(t.pack)
             WorkKind.LIST -> app.sendList(t.file)
             else -> {}
@@ -57,11 +63,12 @@ class WorkKeys(private val app: WorkApp) {
             WorkKind.SYNC -> app.syncStop(t.file)
             WorkKind.SAVE -> app.saveStop(t.file)
             WorkKind.CAPTIONS -> app.captionsStop(t.clipId)
+            WorkKind.TRANSLATE -> app.translateStop(t.clipId, t.lang)
             WorkKind.DOWNLOAD -> app.downloadStop(t.pack)
             else -> {}
         }
     }
 
-    fun generateNow(t: Task) = app.captionsNow(t.clipId)
+    fun generateNow(t: Task) = if (t.kind == WorkKind.TRANSLATE) app.translateNow(t.clipId, t.lang) else app.captionsNow(t.clipId)
     fun doNext(t: Task) = app.captionsNext(t.clipId)
 }

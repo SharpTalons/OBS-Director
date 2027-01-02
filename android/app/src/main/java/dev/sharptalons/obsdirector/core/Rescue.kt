@@ -299,7 +299,7 @@ object Rescue {
             if (to <= from) return@mapNotNull null
             val skips = runCatching { o["clipSkips"]!!.jsonArray.map { val s = it.jsonObject; Skip(s.long("fromMs")!!, s.long("toMs")!!) } }.getOrDefault(emptyList())
             // a project of a video is in the OBS recording's times
-            Hint(bits[0], id, obs = o.str("kind") == StudioProject.VIDEO, fromMs = from, toMs = to, skips = skips, at = written)
+            Hint(bits[0], id, obs = o.str("kind") == StudioProject.VIDEO && o["soundBased"]?.toString() != "true", fromMs = from, toMs = to, skips = skips, at = written)
         }
 
     private fun sent(dir: File): List<Hint> {

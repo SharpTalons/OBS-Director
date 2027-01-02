@@ -402,6 +402,14 @@ private fun FirstPage(pages: List<Page>, query: String, onQuery: (String) -> Uni
                     Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2)
                 }
             }
+            // the foot: the version, and the notices of what the app carries
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(top = 16.dp, start = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                Text("Version ${Updates.CURRENT_VERSION}", style = Type.support.copy(color = T.text2), modifier = Modifier.padding(vertical = 12.dp))
+                Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { open(LICENCES) }.padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center) { Text("Licences", style = Type.body.copy(color = T.primary, fontWeight = FontWeight.SemiBold)) }
+            }
         }
     }
 }
@@ -430,6 +438,7 @@ private fun SearchResults(pages: List<Page>, query: String) {
 @Composable
 private fun PageBody(pages: List<Page>, id: String, onGo: (String) -> Unit, back: (() -> Unit)?) {
     if (id == "storage") { FilesPage(onBack = back ?: {}, onOpen = onGo); return }
+    if (id == LICENCES) { LicencesPage(back); return }
     val p = pages.firstOrNull { it.id == id } ?: return
     Column(Modifier.semantics { paneTitle = p.title }) {
         PageHead(p.title, back)

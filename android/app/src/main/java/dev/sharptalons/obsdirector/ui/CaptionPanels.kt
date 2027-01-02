@@ -70,6 +70,8 @@ import dev.sharptalons.obsdirector.core.CaptionLook
 import dev.sharptalons.obsdirector.core.CaptionStyle
 import dev.sharptalons.obsdirector.core.CaptionVideo
 import dev.sharptalons.obsdirector.core.CaptionWord
+import dev.sharptalons.obsdirector.core.Languages
+import dev.sharptalons.obsdirector.core.Layers
 import dev.sharptalons.obsdirector.core.StudioEditor
 import kotlin.math.roundToInt
 
@@ -81,10 +83,10 @@ internal val SAMPLE = CaptionLine("sample", 0, 3500, "If this is your first time
 internal const val SAMPLE_AT = 2200L
 
 @Composable
-internal fun CaptionPanelView(which: CaptionPanel, ed: StudioEditor, still: ImageBitmap?, ratio: Float, onDone: () -> Unit, modifier: Modifier = Modifier) {
+internal fun CaptionPanelView(which: CaptionPanel, ed: StudioEditor, still: ImageBitmap?, ratio: Float, onDone: () -> Unit, modifier: Modifier = Modifier, lang: String = "") {
     Column(modifier.fillMaxWidth().background(T.surface)) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (which == CaptionPanel.LOOK) "Look" else "Colours", style = Type.cardTitle.copy(fontSize = 18.sp), modifier = Modifier.weight(1f).semantics { heading() })
+            Text((if (which == CaptionPanel.LOOK) "Look" else "Colours") + if (lang.isEmpty()) "" else " · ${Languages.name(lang)}", style = Type.cardTitle.copy(fontSize = 18.sp), modifier = Modifier.weight(1f).semantics { heading() })
             Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button, onClick = onDone).padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.ExpandMore, null, tint = T.primary)
@@ -93,20 +95,20 @@ internal fun CaptionPanelView(which: CaptionPanel, ed: StudioEditor, still: Imag
         }
         // the warning sits above what scrolls; its place is kept while there is nothing to say, so nothing moves
         if (which == CaptionPanel.COLOURS) {
-            val hard = ed.project.captions.hardToRead
+            val hard = Layers.styleOf(ed.project, lang).hardToRead
             Text(HARD_TO_READ, style = Type.meta.copy(color = Tints.amber.ink), modifier = Modifier.padding(horizontal = 16.dp)
                 .then(if (hard) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier.alpha(0f).clearAndSetSemantics { }))
         }
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (which == CaptionPanel.LOOK) Looks(ed, still, ratio) else Colours(ed)
+            if (which == CaptionPanel.LOOK) Looks(ed, still, ratio, lang) else Colours(ed, lang)
         }
     }
 }
 
 /** The ten looks side by side, each a small picture of the project's own frame with a sample on it. */
 @Composable
-private fun Looks(ed: StudioEditor, still: ImageBitmap?, ratio: Float) {
-    val style = ed.project.captions
+private fun Looks(ed: StudioEditor, still: ImageBitmap?, ratio: Float, lang: String) {
+    val style = Layers.styleOf(ed.project, lang)
     val width = if (ratio >= 1f) 168.dp else (168.dp * ratio).coerceAtLeast(96.dp)
     val height = width / ratio
     val big = bigText()
@@ -116,7 +118,7 @@ private fun Looks(ed: StudioEditor, still: ImageBitmap?, ratio: Float) {
         itemsIndexed(CaptionLook.entries, key = { _, l -> l.id }) { _, look ->
             val on = style.preset == look
             // with large text the cell is wide enough for the longest name: none breaks inside a word
-            Column(Modifier.width(if (big) maxOf(width, 168.dp) else width).selectable(on, role = Role.RadioButton) { ed.edit { copy(captions = captions.copy(look = look.id)) } }
+            Column(Modifier.width(if (big) maxOf(width, 168.dp) else width).selectable(on, role = Role.RadioButton) { ed.style(lang) { copy(look = look.id) } }
                 .semantics(mergeDescendants = true) { contentDescription = look.label }, horizontalAlignment = Alignment.CenterHorizontally) {
                 Canvas(Modifier.size(width, height).clip(RoundedCornerShape(12.dp)).background(Color(0xFF2E3F78))
                     .then(if (on) Modifier.border(3.dp, T.primary, RoundedCornerShape(12.dp)) else Modifier)) {
@@ -137,7 +139,7 @@ private fun Looks(ed: StudioEditor, still: ImageBitmap?, ratio: Float) {
         }
     }
     if (style.preset.canLight) Box(Modifier.padding(horizontal = 16.dp)) {
-        ToggleRow("Light up each word", "The word being said is coloured", style.lit) { on -> ed.edit { copy(captions = captions.copy(lit = on)) } }
+        ToggleRow("Light up each word", "The word being said is coloured", style.lit) { on -> ed.style(lang) { copy(lit = on) } }
     }
 }
 
@@ -160,8 +162,8 @@ internal const val HARD_TO_READ = "These colours are hard to read together."
 
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
-private fun Colours(ed: StudioEditor) {
-    val style = ed.project.captions
+private fun Colours(ed: StudioEditor, lang: String) {
+    val style = Layers.styleOf(ed.project, lang)
     var own by remember { mutableStateOf<CaptionPart?>(null) }
     for (part in CaptionPart.used(style)) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -172,20 +174,20 @@ private fun Colours(ed: StudioEditor) {
                 // the look's own colour, where it isn't one of the ready ones
                 val look = part.of(CaptionStyle(look = style.look))
                 if (look != null && CaptionColours.READY.none { it.first == look })
-                    Swatch(look, "${part.label}, the look's own colour", now == look) { ed.edit { copy(captions = part.set(captions, look)) } }
-                if (part == CaptionPart.BACK) Chip("None", now == null, "${part.label}, none") { ed.edit { copy(captions = captions.copy(noBack = true)) } }
+                    Swatch(look, "${part.label}, the look's own colour", now == look) { ed.style(lang) { part.set(this, look) } }
+                if (part == CaptionPart.BACK) Chip("None", now == null, "${part.label}, none") { ed.style(lang) { copy(noBack = true) } }
                 CaptionColours.READY.forEach { (colour, name) ->
-                    Swatch(colour, "${part.label}, ${name.lowercase()}", now == colour) { ed.edit { copy(captions = part.set(captions, colour)) } }
+                    Swatch(colour, "${part.label}, ${name.lowercase()}", now == colour) { ed.style(lang) { part.set(this, colour) } }
                 }
                 val mine = now != null && now != look && CaptionColours.READY.none { it.first == now }
                 Chip("Your own colour", mine || own == part, "${part.label}, your own colour") { own = if (own == part) null else part }
             }
-            if (own == part) OwnColour(ed, part)
-            if (part == CaptionPart.BACK && now != null) SeeThrough(ed)
+            if (own == part) OwnColour(ed, part, lang)
+            if (part == CaptionPart.BACK && now != null) SeeThrough(ed, lang)
         }
     }
     Box(Modifier.padding(horizontal = 16.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
-        .clickable(enabled = !style.ownColoursOnly, role = Role.Button) { own = null; ed.edit { copy(captions = captions.ownColours()) } }, contentAlignment = Alignment.CenterStart) {
+        .clickable(enabled = !style.ownColoursOnly, role = Role.Button) { own = null; ed.style(lang) { ownColours() } }, contentAlignment = Alignment.CenterStart) {
         Text("Back to the look's own colours", style = Type.body.copy(color = if (style.ownColoursOnly) T.muted else T.primary, fontWeight = FontWeight.SemiBold))
     }
 }
@@ -210,15 +212,15 @@ private fun Chip(label: String, on: Boolean, name: String, onClick: () -> Unit) 
 
 /** A colour of the person's own: its hue, how light, and its number. A slide is one step to undo. */
 @Composable
-private fun OwnColour(ed: StudioEditor, part: CaptionPart) {
-    val start = part.of(ed.project.captions) ?: CaptionColours.BLACK
+private fun OwnColour(ed: StudioEditor, part: CaptionPart, lang: String) {
+    val start = part.of(Layers.styleOf(ed.project, lang)) ?: CaptionColours.BLACK
     var hue by remember(part) { mutableFloatStateOf(CaptionColours.hueAndLight(start).first) }
     var light by remember(part) { mutableFloatStateOf(CaptionColours.hueAndLight(start).second) }
     var hex by remember(part) { mutableStateOf(CaptionColours.hex(start)) }
     fun slid() {
         val c = CaptionColours.of(hue, light)
         hex = CaptionColours.hex(c)
-        ed.drag { copy(captions = part.set(captions, c)) }
+        ed.dragStyle(lang) { part.set(this, c) }
     }
     Column(Modifier.padding(horizontal = 16.dp)) {
         for ((name, isHue) in listOf("Colour" to true, "Light and dark" to false)) {
@@ -229,13 +231,13 @@ private fun OwnColour(ed: StudioEditor, part: CaptionPart) {
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "${part.label}, ${name.lowercase()}" })
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(Color(part.of(ed.project.captions) ?: start)).border(1.dp, T.outline, CircleShape))
+            Box(Modifier.size(32.dp).clip(CircleShape).background(Color(part.of(Layers.styleOf(ed.project, lang)) ?: start)).border(1.dp, T.outline, CircleShape))
             Text("#", style = Type.bodyLarge.copy(color = T.text2))
             BasicTextField(hex, { typed ->
                 hex = typed.removePrefix("#").take(6)
                 CaptionColours.fromHex(hex)?.let { c ->
                     hue = CaptionColours.hueAndLight(c).first; light = CaptionColours.hueAndLight(c).second
-                    ed.edit { copy(captions = part.set(captions, c)) }
+                    ed.style(lang) { part.set(this, c) }
                 }
             }, singleLine = true, textStyle = Type.bodyLarge.copy(color = T.text), cursorBrush = SolidColor(T.primary),
                 modifier = Modifier.widthIn(min = 120.dp).weight(1f).semantics { contentDescription = "${part.label}: hex colour, six letters" },
@@ -245,14 +247,14 @@ private fun OwnColour(ed: StudioEditor, part: CaptionPart) {
 }
 
 @Composable
-private fun SeeThrough(ed: StudioEditor) {
-    val clear = ed.project.captions.clear
+private fun SeeThrough(ed: StudioEditor, lang: String) {
+    val clear = Layers.styleOf(ed.project, lang).clear
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row {
             Text("See-through", style = Type.meta.copy(color = T.text2), modifier = Modifier.weight(1f))
             Text("$clear%", style = Type.meta.copy(color = T.text2, fontFeatureSettings = "tnum"))
         }
-        Slider(clear.toFloat(), { v -> ed.drag { copy(captions = captions.copy(seeThrough = v.roundToInt())) } }, onValueChangeFinished = { ed.commit() }, valueRange = 0f..100f,
+        Slider(clear.toFloat(), { v -> ed.dragStyle(lang) { copy(seeThrough = v.roundToInt()) } }, onValueChangeFinished = { ed.commit() }, valueRange = 0f..100f,
             colors = SliderDefaults.colors(thumbColor = T.primary, activeTrackColor = T.primary, inactiveTrackColor = T.raised),
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "See-through"; stateDescription = "$clear%" })
     }

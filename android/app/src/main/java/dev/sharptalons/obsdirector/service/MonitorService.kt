@@ -122,7 +122,7 @@ class MonitorService : Service() {
         dev.sharptalons.obsdirector.core.AppLog.i("service", "The app was swiped away from recent apps.")
         val busy = Director.busy() || Director.busyBesidesListening()
         Director.onAppClosing()
-        if (!busy) { Director.disconnect(); stopSelf() }
+        if (!busy) { Director.disconnect(byChoice = false); stopSelf() }
         super.onTaskRemoved(rootIntent)
     }
 

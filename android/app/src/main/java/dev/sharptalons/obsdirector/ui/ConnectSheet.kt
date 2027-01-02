@@ -102,6 +102,7 @@ fun ConnectSheet(onDismiss: () -> Unit) {
     val error by Director.error.collectAsState()
     val waiting by Director.awaitingApproval.collectAsState()
     val pinAsk by Director.pinAsk.collectAsState()
+    val looking by Director.looking.collectAsState()
 
     // what was typed or tapped stays through a turn of the screen or a dropped connection
     var typedIps by rememberSaveable { mutableStateOf(listOf<String>()) }
@@ -163,6 +164,7 @@ fun ConnectSheet(onDismiss: () -> Unit) {
             latency.takeIf { it > 0 }?.let { "$it ms" }).joinToString(" · ")
         done -> "Connected" to where
         trying && waiting != null -> "Waiting for Allow" to where
+        trying && looking -> "Looking for $pcName" to where
         trying -> "Connecting…" to where
         else -> "Connect to OBS" to "The first time, someone at the PC presses Allow in OBS."
     }
@@ -205,6 +207,7 @@ fun ConnectSheet(onDismiss: () -> Unit) {
             Text(when {
                 done -> "Connected to $pcName."
                 waiting != null -> "OBS on $pcName is asking about ${settings.deviceName}. Someone at the PC presses Allow. Once only."
+                looking -> "It connects by itself once the PC is on, with OBS or the OBS Director app open."
                 else -> "Reaching $pcName…"
             }, style = Type.bodyLarge, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite })
             return@BoxSheet

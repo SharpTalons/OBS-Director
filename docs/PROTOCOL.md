@@ -297,6 +297,17 @@ While OBS runs, the plugin answers the phones. Once OBS has been closed for 5 se
 OBS Director PC app (clip-cutter.exe) answers the part that doesn't need OBS, on its own ports,
 and steps aside the moment OBS opens again:
 
+How it knows: the plugin writes `cutter/state.json` every 2 seconds, and a state older than 15
+seconds means OBS is closed (a crash). When OBS closes normally the plugin writes one last state
+with `"at":0` and nothing recording or streaming, so the PC app takes over after its 5 seconds.
+
+**The phone** tries both control ports, 4466 and 4476. When the PC closes the connection itself
+it tries the other one at once, and while nothing was recording or being clipped it says the
+connection is lost only if neither has answered after 12 seconds. A PC it has been on before is
+never given up on: it tries both ports with a pause growing to 10 seconds, and follows the PC's
+beacon (same `id`) to a new address. It does so by itself when the app comes to the front,
+unless the person disconnected or a refusal or a PIN is waiting.
+
 - **Beacon** on UDP 4467, every 2 seconds, as the plugin's but with `"port":4476`, `"obs":""` and
   `"pcApp":true`. It uses the PC id and address the plugin writes to `users.json` (`pcId`,
   `address`), so phones see the same PC. It doesn't answer probes.

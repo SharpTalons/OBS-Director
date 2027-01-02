@@ -1475,3 +1475,10 @@ void BoothLists::writeState(bool recording, bool streaming, std::optional<bool> 
 		state["paused"] = *paused;
 	BoothFiles::writeJson(BoothFiles::stateFile(), state);
 }
+
+void BoothLists::writeClosed()
+{
+	/* "at" 0 is older than any reader allows, an older PC app too */
+	BoothFiles::writeJson(BoothFiles::stateFile(),
+			      QJsonObject{{"recording", false}, {"streaming", false}, {"paused", false}, {"at", 0}});
+}

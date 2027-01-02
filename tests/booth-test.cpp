@@ -51,6 +51,20 @@ static QByteArray probed(int w, int h, const char *rate, int turned = 0, const c
 	return QJsonDocument(QJsonObject{{"streams", QJsonArray{QJsonObject{{"codec_type", "audio"}}, v}}}).toJson();
 }
 
+/* OBS closing says so: old enough for every reader at once, an older PC app too */
+static void testClosedState()
+{
+	QTemporaryDir d;
+	BoothFiles::setRoot(d.path());
+	BoothLists b;
+	b.writeState(true, true, true);
+	CHECK(BoothFiles::readJson(BoothFiles::stateFile()).value("at").toInteger() > 0);
+	b.writeClosed();
+	const QJsonObject s = BoothFiles::readJson(BoothFiles::stateFile());
+	CHECK(s.contains("at") && s.value("at").toInteger() == 0);
+	CHECK(!s.value("recording").toBool() && !s.value("streaming").toBool() && !s.value("paused").toBool());
+}
+
 /* the picture's size, video.fetch's sizes and the files beside a recording */
 static void testVideoAndClipFiles()
 {
@@ -795,6 +809,7 @@ int main()
 
 	testVideoAndClipFiles();
 	testOrder();
+	testClosedState();
 
 	std::printf(fails ? "%d failed\n" : "all passed\n", fails);
 	return fails ? 1 : 0;

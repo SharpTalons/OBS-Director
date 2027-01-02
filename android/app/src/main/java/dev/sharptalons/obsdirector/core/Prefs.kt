@@ -14,6 +14,13 @@ data class Settings(
     /** A random ID for this phone, made once: OBS remembers it after someone presses Allow. */
     val deviceId: String = "",
     val lastPcName: String = "",
+    /** the last PC's id from its beacon, so it is found again under another address; empty until heard */
+    val lastPcId: String = "",
+    /** [lastIp] is a PC this phone has really been on: it is waited for, not given up on */
+    val lastPcKnown: Boolean = false,
+    val connectOnOpen: Boolean = true,
+    /** the person disconnected: the app doesn't connect by itself until they connect again */
+    val disconnectedByChoice: Boolean = false,
     // audio
     val autoListen: Boolean = true,
     /** The volume slider, 1–100% on the loudness scale ([dev.sharptalons.obsdirector.audio.Loudness]); 50 = as OBS sends it. */
@@ -103,6 +110,11 @@ object Prefs {
             lastPort = sp.getInt("lastPort", d.lastPort),
             deviceId = sp.getString("deviceId", null) ?: java.util.UUID.randomUUID().toString().also { sp.edit().putString("deviceId", it).remove("lastPin").apply() },
             lastPcName = sp.getString("lastPcName", "") ?: "",
+            lastPcId = sp.getString("lastPcId", "") ?: "",
+            // from before this was noted: the three steps show only once the app has been connected
+            lastPcKnown = sp.getBoolean("lastPcKnown", !sp.getString("lastIp", "").isNullOrBlank() && sp.getBoolean("walkthroughSeen", false)),
+            connectOnOpen = sp.getBoolean("connectOnOpen", d.connectOnOpen),
+            disconnectedByChoice = sp.getBoolean("disconnectedByChoice", false),
             autoListen = sp.getBoolean("autoListen", d.autoListen),
             // before 0.8.0 the volume was a gain of 0–3; carry it over onto the loudness scale
             volumePct = if (sp.contains("volumePct")) sp.getInt("volumePct", d.volumePct)
@@ -158,6 +170,10 @@ object Prefs {
             putInt("lastPort", s.lastPort)
             putString("deviceId", s.deviceId)
             putString("lastPcName", s.lastPcName)
+            putString("lastPcId", s.lastPcId)
+            putBoolean("lastPcKnown", s.lastPcKnown)
+            putBoolean("connectOnOpen", s.connectOnOpen)
+            putBoolean("disconnectedByChoice", s.disconnectedByChoice)
             putBoolean("autoListen", s.autoListen)
             putInt("volumePct", s.volumePct)
             putInt("duckPct", s.duckPct)

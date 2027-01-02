@@ -251,6 +251,9 @@ DirectorServer::~DirectorServer()
 {
 	statusTimer.stop();
 	beaconTimer.stop();
+	/* first the timer, so nothing writes the state fresh again */
+	boothTimer.stop();
+	booth.writeClosed();
 	preview->stop();
 	audio->setTapEnabled(false);
 	audio->setTap(nullptr);

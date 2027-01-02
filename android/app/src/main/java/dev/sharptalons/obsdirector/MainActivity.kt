@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
 
         // keep the screen on while connected, if the setting says so
         lifecycleScope.launch {
-            combine(Director.link, Prefs.settings) { link, s -> link != LinkState.DISCONNECTED && s.keepScreenOn }
+            combine(Director.link, Director.looking, Prefs.settings) { link, looking, s -> link != LinkState.DISCONNECTED && !looking && s.keepScreenOn }
                 .collect { on ->
                     if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         closing = true
         // a clip still running is saved, as when the app closes any other way
         Director.onAppClosing()
-        Director.disconnect()
+        Director.disconnect(byChoice = false)
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
         dev.sharptalons.obsdirector.service.MonitorService.stop(this)
         finishAndRemoveTask()
@@ -173,6 +173,7 @@ class MainActivity : ComponentActivity() {
         if (v.pip.value || !v.ready.value) v.close() else v.pause()
         videoWasOn = Director.video.value
         if (videoWasOn) Director.setVideo(false)
+        if (!closing) Director.appBack()
         // only while something is going on (it looks for itself)
         if (!closing && !isChangingConfigurations && !isFinishing) dev.sharptalons.obsdirector.service.BubbleService.showIfWanted(this)
         // gone to the background, where Android may end the app: what is still waiting is written first
@@ -191,6 +192,7 @@ class MainActivity : ComponentActivity() {
         dev.sharptalons.obsdirector.service.CaptionService.front()
         super.onStart()
         MainIntents.leavingOnPurpose = false
+        if (!closing && !isFinishing) Director.appFront()
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
         dev.sharptalons.obsdirector.core.PhoneVideos.retry()
         if (videoWasOn) {

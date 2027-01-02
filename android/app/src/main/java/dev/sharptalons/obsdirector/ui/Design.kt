@@ -118,8 +118,9 @@ fun HeadBar(link: LinkState, pc: FoundPc?, latencyMs: Int, waiting: String?, onS
                 Box(Modifier.size(7.dp).clip(CircleShape).background(
                     when (link) { LinkState.CONNECTED -> T.positive; LinkState.CONNECTING, LinkState.LOST -> T.warning; else -> T.muted }))
                 Spacer(Modifier.width(6.dp))
+                val looking by Director.looking.collectAsState()
                 Text(
-                    when (link) {
+                    if (looking) "Looking for ${pc?.name ?: "the PC"}" else when (link) {
                         LinkState.CONNECTED -> "${pc?.name ?: "OBS PC"} · $latencyMs ms"
                         LinkState.CONNECTING -> if (waiting != null) "Waiting for Allow in OBS on ${pc?.name ?: "the PC"}" else "Connecting to ${pc?.name ?: pc?.ip ?: "the PC"}…"
                         LinkState.LOST -> "${pc?.name ?: "OBS PC"} · reconnecting"

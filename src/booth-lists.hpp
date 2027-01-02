@@ -221,6 +221,8 @@ public:
 	QJsonArray newlyDone();
 	/* [paused]: the recording is paused; left out where the caller doesn't say */
 	void writeState(bool recording, bool streaming, std::optional<bool> paused = {});
+	/* OBS is closing: says so at once, so the PC app needn't wait for the state to grow old */
+	void writeClosed();
 
 	/* the clip's fingerprint: changes when its times, cut-outs or title change */
 	static QString signature(const QJsonObject &clip);

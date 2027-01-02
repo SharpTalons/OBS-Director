@@ -33,21 +33,25 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The control channel: newline-delimited JSON over TCP to the plugin.
- * Reconnects on its own (every 2 s) after a drop while [autoReconnect] is true.
+ * Reconnects on its own (every 2 s) after a drop while [autoReconnect] is true; at once when the PC
+ * closed the connection itself, so OBS closing or opening changes over to who is answering.
  */
 class Connection(
-    private val host: String,
+    host: String,
     startPort: Int,
     private val deviceId: String,
     private val device: String,
     private val listener: Listener,
     /** the booth's 4-digit PIN, sent with hello when the PC asked for it (0.28) */
     private val pin: String? = null,
+    /** a PC this phone has been on: never given up on, tried quietly until it answers or [close] */
+    private val keepTrying: Boolean = false,
 ) {
     interface Listener {
         fun onWelcome(info: JsonObject)
         fun onMessage(msg: JsonObject)
-        fun onLost(reason: String)
+        /** [orderly]: the PC closed the connection itself, rather than going silent */
+        fun onLost(reason: String, orderly: Boolean)
         /** [code] is the PC's reason, such as "denied", "pin_needed" or "pin_wrong" */
         fun onRejected(message: String, code: String)
         /** OBS is asking someone at the PC to press Allow for this phone. */
@@ -63,7 +67,10 @@ class Connection(
     private val nextId = AtomicInteger(1)
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JsonObject>>()
     @Volatile private var closed = false
-    val peerHost: String get() = host
+    /** where the PC is tried: [moveTo] changes it when its beacon comes from another address */
+    @Volatile var peerHost: String = host
+        private set
+    fun moveTo(address: String) { peerHost = address }
     /** OBS's port, or the PC app's while OBS is closed: after each failed try the other is tried */
     @Volatile private var port = startPort
 
@@ -74,11 +81,16 @@ class Connection(
             while (isActive && !closed) {
                 val result = runOnce()
                 if (closed) break
+                var atOnce = false
                 when (result) {
                     is Result.Rejected -> { listener.onRejected(result.message, result.code); break }
                     is Result.Lost -> {
-                        if (result.wasConnected) { everConnected = true; listener.onLost(result.reason) }
-                        if (!everConnected && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason), "unreachable"); break }
+                        if (result.wasConnected) {
+                            everConnected = true
+                            atOnce = result.reason == CLOSED || result.reason.contains("reset", ignoreCase = true)
+                            listener.onLost(result.reason, atOnce)
+                        }
+                        if (!everConnected && !keepTrying && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason), "unreachable"); break }
                         if (!autoReconnect && everConnected) break
                     }
                 }
@@ -89,18 +101,22 @@ class Connection(
                 }
                 attempt++
                 listener.onRetry(attempt)
-                delay(2000)
+                if (!atOnce) delay(if (keepTrying && !everConnected) quietPause(attempt) else 2000)
             }
         }
     }
 
+    /** Looking for a known PC: both ports one after the other, then a pause that grows to 10 s. */
+    private fun quietPause(attempt: Int): Long =
+        if (attempt % 2 == 1) 0 else longArrayOf(2000, 4000, 7000, 10_000)[(attempt / 2 - 1).coerceIn(0, 3)]
+
     /** What to tell the person when the PC can't be reached at all, by what went wrong. */
     private fun whyUnreachable(reason: String) = when (reason) {
-        NO_ANSWER -> "The PC at $host didn't answer. Windows Firewall is most likely blocking OBS: on the PC, run the OBS Director installer again and keep \"Allow phones on this network through Windows Firewall\" ticked."
-        REFUSED -> "The PC at $host is there, but OBS isn't accepting phones. Check OBS is open and has Tools, OBS Director in its menu (the plugin needs OBS 33 or later)."
-        SILENT -> "The PC at $host took the connection but OBS didn't reply. Restart OBS and try again."
-        NO_ROUTE -> "This phone can't reach $host. Check the phone is on the same Wi-Fi as the PC, not a guest or mobile network."
-        else -> "Couldn't connect to the PC at $host ($reason). Check OBS is open with the plugin and the phone is on the same Wi-Fi."
+        NO_ANSWER -> "The PC at $peerHost didn't answer. Windows Firewall is most likely blocking OBS or the OBS Director app: on the PC, run the OBS Director installer again and keep \"Allow phones on this network through Windows Firewall\" ticked."
+        REFUSED -> "The PC at $peerHost is there, but nothing on it is accepting phones. Open OBS, or the OBS Director app. OBS needs Tools, OBS Director in its menu (the plugin needs OBS 33 or later)."
+        SILENT -> "The PC at $peerHost took the connection but didn't reply. Restart OBS, or the OBS Director app, and try again."
+        NO_ROUTE -> "This phone can't reach $peerHost. Check the phone is on the same Wi-Fi as the PC, not a guest or mobile network."
+        else -> "Couldn't connect to the PC at $peerHost ($reason). Check OBS (with the plugin) or the OBS Director app is open, and the phone is on the same Wi-Fi."
     }
 
     private companion object {
@@ -108,6 +124,7 @@ class Connection(
         const val REFUSED = "refused"
         const val NO_ROUTE = "no-route"
         const val SILENT = "silent"
+        const val CLOSED = "closed"
     }
 
     /** how often the PC has said a message was too long for it (it then closes the connection) */
@@ -125,7 +142,7 @@ class Connection(
         try {
             val s = Socket()
             s.tcpNoDelay = true
-            s.connect(InetSocketAddress(host, port), 4000)
+            s.connect(InetSocketAddress(peerHost, port), 4000)
             tcpUp = true
             // Long enough to wait for someone to press Allow in OBS (the plugin gives up at 2 minutes).
             s.soTimeout = 130_000
@@ -137,7 +154,7 @@ class Connection(
                 if (pin != null) put("pin", pin)
             })
             while (isActive && !closed) {
-                val line = reader.readLine() ?: return@withContext Result.Lost("closed", connected)
+                val line = reader.readLine() ?: return@withContext Result.Lost(CLOSED, connected)
                 if (line.isBlank()) continue
                 val msg = runCatching { Json.parseToJsonElement(line).jsonObject }.getOrNull() ?: continue
                 when (msg["type"]?.jsonPrimitive?.content) {

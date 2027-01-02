@@ -151,9 +151,16 @@ int main(int argc, char **argv)
 	s.useGpu = false;
 	s.save();
 
+	/* OBS is open, then closes normally: the app takes over after its 5 s, not after the 15 more a
+	 * state takes to grow old */
+	BoothLists plugin;
+	plugin.writeState(false, false);
 	CutterEngine engine;
 	BoothLink link(&engine);
 	engine.start();
+	CHECK(!waitFor([&] { return link.active(); }, 1500));
+	plugin.writeClosed();
+	CHECK(waitFor([&] { return link.active(); }, 9000));
 	if (!waitFor([&] { return link.active(); }, 20000)) { /* OBS "closed" for 5 s */
 		std::printf("FAIL: the PC app didn't take over (are TCP 4476 and 4478 free?)\n");
 		return 1;

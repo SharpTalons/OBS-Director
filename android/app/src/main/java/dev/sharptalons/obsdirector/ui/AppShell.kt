@@ -160,7 +160,8 @@ fun AppShell() {
     val activity = androidx.activity.compose.LocalActivity.current as? dev.sharptalons.obsdirector.MainActivity
     val listeningNow by Director.listening.collectAsState()
     var backAt by remember { mutableLongStateOf(0L) }
-    val guardMix = listeningNow && link != LinkState.DISCONNECTED
+    val looking by Director.looking.collectAsState()
+    val guardMix = listeningNow && link != LinkState.DISCONNECTED && !looking
     androidx.activity.compose.BackHandler(enabled = screen == "monitor" && (guardMix || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S)) {
         val t = android.os.SystemClock.elapsedRealtime()
         when {
@@ -333,7 +334,8 @@ fun HowStep(n: String, title: String, body: String) {
 @Composable
 private fun ConnectionStrip(link: LinkState, pcName: String?, waiting: String?, onConnect: () -> Unit) {
     val pc = pcName ?: "the PC"
-    val text = when (link) {
+    val looking by Director.looking.collectAsState()
+    val text = if (looking) "Looking for $pc" else when (link) {
         LinkState.LOST -> "Reconnecting to $pc…"
         LinkState.CONNECTING -> if (waiting != null) "Waiting for Allow in OBS" else "Connecting to $pc…"
         else -> "Not connected to OBS"

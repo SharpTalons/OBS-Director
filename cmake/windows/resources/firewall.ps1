@@ -21,14 +21,15 @@ foreach ($r in $Rules) {
 }
 
 # When Windows asks "allow OBS on this network?" and the answer is Cancel, or only Private is
-# ticked while the network is Public, Windows saves a rule that BLOCKS OBS. A block rule beats
-# every allow rule, so phones still can't connect. Remove those block rules for OBS only.
+# ticked while the network is Public, Windows saves a rule that BLOCKS OBS, or the OBS Director
+# app. A block rule beats every allow rule, so phones still can't connect. Remove those block
+# rules for OBS and for our own app only.
 $Blocks = Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue |
-    Where-Object { $_.Program -like '*\obs64.exe' } |
+    Where-Object { $_.Program -like '*\obs64.exe' -or $_.Program -like '*\obs-director\clip-cutter\clip-cutter.exe' } |
     Get-NetFirewallRule -ErrorAction SilentlyContinue |
     Where-Object { $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' }
 foreach ($b in $Blocks) {
-    Write-Output "Removed a rule that blocked OBS: $($b.DisplayName) ($($b.Profile))"
+    Write-Output "Removed a rule that blocked phones: $($b.DisplayName) ($($b.Profile))"
     $b | Remove-NetFirewallRule
 }
 exit 0

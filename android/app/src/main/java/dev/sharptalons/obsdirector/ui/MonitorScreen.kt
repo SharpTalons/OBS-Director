@@ -191,6 +191,7 @@ fun MonitorScreen(onOpenRecording: (String) -> Unit, onOpenStream: (String) -> U
         }
     }
     if (link == LinkState.DISCONNECTED) { NotConnected(onConnect, onOpenRecording); return }
+    if (Director.looking.collectAsState().value) { LookingForPc(onConnect, onOpenRecording); return }
     val lost = link == LinkState.LOST
     Column(Modifier.semantics { paneTitle = "Monitor" }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TopLines(lost, onOpenRecording)

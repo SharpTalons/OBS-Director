@@ -204,6 +204,8 @@ private fun settingsPages(onConnect: () -> Unit, open: (String) -> Unit): List<P
             Item.Sheet("output", "Play through", playThrough, listOf("Automatic (what the phone uses)") + outputs.map { it.label }, { v ->
                 set { it.copy(outputPref = outputs.firstOrNull { o -> o.label == v }?.key ?: "auto") }
             }, words = "output speaker headphones bluetooth sound"),
+            Item.Toggle("connectOnOpen", "Connect by itself when the app opens", "To the PC used last, unless you disconnected", s.connectOnOpen,
+                { v -> set { it.copy(connectOnOpen = v) } }, "automatic reconnect pc"),
             Item.Toggle("autoListen", "Start listening when connected", null, s.autoListen, { v -> set { it.copy(autoListen = v) } }, "sound mix"),
             Item.Action("test", "Play a test sound", "Play", run = { dev.sharptalons.obsdirector.audio.TestSound.play(Director.router) }, words = "sound speaker"),
             // turns the live mix down while a clip or an OBS recording's AAC plays, so it can be heard over it
@@ -645,7 +647,7 @@ internal fun ConnectionCard(link: LinkState, pc: dev.sharptalons.obsdirector.cor
     val name = when { pc != null -> pc.name.ifBlank { pc.ip }; else -> settings.lastPcName.ifBlank { "No PC yet" } }
     val line = when (link) {
         LinkState.CONNECTED -> "Connected" + if (plugin.isNotBlank()) " · plugin $plugin" else ""
-        LinkState.CONNECTING -> "Connecting…"
+        LinkState.CONNECTING -> if (Director.looking.collectAsState().value) "Looking for it…" else "Connecting…"
         LinkState.LOST -> "Connection lost · reconnecting"
         LinkState.DISCONNECTED -> "Not connected · tap to connect"
     }

@@ -59,6 +59,9 @@ internal fun runningClipFrom(text: String): RunningClip? = runCatching { savedJs
 /** Silence from OBS for this long (away, or a long drop) ends a session; the next sound starts a new one. */
 private const val SESSION_BREAK_MS = 10 * 60_000L
 
+/** How long after the PC closed the connection before it counts as lost, while nothing was running. */
+private const val CHANGE_OVER_MS = 12_000L
+
 @android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object Director {
     // the application context, which lives as long as the app: not a leak
@@ -91,6 +94,17 @@ object Director {
     val reconnectedAfterMs: StateFlow<Long> get() = reconnectedGap
     private var connection: Connection? = null
     private var welcomed = false
+    private val lookingState = MutableStateFlow(false)
+    /** a PC this phone has been on isn't answering: it is tried quietly until it does, or the person cancels */
+    val looking: StateFlow<Boolean> get() = lookingState
+    /** the connection being made is to a known PC ([Settings.lastPcKnown]) */
+    private var waitingFor = false
+    /** looking was stopped because the app left the front: carried on when it comes back */
+    private var putOff = false
+    /** when OBS was lost, until it is back (the PC app may answer in between) */
+    private var obsAwayAt = 0L
+    private var pendingAlarm: kotlinx.coroutines.Job? = null
+    private val finder by lazy { PcFinder(app, scope) }
     var pluginVersion = ""
         private set
 
@@ -362,7 +376,7 @@ object Director {
      * or an AAC file playing, or a recording's sound being saved. The bubble shows meanwhile.
      */
     fun busy(): Boolean =
-        (listenState.value && linkState.value != LinkState.DISCONNECTED) ||
+        (listenState.value && linkState.value != LinkState.DISCONNECTED && !lookingState.value) ||
             runningClip.value != null ||
             dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value.playing ||
             aacState.value.isNotEmpty()
@@ -593,8 +607,12 @@ object Director {
     fun connect(target: FoundPc, pin: String? = null) {
         statusSeenState.value = false
         AppLog.i("link", "Connecting to ${target.name}.")
-        disconnect(keepError = false)
+        disconnect(keepError = false, byChoice = false)
         val s = Prefs.settings.value
+        // the PC this phone was on last, by its id, else by its address
+        val same = if (target.id.isNotBlank() && s.lastPcId.isNotBlank()) target.id == s.lastPcId else target.ip == s.lastIp
+        val known = same && s.lastPcKnown
+        waitingFor = known
         pcState.value = target
         linkError.value = null
         linkState.value = LinkState.CONNECTING
@@ -603,7 +621,8 @@ object Director {
         failedState.value = emptyMap(); tooLarge.clear()
         clipFiles = setOf("edl", "csv")
         listenState.value = s.autoListen
-        Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name) }
+        Prefs.update { it.copy(lastIp = target.ip, lastPort = target.port, lastPcName = target.name, lastPcKnown = known,
+            lastPcId = target.id.ifBlank { if (same) s.lastPcId else "" }, disconnectedByChoice = false) }
 
         pinAskState.value = null
         // nothing of the last PC's recording may show as this one's: unknown until this PC says
@@ -611,15 +630,19 @@ object Director {
         // a late answer of a connection that was cancelled or replaced changes nothing
         var self: Connection? = null
         fun mine() = self != null && connection === self
-        val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, pin = pin, listener = object : Connection.Listener {
+        val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, pin = pin, keepTrying = known, listener = object : Connection.Listener {
             override fun onWelcome(info: JsonObject) { if (mine()) onWelcomed(info) }
             override fun onMessage(msg: JsonObject) { if (mine()) onPluginMessage(msg) }
-            override fun onLost(reason: String) { if (mine()) onLinkLost() }
-            override fun onPending(message: String) { if (mine()) approvalState.value = message }
+            override fun onLost(reason: String, orderly: Boolean) { if (mine()) onLinkLost(orderly) }
+            override fun onPending(message: String) { if (mine()) { lookingState.value = false; approvalState.value = message } }
             override fun onRejected(message: String, code: String) {
                 if (!mine()) return
                 AppLog.w("link", "The PC refused this phone: $message")
                 approvalState.value = null
+                lookingState.value = false
+                finder.stop()
+                // an alarm still held back is due: the PC that answered won't have this phone
+                if (pendingAlarm?.isActive == true) { pendingAlarm?.cancel(); lostAlarm() }
                 // the PC wants the booth's PIN: ask for it, then connect again with it
                 if (code == "pin_needed" || code == "pin_wrong") pinAskState.value = message
                 if (code == "pin_wrong") pinWrongState.value++
@@ -628,7 +651,12 @@ object Director {
                 stopAudio()
                 MonitorService.stop(app)
             }
-            override fun onRetry(attempt: Int) { if (mine()) retries.value = attempt }
+            override fun onRetry(attempt: Int) {
+                if (!mine()) return
+                retries.value = attempt
+                // both ports tried, and neither answered
+                if (known && !welcomed && attempt >= 2) { lookingState.value = true; followPc() }
+            }
         })
         self = conn
         conn.autoReconnect = s.autoReconnect
@@ -645,8 +673,17 @@ object Director {
 
     fun cancelPin() { pinAskState.value = null }
 
-    fun disconnect(keepError: Boolean = false) {
-        if (connection != null) AppLog.i("link", "Disconnected from the PC by this phone.")
+    /** [byChoice]: the person asked for it, so the app doesn't connect again by itself. */
+    fun disconnect(keepError: Boolean = false, byChoice: Boolean = true) {
+        if (connection != null) {
+            AppLog.i("link", "Disconnected from the PC by this phone.")
+            if (byChoice) Prefs.update { it.copy(disconnectedByChoice = true) }
+        }
+        if (byChoice) putOff = false
+        pendingAlarm?.cancel()
+        lookingState.value = false
+        obsAwayAt = 0
+        if (::app.isInitialized) finder.stop()
         connection?.close()
         connection = null
         endClipIfRunning("disconnect")
@@ -662,8 +699,47 @@ object Director {
         if (::app.isInitialized) MonitorService.stop(app)
     }
 
+    /** The app came to the front: the PC used last is connected to by itself, unless the person has said no. */
+    fun appFront() {
+        val again = putOff
+        putOff = false
+        val s = Prefs.settings.value
+        if (linkState.value != LinkState.DISCONNECTED || !(again || s.connectOnOpen)) return
+        if (s.disconnectedByChoice || !s.lastPcKnown || linkError.value != null || pinAskState.value != null) return
+        connectLast()
+    }
+
+    /** The app left the front: looking stops (there is nothing to keep running for) and starts again at the front. */
+    fun appBack() {
+        if (!waitingFor || welcomed || linkState.value != LinkState.CONNECTING || approvalState.value != null) return
+        disconnect(byChoice = false)
+        putOff = true
+    }
+
+    /** While the link is down: the PC may have another address now, which its beacon says. */
+    private fun followPc() {
+        val id = Prefs.settings.value.lastPcId
+        if (id.isBlank()) return
+        finder.follow(id) { ip ->
+            val c = connection ?: return@follow
+            if (linkState.value == LinkState.CONNECTED || c.peerHost == ip) return@follow
+            AppLog.i("link", "The PC is at another address now.")
+            c.moveTo(ip)
+            pcState.value = pcState.value?.copy(ip = ip)
+        }
+    }
+
     private fun onWelcomed(info: JsonObject) {
         welcomed = true
+        lookingState.value = false
+        pendingAlarm?.cancel()
+        finder.stop()
+        val host = connection?.peerHost
+        if (host != null) {
+            Prefs.update { it.copy(lastIp = host, lastPcKnown = true) }
+            pcState.value = pcState.value?.copy(ip = host)
+            finder.learn(host) { id -> Prefs.update { if (it.lastIp == host) it.copy(lastPcId = id) else it } }
+        }
         approvalState.value = null
         // what OBS was doing before a lost connection, or before it was closed, is not what it is doing now
         statusSeenState.value = false
@@ -683,14 +759,18 @@ object Director {
         pcState.value = pcState.value?.copy(name = name ?: pcState.value?.name ?: "OBS PC", plugin = pluginVersion,
             obs = info["obs"]?.jsonPrimitive?.content ?: "")
         val wasLost = linkState.value == LinkState.LOST
-        if (wasLost) {
-            reconnectedGap.value = SystemClock.elapsedRealtime() - lostSince.value
-            scope.launch { delay(5000); reconnectedGap.value = 0 }
+        if (wasLost) clearAlert("net")
+        // with OBS closed nothing is listened to, so nothing says it is back
+        if (wasLost && !obsClosedState.value) {
             if (Prefs.settings.value.resumeListen && listenWasOn) listenState.value = true
-            clearAlert("net")
-            val gap = reconnectedGap.value / 1000
-            chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
+            if (obsAwayAt != 0L) {
+                reconnectedGap.value = SystemClock.elapsedRealtime() - obsAwayAt
+                scope.launch { delay(5000); reconnectedGap.value = 0 }
+                val gap = reconnectedGap.value / 1000
+                chatNote(DeskMessage("note-${System.currentTimeMillis()}", false, "Reconnected after ${gap / 60}:${"%02d".format(gap % 60)}. Listening again.", kind = "note"))
+            }
         }
+        if (!obsClosedState.value) obsAwayAt = 0
         linkState.value = LinkState.CONNECTED
         Booth.onWelcome(info) // after CONNECTED: it asks the PC for its lists and jobs at once
         RescueRun.onConnected()
@@ -713,8 +793,11 @@ object Director {
 
     private var listenWasOn = true
 
-    private fun onLinkLost() {
+    private fun onLinkLost(orderly: Boolean) {
         if (linkState.value != LinkState.CONNECTED) return
+        val wasClosed = obsClosedState.value
+        // what a real loss would put at risk
+        val atStake = runningClip.value != null || (!wasClosed && statusState.value.recActive)
         SyncManager.onDisconnected()
         Booth.onLost()
         lostSince.value = SystemClock.elapsedRealtime()
@@ -727,6 +810,17 @@ object Director {
         endClipIfRunning("net")
         stopVideo()
         stopAudio()
+        saveSession()
+        if (!wasClosed) obsAwayAt = lostSince.value
+        val again = Prefs.settings.value.autoReconnect
+        // closed by the PC with nothing running is most likely OBS closing or opening: wait for who answers next
+        if (orderly && again && !atStake) pendingAlarm = scope.launch { delay(CHANGE_OVER_MS); lostAlarm() }
+        else lostAlarm()
+        if (again) followPc()
+    }
+
+    private fun lostAlarm() {
+        if (linkState.value != LinkState.LOST) return
         vibrate(FeedbackTokens.LINK_LOST)
         raise(Alert("net", true, "Connection to ${pcState.value?.name ?: "the PC"} lost.",
             "Listening paused. The recording carries on at the PC. " +

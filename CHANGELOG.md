@@ -5,6 +5,8 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+## [0.50.0] - 2027-01-02
+
 ### Added
 - Phone: **layers in Clip Studio**. The timeline has a lane for each layer: text at the top, video and photos in the middle, audio
   below. A video's sound has its own lane and is linked to it, and so are its captions: they move and are cut together until you

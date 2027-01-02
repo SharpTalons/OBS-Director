@@ -165,7 +165,7 @@ internal fun playingOf(all: List<Recording>, key: String): Playing {
     }
     // a session's whole sound
     if (key.startsWith("session:")) all.firstOrNull { it.file == key.removePrefix("session:") }?.let {
-        return Playing(sessionDateWords(it.startedAt), "Session, saved on this phone", it, null, null)
+        return Playing(sessionDateWords(it.startedAt + it.shownFromMs), "Session, saved on this phone", it, null, null)
     }
     val r = all.firstOrNull { key.startsWith(it.file + ":") }
     val c = r?.clips?.firstOrNull { clipKey(r, it) == key }

@@ -154,11 +154,12 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
         val envelope = ArrayList<Float>()
         val step = RATE / 10
         var skip = delay
-        var at = 0L
+        var at = plan.fromMs
+        repeat((plan.fromMs / 100).toInt()) { envelope += 0f }
         // the encoder is let go of whatever happens
-        try { while (at < plan.durationMs) {
+        try { while (at < plan.toMs) {
             wait()
-            val to = min(plan.durationMs, at + CHUNK_MS)
+            val to = min(plan.toMs, at + CHUNK_MS)
             val pcm = mixed(plan, at, to) ?: run { enc.finish(); return Built(null, "Some of the sound couldn't be read.") }
             // a whole number of 100 ms in every chunk but the last, so the loudness joins up
             for (w in 0 until pcm.size / 2 / step) {
@@ -171,7 +172,7 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
             val give = if (cut == 0) pcm else pcm.copyOfRange(cut * 2, pcm.size)
             if (!enc.write(give, give.size)) return Built(null, "The new sound couldn't be written.")
             at = to
-            progress((at * 100 / plan.durationMs).toInt())
+            progress(((at - plan.fromMs) * 100 / (plan.toMs - plan.fromMs)).toInt())
         } } catch (e: Throwable) {
             runCatching { enc.finish() }
             throw e
@@ -185,31 +186,38 @@ class SwapSound(private val codec: SoundCodec, private val segments: List<Pair<F
     /** Reads [out] back and compares it with what it was made from. Null when all is well, else why not. */
     fun check(plan: SwapPlan.Plan, out: File, envelope: List<Float>, wait: () -> Unit = {}): String? {
         val length = codec.lengthMs(out) ?: return "The new sound couldn't be read back."
-        if (abs(length - plan.durationMs) > 100) return "The new sound is the wrong length."
+        val written = plan.toMs - plan.fromMs
+        if (abs(length - written) > 100) return "The new sound is the wrong length."
         // not silent where the source isn't, anywhere
-        val heard = codec.loudness(out, plan.durationMs) ?: return "The new sound couldn't be read back."
+        val heard = codec.loudness(out, written) ?: return "The new sound couldn't be read back."
         // (a beat at the edge of a tenth of a second may land in the next: the loudest of it and its neighbours counts)
-        for (i in 0 until min(envelope.size, heard.size)) {
-            if (envelope[i] > 0.15f && (max(0, i - 1)..min(heard.size - 1, i + 1)).maxOf { heard[it] } < envelope[i] * 0.5f) return "Part of the new sound is silent."
+        val first = (plan.fromMs / 100).toInt()
+        for (i in 0 until min(envelope.size - first, heard.size)) {
+            val was = envelope[first + i]
+            if (was > 0.15f && (max(0, i - 1)..min(heard.size - 1, i + 1)).maxOf { heard[it] } < was * 0.5f) return "Part of the new sound is silent."
         }
-        for ((k, p) in plan.parts.withIndex()) {
+        for ((k, whole) in plan.parts.withIndex()) {
+            // only what of it was written
+            val a = max(whole.fromMs, plan.fromMs); val b = min(whole.toMs, plan.toMs)
+            if (b <= a) continue
+            val p = whole.copy(fromMs = a, toMs = b, sourceMs = whole.sourceMs + (a - whole.fromMs))
             wait()
             val window = min(500L, p.lengthMs - 2 * BLEND_MS - 2)
             if (window >= 40) {
                 val places = if (p.lengthMs < 1_500) 1 else 3
                 for (n in 1..places) {
                     val from = p.fromMs + BLEND_MS + 1 + (p.lengthMs - 2 * BLEND_MS - 2 - window) * n / (places + 1)
-                    check(p, out, from, window)?.let { return it }
+                    check(p, out, from, window, plan.fromMs)?.let { return it }
                 }
             }
-            if (k > 0 && !smooth(out, p.fromMs, plan.durationMs)) return "There is a click where two parts join."
+            if (k > 0 && a == whole.fromMs && a > plan.fromMs && !smooth(out, a - plan.fromMs, written)) return "There is a click where two parts join."
         }
         return null
     }
 
-    private fun check(p: SwapPlan.Part, out: File, fromMs: Long, window: Long): String? {
+    private fun check(p: SwapPlan.Part, out: File, fromMs: Long, window: Long, startsAt: Long): String? {
         val margin = 10L
-        val new = codec.decode(out, fromMs.toDouble(), (fromMs + window).toDouble())?.let(::mono) ?: return "The new sound couldn't be read back."
+        val new = codec.decode(out, (fromMs - startsAt).toDouble(), (fromMs - startsAt + window).toDouble())?.let(::mono) ?: return "The new sound couldn't be read back."
         val old = source(p, fromMs - margin, fromMs + window + margin)?.let(::mono) ?: return "Some of the sound couldn't be read."
         val from = (margin * PER_MS).toInt()
         val middle = old.copyOfRange(from, from + new.size)

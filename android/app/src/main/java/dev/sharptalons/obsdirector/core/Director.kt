@@ -56,11 +56,14 @@ private val savedJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = tr
 
 internal fun runningClipFrom(text: String): RunningClip? = runCatching { savedJson.decodeFromString(RunningClip.serializer(), text) }.getOrNull()
 
-/** Silence from OBS for this long (away, or a long drop) ends a session; the next sound starts a new one. */
-private const val SESSION_BREAK_MS = 10 * 60_000L
+/** how long a session waits for OBS to say which file it records, to know whether it goes on */
+private const val NAME_ASK_MS = 3_000L
 
 @android.annotation.SuppressLint("StaticFieldLeak") // holds only the application context
 object Director {
+    /** the message when a session with nothing in it goes */
+    const val EMPTY_REMOVED = "Empty session removed\nIt had no sound and no clips."
+
     // the application context, which lives as long as the app: not a leak
     @android.annotation.SuppressLint("StaticFieldLeak")
     private lateinit var app: Context
@@ -185,6 +188,14 @@ object Director {
     /** The phone's own copy of this session (see [SessionCapture]); clips are timed against it. */
     @Volatile private var capture: SessionCapture? = null
     @Volatile private var lastPcmAt = 0L
+    /** the sound stopped coming (the link went): the next packet counts the time away */
+    @Volatile private var wasAway = false
+    private var nameAskedAt = 0L
+    /** the session the person ended, while its last piece is being finished */
+    @Volatile private var ending: kotlinx.coroutines.Job? = null
+    private val emptyState = MutableStateFlow<String?>(null)
+    /** the live session, while it has no sound, no clip and no OBS recording */
+    val emptySession: StateFlow<String?> get() = emptyState
 
     // ---- clips ----
     private val runningClip = MutableStateFlow<Long?>(null)
@@ -277,7 +288,7 @@ object Director {
                 .collect { (playing, pct) -> engine?.duck = if (playing) 1f - pct.coerceIn(50, 100) / 100f else 1f }
         }
         // the live session's length and OBS stretches, kept up to date in the store
-        scope.launch { while (true) { delay(5000); saveSession() } }
+        scope.launch { while (true) { delay(5000); saveSession(); endIfLongGone() } }
         // a clip left running by mistake: after the set minutes it buzzes and asks, and again each time after
         scope.launch {
             runningClip.collectLatest { start ->
@@ -931,6 +942,8 @@ object Director {
     private val PACKET_BYTES = 24 + AudioEngine.FRAMES_PER_PACKET * AudioEngine.CHANNELS * 2
 
     private fun stopAudio() {
+        wasAway = true
+        nameAskedAt = 0
         engine?.stop()
         engine = null
         levelsState.value = Levels()
@@ -986,14 +999,48 @@ object Director {
 
     private fun onPcm(pcm: ShortArray, fileTimeUs: Long, recording: Boolean, gap: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        var cap = capture
-        // back after a long time away: that was another session
-        if (cap != null && now - lastPcmAt > SESSION_BREAK_MS) { endSession(); cap = null }
-        lastPcmAt = now
-        if (cap == null) cap = beginSession()
         // a name only while the status says it is recording: else it is the last recording's
         val file = statusState.value.let { if (it.recActive) it.file else "" }
-        cap.write(pcm, gap, recording, file, fileTimeUs / 1000)
+        val named = if (statusSeenState.value) file else ""
+        val fileMs = fileTimeUs / 1000
+        var cap = capture
+        var skip = 0L
+        if (cap != null && (wasAway || now - lastPcmAt > Sessions.BREAK_MS)) {
+            val wall = now - lastPcmAt
+            val spans = cap.spans()
+            // whether it goes on may hang on the file's name, which the status brings a moment later
+            if (wall > Sessions.BREAK_MS && recording && named.isEmpty() && spans.isNotEmpty() && askName(now)) return
+            // back after a long time away, and not in the same recording: that was another session
+            if (wall > Sessions.BREAK_MS && !Sessions.sameRecording(spans, cap.posMs, wall, recording, named, fileMs)) { endSession(); cap = null }
+            else skip = Sessions.awayMs(spans, cap.posMs, wall, recording, named, fileMs)
+        }
+        if (cap == null) {
+            // the session just ended by the person is still being put away
+            if (ending?.isActive == true) return
+            val wallNow = System.currentTimeMillis()
+            val recs = ClipStore.recordings.value
+            if (recording && named.isEmpty() && Sessions.resumable(recs, wallNow, false, "", 0) == null &&
+                recs.any { it.session && it.obs.isNotEmpty() } && askName(now)) return
+            val old = Sessions.resumable(recs, wallNow, recording, named, fileMs)
+            if (old != null) {
+                cap = reopenSession(old)
+                skip = Sessions.awayMs(old.obs, cap.posMs, wallNow - Sessions.lastAt(old), recording, named, fileMs)
+            } else cap = beginSession()
+        }
+        nameAskedAt = 0
+        wasAway = false
+        lastPcmAt = now
+        if (skip > 0) {
+            cap.skip(skip)
+            scope.launch(Dispatchers.IO) { saveSession(withEnvelope = true) }
+        }
+        cap.write(pcm, gap, recording, file, fileMs)
+    }
+
+    /** Whether to wait a little more for the status to name the recording. */
+    private fun askName(now: Long): Boolean {
+        if (nameAskedAt == 0L) nameAskedAt = now
+        return now - nameAskedAt < NAME_ASK_MS
     }
 
     /** A new session starts with the first sound after connecting. */
@@ -1001,8 +1048,19 @@ object Director {
         val id = "session-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         ClipStore.startSession(id)
         AppLog.i("session", "Session $id started.")
-        val cap = SessionCapture(id, ClipStore.sessionsDir, true) { saveSession(withEnvelope = true) }
+        val cap = SessionCapture(id, ClipStore.sessionsDir, true) { saveSession(withEnvelope = true); dropSilence(id) }
         capture = cap
+        emptyState.value = id
+        return cap
+    }
+
+    /** The session [r], ended a while ago, is the live one again. */
+    private fun reopenSession(r: Recording): SessionCapture {
+        ClipStore.reopen(r.file)
+        AppLog.i("session", "Session ${r.file} goes on.")
+        val cap = SessionCapture(r.file, ClipStore.sessionsDir, true, r) { saveSession(withEnvelope = true); dropSilence(r.file) }
+        capture = cap
+        emptyState.value = null
         return cap
     }
 
@@ -1010,22 +1068,61 @@ object Director {
     private fun saveSession(withEnvelope: Boolean = false) {
         val cap = capture ?: return
         val spans = cap.spans(); val segs = cap.segments(); val pos = cap.posMs
+        val lastAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - lastPcmAt)
+        var empty = false
         ClipStore.update(cap.id) { r ->
-            r.copy(durationMs = pos, obs = spans, segments = segs, envelope = if (withEnvelope) cap.envelope() else r.envelope, sessionGaps = cap.sessionGaps())
+            empty = r.clips.isEmpty() && spans.isEmpty() && runningClip.value == null && !cap.heardSound()
+            r.copy(durationMs = pos, obs = spans, segments = segs.filterNot { it.name in r.silence?.files.orEmpty() },
+                envelope = if (withEnvelope) cap.envelope() else r.envelope, sessionGaps = cap.sessionGaps(), away = cap.away(), lastAt = lastAt)
         }
+        emptyState.value = cap.id.takeIf { empty && capture === cap }
+    }
+
+    /** Lets go of silent pieces at the start of the live session, so they never build up. Not on the audio thread. */
+    private fun dropSilence(id: String) {
+        val cap = capture?.takeIf { it.id == id } ?: return
+        val played = dev.sharptalons.obsdirector.audio.ClipPlayer.playback.value
+        if (played.playing && played.key == "session:$id") return
+        val r = ClipStore.recordings.value.firstOrNull { it.file == id } ?: return
+        val pos = cap.posMs
+        // the running clip, one Cancel can bring back, and what "the last 30 seconds" would take
+        val from = listOfNotNull(runningClip.value, cancelled?.startMs, pos - Prefs.settings.value.clipLastSec * 1000L - 15_000).min()
+        val cut = Quiet.cuttable(cap.envelope(), cap.segments(), Quiet.held(r.copy(obs = cap.spans())) + listOf(from..Long.MAX_VALUE / 4), false, pos)
+        if (cut.isEmpty()) return
+        val bytes = cut.sumOf { File(ClipStore.sessionsDir, it.name).length() }
+        val names = cut.mapTo(HashSet()) { it.name }
+        ClipStore.update(id) { x ->
+            Quiet.without(x.copy(segments = cap.segments()), cut, bytes).also { cap.forget(names) }
+        }
+        if (ClipStore.stored()) names.forEach { File(ClipStore.sessionsDir, it).delete() }
+    }
+
+    /** A session with nothing in it, dropped and not come back for as long as a session waits: it is over. */
+    private fun endIfLongGone() {
+        val cap = capture ?: return
+        if (linkState.value != LinkState.CONNECTED && emptyState.value == cap.id && SystemClock.elapsedRealtime() - lastPcmAt > Sessions.BREAK_MS) endSession()
     }
 
     private fun endSession() {
         val cap = capture ?: return
         AppLog.i("session", "Session ${cap.id} ended after ${cap.posMs / 1000} s.")
         capture = null
-        scope.launch(Dispatchers.IO) {
+        emptyState.value = null
+        val lastAt = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - lastPcmAt)
+        val job = scope.launch(Dispatchers.IO) {
             cap.finish()
             ClipStore.update(cap.id) { r ->
-                r.copy(live = false, durationMs = cap.posMs, obs = cap.spans(), segments = cap.segments(), envelope = cap.envelope(), sessionGaps = cap.sessionGaps())
+                r.copy(live = false, durationMs = cap.posMs, obs = cap.spans(), segments = cap.segments().filterNot { it.name in r.silence?.files.orEmpty() },
+                    envelope = cap.envelope(), sessionGaps = cap.sessionGaps(), away = cap.away(), lastAt = lastAt)
             }
+            val r = ClipStore.recordings.value.firstOrNull { it.file == cap.id }
+            // nothing at all in it: it goes now
+            if (ClipStore.loadedOk && r != null && Quiet.empty(r) && ClipStore.removeEmpty(r)) saidEmptyRemoved()
         }
+        ending = job
     }
+
+    fun saidEmptyRemoved() = toast(EMPTY_REMOVED)
 
     /** The loudness of the live session, for the trimmer, while it's still going. */
     fun liveEnvelope(file: String): List<Float>? = capture?.takeIf { it.id == file }?.envelope()

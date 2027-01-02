@@ -16,6 +16,18 @@ class SwapPlanTest {
     private fun plan(r: Recording, align: Double = 40.0, lengths: Map<String, Long> = r.obs.associate { it.file to hour }) =
         SwapPlan.plan(r, r.obs.indices.associateWith { listOf(Stretch(r.obs[it].fromMs, r.obs[it].toMs, align)) }, lengths)
 
+    @Test fun aLongTimeAwayIsFilledInWhole() {
+        // 40 minutes away inside one recording, counted by the session's clock
+        val r = session(ObsSpan("a.mkv", 0, 200_000, 0), ObsSpan("a.mkv", 2_600_000, 2_700_000, 2_600_000), length = 2_700_000)
+            .copy(away = listOf(Gap(200_000, 2_400_000)))
+        val p = plan(r)
+        assertEquals(listOf(Part(0, 2_700_000, "a.mkv", 40)), p.parts)
+        assertEquals(2_700_000L, p.durationMs)
+        // and an older session's, whose clock stood still
+        val old = session(ObsSpan("a.mkv", 0, 200_000, 0), ObsSpan("a.mkv", 200_000, 300_000, 2_600_000), length = 300_000)
+        assertEquals(2_700_000L, plan(old).durationMs)
+    }
+
     @Test fun obsStartingLaterAndStoppingEarlierLeavesThePhonesSoundAroundIt() {
         val r = session(ObsSpan("a.mkv", 100_000, 400_000, 0), gaps = listOf(Gap(50_000, 100), Gap(150_000, 200)))
         val p = plan(r)
@@ -68,9 +80,6 @@ class SwapPlanTest {
         // another file after it
         val other = plan(session(ObsSpan("a.mkv", 0, 200_000, 0), ObsSpan("b.mkv", 200_000, 500_000, 120_000), length = 500_000))
         assertTrue(other.fills.isEmpty())
-        // longer than a session is kept waiting
-        val long = plan(session(ObsSpan("a.mkv", 0, 200_000, 0), ObsSpan("a.mkv", 200_000, 500_000, 900_000), length = 500_000))
-        assertTrue(long.fills.isEmpty())
         // the copy ends before the far side of it
         val short = plan(session(ObsSpan("a.mkv", 0, 200_000, 0), ObsSpan("a.mkv", 200_000, 500_000, 320_000), length = 500_000), lengths = mapOf("a.mkv" to 250_000L))
         assertTrue(short.fills.isEmpty())

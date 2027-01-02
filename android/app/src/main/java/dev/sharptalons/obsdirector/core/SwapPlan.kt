@@ -12,8 +12,6 @@ import kotlin.math.min
 object SwapPlan {
     /** a jump in the recording's time bigger than this, between two stretches of one file, is time the session didn't count */
     const val SMALL_JUMP_MS = 250L
-    /** the longest it is filled in: longer away than a session lasts, and it is another session */
-    const val MOST_FILL_MS = 10 * 60_000L + 60_000L
     /** two stretches this close in the recording's own time (and touching in the session) are one */
     private const val SAME_MS = 20L
 
@@ -39,6 +37,9 @@ object SwapPlan {
         /** the session's OBS stretches afterwards, in new time */
         val obs: List<ObsSpan>,
         val gaps: List<Gap>,
+        /** the stretch of the new session that is written: silence let go at its ends stays gone */
+        val fromMs: Long = 0,
+        val toMs: Long = durationMs,
     ) {
         /** Whether anything of OBS's goes in that isn't there already. */
         val changes: Boolean get() = parts.any { it.obs }
@@ -65,7 +66,7 @@ object SwapPlan {
         /** Where the filled-in stretches are now. */
         fun filled(): List<Gap> {
             var before = 0L
-            return fills.map { f -> Gap(f.fromMs + before, f.added).also { before += f.added } }
+            return fills.map { f -> Gap(f.fromMs + before, f.added).also { before += f.added } }.filter { abs(it.lengthMs) > SMALL_JUMP_MS }
         }
 
         /** New time [fromMs]..[toMs] that OBS's sound went into. */
@@ -109,11 +110,13 @@ object SwapPlan {
             val a = rec.obs[i]; val b = rec.obs[j]
             if (a.file != b.file || i !in stretches && j !in stretches) continue
             val jump = (b.fileStartMs - a.fileStartMs) - (b.fromMs - a.fromMs)
-            if (jump <= SMALL_JUMP_MS || jump > MOST_FILL_MS || b.fromMs < a.toMs) continue
+            // time away that the session's clock counted: no jump, only nothing of the phone's in between
+            val away = jump > -SMALL_JUMP_MS && rec.away.any { it.atMs < b.fromMs && it.atMs + it.lengthMs > a.toMs }
+            if (jump <= SMALL_JUMP_MS && !away || b.fromMs < a.toMs) continue
             val from = timeAt(i, a.toMs) ?: continue
             val to = timeAt(j, b.fromMs) ?: continue
             val long = lengths[a.file] ?: continue
-            if (from < 0 || to > long || to - from - (b.fromMs - a.toMs) <= SMALL_JUMP_MS) continue
+            if (from < 0 || to > long || to <= from || !away && to - from - (b.fromMs - a.toMs) <= SMALL_JUMP_MS) continue
             val f = Fill(a.toMs, b.fromMs, to - from, a.file)
             fills += f
             fillAfter[i] = f
@@ -176,7 +179,7 @@ object SwapPlan {
                 at = x.to
             }
             rest(s.toMs)
-            fillAfter[i]?.let { if (here.isNotEmpty()) here[here.lastIndex] = here.last().copy(toMs = here.last().toMs + it.added, swapped = true) }
+            fillAfter[i]?.let { if (here.isNotEmpty()) here[here.lastIndex] = here.last().copy(toMs = here.last().toMs + it.lengthMs, swapped = true) }
             spans += here
         }
         val joined = ArrayList<ObsSpan>()
@@ -211,6 +214,8 @@ object SwapPlan {
         envelope = envelope,
         durationMs = plan.durationMs,
         swapFills = r.swapFills.map { Gap(plan.start(it.atMs), it.lengthMs) } + plan.filled(),
+        away = r.away.map { Gap(plan.start(it.atMs), plan.end(it.atMs + it.lengthMs) - plan.start(it.atMs)) },
+        silence = r.silence?.let { it.copy(fromMs = plan.start(it.fromMs), toMs = if (it.toMs > 0) plan.end(it.toMs) else 0) },
     )
 
     fun clip(c: Clip, plan: Plan): Clip {

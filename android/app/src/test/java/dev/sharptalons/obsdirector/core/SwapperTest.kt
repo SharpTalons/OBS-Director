@@ -135,6 +135,46 @@ class SwapperTest {
         assertEquals(1, r.swapFills.size)
     }
 
+    /** as [aWifiDropIsFilledFromObs], with the session's clock put on by the 40 s away; [before] of the start let go as silent */
+    private fun away(m: Morning, before: Long = 0): Recording {
+        val s = m.session()
+        fun on(t: Long) = if (t >= 60_000) t + 40_000 else t
+        val segments = s.segments.map { it.copy(startMs = on(it.startMs), endMs = on(it.startMs) + it.endMs - it.startMs) }
+        return s.copy(durationMs = 160_000, obs = s.obs.map { it.copy(fromMs = on(it.fromMs), toMs = on(it.fromMs) + it.toMs - it.fromMs) },
+            segments = segments.filter { it.startMs >= before }, away = listOf(Gap(60_000, 40_000)), sessionGaps = listOf(Gap(60_000, 40_000)),
+            silence = Silence(fromMs = before, cutMs = before).takeIf { before > 0 }, envelope = List(1600) { 0.3f })
+    }
+
+    @Test fun timeAwayTheClockCountedIsFilledFromObs() {
+        val m = Morning(dir, listOf(0L..59_999L, 100_000L..159_999L), mapOf("a.mkv" to listOf(10_000L..199_999L)))
+        val host = Host()
+        keep(away(m).copy(clips = listOf(Clip("after", 130_000, 140_000))))
+        host.sync("a.mkv", m.copy("a.mkv"))
+        pass(host)
+        val r = now()
+        assertEquals(160_000.0, r.durationMs.toDouble(), 2.0)
+        assertSound(r, 65_000, 90_000, 65_000, within = 1)
+        assertSound(r, 130_000, 131_000, 130_000, within = 1)
+        assertEquals("clips don't move", 130_000.0, r.clips.single().startMs.toDouble(), 2.0)
+        assertEquals(1, r.obs.size)
+        assertTrue(r.sessionGaps.isEmpty())
+    }
+
+    @Test fun silenceLetGoAtTheStartIsNotWrittenBack() {
+        val m = Morning(dir, listOf(0L..59_999L, 100_000L..159_999L), mapOf("a.mkv" to listOf(100_000L..149_999L)))
+        val host = Host(RawCodec(delay = 2048))
+        keep(away(m, before = 60_000))
+        host.sync("a.mkv", m.copy("a.mkv"))
+        pass(host)
+        val r = now()
+        assertNull(state())
+        val seg = r.segments.single()
+        assertEquals(60_000L to 160_000L, seg.startMs to seg.endMs)
+        assertEquals(100_000L * 48 * 4, File(ClipStore.sessionsDir, seg.name).length())
+        assertEquals(1600, r.envelope.size)
+        assertEquals(60_000L, r.silence!!.fromMs)
+    }
+
     @Test fun twoRecordingsGoInAndTheDropBetweenThemStays() {
         val m = Morning(dir, listOf(0L..59_999L, 100_000L..159_999L), mapOf("a.mkv" to listOf(10_000L..49_999L), "b.mkv" to listOf(110_000L..149_999L)))
         val host = Host()

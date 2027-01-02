@@ -109,6 +109,18 @@ object CaptionStore {
         }
     }
 
+    /** [clip] now stands [by] later in session time: its captions too, once, however often this is asked. */
+    @Synchronized
+    fun shift(clip: Clip, by: Long) {
+        val c = of(clip.id) ?: return
+        anchors[clip.id] = clip.ownFile to clip.ownFromMs
+        // moved already: nearer to where the clip is now than to where it was
+        if (kotlin.math.abs(c.fromMs - clip.startMs) <= kotlin.math.abs(c.fromMs + by - clip.startMs)) return write(clip.id)
+        save(c.copy(fromMs = c.fromMs + by, toMs = c.toMs + by, lines = c.lines.map { l ->
+            l.copy(fromMs = l.fromMs + by, toMs = l.toMs + by, words = l.words.map { it.copy(fromMs = it.fromMs + by, toMs = it.toMs + by) })
+        }))
+    }
+
     /** Save as copy: the copy has the same words. */
     @Synchronized
     fun copy(from: String, to: String) { of(from)?.let { save(it.copy(clip = to)) } }

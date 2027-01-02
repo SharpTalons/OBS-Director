@@ -234,8 +234,10 @@ private val soundScope = kotlinx.coroutines.MainScope()
 private fun playSessionAt(r: Recording, lengthMs: Long, atMs: Long) {
     val key = "session:${r.file}"
     val s = ClipPlayer.playback.value
-    if (s.playing && s.key == key) { ClipPlayer.seek(atMs); if (s.paused) ClipPlayer.resume(); return }
-    playClip(r, Clip("session", 0, lengthMs), key, 0, lengthMs, atMs.coerceIn(0, lengthMs))
+    if (s.playing && s.key == key) { ClipPlayer.seek(r.shownFromMs + atMs); if (s.paused) ClipPlayer.resume(); return }
+    // (the card counts from where its kept sound begins, the player in the session's own time)
+    val from = r.shownFromMs
+    playClip(r, Clip("session", from, from + lengthMs), key, from, from + lengthMs, from + atMs.coerceIn(0, lengthMs))
 }
 
 /** The key the player gives a session's sound while it plays: "aac:file" for an OBS recording, "session:entry" for a kept one. */
@@ -265,18 +267,26 @@ internal fun rememberSessionPeaks(s: ListSession, all: List<Recording>, here: Bo
     // the kept outline is there in the first frame; loudness is drawn as its square root, as the phone keeps it
     val kept = rememberOutline(if (o == null) Outlines.keptKey(s.id) else if (o.live) null else Outlines.obsKey(o.file))
     val outlines by Outlines.version.collectAsState()
-    val first = remember(kept, s.clips, outlines) {
+    // a session with silence let go draws only what is kept
+    fun shown(p: FloatArray): FloatArray {
+        val k = s.kept?.takeIf { it.silence != null } ?: return p
+        val all = maxOf(1L, k.durationMs)
+        val a = (p.size * k.shownFromMs / all).toInt().coerceIn(0, p.size)
+        return p.copyOfRange(a, (p.size * k.shownToMs / all).toInt().coerceIn(a, p.size))
+    }
+    val first = remember(kept, s.clips, outlines, s.fromMs, s.lengthMs) {
         // (below zero: unknown, drawn as such) a clip that is drawn is drawn in its recording too
-        kept?.peaks?.takeIf { p -> p.isNotEmpty() }?.let { p -> withClips(p, s.lengthMs, s.clips.mapNotNull { x ->
+        kept?.peaks?.takeIf { p -> p.isNotEmpty() }?.let { p -> withClips(shown(p), s.lengthMs, s.clips.mapNotNull { x ->
             val at = x.inFile?.takeIf { !x.c.unplaced } ?: return@mapNotNull null
-            Outlines[Outlines.clipKey(x.c.id)]?.let { Loud(it.peaks, at.startMs, at.endMs - at.startMs) }
+            val (from, to) = (if (s.kept != null) s.place(x) else at.startMs to at.endMs) ?: return@mapNotNull null
+            Outlines[Outlines.clipKey(x.c.id)]?.let { Loud(it.peaks, from, to - from) }
         }) }?.let { p -> if (kept.sound) p else FloatArray(p.size) { if (p[it] < 0f) p[it] else kotlin.math.sqrt(p[it]) } }
     }
     // the kept outline is the whole story: every source there is, put together
     if (kept != null) return first
     return produceState(synchronized(sessionPeaks) { sessionPeaks[key] }, s.id, s.lengthMs, soundKey, here, tick) {
         value = withContext(Dispatchers.Default) {
-            if (o == null) s.kept?.envelope?.toFloatArray()?.takeIf { e -> e.any { it > 0f } }
+            if (o == null) s.kept?.envelope?.toFloatArray()?.let(::shown)?.takeIf { e -> e.any { it > 0f } }
             else {
                 val sessions = sources.map { (f, es) -> (Director.liveEnvelope(f) ?: es.first) to es.second }
                 fileEnvelope(o.durationMs, sessions)
@@ -886,12 +896,14 @@ internal fun NoClips(kept: Boolean, hasSound: Boolean, keptLine: String?, onMake
 
 /** Makes a clip from kept session [r]'s sound at [atMs] (the start of its sound when null), a minute long, and opens Edit audio on it. */
 internal fun makeClipFromSound(r: Recording, lengthMs: Long, atMs: Long?) {
+    // [atMs] and [lengthMs] are the card's, counted from where its kept sound begins
     val first = r.segments.minOfOrNull { it.startMs } ?: 0L
-    val from = (atMs ?: first).coerceIn(0L, maxOf(0L, lengthMs - 1000))
+    val end = r.shownFromMs + lengthMs
+    val from = (atMs?.let { r.shownFromMs + it } ?: first).coerceIn(0L, maxOf(0L, end - 1000))
     // named as the session's clips are, numbered after the last of them (as Director numbers clips by name)
     val name = r.clips.firstNotNullOfOrNull { it.name.ifBlank { null } } ?: recordingTitle(r)
     val number = maxOf(nextClipNumber(ClipStore.recordings.value, name), (r.clips.maxOfOrNull { it.number } ?: 0) + 1)
-    val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, lengthMs)), name = name, number = number)
+    val c = Clip(id = ClipStore.newId(), startMs = from, endMs = minOf(from + 60_000, maxOf(from + 1000, end)), name = name, number = number)
     ClipStore.addClip(r.file, c)
     ClipEditing.open(r.copy(clips = r.clips + c), c)
 }

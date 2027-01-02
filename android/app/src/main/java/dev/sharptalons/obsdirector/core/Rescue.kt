@@ -56,7 +56,7 @@ object Rescue {
                 val n = ownName(f.name)
                 n != null && f.length() > 0 && f.name !in own && n.clip !in ids && n.clip !in gone.clips && n.entry !in gone.entries
             }) return true
-        val listed = list.flatMap { r -> r.audioSegments().map { it.name } }.toSet()
+        val listed = list.flatMap { r -> r.audioSegments().map { it.name } + r.silence?.files.orEmpty() }.toSet()
         val entries = list.map { it.file }.toSet()
         if (files("sessions").any { f ->
                 isSound(f) && f.name !in listed && piece(f.name).first.let { it !in entries && it !in gone.entries }
@@ -217,7 +217,8 @@ object Rescue {
                 }
                 var next = have.copy(clips = (filled + fresh).sortedBy { it.startMs })
                 val names = have.segments.map { it.name }.toSet()
-                val segments = inc.segments.filter { s -> s.name !in names && have.segments.none { it.startMs < s.endMs && it.endMs > s.startMs } }
+                val let = have.silence?.files.orEmpty().toSet()
+                val segments = inc.segments.filter { s -> s.name !in names && s.name !in let && have.segments.none { it.startMs < s.endMs && it.endMs > s.startMs } }
                 if (segments.isNotEmpty()) next = next.copy(segments = (next.segments + segments).sortedBy { it.startMs },
                     durationMs = maxOf(next.durationMs, segments.maxOf { it.endMs }))
                 if (next.envelope.isEmpty() && inc.envelope.isNotEmpty()) next = next.copy(envelope = inc.envelope)
@@ -589,7 +590,8 @@ object Rescue {
 
     /** Session sound no entry lists: entries for the sessions that are gone, and the pieces an earlier copy didn't have yet. */
     private fun pieces(dir: File, list: List<Recording>, gone: Deleted): List<Recording> {
-        val listed = list.flatMap { r -> r.audioSegments().map { it.name } }.toSet()
+        // (a silent piece that was let go is not sound that got lost)
+        val listed = list.flatMap { r -> r.audioSegments().map { it.name } + r.silence?.files.orEmpty() }.toSet()
         val found = File(dir, "sessions").listFiles().orEmpty().filter { isSound(it) && it.name !in listed }
         return found.groupBy { piece(it.name).first }.mapNotNull { (id, files) ->
             if (id in gone.entries) return@mapNotNull null

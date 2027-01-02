@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.audio.PeaksCache
+import dev.sharptalons.obsdirector.core.CaptionStore
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
@@ -117,6 +118,10 @@ internal fun applyTighten(file: String, c: Clip, plan: Tighten.Plan) {
     Director.toast("Tightened: ${clipLength(Tighten.shorterMs(c.keptMs, made.keptMs))} of quiet cut out", action = "Undo" to { undoTighten(file, c.id) })
 }
 
+/** The words of clip [c]'s captions, as stretches of its time: Tighten never cuts into one. */
+internal fun captionWords(c: Clip): List<LongRange> =
+    CaptionStore.of(c.id)?.lines.orEmpty().flatMap { l -> l.words.map { it.fromMs..it.toMs } }
+
 /** A clip's sound for Tighten: [shown] as it is drawn, [sound] with what the phone doesn't have held as loud, never cut. */
 internal class TightenSound(val shown: FloatArray, val sound: Tighten.Sound)
 
@@ -164,7 +169,7 @@ internal fun TightenSheet(r: Recording, c: Clip, onClose: () -> Unit) {
     val (listened, sound) = read
     val minMs = (seconds * 1000).roundToInt().toLong()
     val plan by produceState<Tighten.Plan?>(null, sound, c, atEnds, inMiddle, minMs) {
-        value = sound?.let { s -> withContext(Dispatchers.Default) { Tighten.plan(c, s.sound, atEnds, inMiddle, minMs) } }
+        value = sound?.let { s -> withContext(Dispatchers.Default) { Tighten.plan(c, s.sound, atEnds, inMiddle, minMs, captionWords(c)) } }
     }
     val playback by ClipPlayer.playback.collectAsState()
     val hearing = playback.playing && playback.key == LISTEN_KEY
@@ -210,6 +215,18 @@ internal fun TightenBody(c: Clip, listened: Boolean, peaks: FloatArray?, plan: T
     }
     if (peaks == null || plan == null) {
         Text("No quiet parts to cut", style = Type.bodyLarge, modifier = Modifier.padding(vertical = 24.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        return
+    }
+    if (plan.unclear) {
+        Column(Modifier.fillMaxWidth().padding(top = 8.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("No clear pauses found", style = Type.display.copy(fontSize = 22.sp, lineHeight = 30.sp))
+            Text("The quietest part is almost as loud as the voice, so a cut could take the end of a word. Nothing is cut.",
+                style = Type.bodyLarge.copy(color = T.text2))
+        }
+        Box(Modifier.fillMaxWidth().padding(bottom = 8.dp).clip(RoundedCornerShape(20.dp)).background(SoundGround).padding(14.dp)) {
+            TightenWave(peaks, c.startMs, c.lengthMs, emptyList())
+        }
         return
     }
     val before = c.keptMs

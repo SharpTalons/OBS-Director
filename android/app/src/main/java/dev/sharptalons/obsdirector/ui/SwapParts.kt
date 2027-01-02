@@ -152,7 +152,7 @@ internal fun SessionSheet(s: ListSession, r: Recording, all: List<Recording>, pl
     fun named(what: String, file: String) = if (several) "$what · ${file.substringBeforeLast('.')}" else what
     MenuSheet(sessionDateWords(s.at), sessionFacts(s.lengthMs, s.live, s.clips.size, 0), onDismiss) { done ->
         Column(if (PickSheetInline.on) Modifier else Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (r.clips.isNotEmpty()) ObsTimeline(dev.sharptalons.obsdirector.core.ObsRecording(r.file, r.startedAt, s.lengthMs, s.live), r.clips.sortedBy { it.startMs }, all, onOpenClip, "session")
+            if (r.clips.isNotEmpty()) ObsTimeline(dev.sharptalons.obsdirector.core.ObsRecording(r.file, r.startedAt, s.lengthMs, s.live), r.clips.sortedBy { it.startMs }.map { it.copy(startMs = it.startMs - s.fromMs, endMs = it.endMs - s.fromMs) }, all, onOpenClip, "session")
             if (r.segments.isNotEmpty()) SheetMainButton(if (playing) "Playing…" else "Play", Icons.Outlined.PlayArrow) { done(); onPlay() }
             line?.let { SwapRow(it) { act -> swapDo(r, act) } }
             Column {

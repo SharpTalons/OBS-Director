@@ -4073,6 +4073,7 @@ check('Clip Studio leaving: a clip with a project has its ways in, once the proj
 	await page.getByRole('dialog').getByRole('button', { name: 'Clip Studio' }).waitFor();
 	await page.keyboard.press('Escape');
 	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	await page.locator('dialog.ci-page').waitFor();
 	assert.deepEqual((await clipKeysSaid(page)), ['Edit note', 'Edit audio', 'Clip Studio', 'Share']);
 	await page.keyboard.press('Escape');
 	await page.locator('dialog.ci-page').waitFor({ state: 'detached' });
@@ -4111,7 +4112,7 @@ csCheck('Recordings has one row for the projects; its sheet lists the clips and 
 	const rows = projectsSheet(page).locator('.ci-row');
 	await rows.first().waitFor();
 	assert.deepEqual(await rows.evaluateAll((all) => all.map((b) => [b.querySelector('b').textContent, b.querySelector('small').textContent])),
-		[['Clip 1 – Welcome', 'Sat 26 Dec · 2 projects'], ['Clip 2 – Sermon', 'Sat 26 Dec · 1 project']]);
+		[['Clip 1 – Welcome', 'Saturday 26 Dec · 2 projects'], ['Clip 2 – Sermon', 'Saturday 26 Dec · 1 project']]);
 	await rows.nth(1).click();
 	await list(page).locator('.pj-row').waitFor();
 	assert.deepEqual((await rowNames(page)).map((n) => n.split(', ')[0]), ['Talk']);

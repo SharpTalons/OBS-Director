@@ -99,7 +99,8 @@ FN(jbyteArray, nativeWhy)(JNIEnv *env, jobject)
 	std::lock_guard<std::mutex> g(lock);
 	jbyteArray r = env->NewByteArray(static_cast<jsize>(why.size()));
 	if (r && !why.empty()) {
-		env->SetByteArrayRegion(r, 0, static_cast<jsize>(why.size()), reinterpret_cast<const jbyte *>(why.data()));
+		env->SetByteArrayRegion(r, 0, static_cast<jsize>(why.size()),
+					reinterpret_cast<const jbyte *>(why.data()));
 	}
 	return r;
 }

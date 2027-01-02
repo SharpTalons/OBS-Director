@@ -6886,6 +6886,29 @@ function videosKey() {
 	return h('button.q-line.vd-key', { type: 'button', 'data-key': 'videos', 'aria-label': 'Videos, ' + n, onclick: () => { view.name = 'videos'; render(); } },
 		icon('film', 24), h('span.grow', h('b', 'Videos')), h('span.vd-count', String(n)), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
 }
+/** While this browser holds any project: one row on Recordings, and the sheet of the clips that have them. */
+function studioRow(clips) {
+	const n = clips.reduce((sum, x) => sum + x[2], 0);
+	return h('button.q-line.pj-line', { type: 'button', 'data-key': 'studio-leaving', 'aria-haspopup': 'dialog', onclick: () => { view.studioSheet = true; render(); } },
+		icon('film', 24), h('span.grow', h('b', 'Clip Studio is leaving the browser version'), h('small', n === 1 ? '1 project to finish' : n + ' projects to finish')), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
+}
+function studioSheet(clips) {
+	const close = () => { view.studioSheet = false; view.pgFocus = 'studio-leaving'; render(); };
+	const row = ([r, c, n]) => {
+		const key = 'pj-of:' + cssId(c.id);
+		return h('button.ci-row', { type: 'button', 'data-key': key, onclick: () => { view.pgFocus = key; openProjects(r, c); } },
+			h('span.grow', h('b', clipName(c, r)), h('small', dayLabel(cardStart(r, c)) + ' · ' + (n === 1 ? '1 project' : n + ' projects'))), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
+	};
+	const dlg = box({ cls: '.pj-sheet', id: 'pj-sheet-title', title: 'Clip Studio projects', onClose: close,
+		body: h('div', clips.slice().sort((a, b) => cardStart(b[0], b[1]) - cardStart(a[0], a[1]) || a[1].startMs - b[1].startMs).map(row)) });
+	/* the projects page opens over it: rebuilt meanwhile, it waits underneath */
+	setTimeout(() => {
+		if (boxShown.has('pj-sheet-title')) dlg.classList.add('again');
+		showOver(dlg, [], true);
+		if (dlg.open) boxShown.add('pj-sheet-title');
+	}, 0);
+	return dlg;
+}
 /** One finished video: its picture, the clip's name, the recording, how long and how big, and what may be done with it here. */
 function videoRow({ j }) {
 	const mine = clipIn(j.file, j.clipId), controller = state.canSendClipList;
@@ -6911,7 +6934,7 @@ function videoRow({ j }) {
 			controller ? key('Play video', 'play', play) : null,
 			controller ? key('Download', 'down', () => askDownload(j.file, j.clipId, name, '', lenMs, j.id)) : null,
 			c ? key('Show in Recordings', 'library', () => openSession(homeFile(withOpen(r), c) || j.file, c.id)) : null,
-			c ? key('Clip Studio', 'film', () => openProjects(r, c)) : null));
+			c && hasProjects(c) ? key('Clip Studio', 'film', () => openProjects(r, c)) : null));
 }
 function videosPage() {
 	const all = finishedVideos(), days = [];
@@ -6980,6 +7003,10 @@ function recordingsPage() {
 			(showTags ? top : view.tag ? [view.tag] : []).map((t) => chip(tagLabel(t), view.tag === t, () => { view.tag = view.tag === t ? null : t; render(); })),
 			showTags && tagsInUse.length > top.length ? chip('More tags', false, () => { view.tagSheet = true; render(); }) : null) : null]));
 
+	const toFinish = Projects.clips();
+	if (!toFinish.length) view.studioSheet = false;
+	else if (!view.selected) out.push(studioRow(toFinish));
+	if (view.studioSheet) out.push(studioSheet(toFinish));
 	if (!view.selected) out.push(videosKey());
 
 	/* the PC's video queue, while anything is on it */
@@ -7064,7 +7091,7 @@ function recordingsPage() {
 	/* the head's height, for the session headers that stick under it */
 	setTimeout(() => { const hd = $('#view .rl-head'), pg = hd && hd.closest('.page'); if (!pg) return; pg.style.setProperty('--rl-head', hd.offsetHeight + 'px'); const sh = Math.max(0, ...[...pg.querySelectorAll('.rl-shead')].map((x) => x.offsetHeight)); if (sh) pg.style.setProperty('--rl-shead', sh + 'px'); }, 0);
 	/* back from a sheet opened here: to the control that opened it */
-	if (view.pgFocus && !view.sheet && !view.spMenu && !view.note && !view.vbox && !view.ask) { const k = view.pgFocus; view.pgFocus = null; setTimeout(() => { const el = Array.from(document.querySelectorAll('#view [data-key]')).find((x) => x.dataset.key === k); if (el && !document.querySelector('#view dialog[open]')) el.focus({ preventScroll: true }); }, 40); }
+	if (view.pgFocus && !view.sheet && !view.spMenu && !view.note && !view.vbox && !view.ask && !view.studioSheet) { const k = view.pgFocus; view.pgFocus = null; setTimeout(() => { const el = Array.from(document.querySelectorAll('#view [data-key]')).find((x) => x.dataset.key === k); if (el && !document.querySelector('#view dialog[open]')) el.focus({ preventScroll: true }); }, 40); }
 	if (view.sheet && !view.edit) out.push(recordingSheet());
 	const menuFor = view.spMenu && allClips.find(([r, c]) => clipKey(r, c) === view.spMenu);
 	if (view.spMenu && !menuFor) view.spMenu = null;
@@ -8543,7 +8570,7 @@ function plBody(m) {
 	if (r && c && !(watching && watching.foreign)) {
 		tools.push(plTool('Edit note', 'edit', () => openNote(m.key, 'player', 'pl-note-key')));
 		tools.push(plTool('Edit audio', 'cut', () => plRemember(m, () => { view.fullPlayer = false; const seen = videoMoment(r, c); if (watching) watching.leave(true); openEditor(r, c, seen); })));
-		tools.push(plTool('Clip Studio', 'film', () => plRemember(m, () => {
+		if (hasProjects(c)) tools.push(plTool('Clip Studio', 'film', () => plRemember(m, () => {
 			view.fullPlayer = false;
 			if (watching) watching.leave(true); else player.stop();
 			render();
@@ -10522,6 +10549,9 @@ if (studioNews) studioNews.onmessage = (e) => {
 	const open = Studios.live.get(e.data), list = document.querySelector('dialog.cs-projects');
 	if (open) open.look();
 	if (list) list.refresh();
+	/* one made or deleted there: its ways in come or go here */
+	const keys = () => [...Projects.stored.keys()].sort().join('\n'), had = keys();
+	Projects.records().then(() => { if (keys() !== had) render(); });
 };
 /**
  * A journal for the projects, in localStorage, which is written at once, even by a page on its way out. The database isn't:
@@ -10599,6 +10629,8 @@ const Projects = {
 	/** writes of this page not finished yet, by key; and the version of each the database is known to hold */
 	flying: new Map(),
 	sure: new Map(),
+	/** what the database holds, by key, as last read or written: for the keys that ask at once (hasProjects) */
+	stored: new Map(),
 	async get(key) {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return null;
@@ -10679,7 +10711,7 @@ const Projects = {
 			try {
 				const tx = db.transaction('studio', 'readwrite'), store = tx.objectStore('studio');
 				/* the write is in, and is answered for, whatever becomes of the bookkeeping */
-				tx.oncomplete = () => { try { if (put) { this.sure.set(key, put.updatedAt); Notes.gone(key, false); } } finally { res(true); } };
+				tx.oncomplete = () => { try { if (put) { this.sure.set(key, put.updatedAt); this.stored.set(key, { job: key, v: 2, p: put }); Notes.gone(key, false); } } finally { res(true); } };
 				tx.onerror = tx.onabort = () => res(false);
 				const had = store.get(key);
 				had.onsuccess = () => {
@@ -10756,11 +10788,13 @@ const Projects = {
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return [];
 		const ask = (make) => new Promise((res) => { try { const q = make(db.transaction('studio').objectStore('studio')); q.onsuccess = () => res(q.result); q.onerror = (e) => { e.preventDefault(); res(undefined); }; } catch { res(undefined); } });
-		const got = await ask((store) => store.getAll());
-		if (got) return got;
-		/* one record that can't be read fails them all together: then one at a time, leaving that one where it is */
-		const out = [];
-		for (const key of (await ask((store) => store.getAllKeys())) || []) { const x = await ask((store) => store.get(key)); if (x) out.push(x); }
+		let out = await ask((store) => store.getAll());
+		if (!out) {
+			/* one record that can't be read fails them all together: then one at a time, leaving that one where it is */
+			out = [];
+			for (const key of (await ask((store) => store.getAllKeys())) || []) { const x = await ask((store) => store.get(key)); if (x) out.push(x); }
+		}
+		this.stored = new Map(out.map((x) => [x.job, x]));
 		return out;
 	},
 	async delete(key) {
@@ -10771,34 +10805,29 @@ const Projects = {
 		this.unsaved.delete(key);
 		const db = await idb.open();
 		if (!db || !db.objectStoreNames.contains('studio')) return;
-		await new Promise((res) => { try { const tx = db.transaction('studio', 'readwrite'); tx.objectStore('studio').delete(key); tx.oncomplete = tx.onerror = tx.onabort = () => res(); } catch { res(); } });
+		await new Promise((res) => { try { const tx = db.transaction('studio', 'readwrite'); tx.objectStore('studio').delete(key); tx.oncomplete = () => { this.stored.delete(key); res(); }; tx.onerror = tx.onabort = () => res(); } catch { res(); } });
 		this.tell(key);
 	},
 	/** deleted, while Undo is still offered; and deleted for good, which nothing brings back */
 	hidden: new Set(),
 	gone: new Set(),
-	/**
-	 * Clip [c]'s projects, the one worked on last first: { list: [{ key, p, older: the older video studio's records it
-	 * has }], next: the number a new one's name takes, away: the PC isn't connected and there is old video work whose clip
-	 * can't be told without it }. One kept before projects had names gets one here, the oldest first.
-	 */
-	async forClip(r, c) {
-		/* as load does: the waiting ones before and after, or one written while the others are read is in neither */
-		const before = new Map(this.unsaved), all = await this.all(), kept = new Map();
-		for (const x of all) if (x.v === 2 && readable(x.job, x.p)) kept.set(x.job, x.p);
+	/** The projects of [records] by key, with those still waiting to be written ([before]: as they waited before the read). */
+	kept(records, before = []) {
+		const kept = new Map();
+		for (const x of records) if (x.v === 2 && readable(x.job, x.p)) kept.set(x.job, x.p);
 		for (const [key, p] of before) if (!this.gone.has(key) && (!kept.has(key) || p.updatedAt > kept.get(key).updatedAt)) kept.set(key, p);
 		for (const [key, p] of this.unsaved) if (!kept.has(key) || p.updatedAt >= kept.get(key).updatedAt) kept.set(key, p);
+		return kept;
+	},
+	/** Clip [c]'s projects out of [kept] and the older video studio's among [records], by key. Nothing is written. */
+	entries(r, c, kept, records) {
 		const entries = new Map();
 		for (const [key, p] of kept) if (keyClip(key) === c.id && !(oldKey(key) && !p.name && neverChanged(p, r, c))) entries.set(key, { key, p, older: [] });
-		let away = false;
 		const old = [], count = new Map(), listed = new Set(entries.keys());
-		for (const x of all) {
+		for (const x of records) {
 			if (x.v === 2 || !Array.isArray(x.words) || !Array.isArray(x.photos) || !(x.words.length || x.photos.length)) continue;
 			const j = booth.jobs.find((y) => y.id === x.job && y.clipId === c.id);
-			if (!j) {
-				if (state.link !== 'connected' && !booth.jobs.some((y) => y.id === x.job)) away = true;
-				continue;
-			}
+			if (!j) continue;
 			const base = j.file + '|' + c.id;
 			old.push({ x, base });
 			count.set(base, (count.get(base) || 0) + 1);
@@ -10815,12 +10844,31 @@ const Projects = {
 			if (!kept.has(key) && (!e.p || x.at > e.p.updatedAt)) e.p = { kind: 'video', name: x.name, updatedAt: x.at || 0, parts: [], words: x.words || [], shots: [], photos: x.photos || [], cover: '' };
 			entries.set(key, e);
 		}
-		const list = [...entries.values()];
+		return entries;
+	},
+	/** The clips of this browser with projects to open, [recording, clip, how many]: from memory, at once. */
+	clips(only) {
+		const records = [...this.stored.values()], kept = this.kept(records), out = [];
+		for (const r of recordings) for (const c of r.clips || []) {
+			if (only && c.id !== only) continue;
+			const n = [...this.entries(r, c, kept, records).keys()].filter((key) => !this.hidden.has(key)).length;
+			if (n) out.push([r, c, n]);
+		}
+		return out;
+	},
+	/**
+	 * Clip [c]'s projects, the one worked on last first: { list: [{ key, p, older: the older video studio's records it
+	 * has }] }. One kept before projects had names gets one here, the oldest first.
+	 */
+	async forClip(r, c) {
+		/* as load does: the waiting ones before and after, or one written while the others are read is in neither */
+		const before = new Map(this.unsaved), all = await this.all();
+		const list = [...this.entries(r, c, this.kept(all, before), all).values()];
 		let top = 0;
 		for (const e of list) { const n = /^Project (\d+)$/.exec(e.p.name || ''); if (n) top = Math.max(top, +n[1]); }
 		for (const e of list.filter((x) => !x.p.name).sort((a, b) => (a.p.updatedAt || 0) - (b.p.updatedAt || 0))) await this.rename(e, 'Project ' + ++top, true);
 		list.sort((a, b) => (b.p.updatedAt || 0) - (a.p.updatedAt || 0));
-		return { list: list.filter((e) => !this.hidden.has(e.key)), next: top + 1, away };
+		return { list: list.filter((e) => !this.hidden.has(e.key)) };
 	},
 	/** Gives [e] (of forClip) the name [name]; only the name (and when it was made, if it didn't say) is added to what is
 	 * stored now. [unnamed]: only if it still has none. false when it couldn't be written. */
@@ -10885,6 +10933,9 @@ const Projects = {
 		}
 	},
 };
+
+/** Whether clip [c] has a project here: Clip Studio is leaving the browser, and only then is there a way in. */
+const hasProjects = (c) => Projects.clips(c.id).length > 0;
 
 /** Words still being typed, by project key: written with every key, which a page on its way out can still do. */
 const Drafts = {
@@ -11835,8 +11886,10 @@ function clipStudio(r, c, o, saved, cat) {
 	const body = h('div.ex-col.cs-col', topHost, h('div.cs-room', pictureBox, trHost, finding, tl), toolsHost, tabsHost);
 	dlg.append(body, fullBar, viewer, sheetHost, picker, songPicker);
 	function paintTime() { timeEl.replaceChildren(h('b', shortTime(S.t)), h('span', ' / ' + clipLength(total()))); }
-	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : ['Choose another clip', () => { S.sheet = 'clips'; paint(); }],
-		['Rename project', () => nameProject(E.p.name, (name) => { E.p = Object.assign({}, E.p, { name, updatedAt: Date.now() }); keepNow(); paintTop(); })], ['Start again', () => { S.sheet = 'again'; paint(); }, true]];
+	/** the other clips there is something to go to: those with a project */
+	const otherClips = () => r.clips.filter((x) => x.id !== c.id && hasProjects(x));
+	const menu = () => [video ? ['What’s in this video', () => { S.sheet = 'whatsin'; paint(); }] : otherClips().length ? ['Choose another clip', () => { S.sheet = 'clips'; paint(); }] : null,
+		['Rename project', () => nameProject(E.p.name, (name) => { E.p = Object.assign({}, E.p, { name, updatedAt: Date.now() }); keepNow(); paintTop(); })], ['Start again', () => { S.sheet = 'again'; paint(); }, true]].filter(Boolean);
 	function paintTop() {
 		/* the project's name, under the clip's and whether it is saved */
 		const state = S.saving ? 'saving…' : S.failed ? 'not saved' : 'saved';
@@ -12038,7 +12091,7 @@ function clipStudio(r, c, o, saved, cat) {
 	}
 	function clipsSheet() {
 		return sheet('Choose another clip', [h('p.small', 'This one is kept as it is, to carry on later.'),
-			...r.clips.filter((x) => x.id !== c.id).map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); closeProjects(); openProjects(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
+			...otherClips().map((x) => h('button.st-card.cs-clip', { type: 'button', onclick: async () => { await close(); closeProjects(); openProjects(r, x); } }, h('span.grow', h('b', clipName(x, r)), h('small', clipLength(keptMs(x))))))]);
 	}
 	/** the thumbnail's choices, one row: the first picture, each photo and, over a video, the moment the line was at */
 	function coverRow(moment) {
@@ -12393,9 +12446,10 @@ function clipStudio(r, c, o, saved, cat) {
 }
 
 /* =============================================================== a clip's projects
- * Every way into Clip Studio opens the clip's list of projects: each one a row, the one worked on last first, and New
- * project at the foot. The editor opens over it, and closing the editor comes back to it. The rows and names are this
- * browser's own; only opening or starting a video project needs the PC. */
+ * Every way into Clip Studio opens the clip's list of projects: each one a row, the one worked on last first. Clip Studio
+ * is leaving the browser version: no new ones are started here, and with the last one deleted the page closes. The editor
+ * opens over it, and closing the editor comes back to it. The rows are this browser's own; only opening a video project
+ * needs the PC. */
 /** A length as it is read out: "1 minute 5 seconds". */
 function saidLength(ms) {
 	const s = Math.round(ms / 1000), m = Math.floor(s / 60), rest = s % 60;
@@ -12419,14 +12473,12 @@ function nameProject(now, save, then = () => {}) {
 /** Opens the list of clip [c]'s projects. */
 function openProjects(r, c) {
 	if (document.querySelector('dialog.cs-projects')) return;
-	const body = h('div.pj-body'), snack = h('div.pj-snack'), over = h('div.pj-over');
-	const add = h('button.btn.primary.big', { type: 'button', 'data-key': 'pj-new', onclick: () => startNew() }, icon('plus', 20), 'New project');
+	const body = h('div.pj-body'), snack = h('div.pj-snack');
 	const dlg = h('dialog.cs-projects', { 'aria-label': 'Clip Studio projects' });
 	const top = edTop({ small: 'Clip Studio', title: clipName(c, r), closeName: 'Close Clip Studio', onclose: () => shut() });
-	dlg.append(h('div.pj-col', top, body, snack, h('div.pj-foot', add)), over);
-	let next = 1, urls = [], menu = null, turn = 0, sound = null;
+	dlg.append(h('div.pj-col', top, body, snack));
+	let urls = [], menu = null, turn = 0, sound = null;
 	const shutMenu = () => { if (!menu) return false; const m = menu; menu = null; m.pop.remove(); m.btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('pointerdown', m.away, true); m.btn.focus(); return true; };
-	const shutSheet = () => { if (!over.firstChild) return false; over.replaceChildren(); add.focus(); return true; };
 	const shut = () => {
 		shutMenu(); turn++;
 		for (const u of urls) URL.revokeObjectURL(u);
@@ -12434,9 +12486,6 @@ function openProjects(r, c) {
 		dlg.remove();
 		render();
 	};
-	/** the clip's video as this browser can open it now, else null */
-	const clipsVideo = () => { const x = clipVideoInfo(r, c); return x && x.v && x.v.state === 'done' && x.controller && state.link === 'connected' ? x : null; };
-
 	/** opens [e]'s project in the editor, over this page */
 	function open(e) {
 		if (e.p.kind !== 'video') return openStudio(r, c, null, { key: e.key });
@@ -12445,24 +12494,6 @@ function openProjects(r, c) {
 		/* the video isn't there: said why, and the project stays */
 		if (!job) return toast(state.link !== 'connected' ? 'Couldn’t open the video. Try again.' : !state.canSendClipList ? 'Only the controller can get video from the PC.' : 'The PC doesn\'t have this video any more. Extract it again.');
 		return openVideoStudio(r, c, job, file, { key: e.key, name: e.p.name, older: e.older });
-	}
-	function start(kind) {
-		over.replaceChildren();
-		const id = newId(), name = 'Project ' + next, x = clipsVideo();
-		if (kind === 'video' && x) return openVideoStudio(r, c, x.v, x.vfile, { key: x.vfile + '|' + c.id + '|' + id, name, isNew: true });
-		return openStudio(r, c, null, { key: r.file + '|' + c.id + '|' + id, name, isNew: true });
-	}
-	/** a new one on the video or the sound: asked only when the clip has both */
-	async function startNew() {
-		const segs = await soundSpans(r.file).catch(() => []);
-		const heard = keptMs(c) >= 1000 && segs.some((s) => s.startMs < c.endMs && s.startMs + (s.durMs || 30000) > c.startMs);
-		if (!clipsVideo()) return start('sound');
-		if (!heard) return start('video');
-		const row = (kind, ic, label, sub) => h('button.st-card.pj-choice', { type: 'button', onclick: () => start(kind) }, h('span.ci-choice-ic', { 'aria-hidden': 'true' }, icon(ic, 22)), h('span.grow', h('b', label), sub ? h('small', sub) : null));
-		over.replaceChildren(h('div.st-scrim', { onclick: (ev) => { if (ev.target === ev.currentTarget) shutSheet(); } },
-			h('div.st-sheet', { role: 'dialog', 'aria-label': 'New project' }, h('div.st-sheet-head', h('h3', 'New project'), h('button.st-icon.ex-icon', { type: 'button', 'aria-label': 'Close', onclick: shutSheet }, icon('close', 20))),
-				row('video', 'video', 'With the video'), row('sound', 'music', 'With the sound', 'Photos, words and music over the sound'))));
-		over.querySelector('.pj-choice').focus();
 	}
 
 	/* ----- the rows ----- */
@@ -12539,24 +12570,24 @@ function openProjects(r, c) {
 		const mine = ++turn, got = await Projects.forClip(r, c);
 		if (mine !== turn) return;
 		shutMenu();
-		next = got.next;
 		for (const u of urls) URL.revokeObjectURL(u);
 		urls = [];
+		/* the last one gone for good (while Undo is offered it isn't): back to where this was opened from */
+		if (!got.list.length && !(undoing && undoing.kind === 'project') && !document.querySelector('dialog.studio')) return shut();
 		const at = body.scrollTop;
-		body.replaceChildren(h('h2.pj-h', 'Projects'), ...(got.list.length ? got.list.map(rowOf)
-			: [got.away ? h('div.sp-empty.pj-none', h('p', 'Older video projects show once connected to the PC.'))
-				: h('div.sp-empty.pj-none', h('b', 'No projects yet'), h('p', 'Start one with this clip. It saves by itself as you work.'))]));
+		body.replaceChildren(h('div.st-card.pj-leaving', icon('info', 22), h('span.grow', h('b', 'Clip Studio is leaving the browser version'),
+			h('small', 'Finish and export the projects you want to keep. New ones are made in the Android app.'))), h('h2.pj-h', 'Projects'), ...got.list.map(rowOf));
 		body.scrollTop = at;
 		dlg.dataset.read = String(mine);
 		snack.replaceChildren(undoing && undoing.kind === 'project' ? h('div.undo-snack', { role: 'status' }, h('span.grow', undoing.text), h('button', { type: 'button', 'data-key': 'pj-undo', onclick: runUndo }, 'Undo')) : '');
 		if (back) {
-			const row = Array.from(body.querySelectorAll('.pj-open')).find((x) => x.dataset.key === 'pj:' + back) || body.querySelector('.pj-open') || add;
+			const row = Array.from(body.querySelectorAll('.pj-open')).find((x) => x.dataset.key === 'pj:' + back) || body.querySelector('.pj-open') || top.querySelector('button');
 			if (!document.querySelector('dialog.studio, dialog.box[open]')) row.focus();
 		}
 	}
 	dlg.shut = shut;
 	dlg.refresh = refresh;
-	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!shutMenu() && !shutSheet()) shut(); });
+	dlg.addEventListener('cancel', (e) => { if (e.target !== dlg) return; e.preventDefault(); if (!shutMenu()) shut(); });
 	/* some browsers close it on a repeated Escape or Back whatever 'cancel' says: back up it comes */
 	dlg.addEventListener('close', () => { if (dlg.isConnected) dlg.showModal(); });
 	/* keys don't reach the page underneath (its Space makes a clip) */
@@ -12934,7 +12965,7 @@ function clipMenu(x, file) {
 			video ? item('Play video', 'video', () => watchVideo(r, c, v, vi.vfile)) : null,
 			item('Edit note', 'edit', () => openNote(key, 'row', 'more:' + cssId(c.id))),
 			item('Edit audio', 'cut', () => openEditor(r, c)),
-			item('Clip Studio', 'film', () => openProjects(r, c)),
+			hasProjects(c) ? item('Clip Studio', 'film', () => openProjects(r, c)) : null,
 			acts,
 			item(view.sharing ? 'Preparing…' : 'Share', 'share', () => { if (view.sharing) return; view.pgFocus = 'more:' + cssId(c.id); shareOne(r, c); }),
 			item('Clip info', 'info', () => { view.pgFocus = 'open:' + cssId(c.id); view.sheet = { clip: key }; view.sheetMode = 'clip'; })) });
@@ -13263,7 +13294,7 @@ function clipPageRows(r, c, key, close) {
 		ciSound ? swapRow(onClipPage(ciSound), 'ci', (act) => swapDo(withOpen(r), act, c)) : null,
 		h('div.ci-rows',
 			/* changes in Clip Studio not made into a video yet */
-			studioDirty(c) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => openProjects(r, c) },
+			studioDirty(c) && hasProjects(c) ? h('button.ci-row', { type: 'button', 'data-key': 'ci-carry-on', onclick: () => openProjects(r, c) },
 				h('span.ci-row-ic', { 'aria-hidden': 'true' }, icon('film', 22)), h('span.grow', h('b', 'Carry on in Clip Studio'), h('small', 'Where you left off'))) : null,
 			clipBoothRow(r, c))];
 }
@@ -13593,7 +13624,7 @@ function clipKeys(r, c, key, close) {
 		/* the editor comes back here when it closes */
 		k('Edit audio', 'cut', () => { view.editBack = key; close(true); openEditor(r, c); }),
 		/* Clip Studio opens over this page, which waits under it */
-		studioKey(k('Clip Studio', 'film', () => openProjects(r, c)), studioDirty(c)),
+		hasProjects(c) ? studioKey(k('Clip Studio', 'film', () => openProjects(r, c)), studioDirty(c)) : null,
 		k(view.sharing ? 'Preparing…' : 'Share', 'share', view.sharing ? null : () => shareOne(r, c), !!view.sharing));
 }
 
@@ -14257,8 +14288,9 @@ setInterval(() => { if (adoptOtherTab.later) adoptOtherTab(adoptOtherTab.later);
 /* a page left open over midnight: titles, date tiles and "Today" change together, with nothing else happening */
 let shownDay = new Date().toDateString();
 setInterval(() => { const d = new Date().toDateString(); if (d !== shownDay) { shownDay = d; render(); } }, 30000);
-/* Clip Studio: which projects have changes not yet exported, and away with those of clips that no longer exist */
-Projects.start().then(() => { if (Projects.dirty.size) render(); });
+/* Clip Studio: which projects there are and have changes not yet exported, and away with those of clips that no longer
+   exist. Drawn again once they are read, for the keys that show only with a project */
+Projects.start().then(() => { if (Projects.stored.size || Projects.unsaved.size) render(); });
 /* the first time, ask what to call this browser before connecting: OBS shows it on its Allow question */
 if (!settings.nameChosen) state.link = 'naming';
 /* the kept waveforms first, so nothing is drawn flat and then filled in; never more than a moment's wait */

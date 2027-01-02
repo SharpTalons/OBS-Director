@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
-/** Tighten: the PC editor's rules (clip-cutter/clip-model.cpp) with figures worked out by hand, and what the clip remembers. */
+/** Tighten: its rules with figures worked out by hand, and what the clip remembers. */
 class TightenTest {
     /** 10 ms peaks of [length] ms from [at]: a hum of 0.001, sound of 0.5 in [loud] (ms from the start, end not included) */
     private fun sound(length: Long, vararg loud: LongRange, at: Long = 0) =
@@ -19,27 +19,51 @@ class TightenTest {
 
     private val talk = sound(10_000, 1_000L..3_000L, 5_000L..9_000L)
 
-    @Test fun quietIsALittleAboveTheRoomsFifteenthLoudestPercent() {
-        // ten values: the one at 1 (15% of 10, rounded down) is 0.02: 0.02 * 2 + 0.01
-        assertEquals(0.05f, Tighten.quietLevel(floatArrayOf(0.001f, 0.02f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f, 0.3f)), 1e-6f)
-        assertEquals("never under 0.015", 0.015f, Tighten.quietLevel(FloatArray(100)), 0f)
-        assertEquals("never over 0.12", 0.12f, Tighten.quietLevel(FloatArray(100) { 0.5f }), 0f)
-        assertEquals(0.02f, Tighten.quietLevel(FloatArray(0)), 0f)
+    @Test fun quietIsALittleAboveTheQuietestSecond() {
+        // a room of 0.004 for one second, then talk: half as much again
+        val p = FloatArray(1_000) { if (it < 100) 0.004f else 0.5f }
+        assertEquals(0.006f, Tighten.quietLevel(p)!!, 1e-6f)
+        assertEquals("never under 0.0015", 0.0015f, Tighten.quietLevel(FloatArray(1_000) { if (it < 100) 0f else 0.5f })!!, 1e-7f)
+        assertNull("the room is almost as loud as the voice", Tighten.quietLevel(FloatArray(1_000) { if (it < 100) 0.05f else 0.5f }))
+        assertNull("nothing but quiet: no voice to tell it from", Tighten.quietLevel(FloatArray(1_000) { 0.001f }))
+        assertNull(Tighten.quietLevel(FloatArray(0)))
     }
 
     @Test fun theEndsAreTrimmedToALittleBeforeTheFirstSoundAndAfterTheLast() {
-        // first sound at 1000: 850. Looking back from 10000, the last 10 ms with sound starts at 8990: 9140
-        assertEquals(850L to 9_140L, Tighten.ends(talk, 0, 10_000))
-        // only 4 s in from each end
-        assertEquals(0L to 10_000L, Tighten.ends(sound(14_000, 5_000L..9_000L), 0, 10_000).let { (a, _) -> a to 10_000L })
+        // first sound at 1000: 250 before. The last ends at 9000: 350 after
+        assertEquals(750L to 9_350L, Tighten.ends(talk, 0, 10_000))
+        assertEquals("however far in the sound begins", 4_750L to 9_350L, Tighten.ends(sound(14_000, 5_000L..9_000L), 0, 14_000))
         // under a second would be left: as it was
         assertEquals(0L to 4_000L, Tighten.ends(sound(4_000, 2_000L..2_100L), 0, 4_000))
     }
 
-    @Test fun pausesOfAtLeastAsLongAsAskedKeep200msEachSide() {
+    @Test fun aLoneTickDoesNotEndAPause() {
+        val s = sound(9_000, 0L..2_000L, 3_000L..3_020L, 4_000L..6_000L)
+        assertEquals(listOf(Skip(2_350, 3_750)), Tighten.silences(s, 0, 9_000, emptyList()))
+        // 30 ms is a sound of its own
+        assertEquals(emptyList<Skip>(), Tighten.silences(sound(9_000, 0L..2_000L, 3_000L..3_030L, 4_000L..6_000L), 0, 6_000, emptyList()))
+    }
+
+    @Test fun aCaptionsWordIsNeverCut() {
+        val c = Clip("c", 0, 10_000)
+        val s = sound(10_000, 1_000L..3_000L, 5_000L..9_000L)
+        // words the level alone would lose: before the first sound, inside the pause, after the last
+        val p = Tighten.plan(c, s, words = listOf(400L..700L, 3_900L..4_200L, 9_500L..9_800L))
+        assertEquals(340L, p.made.startMs)
+        assertEquals(9_860L, p.made.endMs)
+        assertEquals(listOf(Skip(3_350, 3_840), Skip(4_260, 4_750)), p.made.skips)
+    }
+
+    @Test fun whereNothingCanBeToldApartNothingIsCut() {
+        val p = Tighten.plan(Clip("c", 0, 10_000), sound(10_000, 0L..10_000L))
+        assertTrue(p.nothing && p.unclear)
+        assertFalse(Tighten.plan(Clip("c", 0, 10_000), talk).unclear)
+    }
+
+    @Test fun pausesOfAtLeastAsLongAsAskedKeepRoomOnEachSide() {
         val s = sound(9_000, 0L..2_000L, 4_000L..6_000L, 7_400L..9_000L)
-        assertEquals(listOf(Skip(2_200, 3_800)), Tighten.silences(s, 0, 9_000, emptyList()))
-        assertEquals("the 1.4 s one too", listOf(Skip(2_200, 3_800), Skip(6_200, 7_200)), Tighten.silences(s, 0, 9_000, emptyList(), 1_400))
+        assertEquals(listOf(Skip(2_350, 3_750)), Tighten.silences(s, 0, 9_000, emptyList()))
+        assertEquals("the 1.4 s one too", listOf(Skip(2_350, 3_750), Skip(6_350, 7_150)), Tighten.silences(s, 0, 9_000, emptyList(), 1_400))
         assertEquals("cut out already", emptyList<Skip>(), Tighten.silences(s, 0, 9_000, listOf(Skip(2_000, 4_000))))
         assertEquals("not at the very edges", emptyList<Skip>(), Tighten.silences(sound(6_000, 2_000L..4_000L), 0, 6_000, emptyList()))
     }
@@ -48,15 +72,15 @@ class TightenTest {
         val c = Clip("c", 100_000, 110_000, skips = listOf(Skip(106_000, 107_000)))
         val s = sound(10_000, 1_000L..3_000L, 5_000L..9_000L, at = 100_000)
         val p = Tighten.plan(c, s)
-        assertEquals(100_850L, p.made.startMs)
-        assertEquals(109_140L, p.made.endMs)
-        assertEquals(listOf(Skip(103_200, 104_800), Skip(106_000, 107_000)), p.made.skips)
-        assertEquals("850 at the start, 860 at the end", 1_710L, p.endsMs)
+        assertEquals(100_750L, p.made.startMs)
+        assertEquals(109_350L, p.made.endMs)
+        assertEquals(listOf(Skip(103_350, 104_750), Skip(106_000, 107_000)), p.made.skips)
+        assertEquals("750 at the start, 650 at the end", 1_400L, p.endsMs)
         assertEquals(1, p.pauses)
-        assertEquals(1_600L, p.pausesMs)
-        assertEquals(listOf(Skip(100_000, 100_850), Skip(103_200, 104_800), Skip(109_140, 110_000)), p.gone)
+        assertEquals(1_400L, p.pausesMs)
+        assertEquals(listOf(Skip(100_000, 100_750), Skip(103_350, 104_750), Skip(109_350, 110_000)), p.gone)
         // each switch on its own
-        assertEquals(listOf(Skip(103_200, 104_800), Skip(106_000, 107_000)), Tighten.plan(c, s, atEnds = false).made.skips)
+        assertEquals(listOf(Skip(103_350, 104_750), Skip(106_000, 107_000)), Tighten.plan(c, s, atEnds = false).made.skips)
         assertEquals(100_000L, Tighten.plan(c, s, atEnds = false).made.startMs)
         assertEquals(listOf(Skip(106_000, 107_000)), Tighten.plan(c, s, inMiddle = false).made.skips)
         assertTrue(Tighten.plan(c, s, atEnds = false, inMiddle = false).nothing)
@@ -80,8 +104,8 @@ class TightenTest {
     @Test fun undoPutsBackExactlyWhatWas() {
         val t = tightened()
         assertEquals(whole, Tighten.undo(t))
-        // 9 s kept before, 5.69 s after: by the whole seconds shown, 4 s
-        assertEquals(4_000L, Tighten.cutOutMs(t))
+        // 9 s kept before, 6.2 s after: by the whole seconds shown, 3 s
+        assertEquals(3_000L, Tighten.cutOutMs(t))
         // lining up moved the whole clip: the memory moves with it
         val moved = t.copy(startMs = t.startMs + 40, endMs = t.endMs + 40, skips = t.skips.map { Skip(it.fromMs + 40, it.toMs + 40) })
         assertEquals(100_040L, Tighten.undo(moved)!!.startMs)

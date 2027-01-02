@@ -222,7 +222,7 @@ internal class Swapper(private val host: SwapHost) {
         // at most: the session, and every jump in a file's time filled in
         val longest = maxOf(r.durationMs, r.segments.maxOfOrNull { it.endMs } ?: 0) + r.obs.sortedBy { it.fromMs }.zipWithNext().sumOf { (a, b) ->
             val jump = (b.fileStartMs - a.fileStartMs) - (b.fromMs - a.fromMs)
-            if (a.file == b.file && jump in SwapPlan.SMALL_JUMP_MS..SwapPlan.MOST_FILL_MS) jump else 0
+            if (a.file == b.file && jump > SwapPlan.SMALL_JUMP_MS) jump else 0
         }
         val need = longest * SwapSound.BIT_RATE / 8 / 1000 + ROOM_BYTES
         val free = host.freeBytes()
@@ -260,7 +260,10 @@ internal class Swapper(private val host: SwapHost) {
         }
         val planned = recording(r.file) ?: return say(r.file, null)
         val lengths = planned.obsFiles().mapNotNull { f -> sound.copyLength(f)?.let { f to it } }.toMap()
-        val plan = SwapPlan.plan(planned, stretches, lengths)
+        val plan = SwapPlan.plan(planned, stretches, lengths).let { p ->
+            // what was let go at the ends isn't written back as silence (whole tenths, as the loudness counts)
+            planned.silence?.let { s -> p.copy(fromMs = p.start(s.fromMs) / 100 * 100, toMs = if (s.toMs > 0) p.end(s.toMs) else p.durationMs) } ?: p
+        }
         if (!plan.changes) {
             tried[r.file] = signature(planned, syncs, wanted(planned, syncs, sound))
             return report(planned)
@@ -303,7 +306,7 @@ internal class Swapper(private val host: SwapHost) {
         ClipStore.update(session) { x ->
             // clips made or trimmed meanwhile go through the map as they are now; anything of the sound itself changed, and it starts over
             if (x.live || x.obs != planned.obs || x.segments != planned.segments || x.durationMs != planned.durationMs) x
-            else SwapPlan.apply(x, plan, AudioSeg(name, 0, plan.durationMs), envelope).also { done = true }
+            else SwapPlan.apply(x, plan, AudioSeg(name, plan.fromMs, plan.toMs), envelope).also { done = true }
         }
         if (!done) { file.delete(); journal(session).delete(); return say(session, null) }
         host.step("switched")

@@ -174,8 +174,9 @@ object ClipStore {
      * last whole frame. Pieces follow one another without gaps, so each starts where the last ended.
      */
     private fun recoverAudio(r: Recording): Recording {
-        val known = r.segments.map { it.name }.toSet()
-        var at = r.segments.maxOfOrNull { it.endMs } ?: 0L
+        val known = r.segments.map { it.name }.toSet() + r.silence?.files.orEmpty()
+        // one carried on after time away: what isn't listed began after it
+        var at = maxOf(r.segments.maxOfOrNull { it.endMs } ?: 0L, r.away.maxOfOrNull { it.atMs + it.lengthMs } ?: 0L)
         val found = ArrayList<AudioSeg>()
         sessionsDir.listFiles { f -> f.name.startsWith(r.file + "-") && f.name.endsWith(".aac") && f.name !in known }
             ?.sortedBy { it.name }
@@ -339,6 +340,34 @@ object ClipStore {
         back(id, emptyList())
         save(listOf(rec) + state.value.map { it.copy(live = false) })
         return rec
+    }
+
+    /** The ended session [id] becomes the live one again. */
+    @Synchronized
+    fun reopen(id: String) {
+        save(state.value.map { r ->
+            if (r.file != id) r.copy(live = false)
+            // more may come after what was cut off its end
+            else r.copy(live = true, silence = r.silence?.copy(toMs = 0))
+        })
+    }
+
+    /** [a] and [b] become [joined], which has [a]'s name; nothing when either changed meanwhile. */
+    @Synchronized
+    internal fun joinSessions(a: Recording, b: Recording, joined: Recording): Boolean {
+        val now = state.value
+        if (now.none { it == a } || now.none { it == b }) return false
+        note { d -> Deleted(d.clips, d.entries + b.file) }
+        save(now.filter { it.file != b.file }.map { if (it.file == a.file) joined else it })
+        return true
+    }
+
+    /** A session with nothing in it goes; false when it changed meanwhile. */
+    @Synchronized
+    internal fun removeEmpty(r: Recording): Boolean {
+        if (state.value.none { it == r }) return false
+        removeRecording(r.file)
+        return true
     }
 
     /** The recording for [fileName], created if this is the first we hear of it. */
@@ -515,7 +544,8 @@ object ClipStore {
         return done.size
     }
 
-    private fun deleteAudio(r: Recording) = r.audioSegments().forEach { File(sessionsDir, it.name).delete() }
+    private fun deleteAudio(r: Recording) =
+        (r.audioSegments().map { it.name } + r.silence?.files.orEmpty()).forEach { File(sessionsDir, it).delete() }
 
     /** The saved audio of [rec] that overlaps [fromMs]..[toMs], as files and where each starts. */
     fun audioFor(rec: Recording, fromMs: Long, toMs: Long, segments: List<AudioSeg> = rec.audioSegments()): List<Pair<File, Long>> =

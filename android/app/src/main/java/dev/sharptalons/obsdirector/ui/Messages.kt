@@ -64,7 +64,9 @@ internal fun SayMessages(host: SnackbarHostState, window: Any?, onOpen: ((String
 @Composable
 internal fun MessageHost(host: SnackbarHostState, modifier: Modifier = Modifier) {
     SnackbarHost(host, modifier.padding(12.dp).widthIn(max = 560.dp)) { data ->
-        Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))
+        if (data.visuals.message == Director.EMPTY_REMOVED) Snackbar(containerColor = T.inverseSurface, contentColor = T.inverseOnSurface,
+            shape = RoundedCornerShape(16.dp)) { EmptyRemovedWords(data.visuals.message) }
+        else Snackbar(data, containerColor = T.inverseSurface, contentColor = T.inverseOnSurface, shape = RoundedCornerShape(8.dp))
     }
 }
 

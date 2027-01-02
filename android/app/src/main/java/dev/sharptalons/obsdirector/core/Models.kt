@@ -178,6 +178,13 @@ fun mendSpans(spans: List<ObsSpan>): List<ObsSpan> {
 data class AudioSeg(val name: String, val startMs: Long, val endMs: Long)
 
 /**
+ * Silent pieces of a session that were let go ([Quiet]): [fromMs] where the kept sound now begins (0: at the start),
+ * [toMs] where it ends (0: at the end), how much went in time and room, and the files, which are gone or on their way.
+ */
+@Serializable
+data class Silence(val fromMs: Long = 0, val toMs: Long = 0, val cutMs: Long = 0, val bytes: Long = 0, val files: List<String> = emptyList())
+
+/**
  * One session: the time this phone was connected, with its own copy of the mix, and the clips
  * marked in it. Clip times are milliseconds from the start of the session, so clips don't
  * depend on OBS recording; [obs] says which stretches OBS was recording, for the editor's clip lists.
@@ -215,7 +222,17 @@ data class Recording(
     val startGuessed: Boolean = false,
     /** minutes lost in a Wi-Fi drop that OBS's sound has since filled in: where each begins and how long it is */
     val swapFills: List<Gap> = emptyList(),
+    /** the wall moment its last sound arrived (0: not noted, an older version's) */
+    val lastAt: Long = 0,
+    /** where the phone was away and the session then went on: nothing was heard there */
+    val away: List<Gap> = emptyList(),
+    /** silent pieces let go at its start and end; null when none were */
+    val silence: Silence? = null,
 ) {
+    /** where the sound that is kept begins and ends, in session time; clip times don't move */
+    val shownFromMs: Long get() = silence?.fromMs ?: 0
+    val shownToMs: Long get() = silence?.toMs?.takeIf { it > 0 } ?: durationMs.takeIf { it > 0 } ?: segments.maxOfOrNull { it.endMs } ?: 0
+
     /** The OBS recordings this entry covers, in its own timeline. */
     fun obsSpans(): List<ObsSpan> = if (session) obs else listOf(ObsSpan(file, 0, Long.MAX_VALUE / 4, 0))
 

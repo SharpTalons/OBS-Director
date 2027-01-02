@@ -130,6 +130,10 @@ internal fun swappedStretches(r: Recording): List<Pair<Long, Long>> {
     return out
 }
 
+/** [swappedStretches] in a card's own time, which begins where its kept sound does. */
+internal fun shownStretches(s: ListSession): List<Pair<Long, Long>> =
+    s.kept?.let(::swappedStretches).orEmpty().map { (a, b) -> a - s.fromMs to b - s.fromMs }
+
 private fun stretchTime(ms: Long) = "%d:%02d:%02d".format(ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60)
 
 /** "OBS sound from 0:12:00 to 1:40:10", for the screen reader; null when none of it is. */
@@ -138,7 +142,7 @@ internal fun swappedWords(stretches: List<Pair<Long, Long>>): String? =
 
 /** What deleting session [r] takes, and what stays: [recordings] is how many OBS recordings it covers. */
 internal fun deleteSessionWords(r: Recording, recordings: Int): String {
-    val length = r.durationMs.takeIf { it > 0 } ?: (r.segments.maxOfOrNull { it.endMs } ?: 0L)
+    val length = (r.shownToMs - r.shownFromMs).coerceAtLeast(0)
     val minutes = maxOf(1, (length + 30_000) / 60_000)
     val stays = when (recordings) {
         0 -> "OBS wasn't recording, so there is no other copy."

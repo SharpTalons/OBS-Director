@@ -10,6 +10,20 @@ internal object SwapProjects {
         .filter { (it.kind == StudioProject.SOUND || it.soundBased) && (it.key.startsWith("${r.file}|") || it.clip.startsWith("${r.file}|")) }
         .mapNotNull { p -> moved(p, plan).takeIf { it != p } }
 
+    /** Session [from] is part of [into] now, [by] later: clip [clip]'s projects go with it. Safe to do twice. */
+    fun joined(from: String, into: String, clip: String, by: Long) {
+        fun renamed(key: String) = if (key.startsWith("$from|$clip")) into + key.removePrefix(from) else key
+        // everything later by the same: one stretch put in before all of it
+        val shift = SwapPlan.Plan(emptyList(), listOf(SwapPlan.Fill(-1, -1, by, "")), 0, emptyList(), emptyList())
+        for (p in StudioProjects.all()) {
+            if (renamed(p.key) == p.key && renamed(p.clip) == p.clip) continue
+            val timed = if (p.kind == StudioProject.SOUND || p.soundBased) moved(p, shift) else p
+            val next = timed.copy(key = renamed(p.key), clip = renamed(p.clip), added = p.added.map { it.copy(clip = renamed(it.clip)) })
+            StudioProjects.save(next)
+            if (next.key != p.key) StudioProjects.delete(p.key)
+        }
+    }
+
     fun moved(p: StudioProject, plan: SwapPlan.Plan): StudioProject {
         // where in the project's time minutes come into a part, and how many
         val added = ArrayList<Pair<Long, Long>>()

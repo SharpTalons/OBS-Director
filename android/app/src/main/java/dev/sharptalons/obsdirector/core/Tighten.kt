@@ -1,50 +1,81 @@
 package dev.sharptalons.obsdirector.core
 
 /**
- * Tighten: cuts out the quiet parts of a clip, from the loudest sample (0..1) of every 10 ms of its own sound. The same
- * rules as the PC's editor (clip-cutter/clip-model.cpp, Outline::quietLevel, tighten and silences).
+ * Tighten: cuts out the quiet parts of a clip, from the loudest sample (0..1) of every 10 ms of its own sound. It never
+ * cuts into a word: what counts as quiet is taken from the clip's own quietest second, and where that can't be told apart
+ * from the voice, nothing is cut.
  */
 object Tighten {
     const val PEAK_MS = 10L
-    /** kept before the first sound and after the last */
-    const val LEAD_MS = 150L
-    /** how far in from each end it looks for that sound */
-    const val LOOK_MS = 4_000L
-    /** the shortest pause worth cutting, and what is left of it on each side */
+    /** kept before the next word, and after a word, at the clip's ends too */
+    const val LEAD_MS = 250L
+    const val TAIL_MS = 350L
+    /** the shortest pause worth cutting */
     const val PAUSE_MS = 1_500L
-    const val KEEP_MS = 200L
+    /** kept either side of a caption's word */
+    const val WORD_MS = 60L
+    /** a tick this short inside a pause doesn't end it */
+    private const val TICK = 2
 
-    /** Below this is a pause: a little above the room's quiet (its 15th loudest percent). */
-    fun quietLevel(peaks: FloatArray): Float {
-        if (peaks.isEmpty()) return 0.02f
-        val sorted = peaks.copyOf().also { it.sort() }
-        return (sorted[(sorted.size * 0.15).toInt()] * 2f + 0.01f).coerceIn(0.015f, 0.12f)
+    /** Below this is a pause: a little above the quietest second. Null: it can't be told apart from the voice. */
+    fun quietLevel(peaks: FloatArray): Float? {
+        if (peaks.isEmpty()) return null
+        // the quietest whole second is the room; a pause may be only a little above it
+        val w = minOf(100, peaks.size)
+        val one = FloatArray(w)
+        var floor = Float.MAX_VALUE
+        for (a in 0..peaks.size - w) {
+            peaks.copyInto(one, 0, a, a + w)
+            floor = minOf(floor, ninetieth(one))
+        }
+        val quiet = maxOf(floor * 1.5f, 0.0015f)
+        return quiet.takeIf { it <= ninetieth(peaks.copyOf()) * 0.12f }
     }
 
-    /** A clip's sound: [peaks] from [startMs] on, and what counts as quiet in it. */
-    class Sound(val startMs: Long, val peaks: FloatArray, val quiet: Float = quietLevel(peaks)) {
+    /** The 90th percentile, between the two values it falls between; [v] is sorted in place. */
+    private fun ninetieth(v: FloatArray): Float {
+        v.sort()
+        val at = (v.size - 1) * 0.9
+        val i = at.toInt()
+        return if (i + 1 >= v.size) v[i] else v[i] + (v[i + 1] - v[i]) * (at - i).toFloat()
+    }
+
+    /**
+     * A clip's sound: [peaks] from [startMs] on, and what counts as quiet in it (null: can't tell). What the phone has no
+     * sound for is held as loud as can be, and says nothing about the room.
+     */
+    class Sound(val startMs: Long, val peaks: FloatArray,
+                val quiet: Float? = quietLevel(if (peaks.none { it >= 1f }) peaks else peaks.filter { it < 1f }.toFloatArray())) {
         val endMs: Long get() = startMs + peaks.size * PEAK_MS
-        fun at(ms: Long): Float = peaks.getOrElse(((ms - startMs) / PEAK_MS).toInt()) { 0f }
+
+        private val still: BooleanArray = BooleanArray(peaks.size) { quiet != null && peaks[it] < quiet }.also { s ->
+            var i = 0
+            while (i < s.size) {
+                if (s[i]) { i++; continue }
+                var j = i
+                while (j < s.size && !s[j]) j++
+                if (j - i <= TICK) s.fill(true, i, j)
+                i = j
+            }
+        }
+
+        /** whether [ms] lies in a pause (past what was read: yes, there is nothing there) */
+        fun still(ms: Long): Boolean = quiet != null && still.getOrElse(((ms - startMs) / PEAK_MS).toInt()) { true }
     }
 
-    /** The quiet start and end of [from]..[to] trimmed to [LEAD_MS]; both as they were when under a second would be left. */
+    /** The quiet start and end of [from]..[to] trimmed to [LEAD_MS] and [TAIL_MS]; both as they were when under a second would be left. */
     fun ends(s: Sound, from: Long, to: Long): Pair<Long, Long> {
-        var a = from
-        var b = to
-        var t = from
-        while (t < minOf(to, from + LOOK_MS)) {
-            if (s.at(t) >= s.quiet) { a = maxOf(from, t - LEAD_MS); break }
-            t += PEAK_MS
-        }
-        t = to
-        while (t > maxOf(a, to - LOOK_MS)) {
-            if (s.at(t) >= s.quiet) { b = minOf(to, t + LEAD_MS); break }
-            t -= PEAK_MS
-        }
-        return if (b - a < 1000) from to to else a to b
+        var first = from
+        while (first < to && s.still(first)) first += PEAK_MS
+        if (first >= to) return from to to
+        var last = to - PEAK_MS
+        while (last > first && s.still(last)) last -= PEAK_MS
+        val a = maxOf(from, first - LEAD_MS)
+        val b = if (last + PEAK_MS >= to) to else minOf(to, last + PEAK_MS + TAIL_MS)
+        return if (b - a < MIN_LEFT_MS) from to to else a to b
     }
 
-    /** Pauses of at least [minMs] inside [from]..[to] (not at its very edges), each with [KEEP_MS] left on both sides. */
+    /** Pauses of at least [minMs] inside [from]..[to] (not at its very edges), with [TAIL_MS] and [LEAD_MS] left of them. */
     fun silences(s: Sound, from: Long, to: Long, skips: List<Skip>, minMs: Long = PAUSE_MS): List<Skip> {
         val found = ArrayList<Skip>()
         var run = -1L
@@ -52,10 +83,10 @@ object Tighten {
         val b = minOf(to, s.endMs)
         var t = a
         while (t <= b) {
-            val still = t < b && s.at(t) < s.quiet && skips.none { t >= it.fromMs && t < it.toMs }
+            val still = t < b && s.still(t) && skips.none { t >= it.fromMs && t < it.toMs }
             if (still && run < 0) run = t
             if (!still && run >= 0) {
-                if (t - run >= minMs && run > from && t < to) found += Skip(run + KEEP_MS, t - KEEP_MS)
+                if (t - run >= minMs && run > from && t < to && t - LEAD_MS > run + TAIL_MS) found += Skip(run + TAIL_MS, t - LEAD_MS)
                 run = -1
             }
             t += PEAK_MS
@@ -63,19 +94,35 @@ object Tighten {
         return found
     }
 
+    /** [cut] less every stretch in [words]; slivers go. */
+    private fun clearOf(cut: Skip, words: List<LongRange>): List<Skip> {
+        var left = listOf(cut)
+        for (w in words) left = left.flatMap { k ->
+            if (w.last <= k.fromMs || w.first >= k.toMs) listOf(k)
+            else listOf(Skip(k.fromMs, w.first), Skip(w.last, k.toMs))
+        }
+        return left.filter { it.toMs - it.fromMs >= 100 }
+    }
+
     /**
      * What Tighten would make of [clip]: the clip [made], the stretches that newly go ([gone]), how much of that is at the
-     * two ends, and how many pauses with how much in all.
+     * two ends, and how many pauses with how much in all. [unclear]: its pauses can't be told apart from the voice.
      */
-    data class Plan(val made: Clip, val gone: List<Skip>, val endsMs: Long, val pauses: Int, val pausesMs: Long) {
+    data class Plan(val made: Clip, val gone: List<Skip>, val endsMs: Long, val pauses: Int, val pausesMs: Long, val unclear: Boolean = false) {
         val nothing: Boolean get() = gone.isEmpty()
     }
 
-    fun plan(clip: Clip, s: Sound, atEnds: Boolean = true, inMiddle: Boolean = true, minMs: Long = PAUSE_MS): Plan {
+    /** [words]: where the clip's captions have words; nothing there is ever cut. */
+    fun plan(clip: Clip, s: Sound, atEnds: Boolean = true, inMiddle: Boolean = true, minMs: Long = PAUSE_MS,
+             words: List<LongRange> = emptyList()): Plan {
+        if (s.quiet == null) return Plan(clip, emptyList(), 0, 0, 0, unclear = true)
         val cuts = clip.cleanSkips()
-        val (from, to) = if (atEnds) ends(s, clip.startMs, clip.endMs) else clip.startMs to clip.endMs
+        val spoken = words.map { it.first - WORD_MS..it.last + WORD_MS }.filter { it.last > clip.startMs && it.first < clip.endMs }
+        var (from, to) = if (atEnds) ends(s, clip.startMs, clip.endMs) else clip.startMs to clip.endMs
+        spoken.minOfOrNull { it.first }?.let { from = minOf(from, maxOf(clip.startMs, it)) }
+        spoken.maxOfOrNull { it.last }?.let { to = maxOf(to, minOf(clip.endMs, it)) }
         val trimmed = clip.copy(startMs = from, endMs = to, skips = cuts).let { it.copy(skips = it.cleanSkips()) }
-        val pauses = if (inMiddle) silences(s, from, to, trimmed.skips, minMs) else emptyList()
+        val pauses = if (inMiddle) silences(s, from, to, trimmed.skips, minMs).flatMap { clearOf(it, spoken) } else emptyList()
         val made = trimmed.copy(skips = trimmed.skips + pauses).let { it.copy(skips = it.cleanSkips()) }
         // too little would be left to keep: nothing is cut
         if (made.keptMs < MIN_LEFT_MS) return Plan(clip, emptyList(), 0, 0, 0)

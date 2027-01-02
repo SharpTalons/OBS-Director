@@ -1,7 +1,10 @@
 package dev.sharptalons.obsdirector.audio
 
 import dev.sharptalons.obsdirector.core.AudioSeg
+import dev.sharptalons.obsdirector.core.Gap
 import dev.sharptalons.obsdirector.core.ObsSpan
+import dev.sharptalons.obsdirector.core.Quiet
+import dev.sharptalons.obsdirector.core.Recording
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.max
@@ -23,13 +26,17 @@ import kotlin.math.sqrt
  *
  * [write] runs on the audio thread and never blocks it; finishing a piece happens on its own thread.
  */
-class SessionCapture(val id: String, private val dir: File, private val saveAudio: Boolean, private val onSegment: () -> Unit) {
+class SessionCapture(val id: String, private val dir: File, private val saveAudio: Boolean, resumed: Recording? = null,
+                     private val onSegment: () -> Unit) {
 
     companion object {
         const val SEGMENT_MS = 60_000L
         private const val PACKET_MS = AudioEngine.FRAMES_PER_PACKET * 1000L / AudioEngine.RATE
         /** how long a stretch waits for a new name before the one given is taken (OBS may write over a file of the same name) */
         private const val NAME_WAIT_MS = 5_000L
+        /** a shorter time away than this isn't marked */
+        private const val AWAY_MS = 1_000L
+        private const val PER_WINDOW = AudioEngine.RATE / 10
     }
 
     private val lock = Any()
@@ -59,6 +66,63 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     private var segmentCount = 0
     @Volatile private var flushWanted = false
     @Volatile private var finished = false
+
+    /** where the phone was away, in session time */
+    private val away = ArrayList<Gap>()
+    /** how many minutes of the loudness were found silent: the first sound is looked for from there */
+    private var quietMinutes = 0
+    private var heard = false
+
+    // a session opened again carries on from what was saved of it
+    init {
+        if (resumed != null) {
+            val length = maxOf(resumed.durationMs, resumed.segments.maxOfOrNull { it.endMs } ?: 0)
+            frames = length * AudioEngine.RATE / 1000
+            envelope.addAll(resumed.envelope.take((length / 100).toInt()))
+            while (envelope.size < length / 100) envelope.add(Quiet.UNKNOWN)
+            spans.addAll(resumed.obs)
+            lastName = resumed.obs.maxByOrNull { it.toMs }?.file.orEmpty()
+            segments.addAll(resumed.segments)
+            gapLog.restore(resumed.sessionGaps)
+            away.addAll(resumed.away)
+            // a name once used is never used again, also one whose piece was let go
+            val used = segments.map { it.name } + resumed.silence?.files.orEmpty() + dir.list().orEmpty().toList()
+            segmentCount = used.filter { it.startsWith("$id-") && it.endsWith(".aac") }
+                .maxOfOrNull { (it.removePrefix("$id-").removeSuffix(".aac").toIntOrNull() ?: -1) + 1 } ?: 0
+        }
+    }
+
+    /** The phone was away for [ms]: the clock is put on by that, and the time marked as a gap. On the audio thread. */
+    fun skip(ms: Long) {
+        if (ms <= 0 || finished) return
+        synchronized(recLock) {
+            closeSegment(posMs)
+            synchronized(lock) {
+                endStretch()
+                if (ms >= AWAY_MS) { away.add(Gap(posMs, ms)); gapLog.add(posMs, ms) }
+                frames += ms * AudioEngine.RATE / 1000
+                while (envelope.size < frames / PER_WINDOW) envelope.add(0f)
+                windowPeak = 0; windowFrames = 0
+            }
+        }
+    }
+
+    fun away(): List<Gap> = synchronized(lock) { ArrayList(away) }
+
+    /** Whether any sound has come yet, looked at a minute at a time. */
+    fun heardSound(): Boolean = synchronized(lock) {
+        while (!heard && quietMinutes * 600 < envelope.size) {
+            val from = quietMinutes * 60_000L
+            val to = minOf((quietMinutes + 1) * 60_000L, envelope.size * 100L)
+            if (!Quiet.silent(envelope, from, to)) heard = true
+            else if (to < from + 60_000) break
+            else quietMinutes++
+        }
+        heard
+    }
+
+    /** Pieces let go as silent are no longer the session's. */
+    fun forget(names: Set<String>) = synchronized(lock) { segments.removeAll { it.name in names }; Unit }
 
     /** One packet of the mix: [file] ("" when not known) and [fileMs] are what OBS says it is recording, if [recording]. */
     fun write(pcm: ShortArray, gap: Boolean, recording: Boolean, file: String, fileMs: Long) {
@@ -169,7 +233,7 @@ class SessionCapture(val id: String, private val dir: File, private val saveAudi
     /** As [spans], with the stretch OBS is still recording running on: a clip may reach a moment past what is written. */
     fun spansRunningOn(): List<ObsSpan> = synchronized(lock) { spans + listOfNotNull(open?.takeIf { it.file.isNotEmpty() }?.copy(toMs = Long.MAX_VALUE / 4)) }
     fun segments(): List<AudioSeg> = synchronized(lock) { ArrayList(segments) }
-    fun sessionGaps(): List<dev.sharptalons.obsdirector.core.Gap> = synchronized(lock) { gapLog.snapshot() }
+    fun sessionGaps(): List<Gap> = synchronized(lock) { gapLog.snapshot() }
 
     /** Ends the session: the last piece is finished and the last OBS stretch closed. Blocks briefly. */
     fun finish() {

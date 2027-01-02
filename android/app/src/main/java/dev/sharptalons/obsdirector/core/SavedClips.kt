@@ -54,6 +54,15 @@ object SavedClips {
         prefs?.edit()?.putString(clip, "${s.address}\n$now")?.apply()
     }
 
+    /** The clip is kept under another name [to] now, and its times moved: its saved file stays with it. Safe to do twice. */
+    @Synchronized
+    fun rename(from: String, to: String, was: String, now: String) {
+        val s = state.value[from] ?: return
+        val next = if (s.cut == was) s.copy(cut = now) else s
+        state.value = state.value - from + (to to next)
+        prefs?.edit()?.remove(from)?.putString(to, "${next.address}\n${next.cut}")?.apply()
+    }
+
     /** The saved files at [from] are at [to] now; false when that couldn't be written down. */
     internal fun moved(context: Context, from: List<String>, to: String): Boolean {
         init(context)

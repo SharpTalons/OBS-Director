@@ -452,10 +452,12 @@ internal data class ListSession(val id: String, val at: Long, val title: String,
                                 val dateGuessed: Boolean = false,
                                 val files: List<ObsRecording> = listOfNotNull(obs)) {
     val live: Boolean get() = obs?.live == true || kept?.live == true
-    val lengthMs: Long get() = obs?.durationMs ?: kept?.let { k -> k.durationMs.takeIf { it > 0 } ?: (k.segments.maxOfOrNull { it.endMs } ?: 0L) } ?: 0L
+    val lengthMs: Long get() = obs?.durationMs ?: kept?.let { k -> (k.shownToMs - k.shownFromMs).coerceAtLeast(0) } ?: 0L
+    /** where the card's sound begins in the session's time: after any silence that was let go at its start */
+    val fromMs: Long get() = kept?.shownFromMs ?: 0L
 
     /** Where clip [x] is in this card's own time (its sound's): a session's, or an OBS recording's. */
-    fun place(x: ListClip): Pair<Long, Long>? = if (kept != null) x.c.startMs to x.c.endMs else x.inFile?.let { it.startMs to it.endMs }
+    fun place(x: ListClip): Pair<Long, Long>? = if (kept != null) x.c.startMs - fromMs to x.c.endMs - fromMs else x.inFile?.let { it.startMs to it.endMs }
 }
 
 /**
@@ -528,7 +530,8 @@ internal fun listSessions(all: List<Recording>, obs: List<ObsRecording>, booth: 
             ListClip(r, c, file, file?.let { r.partIn(it, c) } ?: c, n, on?.by?.ifBlank { null } ?: me, videoFile(r, c, videos), inSession = true)
         }
         its.forEach { inCard += it.id }
-        ListSession(r.file, r.startedAt, sessionWords(r.startedAt, now = now), null, r, its, r.startGuessed, files)
+        val at = r.startedAt + r.shownFromMs
+        ListSession(r.file, at, sessionWords(at, now = now), null, r, its, r.startGuessed, files)
     }
     val held = sessions.flatMapTo(HashSet()) { s -> s.files.map { it.file } }
     val others = all.filterNot { isKeptSession(it) }
@@ -628,6 +631,12 @@ internal sealed class Line(val key: String) {
     class Strip(val s: ListSession) : Line("strip-${s.id}")
     /** an open session's Play and sound with the clips' numbers */
     class Sound(val s: ListSession) : Line("sound-${s.id}")
+    /** what was let go as silence at a session's ends */
+    class Silence(val s: ListSession, val words: String) : Line("silence-${s.id}")
+    /** time the phone was away, between the clips before and after it */
+    class Away(val s: ListSession, val atMs: Long, val lengthMs: Long) : Line("away-${s.id}-$atMs")
+    /** the live session while it has nothing in it: a card of its own kind, with a dashed ring */
+    class Empty(val s: ListSession) : Line("head-${s.id}")
     /** an open session's line about OBS's sound */
     class SyncLine(val s: ListSession) : Line("sync-${s.id}")
     /** an open session's clip list line, one for each recording ([file]) */
@@ -677,7 +686,7 @@ internal fun sessionDays(all: List<RecTimes>): Map<String, Long> {
  * A card of the list: a session, or clips no OBS recording holds; [at] when it began, [clips] how many it shows, [lines] what
  * it draws, [day] a moment of the day whose date heading it goes under.
  */
-private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>, val day: Long = at)
+private class Card(val at: Long, val session: Boolean, val clips: Int, val lines: List<Line>, val day: Long = at, val ringed: Boolean = true)
 
 /** The cards of each day under the date's heading, each in its own ring of that day's colour, a gap between them. */
 private fun boxes(cards: List<Card>, date: (Long) -> String): MutableList<Line> {
@@ -693,7 +702,7 @@ private fun boxes(cards: List<Card>, date: (Long) -> String): MutableList<Line> 
             val id = card.lines.first().key
             if (k > 0) box += Line.Gap(id)
             box += card.lines
-            box += Line.RingFoot(id)
+            if (card.ringed) box += Line.RingFoot(id)
         }
         box.forEach { it.boxKey = day; it.hue = hues[i] }
         out += box
@@ -709,7 +718,7 @@ private fun boxes(cards: List<Card>, date: (Long) -> String): MutableList<Line> 
  */
 internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open: (String) -> Boolean, filter: ListFilter, hasVideo: (ListClip) -> Boolean,
                        controller: Boolean, date: (Long) -> String = ::dateKey, sent: Set<String> = emptySet(),
-                       recorded: List<RecTimes> = emptyList()): List<Line> {
+                       recorded: List<RecTimes> = emptyList(), empty: String? = null): List<Line> {
     // from every recording known, whatever the search shows
     val days = sessionDays(recorded + sessions.mapNotNull { s -> s.obs?.let { RecTimes(it.file, it.startedAt, it.durationMs, it.live, it.endedAt) }
         ?: s.files.takeIf { it.isNotEmpty() }?.let { RecTimes(s.id, s.at, s.lengthMs, s.live) } })
@@ -746,16 +755,32 @@ internal fun listLines(sessions: List<ListSession>, loose: List<ListClip>, open:
             continue
         }
         val s = e as ListSession
+        if (s.id == empty && s.live && s.clips.isEmpty() && s.files.isEmpty()) {
+            cards += Card(at, true, 0, listOf(Line.Empty(s)), days[s.id] ?: at, ringed = false)
+            i++
+            continue
+        }
         val o = open(s.id)
         val lines = ArrayList<Line>()
         lines += Line.Head(s, o)
         if (!o) lines += Line.Strip(s)
         else {
             lines += Line.Sound(s)
+            s.kept?.silence?.let { silenceWords(it.cutMs, it.bytes) }?.let { lines += Line.Silence(s, it) }
             if (s.kept != null && s.files.isNotEmpty()) lines += Line.SyncLine(s)
             listFiles(s, sent).takeIf { it.isNotEmpty() }?.let { lines += Line.SendLine(s, it) }
             if (s.clips.isEmpty()) lines += Line.NoClips(s)
-            lines += rows(s.clips, s)
+            // the clips in order, each time away of a minute or more between those before and after it
+            val away = s.kept?.away.orEmpty().filter { it.lengthMs >= 60_000 }.sortedBy { it.atMs }.toMutableList()
+            fun awayUpTo(ms: Long) {
+                while (away.isNotEmpty() && away.first().atMs <= ms) away.removeAt(0).let { lines += Line.Away(s, it.atMs, it.lengthMs) }
+            }
+            s.clips.forEachIndexed { k, x ->
+                awayUpTo(x.c.startMs)
+                val next = s.clips.getOrNull(k + 1)
+                lines += Line.Row(x, s, last = next == null || away.isNotEmpty() && away.first().atMs <= next.c.startMs)
+            }
+            awayUpTo(Long.MAX_VALUE)
             if (!controller && s.clips.any { it.file != null }) lines += Line.OnlyController(s)
         }
         lines += Line.Foot(s.id)

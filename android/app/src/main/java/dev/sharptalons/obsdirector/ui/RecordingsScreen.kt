@@ -338,8 +338,9 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
     val booth = remember(boothLists) { boothLists.mapValues { (_, l) -> l.associate { it.id to OnList(it.n, it.by) } } }
     val me = settings.deviceName.ifBlank { "This phone" }
     val (sessions, loose) = remember(all, obs, booth, me, today, phoneVideos.keys) { listSessions(all, obs, booth, me, today, phoneVideos.keys) }
-    val lines = remember(sessions, loose, folded, filter, phoneVideos, controller, recorded) {
-        listLines(sessions, loose, { it !in folded }, filter, { x -> x.videoKey?.let { it in phoneVideos } == true }, controller, sent = sentLists.keys, recorded = recorded)
+    val emptyLive by Director.emptySession.collectAsState()
+    val lines = remember(sessions, loose, folded, filter, phoneVideos, controller, recorded, emptyLive) {
+        listLines(sessions, loose, { it !in folded }, filter, { x -> x.videoKey?.let { it in phoneVideos } == true }, controller, sent = sentLists.keys, recorded = recorded, empty = emptyLive)
     }
     // what can be chosen is what the list shows: a row that leaves it (a chip, a search, a fold, deleted) leaves the selection
     val shownIds = remember(lines) { lines.filterIsInstance<Line.Row>().map { it.x.id }.toSet() }
@@ -632,7 +633,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                     .takeIf { s.obs.live || it.action == ObsAction.STOP || it.action == ObsAction.RETRY }?.let { it.line to if (s.obs.live) T.negative else it.lineColor }
                                 // a kept session with clips stays until it is deleted: its line says where its sound is
                                 s.clips.isNotEmpty() || s.files.isNotEmpty() -> keptSoundWords(s) to T.text2
-                                else -> keptUntilWords(s.at, settings.keepDays) to T.warning
+                                else -> keptUntilWords(s.kept?.startedAt ?: s.at, settings.keepDays) to T.warning
                             }
                             // stuck at the top with its date's heading gone: it says the date itself
                             val stuck by remember(line.key) {
@@ -661,7 +662,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val peaks = rememberSessionPeaks(s, all, s.obs?.file in savedHere)
                             val words = sessionWaveWords(s, peaks)
                             BoxPart(line.hue) { CardPart(ends = true) { FoldedStrip(peaks,
-                                shares(s.clips.mapNotNull { s.place(it) }, len), s.title, len, s.kept?.let(::swappedStretches).orEmpty(), words) { setOpen(s.id, true) } } }
+                                shares(s.clips.mapNotNull { s.place(it) }, len), s.title, len, shownStretches(s), words) { setOpen(s.id, true) } } }
                         }
                         is Line.Sound -> item(line.key) {
                             val s = line.s
@@ -676,7 +677,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val peaks = rememberSessionPeaks(s, all, s.obs?.file in savedHere)
                             val words = sessionWaveWords(s, peaks)
                             BoxPart(line.hue) { CardPart { OpenSound(peaks, s.lengthMs, clips.map { s.place(it)!! }, clips.map { it.n },
-                                headMs = if (playing) playbackNow.value.posMs else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
+                                headMs = if (playing) (playbackNow.value.posMs - s.fromMs).coerceAtLeast(0) else keptAt[s.id], playing = playing, sound = sound, said = said?.takeIf { it.first == s.id }?.second,
                                 onSeek = { ms ->
                                     when {
                                         !sound.here -> said = s.id to (if (s.obs == null) "No sound was saved for this session." else noSoundWords(sound))
@@ -692,12 +693,18 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                 },
                                 onPlay = {
                                     when {
-                                        playing -> { if (s.obs == null) keptAt[s.id] = playbackNow.value.posMs; ListDo.stop() }
+                                        playing -> { if (s.obs == null) keptAt[s.id] = (playbackNow.value.posMs - s.fromMs).coerceAtLeast(0); ListDo.stop() }
                                         s.obs != null -> ListDo.playObs(s.obs.file, 0)
                                         else -> { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(s.kept!!, s.lengthMs, from) }
                                     }
-                                }, tone = tone, obs = s.kept?.let(::swappedStretches).orEmpty(), words = words) } }
+                                }, tone = tone, obs = shownStretches(s), words = words) } }
                         }
+                        is Line.Silence -> item(line.key) { BoxPart(line.hue) { CardPart { SilenceLine(line.words) } } }
+                        is Line.Away -> item(line.key) {
+                            val from = line.s.kept!!.startedAt + line.atMs
+                            BoxPart(line.hue) { CardPart { AwayLine(awayWords(from, from + line.lengthMs)) } }
+                        }
+                        is Line.Empty -> item(line.key) { EmptyLiveCard(line.s.at, line.s.lengthMs) }
                         is Line.SyncLine -> item(line.key) {
                             val r = line.s.kept!!
                             val words = rememberSwapLine(r)
@@ -710,7 +717,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                             val k = s.kept
                             BoxPart(line.hue) { CardPart(ends = true) {
                                 NoClips(kept = k != null, hasSound = k?.segments?.isNotEmpty() == true, keptLine = null) {
-                                    if (k != null) makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null)
+                                    if (k != null) makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs - s.fromMs else null)
                                 }
                             } }
                         }
@@ -735,11 +742,10 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                                     onThumb = { if (video != null) watch = video.key else playSound(x) },
                                     onOpen = { info = x.id }, onSelect = { toggleSelect(x) }, onButton = { act(x, card?.act) }, onMore = { menuFor = x.id }) }
                             }
-                            // swipe right to star it, left to delete it (with Undo); not while choosing. The corners cut the swipe's ground too
+                            // swipe right to star it; not while choosing. The corners cut the swipe's ground too
                             BoxPart(line.hue) {
                                 Box(Modifier.cardEnd(ends)) {
-                                    if (selecting) row() else SwipeClip(k, x.c.favourite, onStar = { ClipStore.updateClip(x.r.file, x.c.copy(favourite = !x.c.favourite)) },
-                                        onDelete = { confirmClip = x.id }) { row() }
+                                    if (selecting) row() else SwipeClip(x.c.favourite, onStar = { ClipStore.updateClip(x.r.file, x.c.copy(favourite = !x.c.favourite)) }) { row() }
                                 }
                             }
                         }
@@ -891,11 +897,11 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
             onPlay = { val from = keptAt[s.id] ?: 0L; keptAt[s.id] = from; ListDo.playKept(k, s.lengthMs, from) },
             onShare = { Busy.launch(scope, "share:session:${k.file}") { shareSessionSound(context, k, s.lengthMs) } },
             onOpenClip = { entry, clip -> keptMenu = null; info = "$entry|$clip" }, onClipList = { openLists(s.id, it) },
-            onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
+            onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs - s.fromMs else null) },
             onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })
-        else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(s.at, settings.keepDays) else keptSoundWords(s)),
+        else KeptMenu(k, sessionFacts(s.lengthMs, false, s.clips.size, 0) + " · " + (if (s.clips.isEmpty()) keptUntilWords(k.startedAt, settings.keepDays) else keptSoundWords(s)),
             hasSound = k.segments.isNotEmpty(),
-            onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs else null) },
+            onMake = { makeClipFromSound(k, s.lengthMs, keptAt[s.id] ?: if (playingKey == soundKey(s)) playbackNow.value.posMs - s.fromMs else null) },
             onDelete = { confirmKept = id }, onDismiss = { keptMenu = null })
     }
     confirmKept?.let { id ->
@@ -913,7 +919,7 @@ fun RecordingsScreen(modifier: Modifier, top: (@Composable () -> Unit)?, focus: 
                 }, onDone = { confirmKept = null })
         }
     }
-    // deleting a clip always asks first (from a swipe, its ⋮ or Clip info); Undo still follows
+    // deleting a clip always asks first (from its ⋮ or Clip info); Undo still follows
     find(confirmClip)?.let { x ->
         ConfirmDeleteClips("this clip", listOf(x.r.file to x.c.id),
             title = "Delete ${x.c.shortName()}?",
@@ -1074,46 +1080,33 @@ private fun RecordingsMenu(settings: dev.sharptalons.obsdirector.core.Settings, 
 }
 
 /**
- * A clip row that can be swiped: right to star it (or take the star off), and it springs back;
- * left to delete it, with Undo. Screen readers get both as actions on the row.
+ * A clip row that can be swiped right to star it (or take the star off), and it springs back. Screen readers get it as an
+ * action on the row.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SwipeClip(key: String, starred: Boolean, onStar: () -> Unit, onDelete: () -> Unit, content: @Composable () -> Unit) {
+private fun SwipeClip(starred: Boolean, onStar: () -> Unit, content: @Composable () -> Unit) {
     val scope = rememberCoroutineScope()
     val state = androidx.compose.material3.rememberSwipeToDismissBoxState()
     val star by rememberUpdatedState(onStar)
-    val delete by rememberUpdatedState(onDelete)
     androidx.compose.material3.SwipeToDismissBox(
         state,
+        enableDismissFromEndToStart = false,
         backgroundContent = {
-            val dir = state.dismissDirection
-            val starSide = dir == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd
-            val deleteSide = dir == androidx.compose.material3.SwipeToDismissBoxValue.EndToStart
-            Row(Modifier.fillMaxSize().background(when { starSide -> Tints.amber.bg; deleteSide -> T.errorContainer; else -> T.surface }).padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = if (deleteSide) Arrangement.End else Arrangement.Start) {
+            val starSide = state.dismissDirection == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd
+            Row(Modifier.fillMaxSize().background(if (starSide) Tints.amber.bg else T.surface).padding(horizontal = 24.dp),
+                verticalAlignment = Alignment.CenterVertically) {
                 if (starSide) {
                     Icon(if (starred) Icons.Outlined.StarBorder else Icons.Outlined.Star, null, tint = Tints.amber.ink)
                     Text(if (starred) "  Take the star off" else "  Star", style = Type.row.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink))
                 }
-                if (deleteSide) {
-                    Text("Delete  ", style = Type.row.copy(fontWeight = FontWeight.SemiBold, color = T.onErrorContainer))
-                    Icon(Icons.Outlined.Delete, null, tint = T.onErrorContainer)
-                }
             }
         },
         modifier = Modifier.semantics {
-            customActions = listOf(
-                androidx.compose.ui.semantics.CustomAccessibilityAction(if (starred) "Take the star off" else "Star") { star(); true },
-                androidx.compose.ui.semantics.CustomAccessibilityAction("Delete") { delete(); true },
-            )
+            customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(if (starred) "Take the star off" else "Star") { star(); true })
         },
         onDismiss = { value ->
-            when (value) {
-                androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd -> { Feedback.detent(); star(); scope.launch { state.reset() } }
-                androidx.compose.material3.SwipeToDismissBoxValue.EndToStart -> { delete(); scope.launch { state.reset() } }
-                else -> {}
-            }
+            if (value == androidx.compose.material3.SwipeToDismissBoxValue.StartToEnd) { Feedback.detent(); star(); scope.launch { state.reset() } }
         },
     ) { content() }
 }

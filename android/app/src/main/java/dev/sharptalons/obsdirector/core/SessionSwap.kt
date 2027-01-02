@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import dev.sharptalons.obsdirector.audio.ClipPlayer
+import dev.sharptalons.obsdirector.audio.PcmCodec
+import dev.sharptalons.obsdirector.audio.Reader
 import dev.sharptalons.obsdirector.audio.PhoneCodec
 import dev.sharptalons.obsdirector.service.SwapService
 import java.io.File
@@ -85,6 +87,7 @@ object SessionSwap {
         }
         val scope = CoroutineScope(SupervisorJob() + thread.asCoroutineDispatcher())
         val swapper = Swapper(host)
+        val tidy = SessionTidy(tidyHost(app))
         scope.launch {
             // only what can make a difference: not the clips and lengths a running session changes all the time
             combine(
@@ -97,6 +100,8 @@ object SessionSwap {
                 // and now and then: room may have been made, or listening may have ended
                 withTimeoutOrNull(60_000) { wake.receive() }
                 runCatching { swapper.pass() }.onFailure { AppLog.e("swap", "Putting OBS's sound into a session failed.", it) }
+                // what captions and projects there are must be read before sessions are moved
+                if (CaptionStore.loaded) runCatching { tidy.pass() }.onFailure { AppLog.e("session", "Looking after the sessions failed.", it) }
                 host.working(null)
             }
         }
@@ -113,6 +118,37 @@ object SessionSwap {
             if (r.obs.any { it.alignFailed }) ClipStore.update(r.file) { x -> x.copy(obs = x.obs.map { it.copy(alignFailed = false) }) }
         }
         Moved.save()
+    }
+
+    private fun tidyHost(app: Context) = object : TidyHost {
+        override val dir: File get() = app.filesDir
+        override fun busy(file: String): Boolean {
+            val played = ClipPlayer.playback.value
+            return held(file) || Director.sessionId == file || Director.noteFor.value?.first == file || played.playing && file in played.key ||
+                Busy.now.value.any { file in it }
+        }
+
+        override fun silentFile(piece: File): Boolean {
+            val ms = Rescue.lengthOf(piece) ?: return false
+            val values = kotlinx.coroutines.runBlocking {
+                Reader.waves.read("loud:${piece.path}|${piece.length()}", screen = false) { on -> PcmCodec.loudness(piece, ms) { on() } }
+            } ?: return false
+            return Quiet.silent(values.asList(), 0, values.size * 100L)
+        }
+
+        override fun moved(from: String, into: String, clip: Clip, by: Long) {
+            SavedClips.init(app)
+            SavedClips.rename("$from:${clip.id}", "$into:${clip.id}", SavedClips.cutOf(Sessions.later(clip, -by)), SavedClips.cutOf(clip))
+            CaptionStore.shift(clip, by)
+            SwapProjects.joined(from, into, clip.id, by)
+        }
+
+        override fun settle() {
+            kotlinx.coroutines.runBlocking { StudioProjects.flush() }
+            SafeWrite.flush()
+        }
+
+        override fun removedEmpty() = Director.saidEmptyRemoved()
     }
 
     private fun phoneHost(app: Context) = object : SwapHost {

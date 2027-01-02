@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -58,10 +62,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.sharptalons.obsdirector.core.CaptionLayer
 import dev.sharptalons.obsdirector.core.CaptionLine
 import dev.sharptalons.obsdirector.core.CaptionVideo
 import dev.sharptalons.obsdirector.core.Cuts
 import dev.sharptalons.obsdirector.core.Feedback
+import dev.sharptalons.obsdirector.core.Layers
 import dev.sharptalons.obsdirector.core.PhotoBlock
 import dev.sharptalons.obsdirector.core.StudioEditor
 import dev.sharptalons.obsdirector.core.StudioExport
@@ -99,8 +105,11 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
     val p = ed.project
     val video = p.kind == StudioProject.VIDEO
     val t = ui.t
+    // as it will be exported: hidden lanes left out
+    val seen = Layers.visible(p)
+    val blank = Layers.VIDEO_LANE in p.hidden
     val total = Cuts.total(p.parts)
-    val ratio = frameRatio(p, side.videoAspect)
+    val ratio = frameRatio(p, ui.videoAspect(p, side))
     var guides by remember { mutableStateOf(false to false) }
     // the photos over the video now and in the next seconds, read ahead off the main thread; drawn once they are in
     var photosIn by remember { mutableIntStateOf(0) }
@@ -111,13 +120,18 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
     BoxWithConstraints(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
         val fw = minOf(maxWidth, maxHeight * ratio)
         val fh = fw / ratio
-        val showing = p.words.filter { t >= it.fromMs && t < it.toMs && it.text.isNotBlank() }
-        val pNow by rememberUpdatedState(p)
+        val showing = seen.words.filter { t >= it.fromMs && t < it.toMs && it.text.isNotBlank() }
+        val pNow by rememberUpdatedState(seen)
         val showingNow by rememberUpdatedState(showing)
         val chosenNow by rememberUpdatedState(ui.chosen)
         val tNow by rememberUpdatedState(t)
-        val caption = if (p.captions.on) captions.getOrNull(CaptionVideo.shownAt(captions, t, p.captions)) else null
-        val captionNow by rememberUpdatedState(caption)
+        // every layer of captions: the captions themselves, then each second language
+        val layers = remember(captions, seen.captions, seen.second, ui.languages) {
+            (listOf("") + ui.languages).map { lang -> CaptionLayer(captions.filter { Layers.langOf(it.id) == lang }, Layers.styleOf(seen, lang), lang) }
+        }
+        val layersNow by rememberUpdatedState(layers)
+        // what a screen reader can open: the first layer with a line up now
+        val caption = layers.firstNotNullOfOrNull { l -> if (l.style.on) l.lines.getOrNull(CaptionVideo.shownAt(l.lines, t, l.style)) else null }
         Box(Modifier.size(fw, fh).clipToBounds().background(Color.Black)
             .semantics {
                 contentDescription = "The picture at ${shortTime(t)}"
@@ -135,16 +149,21 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     }?.first
                     val photo = if (q.kind == StudioProject.VIDEO) photoAt(q.photos, tNow, w, h, showingNow, down.position) else null
                     val shot = (chosen as? Pick.Shot)?.index?.takeIf { q.fill && it in q.shots.indices && shotAt(q, tNow) == it }
-                    val captionLine = captionNow
-                    val captionBox = captionLine?.takeIf { hitWord == null }?.let { CaptionVideo.rect(w, h, it, tNow, q.captions) }
-                        ?.takeIf { touches(it, down.position.x, down.position.y, 48.dp.toPx()) }
+                    // the same for one of the row, once the project is a video
+                    val rowShot = (chosen as? Pick.Photo)?.id?.takeIf { id -> q.fill && q.photos.any { it.id == id && it.shot && tNow >= it.fromMs && tNow < it.toMs } }
+                    // the caption under the finger, whichever layer it is on
+                    val drawn = if (hitWord != null) null else CaptionVideo.stack(w, h, layersNow, tNow)
+                        .lastOrNull { touches(it.rect, down.position.x, down.position.y, 48.dp.toPx()) }
+                    val captionLine = drawn?.line
+                    val captionLang = drawn?.layer?.lang.orEmpty()
+                    val captionBox = drawn?.rect
                     // 1: words, 2: a corner photo, 3: a photo's crop, 4: the captions, 0: a tap
                     val what = when {
                         hitWord != null -> 1
                         captionBox != null -> 4
                         photo != null && chosen == Pick.Photo(photo.id) && photo.look == "corner" -> 2
                         photo != null -> 0
-                        shot != null -> 3
+                        shot != null || rowShot != null -> 3
                         else -> 0
                     }
                     var moving = false
@@ -162,7 +181,7 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                         if (!moving && (moved.getDistance() > slop || pressed.size > 1) && what != 0) {
                             moving = true; ui.pause(); ed.begin()
                             if (hitWord != null) { ui.choose(Pick.Words(hitWord.id)); scale0 = hitWord.scale }
-                            if (what == 4) { ui.tab = StudioCat.CAPTIONS; ui.choose(Pick.Captions); scale0 = ed.project.captions.scale }
+                            if (what == 4) { ui.tab = StudioCat.CAPTIONS; ui.captionLang = captionLang; ui.choose(Pick.Captions); scale0 = Layers.styleOf(ed.project, captionLang).scale }
                         }
                         if (!moving) continue
                         // a finger lifted: the next pinch of this gesture measures from its own spread
@@ -202,7 +221,7 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                             }
                             4 -> {
                                 val r = captionBox!!
-                                var scale = ed.project.captions.scale
+                                var scale = Layers.styleOf(ed.project, captionLang).scale
                                 if (pressed.size >= 2) {
                                     val d = hypot(pressed[0].position.x - pressed[1].position.x, pressed[0].position.y - pressed[1].position.y)
                                     if (spread <= 0f) { spread = d; scale0 = scale } else scale = (scale0 * d / spread).coerceIn(0.6f, 1.6f)
@@ -215,12 +234,14 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                                 if ((gx || gy) && (gx to gy) != lastGuides) Feedback.mark()
                                 lastGuides = gx to gy; guides = lastGuides
                                 val x = (cx / w).coerceIn(0f, 1f); val y = (cy / h).coerceIn(0f, 1f)
-                                ed.drag { copy(captions = this.captions.copy(x = x, y = y, scale = scale)) }
+                                ed.dragStyle(captionLang) { copy(x = x, y = y, scale = scale) }
                             }
                             3 -> {
-                                val i = shot!!
                                 val dx = c.position.x - c.previousPosition.x; val dy = c.position.y - c.previousPosition.y
+                                if (rowShot != null) ed.drag { copy(photos = photos.map { if (it.id == rowShot) it.copy(fx = (it.fx - dx / w * 2f).coerceIn(-1f, 1f), fy = (it.fy - dy / h * 2f).coerceIn(-1f, 1f)) else it }) }
+                                else shot?.let { i ->
                                 ed.drag { copy(shots = shots.mapIndexed { k, s -> if (k == i) s.copy(fx = (s.fx - dx / w * 2f).coerceIn(-1f, 1f), fy = (s.fy - dy / h * 2f).coerceIn(-1f, 1f)) else s }) }
+                                }
                             }
                         }
                         event.changes.forEach { it.consume() }
@@ -230,7 +251,7 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     else if (!consumedByChild) when {
                         hitWord != null -> ui.choose(Pick.Words(hitWord.id))
                         // a tap on the words on the picture: to that line, to change them
-                        captionBox != null -> openCaptionLines(side, ed.project, ui, captionLine.id)
+                        captionBox != null -> openCaptionLines(side, ed.project, ui, captionLine!!.id)
                         photo != null -> ui.choose(Pick.Photo(photo.id))
                         // Track subject: a tap on another person follows them from the start of that part on
                         else -> if (!followTap(ed, ui, tNow, down.position.x / w.toDouble(), down.position.y / h.toDouble())) {
@@ -239,19 +260,26 @@ internal fun StudioPicture(ed: StudioEditor, ui: StudioUi, side: StudioSide, bit
                     }
                 }
             }) {
-            if (video) VideoLayer(ui, side, p, t, fw.value, fh.value, full)
-            else Shots(p, t, total, bitmaps)
+            if (video) VideoLayer(ui, side, seen, t, fw.value, fh.value, full, bitmaps)
+            else Shots(seen, t, total, bitmaps)
+            // the video lane hidden: black under the photos and words
+            if (blank) Box(Modifier.fillMaxSize().background(Color.Black))
             // the words, as the finished video draws them
             Canvas(Modifier.fillMaxSize()) {
                 drawIntoCanvas { cv ->
-                    if (video && photosIn >= 0) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), p.photos.filter { t >= it.fromMs && t < it.toMs }, t,
-                        lowerShowing = showing.any { it.kind == "lower" }, photo = VideoEdit::photoIfLoaded)
+                    if (video && photosIn >= 0) VideoEdit.drawPhotos(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), Layers.shownPhotos(seen).filter { VideoEdit.onAt(it, t) }, t,
+                        lowerShowing = showing.any { it.kind == "lower" }, fill = p.fill, photo = VideoEdit::photoIfLoaded)
                     VideoEdit.drawWords(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), showing)
-                    if (caption != null) CaptionVideo.draw(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), caption, t, p.captions)
+                    CaptionVideo.draw(cv.nativeCanvas, size.width.toInt(), size.height.toInt(), layers, t)
                 }
             }
-            if (!full) Marks(p, ui.chosen, showing, guides, caption, t)
+            if (!full) Marks(seen, ui.chosen, showing, guides, layers, ui.captionLang, t)
             TrackingMarks(p, ui, t, full)
+            // over the words and captions, never behind them
+            if (video && partAt(p, t).first?.path in ui.missing) Box(Modifier.fillMaxWidth().height(fh / 3), contentAlignment = Alignment.BottomCenter) {
+                Text("Not on this phone", style = Type.body.copy(color = T.warning, fontWeight = FontWeight.SemiBold), textAlign = TextAlign.Center,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Color.Black.copy(alpha = 0.8f)).padding(horizontal = 12.dp, vertical = 4.dp))
+            }
             if (!video && p.shots.isEmpty() && p.words.isEmpty() && !full) Column(Modifier.align(Alignment.Center).padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Outlined.AddPhotoAlternate, null, tint = T.muted)
@@ -300,7 +328,12 @@ private fun Shots(p: StudioProject, t: Long, total: Long, bitmaps: Map<String, I
         val cross = minOf(700L, len / 3, next / 3).coerceAtLeast(1)
         val a = ((local - (len - cross)).toFloat() / cross).coerceIn(0f, 1f)
         val n = p.shots[i + 1]
-        if (a > 0f) bitmaps[n.path]?.let { Image(it, null, contentScale = fit, alpha = a, alignment = BiasAlignment(n.fx, n.fy), modifier = Modifier.fillMaxSize()) }
+        // on black of its own, as the export lays it: fitted, its bars dissolve in too
+        if (a > 0f) bitmaps[n.path]?.let {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = a }.background(Color.Black)) {
+                Image(it, null, contentScale = fit, alignment = BiasAlignment(n.fx, n.fy), modifier = Modifier.fillMaxSize())
+            }
+        }
     }
     val edge = minOf(400L, len / 4).coerceAtLeast(1)
     var k = 1f
@@ -312,17 +345,17 @@ private fun Shots(p: StudioProject, t: Long, total: Long, bitmaps: Map<String, I
 
 /** The video itself, played by the studio's player onto a surface; fitted or cropped to the frame, moved aside for a photo beside the speaker. */
 @Composable
-private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long, fw: Float, fh: Float, full: Boolean) {
+private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long, fw: Float, fh: Float, full: Boolean, bitmaps: Map<String, ImageBitmap>) {
     // the full screen has its own surface; the one under it lets go meanwhile
     if (ui.fullScreen && !full) return
-    val va = side.videoAspect ?: (16f / 9f)
+    val (part, fileMs) = partAt(p, t)
+    // this video's own shape: an added one may differ from the frame's
+    val va = part?.let { ui.sizes[it.path] }?.let { (w, h) -> w.toFloat() / h.coerceAtLeast(1) } ?: ui.videoAspect(p, side) ?: (16f / 9f)
     // Track subject: the picture is moved so that the frame is where the export will cut it
     val canvas = ui.canvasTracked(p)
-    val (part, fileMs) = partAt(p, t)
     val follow = if (canvas != null && part != null) ui.tracking?.track(part.path, canvas, p.follows) else null
     val (vw, vh) = when {
         follow != null -> (fw / follow.path.cropW.toFloat()) to (fh / follow.path.cropH.toFloat())
-        p.shape == null -> fw to fh
         p.fill -> maxOf(fw, fh * va).let { it to it / va }
         else -> minOf(fw, fh * va).let { it to it / va }
     }
@@ -353,12 +386,18 @@ private fun VideoLayer(ui: StudioUi, side: StudioSide, p: StudioProject, t: Long
                 })
             }
         }, modifier = Modifier.requiredSize(vw.dp, vh.dp).offset(x = (-shift + acrossBy).dp, y = downBy.dp))
+        // moved aside for a photo beside the speaker: black where the picture left, as in the export (also for a wider video)
+        if (shift > 0f) Box(Modifier.align(Alignment.CenterEnd).width(shift.dp).fillMaxHeight().background(Color.Black))
+        // no video at this moment: a closing photo, black, or one that is gone covers what the player last showed
+        if (part != null && (VideoEdit.isPicture(part) || part.path in ui.missing)) Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            if (part.path !in ui.missing) bitmaps[part.path]?.let { Image(it, null, contentScale = if (p.fill) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+        }
     }
 }
 
 /** What is chosen, marked on the picture: a white outline round chosen words, the middle lines while they snap, the corners a chosen photo can go to. */
 @Composable
-private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, guides: Pair<Boolean, Boolean>, caption: CaptionLine?, t: Long) {
+private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, guides: Pair<Boolean, Boolean>, layers: List<CaptionLayer>, lang: String, t: Long) {
     val line = T.primary
     Canvas(Modifier.fillMaxSize()) {
         val w = size.width; val h = size.height
@@ -386,7 +425,7 @@ private fun Marks(p: StudioProject, chosen: Pick?, showing: List<WordBlock>, gui
                 drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(8.dp.toPx()), style = Stroke(2.5.dp.toPx()))
             }
             Pick.Captions -> {
-                val r = caption?.let { CaptionVideo.rect(w.toInt(), h.toInt(), it, t, p.captions) } ?: return@Canvas
+                val r = CaptionVideo.stack(w.toInt(), h.toInt(), layers, t).firstOrNull { it.layer.lang == lang }?.rect ?: return@Canvas
                 val o = 5.dp.toPx()
                 drawRoundRect(Color.White, Offset(r.left - o, r.top - o), Size(r.width() + 2 * o, r.height() + 2 * o), CornerRadius(10.dp.toPx()), style = Stroke(2.5.dp.toPx()))
             }

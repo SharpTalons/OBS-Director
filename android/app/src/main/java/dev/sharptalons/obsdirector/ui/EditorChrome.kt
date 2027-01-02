@@ -201,8 +201,10 @@ fun ToolRow(fit: Boolean = false, content: @Composable RowScope.() -> Unit) {
 fun RowScope.ToolKey(label: String, icon: ImageVector, main: Boolean = false, on: Boolean = false, negative: Boolean = false,
                      enabled: Boolean = true, state: String? = null, onClick: () -> Unit) {
     val fit = LocalToolFit.current
+    // with big text a key is wider, so a long word ("recording") isn't broken in the middle
+    val most = if (bigText()) 160.dp else 96.dp
     KeyBody(label, icon, main, on, negative, enabled, onClick,
-        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = 96.dp)).align(Alignment.Top)
+        (if (fit) Modifier.weight(1f).widthIn(min = 44.dp) else Modifier.widthIn(min = 64.dp, max = most)).align(Alignment.Top)
             .fillMaxHeight().then(if (state == null) Modifier else Modifier.semantics { stateDescription = state }))
 }
 

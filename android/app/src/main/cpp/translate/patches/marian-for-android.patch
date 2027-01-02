@@ -1,0 +1,92 @@
+Changes by the OBS Director project to mozilla/translations at 69c16b73f5e907466799d79e14b8df2241479c41.
+The files changed are under the Mozilla Public License 2.0 (inference/src) and the MIT licence (inference/marian-fork);
+these changes are offered under the same licences as the files they change. Applied by ../CMakeLists.txt at build time.
+
+1. marian's CMake no longer clones every submodule over the network while configuring, nor needs a git checkout.
+2. No process-wide signal and terminate handlers (ART, and Java on a computer, need SIGSEGV).
+3. The shortlist check accepts an empty list at the end (the released en-uk model has one).
+4. An abbreviation list given from memory is used (the upstream null check is inverted).
+
+diff --git a/inference/marian-fork/CMakeLists.txt b/inference/marian-fork/CMakeLists.txt
+index e22af91e..b66f78da 100644
+--- a/inference/marian-fork/CMakeLists.txt
++++ b/inference/marian-fork/CMakeLists.txt
+@@ -195,8 +195,7 @@ include(GetVersionFromFile)
+ message(STATUS "Project name: ${PROJECT_NAME}")
+ message(STATUS "Project version: ${PROJECT_VERSION_STRING_FULL}")
+ 
+-execute_process(COMMAND git submodule update --init --recursive --no-fetch
+-                WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
++# (removed: cloned every submodule, training-only ones too, over the network at configure time)
+ 
+ # Note that with CMake MSVC build, the option CMAKE_BUILD_TYPE is automatically derived from the key
+ # 'configurationType' in CMakeSettings.json configurations
+diff --git a/inference/marian-fork/src/common/logging.cpp b/inference/marian-fork/src/common/logging.cpp
+index c21cf420..9ebcf212 100644
+--- a/inference/marian-fork/src/common/logging.cpp
++++ b/inference/marian-fork/src/common/logging.cpp
+@@ -105,7 +105,7 @@ std::vector<Logger> createLoggers(const marian::Config* config) {
+     tzset();
+   }
+ 
+-  setErrorHandlers();
++  // (a library inside an app: no process-wide signal and terminate handlers, the Java runtime needs SIGSEGV)
+   return loggers;
+ }
+ 
+diff --git a/inference/marian-fork/src/data/shortlist.cpp b/inference/marian-fork/src/data/shortlist.cpp
+index 4cd6baed..fdae053c 100644
+--- a/inference/marian-fork/src/data/shortlist.cpp
++++ b/inference/marian-fork/src/data/shortlist.cpp
+@@ -158,7 +158,7 @@ void BinaryShortlistGenerator::contentCheck() {
+   bool failFlag = 0;
+   // The offset table has to be within the size of shortlists.
+   for(int i = 0; i < wordToOffsetSize_-1; i++)
+-    failFlag |= wordToOffset_[i] >= shortListsSize_;
++    failFlag |= wordToOffset_[i] > shortListsSize_;  // == is an empty list at the end (en-uk has those)
+ 
+   // The last element of wordToOffset_ must equal shortListsSize_
+   failFlag |= wordToOffset_[wordToOffsetSize_-1] != shortListsSize_;
+diff --git a/inference/src/translator/text_processor.cpp b/inference/src/translator/text_processor.cpp
+index 0dab2754..38a4deff 100644
+--- a/inference/src/translator/text_processor.cpp
++++ b/inference/src/translator/text_processor.cpp
+@@ -71,7 +71,7 @@ TextProcessor::TextProcessor(Ptr<Options> options, const Vocabs &vocabs, const A
+   //
+   // For now, we allow not supplying an ssplit-prefix-file.
+ 
+-  if (memory.begin() == nullptr && memory.size()) {
++  if (memory.begin() != nullptr && memory.size()) {  // upstream had == : the list in memory was never used
+     ssplit_ = loadSplitter(memory);
+   } else {
+     ssplit_ = loadSplitter(options->get<std::string>("ssplit-prefix-file", ""));
+diff --git a/inference/marian-fork/src/CMakeLists.txt b/inference/marian-fork/src/CMakeLists.txt
+index b303d28..bec6e24 100644
+--- a/inference/marian-fork/src/CMakeLists.txt
++++ b/inference/marian-fork/src/CMakeLists.txt
+@@ -144,23 +144,8 @@ target_compile_options(marian PRIVATE ${ALL_WARNINGS})
+ #
+ # We set MARIAN_GIT_DIR to the appropriate path, depending on whether
+ # ${CMAKE_CURRENT_SOURCE_DIR}/../.git is a directory or file.
+-set(MARIAN_GIT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../.git)
+-if(NOT IS_DIRECTORY ${MARIAN_GIT_DIR}) # i.e., it's a submodule
+-  file(READ ${MARIAN_GIT_DIR} MARIAN_GIT_DIR)
+-  string(REGEX REPLACE "gitdir: (.*)\n" "\\1" MARIAN_GIT_DIR ${MARIAN_GIT_DIR})
+-  if(NOT IS_ABSOLUTE ${MARIAN_GIT_DIR})
+-    get_filename_component(MARIAN_GIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../${MARIAN_GIT_DIR}" ABSOLUTE)
+-  endif()
+-endif(NOT IS_DIRECTORY ${MARIAN_GIT_DIR})
+-
+-add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h
+-  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+-  COMMAND git log -1 --pretty=format:\#define\ GIT_REVISION\ \"\%h\ \%ai\" > ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h
+-  DEPENDS ${MARIAN_GIT_DIR}/logs/HEAD
+-  VERBATIM
+-)
+-add_custom_target(marian_version DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h)
+-add_dependencies(marian marian_version) # marian must depend on it so that it gets created first
++# (the sources are an archive with no .git: the revision is the pinned commit)
++file(CONFIGURE OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h CONTENT "#define GIT_REVISION \"69c16b73\"\n")
+ # make sure all local dependencies are installed first before this is built
+ add_dependencies(marian 3rd_party_installs)
+ 

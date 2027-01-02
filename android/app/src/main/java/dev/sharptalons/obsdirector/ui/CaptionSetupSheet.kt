@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.Icon
@@ -65,6 +66,9 @@ fun CaptionSetupSheet(onClose: () -> Unit) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     // before anything is downloaded the switch stands for what the button will do
     var want by rememberSaveable { mutableStateOf(true) }
+    var second by rememberSaveable { mutableStateOf(false) }
+    val languageFiles by dev.sharptalons.obsdirector.core.LanguageStore.all.collectAsState()
+    if (second) LanguagesPage { second = false }
     MockSheet(onClose, scroll = !choosing) {
         if (choosing) {
             Head("Language", "Back", Icons.AutoMirrored.Outlined.ArrowBack) { choosing = false }
@@ -114,6 +118,12 @@ fun CaptionSetupSheet(onClose: () -> Unit) {
                     Words(model.why!!, when { model.mobile -> "The download waits for Wi-Fi"; model.damaged -> "Download it again"; else -> "What has downloaded is kept" })
                 }
                 else -> Words("One download, ${CaptionModel.SIZE}", "Over Wi-Fi. After that it works offline")
+            }
+        }
+        if (secondSupported()) Card {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { second = true }, verticalAlignment = Alignment.CenterVertically) {
+                Words("Languages for second captions", dev.sharptalons.obsdirector.core.LanguageStore.summary(languageFiles), Modifier.weight(1f))
+                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = T.text2)
             }
         }
         fun get(anyNetwork: Boolean) {

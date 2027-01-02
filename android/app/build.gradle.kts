@@ -27,12 +27,20 @@ val appVersionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionPa
  * at its unpacked source: -PwhisperSource=<folder> or the OBSD_WHISPER_SOURCE environment variable.
  */
 val whisperSource: String? = (findProperty("whisperSource") as String?) ?: System.getenv("OBSD_WHISPER_SOURCE")
+/*
+ * Second captions' translator (src/main/cpp/translate) fetches its sources the same way. Without a network:
+ * OBSD_TRANSLATE_SOURCE (a mozilla/translations checkout with its submodules) and OBSD_PCRE2_SOURCE (unpacked PCRE2).
+ */
+val translateSource: String? = System.getenv("OBSD_TRANSLATE_SOURCE")
+val pcre2Source: String? = System.getenv("OBSD_PCRE2_SOURCE")
 
 val keystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
 val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
 
 android {
     namespace = "dev.sharptalons.obsdirector"
+    // the licence texts the Licences page shows are the repository's own
+    sourceSets.named("main") { assets.srcDir("../../docs/licenses") }
     ndkVersion = "28.2.13676358"
     compileSdk {
         version = release(37) { minorApiLevel = 1 }
@@ -49,9 +57,11 @@ android {
             cmake {
                 // our own library for 64-bit ARM only; this leaves the other libraries' ABIs as they are
                 abiFilters += "arm64-v8a"
-                targets += listOf("captions_v8", "captions_dot")
+                targets += listOf("captions_v8", "captions_dot", "translate")
                 arguments += "-DANDROID_STL=c++_static"
                 whisperSource?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_WHISPER=$it" }
+                translateSource?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_MOZT=$it" }
+                pcre2Source?.let { arguments += "-DFETCHCONTENT_SOURCE_DIR_PCRE2=$it" }
             }
         }
     }
@@ -60,6 +70,8 @@ android {
         unitTests.all { test ->
             test.systemProperty("obsd.test.captions.lib", System.getenv("OBSD_CAPTIONS_HOST_LIB").orEmpty())
             test.systemProperty("obsd.test.captions.models", System.getenv("OBSD_CAPTIONS_MODELS").orEmpty())
+            test.systemProperty("obsd.test.translate.lib", System.getenv("OBSD_TRANSLATE_HOST_LIB").orEmpty())
+            test.systemProperty("obsd.test.translate.models", System.getenv("OBSD_TRANSLATE_MODELS").orEmpty())
         }
     }
     externalNativeBuild {

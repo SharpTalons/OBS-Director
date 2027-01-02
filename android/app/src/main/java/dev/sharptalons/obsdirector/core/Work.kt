@@ -96,6 +96,7 @@ object Work {
             SyncManager.paused, SessionSwap.states, Waveforms.progress, Waveforms.waiting),
         merge<Any?>(CaptionMaker.states, CaptionMaker.order, CaptionMaker.stopped, CaptionModel.british.now, CaptionModel.other.now, Busy.now,
             StudioExport.running, RescueRun.running, ClipStore.recordings, Prefs.settings.map { it.hiddenObs }.distinctUntilChanged()),
+        merge<Any?>(Translator.now, Translator.stopped, CaptionStore.all, LanguageStore.all),
         merge<Any?>(net, asked),
     ).map { it ?: Unit }
 
@@ -110,6 +111,8 @@ object Work {
         merge<Any?>(CaptionMaker.states.map { m -> m.mapValues { it.value.javaClass } }.distinctUntilChanged(),
             CaptionModel.british.now.map { Triple(it.ready, it.percent != null, it.why) }.distinctUntilChanged(),
             CaptionModel.other.now.map { Triple(it.ready, it.percent != null, it.why) }.distinctUntilChanged()),
+        merge<Any?>(Translator.now.map { m -> m.mapValues { it.value.working to it.value.why } }.distinctUntilChanged(), Translator.stopped,
+            LanguageStore.all.map { m -> m.mapValues { Triple(it.value.ready, it.value.coming, it.value.why) } }.distinctUntilChanged()),
         merge<Any?>(net, asked),
     ).map { it ?: Unit }
 
@@ -160,10 +163,38 @@ object Work {
             captions = states, captionOrder = CaptionMaker.order.value, captionStopped = CaptionMaker.stopped.value,
             noSpeechAt = states.filterValues { it == CaptionState.NoSpeech }.keys.associateWith { CaptionStore.of(it)?.madeAt ?: 0 },
             downloads = listOf(CaptionModel.british to "Captions model", CaptionModel.other to "Captions model, other languages")
-                .map { (p, name) -> Download(if (p === CaptionModel.british) "british" else "other", name, p.now.value, p.bytes) },
+                .map { (p, name) -> Download(if (p === CaptionModel.british) "british" else "other", name, p.now.value, p.bytes) } +
+                languageDownloads(),
+            translations = translations(facts.keys),
             busy = Busy.now.value, exporting = StudioExport.running.value.isNotEmpty(), checking = RescueRun.running.value,
             sending = Director.sendingLists.value, failedLists = Director.failedLists.value.mapValues { it.value.words },
             clips = facts, sessions = sessions, deleted = ClipStore.deleted.clips.toSet(), monitoring = Director.listening.value)
+    }
+
+    private const val LANGUAGE = "lang-"
+
+    /** Every language's download, and those that are here. */
+    internal fun languageDownloads(): List<Download> = LanguageStore.all.value.map { (direction, d) ->
+        Download("$LANGUAGE$direction", Languages.name(direction.removePrefix("en-").removeSuffix("-en")), modelState(direction, d),
+            LanguageStore.bytes(direction), language = true)
+    }
+
+    /** A language's download as the captions' own are said. */
+    private fun modelState(direction: String, d: LanguageStore.Direction) = CaptionModel.State(d.ready,
+        if (d.coming) (d.got * 100 / LanguageStore.bytes(direction).coerceAtLeast(1)).toInt().coerceIn(0, 100) else null, d.why, d.mobile, d.damaged)
+
+    /** The second languages of the clips that are here. */
+    internal fun translations(clips: Set<String>): List<Translation> = CaptionStore.all.value.values.filter { it.clip in clips && it.tracks.isNotEmpty() }.flatMap { c ->
+        c.tracks.mapNotNull { track ->
+            val directions = Languages.directions(c.language, track.lang) ?: return@mapNotNull null
+            val status = Translator.now.value[c.clip to track.lang]
+            val pending = CaptionTracks.pending(c, track.lang).isNotEmpty()
+            val stopped = Translator.isStopped(c.clip, track.lang)
+            val missing = directions.filterNot(LanguageStore::ready).map { modelState(it, LanguageStore.state(it)) }
+            val hold = if (pending && !stopped && missing.isEmpty() && status?.working != true) CaptionMaker.translationHold(c.clip, track.lang) else null
+            Translation(c.clip, track.lang, Languages.name(track.lang), pending, stopped, status?.working == true, status?.percent,
+                status?.why, hold?.why, hold?.canForce == true, missing, TranslateNative.cantRun.value)
+        }
     }
 
     private fun look(looked: Boolean) {
@@ -226,14 +257,23 @@ object Work {
         override fun saveStop(file: String) = Director.cancelAac(file)
         override fun lineUp(file: String) = SessionSwap.retry(file)
         override fun captionsAgain(clipId: String) {
-            CaptionStore.of(clipId)?.let { if (CaptionEdits.writingAgain(it)) CaptionStore.save(CaptionEdits.takeBack(it)) }
+            CaptionStore.change(clipId) { it?.takeIf(CaptionEdits::writingAgain)?.let(CaptionEdits::takeBack) }
             CaptionMaker.again(clipId)
         }
         override fun captionsNow(clipId: String) = CaptionMaker.force(clipId)
         override fun captionsNext(clipId: String) = CaptionMaker.first(clipId)
         override fun captionsStop(clipId: String) = CaptionMaker.cancel(clipId)
-        override fun download(pack: String) = pack(pack).download()
-        override fun downloadStop(pack: String) = pack(pack).cancel()
+        override fun translateAgain(clipId: String, lang: String) {
+            val c = CaptionStore.of(clipId) ?: return
+            Languages.directions(c.language, lang)?.filterNot(LanguageStore::ready)?.let { if (it.isNotEmpty()) LanguageStore.download(it) }
+            Translator.ask(clipId, lang)
+        }
+        override fun translateNow(clipId: String, lang: String) = Translator.force(clipId, lang)
+        override fun translateStop(clipId: String, lang: String) = Translator.cancel(clipId, lang)
+        override fun download(pack: String) =
+            if (pack.startsWith(LANGUAGE)) LanguageStore.download(listOf(pack.removePrefix(LANGUAGE))) else pack(pack).download()
+        override fun downloadStop(pack: String) =
+            if (pack.startsWith(LANGUAGE)) LanguageStore.cancel(listOf(pack.removePrefix(LANGUAGE))) else pack(pack).cancel()
         override fun sendList(file: String) = Director.sendClipList(file)
         override fun say(words: String) = Director.toast(words)
     }

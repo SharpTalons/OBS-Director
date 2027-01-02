@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material3.Icon
@@ -82,6 +83,7 @@ import dev.sharptalons.obsdirector.core.WorkKey
 import dev.sharptalons.obsdirector.core.WorkKind
 import dev.sharptalons.obsdirector.core.WorkQueue
 import dev.sharptalons.obsdirector.core.WorkState
+import dev.sharptalons.obsdirector.core.isNow
 
 /*
  * The Queue page: everything being worked on, in sections. What it shows comes from [Work]; its keys do only what the app
@@ -267,7 +269,7 @@ private fun Modifier.tuckedUp(by: Dp = 10.dp) = layout { measurable, constraints
 
 internal fun queuePress(t: Task, key: WorkKey, acts: QueueActs) = when (key) {
     WorkKey.TRY_AGAIN, WorkKey.DO_IT -> if (t.bytes > 0 && t.kind == WorkKind.SEND) acts.tryRoom(t.bytes) else acts.again(t)
-    WorkKey.GENERATE_NOW -> acts.generate(t)
+    WorkKey.GENERATE_NOW, WorkKey.TRANSLATE_NOW -> acts.generate(t)
     WorkKey.CONNECT -> acts.connect()
     WorkKey.FREE_SPACE -> acts.freeSpace()
     WorkKey.SETTINGS -> acts.settings()
@@ -293,7 +295,7 @@ private fun CauseCard(c: WorkQueue.Card, open: Boolean, acts: QueueActs, onOpen:
             // (it overlaps the title's row only as far as the key is wide)
             Box(Modifier.tuckedUp(20.dp)) { QueueKey(key.words, null) {
                 // "Generate now" is for each clip that can be; the other keys do one thing for all
-                if (key == WorkKey.GENERATE_NOW) c.tasks.filter { it.action == key }.forEach(acts.generate) else queuePress(c.tasks[0], key, acts)
+                if (key.isNow) c.tasks.filter { it.action?.isNow == true }.forEach(acts.generate) else queuePress(c.tasks[0], key, acts)
             } }
         }
     }
@@ -309,6 +311,7 @@ private fun iconOf(k: WorkKind): ImageVector = when (k) {
     WorkKind.LINE_UP -> Icons.Outlined.Tune
     WorkKind.WAVEFORM -> Icons.Outlined.GraphicEq
     WorkKind.CAPTIONS -> Icons.Outlined.Subtitles
+    WorkKind.TRANSLATE -> Icons.Outlined.Translate
     WorkKind.DOWNLOAD -> Icons.Outlined.CloudDownload
     WorkKind.SHARE -> Icons.Outlined.Share
     WorkKind.EXPORT -> Icons.Outlined.Upload
@@ -339,7 +342,7 @@ private fun TaskRow(t: Task, acts: QueueActs, extra: QueueExtra, why: String = t
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(t.name, style = Type.bodyLarge.copy(fontWeight = FontWeight.Medium), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                Text(t.kind.words, style = Type.body.copy(color = T.text2))
+                Text(t.words, style = Type.body.copy(color = T.text2))
                 if (t.session.isNotEmpty() && t.session != t.name) Text(t.session, style = Type.small.copy(color = T.muted))
                 if (t.steps.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     t.steps.forEachIndexed { i, s ->
@@ -378,7 +381,7 @@ private fun TaskRow(t: Task, acts: QueueActs, extra: QueueExtra, why: String = t
                 // a clip with no room: the room can be made from here too
                 if (t.bytes > 0) QueueKey(WorkKey.FREE_SPACE.words, "${WorkKey.FREE_SPACE.words}, ${t.name}") { acts.freeSpace() }
                 if (first) QueueKey("Do this next", "Do this next, ${t.name}") { acts.next(t) }
-                if (t.cancel) QueueKey("Cancel", "Cancel ${t.kind.words.lowercase()}, ${t.name}") { acts.cancel(t) }
+                if (t.cancel) QueueKey("Cancel", "Cancel ${t.words.replaceFirstChar { it.lowercase() }}, ${t.name}") { acts.cancel(t) }
                 if (WorkBrain.dismissable(t)) QueueKey("Dismiss", "Dismiss, ${t.name}") { acts.dismiss(listOf(t)) }
                 extra.ready?.let { ready ->
                     Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = ready)

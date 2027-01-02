@@ -111,3 +111,8 @@ if(ANDROID)
   captions_library(captions_v8 armv8-a)
   captions_library(captions_dot armv8.2-a+dotprod+fp16)
 endif()
+
+# Second captions' translator: a project of its own, kept apart (the captions tests on a computer don't build it)
+if(ANDROID)
+  add_subdirectory(translate)
+endif()

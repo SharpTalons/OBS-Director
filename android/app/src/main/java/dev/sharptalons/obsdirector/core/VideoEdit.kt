@@ -20,6 +20,7 @@ import androidx.media3.effect.BitmapOverlay
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
@@ -49,11 +50,19 @@ import kotlin.coroutines.resume
 
 /**
  * One stretch of a phone video: [path] from [fromMs] to [toMs] of that file. [fileMs] is the
- * time in the OBS recording it starts at (-1 for the extra time at the ends, or a still picture).
+ * time in the OBS recording it starts at (-1 for the extra time at the ends, or a still picture). [src] is the source of the
+ * project it is from: "" the project's own clip, else an [AddedVideo.id], or "card-…" for a closing photo or black.
  */
 @Serializable
-data class VideoPart(val path: String, val fromMs: Long, val toMs: Long, val fileMs: Long = -1, val still: Boolean = false) {
+data class VideoPart(val path: String, val fromMs: Long, val toMs: Long, val fileMs: Long = -1, val still: Boolean = false, val src: String = "") {
     val lengthMs: Long get() = toMs - fromMs
+    /** a closing photo or black ([path] ""): silent, and no moment of any clip */
+    val card: Boolean get() = still && src.startsWith(CARD)
+
+    // as it was before [src]: the mark kept with a video on the phone ([madeOf]) is made of this text
+    override fun toString() = "VideoPart(path=$path, fromMs=$fromMs, toMs=$toMs, fileMs=$fileMs, still=$still" + (if (src.isEmpty()) ")" else ", src=$src)")
+
+    companion object { const val CARD = "card-" }
 }
 
 /** Words on a video (Clip Studio's Words): a Title, a Lower third (a name and a second line) or a Text, shown [fromMs]..[toMs]. */
@@ -95,7 +104,20 @@ data class PhotoBlock(
     val zoom: Boolean = true,
     /** half a second in and out */
     val fade: Boolean = true,
+    /** where the crop sits when it covers the picture (-1..1), as a sound project's photo had it */
+    val fx: Float = 0f,
+    val fy: Float = 0f,
+    /** it was a sound project's photo: it fills or fits as the canvas says, comes and goes to black over [inMs] and [outMs],
+     * and dissolves in over the [leadMs] before it starts */
+    val shot: Boolean = false,
+    val leadMs: Long = 0,
+    val inMs: Long = 0,
+    val outMs: Long = 0,
 ) {
+    // as it was before [fx] and [fy]: the mark kept with a video on the phone is made of this text
+    override fun toString() = "PhotoBlock(id=$id, path=$path, look=$look, corner=$corner, size=$size, fromMs=$fromMs, toMs=$toMs, zoom=$zoom, fade=$fade" +
+        (if (fx == 0f && fy == 0f) "" else ", fx=$fx, fy=$fy") + (if (shot) ", shot=$leadMs/$inMs/$outMs)" else ")")
+
     val lookName: String get() = when (look) { "full" -> "Whole screen"; "beside" -> "Beside the speaker"; else -> "In a corner" }
 }
 
@@ -406,53 +428,34 @@ object VideoEdit {
         if (parts.sumOf { it.lengthMs } < original.sumOf { it.lengthMs } - 300) add("parts removed")
     }
 
+    /** A part shown as a picture, not played as a video: a closing photo or black, or a sound project's sound under black. */
+    fun isPicture(p: VideoPart): Boolean = p.card || p.path.isEmpty()
+
+    /** The videos among [parts] that aren't on the phone, by part: the export says which, and never starts without them. */
+    fun missing(parts: List<VideoPart>): List<VideoPart> = parts.filter { it.path.isNotEmpty() && !File(it.path).exists() }
+
     /**
      * Makes the video from [parts] (a sound project's too: the picture then is a still or none) with [words] and [photos] on it,
      * into [out]. Call on the main thread; [progress] gets 0..100, [done] null when it worked, else what went wrong.
      *
-     * [shape] null: the frame is the video's own (its first part's size). Otherwise the frame is the shape's size, the picture
-     * fitted in it with bars, or with [fill] cut to cover it. Words and photos are drawn on the finished frame. [music] is
-     * mixed in under the sound of the parts (its volume, fades and [duck] as [StudioExport.musicGain] says) or, with
-     * [StudioExport.Music.only], takes its place; [soundVolume] (0..1.5) is how loud the parts' own sound is. [cover] (a path or
-     * uri of a picture) shows over the first tenth of a second, so players and chats take it as the thumbnail.
+     * [shape] null: the frame is the first video's. Otherwise the frame is the shape's size. Each picture is fitted in it with
+     * bars, or with [fill] cut to cover it. Words and photos are drawn on the finished frame. [music] is mixed in under the
+     * sound of the parts (its volume, fades and [duck] as [StudioExport.musicGain] says) or, with [StudioExport.Music.only],
+     * takes its place; [soundVolume] (0..1.5) is how loud the clip's own sound is and [level] each source's. [clipSound] is
+     * what parts with the path "" play ([clipSoundFromMs]: the recording's time its first sample stands for). [cover] (a path
+     * or uri of a picture) shows over the first tenth of a second, so players and chats take it as the thumbnail.
      */
     fun render(context: Context, parts: List<VideoPart>, words: List<WordBlock>, small: Boolean, out: File,
                progress: (Int) -> Unit, photos: List<PhotoBlock> = emptyList(), shape: StudioExport.Shape? = null, fill: Boolean = true,
                music: StudioExport.Music? = null, duck: FloatArray = FloatArray(0), soundVolume: Float = 1f, cover: String = "",
                crops: Map<String, SubjectTrack.Path> = emptyMap(), captions: List<CaptionLine> = emptyList(), captionStyle: CaptionStyle = CaptionStyle(),
-               done: (String?) -> Unit): Transformer {
-        val first = parts.firstOrNull { !it.still } ?: parts.first()
-        val (w, h) = if (shape == null) sizeOf(first.path, small) else shape.size(small).let { it.w to it.h }
+               clipSound: File? = null, clipSoundFromMs: Long = 0, level: (String) -> Float = { if (it.isEmpty()) soundVolume else 1f },
+               plan: List<dev.sharptalons.obsdirector.core.Layers.Sound>? = null, blank: Boolean = false,
+               more: List<CaptionLayer> = emptyList(), mix: FloatArray = FloatArray(0), done: (String?) -> Unit): Transformer {
+        val first = firstVideo(parts)
+        val (w, h) = if (shape != null) shape.size(small).let { it.w to it.h } else first?.let { sizeOf(it.path, small) } ?: if (small) 720 to 1280 else 1080 to 1920
         val bitrate = shape?.size(small)?.bitrate ?: if (small) 1_500_000 else 8_000_000
-        val layout = if (shape != null && fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
-        val totalMs = Cuts.total(parts)
-        val coverUri = cover.takeIf { it.isNotBlank() }?.let { StudioExport.uriOf(it) }
-        var at = 0L
-        val items = parts.mapIndexed { i, p ->
-            val offset = at
-            at += p.lengthMs
-            val effects = ArrayList<Effect>()
-            // Track subject: each frame cut where the person is, before it is sized (the path the preview shows)
-            crops[p.path]?.takeIf { shape != null && fill }?.let { path ->
-                val clock = LocalClock()
-                effects += SubjectCrop(path) { us -> p.fromMs + clock.at(us) / 1000 }
-            }
-            effects += Presentation.createForWidthAndHeight(w, h, layout)
-            if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
-            val overlays = ArrayList<TextureOverlay>()
-            if (words.isNotEmpty() || photos.isNotEmpty()) overlays += Layers(words, photos, w, h, offset)
-            if (captions.any { it.toMs > offset && it.fromMs < offset + p.lengthMs }) overlays += CaptionVideo.Overlay(captions, captionStyle, w, h, offset)
-            if (i == 0 && coverUri != null) overlays += StudioExport.Still(context, coverUri, w, h, fill, StudioExport.LocalClock(), StudioExport.COVER_US)
-            if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
-            val item = MediaItem.Builder().setUri(Uri.fromFile(File(p.path))).setClippingConfiguration(
-                MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs).setEndPositionMs(p.toMs).build()).build()
-            EditedMediaItem.Builder(item)
-                .setRemoveAudio(music?.only == true)
-                .setEffects(Effects(if (soundVolume != 1f) listOf(StudioExport.Gain { soundVolume }) else emptyList(), effects)).build()
-        }
-        val sequences = arrayListOf(EditedMediaItemSequence.Builder(items).build())
-        music?.let { m -> StudioExport.songSequence(m, duck, totalMs)?.let { sequences += it } }
-        val composition = Composition.Builder(sequences).build()
+        val composition = composition(context, parts, words, w, h, photos, shape, fill, music, duck, cover, crops, captions, captionStyle, clipSound, clipSoundFromMs, level, plan, blank, StudioExport::hasSound, more, mix)
         var reported = false
         val transformer = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
@@ -481,14 +484,102 @@ object VideoEdit {
         return transformer
     }
 
+    /** The first part that is a video: its shape is the video's when none is chosen. */
+    fun firstVideo(parts: List<VideoPart>): VideoPart? = parts.firstOrNull { !it.still && it.path.isNotEmpty() } ?: parts.firstOrNull { !isPicture(it) }
+
+    /**
+     * What [render] makes: one row of the parts' pictures (each with its own sound at its source's level), the clip's sound
+     * under its black parts as a row of its own, with silence elsewhere, and the song.
+     */
+    internal fun composition(context: Context, parts: List<VideoPart>, words: List<WordBlock>, w: Int, h: Int, photos: List<PhotoBlock>,
+                             shape: StudioExport.Shape?, fill: Boolean, music: StudioExport.Music?, duck: FloatArray, cover: String,
+                             crops: Map<String, SubjectTrack.Path>, captions: List<CaptionLine>, captionStyle: CaptionStyle,
+                             clipSound: File?, clipSoundFromMs: Long, level: (String) -> Float, plan: List<dev.sharptalons.obsdirector.core.Layers.Sound>? = null,
+                             blank: Boolean = false, hasSound: (String) -> Boolean = { true }, more: List<CaptionLayer> = emptyList(),
+                             mix: FloatArray = FloatArray(0)): Composition {
+        val mixed = plan != null || parts.any { it.src.isNotEmpty() || isPicture(it) }
+        // videos of other shapes than the frame are filled or fitted as the canvas says
+        val layout = if (fill && (shape != null || mixed)) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT
+        val totalMs = Cuts.total(parts)
+        val coverUri = cover.takeIf { it.isNotBlank() }?.let { coverOf(context, it, w.toFloat() / h, photos, fill) }
+        val black = if (parts.any { it.path.isEmpty() }) StudioExport.blackFrame(File(context.cacheDir, "studio")) else null
+        var at = 0L
+        val items = parts.mapIndexed { i, p ->
+            val offset = at
+            at += p.lengthMs
+            val picture = isPicture(p)
+            val effects = ArrayList<Effect>()
+            // Track subject: each frame cut where the person is, before it is sized (the path the preview shows)
+            crops[p.path]?.takeIf { !picture && shape != null && fill }?.let { path ->
+                val clock = LocalClock()
+                effects += SubjectCrop(path) { us -> p.fromMs + clock.at(us) / 1000 }
+            }
+            effects += Presentation.createForWidthAndHeight(w, h, layout)
+            // the video lane hidden: black under the photos and words, its sound still heard
+            if (blank) effects += RgbMatrix { _, _ -> floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f) }
+            if (photos.any { it.look == "beside" }) effects += Beside(photos, offset)
+            val overlays = ArrayList<TextureOverlay>()
+            if (words.isNotEmpty() || photos.isNotEmpty()) overlays += Layers(words, photos, w, h, offset, fill)
+            if (CaptionVideo.within(captions, more, offset, offset + p.lengthMs)) overlays += CaptionVideo.Overlay(captions, captionStyle, w, h, offset, more)
+            if (i == 0 && coverUri != null) overlays += StudioExport.Still(context, coverUri, w, h, fill, StudioExport.LocalClock(), StudioExport.COVER_US)
+            if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
+            if (picture) {
+                val uri = if (p.path.isEmpty()) black!! else Uri.fromFile(File(p.path))
+                EditedMediaItem.Builder(MediaItem.Builder().setUri(uri).setImageDurationMs(p.lengthMs).build())
+                    .setFrameRate(30).setEffects(Effects(emptyList(), effects)).build()
+            } else {
+                val item = MediaItem.Builder().setUri(Uri.fromFile(File(p.path))).setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs).setEndPositionMs(p.toMs).build()).build()
+                val loud = level(p.src)
+                // with a plan the sound is laid out on its own rows below, and the pictures are silent
+                val removed = plan != null || music?.only == true || mixed && loud <= 0f
+                EditedMediaItem.Builder(item)
+                    .setRemoveAudio(removed)
+                    .setEffects(Effects(if (!removed) listOf(StudioExport.Gain(loud, p.lengthMs) { loud }) else emptyList(), effects)).build()
+            }
+        }
+        val row = EditedMediaItemSequence.Builder(items)
+        // silence for what has no sound: pictures, and a video filmed without
+        if (mixed) row.experimentalSetForceAudioTrack(true)
+        val sequences = arrayListOf(row.build())
+        fun ownSound(p: VideoPart) = p.path.isEmpty() && p.src.isEmpty()
+        val loud = level("")
+        if (plan == null && clipSound != null && music?.only != true && loud > 0f && parts.any(::ownSound)) {
+            StudioExport.partSounds(parts, loud, { clipSoundFromMs }) { if (ownSound(it)) clipSound else null }?.let { sequences += it }
+        }
+        if (plan != null) sequences += StudioExport.soundSequences(plan, clipSound, clipSoundFromMs, duck, hasSound, mix)
+        else music?.let { m -> StudioExport.songSequence(m, duck, totalMs)?.let { sequences += it } }
+        val composition = Composition.Builder(sequences)
+        // a bright-range (HDR) video among ordinary ones is brought into their range
+        if (mixed) composition.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        return composition.build()
+    }
+
+    /** The thumbnail; a sound project's photo that was dragged in its frame is cut the same way. */
+    private fun coverOf(context: Context, cover: String, ratio: Float, photos: List<PhotoBlock>, fill: Boolean): Uri {
+        val uri = StudioExport.uriOf(cover)
+        val shot = photos.firstOrNull { it.shot && it.path == cover && (it.fx != 0f || it.fy != 0f) }
+        return if (!fill || shot == null) uri else StudioExport.precrop(context, uri, ratio, shot.fx, shot.fy, File(context.cacheDir, "studio").apply { mkdirs() }) ?: uri
+    }
+
     /**
      * Makes the video of a project [p] of a clip's video: its parts, words, photos, music, shape (null: as filmed) and
      * thumbnail, as [render] does. [duck] is the song's lowering for speech ([StudioExport.duckCurve]) if wanted.
      */
     fun renderProject(context: Context, p: StudioProject, duck: FloatArray, out: File, progress: (Int) -> Unit, done: (String?) -> Unit,
-                      crops: Map<String, SubjectTrack.Path> = emptyMap(), captions: List<CaptionLine> = emptyList()): Transformer =
-        render(context, p.parts, p.words, p.small, out, progress, p.photos, p.shape, p.fill, p.music, duck, p.soundVolume, p.cover, crops,
-            captions, p.captions, done)
+                      crops: Map<String, SubjectTrack.Path> = emptyMap(), captions: List<CaptionLine> = emptyList(),
+                      clipSound: File? = null, clipSoundFromMs: Long = 0, more: List<CaptionLayer> = emptyList(),
+                      mix: FloatArray = FloatArray(0)): Transformer {
+        // hidden lanes left out
+        val v = dev.sharptalons.obsdirector.core.Layers.visible(p)
+        return render(context, v.parts, v.words, v.small, out, progress, dev.sharptalons.obsdirector.core.Layers.shownPhotos(v), v.shape, v.fill, v.music, duck, v.soundVolume, v.cover, crops,
+            if (v.captions.on) captions else emptyList(), v.captions, clipSound, clipSoundFromMs, { src -> levelOf(p, src) },
+            if (dev.sharptalons.obsdirector.core.Layers.plansSound(p) || mix.isNotEmpty()) dev.sharptalons.obsdirector.core.Layers.audioPlan(p) else null,
+            dev.sharptalons.obsdirector.core.Layers.VIDEO_LANE in p.hidden, more, mix, done)
+    }
+
+    /** How loud source [src] of [p] is in the finished video: nothing when its lane is muted. */
+    fun levelOf(p: StudioProject, src: String): Float = dev.sharptalons.obsdirector.core.Layers.trackOf(p, src).let { if (it.mute) 0f else it.volume }
 
     /** The video's frame size (upright), even numbers; 1280×720 or 1920×1080 when it can't be read. */
     fun sizeOf(path: String, small: Boolean): Pair<Int, Int> = runCatching {
@@ -511,7 +602,7 @@ object VideoEdit {
 
     /** The photos and words showing at each moment, drawn the size of the frame; redrawn every frame only while a photo moves or fades. */
     internal class Layers(private val words: List<WordBlock>, private val photos: List<PhotoBlock>, private val w: Int, private val h: Int,
-                         private val offsetMs: Long) : BitmapOverlay() {
+                         private val offsetMs: Long, private val fill: Boolean = true) : BitmapOverlay() {
         private val clock = LocalClock()
         private var shown: String? = null
         private var bitmap: Bitmap? = null
@@ -519,15 +610,16 @@ object VideoEdit {
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
             val t = offsetMs + clock.at(presentationTimeUs) / 1000
             val nowWords = words.filter { t >= it.fromMs && t < it.toMs }
-            val nowPhotos = photos.filter { t >= it.fromMs && t < it.toMs }
-            val moving = nowPhotos.any { it.zoom || (it.fade && (t - it.fromMs < FADE_MS || it.toMs - t < FADE_MS)) || it.look == "beside" }
+            val nowPhotos = photos.filter { onAt(it, t) }
+            val moving = nowPhotos.any { it.zoom || (it.fade && (t - it.fromMs < FADE_MS || it.toMs - t < FADE_MS)) || it.look == "beside" ||
+                t < it.fromMs + it.inMs || t > it.toMs - it.outMs }
             val key = nowWords.joinToString { it.id } + "|" + nowPhotos.joinToString { it.id } + (if (moving) "|$t" else "")
             val b = bitmap
             if (b != null && key == shown) return b
             val out = b ?: androidx.core.graphics.createBitmap(w, h)
             out.eraseColor(android.graphics.Color.TRANSPARENT)
             val canvas = Canvas(out)
-            drawPhotos(canvas, w, h, nowPhotos, t, lowerShowing = nowWords.any { it.kind == "lower" })
+            drawPhotos(canvas, w, h, nowPhotos, t, lowerShowing = nowWords.any { it.kind == "lower" }, fill = fill)
             drawWords(canvas, w, h, nowWords)
             bitmap = out; shown = key
             return out
@@ -550,9 +642,18 @@ object VideoEdit {
 
     const val FADE_MS = 500L
 
+    /** Whether photo [p] is on the picture at [t], a dissolve into it included. */
+    fun onAt(p: PhotoBlock, t: Long): Boolean = t >= p.fromMs - p.leadMs && t < p.toMs
+
     /** How far in (0..1) photo [p] is at [t]: fades in and out over half a second. */
     fun showing(p: PhotoBlock, t: Long): Float {
-        if (t < p.fromMs || t >= p.toMs) return 0f
+        if (!onAt(p, t)) return 0f
+        if (p.shot) {
+            if (t < p.fromMs) return ((t - (p.fromMs - p.leadMs)).toFloat() / p.leadMs).coerceIn(0f, 1f)
+            val into = if (p.inMs > 0) (t - p.fromMs).toFloat() / p.inMs else 1f
+            val left = if (p.outMs > 0) (p.toMs - t).toFloat() / p.outMs else 1f
+            return minOf(1f, into, left).coerceIn(0f, 1f)
+        }
         if (!p.fade) return 1f
         val len = (p.toMs - p.fromMs).coerceAtLeast(1)
         val edge = minOf(FADE_MS, len / 2)
@@ -606,13 +707,15 @@ object VideoEdit {
     }
 
     /** Draws [photos] as they are at [t] on a [w]×[h] frame (under the words). Also used for the preview, with [photo] = [photoIfLoaded]. */
-    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean, photo: (String) -> Bitmap? = ::photoBitmap) {
+    fun drawPhotos(canvas: Canvas, w: Int, h: Int, photos: List<PhotoBlock>, t: Long, lowerShowing: Boolean, fill: Boolean = true,
+                   photo: (String) -> Bitmap? = ::photoBitmap) {
         val u = minOf(w, h) / 1080f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         for (p in photos) {
             val a = showing(p, t)
             if (a <= 0f) continue
             val bmp = photo(p.path) ?: continue
+            if (p.shot) { drawShot(canvas, w, h, p, bmp, a, t, fill); continue }
             val grow = if (p.zoom) 1f + 0.08f * ((t - p.fromMs).toFloat() / (p.toMs - p.fromMs).coerceAtLeast(1)).coerceIn(0f, 1f) else 1f
             val box = when (p.look) {
                 "full" -> RectF(0f, 0f, w.toFloat(), h.toFloat())
@@ -642,6 +745,21 @@ object VideoEdit {
                 paint.alpha = 255
             }
         }
+    }
+
+    /** A sound project's photo: over the whole frame, filled or fitted on black, zooming, its crop where it was dragged. */
+    private fun drawShot(canvas: Canvas, w: Int, h: Int, p: PhotoBlock, bmp: Bitmap, a: Float, t: Long, fill: Boolean) {
+        val grow = if (p.zoom) 1f + 0.08f * ((t - p.fromMs).toFloat() / (p.toMs - p.fromMs).coerceAtLeast(1)).coerceIn(0f, 1f) else 1f
+        // the whole picture, black and photo together, so much of it: a dissolve mixes the two evenly
+        val count = canvas.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), (255 * a).toInt())
+        canvas.drawColor(android.graphics.Color.BLACK)
+        val sx = w.toFloat() / bmp.width; val sy = h.toFloat() / bmp.height
+        val scale = if (fill) maxOf(sx, sy) else minOf(sx, sy)
+        val dw = bmp.width * scale; val dh = bmp.height * scale
+        val left = (w - dw) * (p.fx + 1f) / 2f; val top = (h - dh) * (p.fy + 1f) / 2f
+        canvas.scale(grow, grow, w / 2f, h / 2f)
+        canvas.drawBitmap(bmp, null, RectF(left, top, left + dw, top + dh), Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.restoreToCount(count)
     }
 
     /**

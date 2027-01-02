@@ -17,6 +17,6 @@ class QueuePressTest {
         for (k in WorkKey.entries) queuePress(t, k, acts)
         // a video with no room asks whether there is room by now
         queuePress(t.copy(kind = WorkKind.SEND, bytes = 500), WorkKey.TRY_AGAIN, acts)
-        assertEquals(listOf("again c7", "space", "connect", "generate c7", "settings", "again c7", "room 500"), went)
+        assertEquals(listOf("again c7", "space", "connect", "generate c7", "generate c7", "settings", "again c7", "room 500"), went)
     }
 }

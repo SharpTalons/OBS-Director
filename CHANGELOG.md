@@ -5,6 +5,21 @@ All notable changes to OBS Director (plugin and Android app). The project follow
 
 ## [Unreleased]
 
+### Added
+- Phone: **layers in Clip Studio**. The timeline has a lane for each layer: text at the top, video and photos in the middle, audio
+  below. A video's sound has its own lane and is linked to it, and so are its captions: they move and are cut together until you
+  unlink them. Each sound has its own level, fades, mute and “only this”, and any layer can be hidden.
+- Phone: **Add video** in Clip Studio puts more videos after yours, and **Move** changes their order.
+- Phone: **captions in other languages**. Each language is a separate download, and translating is done on the phone. Add one on the
+  **Captions** page and correct it there. In Clip Studio it is a layer of its own, with its own look, colours, place and size. The
+  Queue page shows the downloads and the translating too.
+- Phone: **Settings › Licences** shows the notices of what the app carries.
+
+### Changed
+- Phone: a translation that fails says why and what to do. An export with a missing or unreadable file says which, by name, and
+  doesn't start.
+- Phone: when several sounds play at once in Clip Studio, they are turned down together where they would distort.
+
 ## [0.49.0] - 2027-01-01
 
 ### Added

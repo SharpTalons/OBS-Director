@@ -1,5 +1,8 @@
 package dev.sharptalons.obsdirector.core
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import dev.sharptalons.obsdirector.audio.Loud
 import kotlinx.coroutines.flow.update
 import android.content.ContentValues
 import android.content.Context
@@ -142,6 +145,8 @@ object StudioExport {
          * recording time soundFromMs on). When given they are the sound, and the video's length is theirs.
          */
         val parts: List<VideoPart> = emptyList(),
+        /** the sounds as [Layers.audioPlan] lays them out, in place of [parts]' own and [music]; null: nothing is changed */
+        val plan: List<Layers.Sound>? = null,
         /** how loud the clip's sound is, 0..1.5 */
         val soundVolume: Float = 1f,
         /** where each photo's crop sits (-1..1 across and down, as dragged in the preview) when it is filled; 0, 0 is the middle */
@@ -153,6 +158,10 @@ object StudioExport {
         /** the clip's captions in the project's time (empty: none), drawn as [captionStyle] says */
         val captions: List<CaptionLine> = emptyList(),
         val captionStyle: CaptionStyle = CaptionStyle(),
+        /** each second language that shows, with its own look */
+        val moreCaptions: List<CaptionLayer> = emptyList(),
+        /** what every sound is turned down by so that together they don't clip ([Layers.mixCurve]) */
+        val mix: FloatArray = FloatArray(0),
     )
 
     /** about how big the video will be, in bytes */
@@ -287,8 +296,8 @@ object StudioExport {
             // Clip Studio's words: the preview's own drawing, on the finished frame, in the project's time
             val mine = o.wordBlocks.filter { it.toMs > startMs && it.fromMs < startMs + ms }
             if (mine.isNotEmpty()) overlays += VideoEdit.Layers(mine, emptyList(), size.w, size.h, startMs)
-            if (o.captions.any { it.toMs > startMs && it.fromMs < startMs + ms })
-                overlays += CaptionVideo.Overlay(o.captions, o.captionStyle, size.w, size.h, startMs)
+            if (CaptionVideo.within(o.captions, o.moreCaptions, startMs, startMs + ms))
+                overlays += CaptionVideo.Overlay(o.captions, o.captionStyle, size.w, size.h, startMs, o.moreCaptions)
             // the thumbnail, for the first tenth of a second of the video
             if (i == 0 && o.cover != null) overlays += Still(context, o.cover, size.w, size.h, o.fill, clock, COVER_US)
             if (overlays.isNotEmpty()) effects += OverlayEffect(overlays)
@@ -300,26 +309,19 @@ object StudioExport {
         val sequences = ArrayList<EditedMediaItemSequence>()
         sequences += EditedMediaItemSequence.Builder(items).build()
         val m = o.music
-        if (m == null || !m.only) {
+        if (o.plan != null) sequences += soundSequences(o.plan, audio, soundFromMs, o.duck, mix = o.mix)
+        else if (m == null || !m.only) {
             if (o.parts.isNotEmpty()) {
-                val sound = o.parts.mapNotNull { p ->
-                    val file = if (p.path.isEmpty()) audio else File(p.path)
-                    val shift = if (p.path.isEmpty()) soundFromMs else 0L
-                    if (file == null || p.toMs - shift <= p.fromMs - shift) return@mapNotNull null
-                    val item = MediaItem.Builder().setUri(Uri.fromFile(file)).setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(p.fromMs - shift).setEndPositionMs(p.toMs - shift).build()).build()
-                    EditedMediaItem.Builder(item).setRemoveVideo(true)
-                        .setEffects(Effects(if (o.soundVolume != 1f) listOf(Gain { o.soundVolume }) else emptyList(), emptyList())).build()
-                }
-                if (sound.isNotEmpty()) sequences += EditedMediaItemSequence.Builder(sound).build()
+                partSounds(o.parts, o.soundVolume, { if (it.path.isEmpty()) soundFromMs else 0L }) { if (it.path.isEmpty()) audio else File(it.path) }
+                    ?.let { sequences += it }
             } else if (audio != null) {
                 val clip = MediaItem.Builder().setUri(Uri.fromFile(audio)).setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder().setStartPositionMs(soundFromMs).setEndPositionMs(soundFromMs + lengthMs).build()).build()
                 sequences += EditedMediaItemSequence.Builder(EditedMediaItem.Builder(clip)
-                    .setEffects(Effects(if (o.soundVolume != 1f) listOf(Gain { o.soundVolume }) else emptyList(), emptyList())).build()).build()
+                    .setEffects(Effects(if (o.soundVolume != 1f) listOf(Gain(o.soundVolume) { o.soundVolume }) else emptyList(), emptyList())).build()).build()
             }
         }
-        if (m != null) songSequence(m, o.duck, lengthMs)?.let { sequences += it }
+        if (m != null && o.plan == null) songSequence(m, o.duck, lengthMs)?.let { sequences += it }
         val composition = Composition.Builder(sequences).build()
         var reported = false
         val builder = Transformer.Builder(context)
@@ -361,6 +363,93 @@ object StudioExport {
     /** [uri] (a song's, a thumbnail's) as a Uri: a plain path is a file of the app */
     fun uriOf(uri: String): Uri = if (uri.startsWith("/")) Uri.fromFile(File(uri)) else uri.toUri()
 
+    /** How much of [fromMs]..[toMs] is before a file whose first sample stands for [fileFromMs]. */
+    private fun lead(fromMs: Long, toMs: Long, fileFromMs: Long): Long = (fileFromMs - fromMs).coerceIn(0, maxOf(0, toMs - fromMs))
+
+    /**
+     * The sound of [parts] one after another at [level]: [file] of each (null: silence), whose first sample stands for [shift]
+     * of it. Silence too before a file begins. Null: none of them is heard.
+     */
+    internal fun partSounds(parts: List<VideoPart>, level: Float, shift: (VideoPart) -> Long, file: (VideoPart) -> File?): EditedMediaItemSequence? {
+        val sound = EditedMediaItemSequence.Builder(emptyList<EditedMediaItem>()).experimentalSetForceAudioTrack(true)
+        var quiet = 0L
+        var any = false
+        for (p in parts) {
+            val f = file(p)
+            val late = if (f == null) p.lengthMs else lead(p.fromMs, p.toMs, shift(p))
+            if (late >= p.lengthMs) { quiet += p.lengthMs; continue }
+            if (quiet + late > 0) sound.addGap((quiet + late) * 1000)
+            quiet = 0
+            val item = MediaItem.Builder().setUri(Uri.fromFile(f)).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(p.fromMs + late - shift(p)).setEndPositionMs(p.toMs - shift(p)).build()).build()
+            sound.addItem(EditedMediaItem.Builder(item).setRemoveVideo(true)
+                .setEffects(Effects(listOf(Gain(level, p.lengthMs - late) { level }), emptyList())).build())
+            any = true
+        }
+        if (quiet > 0) sound.addGap(quiet * 1000)
+        return if (any) sound.build() else null
+    }
+
+    /**
+     * [plan]'s sounds as rows of the export, as many as overlap, silence between them: each at its own level and fades, the
+     * song lowered for speech by [duck]. A part with the path "" is [clipSound], whose first sample is at [clipSoundFromMs].
+     */
+    internal fun soundSequences(plan: List<Layers.Sound>, clipSound: File?, clipSoundFromMs: Long, duck: FloatArray,
+                                hasSound: (String) -> Boolean = { true }, mix: FloatArray = FloatArray(0)): List<EditedMediaItemSequence> =
+        Layers.rows(plan).mapNotNull { row ->
+            val sound = EditedMediaItemSequence.Builder(emptyList<EditedMediaItem>()).experimentalSetForceAudioTrack(true)
+            var end = 0L
+            var any = false
+            for (s in row) {
+                val song = s.key == Layers.MUSIC
+                val own = !song && s.path.isEmpty()
+                // a video filmed without sound is silence in its row: it has nothing to give
+                if (!song && !own && !hasSound(s.path)) continue
+                val uri = if (song) uriOf(s.path) else Uri.fromFile(if (own) clipSound ?: continue else File(s.path))
+                val shift = if (own) clipSoundFromMs else 0L
+                val length = s.toMs - s.fromMs
+                // a clip's sound can begin after its video does: silence for as long, then the file from its start
+                val late = lead(s.fromMs, s.toMs, shift)
+                if (late >= length) continue
+                val from = s.atMs + late
+                if (from > end) sound.addGap((from - end) * 1000)
+                val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(s.fromMs + late - shift).setEndPositionMs(s.toMs - shift).build()).build()
+                sound.addItem(EditedMediaItem.Builder(item).setRemoveVideo(true)
+                    // (a file with less sound than its place is filled up with silence: nothing after it comes early)
+                    .setEffects(Effects(listOf(Gain(s.gain, length - late) { t -> songGain(s, duck, from + t) * Layers.mixAt(mix, from + t) }), emptyList())).build())
+                end = s.atMs + length
+                any = true
+            }
+            if (any) sound.build() else null
+        }
+
+    private val sounds = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private fun mark(path: String) = File(path).let { "$path|${it.length()}|${it.lastModified()}" }
+
+    /** Whether the file at [path] has sound, as [learnSounds] found; true when it hasn't been looked into. Opens nothing. */
+    fun hasSound(path: String): Boolean = sounds[mark(path)] ?: true
+
+    /** Looks into each file once, off the main thread, before an export is put together. */
+    suspend fun learnSounds(paths: Collection<String>) = withContext(Dispatchers.IO) {
+        for (path in paths.toSet()) if (path.isNotEmpty()) sounds.getOrPut(mark(path)) { probe(path) }
+    }
+
+    /** how a file is looked into; a test counts the looks */
+    internal var probe: (String) -> Boolean = ::look
+
+    private fun look(path: String): Boolean = runCatching {
+        val x = android.media.MediaExtractor()
+        try {
+            x.setDataSource(path)
+            x.trackCount == 0 || (0 until x.trackCount).any { x.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true }
+        } finally { x.release() }
+    }.getOrDefault(true)
+
+    /** How loud [s] is at project time [t]: its own level and fades, and lowered for speech where it is the song asked to be. */
+    fun songGain(s: Layers.Sound, duck: FloatArray, t: Long): Float =
+        s.gainAt(t) * if (s.duck && duck.isNotEmpty()) duck[(t / 10).toInt().coerceIn(0, duck.lastIndex)] else 1f
+
     /** The stretch of the song under a video [totalMs] long, its loudness following [musicGain]; null when the song has nothing there. */
     internal fun songSequence(m: Music, duck: FloatArray, totalMs: Long): EditedMediaItemSequence? {
         val end = minOf(m.lengthMs, m.startMs + totalMs)
@@ -369,7 +458,7 @@ object StudioExport {
             MediaItem.ClippingConfiguration.Builder().setStartPositionMs(m.startMs).setEndPositionMs(end).build()).build()
         return EditedMediaItemSequence.Builder(EditedMediaItem.Builder(song)
             .setRemoveVideo(true)
-            .setEffects(Effects(listOf(Gain { t -> musicGain(m, duck, t, totalMs) }), emptyList()))
+            .setEffects(Effects(listOf(Gain(m.volume) { t -> musicGain(m, duck, t, totalMs) }), emptyList()))
             .build()).build()
     }
 
@@ -422,8 +511,11 @@ object StudioExport {
      * [clipSound] is the clip's sound file and [clipSoundFromMs] the recording's time its first sample stands for.
      * A project with no shape is made tall (9:16), the shape of Status and Reels.
      */
-    fun startProject(context: Context, p: StudioProject, clipSound: File?, clipSoundFromMs: Long, duck: FloatArray, out: File,
-                     progress: (Int) -> Unit, done: (String?) -> Unit, captions: List<CaptionLine> = emptyList()): Transformer {
+    fun startProject(context: Context, whole: StudioProject, clipSound: File?, clipSoundFromMs: Long, duck: FloatArray, out: File,
+                     progress: (Int) -> Unit, done: (String?) -> Unit, captions: List<CaptionLine> = emptyList(),
+                     more: List<CaptionLayer> = emptyList(), mix: FloatArray = FloatArray(0)): Transformer {
+        // hidden lanes left out
+        val p = Layers.visible(whole)
         val total = Cuts.total(p.parts)
         val dir = File(context.cacheDir, "studio").apply { mkdirs() }
         val photos = if (p.shots.isEmpty()) listOf(blackFrame(dir)) else p.shots.map { Uri.fromFile(File(it.path)) }
@@ -431,7 +523,9 @@ object StudioExport {
         val options = Options(photos, times, p.shape ?: Shape.TALL, p.small, p.fill, p.zoom, p.between, "", p.music, duck,
             cover = p.cover.takeIf { it.isNotBlank() }?.let { uriOf(it) }, wordBlocks = p.words, parts = p.parts, soundVolume = p.soundVolume,
             focus = p.shots.map { it.fx to it.fy }, coverFocus = p.shots.firstOrNull { it.path == p.cover }?.let { it.fx to it.fy } ?: (0f to 0f),
-            captions = captions, captionStyle = p.captions)
+            captions = if (p.captions.on) captions else emptyList(), captionStyle = p.captions, moreCaptions = more, mix = mix,
+            // turned down together, the sounds are laid out from the plan
+            plan = if (Layers.plansSound(whole) || mix.isNotEmpty()) Layers.audioPlan(whole) else null)
         return start(context, options, clipSound, clipSoundFromMs, total, out, progress, done)
     }
 
@@ -439,7 +533,7 @@ object StudioExport {
      * The song's loudness as it plays: [gainAt] for each moment (ms from the start of the stretch
      * used), worked out every 10 ms. 16-bit or float sound, any number of channels.
      */
-    internal class Gain(private val gainAt: (Long) -> Float) : BaseAudioProcessor() {
+    internal class Gain(private val level: Float = 1f, private val lengthMs: Long = 0, private val gainAt: (Long) -> Float) : BaseAudioProcessor() {
         private var frames = 0L
 
         override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
@@ -461,12 +555,26 @@ object StudioExport {
             for (k in 0 until n) {
                 if (k == 0 || frames % block == 0L) g = gainAt(frames * 1000 / f.sampleRate)
                 for (ch in 0 until f.channelCount) {
-                    if (float) out.putFloat(input.float * g)
-                    else out.putShort((input.short * g).toInt().coerceIn(-32768, 32767).toShort())
+                    if (float) out.putFloat(Loud.apply(input.float, level, g))
+                    // (up to 100% the sum is as it always was)
+                    else if (level <= 1f) out.putShort((input.short * g).toInt().coerceIn(-32768, 32767).toShort())
+                    else out.putShort((Loud.apply(input.short / 32768f, level, g) * 32767).toInt().coerceIn(-32768, 32767).toShort())
                 }
                 frames++
             }
             out.flip()
+        }
+
+        override fun onQueueEndOfStream() {
+            val f = inputAudioFormat
+            val short = lengthMs * f.sampleRate / 1000 - frames
+            if (short <= 0) return
+            val bytes = (short * f.channelCount * if (f.encoding == C.ENCODING_PCM_FLOAT) 4 else 2).toInt()
+            val out = replaceOutputBuffer(bytes)
+            // (the buffer is used again: filled with silence over whatever it held)
+            repeat(bytes) { out.put(0) }
+            out.flip()
+            frames += short
         }
 
         override fun onFlush() { frames = 0 }

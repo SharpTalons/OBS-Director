@@ -26,6 +26,34 @@ import java.util.concurrent.ConcurrentHashMap
 @Serializable
 data class Shot(val path: String, val weight: Float = 1f, val fx: Float = 0f, val fy: Float = 0f)
 
+/** A video added to a project: [path] the app's own copy, or the plain file of a clip's video; [clip] "recording file|clip id", "" from the gallery. */
+@Serializable
+data class AddedVideo(val id: String = "", val path: String = "", val name: String = "", val clip: String = "", val lengthMs: Long = 0,
+    /** the OBS recording a clip's video is of, for its captions; "" from the gallery */
+    val obsFile: String = "")
+
+/** How one audio lane sounds. */
+@Serializable
+data class Track(val volume: Float = 1f, val mute: Boolean = false, val only: Boolean = false, val fadeInMs: Long = 0, val fadeOutMs: Long = 0)
+
+/** A sound unlinked from its picture: [fromMs]..[toMs] of [path] (source [src]), heard from [atMs] of the project. [fileMs] as in [VideoPart]. */
+@Serializable
+data class SoundPart(val id: String = "", val src: String = "", val path: String = "", val fromMs: Long = 0, val toMs: Long = 0, val atMs: Long = 0, val fileMs: Long = -1,
+    /** the moments of the file it was taken from: the picture is silent over these, however the freed sound is trimmed (-1: [fromMs]..[toMs]) */
+    val ofFrom: Long = -1, val ofTo: Long = -1) {
+    val lengthMs: Long get() = toMs - fromMs
+    val silences: Pair<Long, Long> get() = if (ofFrom >= 0) ofFrom to ofTo else fromMs to toMs
+}
+
+/**
+ * The captions of source [src] when they are unlinked ([free]) from its sound: they lie where the sound lay then ([held]),
+ * moved by [moves] (a line's id, or "" for all of them, to ms of the project).
+ */
+@Serializable
+data class CaptionLink(val src: String = "", val free: Boolean = false, val held: List<SoundPart> = emptyList(), val moves: Map<String, Long> = emptyMap(),
+    /** "" the captions themselves, else a second language; [base]: how the first captions had been moved when it was unlinked */
+    val lang: String = "", val base: Map<String, Long> = emptyMap())
+
 /** The kinds of layer on Clip Studio's timeline. */
 enum class StudioLayerKind { WORDS, PHOTOS, VIDEO, VIDEO_SOUND, MUSIC, CAPTIONS }
 
@@ -97,6 +125,18 @@ data class StudioProject(
     val follows: List<FollowTap> = emptyList(),
     /** the session's new sound its times have been moved onto ([SessionSwap]), so they aren't moved twice */
     val movedTo: String = "",
+    /** the videos added beside the project's own clip; a part's [VideoPart.src] is one's id */
+    val added: List<AddedVideo> = emptyList(),
+    /** the audio lanes' settings, by source ("" the project's own clip) or "music"; read and written through [Layers.trackOf] */
+    val tracks: Map<String, Track> = emptyMap(),
+    /** the lanes left out of the picture: layers' ids, "captions", "video" */
+    val hidden: Set<String> = emptySet(),
+    val freed: List<SoundPart> = emptyList(),
+    val links: List<CaptionLink> = emptyList(),
+    /** a video project that began as a clip's sound ([Layers.asVideo]): its own parts (path "") are that sound, shown black */
+    val soundBased: Boolean = false,
+    /** each second language's own look, by its code ([Layers.secondStyle] while it has none) */
+    val second: Map<String, CaptionStyle> = emptyMap(),
 ) {
     /** there is something of the person's in it: it belongs in the list. One never changed isn't listed (nor deleted). */
     val holdsWork: Boolean get() = dirty || updatedAt > 0 || shots.isNotEmpty() || photos.isNotEmpty() || music != null ||
@@ -148,7 +188,10 @@ internal fun named(projects: List<StudioProject>): List<StudioProject> {
 
 /** The video project [p] with the parts that use the file [from] using [to] instead; [p] itself when none does. */
 internal fun repointed(p: StudioProject, from: String, to: String): StudioProject =
-    if (p.parts.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it },
+    if (p.parts.none { it.path == from } && p.freed.none { it.path == from } && p.added.none { it.path == from }) p else p.copy(parts = p.parts.map { if (it.path == from) it.copy(path = to) else it },
+        added = p.added.map { if (it.path == from) it.copy(path = to) else it },
+        freed = p.freed.map { if (it.path == from) it.copy(path = to) else it },
+        links = p.links.map { l -> l.copy(held = l.held.map { if (it.path == from) it.copy(path = to) else it }) },
         follows = movedFollows(p.follows, from, to))
 
 /** [follows] with the people chosen in the file [from] belonging to its copy [to]. */
@@ -329,7 +372,8 @@ object StudioProjects {
             if (bits.getOrNull(1) != oldId) continue
             val key = (listOf(bits[0], id) + bits.drop(2)).joinToString("|")
             if (exists(key)) continue
-            save(p.copy(key = key, clip = if (p.clip.substringAfterLast('|') == oldId) clip else p.clip))
+            save(p.copy(key = key, clip = if (p.clip.substringAfterLast('|') == oldId) clip else p.clip,
+                added = p.added.map { if (it.clip.substringAfterLast('|') == oldId) it.copy(clip = clip) else it }))
             delete(p.key)
         }
     }
@@ -344,7 +388,10 @@ object StudioProjects {
             var key = to + p.key.removePrefix(from)
             // never over work that is there
             if (load(key)?.holdsWork == true) key = "$to|${ClipStore.newId()}"
-            save(p.copy(key = key, parts = p.parts.map { if (it.fileMs >= 0) it.copy(fileMs = it.fileMs + shiftMs) else it }))
+            // (only the project's own video is counted anew)
+            fun on(s: SoundPart) = if (s.src.isEmpty() && s.fileMs >= 0) s.copy(fileMs = s.fileMs + shiftMs) else s
+            save(p.copy(key = key, parts = p.parts.map { if (it.src.isEmpty() && it.fileMs >= 0) it.copy(fileMs = it.fileMs + shiftMs) else it },
+                freed = p.freed.map(::on), links = p.links.map { l -> l.copy(held = l.held.map(::on)) }))
             delete(p.key)
         }
     }
@@ -368,6 +415,9 @@ object StudioProjects {
         for (p in projects) {
             p.shots.forEach { used += it.path }
             p.photos.forEach { used += it.path }
+            p.parts.forEach { if (it.card && it.path.isNotEmpty()) used += it.path }
+            // (one no part is of any more is let go: an undo can only need it while the studio is open)
+            p.added.forEach { a -> if (p.parts.any { it.src == a.id } || p.freed.any { it.src == a.id }) used += a.path }
             p.music?.let { used += it.uri.removePrefix("file://") }
             used += p.cover.removePrefix("file://")
         }
@@ -534,6 +584,9 @@ class StudioEditor(first: StudioProject, private val clock: () -> Long = System:
 
     /** The word box's unconfirmed words: kept with the project, but not a step and no change of it. */
     fun setDraft(draft: WordBlock?) { if (draft != project.draft) project = project.copy(draft = draft) }
+
+    /** Put right by the app itself (a video that came anew from the PC): not a step, and nothing of the person's changed. */
+    fun mend(change: StudioProject.() -> StudioProject) { if (gesture == null) project = project.change() }
 
     /** The tab and zoom it is left with: kept in the project, but not a step. */
     fun setView(tab: String, zoom: Float) {

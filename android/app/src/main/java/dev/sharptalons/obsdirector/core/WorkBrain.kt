@@ -63,6 +63,7 @@ class WorkBrain(private val store: Store) {
         if (again.isNotEmpty()) kept = kept.copy(tried = (kept.tried + again.map { it.id }).takeLast(MOST))
         // (a dismissed one stays as the failure it was, not one waiting to be tried)
         i = i.copy(tried = kept.tried.toSet() + dismissed)
+        i = i.copy(captioned = (done + kept.past).filter { it.state == WorkState.DONE.name && it.id.startsWith("cap:") }.map { it.clipId }.toSet())
         var tasks = WorkQueue.tasks(i)
         // speeds: only of what was seen working from its start
         val working = tasks.filter { it.state == WorkState.WORKING }

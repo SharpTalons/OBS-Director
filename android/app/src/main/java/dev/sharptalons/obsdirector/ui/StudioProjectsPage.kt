@@ -148,7 +148,7 @@ internal fun hasOwnWork(v: PhoneVideo) = v.words.isNotEmpty() || v.photos.isNotE
  */
 internal fun listedProjects(r: Recording, c: Clip, videos: Collection<PhoneVideo>): List<StudioProject> {
     // (none of its video's: what a project replaced the phone's video with is that project's already)
-    val none = projectsOf(StudioProjects.all(), r.file, c.id).none { it.kind == StudioProject.VIDEO }
+    val none = projectsOf(StudioProjects.all(), r.file, c.id).none { it.kind == StudioProject.VIDEO && !it.soundBased }
     videos.filter { none && it.clipId == c.id && hasOwnWork(it) && !StudioProjects.exists(it.key) }.forEach { v ->
         StudioProjects.save(workOf(r, c, v))
     }
@@ -162,7 +162,7 @@ private fun workOf(r: Recording, c: Clip, v: PhoneVideo) = StudioProject(v.key, 
 
 /** Before video [v] is replaced: what was put on it is in a Clip Studio project, also where one was deleted. Off the main thread. */
 internal fun keepWork(r: Recording, c: Clip, v: PhoneVideo) {
-    if (hasOwnWork(v) && listedProjects(r, c, listOf(v)).none { it.kind == StudioProject.VIDEO }) StudioProjects.save(workOf(r, c, v))
+    if (hasOwnWork(v) && listedProjects(r, c, listOf(v)).none { it.kind == StudioProject.VIDEO && !it.soundBased }) StudioProjects.save(workOf(r, c, v))
 }
 
 /** Keeps the names just given: the name only, of each project as it is now. */
@@ -176,7 +176,7 @@ internal fun renameProject(p: StudioProject, name: String) { StudioProjects.chan
  * that work doesn't come back into the list as a project of its own.
  */
 internal fun dropProject(p: StudioProject, clipId: String, videos: Map<String, PhoneVideo>) {
-    val v = if (p.kind == StudioProject.VIDEO) videos["${p.key.substringBefore('|')}|$clipId"] else null
+    val v = if (p.kind == StudioProject.VIDEO && !p.soundBased) videos["${p.key.substringBefore('|')}|$clipId"] else null
     val blank = v != null && hasOwnWork(v) && (p.key == v.key || !StudioProjects.exists(v.key))
     StudioImports.forget(p.key)
     if (!blank || p.key != v!!.key) StudioProjects.delete(p.key)
@@ -204,7 +204,7 @@ internal fun StudioProjectsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     val shown = all?.filter { it.key !in hidden }
 
     fun open(p: StudioProject) {
-        if (p.kind == StudioProject.VIDEO && videoOf(r, c, p.key, videos) == null) Director.toast("The video isn't on this phone.")
+        if (p.kind == StudioProject.VIDEO && !p.soundBased && videoOf(r, c, p.key, videos) == null) Director.toast("The video isn't on this phone.")
         else ClipStudioing.edit(p)
     }
     fun start(onVideo: Boolean) { asking = false; ClipStudioing.edit(newProject(r, c, video.takeIf { onVideo })) }

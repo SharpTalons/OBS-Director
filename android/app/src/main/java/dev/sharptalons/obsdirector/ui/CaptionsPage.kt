@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -115,12 +116,21 @@ import dev.sharptalons.obsdirector.audio.PeaksCache
 import dev.sharptalons.obsdirector.audio.StudioPlayer
 import dev.sharptalons.obsdirector.core.CaptionEdits
 import dev.sharptalons.obsdirector.core.CaptionEditor
+import dev.sharptalons.obsdirector.core.CaptionLayer
+import dev.sharptalons.obsdirector.core.Layers
 import dev.sharptalons.obsdirector.core.CaptionLine
 import dev.sharptalons.obsdirector.core.CaptionMaker
 import dev.sharptalons.obsdirector.core.CaptionSettings
 import dev.sharptalons.obsdirector.core.CaptionState
 import dev.sharptalons.obsdirector.core.CaptionStore
+import dev.sharptalons.obsdirector.core.CaptionSync
 import dev.sharptalons.obsdirector.core.CaptionStyle
+import dev.sharptalons.obsdirector.core.CaptionTracks
+import dev.sharptalons.obsdirector.core.Translator
+import dev.sharptalons.obsdirector.core.LanguageStore
+import dev.sharptalons.obsdirector.core.Languages
+import dev.sharptalons.obsdirector.core.TrackRow
+import dev.sharptalons.obsdirector.core.TrackState
 import dev.sharptalons.obsdirector.core.CaptionVideo
 import dev.sharptalons.obsdirector.core.Captions
 import dev.sharptalons.obsdirector.core.Clip
@@ -146,6 +156,12 @@ object CaptionsEditing {
     /** how the captions look on the video: Classic, or as the project that opened it has them */
     var style = CaptionStyle(on = true)
         private set
+    /** each second language's look in the project that opened it; another language has the one used last */
+    var secondStyles: Map<String, CaptionStyle> = emptyMap()
+        private set
+    /** the second language to open on (null: the captions themselves) */
+    var lang: String? = null
+        private set
     /** the moment to open at (the clip's playing time), and the line to open */
     var at: Long? = null
         private set
@@ -155,9 +171,10 @@ object CaptionsEditing {
     /** what the open page is doing, kept here so that a page built again (the screen recreated) carries on */
     internal var session: CaptionsSession? = null
 
-    fun open(r: Recording, c: Clip, style: CaptionStyle = CaptionStyle(on = true), at: Long? = null, line: String? = null) {
+    fun open(r: Recording, c: Clip, style: CaptionStyle = CaptionStyle(on = true), at: Long? = null, line: String? = null, lang: String? = null,
+             secondStyles: Map<String, CaptionStyle> = emptyMap()) {
         session = null
-        this.style = style; this.at = at; this.line = line
+        this.style = style; this.at = at; this.line = line; this.lang = lang; this.secondStyles = secondStyles
         state.value = "${r.file}|${c.id}"
     }
     fun close() { state.value = null; session = null }
@@ -169,6 +186,10 @@ internal class CaptionsSession(val ed: CaptionEditor, moment: Long) {
     val kept = arrayOf(CaptionStore.of(ed.captions.clip))
     val t = mutableLongStateOf(moment)
     val openId = mutableStateOf<String?>(null)
+    /** the second language on show (null: the captions themselves), and its open line */
+    val lang = mutableStateOf<String?>(null)
+    var openTrackAt by mutableStateOf<String?>(null)
+    val trackId = mutableStateOf<String?>(null)
     val moveAfter = mutableStateOf(false)
     val px = mutableFloatStateOf(0f)
     val listPx = mutableFloatStateOf(0f)
@@ -265,7 +286,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
             val was = CaptionRewrite.before[c.id]
             // written again while the page was closed: what there was is still one Undo away
             val ed = CaptionEditor(now).also { if (was != null && now.madeAt > was.madeAt) { it.written(was, now); CaptionRewrite.before.remove(c.id) } }
-            CaptionsSession(ed, CaptionsEditing.at?.coerceIn(0, total) ?: 0L).also { CaptionsEditing.session = it }
+            CaptionsSession(ed, CaptionsEditing.at?.coerceIn(0, total) ?: 0L).also { it.lang.value = CaptionsEditing.lang; CaptionsEditing.session = it }
         }
     }
     val ed = session.ed
@@ -273,24 +294,27 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     // what the store last had from here: anything else in it was written somewhere else, and is taken
     val kept = session.kept
     fun save() {
-        val now = CaptionEdits.tidy(ed.captions)
-        if (now == kept[0] || (kept[0] == null && now.lines.isEmpty())) return
-        kept[0] = now
-        CaptionStore.save(now)
+        val mine = CaptionEdits.tidy(ed.captions)
+        if (mine == kept[0]) return
+        // onto what the store has now; what only it had comes back to the page below
+        CaptionSync.save(kept[0], mine)
+        kept[0] = mine
     }
     val stored = store[c.id]
     // (read as it is now: what was collected may be a save or two behind)
     LaunchedEffect(stored) {
         val now = CaptionStore.of(c.id)
         if (now == null || now == kept[0]) return@LaunchedEffect
+        val step = CaptionSync.step(kept[0], ed.captions, now)
         kept[0] = now
         val was = CaptionRewrite.before[c.id]
         if (was != null && now.madeAt > was.madeAt && now.lines.isNotEmpty()) {
             CaptionRewrite.before.remove(c.id)
             // corrections made while it was writing are what Undo brings back
-            ed.written(if (ed.captions.byHand) ed.captions else was, now)
+            ed.written(if (ed.captions.byHand) ed.captions else was, step.captions)
             Director.toast("Captions generated again", action = "Undo" to { ed.undo() })
-        } else ed.adopt(now)
+        } else if (step.adopt) ed.adopt(step.captions)
+        else ed.translated(step.captions)
     }
     // at once (the writing itself is done behind): nothing typed is waiting when they are written anew meanwhile
     LaunchedEffect(ed.captions) { save() }
@@ -361,6 +385,13 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     if (px == 0f) px = 50 * density / 1000f
     var listPx by session.listPx // the zoom to go back to
     var cursor by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var lang by session.lang
+    var trackId by session.trackId
+    // (undone, or removed: back to the captions themselves)
+    val second = lang?.takeIf { l -> ed.captions.tracks.any { it.lang == l } }
+    val rows = remember(ed.captions, lines, second) { second?.let { CaptionTracks.rows(ed.captions, it, lines) }.orEmpty() }
+    val openRow = rows.firstOrNull { it.line != null && it.line.id == trackId }
+    LaunchedEffect(openRow == null) { if (openRow == null) trackId = null }
     fun leaveLine() {
         ed.seal()
         ed.edit { CaptionEdits.tidy(it) }
@@ -397,16 +428,39 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     // where the sound stays put while a handle is dragged, so the handle stays under the finger
     var held by remember { mutableStateOf<Long?>(null) }
     // opened at a line (the caption was tapped on a video elsewhere)
-    LaunchedEffect(width > 0f) { if (width > 0f && !session.lineTaken) { session.lineTaken = true; CaptionsEditing.line?.let { openLine(it) } } }
+    LaunchedEffect(width > 0f) {
+        if (width > 0f && !session.lineTaken) { session.lineTaken = true; CaptionsEditing.line?.let { if (CaptionsEditing.lang == null) openLine(it) else session.openTrackAt = it } }
+    }
     fun playLine(l: CaptionLine) { following = true; seek(l.fromMs); stopAt = l.toMs; player?.play() }
+    fun playRow(row: TrackRow) { following = true; seek(row.fromMs); stopAt = row.toMs; player?.play() }
     fun playKey() {
         if (playing) pause()
         else {
             following = true
             val l = open
-            if (l != null) playLine(l) else { if (t >= total - 50) seek(0); player?.play() }
+            val row = openRow
+            if (l != null) playLine(l) else if (row != null) playRow(row) else { if (t >= total - 50) seek(0); player?.play() }
         }
     }
+    fun leaveRow() { ed.seal(); trackId = null }
+    fun openTrack(id: String) {
+        val row = rows.firstOrNull { it.line?.id == id } ?: return
+        ed.seal(); pause()
+        trackId = id
+        seek(if (t >= row.fromMs && t < row.toMs) t else (row.fromMs + row.toMs) / 2)
+    }
+    // opened at a translation (its block was the one chosen)
+    LaunchedEffect(rows, session.openTrackAt) { session.openTrackAt?.let { id -> if (rows.any { it.line?.id == id }) { openTrack(id); session.openTrackAt = null } } }
+    fun choose(to: String?) {
+        if (openId != null) doneLine()
+        leaveRow()
+        lang = to
+    }
+    var adding by remember { mutableStateOf(false) }
+    fun trackChange(change: (Captions) -> Captions) { pause(); ed.seal(); ed.edit(change = change); ed.seal(); save(); CaptionMaker.look() }
+    /** "Translate again", asked by the person: it starts at once. */
+    fun translateAgain(lang: String, change: (Captions) -> Captions) { trackChange(change); Translator.ask(c.id, lang) }
+    val anySecond = secondSupported() && (lines.isNotEmpty() || ed.captions.tracks.isNotEmpty())
     var full by remember { mutableStateOf(false) }
     var askAgain by remember { mutableStateOf(false) }
     var languages by remember { mutableStateOf(false) }
@@ -425,12 +479,30 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     Dialog(onDismissRequest = { close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
         BackHandler(enabled = openId != null && !full) { leaveLine() }
+        BackHandler(enabled = trackId != null && !full) { leaveRow() }
         BackHandler(enabled = full) { full = false }
         Box(Modifier.fillMaxSize().background(T.ground)) {
             Column(Modifier.fillMaxSize().safeDrawingPadding()) {
                 EditorTop(small = clipTitle(r, c), title = "Captions", onClose = { close() }, action = "Done", actionEnabled = true,
                     onAction = { close() },
                     menu = {
+                        if (second != null) {
+                            val name = Languages.name(second)
+                            EditorMenuItem("Translate all again", Icons.Outlined.Refresh) { leaveRow(); translateAgain(second) { CaptionTracks.againAll(it, second) } }
+                            EditorMenuItem("Clear the words", Icons.AutoMirrored.Outlined.Backspace) {
+                                leaveRow(); trackChange { CaptionTracks.clear(it, second) }
+                                Director.toast("$name words cleared", action = "Undo" to { ed.undo() })
+                            }
+                            EditorMenuItem("Remove $name", Icons.Outlined.Delete) {
+                                leaveRow(); lang = null; trackChange { CaptionTracks.remove(it, second) }
+                                Director.toast("$name removed", action = "Undo" to { ed.undo() })
+                            }
+                            EditorMenuItem("Copy all the words", Icons.Outlined.ContentCopy) {
+                                context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("Captions", CaptionEdits.allWords(CaptionTracks.lines(ed.captions, second, lines))))
+                                Director.toast("Copied")
+                            }
+                        } else {
                         EditorMenuItem("Generate again", Icons.Outlined.Refresh) { askAgain = true }
                         // only British English until the other languages are downloaded (Settings)
                         if (CaptionSettings.languages.size > 1) EditorMenuItem("Language", Icons.Outlined.Language) { languages = true }
@@ -439,21 +511,25 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
                                 ?.setPrimaryClip(android.content.ClipData.newPlainText("Captions", CaptionEdits.allWords(lines)))
                             Director.toast("Copied")
                         }
+                        }
                     },
                     extra = { if (!big) history() })
                 // with large text the name needs the bar's room: Undo and Redo get a row under it
                 if (big) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) { history() }
+                if (anySecond) LanguageChips(ed.captions, second, { choose(it) }) { pause(); adding = true }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val screenW = constraints.maxWidth.toFloat()
                     LaunchedEffect(screenW) { width = screenW }
-                    val share = captionRoom(maxHeight.value, maxWidth.value, video?.aspect, open != null, big)
+                    val share = captionRoom(maxHeight.value, maxWidth.value, video?.aspect, open != null || openRow != null, big)
+                    val shownSecond = remember(ed.captions, lines, second) { second?.let { it to CaptionTracks.lines(ed.captions, it, lines) } }
                     Column(Modifier.fillMaxSize()) {
                         if (video != null) Box(Modifier.fillMaxWidth().height(share.video.dp).testTag("captionVideo").background(Color.Black), contentAlignment = Alignment.Center) {
-                            if (!full) CaptionScreen(player, video.aspect, lines, open?.takeIf { !playing }, style, { t }) { pause(); openLine(it) }
+                            if (!full) CaptionScreen(player, video.aspect, lines, open?.takeIf { !playing }, style, { t }, shownSecond, openRow?.line?.id?.takeIf { !playing }) { pause(); openLine(it) }
                         }
-                        if (share.strip) CaptionStrip({ held ?: t }, total, peaks, lines, openId ?: lines.getOrNull(current)?.id, open != null,
+                        if (share.strip) CaptionStrip({ held ?: t }, total, peaks, lines, openId ?: openRow?.of?.first()?.id ?: lines.getOrNull(current)?.id, open != null,
                             px, onZoom = { f -> px = (px * f).coerceIn(2 * density / 1000f, 300 * density / 1000f) },
-                            onSeek = { pause(); seek(it) }, onLine = { openLine(it) },
+                            onSeek = { pause(); seek(it) },
+                            onLine = { id -> if (second == null) openLine(id) else rows.firstOrNull { r -> r.of.any { it.id == id } }?.line?.let { openTrack(it.id) } },
                             onEdge = { start, ms, drag ->
                                 val id = openId
                                 if (id != null) {
@@ -467,13 +543,21 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
                         if (share.transport) EditorTransport(left = { EditorTime(t, total) }, playing = playing, enabled = player != null && total > 1, onPlay = { playKey() },
                             right = {
                                 when {
-                                    open != null -> Text("Plays this line", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(end = 12.dp))
+                                    open != null || openRow != null -> Text("Plays this line", style = Type.body.copy(color = T.text2), modifier = Modifier.padding(end = 12.dp))
                                     video != null -> EditorIconButton(Icons.Outlined.Fullscreen, "Full screen") { full = true }
                                     else -> FollowKey(following) { following = it }
                                 }
                             })
                         val line = open
-                        if (line == null) CaptionList(lines, current, following, playing,
+                        if (second != null) {
+                            val row = openRow
+                            val now = rows.indexOfFirst { t >= it.fromMs && t < it.toMs }
+                            if (row == null) TrackList(ed.captions, second, rows, now, following, playing, onScrolled = { following = false },
+                                onOpen = { openTrack(it) }, onPlay = { playRow(it) }, onAgain = { id -> translateAgain(second) { CaptionTracks.again(it, second, id) } },
+                                onKeep = { id -> trackChange { CaptionTracks.keepMine(it, second, id) } }, modifier = Modifier.weight(1f))
+                            else TrackEditor(ed.captions, second, row, ed, onAgain = { leaveRow(); translateAgain(second) { CaptionTracks.again(it, second, row.line!!.id) } },
+                                onKeep = { trackChange { CaptionTracks.keepMine(it, second, row.line!!.id) } }, modifier = Modifier.weight(1f))
+                        } else if (line == null) CaptionList(lines, current, following, playing,
                             notes = listOfNotNull(
                                 (state as? CaptionState.Making)?.let { "Generating captions · ${it.percent?.let { p -> "$p%" } ?: "Getting ready"}" to T.text2 },
                                 (state as? CaptionState.Waiting)?.let { it.why to T.text2 },
@@ -494,7 +578,13 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
                 }
                 Box(Modifier.fillMaxWidth().background(T.surface)) {
                     val line = open
-                    if (line == null) ToolRow(fit = true) {
+                    if (second != null) {
+                        val row = openRow
+                        if (row != null) ToolRow(fit = true) {
+                            ToolKey("Done", Icons.Outlined.Check, main = true) { pause(); leaveRow() }
+                            ToolKey("Translate again", Icons.Outlined.Refresh) { leaveRow(); translateAgain(second) { CaptionTracks.again(it, second, row.line!!.id) } }
+                        }
+                    } else if (line == null) ToolRow(fit = true) {
                         val free by remember(lines) { derivedStateOf { CaptionEdits.room(lines, total, t) != null } }
                         ToolKey("Add a line", Icons.Outlined.Add, enabled = free) {
                             pause()
@@ -525,7 +615,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
             }
             if (full && video != null) Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CaptionScreen(player, video.aspect, lines, null, style, { t }) { full = false; pause(); openLine(it) }
+                    CaptionScreen(player, video.aspect, lines, null, style, { t }, second?.let { it to CaptionTracks.lines(ed.captions, it, lines) }) { full = false; pause(); openLine(it) }
                     Box(Modifier.align(Alignment.TopStart).padding(4.dp)) { EditorIconButton(Icons.Outlined.Close, "Leave full screen") { full = false } }
                 }
                 EditorTransport(left = { EditorTime(t, total) }, playing = playing, enabled = player != null, onPlay = { playKey() }, right = {})
@@ -537,7 +627,7 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
     if (askAgain) androidx.compose.material3.AlertDialog(
         onDismissRequest = { askAgain = false }, containerColor = T.surface,
         title = { Text("Generate again?", style = Type.cardTitle) },
-        text = { Text(if (CaptionEdits.changedByHand(ed.captions)) "Your corrections will be replaced." else "They are generated again from the audio.",
+        text = { Text(rewriteWords(ed.captions),
             style = Type.body.copy(color = T.text2)) },
         confirmButton = { androidx.compose.material3.TextButton({
             askAgain = false; leaveLine(); save()
@@ -547,7 +637,23 @@ private fun CaptionsPage(r: Recording, c: Clip, onClose: () -> Unit) {
         dismissButton = { androidx.compose.material3.TextButton({ askAgain = false }) { Text("Cancel", color = T.text2) } },
     )
     if (languages) LanguageSheet { languages = false }
+    if (adding) AddLanguageSheet(ed.captions, { adding = false }) { choice ->
+        adding = false
+        if (openId != null) doneLine()
+        leaveRow()
+        trackChange { CaptionTracks.add(it, choice.code) }
+        LanguageStore.download(choice.directions)
+        Translator.ask(c.id, choice.code)
+        lang = choice.code
+    }
     if (setup) CaptionSetupSheet { setup = false }
+}
+
+/** What "Generate again?" says will happen. Corrected translations are never replaced: they move to the new lines. */
+internal fun rewriteWords(c: Captions): String = when {
+    !CaptionEdits.changedByHand(c) -> "They are generated again from the audio."
+    c.tracks.any { t -> t.lines.any { it.state == TrackState.CORRECTED } } -> "Your corrections to the captions will be replaced. Corrected translations are kept."
+    else -> "Your corrections will be replaced."
 }
 
 /** "Follow the sound": whether the list keeps the line being said in view. */
@@ -567,7 +673,7 @@ private fun FollowKey(on: Boolean, onChange: (Boolean) -> Unit) {
  */
 @Composable
 private fun CaptionScreen(player: StudioPlayer?, aspect: Float, lines: List<CaptionLine>, editing: CaptionLine?, style: CaptionStyle,
-                          t: () -> Long, onLine: (String) -> Unit) {
+                          t: () -> Long, second: Pair<String, List<CaptionLine>>? = null, secondOpen: String? = null, onLine: (String) -> Unit) {
     var surface by remember { mutableStateOf<Surface?>(null) }
     DisposableEffect(player, surface) {
         val s = surface
@@ -592,18 +698,35 @@ private fun CaptionScreen(player: StudioPlayer?, aspect: Float, lines: List<Capt
         fun moment(l: CaptionLine) = t().coerceIn(l.fromMs, maxOf(l.fromMs, l.toMs - 1))
         val lineNow by rememberUpdatedState(line)
         val tap by rememberUpdatedState(onLine)
-        Canvas(Modifier.fillMaxSize().testTag("captionPicture").pointerInput(style) {
+        val secondShown by rememberUpdatedState(second != null)
+        val context = LocalContext.current
+        val secondStyle = remember(second?.first) {
+            second?.first?.let { (CaptionsEditing.secondStyles[it] ?: SecondLook.get(context) ?: Layers.SECOND_LOOK).copy(on = true) }
+        }
+        val shownSecond by remember(second) { derivedStateOf {
+            second?.second?.let { all -> all.firstOrNull { it.id == secondOpen } ?: t().let { now -> all.firstOrNull { now >= it.fromMs && now < it.toMs } } }
+        } }
+        Canvas(Modifier.fillMaxSize().testTag("captionPicture")
+            .then(shownSecond?.let { l -> Modifier.semantics { contentDescription = l.text } } ?: Modifier).pointerInput(style) {
             detectTapGestures { at ->
+                if (secondShown) return@detectTapGestures
                 val l = lineNow ?: return@detectTapGestures
                 val r = CaptionVideo.rect(size.width, size.height, l, moment(l), style) ?: return@detectTapGestures
                 if (touches(r, at.x, at.y, 48.dp.toPx())) tap(l.id)
             }
         }.semantics {
-            contentDescription = line?.let { "Caption: ${it.text}" } ?: "The video"
-            line?.let { l -> onClick("Change this line") { tap(l.id); true } }
+            contentDescription = line?.takeIf { second == null }?.let { "Caption: ${it.text}" } ?: "The video"
+            line?.takeIf { second == null }?.let { l -> onClick("Change this line") { tap(l.id); true } }
         }) {
             val now = line
-            if (now != null) drawIntoCanvas { CaptionVideo.draw(it.nativeCanvas, size.width.toInt(), size.height.toInt(), now, moment(now), style) }
+            if (second == null) {
+                if (now != null) drawIntoCanvas { CaptionVideo.draw(it.nativeCanvas, size.width.toInt(), size.height.toInt(), now, moment(now), style) }
+            } else if (shownSecond != null || now != null) {
+                // both, each in its own look, placed as the video has them
+                val at = shownSecond?.let { t().coerceIn(it.fromMs, maxOf(it.fromMs, it.toMs - 1)) } ?: moment(now!!)
+                val layers = listOfNotNull(CaptionLayer(listOfNotNull(now), style), shownSecond?.let { CaptionLayer(listOf(it), secondStyle!!, second.first) })
+                drawIntoCanvas { CaptionVideo.draw(it.nativeCanvas, size.width.toInt(), size.height.toInt(), layers, at) }
+            }
         }
     }
 }

@@ -12,14 +12,15 @@ import kotlin.math.roundToLong
 enum class WorkKind(val words: String) {
     EXTRACT("Extracting video"), PHONE_COPY("Making a copy for a phone"), PIECE("Extracting a missing part"),
     SEND("Sending video to this phone"), SYNC("Syncing OBS sound"), SAVE("Saving OBS sound"), LINE_UP("Lining up OBS sound"),
-    WAVEFORM("Drawing waveforms"), CAPTIONS("Generating captions"), DOWNLOAD("Captions download"), SHARE("Preparing a file"),
+    WAVEFORM("Drawing waveforms"), CAPTIONS("Generating captions"), TRANSLATE("Translating captions"),
+    DOWNLOAD("Captions download"), SHARE("Preparing a file"),
     EXPORT("Exporting a video"), CHECK("Checking the clip list"), LIST("Sending the clip list"),
 }
 
 enum class WorkState { NEEDS_YOU, WORKING, WAITING, STOPPED, DONE }
 
 enum class WorkKey(val words: String) {
-    TRY_AGAIN("Try again"), FREE_SPACE("Free up space"), CONNECT("Connect"), GENERATE_NOW("Generate now"),
+    TRY_AGAIN("Try again"), FREE_SPACE("Free up space"), CONNECT("Connect"), GENERATE_NOW("Generate now"), TRANSLATE_NOW("Translate now"),
     SETTINGS("Open settings"), DO_IT("Do it"),
 }
 
@@ -27,7 +28,7 @@ enum class WorkKey(val words: String) {
 enum class Cause { STREAM, PC_AWAY, PC_CLOSED, PC_PAUSED, PC_SPACE, MONITORING, WIFI, ROOM, MODEL, POWER, EXPORT, BATTERY, MEMORY }
 
 /** A failure that may well not happen again once its cause has ended: tried again by itself, once. */
-enum class Passing { LINK, INTERNET, WIFI }
+enum class Passing { LINK, INTERNET, WIFI, AGAIN }
 
 data class Step(val words: String, val done: Boolean = false, val current: Boolean = false, val percent: Int? = null)
 
@@ -62,6 +63,26 @@ data class Task(
     val steps: List<Step> = emptyList(),
     /** when this failure or stop happened, where that is known */
     val stamp: Long = 0,
+    /** what it is doing, where the kind's own words say too little: "Translating to French" */
+    val doing: String = "",
+) {
+    val words: String get() = doing.ifEmpty { kind.words }
+}
+
+/** "Generate now" and "Translate now": the same thing asked of two kinds of work. */
+val WorkKey.isNow: Boolean get() = this == WorkKey.GENERATE_NOW || this == WorkKey.TRANSLATE_NOW
+
+/** A clip's second language as this phone has it. [pending]: some of it is still to be translated. */
+data class Translation(
+    val clipId: String, val lang: String, val name: String, val pending: Boolean,
+    val stopped: Boolean = false, val working: Boolean = false, val percent: Int? = null,
+    /** the translator gave up */
+    val failed: String? = null,
+    /** what holds it back, in the captions' words; null: nothing */
+    val hold: String? = null, val canForce: Boolean = false,
+    /** what it needs and hasn't got */
+    val missing: List<CaptionModel.State> = emptyList(),
+    val cantRun: Boolean = false,
 )
 
 /** A clip as this phone knows it. */
@@ -74,7 +95,7 @@ data class SendFailure(val words: String, val passing: Boolean, val retry: Boole
                        /** when it failed: the same words later are another failure */
                        val at: Long = 0)
 
-data class Download(val key: String, val name: String, val state: CaptionModel.State, val bytes: Long)
+data class Download(val key: String, val name: String, val state: CaptionModel.State, val bytes: Long, val language: Boolean = false)
 
 /** Everything the page is made from, at one moment. */
 data class WorkInput(
@@ -105,6 +126,9 @@ data class WorkInput(
     val captionStopped: Set<String> = emptySet(),
     val noSpeechAt: Map<String, Long> = emptyMap(),
     val downloads: List<Download> = emptyList(),
+    val translations: List<Translation> = emptyList(),
+    /** clips whose captions were generated lately */
+    val captioned: Set<String> = emptySet(),
     val busy: Set<String> = emptySet(),
     val exporting: Boolean = false,
     val checking: Boolean = false,
@@ -130,7 +154,7 @@ object WorkQueue {
     // ------------------------------------------------------------- from each source
 
     fun tasks(i: WorkInput): List<Task> = once(i, chain(videos(i) + sends(i) + syncs(i) + saves(i) + lineUps(i) + waveforms(i) +
-        captions(i) + downloads(i) + others(i), i.clips))
+        captions(i) + translations(i) + downloads(i) + others(i), i.clips, i.captioned))
 
     private fun fact(i: WorkInput, clipId: String) = i.clips[clipId]
     private fun session(i: WorkInput, file: String) = i.sessions[file] ?: (named(i, file).first to 0L)
@@ -320,6 +344,36 @@ object WorkQueue {
         }
     }
 
+    private fun translations(i: WorkInput): List<Task> = i.translations.mapNotNull { tr ->
+        val f = fact(i, tr.clipId) ?: return@mapNotNull null
+        val t = Task("tr:${tr.clipId}|${tr.lang}", WorkKind.TRANSLATE, f.name, f.session, WorkState.WAITING, clipId = tr.clipId, file = f.file, at = f.at,
+            units = f.seconds, startedAt = Int.MAX_VALUE.toLong(), doing = "Translating to ${tr.name}")
+        val before = i.captions[tr.clipId]
+        val failedDownload = tr.missing.firstOrNull { !it.mobile && it.why != null }
+        val failure = tr.failed?.takeIf { it != Translator.NO_MEMORY }
+        when {
+            // cancelled: kept under Skipped or stopped, also while the captions it follows are still to come
+            tr.stopped && (tr.pending || before is CaptionState.Making || before is CaptionState.Waiting) ->
+                t.copy(state = WorkState.STOPPED, why = "Translation cancelled", action = WorkKey.DO_IT)
+            // the captions come first: it follows them
+            before is CaptionState.Making || before is CaptionState.Waiting -> t.copy(why = "Starts when the captions are generated", cancel = true)
+            !tr.pending -> null
+            tr.cantRun -> t.copy(state = WorkState.NEEDS_YOU, why = TranslateNative.CANT_RUN)
+            tr.working -> t.copy(state = WorkState.WORKING, percent = tr.percent, cancel = true)
+            failedDownload != null -> t.copy(state = WorkState.NEEDS_YOU, why = failedDownload.why!!, action = WorkKey.TRY_AGAIN)
+            tr.missing.any { it.percent != null } -> t.copy(why = "Waiting for the download", cancel = true)
+            failure != null -> t.copy(state = WorkState.NEEDS_YOU, why = failure, action = WorkKey.TRY_AGAIN,
+                passing = Passing.AGAIN.takeIf { failure == Translator.STOPPED_WORKING })
+            tr.missing.any { it.mobile } -> t.copy(why = "Waiting for Wi-Fi", cancel = true)
+            tr.missing.isNotEmpty() -> t.copy(state = WorkState.NEEDS_YOU, why = "${tr.name} isn't on this phone", action = WorkKey.TRY_AGAIN)
+            else -> {
+                val why = tr.hold ?: tr.failed ?: "Next"
+                val waits = captionWait(t, CaptionState.Waiting(why, tr.canForce || tr.failed != null, true))
+                waits.copy(action = WorkKey.TRANSLATE_NOW.takeIf { waits.action != null })
+            }
+        }
+    }
+
     private fun captionWait(t: Task, s: CaptionState.Waiting): Task {
         val why = s.why
         val cause = when {
@@ -338,9 +392,11 @@ object WorkQueue {
 
     private fun downloads(i: WorkInput): List<Task> = i.downloads.mapNotNull { d ->
         val s = d.state
-        val t = Task("dl:${d.key}", WorkKind.DOWNLOAD, d.name, "", WorkState.WORKING, units = d.bytes.toDouble())
+        val t = Task("dl:${d.key}", WorkKind.DOWNLOAD, d.name, "", WorkState.WORKING, units = d.bytes.toDouble(), doing = if (d.language) "Language download" else "")
         when {
             s.percent != null -> t.copy(percent = s.percent, cancel = true)
+            // (a language's download has no settings to open: it can be given up)
+            s.mobile && d.language -> t.copy(state = WorkState.WAITING, why = "Waiting for Wi-Fi", cancel = true, passing = Passing.WIFI)
             s.mobile -> t.copy(state = WorkState.WAITING, why = "Waiting for Wi-Fi", cause = Cause.WIFI, action = WorkKey.SETTINGS, passing = Passing.WIFI)
             s.why != null -> t.copy(state = WorkState.NEEDS_YOU, why = s.why, action = if (s.why == CaptionNative.CANT_RUN) null else WorkKey.TRY_AGAIN,
                 passing = Passing.INTERNET.takeIf { !s.damaged && (s.why == "No internet" || s.why == "The connection was lost") })
@@ -366,10 +422,11 @@ object WorkQueue {
     /** A passing failure not yet tried again waits for its cause to end; one tried says so. */
     private fun once(i: WorkInput, tasks: List<Task>): List<Task> = tasks.map { t ->
         when {
-            t.state == WorkState.NEEDS_YOU && t.passing != null && t.id !in i.tried -> t.copy(state = WorkState.WAITING, action = null,
+            t.state == WorkState.NEEDS_YOU && t.passing != null && t.passing != Passing.AGAIN && t.id !in i.tried -> t.copy(state = WorkState.WAITING, action = null,
                 cause = if (t.passing == Passing.LINK && !i.connected) Cause.PC_AWAY else t.cause,
                 why = t.why.trimEnd('.') + ". Tries again by itself when " + when (t.passing) {
                     Passing.LINK -> "the PC is connected."; Passing.INTERNET -> "the internet is back."; Passing.WIFI -> "there is Wi-Fi."
+                    Passing.AGAIN -> ""
                 })
             t.id in i.tried -> t.copy(why = if (t.why.isEmpty()) TRIED else "$TRIED · ${t.why}")
             else -> t
@@ -378,11 +435,11 @@ object WorkQueue {
 
     /** The failures to try again now: their cause has ended, and they weren't tried before. */
     fun retries(raw: List<Task>, tried: Set<String>, connected: Boolean, online: Boolean, unmetered: Boolean): List<Task> = raw.filter { t ->
-        t.id !in tried && when (t.passing) { Passing.LINK -> connected; Passing.INTERNET -> online; Passing.WIFI -> unmetered; null -> false }
+        t.id !in tried && when (t.passing) { Passing.LINK -> connected; Passing.INTERNET -> online; Passing.WIFI -> unmetered; Passing.AGAIN -> true; null -> false }
     }
 
     /** As [tasks], with the passing failures still as they are, for [retries]. */
-    fun failures(i: WorkInput): List<Task> = (sends(i) + syncs(i) + saves(i) + downloads(i)).filter { it.passing != null }
+    fun failures(i: WorkInput): List<Task> = (sends(i) + syncs(i) + saves(i) + downloads(i) + translations(i)).filter { it.passing != null }
 
     // ------------------------------------------------------------- one row for one clip
 
@@ -394,10 +451,10 @@ object WorkQueue {
     fun queuedOnPc(t: Task) = t.state == WorkState.WAITING && t.job.isNotEmpty() &&
         (t.kind == WorkKind.EXTRACT || t.kind == WorkKind.PHONE_COPY || t.kind == WorkKind.PIECE)
 
-    private val ORDER = listOf(WorkKind.EXTRACT, WorkKind.PHONE_COPY, WorkKind.SEND, WorkKind.LINE_UP, WorkKind.WAVEFORM, WorkKind.CAPTIONS)
+    private val ORDER = listOf(WorkKind.EXTRACT, WorkKind.PHONE_COPY, WorkKind.SEND, WorkKind.LINE_UP, WorkKind.WAVEFORM, WorkKind.CAPTIONS, WorkKind.TRANSLATE)
 
     /** The steps of one clip that follow one another become one row. */
-    private fun chain(tasks: List<Task>, clips: Map<String, ClipFact>): List<Task> {
+    private fun chain(tasks: List<Task>, clips: Map<String, ClipFact>, captioned: Set<String>): List<Task> {
         val live = tasks.filter { it.clipId.isNotEmpty() && it.kind in ORDER && it.state != WorkState.STOPPED }.groupBy { it.clipId }
         val taken = HashSet<String>()
         val rows = live.mapNotNull { (_, all0) ->
@@ -411,11 +468,18 @@ object WorkQueue {
             val all = (its + lining).sortedBy { ORDER.indexOf(it.kind) }
             // being sent: it has been extracted
             val extracted = all.any { it.kind == WorkKind.SEND && it.job.isNotEmpty() } && all.none { it.kind == WorkKind.EXTRACT }
-            if (all.size + (if (extracted) 1 else 0) < 2) return@mapNotNull null
+            // being translated: its captions have just been generated
+            val translating = all.any { it.kind == WorkKind.TRANSLATE }
+            val generated = translating && all.none { it.kind == WorkKind.CAPTIONS } && its.first().clipId in captioned
+            if (all.size + (if (extracted) 1 else 0) + (if (generated) 1 else 0) < 2) return@mapNotNull null
             val now = all.firstOrNull { it.state == WorkState.NEEDS_YOU } ?: all.firstOrNull { it.state == WorkState.WORKING } ?: all.first()
             taken += all.map { it.id }
-            val steps = (if (extracted) listOf(Step(stepWords(WorkKind.EXTRACT), done = true)) else emptyList()) +
-                all.map { Step(stepWords(it.kind), current = it.id == now.id, percent = it.percent.takeIf { _ -> it.id == now.id }) }
+            // with a translation to follow, the steps are said in full: "Generating captions → Translating to French"
+            fun words(t: Task) = if (translating && t.kind == WorkKind.CAPTIONS) t.kind.words else t.doing.takeIf { t.kind == WorkKind.TRANSLATE } ?: stepWords(t.kind)
+            val earlier = listOfNotNull(Step(stepWords(WorkKind.EXTRACT), done = true).takeIf { extracted },
+                Step(WorkKind.CAPTIONS.words, done = true).takeIf { generated })
+            // (done steps stand where they happened)
+            val steps = (earlier + all.map { Step(words(it), current = it.id == now.id, percent = it.percent.takeIf { _ -> it.id == now.id }) })
             // the row keeps the current step's id, so its keys and its speed stay that step's
             now.copy(name = its.first().name, session = its.first().session, steps = steps)
         }
@@ -428,7 +492,7 @@ object WorkQueue {
         WorkKind.EXTRACT, WorkKind.PHONE_COPY, WorkKind.PIECE -> 0
         WorkKind.SEND -> 1
         WorkKind.SYNC, WorkKind.SAVE -> 2
-        WorkKind.CAPTIONS -> 3
+        WorkKind.CAPTIONS, WorkKind.TRANSLATE -> 3
         else -> 4
     }
 
@@ -450,7 +514,7 @@ object WorkQueue {
             val n = its.size
             val videos = its.all { lane(it.kind) <= 1 }
             val wait = "$n ${if (videos) "videos " else ""}wait"
-            val force = WorkKey.GENERATE_NOW.takeIf { its.any { x -> x.action == WorkKey.GENERATE_NOW } }
+            val force = its.firstNotNullOfOrNull { x -> x.action?.takeIf { it.isNow } }
             val (title, act) = when (t.cause) {
                 Cause.STREAM -> "$wait: OBS is streaming" to null
                 Cause.PC_AWAY -> "$wait: the PC isn't connected" to WorkKey.CONNECT
@@ -556,7 +620,7 @@ object WorkQueue {
     data class Past(val id: String, val kind: String, val name: String, val session: String = "", val why: String = "", val at: Long = 0,
                     val clipId: String = "", val file: String = "", val state: String = "DONE", val day: Long = 0,
                     /** when the failure it keeps happened, where that is known */
-                    val stamp: Long = 0)
+                    val stamp: Long = 0, val doing: String = "")
 
     const val MOST_PAST = 100
 
@@ -565,11 +629,11 @@ object WorkQueue {
         (add + had).distinctBy { it.id }.filter { now - it.at < DAY_MS }.sortedByDescending { it.at }.take(MOST_PAST)
 
     fun past(t: Task, why: String, now: Long, state: WorkState = WorkState.DONE) =
-        Past(t.id, t.kind.name, t.name, t.session, why, now, t.clipId, t.file, state.name, t.at, t.stamp)
+        Past(t.id, t.kind.name, t.name, t.session, why, now, t.clipId, t.file, state.name, t.at, t.stamp, t.doing)
 
     fun task(p: Past): Task? = runCatching {
         Task(p.id, WorkKind.valueOf(p.kind), p.name, p.session, WorkState.valueOf(p.state), why = p.why, clipId = p.clipId, file = p.file, at = p.day, startedAt = -p.at,
-            stamp = if (p.state == WorkState.STOPPED.name) p.at else p.stamp)
+            stamp = if (p.state == WorkState.STOPPED.name) p.at else p.stamp, doing = p.doing)
     }.getOrNull()
 
     /** What was finished, or switched off by the person, between [was] and [now]. */
@@ -578,7 +642,7 @@ object WorkQueue {
         fun done(t: Task, why: String) = add(past(t, why, at))
         val before = tasks(was).associateBy { it.id }
         // a chained clip's row stands for one step only, so each source is asked by itself
-        val raw = (videos(was) + sends(was) + captions(was) + syncs(was) + saves(was) + lineUps(was) + downloads(was)).associateBy { it.id }
+        val raw = (videos(was) + sends(was) + captions(was) + translations(was) + syncs(was) + saves(was) + lineUps(was) + downloads(was)).associateBy { it.id }
         for (j in now.jobs) if (j.done) raw["job:${j.id}"]?.let { t -> if (was.jobs.any { it.id == j.id && !it.done }) done(t, "Extracted") }
         for (key in was.coming.keys - now.coming.keys) {
             val saved = now.saved[key] ?: continue
@@ -592,6 +656,9 @@ object WorkQueue {
         }
         for (file in was.aac.keys - now.aac.keys) if (file in now.aacHere) raw["aac:$file"]?.let { done(it, "Saved to this phone") }
         for ((id, s) in now.captions) if (s is CaptionState.Ready && was.captions[id] is CaptionState.Making) raw["cap:$id"]?.let { done(it, "Captions generated") }
+        val waited = was.translations.filter { it.working }.map { it.clipId to it.lang }.toSet()
+        for (tr in now.translations) if (!tr.pending && !tr.stopped && (tr.clipId to tr.lang) in waited)
+            raw["tr:${tr.clipId}|${tr.lang}"]?.let { done(it, "Translated to ${tr.name}") }
         for ((entry, s) in was.swaps) if (s is SessionSwap.State.Working && entry !in now.swaps) raw["swap:$entry"]?.let { done(it, "OBS's sound is lined up") }
         for (d in now.downloads) if (d.state.ready && was.downloads.any { it.key == d.key && it.state.percent != null }) raw["dl:${d.key}"]?.let { done(it, "Downloaded") }
         val a = was.drawing; val b = now.drawing

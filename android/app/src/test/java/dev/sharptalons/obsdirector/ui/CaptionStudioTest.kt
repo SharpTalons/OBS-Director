@@ -74,11 +74,11 @@ class CaptionStudioTest {
         assertFalse(replacementOf(p, p.parts).captions.on)
     }
 
-    @Test fun theirLaneSitsAboveTheWords() {
+    @Test fun theirLaneIsInTheWordsGroupUnderTheWords() {
         val p = loadSound(StudioProject("k|${clip.id}|p"), clip)
-        val kinds = studioLanes(p, captions = true).map { it.kind }
-        assertEquals(kinds.indexOf(StudioLayerKind.WORDS) - 1, kinds.indexOf(StudioLayerKind.CAPTIONS))
-        assertFalse(StudioLayerKind.CAPTIONS in studioLanes(p).map { it.kind })
+        val kinds = studioRows(p, captions = true).map { it.kind }
+        assertEquals(kinds.indexOf(StudioLayerKind.WORDS) + 1, kinds.indexOf(StudioLayerKind.CAPTIONS))
+        assertFalse(StudioLayerKind.CAPTIONS in studioRows(p).map { it.kind })
     }
 
     @Test fun aFailedWriteAgainLeavesCorrectionsAsSafeAsBefore() {

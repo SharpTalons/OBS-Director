@@ -27,6 +27,9 @@ class WorkKeysTest {
         override fun captionsNow(clipId: String) = said("captionsNow $clipId")
         override fun captionsNext(clipId: String) = said("captionsNext $clipId")
         override fun captionsStop(clipId: String) = said("captionsStop $clipId")
+        override fun translateAgain(clipId: String, lang: String) = said("translateAgain $clipId $lang")
+        override fun translateNow(clipId: String, lang: String) = said("translateNow $clipId $lang")
+        override fun translateStop(clipId: String, lang: String) = said("translateStop $clipId $lang")
         override fun download(pack: String) = said("download $pack")
         override fun downloadStop(pack: String) = said("downloadStop $pack")
         override fun sendList(file: String) = said("sendList $file")
@@ -56,5 +59,12 @@ class WorkKeysTest {
         keys.cancel(task(WorkKind.EXTRACT))
         keys.generateNow(task(WorkKind.CAPTIONS)); keys.doNext(task(WorkKind.CAPTIONS))
         assertEquals(listOf("stopSend a.mkv|c7", "syncStop a.mkv", "saveStop a.mkv", "captionsStop c7", "downloadStop british", "captionsNow c7", "captionsNext c7"), calls)
+    }
+
+    @Test fun `A translation's keys are for its clip and language, and a language download's for that language`() {
+        val t = task(WorkKind.TRANSLATE, "tr:c7|fr")
+        keys.again(t); keys.generateNow(t); keys.cancel(t)
+        keys.again(task(WorkKind.DOWNLOAD, "dl:lang-en-fr")); keys.cancel(task(WorkKind.DOWNLOAD, "dl:lang-en-fr"))
+        assertEquals(listOf("translateAgain c7 fr", "translateNow c7 fr", "translateStop c7 fr", "download lang-en-fr", "downloadStop lang-en-fr"), calls)
     }
 }

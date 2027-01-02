@@ -63,20 +63,26 @@ internal object CaptionRewrite {
      * the person's corrections as safe as they were.
      */
     fun settle(clipId: String, state: CaptionState) {
-        val now = CaptionStore.of(clipId) ?: return
         val was = before[clipId]
-        if (state is CaptionState.Failed && CaptionEdits.writingAgain(now)) {
-            before.remove(clipId)
-            CaptionStore.save(CaptionEdits.takeBack(now))
-        } else if (was != null && now.madeAt > was.madeAt && now.lines.isEmpty() && was.lines.isNotEmpty()) {
-            before.remove(clipId)
-            CaptionStore.save(was.copy(madeAt = now.madeAt))
-            Director.toast("No speech found. Your captions are as they were.")
+        var asItWas = false
+        // read and written in one step: a translation stored meanwhile isn't lost
+        CaptionStore.change(clipId) { now ->
+            when {
+                now == null -> null
+                state is CaptionState.Failed && CaptionEdits.writingAgain(now) -> { before.remove(clipId); CaptionEdits.takeBack(now) }
+                was != null && now.madeAt > was.madeAt && now.lines.isEmpty() && was.lines.isNotEmpty() -> {
+                    before.remove(clipId)
+                    asItWas = true
+                    was.copy(madeAt = now.madeAt)
+                }
+                else -> null
+            }
         }
+        if (asItWas) Director.toast("No speech found. Your captions are as they were.")
     }
 
     fun ask(clipId: String) {
-        CaptionStore.of(clipId)?.let { before[clipId] = it; CaptionStore.save(CaptionEdits.release(it)) }
+        CaptionStore.change(clipId) { now -> now?.let { before[clipId] = it; CaptionEdits.release(it) } }
         CaptionMaker.again(clipId)
     }
 }
@@ -119,7 +125,7 @@ internal fun captionDo(act: CaptionAct, r: Recording, c: Clip, setup: () -> Unit
     when (act) {
         CaptionAct.EDIT -> CaptionsEditing.open(r, c)
         CaptionAct.SETUP -> setup()
-        CaptionAct.AGAIN -> { CaptionStore.of(c.id)?.let { if (CaptionEdits.writingAgain(it)) CaptionStore.save(CaptionEdits.takeBack(it)) }; CaptionMaker.again(c.id) }
+        CaptionAct.AGAIN -> { CaptionStore.change(c.id) { it?.takeIf(CaptionEdits::writingAgain)?.let(CaptionEdits::takeBack) }; CaptionMaker.again(c.id) }
         CaptionAct.REGENERATE -> { CaptionRewrite.ask(c.id); if (!CaptionModel.stateFor(CaptionSettings.language.value).ready) setup() }
         CaptionAct.NOW -> CaptionMaker.force(c.id)
         CaptionAct.CANCEL -> { CaptionRewrite.before.remove(c.id); CaptionMaker.cancel(c.id) }
@@ -136,6 +142,9 @@ internal fun CaptionsCard(r: Recording, c: Clip) {
     if (silent) return
     var setup by remember { mutableStateOf(false) }
     CaptionCardView(words) { words.act?.let { act -> captionDo(act, r, c) { setup = true } } }
+    // each second language that isn't done, in the words the other pages use
+    val all by CaptionStore.all.collectAsState()
+    all[c.id]?.let { captions -> captions.tracks.forEach { TrackNotice(captions, it.lang, named = true) } }
     if (setup) CaptionSetupSheet { setup = false }
 }
 

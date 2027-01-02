@@ -25,7 +25,9 @@ data class Captions(val clip: String, val language: String, val fromMs: Long, va
     val byHand: Boolean = false,
     /** while being written again as asked: the lines whose "edited" mark was taken off (null: none asked), when the
      * captions then there were made, and [byHand] as it was: put back if the writing fails */
-    val letGo: List<String>? = null, val letGoAt: Long = 0, val letGoByHand: Boolean = false) {
+    val letGo: List<String>? = null, val letGoAt: Long = 0, val letGoByHand: Boolean = false,
+    /** the second captions: the same lines in other languages */
+    val tracks: List<CaptionTrack> = emptyList()) {
     val toCheck: Int get() = lines.sumOf { l -> l.words.count { it.unsure } }
 }
 

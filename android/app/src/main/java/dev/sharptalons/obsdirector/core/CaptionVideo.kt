@@ -14,6 +14,9 @@ import kotlinx.serialization.Serializable
  * The captions on a picture: which show when in a project, where they go on a frame and how they are drawn. One place for
  * the preview and the finished video, so they are the same.
  */
+/** One layer of captions on the picture: its lines, its look and its language ("" the captions themselves). */
+class CaptionLayer(val lines: List<CaptionLine>, val style: CaptionStyle, val lang: String = "")
+
 internal object CaptionVideo {
     /**
      * [lines] (session time) as a project made of [parts] shows them, in the project's time. [sessionAt] is the session time
@@ -21,10 +24,15 @@ internal object CaptionVideo {
      * through by a split or a cut-out stays one line.
      */
     fun onParts(lines: List<CaptionLine>, parts: List<VideoPart>, sessionAt: (VideoPart) -> Long?): List<CaptionLine> {
+        var at = 0L
+        return onPieces(lines, parts.map { p -> (at to p).also { at += p.lengthMs } }, sessionAt)
+    }
+
+    /** [onParts] for pieces that each say where in the project they start, in order. */
+    fun onPieces(lines: List<CaptionLine>, pieces: List<Pair<Long, VideoPart>>, sessionAt: (VideoPart) -> Long?): List<CaptionLine> {
         val out = ArrayList<CaptionLine>()
         val seen = HashMap<String, Int>()
-        var at = 0L
-        for (p in parts) {
+        for ((at, p) in pieces) {
             val s0 = sessionAt(p)
             if (s0 != null) for (line in lines) {
                 val words = line.words.filter { (it.fromMs + it.toMs) / 2 - s0 in 0 until p.lengthMs && it.text.isNotBlank() }
@@ -45,7 +53,6 @@ internal object CaptionVideo {
                     out += line.copy(id = if (n == 1) line.id else "${line.id}#$n", fromMs = from, toMs = to, words = moved)
                 }
             }
-            at += p.lengthMs
         }
         return out.sortedBy { it.fromMs }
     }
@@ -134,12 +141,54 @@ internal object CaptionVideo {
         return if (before >= 0 && t - lines[before].toMs < HOLD_MS) before else -1
     }
 
-    private const val HOLD_MS = 600L
+    const val HOLD_MS = 600L
 
     /** One word placed: its place in the line, its left edge, baseline and width on the frame. */
     data class Word(val index: Int, val text: String, val x: Float, val baseline: Float, val width: Float)
 
-    data class Laid(val box: WordsLayout.Box, val words: List<Word>, val size: Float, val pad: Float, val rows: Int)
+    data class Laid(val box: WordsLayout.Box, val words: List<Word>, val size: Float, val pad: Float, val rows: Int) {
+        /** the same, [by] lower */
+        fun down(by: Float) = copy(box = WordsLayout.Box(box.left, box.top + by, box.right, box.bottom + by), words = words.map { it.copy(baseline = it.baseline + by) })
+    }
+
+    /** A layer's line as it is placed at a moment. */
+    class Drawn(val layer: CaptionLayer, val line: CaptionLine, val laid: Laid) {
+        val rect: RectF get() = RectF(laid.box.left, laid.box.top, laid.box.right, laid.box.bottom)
+    }
+
+    private fun unspaced(lang: String) = lang.isNotEmpty() && Languages.isUnspaced(lang)
+    private fun rightToLeft(lang: String) = lang.isNotEmpty() && Languages.isRightToLeft(lang)
+
+    /** The pieces a line written without spaces may be broken between: words, where the language's are known. */
+    fun pieces(text: String, lang: String): List<String> {
+        val it = java.text.BreakIterator.getLineInstance(java.util.Locale.forLanguageTag(lang))
+        it.setText(text)
+        val out = ArrayList<String>()
+        var from = it.first()
+        var to = it.next()
+        while (to != java.text.BreakIterator.DONE) { out += text.substring(from, to); from = to; to = it.next() }
+        return out.ifEmpty { listOf(text) }
+    }
+
+    private fun strongly(word: String, rtl: Boolean): Boolean {
+        for (c in word) when (Character.getDirectionality(c)) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return rtl
+            Character.DIRECTIONALITY_LEFT_TO_RIGHT, Character.DIRECTIONALITY_EUROPEAN_NUMBER -> return !rtl
+        }
+        return false
+    }
+
+    /** A row of a right-to-left line from left to right on screen: backwards, but words read from the left keep their order. */
+    fun <T> visual(row: List<T>, text: (T) -> String): List<T> {
+        val out = ArrayList<T>()
+        var latin = ArrayList<T>()
+        for (w in row.asReversed()) {
+            if (strongly(text(w), rtl = false)) latin.add(w)
+            else { out += latin.asReversed(); latin = ArrayList(); out += w }
+        }
+        out += latin.asReversed()
+        return out
+    }
 
     private const val MAX_SHARE = 0.88f
     private const val SMALLEST = 0.4f
@@ -149,7 +198,7 @@ internal object CaptionVideo {
      * and smaller until they fit; Big bold shows two short rows of them at a time and One word only the one being said. Low
      * in the frame unless [style] says where, clear of the bottom of an upright one, and always inside it.
      */
-    fun layout(words: List<String>, w: Int, h: Int, style: CaptionStyle, m: WordsLayout.Metrics, lit: Int = -1): Laid? {
+    fun layout(words: List<String>, w: Int, h: Int, style: CaptionStyle, m: WordsLayout.Metrics, lit: Int = -1, lang: String = ""): Laid? {
         if (words.none { it.isNotBlank() }) return null
         val look = style.preset
         val u = minOf(w, h) / 1080f
@@ -158,9 +207,10 @@ internal object CaptionVideo {
         val bar = if (look.left) 14 * u else 0f
         val wide = w * MAX_SHARE - 2 * pad - bar
         val all = words.mapIndexed { i, t -> i to if (look.capitals) t.uppercase(java.util.Locale.ROOT) else t }
-        var shown = if (look.word == SpokenWord.ALONE) listOf(all[lit.coerceIn(0, all.lastIndex)]) else all
+        // without spaces a "word" is only somewhere a line may break: never shown alone, and nothing between them
+        var shown = if (look.word == SpokenWord.ALONE && !unspaced(lang)) listOf(all[lit.coerceIn(0, all.lastIndex)]) else all
         var size = start
-        fun space() = m.width(" ", size, true) * if (look.word == SpokenWord.BOX) 1.4f else 1f
+        fun space() = if (unspaced(lang)) 0f else m.width(" ", size, true) * if (look.word == SpokenWord.BOX) 1.4f else 1f
         fun width(row: List<Pair<Int, String>>) = row.sumOf { m.width(it.second, size, true).toDouble() }.toFloat() + space() * (row.size - 1)
         fun rows(limit: Float): List<List<Pair<Int, String>>> {
             val rows = ArrayList<MutableList<Pair<Int, String>>>()
@@ -211,7 +261,7 @@ internal object CaptionVideo {
         rows.forEachIndexed { n, row ->
             var x = left + if (look.left) pad + bar else (bw - width(row)) / 2
             val base = top + 0.75f * pad - asc + n * lh
-            for ((i, word) in row) {
+            for ((i, word) in if (rightToLeft(lang)) visual(row) { it.second } else row) {
                 val ww = m.width(word, size, true)
                 out += Word(i, word, x, base, ww)
                 x += ww + space()
@@ -231,25 +281,81 @@ internal object CaptionVideo {
         override fun descent(size: Float, bold: Boolean) = set(size).fontMetrics.descent
     }
 
-    private data class Key(val words: List<CaptionWord>, val w: Int, val h: Int, val look: String, val x: Float, val y: Float, val scale: Float, val word: Int)
+    private data class Key(val words: List<CaptionWord>, val w: Int, val h: Int, val look: String, val x: Float, val y: Float, val scale: Float, val word: Int, val lang: String)
 
     private val kept = object : LinkedHashMap<Key, Laid?>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Key, Laid?>) = size > 48
     }
 
     /** [layout], worked out once for a line, look, place and size: a frame only draws it. */
-    fun cachedLayout(words: List<CaptionWord>, w: Int, h: Int, style: CaptionStyle, lit: Int, m: () -> WordsLayout.Metrics): Laid? {
+    fun cachedLayout(words: List<CaptionWord>, w: Int, h: Int, style: CaptionStyle, lit: Int, lang: String = "", m: () -> WordsLayout.Metrics): Laid? {
         // only these two looks place differently as the words are said
         val word = if (style.preset == CaptionLook.BIG || style.preset == CaptionLook.ONE_WORD) lit else -1
-        val key = Key(words, w, h, style.look, style.x, style.y, style.scale, word)
+        val key = Key(words, w, h, style.look, style.x, style.y, style.scale, word, lang)
         synchronized(kept) {
             if (kept.containsKey(key)) return kept[key]
-            return layout(words.map { it.text }, w, h, style, m(), lit).also { kept[key] = it }
+            val texts = if (unspaced(lang)) pieces(words.joinToString("") { it.text }, lang) else words.map { it.text }
+            return layout(texts, w, h, style, m(), lit, lang).also { kept[key] = it }
         }
     }
 
-    private fun laid(w: Int, h: Int, line: CaptionLine, t: Long, style: CaptionStyle): Laid? =
-        cachedLayout(line.words, w, h, style, maxOf(0, litWord(line, t))) { PaintMetrics(style.preset) }
+    private fun laid(w: Int, h: Int, line: CaptionLine, t: Long, style: CaptionStyle, lang: String = "",
+                     m: (CaptionLook) -> WordsLayout.Metrics = ::PaintMetrics): Laid? =
+        cachedLayout(line.words, w, h, style, maxOf(0, litWord(line, t)), lang) { m(style.preset) }
+
+    private fun placedByPerson(s: CaptionStyle) = s.x >= 0 || s.y >= 0
+
+    private fun overlap(a: WordsLayout.Box, b: WordsLayout.Box) = a.left < b.right && b.left < a.right && a.top < b.bottom - 0.5f && b.top < a.bottom - 0.5f
+
+    /**
+     * Every layer's line at [t] on a [w]×[h] frame, the captions themselves first. One layer alone is where it always was.
+     * With more, those the person hasn't placed stack up from the usual place in order, each directly under the one before,
+     * clear of any that were placed; should they not fit, all of them are drawn a little smaller.
+     */
+    fun stack(w: Int, h: Int, layers: List<CaptionLayer>, t: Long, metrics: (CaptionLook) -> WordsLayout.Metrics = ::PaintMetrics): List<Drawn> {
+        val on = layers.filter { it.style.on }.mapNotNull { layer -> shownAt(layer.lines, t, layer.style).takeIf { it >= 0 }?.let { layer to layer.lines[it] } }
+        var shrink = 1f
+        while (true) {
+            val drawn = on.mapNotNull { (layer, line) ->
+                val style = if (shrink == 1f || placedByPerson(layer.style)) layer.style else layer.style.copy(scale = layer.style.scale * shrink)
+                laid(w, h, line, t, style, layer.lang, metrics)?.let { Drawn(layer, line, it) }
+            }
+            if (layers.size < 2 || drawn.size < 2) return drawn
+            val (fixed, free) = drawn.partition { placedByPerson(it.layer.style) }
+            if (free.isEmpty()) return drawn
+            val gap = 8f * minOf(w, h) / 1080f
+            val tall = free.sumOf { (it.laid.box.bottom - it.laid.box.top).toDouble() }.toFloat() + gap * (free.size - 1)
+            val bottom = free.maxOf { it.laid.box.bottom }
+            // under the first captions where those were placed, else up from the usual bottom
+            val first = fixed.firstOrNull { it.layer.lang.isEmpty() }
+            var top = when {
+                first != null && first.laid.box.bottom + gap + tall <= h -> first.laid.box.bottom + gap
+                first != null -> first.laid.box.top - gap - tall
+                else -> bottom - tall
+            }.coerceAtLeast(0f)
+            val taken = fixed.map { it.laid.box }.toMutableList()
+            val moved = ArrayList<Drawn>()
+            var fits = true
+            for (d in free) {
+                val height = d.laid.box.bottom - d.laid.box.top
+                var at = top
+                var box = d.laid.down(at - d.laid.box.top).box
+                // clear of what was placed: under it if there is room, else over it
+                var tries = 0
+                while (tries++ < 8) {
+                    val hit = taken.firstOrNull { overlap(it, box) } ?: break
+                    at = if (hit.bottom + gap + height <= h) hit.bottom + gap else hit.top - gap - height
+                    box = d.laid.down(at - d.laid.box.top).box
+                }
+                if (at < -0.5f || box.bottom > h + 0.5f || taken.any { overlap(it, box) }) fits = false
+                moved += Drawn(d.layer, d.line, d.laid.down(at - d.laid.box.top))
+                taken += box
+                top = box.bottom + gap
+            }
+            if (fits || shrink < 0.45f) return drawn.map { d -> moved.firstOrNull { it.layer === d.layer } ?: d }
+            shrink *= 0.9f
+        }
+    }
 
     /** The paints of one drawing thread (the screen's, the export's): set again for each frame, never made again. */
     private class Brushes {
@@ -268,9 +374,27 @@ internal object CaptionVideo {
     private fun alpha(colour: Int, a: Int) = (colour and 0xFFFFFF) or (a.coerceIn(0, 255) shl 24)
 
     /** [line] as it is at [t] on a [w]×[h] frame: the one drawing for the preview, the small pictures, the captions page and the video. */
-    fun draw(canvas: Canvas, w: Int, h: Int, line: CaptionLine, t: Long, style: CaptionStyle) {
+    fun draw(canvas: Canvas, w: Int, h: Int, line: CaptionLine, t: Long, style: CaptionStyle, lang: String = "") {
+        val laid = laid(w, h, line, t, style, lang) ?: return
+        drawLaid(canvas, w, h, Drawn(CaptionLayer(listOf(line), style, lang), line, laid), t)
+    }
+
+    /** Whether any of them shows between [fromMs] and [toMs]. */
+    fun within(lines: List<CaptionLine>, more: List<CaptionLayer>, fromMs: Long, toMs: Long): Boolean =
+        (sequenceOf(lines) + more.asSequence().map { it.lines }).any { l -> l.any { it.toMs + HOLD_MS > fromMs && it.fromMs < toMs } }
+
+    /** Every layer at [t], as [stack] places them. */
+    fun draw(canvas: Canvas, w: Int, h: Int, layers: List<CaptionLayer>, t: Long) {
+        for (d in stack(w, h, layers, t)) drawLaid(canvas, w, h, d, t)
+    }
+
+    private fun drawLaid(canvas: Canvas, w: Int, h: Int, drawn: Drawn, t: Long) {
+        val line = drawn.line
+        val style = drawn.layer.style
+        val laid = drawn.laid
         val look = style.preset
-        val laid = laid(w, h, line, t, style) ?: return
+        // without spaces no word is told apart: the line shows whole
+        val whole = unspaced(drawn.layer.lang)
         val u = minOf(w, h) / 1080f
         val box = laid.box
         val brush = brushes.get()!!
@@ -296,7 +420,7 @@ internal object CaptionVideo {
         }
         if (look.left) style.edge?.let { brush.fill.color = it; canvas.drawRect(box.left, box.top, box.left + 10 * u, box.bottom, brush.fill) }
         val said = litWord(line, t)
-        val lit = if (look.word == SpokenWord.BOX || look.word == SpokenWord.COLOUR && style.lit) said else -1
+        val lit = if (!whole && (look.word == SpokenWord.BOX || look.word == SpokenWord.COLOUR && style.lit)) said else -1
         if (look.word == SpokenWord.BOX) laid.words.firstOrNull { it.index == lit }?.let { word ->
             val side = 0.14f * laid.size
             brush.rect.set(word.x - side, word.baseline + paint.ascent(), word.x + word.width + side, word.baseline + paint.descent())
@@ -304,7 +428,7 @@ internal object CaptionVideo {
             canvas.drawRoundRect(brush.rect, 14 * u, 14 * u, brush.fill)
         }
         // Build up: only what has been said, each where it will stay
-        fun there(word: Word) = look.word != SpokenWord.BUILD || word.index <= maxOf(0, said)
+        fun there(word: Word) = whole || look.word != SpokenWord.BUILD || word.index <= maxOf(0, said)
         val edge = style.edge.takeIf { look.outline > 0 }
         if (edge != null) {
             val stroke = brush.stroke.apply { typeface = paint.typeface; textSize = laid.size; color = edge; strokeWidth = laid.size * look.outline }
@@ -336,23 +460,28 @@ internal object CaptionVideo {
      */
     @androidx.annotation.OptIn(UnstableApi::class)
     internal class Overlay(private val lines: List<CaptionLine>, private val style: CaptionStyle, private val w: Int, private val h: Int,
-                           private val offsetMs: Long) : BitmapOverlay() {
+                           private val offsetMs: Long, private val more: List<CaptionLayer> = emptyList()) : BitmapOverlay() {
+        private val layers = listOf(CaptionLayer(lines, style)) + more
         private var first = Long.MAX_VALUE
-        private var shown: Pair<Int, Int>? = null
+        private var shown: List<Pair<Int, Int>>? = null
         private var bitmap: android.graphics.Bitmap? = null
 
         override fun getBitmap(presentationTimeUs: Long): android.graphics.Bitmap {
             // each item's own clock: its first frame is 0
             if (presentationTimeUs < first) first = presentationTimeUs
             val t = offsetMs + (presentationTimeUs - first) / 1000
-            val i = shownAt(lines, t, style)
-            val still = style.preset.word == SpokenWord.NONE || style.preset.word == SpokenWord.COLOUR && !style.lit && style.preset != CaptionLook.BIG
-            val key = i to (if (i >= 0 && !still) litWord(lines[i], t) else -1)
+            // what is on each layer and which of its words is lit: drawn again only when that changes
+            val key = layers.map { layer ->
+                val style = layer.style
+                val i = if (style.on) shownAt(layer.lines, t, style) else -1
+                val still = style.preset.word == SpokenWord.NONE || style.preset.word == SpokenWord.COLOUR && !style.lit && style.preset != CaptionLook.BIG
+                i to (if (i >= 0 && !still) litWord(layer.lines[i], t) else -1)
+            }
             val had = bitmap
             if (had != null && key == shown) return had
             val out = had ?: androidx.core.graphics.createBitmap(w, h)
             out.eraseColor(android.graphics.Color.TRANSPARENT)
-            if (i >= 0) draw(Canvas(out), w, h, lines[i], t, style)
+            draw(Canvas(out), w, h, layers, t)
             bitmap = out; shown = key
             return out
         }

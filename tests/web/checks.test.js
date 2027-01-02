@@ -1753,12 +1753,23 @@ async function openRow(page, name) {
 	await list(page).locator('.pj-open', { hasText: name }).click();
 	await studio(page).waitFor();
 }
-/** New project; [kind] chooses where the clip has both ('sound' or 'video'). */
-async function newProject(page, kind) {
-	await list(page).getByRole('button', { name: 'New project' }).click();
-	if (kind) await list(page).getByRole('button', { name: kind === 'video' ? /^With the video/ : /^With the sound/ }).click();
-	await studio(page).waitFor();
+/** The editor on a project not stored yet, as a new one was (the browser starts none any more; the editor still can). */
+const newEditor = (page, { clip = 'c1', name = 'Project 1' } = {}) => page.evaluate(async ({ clip, name }) => {
+	const r = recordings.find((x) => x.clips.some((c) => c.id === clip)), c = r.clips.find((x) => x.id === clip);
+	await openStudio(r, c, null, { key: r.file + '|' + c.id + '|' + newId(), name, isNew: true });
+}, { clip, name });
+/** A saved project of the clip, as the editor first makes one, kept from before. */
+async function savedProject(page, { clip = 'c1', name = 'Project 1' } = {}) {
+	await newEditor(page, { clip, name });
+	await page.evaluate(async () => {
+		const at = Date.now();
+		await Projects.save(Object.assign({}, document.querySelector('dialog.studio').studio.p, { createdAt: at, updatedAt: at }));
+	});
+	await studio(page).getByRole('button', { name: 'Close the project' }).click();
+	await studio(page).waitFor({ state: 'detached' });
 }
+/** The page reads what a test put in the database behind its back. */
+const seen = (page) => page.evaluate(async () => { await Projects.records(); render(); });
 /** Leaves the editor by [how] and waits for the list to be read again. */
 async function leaveToList(page, how) {
 	const before = await list(page).getAttribute('data-read');
@@ -1785,8 +1796,7 @@ const csCheck = (name, pc, body) => check('Clip Studio: ' + name, { recordings: 
 const sound = () => {};
 
 csCheck('words added and left without exporting are there when it is opened again', sound, async (page) => {
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await addWords(page, 'My words');
 	await backToList(page);
 	await closeList(page);
@@ -1798,8 +1808,7 @@ csCheck('words added and left without exporting are there when it is opened agai
 
 csCheck('words are there when the clip’s video has come in between', withVideo, async (page) => {
 	const jobs = await page.evaluate(() => { const j = booth.jobs; booth.jobs = []; return j; });
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await addWords(page, 'My words');
 	await backToList(page);
 	await closeList(page);
@@ -1820,6 +1829,8 @@ const mine = { id: 'm', text: 'My words', line2: '', x: -1, y: -1, scale: 1, kin
 const keepRecords = (page, records) => page.evaluate(async (records) => {
 	const db = await idb.open();
 	await new Promise((res) => { const tx = db.transaction('studio', 'readwrite'); for (const [job, p] of records) tx.objectStore('studio').put({ job, v: 2, at: p.updatedAt, p: Object.assign({ key: job }, p) }); tx.oncomplete = res; });
+	await Projects.records();
+	render();
 }, records);
 const worked = () => [['session-a|c1', released({ words: [...released().words, mine], dirty: true })]];
 
@@ -1852,6 +1863,7 @@ csCheck('old records of both kinds are named by their age, exported and trimmed 
 
 csCheck('what the older video studio kept is a project too', withVideo, async (page) => {
 	await page.evaluate(() => VS.keep('j', { words: [{ id: 'w', kind: 'text', text: 'Long ago', from: 0, to: 4000 }], photos: [] }));
+	await seen(page);
 	await openList(page);
 	assert.match((await rowNames(page))[0], /^Project 1, video/);
 	await openRow(page, 'Project 1');
@@ -1866,6 +1878,8 @@ const keepOld = (page) => page.evaluate(async () => {
 	c.getContext('2d').fillRect(0, 0, 40, 30);
 	const blob = await new Promise((ok) => c.toBlob(ok, 'image/png'));
 	await VS.keep('j', { words: [{ id: 'w', kind: 'text', text: 'Long ago', from: 0, to: 4000 }], photos: [{ id: 'ph', blob, look: 'corner', corner: 'tr', size: 'm', from: 0, to: 4000 }] });
+	await Projects.records();
+	render();
 });
 const oneCheck = (name, pc, body) => check('Clip Studio: ' + name, { recordings: oneFile(), pc }, async (page, thePc) => {
 	await serveVideo(page, 'walk.webm');
@@ -1943,30 +1957,35 @@ oneCheck('the old video work’s own row deletes, with Undo, without touching th
 	assert.deepEqual(await kinds(page), ['sound']);
 });
 
-const OLDER = 'Older video projects show once connected to the PC.';
-check('Clip Studio: with the PC away, old video work isn’t called no projects', { recordings: oneFile(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
+/** The Welcome clip's page, open. */
+async function welcomePage(page) {
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	await page.locator('dialog.ci-page').waitFor();
+}
+const studioKeyOn = (page) => page.locator('dialog.ci-page').getByRole('button', { name: /^Clip Studio/ });
+
+check('Clip Studio: old video work alone is a way in only once the PC says whose it is', { recordings: oneFile(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
 	await keepSound(page, 'one.mkv', { seconds: 60 });
-	await openList(page);
-	await list(page).getByText('No projects yet', { exact: true }).waitFor();
-	assert.equal(await list(page).getByText(OLDER).count(), 0, 'nothing old kept: as ever');
-	await closeList(page);
 	await keepOld(page);
-	await openList(page);
-	await list(page).getByText(OLDER, { exact: true }).waitFor();
-	assert.equal(await list(page).getByText('No projects yet').count(), 0);
+	await welcomePage(page);
+	assert.equal(await studioKeyOn(page).count(), 0);
+	await page.evaluate(() => { booth.jobs = [{ id: 'j', file: 'one.mkv', clipId: 'c1', n: 1, state: 'done', created: 1 }]; render(); });
+	await studioKeyOn(page).click();
+	await list(page).locator('.pj-row').waitFor();
+	assert.deepEqual(await storedKeys(page), ['j']);
 });
 
-csCheck('with the PC there, old work of a job it no longer has says nothing', sound, async (page) => {
+csCheck('old work of a job the PC no longer has is no way in, and is kept', sound, async (page) => {
 	await keepOld(page);
-	await openList(page);
-	await list(page).getByText('No projects yet', { exact: true }).waitFor();
-	assert.equal(await list(page).getByText('Older video projects').count(), 0);
+	await welcomePage(page);
+	assert.equal(await studioKeyOn(page).count(), 0);
+	assert.deepEqual(await storedKeys(page), ['j']);
 });
 
 /* ---------------- the Fill key ---------------- */
 csCheck('the Fill key is lit while the picture fills the frame, and not as Fit', sound, async (page) => {
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
 	const key = studio(page).locator('.ex-key[data-key="fill"]');
 	const look = () => key.evaluate((k) => [k.textContent, k.classList.contains('on'), k.getAttribute('aria-pressed')]);
@@ -1978,13 +1997,19 @@ csCheck('the Fill key is lit while the picture fills the frame, and not as Fit',
 });
 
 csCheck('several projects each keep their own work, the one worked on last first', sound, async (page) => {
-	await openList(page);
-	await list(page).getByText('No projects yet', { exact: true }).waitFor();
-	await list(page).getByText('Start one with this clip. It saves by itself as you work.').waitFor();
-	for (const words of ['First', 'Second']) { await newProject(page); await addWords(page, words); await page.clock.runFor(61000); await backToList(page); }
+	for (const [name, words] of [['Project 1', 'First'], ['Project 2', 'Second']]) {
+		await savedProject(page, { name });
+		if (!await list(page).count()) await openList(page);
+		await until(() => rowsOf(page).filter({ hasText: name }).count(), (n) => n === 1, 'listed');
+		await openRow(page, name);
+		await addWords(page, words);
+		await page.clock.runFor(61000);
+		await backToList(page);
+	}
 	assert.deepEqual((await rowNames(page)).map((n) => n.split(',')[0]), ['Project 2', 'Project 1']);
-	/* left without any change: not kept, and its number is free again */
-	await newProject(page);
+	/* a new one left without any change isn't kept */
+	await newEditor(page, { name: 'Project 3' });
+	await studio(page).waitFor();
 	await backToList(page);
 	assert.equal(await rowsOf(page).count(), 2);
 	await openRow(page, 'Project 1');
@@ -1997,14 +2022,15 @@ csCheck('several projects each keep their own work, the one worked on last first
 	assert.ok((await storedKeys(page)).every((k) => /^session-a\|c1\|.+/.test(k)));
 });
 
-csCheck('New project asks video or sound when the clip has both, and both are kept', withVideo, async (page) => {
+csCheck('a clip’s sound and video projects both open, and are renamed in the editor', withVideo, async (page) => {
+	await keepRecords(page, [...worked(), ['one.mkv|c1', releasedVideo({ words: [mine], dirty: true, updatedAt: dec(27, 9, 0) })]]);
 	await openList(page);
-	await list(page).getByRole('button', { name: 'New project' }).click();
-	await list(page).getByRole('button', { name: /^With the sound.*Photos, words and music over the sound/ }).click();
+	await list(page).locator('.pj-open[aria-label*=", sound, "]').click();
 	await studio(page).waitFor();
 	await addWords(page, 'On the sound');
 	await backToList(page);
-	await newProject(page, 'video');
+	await list(page).locator('.pj-open[aria-label*=", video, "]').click();
+	await studio(page).waitFor();
 	assert.equal(await page.evaluate(() => document.querySelector('dialog.studio').studio.p.kind), 'video');
 	await studio(page).getByRole('button', { name: 'More' }).click();
 	await studio(page).getByRole('menuitem', { name: 'Rename project' }).click();
@@ -2027,9 +2053,6 @@ csCheck('Rename starts with the name selected, takes 60 characters and no empty 
 	await field.fill('Christmas welcome');
 	await field.press('Enter');
 	await list(page).locator('.pj-words b', { hasText: 'Christmas welcome' }).waitFor();
-	/* the next new one still counts from the highest number in use */
-	await newProject(page);
-	await studio(page).getByRole('heading', { name: 'Project 1' }).waitFor();
 });
 
 csCheck('Delete project goes at once with Undo, and for good after that', sound, async (page) => {
@@ -2037,14 +2060,18 @@ csCheck('Delete project goes at once with Undo, and for good after that', sound,
 	const remove = async () => { await list(page).getByRole('button', { name: 'More about Project 1' }).click(); await page.getByRole('menuitem', { name: 'Delete project' }).click(); };
 	await openList(page);
 	await remove();
-	await list(page).getByText('No projects yet', { exact: true }).waitFor();
+	await list(page).locator('.pj-row').waitFor({ state: 'detached' });
 	await list(page).getByRole('button', { name: 'Undo' }).click();
 	await list(page).locator('.pj-row').waitFor();
 	await remove();
-	await list(page).getByText('No projects yet', { exact: true }).waitFor();
+	await list(page).locator('.pj-row').waitFor({ state: 'detached' });
 	assert.deepEqual(await storedKeys(page), ['session-a|c1'], 'still kept while Undo is offered');
 	await page.clock.runFor(7000);
 	await until(() => storedKeys(page), (k) => !k.length, 'deleted');
+	/* the last one: the page closes, and the clip's page under it has no key for it */
+	await list(page).waitFor({ state: 'detached' });
+	await page.locator('dialog.ci-page').waitFor();
+	assert.equal(await studioKeyOn(page).count(), 0);
 });
 
 check('Clip Studio: the list opens without the PC, and a video project says why it can’t be opened', { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
@@ -2055,8 +2082,6 @@ check('Clip Studio: the list opens without the PC, and a video project says why 
 	await list(page).locator('.pj-open', { hasText: 'Video' }).click();
 	await page.getByText(/Couldn't open the video|Couldn’t open the video/).waitFor();
 	assert.equal(await studio(page).count(), 0);
-	/* only the sound is possible: a new one starts at once */
-	await newProject(page);
 });
 
 csCheck('projects of a clip that still exists are never cleared away', sound, async (page) => {
@@ -2067,32 +2092,34 @@ csCheck('projects of a clip that still exists are never cleared away', sound, as
 });
 
 csCheck('Close on the list goes back to where Clip Studio was opened from, the player too', sound, async (page) => {
+	await savedProject(page);
 	await playWelcome(page);
 	await page.locator('.pl-tool', { hasText: 'Clip Studio' }).click();
 	await list(page).locator('.pj-h').waitFor();
-	await newProject(page);
+	await openRow(page, 'Project 1');
 	await backToList(page);
 	await closeList(page);
 	await page.clock.runFor(1000);
 	await page.locator('dialog.pl-page').waitFor();
 });
 
-csCheck('Edit audio from a project comes back into it, also one not yet kept', sound, async (page) => {
-	await openList(page);
-	await newProject(page);
-	const key = () => page.evaluate(() => document.querySelector('dialog.studio').studio.p.key);
-	const there = async () => { await studio(page).getByRole('tab', { name: 'Sound' }).click(); await studio(page).getByRole('button', { name: /^Edit audio/ }).click(); await page.getByRole('button', { name: 'Save as copy' }).waitFor(); await page.getByRole('button', { name: 'Close the editor' }).click(); await studio(page).waitFor(); };
-	const first = await key();
-	await there();
-	assert.equal(await key(), first);
-	assert.deepEqual(await storedKeys(page), []);
-	await addWords(page, 'Kept');
-	await there();
-	assert.equal(await key(), first);
-	assert.deepEqual(await wordsIn(page), ['Welcome', 'Kept']);
-	await backToList(page);
-	assert.equal(await rowsOf(page).count(), 1);
-});
+for (const kept of [true, false]) {
+	csCheck('Edit audio from a project comes back into it' + (kept ? '' : ', also one not yet kept'), sound, async (page) => {
+		if (kept) await openNew(page); else { await savedProject(page, { name: 'Other' }); await openList(page); await newEditor(page); await studio(page).waitFor(); }
+		const key = () => page.evaluate(() => document.querySelector('dialog.studio').studio.p.key);
+		const there = async () => { await studio(page).getByRole('tab', { name: 'Sound' }).click(); await studio(page).getByRole('button', { name: /^Edit audio/ }).click(); await page.getByRole('button', { name: 'Save as copy' }).waitFor(); await page.getByRole('button', { name: 'Close the editor' }).click(); await studio(page).waitFor(); };
+		const first = await key();
+		await there();
+		assert.equal(await key(), first);
+		assert.equal((await storedKeys(page)).length, 1);
+		await addWords(page, 'Kept');
+		await there();
+		assert.equal(await key(), first);
+		assert.deepEqual(await wordsIn(page), ['Welcome', 'Kept']);
+		await backToList(page);
+		assert.equal(await rowsOf(page).count(), kept ? 1 : 2);
+	});
+}
 
 csCheck('the list is centred and 720 wide at most, and nothing is cut with large text', sound, async (page) => {
 	await keepRecords(page, [['session-a|c1|abc', released({ name: 'A long name for the welcome and the notices at Christmas', createdAt: 1, words: [mine], dirty: true })]]);
@@ -2103,7 +2130,7 @@ csCheck('the list is centred and 720 wide at most, and nothing is cut with large
 	await page.setViewportSize({ width: 360, height: 740 });
 	await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
 	const got = await list(page).evaluate((d) => ({ wide: d.querySelector('.pj-body').scrollWidth <= d.querySelector('.pj-body').clientWidth, lines: [...d.querySelectorAll('.pj-words small')].every((x) => x.scrollWidth <= x.clientWidth + 1),
-		keys: ['.pj-more', '.pj-open', '.pj-foot .btn'].map((q) => d.querySelector(q).getBoundingClientRect()).every((r) => r.width >= 48 && r.height >= 48), row: d.querySelector('.pj-row').offsetHeight >= 72 }));
+		keys: ['.pj-more', '.pj-open', '.ex-top button'].map((q) => d.querySelector(q).getBoundingClientRect()).every((r) => r.width >= 48 && r.height >= 48), row: d.querySelector('.pj-row').offsetHeight >= 72 }));
 	assert.deepEqual(got, { wide: true, lines: true, keys: true, row: true });
 });
 
@@ -2112,7 +2139,8 @@ csCheck('the list is centred and 720 wide at most, and nothing is cut with large
 const inStudio = (page) => page.evaluate(() => { const d = document.querySelector('dialog.studio'), p = d.studio.p, S = d.studio.S; return { words: p.words.map((w) => w.text), t: Math.round(S.t), tab: S.tab, pps: Math.round(S.pps * 100) / 100 }; });
 /** What is stored of the clip's one project. */
 const stored = (page) => page.evaluate(async () => { const all = await Projects.all(); return all.length ? { words: all[0].p.words.map((w) => w.text), music: all[0].p.music && all[0].p.music.name, at: all[0].p.words.map((w) => w.fromMs) } : null; });
-const openNew = async (page) => { await openList(page); await newProject(page); };
+/** A saved project, open in the editor over the clip's list. */
+const openNew = async (page) => { await savedProject(page); await openList(page); await openRow(page, 'Project 1'); };
 
 csCheck('a project comes back to the words, the playhead, the tab and the zoom; a tab asked for wins', sound, async (page) => {
 	await openNew(page);
@@ -2192,8 +2220,7 @@ const notes = (page) => page.evaluate(() => Notes.keys());
 const all = (page) => page.evaluate(async () => (await Projects.all()).filter((x) => x.v === 2).map((x) => ({ name: x.p.name, words: x.p.words.map((w) => w.text), photos: x.p.photos.length + x.p.shots.length, blobs: [...x.p.photos, ...x.p.shots].every((y) => y.blob instanceof Blob) })));
 /** A project with 'First' in the database, open again. */
 async function withFirst(page) {
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await addWords(page, 'First');
 	await until(() => all(page), (p) => p.length === 1 && p[0].words.includes('First'), 'stored');
 }
@@ -2217,9 +2244,9 @@ for (const how of ['abort', 'hold']) {
 }
 
 csCheck('a new project that never reached the database comes back, name and all', sound, async (page) => {
-	await openList(page);
 	await never(page);
-	await newProject(page);
+	await newEditor(page);
+	await studio(page).waitFor();
 	await addWords(page, 'Brand new');
 	await studio(page).getByRole('button', { name: 'More' }).click();
 	await studio(page).getByRole('menuitem', { name: 'Rename project' }).click();
@@ -2287,12 +2314,13 @@ csCheck('a note never brings back a project deleted for good in another tab, or 
 });
 
 csCheck('with localStorage full or blocked, saving works as it did', sound, async (page) => {
+	await savedProject(page);
 	await openList(page);
 	await page.evaluate(() => {
 		const set = Storage.prototype.setItem;
 		Storage.prototype.setItem = function (k, v) { if (k.includes('studio')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); };
 	});
-	await newProject(page);
+	await openRow(page, 'Project 1');
 	await addWords(page, 'No room');
 	await backToList(page);
 	assert.deepEqual((await all(page)).map((p) => p.words), [['Welcome', 'No room']]);
@@ -2323,8 +2351,7 @@ csCheck('the bottom bar fits 320 wide with large text, and is as it was elsewher
 for (const junk of ['null', '{}', '"abc"', '[null]', '{"session-a|c1|zz":"abc"}']) {
 	csCheck('junk in localStorage (' + junk + ') stops nothing: a project saves and closes', sound, async (page) => {
 		await page.evaluate((junk) => { for (const k of ['studioGone', 'studioDrafts', 'studioNote:session-a|c1|zz']) localStorage.setItem('obsdirector.' + k, junk); }, junk);
-		await openList(page);
-		await newProject(page);
+		await openNew(page);
 		await addWords(page, 'Still saved');
 		await backToList(page);
 		assert.deepEqual((await all(page)).map((p) => p.words), [['Welcome', 'Still saved']]);
@@ -2345,8 +2372,8 @@ csCheck('work waiting to be written isn’t written back once another tab has de
 	await two.evaluate((key) => Projects.delete(key), key);
 	await two.close();
 	await page.evaluate(() => { window.full = false; });
-	/* the list tries what is waiting again as it is read */
-	await page.evaluate(() => document.querySelector('dialog.cs-projects').refresh());
+	/* what waits is tried again, as the list does when it is read (it may have closed itself: nothing left) */
+	await page.evaluate(() => Projects.retry());
 	await until(() => page.evaluate(() => Projects.unsaved.size), (n) => !n, 'let go');
 	assert.deepEqual(await all(page), []);
 	assert.equal(await page.evaluate((key) => Notes.isGone(key), key), true, 'still known to be deleted');
@@ -2356,7 +2383,6 @@ csCheck('work waiting to be written isn’t written back once another tab has de
 
 for (const [age, at] of [['newer', 5000], ['older', 1500]]) {
 	csCheck('a note that gives way to a ' + age + ' version from another tab is said', sound, async (page) => {
-		await openList(page);
 		await page.evaluate(async (at) => {
 			await Projects.save({ key: 'session-a|c1|w', kind: 'sound', name: 'Theirs', updatedAt: at, parts: [], words: [], shots: [], photos: [] });
 			Notes.put({ key: 'session-a|c1|w', kind: 'sound', name: 'Mine', updatedAt: 3000, parts: [], words: [], shots: [], photos: [] }, { seen: [1000], had: true });
@@ -2370,6 +2396,7 @@ for (const [age, at] of [['newer', 5000], ['older', 1500]]) {
 const twoJobs = (pc) => { withVideo(pc); pc.jobs.push(Object.assign({}, pc.jobs[0], { id: 'j2', created: 2 })); };
 csCheck('two older records of one clip have a row each, and deleting one keeps the other', twoJobs, async (page) => {
 	await page.evaluate(async () => { for (const [job, text] of [['j', 'First job'], ['j2', 'Second job']]) await VS.keep(job, { words: [{ id: 'w', kind: 'text', text, from: 0, to: 4000 }], photos: [] }); });
+	await seen(page);
 	await openList(page);
 	assert.equal(await rowsOf(page).count(), 2);
 	const opened = [];
@@ -2498,7 +2525,7 @@ for (const [what, give] of [
 		await give(page);
 		await backToList(page);
 		await closeList(page);
-		assert.deepEqual(await storedKeys(page), []);
+		assert.deepEqual((await kept1(page)).map((k) => [k.shots, k.music]), [[0, null]]);
 		await page.evaluate(() => go());
 		await until(() => kept1(page), (k) => k.length === 1 && (what === 'a photo' ? k[0].shots === 1 : k[0].music === 'song.wav'), 'landed');
 		await openList(page);
@@ -2718,7 +2745,7 @@ csCheck('a record that can’t be read doesn’t stop the list, and isn’t clea
 csCheck('a project deleted isn’t brought back by anything late; Undo brings it back whole', sound, async (page) => {
 	await keepRecords(page, worked());
 	await openList(page);
-	const remove = async () => { await list(page).getByRole('button', { name: 'More about Project 1' }).click(); await page.getByRole('menuitem', { name: 'Delete project' }).click(); await list(page).getByText('No projects yet', { exact: true }).waitFor(); };
+	const remove = async () => { await list(page).getByRole('button', { name: 'More about Project 1' }).click(); await page.getByRole('menuitem', { name: 'Delete project' }).click(); await list(page).locator('.pj-row').waitFor({ state: 'detached' }); };
 	const land = () => page.evaluate(() => Studios.land('session-a|c1', (p) => Object.assign({}, p, { shape: 'square' }), () => null));
 	await remove();
 	await land();
@@ -2752,9 +2779,9 @@ csCheck('a project deleted in another tab isn’t brought back by the one still 
 const listed = () => { const r = recordings.find((x) => x.file === 'session-a'); return Projects.forClip(r, r.clips[0]).then((got) => got.list.map((e) => e.p.words.map((w) => w.text).join())); };
 
 csCheck('a project written while the list is being read isn’t missed', sound, async (page) => {
-	await openList(page);
 	await full(page);
-	await newProject(page);
+	await newEditor(page);
+	await studio(page).waitFor();
 	await addWords(page, 'Waiting');
 	/* with the words: an earlier copy without them can be waiting first */
 	await until(() => page.evaluate(() => [...Projects.unsaved.values()].some((p) => (p.words || []).some((w) => w.text === 'Waiting'))), Boolean, 'waiting to be written');
@@ -3333,6 +3360,7 @@ const videoPair = () => [session('a', dec(26, 10, 0), 60, [['one.mkv', 0, 60]], 
 
 check('Videos lists every finished video under the day it was made, newest first', { recordings: videoPair(), pc: made3 }, async (page) => {
 	await connected(page);
+	await keepRecords(page, [['one.mkv|c1', releasedVideo({ words: [mine], dirty: true })]]);
 	await tab(page, 'Recordings');
 	const key = page.getByRole('button', { name: /^Videos, 3/ });
 	await until(() => key.boundingBox(), (b) => b && b.height >= 48, 'a key at least 48 tall');
@@ -3472,8 +3500,7 @@ check('Averaging and Speed stand on the Spectrum page with its example', {}, asy
 
 check('deleting a clip that has Clip Studio projects asks about them: Delete or Keep', { recordings: two(), pc: (pc) => { pc.answer = 'denied'; } }, async (page) => {
 	await keepSound(page, 'session-a', { seconds: 60 });
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await addWords(page, 'First');
 	await backToList(page);
 	await closeList(page);
@@ -3967,8 +3994,7 @@ check('sharing the video copies the note and says to paste it', { recordings: ta
 check('Clip Studio’s export is shared with the note, from the same sheet', { recordings: talk(), pc: offline }, async (page) => {
 	await keepTalk(page);
 	await page.reload();
-	await openList(page);
-	await newProject(page);
+	await openNew(page);
 	await addWords(page, 'First');
 	await studio(page).getByRole('button', { name: 'Export', exact: true }).click();
 	await studio(page).getByRole('button', { name: 'Export video' }).click();
@@ -3982,6 +4008,153 @@ check('Clip Studio’s export is shared with the note, from the same sheet', { r
 	await until(() => page.evaluate(() => window.sent), (s) => s.length === 1 && s[0].text === 'Welcome', 'shared with the note');
 	await box.waitFor({ state: 'detached' });
 	assert.equal(await studio(page).count(), 1, 'still in Clip Studio');
+});
+
+/* ---------------- Clip Studio is leaving the browser version ---------------- */
+
+const LEAVING = 'Clip Studio is leaving the browser version';
+const leavingRow = (page) => page.locator('#view .pj-line');
+const projectsSheet = (page) => page.getByRole('dialog', { name: 'Clip Studio projects' });
+const playerTools = (page) => page.locator('dialog.pl-page .pl-tool-label').allTextContents();
+const clipKeysSaid = (page) => page.locator('dialog.ci-page .cp-label').allTextContents();
+/** Clips with videos the browser can play. */
+const made3Served = (pc) => { made3(pc); pc.on['video.fetch'] = () => ({ state: 'ready', token: 't' }); };
+/** Every record of the studio store, its pictures as their sizes. */
+const records = (page) => page.evaluate(async () => JSON.stringify(await Projects.records(), (k, v) => (v instanceof Blob ? 'blob ' + v.size : v)));
+
+check('Clip Studio leaving: a clip without projects has no way in anywhere', { recordings: videoPair(), pc: made3Served }, async (page) => {
+	await serveVideo(page, 'walk.webm');
+	await connected(page);
+	await keepSound(page, 'session-a', { seconds: 60, at: 5 * MIN });
+	await tab(page, 'Recordings');
+	const none = async (what) => assert.equal(await page.getByRole('button', { name: /Clip Studio/ }).count() + await page.getByRole('menuitem', { name: /Clip Studio/ }).count(), 0, what);
+	await none('Recordings');
+	assert.equal(await leavingRow(page).count(), 0);
+	await page.getByRole('button', { name: /^Videos, 3/ }).click();
+	await page.locator('.vd-row').first().waitFor();
+	await none('Videos');
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).waitFor();
+	await page.getByRole('button', { name: 'More for Clip 1' }).click();
+	await page.getByRole('dialog').getByText('Edit audio').waitFor();
+	await none('the row’s menu');
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	await page.locator('dialog.ci-page').waitFor();
+	assert.deepEqual(await clipKeysSaid(page), ['Edit note', 'Edit audio', 'Share']);
+	const wide = await page.locator('dialog.ci-page .cp-key').evaluateAll((all) => all.map((k) => Math.round(k.getBoundingClientRect().width)));
+	assert.ok(Math.max(...wide) - Math.min(...wide) <= 1, 'even keys: ' + wide);
+	await page.keyboard.press('Escape');
+	await page.locator('dialog.ci-page').waitFor({ state: 'detached' });
+	await playWelcome(page);
+	assert.deepEqual(await playerTools(page), ['Edit note', 'Edit audio', 'Share']);
+	await page.evaluate(() => { const r = recordings.find((x) => x.file === 'session-a'), c = r.clips[0]; watchVideo(r, c, latestVideos('one.mkv')[c.id], 'one.mkv'); });
+	await page.locator('dialog.pl-page .pl-pic.video').waitFor();
+	assert.deepEqual(await playerTools(page), ['Edit note', 'Edit audio', 'Share']);
+});
+
+check('Clip Studio leaving: a clip with a project has its ways in, once the projects are read', { recordings: videoPair(), pc: made3Served }, async (page) => {
+	await serveVideo(page, 'walk.webm');
+	await connected(page);
+	await keepSound(page, 'session-a', { seconds: 60, at: 5 * MIN });
+	await keepRecords(page, [['one.mkv|c1', releasedVideo({ words: [mine], dirty: true })]]);
+	/* read late: the page is drawn again when they are in */
+	await page.addInitScript(() => { const all = IDBObjectStore.prototype.getAll; IDBObjectStore.prototype.getAll = function (...a) { const q = all.apply(this, a); if (this.name !== 'studio') return q; const held = {}; q.onsuccess = () => setTimeout(() => { held.result = q.result; held.onsuccess && held.onsuccess(); }, 1500); return held; }; });
+	await page.reload();
+	await connected(page);
+	await tab(page, 'Recordings');
+	await page.clock.runFor(2000);
+	await leavingRow(page).waitFor();
+	await page.getByRole('button', { name: /^Videos, 3/ }).click();
+	await page.locator('.vd-row').last().getByRole('button', { name: /^Clip Studio/ }).waitFor();
+	assert.equal(await page.getByRole('button', { name: /^Clip Studio/ }).count(), 1, 'only the clip with a project');
+	await tab(page, 'Recordings');
+	await page.getByRole('button', { name: 'More for Clip 1' }).click();
+	await page.getByRole('dialog').getByRole('button', { name: 'Clip Studio' }).waitFor();
+	await page.keyboard.press('Escape');
+	await page.getByRole('button', { name: /^Clip info: Welcome/ }).click();
+	assert.deepEqual((await clipKeysSaid(page)), ['Edit note', 'Edit audio', 'Clip Studio', 'Share']);
+	await page.keyboard.press('Escape');
+	await page.locator('dialog.ci-page').waitFor({ state: 'detached' });
+	await playWelcome(page);
+	assert.deepEqual(await playerTools(page), ['Edit note', 'Edit audio', 'Clip Studio', 'Share']);
+	await page.evaluate(() => { const r = recordings.find((x) => x.file === 'session-a'), c = r.clips[0]; watchVideo(r, c, latestVideos('one.mkv')[c.id], 'one.mkv'); });
+	await page.locator('dialog.pl-page .pl-pic.video').waitFor();
+	assert.deepEqual(await playerTools(page), ['Edit note', 'Edit audio', 'Clip Studio', 'Share']);
+});
+
+csCheck('no New project, a notice, and no way to a clip without projects', sound, async (page) => {
+	await keepRecords(page, worked());
+	await openList(page);
+	const text = await list(page).innerText();
+	assert.match(text, /Clip Studio is leaving the browser version\s+Finish and export the projects you want to keep\. New ones are made in the Android app\./);
+	assert.equal(await list(page).getByRole('button', { name: /New project/ }).count(), 0);
+	assert.equal(await list(page).locator('.pj-leaving svg').count(), 1);
+	/* the other clip has none: not offered in the editor */
+	await openRow(page, 'Project 1');
+	await studio(page).getByRole('button', { name: 'More' }).click();
+	await studio(page).getByRole('menuitem', { name: 'Rename project' }).waitFor();
+	assert.equal(await studio(page).getByRole('menuitem', { name: 'Choose another clip' }).count(), 0);
+});
+
+const threeProjects = () => [...worked(), ['session-a|c1|abc', released({ name: 'Another', words: [mine], dirty: true })], ['session-a|c2|x', released({ name: 'Talk', words: [mine], dirty: true })], ['session-a|gone', released({ dirty: true })]];
+
+csCheck('Recordings has one row for the projects; its sheet lists the clips and opens them', sound, async (page) => {
+	await tab(page, 'Recordings');
+	assert.equal(await leavingRow(page).count(), 0);
+	await keepRecords(page, threeProjects());
+	await leavingRow(page).waitFor();
+	/* the one of a clip that isn't here can't be opened, and isn't counted */
+	assert.equal(await leavingRow(page).innerText(), LEAVING + '\n3 projects to finish');
+	await until(() => leavingRow(page).boundingBox(), (b) => b && b.height >= 44, 'a row at least 44 tall');
+	await leavingRow(page).click();
+	const rows = projectsSheet(page).locator('.ci-row');
+	await rows.first().waitFor();
+	assert.deepEqual(await rows.evaluateAll((all) => all.map((b) => [b.querySelector('b').textContent, b.querySelector('small').textContent])),
+		[['Clip 1 – Welcome', 'Sat 26 Dec · 2 projects'], ['Clip 2 – Sermon', 'Sat 26 Dec · 1 project']]);
+	await rows.nth(1).click();
+	await list(page).locator('.pj-row').waitFor();
+	assert.deepEqual((await rowNames(page)).map((n) => n.split(', ')[0]), ['Talk']);
+	/* the editor's other clip is the one with projects */
+	await openRow(page, 'Talk');
+	await studio(page).getByRole('button', { name: 'More' }).click();
+	await studio(page).getByRole('menuitem', { name: 'Choose another clip' }).waitFor();
+	await page.keyboard.press('Escape');
+	await backToList(page);
+	/* the last of that clip: the page closes onto the sheet it came from */
+	await list(page).getByRole('button', { name: 'More about Talk' }).click();
+	await page.getByRole('menuitem', { name: 'Delete project' }).click();
+	await list(page).getByRole('button', { name: 'Undo' }).waitFor();
+	await page.clock.runFor(7000);
+	await list(page).waitFor({ state: 'detached' });
+	await until(() => rows.count(), (n) => n === 1, 'one clip left');
+	assert.equal(await leavingRow(page).innerText(), LEAVING + '\n2 projects to finish');
+});
+
+csCheck('deleting the last project closes the page and takes the row away', sound, async (page) => {
+	await keepRecords(page, worked());
+	await tab(page, 'Recordings');
+	assert.equal(await leavingRow(page).innerText(), LEAVING + '\n1 project to finish');
+	await leavingRow(page).click();
+	await projectsSheet(page).locator('.ci-row').click();
+	await list(page).getByRole('button', { name: 'More about Project 1' }).click();
+	await page.getByRole('menuitem', { name: 'Delete project' }).click();
+	await page.clock.runFor(7000);
+	await list(page).waitFor({ state: 'detached' });
+	await projectsSheet(page).waitFor({ state: 'detached' });
+	assert.equal(await leavingRow(page).count(), 0);
+});
+
+csCheck('loading this version over an older one’s projects loses nothing', sound, async (page) => {
+	await keepRecords(page, threeProjects().slice(0, 3));
+	await keepOld(page);
+	await page.evaluate(() => VS.keep('old', { words: [{ id: 'w', kind: 'text', text: 'Older still', from: 0, to: 4000 }], photos: [] }));
+	const before = await records(page);
+	await page.reload();
+	await connected(page);
+	await tab(page, 'Recordings');
+	await leavingRow(page).waitFor();
+	assert.equal(await records(page), before);
 });
 
 describe('the browser version', { concurrency: 3 }, () => {

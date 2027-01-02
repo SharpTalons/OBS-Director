@@ -101,6 +101,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- a video being made to share goes on when the app is left -->
+        <service
+            android:name=".service.ShareService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- Shares cache/update/ (res/xml/file_paths.xml) with the installer, one grant at a time. -->
         <provider
             android:name="androidx.core.content.FileProvider"

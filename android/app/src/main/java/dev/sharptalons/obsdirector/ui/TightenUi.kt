@@ -66,32 +66,21 @@ import kotlin.math.roundToInt
 
 private const val LISTEN_KEY = "tighten"
 
-/** The clip page's Tighten card: cut out the quiet parts, or, once done, Undo. */
+/** The clip page's Tighten row: cut out the quiet parts, or, once done, Undo. */
 @Composable
 internal fun TightenCard(r: Recording, c: Clip, onTighten: () -> Unit) {
     val done = Tighten.of(c) != null
-    val big = bigText()
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surface).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        val key: @Composable () -> Unit = {
-            if (done) PagePill("Undo") { undoTighten(r.file, c.id) }
-            else PagePill("Tighten", onClick = onTighten)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(T.secondaryContainer), contentAlignment = Alignment.Center) { TightenIcon() }
-            Column(Modifier.weight(1f).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }) {
-                Text(if (done) "Tightened" else "Tighten", style = Type.bodyLarge.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
-                Text(if (done) "${clipLength(Tighten.cutOutMs(c))} of quiet cut out" else "Cut out the quiet parts", style = Type.body.copy(color = T.text2))
-            }
-            if (!big) key()
-        }
-        if (big) Box(Modifier.align(Alignment.End)) { key() }
+    ToolLine({ TightenIcon() }, if (done) "Tightened" else "Tighten",
+        if (done) "${clipLength(Tighten.cutOutMs(c))} of quiet cut out" else "Cut out the quiet parts", live = true) {
+        if (done) PagePill("Undo") { undoTighten(r.file, c.id) }
+        else PagePill("Tighten", onClick = onTighten)
     }
 }
 
 /** |→←| */
 @Composable
 private fun TightenIcon() {
-    val ink = T.onSecondaryContainer
+    val ink = T.primary
     Canvas(Modifier.size(24.dp).clearAndSetSemantics { }) {
         val u = size.width / 24f
         val w = 2f * u

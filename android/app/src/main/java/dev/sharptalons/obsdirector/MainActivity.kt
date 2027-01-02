@@ -37,6 +37,8 @@ object MainIntents {
     var startOpen: String? = null
     /** Set just before the app opens another one on purpose (share, settings, the installer), so a playing video doesn't go into the small window over it. */
     @Volatile var leavingOnPurpose = false
+    /** the app is on the screen */
+    @Volatile var inFront = false
     fun openElsewhere(context: android.content.Context, intent: android.content.Intent) {
         leavingOnPurpose = true
         context.startActivity(intent)
@@ -168,6 +170,7 @@ class MainActivity : ComponentActivity() {
      * plays carry on in the service, with the bubble to come back; the live picture stops, and a clip's video waits paused.
      */
     override fun onStop() {
+        MainIntents.inFront = false
         val v = dev.sharptalons.obsdirector.ui.VideoNow
         // the small video window was closed, or the video hadn't loaded yet: it goes, so it can't start by itself later
         if (v.pip.value || !v.ready.value) v.close() else v.pause()
@@ -193,6 +196,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         MainIntents.leavingOnPurpose = false
         if (!closing && !isFinishing) Director.appFront()
+        MainIntents.inFront = true
         dev.sharptalons.obsdirector.service.BubbleService.hide(this)
         dev.sharptalons.obsdirector.core.PhoneVideos.retry()
         if (videoWasOn) {

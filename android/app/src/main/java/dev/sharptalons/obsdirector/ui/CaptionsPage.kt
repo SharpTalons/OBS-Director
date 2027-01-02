@@ -682,6 +682,7 @@ private fun CaptionScreen(player: StudioPlayer?, aspect: Float, lines: List<Capt
     }
     val still = CaptionsForShots.frame
     Box(Modifier.aspectRatio(aspect)) {
+        KeepScreenOn(player?.playing == true)
         if (still != null) androidx.compose.foundation.Image(still, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop)
         else AndroidView(factory = { ctx ->
             SurfaceView(ctx).apply {

@@ -157,7 +157,7 @@ internal fun SessionSheet(s: ListSession, r: Recording, all: List<Recording>, pl
             line?.let { SwapRow(it) { act -> swapDo(r, act) } }
             Column {
                 val bare = r.clips.sortedBy { it.startMs }.filter { it.note.isBlank() }
-                if (bare.isNotEmpty()) MenuRow(Icons.Outlined.Edit, if (bare.size == 1) "Add a note to the clip without one" else "Add notes to the ${bare.size} clips without one") {
+                if (bare.isNotEmpty()) MenuRow(Icons.Outlined.Edit, if (bare.size == 1) "Name the clip without one" else "Name the ${bare.size} clips without one") {
                     done(); NoteAsk.open(r.file, bare.first().id)
                 }
                 if (r.segments.isNotEmpty()) {

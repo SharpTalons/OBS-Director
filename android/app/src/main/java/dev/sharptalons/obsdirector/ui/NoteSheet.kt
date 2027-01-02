@@ -61,12 +61,13 @@ import dev.sharptalons.obsdirector.audio.ClipPlayer
 import dev.sharptalons.obsdirector.core.Clip
 import dev.sharptalons.obsdirector.core.ClipStore
 import dev.sharptalons.obsdirector.core.Director
+import dev.sharptalons.obsdirector.core.Exports
 import dev.sharptalons.obsdirector.core.Recording
 import dev.sharptalons.obsdirector.core.Tag
 import kotlinx.coroutines.launch
 
 /*
- * Edit note (0.30): one sheet for a clip's note and tags, the same from Monitor's dock and tiles, Clip info, Recordings
+ * Rename: one page for a clip's name and tags, the same from Monitor's dock and tiles, Clip info, Recordings
  * and the players. It is mounted once by AppShell over everything, so nothing under it (a minute passing, the next clip
  * starting, the connection dropping, the screen turning) closes it or loses what was typed.
  */
@@ -107,7 +108,9 @@ internal object NoteAsk {
     /** The draft for [c], made the first time the sheet shows it. */
     internal fun draftFor(c: Clip, used: List<String>): Draft = draft ?: run {
         val all = distinctTags(Tag.entries.map { it.id } + c.tags + used)
-        Draft(c.note, c.tags, c.note, c.tags, tagOrder(c.tags, all)).also { draft = it }
+        // a clip saved as a copy has a name of its own; the rest go by their note
+        val name = c.title.ifBlank { c.note }
+        Draft(name, c.tags, name, c.tags, tagOrder(c.tags, all)).also { draft = it }
     }
 
     internal fun moveTo(file: String, clipId: String) { draft = null; open = open?.copy(file = file, clipId = clipId) ?: For(file, clipId) }
@@ -121,10 +124,14 @@ internal object NoteAsk {
 internal fun saveClipNote(file: String, clipId: String, note: String, tags: List<String>): Boolean {
     if (Director.noteFor.value?.second?.id == clipId) { Director.saveNote(note, tags); return true }
     val c = ClipStore.recordings.value.firstOrNull { it.file == file }?.clips?.firstOrNull { it.id == clipId } ?: return false
-    ClipStore.updateClip(file, c.copy(note = note.trim(), tags = tags))
-    Director.toast(c.copy(note = note.trim()).shortName() + " saved")
+    val made = renamed(c, note).copy(tags = tags)
+    ClipStore.updateClip(file, made)
+    Director.toast(made.shortName() + " saved")
     return true
 }
+
+/** [c] called [name]: its own name where it has one, else its note. */
+internal fun renamed(c: Clip, name: String): Clip = if (c.title.isBlank()) c.copy(note = name.trim()) else c.copy(title = name.trim())
 
 /** AppShell's one place for the note sheet. */
 @Composable
@@ -166,8 +173,8 @@ private fun NoteSheet(r: Recording, c: Clip, all: List<Recording>, voice: Boolea
         val tags = tagsToSave(d.tags, if (d.adding) d.typed else "")
         return saveClipNote(r.file, c.id, d.note, tags)
     }
-    val title = if (c.number > 0 && c.title.isBlank()) "Clip ${c.number}" else clipTitle(r, c)
-    BoxSheet(title, clipLength(c.keptMs) + " · " + recordingTitle(r), onClose = { NoteAsk.close() }, closeName = "Close the note",
+    val fileName = remember(r, c, d.note) { Exports.clipFileName(r, renamed(c, d.note)) }
+    BoxSheet("Rename", null, full = true, onClose = { NoteAsk.close() }, closeName = "Close Rename",
         closeAtStart = true, onCloseAsk = if (d.changed || voiceHold.finishing) ({ asking = true }) else null,
         head = {
             // play the clip under the sheet, to hear what to write
@@ -178,12 +185,12 @@ private fun NoteSheet(r: Recording, c: Clip, all: List<Recording>, voice: Boolea
             }
             Text(if (waiting) "Saving…" else "Save", style = Type.body.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = T.onPrimary),
                 modifier = Modifier.heightIn(min = 48.dp).clip(CircleShape).background(T.primary)
-                    .clickable(role = Role.Button, onClickLabel = "Save the note") { afterWords { if (save()) NoteAsk.close() } }.padding(horizontal = 22.dp).wrapContentHeight())
+                    .clickable(role = Role.Button, onClickLabel = "Save") { afterWords { if (save()) NoteAsk.close() } }.padding(horizontal = 22.dp).wrapContentHeight())
         },
         foot = if (next == null && place == null) null else ({
             // saves this one and moves on, so a whole service is named in one go
             val nextKey = @Composable {
-                if (next != null) Text("Next clip without a note ›", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
+                if (next != null) Text("Next clip without a name ›", style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = T.primary),
                     modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) {
                         afterWords { if (save()) { NoteAsk.noted += c.id; NoteAsk.moveTo(r.file, next.id) } }
                     }.padding(horizontal = 8.dp).wrapContentHeight())
@@ -197,29 +204,36 @@ private fun NoteSheet(r: Recording, c: Clip, all: List<Recording>, voice: Boolea
                 nextKey()
             }
         })) {
+        BoxLabel("Name")
         NoteField(d, c.id, voice, voiceHold) { voiceSays = it }
         if (voiceSays.isNotEmpty()) Text(voiceSays, style = Type.small, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(T.surfaceHigh).padding(horizontal = 18.dp, vertical = 14.dp)
+            .semantics(mergeDescendants = true) { }) {
+            Text("Its files will be called", style = Type.meta.copy(color = T.text2))
+            Text(fileName, style = Type.bodyLarge.copy(fontWeight = FontWeight.SemiBold))
+        }
+        BoxLabel("Tags")
         TagGroup(d.order, state = { t -> if (hasTag(d.tags, t)) ToggleableState.On else ToggleableState.Off },
             onTap = { t -> d.tags = if (hasTag(d.tags, t)) d.tags.filterNot { tagLabel(it).equals(tagLabel(t), ignoreCase = true) } else d.tags + t },
             typed = d.typed, onTyped = { d.typed = it }, adding = d.adding, onAdding = { d.adding = it },
             onAdd = { typed -> withNewTag(d.order, typed)?.let { (order, t) -> d.order = order; if (!hasTag(d.tags, t)) d.tags = d.tags + t }; d.typed = ""; d.adding = false })
     }
-    if (asking) BoxSheet("Keep changes?", "Your note for ${c.shortName()} isn't saved yet.", onClose = { asking = false },
+    if (asking) BoxSheet("Keep changes?", "Your changes to ${c.shortName()} aren't saved yet.", onClose = { asking = false },
         main = BoxKey(if (waiting) "Saving…" else "Save") { afterWords { asking = false; if (save()) NoteAsk.close() } },
         second = BoxKey("Discard") { asking = false; NoteAsk.close() }) {}
 }
 
-/** The note: a box of up to three lines that grows, the keyboard open on it; the count shows from 100 of the 140 on. */
+/** The name: a box of up to three lines that grows, the keyboard open on it; the count shows from 100 of the 140 on. */
 @Composable
 private fun NoteField(d: NoteAsk.Draft, clipId: String, voice: Boolean, voiceHold: VoiceHold, onVoice: (String) -> Unit) {
     val focus = remember(clipId) { FocusRequester() }
     LaunchedEffect(clipId) { runCatching { focus.requestFocus() } }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(20.dp)).background(T.raised).padding(start = 18.dp, end = 4.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(20.dp)).border(1.dp, T.primary, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(vertical = 14.dp)) {
                 if (d.note.isEmpty()) Text("What happens in this clip?", style = Type.bodyLarge.copy(color = T.text2))
-                BasicTextField(d.note, { d.note = it.take(140) }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Note" },
+                BasicTextField(d.note, { d.note = it.take(140) }, Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "Name" },
                     textStyle = Type.bodyLarge.copy(color = T.text), maxLines = 3, cursorBrush = SolidColor(T.primary),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
             }

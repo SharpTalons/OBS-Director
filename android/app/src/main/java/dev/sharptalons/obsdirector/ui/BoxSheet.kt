@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -90,6 +91,8 @@ internal class BoxKey(val label: String, val icon: ImageVector? = null, val enab
 internal fun BoxSheet(title: String, sub: String?, onClose: () -> Unit, main: BoxKey? = null, second: BoxKey? = null,
                       closable: Boolean = true, closeName: String = "Close", head: (@Composable () -> Unit)? = null,
                       foot: (@Composable () -> Unit)? = null, onCloseAsk: (() -> Unit)? = null, closeAtStart: Boolean = false,
+                      /** the box takes the whole height, as a page (Rename) */
+                      full: Boolean = false,
                       content: @Composable ColumnScope.() -> Unit) {
     val canClose by rememberUpdatedState(closable)
     val close by rememberUpdatedState(onClose)
@@ -111,15 +114,15 @@ internal fun BoxSheet(title: String, sub: String?, onClose: () -> Unit, main: Bo
         contentWindowInsets = { WindowInsets(0) },
         // no handle, as in the design: the sheet still drops with a swipe down, ✕ or Back
         dragHandle = null) {
-        BoxBody(title, sub, drop, main, second, closable, closeName, head, foot, closeAtStart, content)
+        BoxBody(title, sub, drop, main, second, closable, closeName, head, foot, closeAtStart, full, content)
     }
 }
 
 @Composable
 private fun BoxBody(title: String, sub: String?, onClose: () -> Unit, main: BoxKey?, second: BoxKey?, closable: Boolean, closeName: String,
-                    head: (@Composable () -> Unit)?, foot: (@Composable () -> Unit)?, closeAtStart: Boolean, content: @Composable ColumnScope.() -> Unit) {
+                    head: (@Composable () -> Unit)?, foot: (@Composable () -> Unit)?, closeAtStart: Boolean, full: Boolean, content: @Composable ColumnScope.() -> Unit) {
     // the keyboard and the gesture bar take their room from the sheet, so the main key always shows above them
-    Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
+    Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight() else Modifier).windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom))
         .semantics { paneTitle = title }) {
         val big = bigText()
         val x = @Composable {

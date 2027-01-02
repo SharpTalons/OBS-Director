@@ -412,26 +412,28 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
         playClip(r, now(), "trim", from, minOf(end, k.toMs + Trim.EDGE_MS), from)
     }
     /**
-     * Plays from the playhead. From inside the clip it stops at the clip's end, with the playhead there;
-     * from there, Play starts the clip again. From outside the clip it plays on across the clip's
-     * margins and whatever is on screen.
+     * Plays from the playhead and on past the clip's end, to the end of the saved sound: before, inside and after the clip,
+     * with its cut-outs still skipped. Where the session's sound is gone, as far as what the clip has and the screen shows.
+     * From the very end of it, Play starts the clip again.
      */
     fun playFromHead() {
         val length = durationNow // the length now: this also runs from effects that began earlier
         val pad = Trim.window(start, end, length)
-        // what will be on screen: a view scrolled away comes back to the playhead, it doesn't take the playhead elsewhere
-        val seen = EditView.reveal(aim, head, length)
-        val from = minOf(pad.first, seen.first).coerceAtLeast(0)
-        val far = maxOf(pad.last, seen.last).let { if (length > 0) it.coerceAtMost(length) else it }
-        val at = when {
-            head >= end - 50 && head <= end + 50 -> start // stopped at the end: hear the clip again
-            head in from..far -> head
-            else -> start
-        }
+        val whole = length > 0 && !c.fromOwn && r.audioSegments().isNotEmpty()
+        val far = if (whole) (Director.savedUntilMs(r.file) ?: length) else maxOf(pad.last, EditView.reveal(aim, head, length).last)
+            .let { if (length > 0) it.coerceAtMost(length) else it }
+        val at = if (head >= far - 50) start else head
         head = at
         reveal(at)
         hearing = null
-        playClip(r, now(), "trim", from, if (at in start until end) end else far, at)
+        playClip(r, now(), "trim", minOf(at, pad.first).coerceAtLeast(0), maxOf(far, end), at)
+    }
+    /** "Play clip only": from its start to its end, and stops. */
+    fun playClipOnly() {
+        head = start
+        reveal(start)
+        hearing = null
+        playClip(r, now(), "trim", start, end, start)
     }
     /** Play and pause: a paused sound plays on, anything else starts from the playhead. */
     fun playPause() {
@@ -654,6 +656,7 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.Center) {
                 // a message lies over this row: the keys are away meanwhile, their place kept
                 val away = said.currentSnackbarData != null
+                Chip("Play clip only", away) { playClipOnly() }
                 Chip("Center playhead", away) { glide(EditView.centre(aim, head)) }
                 // to the other of the two views worth a jump; none when the clip is the whole recording
                 if (duration > 0 && widest.last - widest.first > wholeClip.last - wholeClip.first) {
@@ -770,6 +773,12 @@ private fun ClipEditor(r: Recording, c: Clip, onClose: () -> Unit) {
             val spoken: @Composable () -> Unit = {
                 Box {
                     sound()
+                    // outside the clip it says so, over the sound: nothing moves
+                    val outside = if (!sounding) null else if (head < start) "Playing before the clip" else if (head >= end) "Playing after the clip" else null
+                    if (outside != null) Text(outside, style = Type.body.copy(fontWeight = FontWeight.SemiBold, color = Tints.amber.ink),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = with(LocalDensity.current) { keysHeight.toDp() } + soundRow())
+                            .clip(RoundedCornerShape(16.dp)).background(Tints.amber.bg).padding(horizontal = 14.dp, vertical = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite })
                     // over the sound, so it takes no room from it
                     if (announced.isNotEmpty()) Box(Modifier.size(1.dp).semantics { liveRegion = LiveRegionMode.Polite; contentDescription = announced })
                     MessageHost(said, Modifier.align(Alignment.TopCenter))
@@ -879,7 +888,7 @@ private fun Chip(label: String, away: Boolean, onClick: () -> Unit) {
     val there = if (away) Modifier.alpha(0f).clearAndSetSemantics { } else Modifier.clickable(role = Role.Button, onClick = onClick)
     Box(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).then(there), contentAlignment = Alignment.Center) {
         Text(label, style = Type.body.copy(fontWeight = FontWeight.Medium),
-            modifier = Modifier.padding(vertical = 4.dp).border(1.dp, T.outline, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp))
+            modifier = Modifier.padding(vertical = 4.dp).border(1.dp, T.outline, CircleShape).padding(horizontal = 10.dp, vertical = 6.dp))
     }
 }
 

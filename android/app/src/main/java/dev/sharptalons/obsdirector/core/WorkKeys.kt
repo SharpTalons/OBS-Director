@@ -27,6 +27,8 @@ interface WorkApp {
     fun download(pack: String)
     fun downloadStop(pack: String)
     fun sendList(file: String)
+    /** a video being made to share */
+    fun shareStop(id: String) {}
     fun say(words: String)
 }
 
@@ -59,6 +61,7 @@ class WorkKeys(private val app: WorkApp) {
 
     fun cancel(t: Task) {
         when (t.kind) {
+            WorkKind.SHARE -> app.shareStop(t.id.removePrefix("share:"))
             WorkKind.SEND -> app.stopSend(t.sendKey)
             WorkKind.SYNC -> app.syncStop(t.file)
             WorkKind.SAVE -> app.saveStop(t.file)

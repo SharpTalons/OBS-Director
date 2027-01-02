@@ -220,16 +220,17 @@ object VideoNow {
 /** The picture of [VideoNow], drawn wherever this is placed; the last one placed gets it. */
 @Composable
 internal fun VideoSurface(modifier: Modifier) {
+    val playing by VideoNow.playing.collectAsState()
     AndroidView(factory = { ctx ->
         SurfaceView(ctx).apply {
-            keepScreenOn = true
             holder.addCallback(object : SurfaceHolder.Callback {
                 override fun surfaceCreated(h: SurfaceHolder) { VideoNow.attach(h) }
                 override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, hh: Int) {}
                 override fun surfaceDestroyed(h: SurfaceHolder) { VideoNow.detach(h) }
             })
         }
-    }, modifier = modifier.onGloballyPositioned { lc ->
+    // the screen stays on while it plays, not while it waits paused
+    }, update = { it.keepScreenOn = playing }, modifier = modifier.onGloballyPositioned { lc ->
         val b = lc.boundsInWindow()
         VideoNow.rect.value = android.graphics.Rect(b.left.toInt(), b.top.toInt(), b.right.toInt(), b.bottom.toInt())
     })

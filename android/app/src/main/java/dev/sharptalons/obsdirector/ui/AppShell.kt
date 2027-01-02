@@ -224,7 +224,7 @@ fun AppShell() {
             // while the keyboard is up, and while a clip's Clip info shows. The page gets its height as room at the foot.
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             val typing = WindowInsets.isImeVisible
-            val clipKey = screen == "monitor" && !typing && monitorClip.value == null
+            val clipKey = screen == "monitor" && !typing && monitorClip.value == null && !looking
             var floatPx by remember { mutableIntStateOf(0) }
             val floatRoom = if (clipKey) with(androidx.compose.ui.platform.LocalDensity.current) { floatPx.toDp() } else 0.dp
             val scroll = rememberScrollState()

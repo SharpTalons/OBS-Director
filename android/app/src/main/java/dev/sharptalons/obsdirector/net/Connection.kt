@@ -50,8 +50,7 @@ class Connection(
     interface Listener {
         fun onWelcome(info: JsonObject)
         fun onMessage(msg: JsonObject)
-        /** [orderly]: the PC closed the connection itself, rather than going silent */
-        fun onLost(reason: String, orderly: Boolean)
+        fun onLost(reason: String)
         /** [code] is the PC's reason, such as "denied", "pin_needed" or "pin_wrong" */
         fun onRejected(message: String, code: String)
         /** OBS is asking someone at the PC to press Allow for this phone. */
@@ -87,8 +86,8 @@ class Connection(
                     is Result.Lost -> {
                         if (result.wasConnected) {
                             everConnected = true
-                            atOnce = result.reason == CLOSED || result.reason.contains("reset", ignoreCase = true)
-                            listener.onLost(result.reason, atOnce)
+                            atOnce = closedByPc(result.reason)
+                            listener.onLost(result.reason)
                         }
                         if (!everConnected && !keepTrying && attempt >= 2) { listener.onRejected(whyUnreachable(result.reason), "unreachable"); break }
                         if (!autoReconnect && everConnected) break
@@ -119,12 +118,15 @@ class Connection(
         else -> "Couldn't connect to the PC at $peerHost ($reason). Check OBS (with the plugin) or the OBS Director app is open, and the phone is on the same Wi-Fi."
     }
 
-    private companion object {
-        const val NO_ANSWER = "no-answer"
-        const val REFUSED = "refused"
-        const val NO_ROUTE = "no-route"
-        const val SILENT = "silent"
-        const val CLOSED = "closed"
+    companion object {
+        /** The PC closed the connection itself (a program closing does), rather than going silent. */
+        fun closedByPc(reason: String) = reason == CLOSED || reason.contains("reset", ignoreCase = true)
+
+        private const val NO_ANSWER = "no-answer"
+        private const val REFUSED = "refused"
+        private const val NO_ROUTE = "no-route"
+        private const val SILENT = "silent"
+        private const val CLOSED = "closed"
     }
 
     /** how often the PC has said a message was too long for it (it then closes the connection) */

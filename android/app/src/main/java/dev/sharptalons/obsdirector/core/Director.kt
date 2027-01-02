@@ -609,8 +609,7 @@ object Director {
         AppLog.i("link", "Connecting to ${target.name}.")
         disconnect(keepError = false, byChoice = false)
         val s = Prefs.settings.value
-        // the PC this phone was on last, by its id, else by its address
-        val same = if (target.id.isNotBlank() && s.lastPcId.isNotBlank()) target.id == s.lastPcId else target.ip == s.lastIp
+        val same = isLastPc(s, target.id, target.ip)
         val known = same && s.lastPcKnown
         waitingFor = known
         pcState.value = target
@@ -633,7 +632,7 @@ object Director {
         val conn = Connection(target.ip, target.port, s.deviceId, s.deviceName, pin = pin, keepTrying = known, listener = object : Connection.Listener {
             override fun onWelcome(info: JsonObject) { if (mine()) onWelcomed(info) }
             override fun onMessage(msg: JsonObject) { if (mine()) onPluginMessage(msg) }
-            override fun onLost(reason: String, orderly: Boolean) { if (mine()) onLinkLost(orderly) }
+            override fun onLost(reason: String) { if (mine()) onLinkLost(Connection.closedByPc(reason)) }
             override fun onPending(message: String) { if (mine()) { lookingState.value = false; approvalState.value = message } }
             override fun onRejected(message: String, code: String) {
                 if (!mine()) return
@@ -704,9 +703,8 @@ object Director {
         val again = putOff
         putOff = false
         val s = Prefs.settings.value
-        if (linkState.value != LinkState.DISCONNECTED || !(again || s.connectOnOpen)) return
-        if (s.disconnectedByChoice || !s.lastPcKnown || linkError.value != null || pinAskState.value != null) return
-        connectLast()
+        if (linkState.value != LinkState.DISCONNECTED) return
+        if (connectsByItself(s, again, refused = linkError.value != null || pinAskState.value != null)) connectLast()
     }
 
     /** The app left the front: looking stops (there is nothing to keep running for) and starts again at the front. */
@@ -796,8 +794,9 @@ object Director {
     private fun onLinkLost(orderly: Boolean) {
         if (linkState.value != LinkState.CONNECTED) return
         val wasClosed = obsClosedState.value
-        // what a real loss would put at risk
-        val atStake = runningClip.value != null || (!wasClosed && statusState.value.recActive)
+        // what a real loss would put at risk, noted before the clip is ended below
+        val wait = alarmCanWait(orderly, Prefs.settings.value.autoReconnect, clipRunning = runningClip.value != null,
+            recording = !wasClosed && statusState.value.recActive)
         SyncManager.onDisconnected()
         Booth.onLost()
         lostSince.value = SystemClock.elapsedRealtime()
@@ -812,11 +811,10 @@ object Director {
         stopAudio()
         saveSession()
         if (!wasClosed) obsAwayAt = lostSince.value
-        val again = Prefs.settings.value.autoReconnect
         // closed by the PC with nothing running is most likely OBS closing or opening: wait for who answers next
-        if (orderly && again && !atStake) pendingAlarm = scope.launch { delay(CHANGE_OVER_MS); lostAlarm() }
+        if (wait) pendingAlarm = scope.launch { delay(CHANGE_OVER_MS); lostAlarm() }
         else lostAlarm()
-        if (again) followPc()
+        if (Prefs.settings.value.autoReconnect) followPc()
     }
 
     private fun lostAlarm() {

@@ -21,7 +21,7 @@ private const val OUT = "/tmp/claude-0/s/450359670404/scratchpad/shots52"
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w390dp-h844dp-xhdpi-night", application = android.app.Application::class)
+@Config(sdk = [35], qualifiers = "w390dp-h844dp-night-xhdpi", application = android.app.Application::class)
 class LinkShots {
     @get:Rule val rule = createComposeRule()
 
@@ -58,7 +58,7 @@ class LinkShots {
 
     @Test fun looking() { still(); shot("link-looking", LinkState.CONNECTING, looking = true) { rule.mainClock.advanceTimeBy(700) } }
     @Test fun lookingBig() { RuntimeEnvironment.setFontScale(2f); still(); shot("link-looking-200", LinkState.CONNECTING, looking = true) { rule.mainClock.advanceTimeBy(700) } }
-    @Test fun closed() = shot("link-closed", LinkState.CONNECTED, closed = true)
+    @Test fun closed() { still(); shot("link-closed", LinkState.CONNECTED, closed = true) { rule.mainClock.advanceTimeBy(700) } }
     @Test fun setting() = shot("link-setting", LinkState.DISCONNECTED) { listening() }
     @Test fun settingBig() { RuntimeEnvironment.setFontScale(2f); shot("link-setting-200", LinkState.DISCONNECTED) { listening() } }
 }

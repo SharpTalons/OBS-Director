@@ -12,11 +12,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class PcFinder(context: Context, private val scope: CoroutineScope) {
     private val discovery = Discovery(context)
     private var job: Job? = null
+    private var following = false
 
     /** Tells [at] each address the PC with [id] is heard at. */
     @Synchronized
     fun follow(id: String, at: (String) -> Unit) {
-        if (job?.isActive == true) return
+        if (following && job?.isActive == true) return
+        job?.cancel() // a [learn] still waiting would stop the listening when it ended
+        following = true
         discovery.search()
         job = scope.launch { discovery.pcs.collect { pcs -> pcs.firstOrNull { it.id == id }?.let { at(it.ip) } } }
     }
@@ -25,6 +28,7 @@ internal class PcFinder(context: Context, private val scope: CoroutineScope) {
     @Synchronized
     fun learn(ip: String, id: (String) -> Unit) {
         stop()
+        following = false
         discovery.search()
         discovery.probe(ip)
         job = scope.launch {

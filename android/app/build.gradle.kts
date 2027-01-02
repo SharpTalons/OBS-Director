@@ -38,7 +38,6 @@ val keystorePath: String? = System.getenv("ANDROID_KEYSTORE_PATH")
 val hasReleaseKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
 
 android {
-    testOptions { unitTests.isIncludeAndroidResources = true } // SHOTS-TEMP
     namespace = "dev.sharptalons.obsdirector"
     // the licence texts the Licences page shows are the repository's own
     sourceSets.named("main") { assets.srcDir("../../docs/licenses") }
@@ -161,8 +160,4 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.35")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.18.1") // SHOTS-TEMP
-    testImplementation(composeBom) // SHOTS-TEMP
-    testImplementation("androidx.compose.ui:ui-test-junit4") // SHOTS-TEMP
-    debugImplementation("androidx.compose.ui:ui-test-manifest") // SHOTS-TEMP
 }

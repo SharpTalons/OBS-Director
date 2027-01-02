@@ -6890,7 +6890,7 @@ function videosKey() {
 function studioRow(clips) {
 	const n = clips.reduce((sum, x) => sum + x[2], 0);
 	return h('button.q-line.pj-line', { type: 'button', 'data-key': 'studio-leaving', 'aria-haspopup': 'dialog', onclick: () => { view.studioSheet = true; render(); } },
-		icon('film', 24), h('span.grow', h('b', 'Clip Studio is leaving the browser version'), h('small', n === 1 ? '1 project to finish' : n + ' projects to finish')), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
+		h('span.grow', h('b', 'Clip Studio is leaving the browser version'), h('small', n === 1 ? '1 project to finish' : n + ' projects to finish')), h('span.vd-go', { 'aria-hidden': 'true' }, icon('chev', 22)));
 }
 function studioSheet(clips) {
 	const close = () => { view.studioSheet = false; view.pgFocus = 'studio-leaving'; render(); };

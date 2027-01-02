@@ -2832,8 +2832,9 @@ const trackCheck = (name, media, body) => check('Track subject: ' + name, { reco
 	await serveVideo(page, media);
 	await connected(page);
 	await keepSound(page, 'session-a');
+	await keepRecords(page, [['one.mkv|c1|p', releasedVideo({ name: 'Project 1' })]]);
 	await openList(page);
-	await newProject(page, 'video');
+	await openRow(page, 'Project 1');
 	await until(() => page.evaluate(() => document.querySelector('dialog.studio').studio.S.vlen), (v) => v > 0, 'the video');
 	await studio(page).getByRole('tab', { name: 'Canvas' }).click();
 	await body(page, pc);
@@ -4108,6 +4109,8 @@ csCheck('Recordings has one row for the projects; its sheet lists the clips and 
 	/* the one of a clip that isn't here can't be opened, and isn't counted */
 	assert.equal(await leavingRow(page).innerText(), LEAVING + '\n3 projects to finish');
 	await until(() => leavingRow(page).boundingBox(), (b) => b && b.height >= 44, 'a row at least 44 tall');
+	await page.setViewportSize({ width: 390, height: 844 });
+	assert.equal(await leavingRow(page).locator('b').evaluate((b) => Math.round(b.getBoundingClientRect().height / parseFloat(getComputedStyle(b).lineHeight))), 1, 'the title on one line');
 	await leavingRow(page).click();
 	const rows = projectsSheet(page).locator('.ci-row');
 	await rows.first().waitFor();

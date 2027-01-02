@@ -2315,7 +2315,8 @@ html:not(.sized) .shell { visibility: hidden; }
 .st-card.pj-leaving small { margin-top: 2px; font-size: 0.875rem; }
 html.glass .pj-row { background: var(--glass-faint); }
 .pj-snack { flex: none; padding: 0 16px; }
-/* the sheet of clips with projects, opened from Recordings */
+/* the row on Recordings (its title on one line from 390 wide), and the sheet of clips with projects it opens */
+.pj-line b { font-size: 0.9375rem; }
 .pj-sheet .ci-row { flex: none; }
 .pj-sheet .ci-row b { overflow-wrap: anywhere; }
 /* over the editor: the clip's name gives way, whether it is saved doesn't */
